@@ -69,67 +69,105 @@ extension Vault {
     }
 
     /*
-     * Begins `files` in one folder and answers for each, in order. `audience`: who may open the folder as the person agreed to it
-     * (`BackupDecision.go`). What is `ready` goes on the caller's list before its bytes are sealed: nothing else knows of it.
+     * Begins the first of `files` in one folder, as many as one request takes, and answers for each of those in order: what it
+     * begins is in the caller's hands before anything more is asked for. `audience`: who may open the folder as the person agreed
+     * to it (`BackupDecision.go`). What is `ready` goes on the caller's list before its bytes are sealed: nothing else knows of it.
      */
     func beginBackup(in place: BackupPlace, audience: [String], _ files: [BackupFile]) async throws -> [BackupBegun] {
-        var begun: [BackupBegun] = []
-        while begun.count < files.count {
-            let some = Array(files[begun.count...].prefix(Int(backupBatch(parts: files[begun.count...].map { _ in 1 }))))
-            // Read whole for their hashes, before the write's turn is taken.
-            var read: [PhotoSaid] = []
-            for file in some { read.append(try await photoRead(of: .file(file.url), name: file.name, mime: file.mime)) }
+        let some = Array(files.prefix(Int(backupBatch(parts: files.map { _ in 1 }))))
+        if some.isEmpty { return [] }
+        // Read whole for their hashes, before the write's turn is taken. Not one that can't go up: that is hours of reading.
+        var read: [PhotoSaid?] = []
+        for file in some { read.append(Self.goesUp(file) ? try await photoRead(of: .file(file.url), name: file.name, mime: file.mime) : nil) }
+        var begun: [BackupBegun?] = read.map { $0 == nil ? .stopped(.tooLarge) : nil }
+        if !begun.contains(where: { $0 == nil }) { return begun.compactMap(\.self) }
+        do {
+            try await writing { try await beginSome(some, read, in: place, digest: uploadAudienceDigest(audience: audience), &begun) }
+        } catch {
             do {
-                begun += try await writing { try await beginSome(some, read, in: place, digest: uploadAudienceDigest(audience: audience)) }
-            } catch {
                 let why = try stopsAll(error)
-                begun += some.map { _ in .stopped(why) }
+                return begun.map { $0 ?? .stopped(why) }
+            } catch {
+                // Nobody hears of these. In a task of its own: this one may be cancelled.
+                let nobodys = begun.compactMap { if case .ready(let ready)? = $0 { ready.upload } else { nil } }
+                await Task { for upload in nobodys { await dropBackup(upload) } }.value
+                throw error
             }
         }
-        return begun
+        return begun.map { $0 ?? .stopped(.later) }
     }
 
-    private func beginSome(_ files: [BackupFile], _ read: [PhotoSaid], in place: BackupPlace, digest: String) async throws -> [BackupBegun] {
+    private static func goesUp(_ file: BackupFile) -> Bool {
+        // One that can't be looked at says why as it is sealed.
+        guard let size = try? PlainSource.file(file.url).facts().size else { return true }
+        return (try? contentLayout(suite: contentSuite(), plaintextSize: size, thumbnailBytes: UInt32(file.thumbnail?.count ?? 0))).map { backupTakes(parts: $0.chunkCount) } ?? false
+    }
+
+    /* Each answer goes into `begun` as it comes, so none that holds room is lost to what fails after it. */
+    private func beginSome(_ files: [BackupFile], _ read: [PhotoSaid?], in place: BackupPlace, digest: String, _ begun: inout [BackupBegun?]) async throws {
         let space = place.space.lowercased()
-        let family = try await familyTarget(space)
-        guard let parent = opened[NodeRef(workspaceId: space, nodeId: place.folder)] else { return files.map { _ in .stopped(.keys) } }
-        let own = try await loadWorkspace().workspaceId.lowercased() == space && !family
+        let family = try await backupTarget(space)
+        guard let parent = opened[NodeRef(workspaceId: space, nodeId: place.folder)] else {
+            begun = begun.map { $0 ?? .stopped(.keys) }
+            return
+        }
         var sealed: [Sealing?] = files.map { _ in nil }
         var taken: Set<String> = []
         // A family key made for one the server never took goes from the ledger again.
         defer { if family { for case let one? in sealed where !taken.contains(one.nodeId) { areaLedger.forgetNodeKey(workspaceId: space, nodeId: one.nodeId) } } }
-        let from = own ? nil : try await api.allocateEpochs(workspaceId: space, count: files.count).from
+        let from = family ? try await api.allocateEpochs(workspaceId: space, count: files.count).from : nil
         var failure: (any Error)?
         for at in files.indices {
+            guard let photo = read[at] else { continue }
             do {
-                sealed[at] = try await sealPhoto(files[at], read[at], under: parent, keyEpoch: from.map { $0 + UInt64(at) } ?? 1, family: family)
+                sealed[at] = try await sealPhoto(files[at], photo, under: parent, keyEpoch: from.map { $0 + UInt64(at) } ?? 1, family: family)
             } catch let error where !(error is CancellationError) && !endsSession(error) {
                 failure = error
             }
         }
-        let asked = sealed.compactMap(\.self)
+        var asked = files.indices.filter { sealed[$0] != nil }
         // None can: that is no photo's doing.
         if let failure, asked.isEmpty { throw failure }
-        let versions = asked.map(\.versionId)
-        let request = try api.beginBatchRequest(workspaceId: space, folderId: parent.id, audience: digest, files: asked.map(\.input))
-        // Without an answer to the end, the server may hold room for them that nobody here knows of, until it expires there.
-        let answers = try await untilAnswered {
-            try await sendingIntoFamily(space)
-            return try await api.beginUploads(request, versionIds: versions)
-        }
-        var left = answers[...]
-        return files.indices.map { at in
-            guard let one = sealed[at], let answer = left.popFirst() else { return .stopped(.later) }
-            switch answer {
-            case .refused(let code, _): return .stopped(backupNotBegun(code: code))
-            case .landed: return .stopped(.later)
-            case .begun(_, _, _, open: false): return .stopped(.again)
-            case .begun(let id, let urls, let expiresAt, open: true):
-                taken.insert(one.nodeId)
-                let upload = BackupUpload(id: id, space: space, nodeId: one.nodeId, versionId: one.versionId, partCount: Int(one.chunks.count), urls: urls, expiresAt: expiresAt)
-                return .ready(BackupBegun.Ready(upload: upload, fingerprint: one.fingerprint, file: files[at], content: one.content, chunks: one.chunks))
+        if failure != nil { for at in files.indices where sealed[at] == nil && begun[at] == nil { begun[at] = .stopped(.later) } }
+        var tries = 0
+        while !asked.isEmpty {
+            let now = asked.compactMap { sealed[$0] }
+            let request = try api.beginBatchRequest(workspaceId: space, folderId: parent.id, audience: digest, files: now.map(\.input))
+            let these = now.map { UploadAsked(versionId: $0.versionId, nodeId: $0.nodeId, chunkCount: $0.chunks.count) }
+            // Without an answer to the end, the server may hold room for them that nobody here knows of, until it expires there.
+            let answers = try await untilAnswered {
+                try await sendingIntoFamily(space)
+                return try await api.beginUploads(request, these)
             }
+            tries += 1
+            var again: [Int] = []
+            for ((at, one), answer) in zip(zip(asked, now), answers) {
+                switch answer {
+                // The store failed for it. It goes as it was sealed: under new ids the server might hold room for both.
+                case .refused("unavailable", _) where tries < 3: again.append(at)
+                case .refused(let code, _): begun[at] = .stopped(backupNotBegun(code: code))
+                case .landed, .unclear: begun[at] = .stopped(.later)
+                case .begun(_, _, _, open: false): begun[at] = .stopped(.again)
+                case .begun(let id, let urls, let expiresAt, open: true):
+                    taken.insert(one.nodeId)
+                    let upload = BackupUpload(id: id, space: space, nodeId: one.nodeId, versionId: one.versionId, partCount: Int(one.chunks.count), urls: urls, expiresAt: expiresAt)
+                    begun[at] = .ready(BackupBegun.Ready(upload: upload, fingerprint: one.fingerprint, file: files[at], content: one.content, chunks: one.chunks))
+                }
+            }
+            asked = again
+            if !asked.isEmpty { try await backupPause(Resumable.delay(attempt: tries)) }
         }
+    }
+
+    /*
+     * Whether it goes into a family's folder; the own drive is the only other place there is. Any other is one this vault knows
+     * no family of, or not yet: written to as if it were the own, its photo would lie there under a key nobody else has.
+     */
+    private func backupTarget(_ space: String) async throws -> Bool {
+        // Its keys change: the ledger says so in words of its own.
+        do { if try await familyTarget(space) { return true } } catch is CoreError { throw FamilyWriteError.notOpen }
+        guard try await loadWorkspace().workspaceId.lowercased() == space else { throw FamilyWriteError.notOpen }
+        return false
     }
 
     private func sealPhoto(_ file: BackupFile, _ photo: PhotoSaid, under parent: Opened, keyEpoch: UInt64, family: Bool) async throws -> Sealing {
@@ -209,7 +247,7 @@ extension Vault {
         let space = photos[0].upload.space
         do {
             let answers = try await writing {
-                _ = try await familyTarget(space)
+                _ = try await backupTarget(space)
                 return try await untilAnswered {
                     try await sendingIntoFamily(space)
                     return try await api.completeUploads(workspaceId: space, audience: digest, uploads: photos.map { ($0.upload.id, $0.etags) })
@@ -219,7 +257,7 @@ extension Vault {
                 switch answer {
                 case .refused(let code, let conflicted): .stopped(backupNotLanded(code: code, conflicted: conflicted))
                 // It names the file made here, or it says nothing of this one.
-                case .landed(let node) where node == nil || node?.id.lowercased() == photo.upload.nodeId.lowercased(): .landed(photo.upload.copy)
+                case .landed(let node) where node.map { $0.id.lowercased() == photo.upload.nodeId.lowercased() && $0.workspaceId.lowercased() == space } ?? true: .landed(photo.upload.copy)
                 default: .stopped(BackupRefused(why: .later, kept: true))
                 }
             }
@@ -230,11 +268,20 @@ extension Vault {
         }
     }
 
+    /* What the server said of a batch as a whole. Of any other request the same words are about something else. */
+    private struct BatchRefused: Error { let why: BackupStop }
+
     /* Sent again as it was while no answer comes: the server answers a repeated batch with what became of the first. */
     private func untilAnswered<T>(_ ask: () async throws -> T) async throws -> T {
         var tries = 0
         while true {
             do { return try await ask() } catch {
+                switch error {
+                // The server's own word, as the batch requests read it (`certain`).
+                case DriveAPIError.notFound(let message) where message != DriveAPIError.noReply: throw BatchRefused(why: .folderGone)
+                case DriveAPIError.server(501, _): throw BatchRefused(why: .server)
+                default: break
+                }
                 tries += 1
                 guard tries < 3, Self.noAnswer(error) else { throw error }
                 try await backupPause(Resumable.delay(attempt: tries))
@@ -259,12 +306,10 @@ extension Vault {
         if ErrorWords.isCancellation(error) || endsSession(error) { throw error }
         switch error {
         case DriveAPIError.server(426, _): throw error
-        // The server's own word, as the batch requests read it (`certain`).
-        case DriveAPIError.notFound(let message) where message != DriveAPIError.noReply: return .folderGone
-        case DriveAPIError.server(501, _): return .server
+        case let refused as BatchRefused: return refused.why
         case DriveAPIError.held: return .paused
         // The family's keys change, or it isn't open here yet.
-        case is FamilyFailure: return .keys
+        case is FamilyFailure, FamilyWriteError.notOpen: return .keys
         default: return .later
         }
     }

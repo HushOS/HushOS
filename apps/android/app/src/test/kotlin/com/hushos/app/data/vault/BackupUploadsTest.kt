@@ -2,6 +2,7 @@ package com.hushos.app.data.vault
 
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.transfers.Reservations
@@ -38,7 +39,6 @@ class BackupUploadsTest {
     private val camera = server.folder(server.root, "Camera")
     private val place = BackupPlace(server.workspace, camera)
     private lateinit var vault: Vault
-    private val kept = ArrayList<Pair<BackupSent, BackupStop>>()
 
     @Before
     fun signIn() {
@@ -58,9 +58,14 @@ class BackupUploadsTest {
     private fun photo(text: String, name: String = "IMG_1.HEIC") = File(app.cacheDir, "photo-${System.nanoTime()}").apply { writeText(text) }
         .let { BackupFile(Plain.OnDisk(it), name, "image/heic") }
 
-    private fun begin(vararg photos: BackupFile, audience: List<String> = emptyList()) = vault.beginBackup(place, audience, photos.toList())
+    /* As many batches as it takes. */
+    private fun begin(vararg photos: BackupFile, audience: List<String> = emptyList()): List<BackupBegun> {
+        val all = ArrayList<BackupBegun>()
+        while (all.size < photos.size) all += vault.beginBackup(place, audience, photos.drop(all.size))
+        return all
+    }
     private fun send(vararg photos: BackupFile, audience: List<String> = emptyList()) = begin(*photos, audience = audience).map { vault.sendBackup(it as BackupBegun.Ready) }
-    private fun finish(photos: List<BackupSent>, audience: List<String> = emptyList()) = vault.finishBackup(photos, audience) { photo, why -> kept += photo to why }
+    private fun finish(photos: List<BackupSent>, audience: List<String> = emptyList()) = vault.finishBackup(photos, audience)
     private fun stopped(why: BackupStop, kept: Boolean) = BackupEnd.Stopped(BackupRefused(why, kept))
     private fun posts(step: String) = server.requests.count { it.startsWith("POST") && it.endsWith("/uploads/$step") }
     /* What an earlier process left goes at the app's next start. */
@@ -89,7 +94,15 @@ class BackupUploadsTest {
         assertEquals(listOf(2, 2), listOf(posts("begin-batch"), posts("complete-batch")))
         assertEquals("one at a time", 0, server.requests.count { it.endsWith("/uploads") || it.endsWith("/complete") })
         assertEquals("left on record", emptyList<Reservations.Record>(), Reservations.all(app))
-        assertTrue(kept.isEmpty())
+        assertEquals(emptyList<BackupSent>(), vault.keptBackups())
+        assertEquals(emptyList<BackupBegun>(), vault.beginBackup(place, emptyList(), emptyList()))
+    }
+
+    /* Fails if a second batch is begun before the first is in anybody's hands: the app closed then, nobody could send those. */
+    @Test
+    fun oneBatchAtATime() {
+        assertEquals(50, vault.beginBackup(place, emptyList(), (1..51).map { photo("photo $it") }).size)
+        assertEquals(1, posts("begin-batch"))
     }
 
     /* Fails if photos go the old way to a server that can't hold them to who may open the folder. */
@@ -135,31 +148,99 @@ class BackupUploadsTest {
     fun oneThatWaitsIsFinishedLater() {
         val sent = send(photo("a long video"))
         server.audiences[camera] = listOf("somebody")
-        var onRecord = 0
-        assertEquals(listOf(stopped(BackupStop.AUDIENCE, true)), vault.finishBackup(sent, emptyList()) { photo, why ->
-            onRecord = Reservations.all(app).size
-            kept += photo to why
-        })
+        assertEquals(listOf(stopped(BackupStop.AUDIENCE, true)), finish(sent))
         assertEquals("shown before anybody agreed", emptyMap<String, String>(), there())
-        assertEquals(listOf(sent.single() to BackupStop.AUDIENCE), kept)
-        assertEquals("kept before it goes off the record, or a phone that dies between them has neither", 1, onRecord)
         restarted()
         assertEquals(setOf(sent.single().uploadId), server.uploadsHeld)
+        assertEquals(sent, Vault.fromShared(app)!!.keptBackups())
         val began = server.begins.size
         assertEquals(listOf(BackupEnd.Landed(sent.single().copy)), finish(sent, listOf("somebody")))
         assertEquals(listOf("IMG_1.HEIC: a long video"), there().values.toList())
         assertEquals(began, server.begins.size)
+        assertEquals(emptyList<BackupSent>(), vault.keptBackups())
     }
 
-    /* The phone couldn't put a waiting one on its list. Fails if it goes off the record all the same: nobody would know of it. */
+    /*
+     * The app is closed between the two lists a photo is on once it is sent, or the disk refused the second write. Fails if the
+     * next start lets go of a video that is all there, also where that start can't read what waits.
+     */
     @Test
-    fun oneThatCouldNotBeKeptStaysOnRecord() {
-        val sent = send(photo("one"))
-        server.audiences[camera] = listOf("somebody")
-        assertThrows(java.io.IOException::class.java) { vault.finishBackup(sent, emptyList()) { _, _ -> throw java.io.IOException("the disk is full") } }
-        assertEquals(1, Reservations.all(app).size)
+    fun whatIsOnBothListsIsNotLetGoOf() {
+        val sent = send(photo("a long video")).single()
+        Reservations.reserved(app, sent.uploadId, sent.space, "", Reservations.now(), null)
+        Reservations.idle(sent.uploadId)
+        renamed("photos_waiting", "elsewhere")
+        restarted()
+        assertEquals("nobody knew whether it waits", setOf(sent.uploadId), server.uploadsHeld)
+        renamed("elsewhere", "photos_waiting")
+        restarted()
+        assertEquals(setOf(sent.uploadId), server.uploadsHeld)
+        assertEquals(emptyList<Reservations.Record>(), Reservations.all(app))
+        assertEquals(listOf(BackupEnd.Landed(sent.copy)), finish(listOf(sent)))
+    }
+    private fun renamed(from: String, to: String) = vault.mirror.photoRows { it.execSQL("ALTER TABLE $from RENAME TO $to") }
+
+    /* The phone can't put a photo on its list. Fails if it still holds room at the server, where nobody would know of it. */
+    @Test
+    fun oneThatCannotBeKeptIsLetGoOf() {
+        val begun = begin(photo("one")).single() as BackupBegun.Ready
+        renamed("photos_waiting", "elsewhere")
+        assertThrows(Exception::class.java) { vault.sendBackup(begun) }
+        renamed("elsewhere", "photos_waiting")
         restarted()
         assertEquals(emptySet<String>(), server.uploadsHeld)
+    }
+
+    /* The session ends as photos are begun and as they are finished. Fails if room is held for nobody, or if whole ones go again. */
+    @Test
+    fun aSessionThatEndsLosesNothing() {
+        val sent = send(photo("whole"))
+        fun ends(step: String, before: Int) {
+            var asked = 0
+            server.extraRoutes = { _, path, _, _ -> if (path.last() == step && asked++ >= before) 401 to JSONObject().put("message", "Sign in.") else null }
+        }
+        ends("complete-batch", 0)
+        assertThrows(NotAuthenticated::class.java) { finish(sent) }
+        ends("begin-batch", 1)
+        var refused = false
+        server.refusesInBatch = { _ -> if (refused) null else "unavailable".also { refused = true } }
+        assertThrows(NotAuthenticated::class.java) { begin(photo("one"), photo("two")) }
+        assertEquals(2, server.uploadsHeld.size)
+        server.extraRoutes = null
+        restarted()
+        assertEquals(setOf(sent.single().uploadId), server.uploadsHeld)
+        assertEquals(listOf(BackupEnd.Landed(sent.single().copy)), finish(vault.keptBackups()))
+    }
+
+    /* The store fails for one photo of a batch. Fails if it is begun a second time under other ids, for the first may hold room by then. */
+    @Test
+    fun oneTheStoreFailedForGoesAgainAsItWas() {
+        val asked = CopyOnWriteArrayList<List<String>>()
+        server.extraRoutes = { _, path, _, body ->
+            if (path.last() == "begin-batch") asked += body.getJSONArray("files").let { all -> (0 until all.length()).map { all.getJSONObject(it).toString() } }
+            null
+        }
+        var fails = 2
+        server.refusesInBatch = { id -> if (asked.first()[0].contains(id) && fails-- > 0) "unavailable" else null }
+        assertTrue(begin(photo("one"), photo("two")).all { it is BackupBegun.Ready })
+        assertEquals(listOf(2, 1, 1), asked.map { it.size })
+        assertEquals("the same request", setOf(asked[0][0]), asked.drop(1).flatten().toSet())
+        asked.clear()
+        fails = Int.MAX_VALUE
+        assertEquals(listOf(BackupBegun.Stopped(BackupStop.LATER)), begin(photo("three")))
+        assertEquals("and not for ever", 3, asked.size)
+    }
+
+    /* A video longer than one upload can be. Fails if the whole batch is refused for it, or if it is read through for that. */
+    @Test
+    fun aVideoOfTooManyPartsHoldsUpNoOther() {
+        val video = File(app.cacheDir, "long-${System.nanoTime()}")
+        java.io.RandomAccessFile(video, "rw").use { it.setLength(10_001L * 8 * (1 shl 20)) }
+        try {
+            val begun = begin(BackupFile(Plain.OnDisk(video), "MOV_1.MOV", "video/quicktime"), photo("one"))
+            assertEquals(BackupBegun.Stopped(BackupStop.TOO_LARGE), begun[0])
+            assertTrue(begun[1] is BackupBegun.Ready)
+        } finally { video.delete() }
     }
 
     /*
@@ -184,28 +265,33 @@ class BackupUploadsTest {
     @Test
     fun noByteIsGivenUpForAServerThatIsDown() {
         for (status in listOf(503, 429)) {
-            kept.clear()
             val sent = send(photo("one $status"))
             val asked = posts("complete-batch")
             server.extraRoutes = { _, path, _, _ -> if (path.last() == "complete-batch") status to JSONObject().put("code", if (status == 429) "conflict" else "down").put("message", "No.") else null }
             assertEquals(listOf(stopped(BackupStop.LATER, true)), finish(sent))
             assertTrue("asked ${posts("complete-batch") - asked} times", posts("complete-batch") - asked <= 3)
-            assertEquals(1, kept.size)
+            assertEquals(sent, vault.keptBackups())
             server.extraRoutes = null
             assertEquals(listOf(BackupEnd.Landed(sent.single().copy)), finish(sent))
         }
     }
 
-    /* Fails if an answer that names another file counts as this photo's: the phone would call it backed up. */
+    /* Fails if anything but the server's plain word on this very photo counts: the phone would call one backed up that isn't. */
     @Test
     fun anAnswerForAnotherFileIsNone() {
-        val other = finish(send(photo("one"))).single() as BackupEnd.Landed
+        val other = server.node((finish(send(photo("one"))).single() as BackupEnd.Landed).copy.id).json()
         val sent = send(photo("two"))
-        server.extraRoutes = { _, path, _, body ->
-            if (path.last() != "complete-batch") null else 200 to JSONObject().put("results", org.json.JSONArray().put(JSONObject()
-                .put("id", body.getJSONArray("uploads").getJSONObject(0).getString("id")).put("status", "completed").put("published", true).put("node", server.node(other.copy.id).json())))
+        val here = JSONObject(other.toString()).put("id", sent.single().copy.id)
+        for ((what, said) in listOf(
+            "another file" to JSONObject().put("status", "completed").put("node", other),
+            "one of this name in another drive" to JSONObject().put("status", "completed").put("node", JSONObject(here.toString()).put("workspaceId", "55555555-0000-4000-8000-000000000005")),
+            "no word of the file at all" to JSONObject().put("status", "completed"),
+            "a word this app doesn't know" to JSONObject().put("status", "waiting").put("node", here),
+            "the word of another request" to JSONObject().put("status", "begun").put("node", here),
+        )) {
+            server.extraRoutes = { _, path, _, _ -> if (path.last() != "complete-batch") null else 200 to JSONObject().put("results", org.json.JSONArray().put(said.put("id", sent.single().uploadId))) }
+            assertEquals(what, listOf(stopped(BackupStop.LATER, true)), finish(sent))
         }
-        assertEquals(listOf(stopped(BackupStop.LATER, true)), finish(sent))
         // Each answer is good, and in the other's place.
         server.extraRoutes = null
         val two = sent + send(photo("three"))
@@ -215,6 +301,36 @@ class BackupUploadsTest {
             }))
         }
         assertEquals(List(2) { stopped(BackupStop.LATER, true) }, finish(two))
+    }
+
+    /*
+     * The same as photos are begun. Fails if a byte is sent on an answer that is about another upload: it would lie there under
+     * a record that isn't its own.
+     */
+    @Test
+    fun anUploadThatIsNotThisPhotosTakesNoBytes() {
+        fun answered(change: (List<JSONObject>) -> List<JSONObject>) {
+            server.extraRoutes = { _, path, _, body ->
+                if (path.last() != "begin-batch") null else {
+                    val files = body.getJSONArray("files").let { all -> (0 until all.length()).map(all::getJSONObject) }
+                    val uploads = change(files.map { JSONObject().put("id", "of-${it.getString("versionId")}").put("status", "open").put("versionId", it.getString("versionId"))
+                        .put("nodeId", it.getJSONObject("node").getString("id")).put("chunkCount", it.getLong("chunkCount")) })
+                    200 to JSONObject().put("results", org.json.JSONArray(files.zip(uploads) { file, upload ->
+                        JSONObject().put("id", file.getString("versionId")).put("status", upload.remove("said") ?: "begun").put("upload", upload).put("parts", org.json.JSONArray())
+                    }))
+                }
+            }
+        }
+        val none = List(2) { BackupBegun.Stopped(BackupStop.LATER) }
+        fun both() = begin(photo("one"), photo("two"))
+        answered { it.reversed() }
+        assertEquals("swapped", none, both())
+        for ((field, wrong) in listOf<Pair<String, Any>>("versionId" to "another", "nodeId" to "another", "chunkCount" to 2, "said" to "completed", "said" to "taken")) {
+            answered { all -> all.onEach { it.put(field, wrong) } }
+            assertEquals("$field $wrong", none, both())
+        }
+        answered { it }
+        assertTrue(both().all { it is BackupBegun.Ready })
     }
 
     /*
@@ -237,9 +353,11 @@ class BackupUploadsTest {
     @Test
     fun anUploadThatIsOverTakesNoBytes() {
         server.extraRoutes = { _, path, _, body ->
-            if (path.last() != "begin-batch") null else 200 to JSONObject().put("results", org.json.JSONArray().put(JSONObject()
-                .put("id", body.getJSONArray("files").getJSONObject(0).getString("versionId")).put("status", "begun")
-                .put("upload", JSONObject().put("id", "over").put("status", "aborted")).put("parts", org.json.JSONArray())))
+            if (path.last() != "begin-batch") null else body.getJSONArray("files").getJSONObject(0).let { file ->
+                200 to JSONObject().put("results", org.json.JSONArray().put(JSONObject().put("id", file.getString("versionId")).put("status", "begun")
+                    .put("upload", JSONObject().put("id", "over").put("status", "aborted").put("versionId", file.getString("versionId"))
+                        .put("nodeId", file.getJSONObject("node").getString("id")).put("chunkCount", file.getLong("chunkCount"))).put("parts", org.json.JSONArray())))
+            }
         }
         assertEquals(listOf(BackupBegun.Stopped(BackupStop.AGAIN)), begin(photo("one")))
     }
@@ -291,7 +409,7 @@ class BackupUploadsTest {
         val begun = phone.vault.beginBackup(BackupPlace(family.workspaceId, family.rootId), emptyList(), listOf(photo("no"), photo("yes")))
         assertEquals(BackupBegun.Stopped(BackupStop.FULL), begun[0])
         val sent = phone.vault.sendBackup(begun[1] as BackupBegun.Ready)
-        val landed = phone.vault.finishBackup(listOf(sent), emptyList()) { _, _ -> }.single() as BackupEnd.Landed
+        val landed = phone.vault.finishBackup(listOf(sent), emptyList()).single() as BackupEnd.Landed
         assertNotNull(phone.vault.areaLedger.nodeKey(family.workspaceId, landed.copy.id))
         val dropped = phone.vault.beginBackup(BackupPlace(family.workspaceId, family.rootId), emptyList(), listOf(photo("dropped"))).single() as BackupBegun.Ready
         phone.vault.dropBackup(dropped)
@@ -301,5 +419,32 @@ class BackupUploadsTest {
         val out = File(app.cacheDir, "family-${System.nanoTime()}/it")
         family.phone().also { it.sync.sync(family.summary) }.vault.run { listChildren(family.rootId, family.workspaceId); download(landed.copy.id, out, workspaceId = family.workspaceId) }
         assertEquals("yes", out.readText())
+    }
+
+    /*
+     * A family this vault hasn't checked yet, as after a start of the app. Fails if its folder is taken for the person's own
+     * drive, whose keys and rules are others, or if what waits there is given up. And only the batch's own answer says that the
+     * folder is gone: another request's "not found" would have the phone ask for a new one.
+     */
+    @Test
+    fun aFamilyThatIsNotKnownYetTakesNothing() {
+        val family = FamilyFixture(server)
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        phone.vault.listChildren(family.rootId, family.workspaceId)
+        val into = BackupPlace(family.workspaceId, family.rootId)
+        val sent = phone.vault.sendBackup(phone.vault.beginBackup(into, emptyList(), listOf(photo("one"))).single() as BackupBegun.Ready)
+        val inner = server.extraRoutes
+        server.extraRoutes = { method, path, query, body -> if (path.last() == "epochs") 404 to JSONObject().put("code", "not-found").put("message", "No.") else inner?.invoke(method, path, query, body) }
+        assertEquals(listOf(BackupBegun.Stopped(BackupStop.LATER)), phone.vault.beginBackup(into, emptyList(), listOf(photo("two"))))
+        server.extraRoutes = inner
+        val asked = posts("begin-batch") + posts("complete-batch")
+        phone.vault.familyAreas.remove(family.workspaceId)
+        assertEquals(listOf(BackupBegun.Stopped(BackupStop.KEYS)), phone.vault.beginBackup(into, emptyList(), listOf(photo("three"))))
+        assertEquals(listOf(stopped(BackupStop.KEYS, true)), phone.vault.finishBackup(listOf(sent), emptyList()))
+        assertEquals("nothing was asked", asked, posts("begin-batch") + posts("complete-batch"))
+        val again = family.phone().also { it.sync.sync(family.summary) }.vault
+        assertTrue(again.finishBackup(again.keptBackups(), emptyList()).single() is BackupEnd.Landed)
     }
 }

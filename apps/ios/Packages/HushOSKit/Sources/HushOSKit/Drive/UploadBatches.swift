@@ -9,6 +9,15 @@ enum UploadSaid: Sendable {
     case landed(NodeView?)
     /* `conflicted`: the upload is held for new keys. */
     case refused(code: String, conflicted: Bool)
+    /* No answer to what was asked: a word this app doesn't know, or one about another file. Nothing is taken from it. */
+    case unclear
+}
+
+/* A file as it was asked to begin, by which its answer is known. */
+struct UploadAsked: Sendable {
+    let versionId: String
+    let nodeId: String
+    let chunkCount: UInt64
 }
 
 /*
@@ -23,17 +32,34 @@ extension DriveAPI {
         let code: String?
         let data: Data?
         let node: NodeView?
+        /* Whether it says anything of the file: `null` is one that is gone, and no word at all is no answer. */
+        let saysNode: Bool
         let upload: UploadView?
         let parts: [PartUrl]?
+
+        private enum Key: CodingKey { case id, status, code, data, node, upload, parts }
+        init(from decoder: any Decoder) throws {
+            let said = try decoder.container(keyedBy: Key.self)
+            id = try said.decode(String.self, forKey: .id)
+            status = try said.decode(String.self, forKey: .status)
+            code = try said.decodeIfPresent(String.self, forKey: .code)
+            data = try said.decodeIfPresent(Data.self, forKey: .data)
+            node = try said.decodeIfPresent(NodeView.self, forKey: .node)
+            saysNode = said.contains(.node)
+            upload = try said.decodeIfPresent(UploadView.self, forKey: .upload)
+            parts = try said.decodeIfPresent([PartUrl].self, forKey: .parts)
+        }
     }
 
     func beginBatchRequest(workspaceId: String, folderId: String, audience: String, files: [[String: Any]]) throws -> URLRequest {
         try mutationPublic("/uploads/begin-batch", body: ["workspaceId": workspaceId, "parentId": folderId, "audience": audience, "files": files])
     }
 
-    func beginUploads(_ request: URLRequest, versionIds: [String]) async throws -> [UploadSaid] {
-        try await answers(request, versionIds) { answer in
-            guard let upload = answer.upload else { throw DriveAPIError.transport(DriveAPIError.noReply) }
+    func beginUploads(_ request: URLRequest, _ files: [UploadAsked]) async throws -> [UploadSaid] {
+        try await answers(request, files.map(\.versionId), "begun") { at, answer in
+            // Bytes sent to another file's upload would be under a record that isn't theirs.
+            guard let upload = answer.upload, upload.versionId.lowercased() == files[at].versionId.lowercased(),
+                  upload.nodeId.lowercased() == files[at].nodeId.lowercased(), UInt64(exactly: upload.chunkCount) == files[at].chunkCount else { return .unclear }
             return .begun(id: upload.id, urls: Dictionary((answer.parts ?? []).map { ($0.partNumber, $0.url) }) { $1 },
                           expiresAt: parseDate(upload.expiresAt), open: upload.status == "open")
         }
@@ -44,14 +70,20 @@ extension DriveAPI {
             ["id": upload.id, "audience": audience,
              "parts": upload.etags.enumerated().map { ["partNumber": $0.offset + 1, "etag": $0.element] as [String: Any] }] as [String: Any]
         }]
-        return try await answers(try mutationPublic("/uploads/complete-batch", body: body), uploads.map(\.id)) { .landed($0.node) }
+        return try await answers(try mutationPublic("/uploads/complete-batch", body: body), uploads.map(\.id), "completed") { $1.saysNode ? .landed($1.node) : .unclear }
     }
 
-    /* One for each that was asked, in its place, or it is no answer: a file's would be taken for another's. */
-    private func answers(_ request: URLRequest, _ ids: [String], good: (Answer) throws -> UploadSaid) async throws -> [UploadSaid] {
+    /* One for each that was asked, in its place, or it is no answer: a file's would be taken for another's. `word`: the one good status. */
+    private func answers(_ request: URLRequest, _ ids: [String], _ word: String, good: (Int, Answer) -> UploadSaid) async throws -> [UploadSaid] {
         struct Body: Decodable { let results: [Answer] }
         let results = try await performPublic(request, as: Body.self, certain: true).results
         guard results.map({ $0.id.lowercased() }) == ids.map({ $0.lowercased() }) else { throw DriveAPIError.transport(DriveAPIError.noReply) }
-        return try results.map { $0.status == "refused" ? .refused(code: $0.code ?? "", conflicted: $0.data?.conflicted == true) : try good($0) }
+        return results.enumerated().map { at, answer in
+            switch answer.status {
+            case "refused": .refused(code: answer.code ?? "", conflicted: answer.data?.conflicted == true)
+            case word: good(at, answer)
+            default: .unclear
+            }
+        }
     }
 }

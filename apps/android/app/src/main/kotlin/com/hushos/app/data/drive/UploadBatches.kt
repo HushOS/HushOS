@@ -11,6 +11,8 @@ internal sealed interface UploadSaid {
     data class Landed(val node: NodeView?) : UploadSaid
     /* `conflicted`: the upload is held for new keys. */
     data class Refused(val code: String, val conflicted: Boolean) : UploadSaid
+    /* No answer to what was asked: a word this app doesn't know, or one about another file. Nothing is taken from it. */
+    data object Unclear : UploadSaid
 }
 
 /* How the store called each part, in order, as a completion names them. */
@@ -23,20 +25,30 @@ internal data class UploadToFinish(val uploadId: String, val parts: JSONArray)
 internal fun DriveApi.beginUploads(workspaceId: String, folderId: String, audience: String, files: List<JSONObject>): List<UploadSaid> =
     answers(write(workspaceId, "/uploads/begin-batch",
         JSONObject().put("workspaceId", workspaceId).put("parentId", folderId).put("audience", audience).put("files", JSONArray(files))),
-        files.map { it.getString("versionId") }) { UploadSaid.Begun(UploadBegun.from(it), it.getJSONObject("upload").getString("status") == "open") }
+        files.map { it.getString("versionId") }, "begun") { at, said ->
+        val (upload, file) = said.getJSONObject("upload") to files[at]
+        fun same(asked: String, answered: String) = asked.equals(answered, ignoreCase = true)
+        // Bytes sent to another file's upload would be under a record that isn't theirs.
+        if (same(file.getString("versionId"), upload.optString("versionId")) && same(file.getJSONObject("node").getString("id"), upload.optString("nodeId")) &&
+            file.getLong("chunkCount") == upload.optLong("chunkCount", -1)) UploadSaid.Begun(UploadBegun.from(said), upload.getString("status") == "open")
+        else UploadSaid.Unclear
+    }
 
 internal fun DriveApi.completeUploads(workspaceId: String, audience: String, uploads: List<UploadToFinish>): List<UploadSaid> =
     answers(write(workspaceId, "/uploads/complete-batch", JSONObject().put("workspaceId", workspaceId).put("uploads",
         JSONArray(uploads.map { JSONObject().put("id", it.uploadId).put("audience", audience).put("parts", it.parts) }))),
-        uploads.map { it.uploadId }) { UploadSaid.Landed(it.optJSONObject("node")?.let(NodeView::from)) }
+        uploads.map { it.uploadId }, "completed") { _, said -> if (said.has("node")) UploadSaid.Landed(said.optJSONObject("node")?.let(NodeView::from)) else UploadSaid.Unclear }
 
-/* One for each that was asked, in its place, or it is no answer: a file's would be taken for another's. */
-private fun DriveApi.answers(reply: JSONObject, ids: List<String>, good: (JSONObject) -> UploadSaid): List<UploadSaid> {
+/* One for each that was asked, in its place, or it is no answer: a file's would be taken for another's. `word`: the one good status. */
+private fun DriveApi.answers(reply: JSONObject, ids: List<String>, word: String, good: (Int, JSONObject) -> UploadSaid): List<UploadSaid> {
     val results = reply.getJSONArray("results").objects()
     if (results.map { it.getString("id").lowercase() } != ids.map { it.lowercase() }) throw Unreachable()
-    return results.map {
-        if (it.getString("status") == "refused") UploadSaid.Refused(it.getString("code"), it.optJSONObject("data")?.optBoolean("conflicted") == true)
-        else good(it)
+    return results.mapIndexed { at, it ->
+        when (it.optString("status")) {
+            "refused" -> UploadSaid.Refused(it.getString("code"), it.optJSONObject("data")?.optBoolean("conflicted") == true)
+            word -> good(at, it)
+            else -> UploadSaid.Unclear
+        }
         // Said of one file, in an answer that is none of the refusals DriveApi hears it in: the keys are read again for the next.
     }.also { answers -> if (answers.any { it is UploadSaid.Refused && it.code == "bad-signature" }) onBadSignature() }
 }

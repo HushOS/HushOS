@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.vault.BackupSent
 import com.hushos.core.PhotoLoss
 import com.hushos.core.PhotoOwed
 import com.hushos.core.PhotoSent
@@ -14,6 +15,7 @@ import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import org.json.JSONObject
 
 /* A file in HushOS at the version this phone knows. */
 data class Copy(val id: String, val versionId: String)
@@ -153,6 +155,19 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         Unit
     }
 
+    /*
+     * The photos whose bytes are all in HushOS and that aren't finished there: no byte of them is sent again, on whatever day it
+     * is. While one is here no start of the app lets go of its upload (Reservations.settleAll).
+     */
+    fun waiting(): List<BackupSent> = mirror.photosRead { db ->
+        db.rawQuery("SELECT record FROM photos_waiting ORDER BY rowid", null).use { rows -> generateSequence { if (rows.moveToNext()) BackupSent.from(JSONObject(rows.getString(0))) else null }.toList() }
+    }
+    fun wait(photo: BackupSent) = mirror.photoRows { db ->
+        db.insertWithOnConflict("photos_waiting", null, ContentValues().apply { put("upload_id", photo.uploadId); put("record", photo.record().toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
+        Unit
+    }
+    fun waited(uploadId: String) = mirror.photoRows { db -> db.delete("photos_waiting", "upload_id = ?", arrayOf(uploadId)); Unit }
+
     private fun said(db: SQLiteDatabase, name: String): String? =
         db.rawQuery("SELECT value FROM photos_state WHERE name = ?", arrayOf(name)).use { if (it.moveToFirst()) it.getString(0) else null }
     private fun say(db: SQLiteDatabase, name: String, value: String) {
@@ -179,15 +194,21 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
          * A photo is one row for each folder it is backed up to. `owed`: what `PhotoSent.owed` says, "<loss>:<print>" with spaces
          * between. `tried_at`: when the month's question last got a word on it that didn't decide.
          */
+        /* The uploads of `waiting`, whoever asks; throws where the phone can't say. */
+        fun waitingUploads(context: Context): Set<String> = Mirror.shared(context).photosRead { db ->
+            db.rawQuery("SELECT upload_id FROM photos_waiting", null).use { rows -> generateSequence { if (rows.moveToNext()) rows.getString(0) else null }.toSet() }
+        }
+
         val TABLES = listOf(
             """CREATE TABLE IF NOT EXISTS photos_sent (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL,
                 mark TEXT, print TEXT, blanked INTEGER NOT NULL, hidden INTEGER NOT NULL,
                 node_id TEXT NOT NULL, version_id TEXT NOT NULL, asked_at INTEGER NOT NULL, tried_at INTEGER NOT NULL DEFAULT 0, shared INTEGER NOT NULL,
                 lost TEXT, owed TEXT, PRIMARY KEY (space, folder, photo, role))""",
             "CREATE TABLE IF NOT EXISTS photos_read (version_id TEXT PRIMARY KEY, print TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS photos_waiting (upload_id TEXT PRIMARY KEY, record TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS photos_state (name TEXT PRIMARY KEY, value TEXT NOT NULL)",
         )
-        val NAMES = listOf("photos_sent", "photos_read", "photos_state")
+        val NAMES = listOf("photos_sent", "photos_read", "photos_waiting", "photos_state")
 
         fun key(stored: String?): ByteArray? = stored?.let { runCatching { base64urlDecode(it) }.getOrNull() }?.takeIf { it.size == 32 }
     }

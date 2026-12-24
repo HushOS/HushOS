@@ -1012,7 +1012,7 @@ class FakeDrive : AutoCloseable {
                 route("POST", "drive/uploads/$id/complete", emptyMap(), file, linkToken)!!
             }
             if (status != 200) return@map refused(answer.optString("code").ifEmpty { "not-found" })
-            if (begins) answer.getJSONObject("upload").put("status", "open")
+            if (begins) answer.getJSONObject("upload").put("status", "open").put("versionId", id).put("nodeId", file.getJSONObject("node").getString("id")).put("chunkCount", file.getLong("chunkCount"))
             answer.put("id", id).put("status", if (begins) "begun" else "completed").also { if (!begins) it.put("published", true) }
         }
         return ok(JSONObject().put("results", JSONArray(results)))

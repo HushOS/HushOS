@@ -115,6 +115,20 @@ pub fn backup_not_landed(code: &str, conflicted: bool) -> BackupRefused {
 const FILES_AT_ONCE: usize = 50;
 const PARTS_AT_ONCE: u64 = 10_000;
 
+/// Whether a file of so many parts can go up at all: more than the store takes of one, and the request it was named in
+/// would be refused with every other photo in it.
+///
+/// ```
+/// use hushos_core::backup_takes;
+///
+/// assert!(backup_takes(10_000));
+/// assert!(!backup_takes(10_001));
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn backup_takes(parts: u64) -> bool {
+    parts <= PARTS_AT_ONCE
+}
+
 /// How many of these go in one request, by the parts of each, from the first on. The first always does.
 ///
 /// ```
