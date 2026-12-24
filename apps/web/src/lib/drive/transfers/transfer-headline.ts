@@ -19,7 +19,21 @@ export function waitsForKeyChange(item: Pick<UploadItem, 'status' | 'waitingFor'
     );
 }
 
-export type HeadlineMode = 'offline' | 'moving' | 'waiting' | 'paused' | 'failed' | 'done';
+export type HeadlineMode =
+    | 'offline'
+    | 'moving'
+    | 'waiting'
+    | 'paused'
+    | 'failed'
+    | 'done'
+    | 'cancelled';
+
+/* The line under a settled headline. A cancelled file isn't one still to come, so it isn't counted. */
+export function doneLine(items: readonly { status: string }[]): string | null {
+    const done = items.filter((item) => item.status === 'done').length;
+    const all = items.filter((item) => item.status !== 'cancelled').length;
+    return all === 0 ? null : `${done} of ${plural(all, 'file')}`;
+}
 
 export function transferHeadline({
     uploads,
@@ -64,6 +78,9 @@ export function transferHeadline({
     if (waiting) return out(`${plural(waiting, 'file')} waiting for a folder update`, 'waiting');
     if (paused) return out(`${paused} paused`, 'paused');
     if (failed) return out(`${plural(failed, 'transfer')} didn’t finish`, 'failed');
+    const cancelled = count('cancelled');
+    if (cancelled && doneUploads + doneDownloads === 0)
+        return out(`${plural(cancelled, 'transfer')} cancelled`, 'cancelled');
     if (doneDownloads === 0 && doneUploads > 0)
         return out(`${plural(doneUploads, 'file')} uploaded`, 'done');
     return out(`${plural(doneUploads + doneDownloads, 'transfer')} finished`, 'done');
