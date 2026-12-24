@@ -1,0 +1,73 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_3e89fee8651ae8 8-9,261-273,487-511,513,568-569,693,702-708,712,731,1021-1034
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageEditing.kt
+  s_4677cab5ae2f49::t_d9833a1407b4a4 447-448,554-555,578-579
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyWalks.kt
+  s_4677cab5ae2f49::t_af6b9bea9d215f 21-22,25,27,30,32,375-376,380-381,402-404,432-433,437,441,447,461-462,475,606,619-620,622,679
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ImageClean.kt
+  s_4677cab5ae2f49::t_19ba3c9e94c402 8,108-109,111,319-320,421,488,498-499,550
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Looks.kt
+  s_4677cab5ae2f49::t_745e9b4606b68e 56-57,59,61-63
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/PastKeys.kt
+  s_4677cab5ae2f49::t_7238c8e8fa675c 1-99
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Replaced.kt
+  s_4677cab5ae2f49::t_9fa5898ca5d4d7 16,46-49,143-144,156
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Rotation.kt
+  s_4677cab5ae2f49::t_095e9ee5cf6902 55,61-63,516-517,559-560,566-567,668-676,696
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_2c8cbf0e6d46dd 199,3029-3031,3293-3294,3465,3489,3496,3647,3874-3875,3877,3880,4211
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Versions.kt
+  s_4677cab5ae2f49::t_db867f713e219c 1-133
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ImageCleanTest.kt
+  s_4677cab5ae2f49::t_8997412bdcb2d8 114
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_312d311a4edf11 169-170,323-325
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveModels.swift
+  s_4677cab5ae2f49::t_43d1ae7dbdeecf 271-274
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageDecisions.swift
+  s_4677cab5ae2f49::t_48bd97aad821a6 140-141
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageEditing.swift
+  s_4677cab5ae2f49::t_3a6dce66c3f580 747-748,751,753,761
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyWalks.swift
+  s_4677cab5ae2f49::t_94d78a1ff52e24 335-339,530-531,543-545,549,589-590,595,599,607,621,624,636-640,744,803,813
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImageClean.swift
+  s_4677cab5ae2f49::t_0bed2a89ea1165 260-261,263-266,366-367,439,516,522-523,559
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/PastKeys.swift
+  s_4677cab5ae2f49::t_38ac7267673cf8 1-132
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Identity.swift
+  s_4677cab5ae2f49::t_51693ee833f085 120-123,130
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Kept.swift
+  s_4677cab5ae2f49::t_d6c3a81f387073 276,278-281,283
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Looks.swift
+  s_4677cab5ae2f49::t_f366ee5bb55275 45-46,48,51-55,85
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Replaced.swift
+  s_4677cab5ae2f49::t_3d0673a68d732f 22-27,107-109,131,138-139,145,148
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Rotation.swift
+  s_4677cab5ae2f49::t_63a3440859096a 78,91-93,100,106-110,431,437,808-809,833-834,856,988-999,1021
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_9cd1f9bc3163a1 185,210,616,868,876,1218-1219
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_b8b8692a4fc851 1539-1541,1855-1856
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Versions.swift
+  s_4677cab5ae2f49::t_cdf2fcf13d8c4b 1-244
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySharingTests.swift
+  s_4677cab5ae2f49::t_61c47b39112cb4 2608
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImageCleanTests.swift
+  s_4677cab5ae2f49::t_0903c8c981aa36 90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a8c18efbdf9db712737140036dc3ed841e9ad40a",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
