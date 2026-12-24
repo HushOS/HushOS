@@ -20,12 +20,16 @@ pub(crate) mod link_note;
 pub(crate) mod links;
 pub(crate) mod look;
 pub(crate) mod made;
+pub(crate) mod past;
+#[cfg(feature = "fixtures")]
+pub(crate) mod past_cases;
 pub(crate) mod photo;
 pub(crate) mod photo_index;
 pub(crate) mod photo_timeline;
 pub(crate) mod replaced;
 pub(crate) mod reports;
 pub(crate) mod reports_v3;
+pub(crate) mod ring;
 pub(crate) mod shares;
 pub(crate) mod shares_v3;
 pub(crate) mod short_text;

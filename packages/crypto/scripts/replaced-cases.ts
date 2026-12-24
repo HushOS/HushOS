@@ -1,5 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { sha256 } from '@noble/hashes/sha2.js';
+import sodium from 'libsodium-wrappers';
+import { historyKeyId, sealHistoryEntry, signHistoryList } from '../src/drive/history';
 import { encode } from '../src/primitives/keys';
 import {
     CAROL,
@@ -7,9 +9,12 @@ import {
     garbage,
     keptDrive,
     keyOf,
+    OWNER,
     type KeptDrive,
     type KeptDriveNode,
 } from '../src/drive/kept-testkit';
+import type { ServedPast } from '../src/drive/replaced-history';
+import { digestOf, lineOf, listOf } from '../src/drive/ring';
 import type {
     ReplacedAnswers,
     ReplacedAsk,
@@ -47,6 +52,22 @@ type Asked = {
 type Expected = { item: KeptDriveNode } & (Asked | { verdict: Verdict });
 const cases: unknown[] = [];
 
+/* Who may close a file's past key, with the keys each has had: Dave's can't be told now. */
+await sodium.ready;
+const pairOf = (who: string) =>
+    sodium.crypto_sign_seed_keypair(
+        sha256(new TextEncoder().encode(`replaced cases: ${who} signs`)),
+    );
+const SIGNERS = [
+    ...[OWNER, CAROL].map((userId) => ({
+        userId,
+        keys: [encode(pairOf(userId).publicKey)],
+        linksLoaded: true,
+    })),
+    { userId: DAVE, unchecked: true },
+];
+const HERE = [OWNER, CAROL, DAVE];
+
 async function add(
     name: string,
     made: (
@@ -81,6 +102,7 @@ async function add(
         },
         ...(input.tries === undefined ? {} : { tries: input.tries }),
         ...(input.changing ? { changing: true } : {}),
+        ...(input.page.items.some(({ past }) => past) ? { signers: SIGNERS, here: HERE } : {}),
         page: {
             ...input.page,
             above: input.page.above.map((item) => ({ ...item, keys: item.keys.map(wrapped) })),
@@ -580,6 +602,374 @@ await add('on a page that is cut, two items', async (drive) => {
             { item: other, verdict: wait('alone') },
         ],
         change: (input) => ({ ...input, page: { ...input.page, cut: true } }),
+    };
+});
+
+/* ---- A file with past keys ---- */
+
+type Past = {
+    /* Whether its entry opens, and what it holds. */
+    entry?: 'lost' | 'no list';
+    by?: string;
+    versions?: ServedPast['versions'];
+};
+type Kept = KeptDriveNode['versions'][number];
+/* A version as the server says whose it is. */
+const signed = (of: Kept, keyId: Uint8Array | null) => ({
+    ...of,
+    plaintextSize: null,
+    signer: CAROL,
+    signature: encode(sha256(new TextEncoder().encode(`${of.id} signed`))),
+    keyId: keyId && encode(keyId),
+});
+/* The key a batch ended: `key`, which the file had at `epoch`, over `under`, closed since the last confirmation. */
+async function closed(
+    drive: KeptDrive,
+    item: KeptDriveNode,
+    { key, epoch, under }: { key: Uint8Array; epoch: number; under: Kept[] },
+    said: Past = {},
+): Promise<ServedPast> {
+    const { workspaceId } = drive.replaced(item);
+    const at = { workspaceId, nodeId: item.id };
+    const keyId = await historyKeyId(key);
+    const lines = await Promise.all(under.map((each) => lineOf(signed(each, null))));
+    const listed = listOf(
+        new Uint8Array(0),
+        lines.map((line) => line!),
+    );
+    const by = said.by ?? CAROL;
+    const { signature, statementDigest } = await signHistoryList(
+        { version: 1, ...at, closes: { key: keyId }, signer: { userId: by, keyVersion: 1 } },
+        under.length,
+        await digestOf(listed),
+        pairOf(by).privateKey,
+    );
+    const entry = {
+        key,
+        list: said.entry === 'no list' ? null : statementDigest,
+        upgrade: null,
+        reserved: null,
+    };
+    return {
+        entries: [
+            {
+                keyId: encode(keyId),
+                keyEnvelope:
+                    said.entry === 'lost'
+                        ? garbage('entry', 168)
+                        : encode(
+                              await sealHistoryEntry(
+                                  { ...at, keyId, keyEpoch: item.keyEpoch },
+                                  item.nowKey,
+                                  entry,
+                              ),
+                          ),
+                keyEpoch: item.keyEpoch,
+                ofEpoch: epoch,
+                waits: true,
+                listed: encode(listed),
+                signerId: by,
+                signerKeyVersion: 1,
+                signature: encode(signature),
+                rest: said.versions ? '' : encode(listed),
+            },
+        ],
+        kept: [],
+        versions: said.versions ?? [],
+    };
+}
+/* A page on which these items have a past, and these versions are earlier ones. */
+const withPast =
+    (pasts: Map<KeptDriveNode, ServedPast>, earlier: readonly Kept[]) =>
+    (input: ReplacedInput): ReplacedInput => ({
+        ...input,
+        page: {
+            ...input.page,
+            items: input.page.items.map((item) => ({
+                ...item,
+                past: [...pasts].find(([{ id }]) => id === item.node.id)?.[1] ?? null,
+                versions: item.versions.map((version) => ({
+                    ...version,
+                    ...(earlier.some(({ id }) => id === version.id)
+                        ? { earlier: true as const }
+                        : {}),
+                })),
+            })),
+        },
+    });
+/*
+ * A file whose first version a change from before past keys sealed again, `first` under `mid`; the next change then
+ * ended that key and left the version under it.
+ */
+async function aPast(drive: KeptDrive, how: { by?: string; second?: string } = {}) {
+    const { folder, item, first } = await aFile(drive);
+    const { key: before } = item;
+    await drive.batch(item, { by: how.by });
+    const mid = { key: item.nowKey, epoch: item.keyEpoch, under: [first] };
+    await drive.batch(item, {
+        by: how.second,
+        versions: { [first.id]: first.contentKeyEnvelope },
+    });
+    return { folder, item, first, before, mid };
+}
+const page = (item: KeptDriveNode, past: ServedPast, earlier: readonly Kept[]) =>
+    withPast(new Map([[item, past]]), earlier);
+
+await add('an earlier version under a past key, sealed there as it was', async (drive) => {
+    const { item, first, mid } = await aPast(drive);
+    return {
+        expected: [{ item, verdict: confirm }],
+        change: page(item, await closed(drive, item, mid), [first]),
+    };
+});
+await add('the same, though a key change marked it as opening with nothing', async (drive) => {
+    const { item, first, mid } = await aPast(drive);
+    first.unopened = true;
+    return {
+        expected: [{ item, verdict: confirm }],
+        change: page(item, await closed(drive, item, mid), [first]),
+    };
+});
+await add('another record that opens there, in an earlier version’s place', async (drive) => {
+    const { item, first } = await aFile(drive);
+    const { key: before } = item;
+    await drive.batch(item);
+    first.contentKeyEnvelope = await drive.record(item, first, keyOf('another file'));
+    const mid = { key: item.nowKey, epoch: item.keyEpoch, under: [first] };
+    await drive.batch(item, { versions: { [first.id]: first.contentKeyEnvelope } });
+    const { id } = first;
+    return {
+        expected: [
+            {
+                item,
+                ask: { versions: [{ id, ...opens }] },
+                keys: { versions: { [id]: before } },
+                settles: [
+                    [{ versions: { [id]: 'present' } }, confirm],
+                    [{ versions: { [id]: 'kept' } }, back({ versions: [id] })],
+                    [{ versions: { [id]: 'signed' } }, wait('fetch')],
+                ],
+            },
+        ],
+        change: page(item, await closed(drive, item, mid), [first]),
+    };
+});
+await add(
+    'an earlier version that opens with none of the keys, past ones among them',
+    async (drive) => {
+        const { item, first, before, mid } = await aPast(drive);
+        const past = await closed(drive, item, { ...mid, under: [] });
+        first.contentKeyEnvelope = garbage('version', 84);
+        const { id } = first;
+        return {
+            expected: [
+                {
+                    item,
+                    ask: { versions: [{ id, ...shut }] },
+                    keys: { versions: { [id]: before } },
+                    settles: [
+                        [{ versions: { [id]: 'signed' } }, back({ versions: [id] })],
+                        [{ versions: { [id]: 'neither' } }, wait('file')],
+                    ],
+                },
+            ],
+            change: page(item, past, [first]),
+        };
+    },
+);
+await add('the same where a past key isn’t here: it may open with that one', async (drive) => {
+    const { item, first, before, mid } = await aPast(drive);
+    // The key it ended was kept, and its own way there isn't on the page.
+    const [own] = item.replaced.keys;
+    item.replaced.keys.push({ ...own!, keyEpoch: mid.epoch, parentId: DAVE });
+    const past = await closed(drive, item, { ...mid, under: [] }, { entry: 'lost' });
+    first.contentKeyEnvelope = garbage('version', 84);
+    const { id } = first;
+    return {
+        expected: [
+            {
+                item,
+                ask: { versions: [{ id, ...unsure }], unsettled: 'key' },
+                keys: { versions: { [id]: before } },
+                settles: [
+                    [{ versions: { [id]: 'signed' } }, wait('fetch')],
+                    [{ versions: { [id]: 'kept' } }, back({ versions: [id] })],
+                    [{ versions: { [id]: 'neither' } }, wait('key')],
+                ],
+            },
+        ],
+        change: page(item, past, [first]),
+    };
+});
+await add('a past key of a file whose folder’s key is out of reach', async (drive) => {
+    const { folder, item, first, before, mid } = await aPast(drive);
+    const { key: outer } = folder;
+    await drive.batch(folder, { key: garbage('folder') });
+    // Sealed after it, under a folder's key nobody else has.
+    await drive.batch(item, { versions: { [first.id]: first.contentKeyEnvelope } });
+    const past = await closed(drive, item, mid);
+    const { id } = first;
+    return {
+        expected: [
+            {
+                item: folder,
+                ask: { key: true, name: name(shut) },
+                keys: { key: outer, name: outer },
+                settles: [[{}, back({ key: true, name: 1 })]],
+            },
+            {
+                item,
+                // The file's own key isn't here, so its past keys can't be compared yet.
+                ask: {
+                    key: true,
+                    name: name(unsure),
+                    versions: [{ id, ...unsure }],
+                    within: folder.id,
+                    unsettled: 'key',
+                },
+                // The first of each that was replaced since it was last confirmed.
+                keys: { key: before, name: before, versions: { [id]: before } },
+                settles: [
+                    [
+                        { versions: { [id]: 'kept' } },
+                        back({ key: true, name: 1, versions: [id], within: folder.id }),
+                    ],
+                    [{ versions: { [id]: 'signed' } }, wait('fetch')],
+                ],
+            },
+        ],
+        change: page(item, past, [first]),
+    };
+});
+const PAST = { past: true } as const;
+await add('a past key’s entry that names no list, and all else as it was', async (drive) => {
+    const { item, first, mid } = await aPast(drive);
+    return {
+        expected: [
+            {
+                item,
+                ask: { past: { by: [CAROL, CAROL] } },
+                keys: {},
+                settles: [[{}, back(PAST)]],
+            },
+        ],
+        change: page(item, await closed(drive, item, mid, { entry: 'no list' }), [first]),
+    };
+});
+await add('the same after two people’s changes: nobody is named', async (drive) => {
+    const { item, first, mid } = await aPast(drive, { second: DAVE });
+    return {
+        expected: [
+            {
+                item,
+                ask: { past: { by: [CAROL, DAVE, CAROL, DAVE] } },
+                keys: {},
+                settles: [[{}, back({ ...PAST, by: null })]],
+            },
+        ],
+        change: page(item, await closed(drive, item, mid, { entry: 'no list' }), [first]),
+    };
+});
+await add('a past key’s entry and the name, both to go back', async (drive) => {
+    const { item, first, mid, before } = await aPast(drive);
+    const past = await closed(drive, item, mid, { entry: 'no list' });
+    item.metadataEnvelope = garbage('name', 296);
+    return {
+        expected: [
+            {
+                item,
+                ask: { name: name(shut), past: { by: [CAROL, CAROL] } },
+                keys: { name: before },
+                settles: [[{}, back({ ...PAST, name: 1 })]],
+            },
+        ],
+        change: page(item, past, [first]),
+    };
+});
+await add('a past key’s entry, while the present version’s file can’t be asked', async (drive) => {
+    const { item, first } = await aFile(drive);
+    const { key } = item;
+    await drive.batch(item);
+    first.contentKeyEnvelope = await drive.record(item, first, keyOf('another file'));
+    const gone = { key: keyOf('one before'), epoch: 1, under: [] };
+    const past = await closed(drive, item, gone, { entry: 'no list' });
+    const { id } = first;
+    return {
+        expected: [
+            {
+                item,
+                ask: { versions: [{ id, ...opens }], past: { by: [CAROL, CAROL] } },
+                keys: { versions: { [id]: key } },
+                settles: [
+                    [{ versions: { [id]: 'unreachable' } }, wait('fetch')],
+                    [{ versions: { [id]: 'present' } }, back(PAST)],
+                    [{ versions: { [id]: 'neither' } }, back(PAST)],
+                    [{ versions: { [id]: 'kept' } }, back({ ...PAST, versions: [id] })],
+                ],
+            },
+        ],
+        change: page(item, past, []),
+    };
+});
+await add('a past key’s entry of something in the Trash', async (drive) => {
+    const { item, first, mid } = await aPast(drive);
+    item.trashedAt = '2026-12-22T00:00:00.000Z';
+    return {
+        expected: [{ item, verdict: wait('trash') }],
+        change: page(item, await closed(drive, item, mid, { entry: 'no list' }), [first]),
+    };
+});
+await add('a past key’s list whose signer can’t be told now', async (drive) => {
+    const { item, first, mid } = await aPast(drive);
+    return {
+        expected: [{ item, verdict: wait('list') }],
+        change: page(item, await closed(drive, item, mid, { by: DAVE }), [first]),
+    };
+});
+await add(
+    'and another version under a key that nobody has: the list is what is said',
+    async (drive) => {
+        const { item, first, mid } = await aPast(drive);
+        const lost = await drive.version(item, 'lost', { key: keyOf('nobody has') });
+        const versions = [signed(first, await historyKeyId(mid.key)), signed(lost, null)];
+        return {
+            expected: [{ item, verdict: wait('list') }],
+            change: page(item, await closed(drive, item, mid, { by: DAVE, versions }), [
+                first,
+                lost,
+            ]),
+        };
+    },
+);
+await add('a version under a key that nobody has, and all else as it was', async (drive) => {
+    const { item, first, mid } = await aPast(drive);
+    const lost = await drive.version(item, 'lost', { key: keyOf('nobody has') });
+    const versions = [signed(first, await historyKeyId(mid.key)), signed(lost, null)];
+    return {
+        expected: [{ item, verdict: wait('unnamed') }],
+        change: page(item, await closed(drive, item, mid, { versions }), [first, lost]),
+    };
+});
+await add('and the name to go back: that one does, and what waits is still said', async (drive) => {
+    const { item, first, mid, before } = await aPast(drive);
+    const lost = await drive.version(item, 'lost', { key: keyOf('nobody has') });
+    const versions = [signed(first, await historyKeyId(mid.key)), signed(lost, null)];
+    const past = await closed(drive, item, mid, { versions });
+    item.metadataEnvelope = await drive.named(item.id, item.nowKey, 1, 'Something else');
+    return {
+        expected: [
+            {
+                item,
+                ask: { name: name(opens), unsettled: 'unnamed' },
+                keys: { name: before },
+                settles: [
+                    [{ name: { attested: true, holds: true } }, wait('unnamed')],
+                    [{ name: { attested: false, holds: false } }, wait('unnamed')],
+                    [{ name: { attested: false, holds: true } }, back({ name: 1 })],
+                ],
+            },
+        ],
+        change: page(item, past, [first, lost]),
     };
 });
 

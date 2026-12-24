@@ -150,6 +150,7 @@ fn gather(index: usize) -> AreaRotation {
             name_before: None,
             parts: None,
             change_seq: None,
+            history: None,
         },
         change_seq: CHANGE_SEQS[index],
         documents,

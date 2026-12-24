@@ -17,8 +17,8 @@ use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
-const KEY_ID_BYTES: usize = 16;
-const LISTED_BYTES: usize = 32;
+pub(crate) const KEY_ID_BYTES: usize = 16;
+pub(crate) const LISTED_BYTES: usize = 32;
 const KEY_ID_LABEL: &[u8] = b"hushos/drive/key-id/v1\0";
 const NONE: [u8; LISTED_BYTES] = [0; LISTED_BYTES];
 const DAMAGED: &str = "This encrypted envelope is damaged.";
@@ -33,6 +33,16 @@ fn known(version: u32) -> CoreResult<u32> {
 }
 
 /// What names a file's key: two keys at one epoch, after a move, have two names.
+/// A saved version says with it which key it is under.
+///
+/// ```
+/// use hushos_core::*;
+/// let key = random_bytes(32)?;
+/// assert_eq!(history_key_id(key.clone().into())?.len(), 16);
+/// assert_ne!(history_key_id(key.into())?, history_key_id(random_bytes(32)?.into())?);
+/// # Ok::<(), hushos_core::CoreError>(())
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn history_key_id(key: SecretBytes) -> CoreResult<Vec<u8>> {
     key_id_of(&key)
 }
@@ -182,6 +192,42 @@ pub fn history_checked_list(
 ) -> Option<Vec<u8>> {
     let statement = statement(&list, versions_on(&listed).ok()?, &Sha256::digest(&listed)).ok()?;
     verify(&signing_public_key, &statement, &signature).then(|| Sha256::digest(&statement).to_vec())
+}
+
+/// Whose keys may have signed a list: all that somebody who may has had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListSigner {
+    /// `links_loaded` false says that one of theirs may be missing here.
+    Known { keys: Vec<Vec<u8>>, links_loaded: bool },
+    /// It can't be told now.
+    Unchecked,
+    /// They may not sign one.
+    Nobody,
+}
+
+/* What a list says, by whoever may sign it. */
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ListHeld {
+    /* It holds: the digest of its statement, which an entry names. */
+    By(Vec<u8>),
+    Unchecked,
+    No,
+}
+
+/* history_checked_list by whoever may sign it. */
+pub(crate) fn list_by(list: &HistoryList, listed: &[u8], signature: &[u8], signer: &ListSigner) -> ListHeld {
+    let (keys, links_loaded) = match signer {
+        ListSigner::Nobody => return ListHeld::No,
+        ListSigner::Unchecked => return ListHeld::Unchecked,
+        ListSigner::Known { keys, links_loaded } => (keys, *links_loaded),
+    };
+    let checked =
+        |key: &Vec<u8>| history_checked_list(list.clone(), listed.to_vec(), signature.to_vec(), key.clone());
+    match keys.iter().find_map(checked) {
+        Some(digest) => ListHeld::By(digest),
+        None if links_loaded => ListHeld::No,
+        None => ListHeld::Unchecked,
+    }
 }
 
 /// Where an entry belongs: the past key's name, and the present key's epoch.
