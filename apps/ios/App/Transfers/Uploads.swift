@@ -167,9 +167,12 @@ private struct UploadFlow: ViewModifier {
         guard !pages.isEmpty else { return }
         let ticket = store.begin(.upload, pages.count == 1 ? "Scan, 1 page" : "Scan, \(pages.count) pages")
         store.markWaiting(ticket)
+        // Nowhere else yet, and a sign-out says so.
+        store.making(1)
         let session = store.queueSession
         let place = placeNow()
         Task {
+            defer { store.making(-1) }
             let file = await Task.detached(priority: .userInitiated) { ScannedPDF.write(pages) }.value
             let picked = await place?.value
             store.dismiss(ticket)

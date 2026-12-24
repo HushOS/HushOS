@@ -410,7 +410,7 @@ object TransferQueue {
                     sessionCurrent(context, info.tags).also { here ->
                         if (here && !records.has(info.id.toString()) && !landed.has(info.id.toString()) && !obsolete(context, info))
                             // Sent on from a row still here: that one has all its Retry needs, where a job that broke off says nothing.
-                            records.record(records.all().firstOrNull { AFTER + it.id in info.tags }?.endedWith(info) ?: FailedTransfer.fromWork(info, nameOf(info)))
+                            records.record(records.all().firstOrNull { AFTER + it.id in info.tags }?.endedWith(info) ?: fromCopy(FailedTransfer.fromWork(info, nameOf(info))))
                     }
                 }
             }.onFailure { android.util.Log.w("HushOS", "a failed transfer wasn't listed: ${it.javaClass.name}") }.getOrNull().let { if (it != true) said = false }
@@ -419,6 +419,14 @@ object TransferQueue {
         runCatching { Reservations.whileAccount(generation) { records.forgetWhere { row -> infos.any { takesOver(it, row) } } } }
             .onFailure { android.util.Log.w("HushOS", "a retried transfer stayed listed: ${it.javaClass.name}") }
         return said
+    }
+
+    /* The row of a job that broke off and said nothing: where its copy was going, by the note beside that. Throws while that can't be read. */
+    private fun fromCopy(row: FailedTransfer): FailedTransfer {
+        if (row.copyKey == null || row.folder != null) return row
+        val note = row.file?.let { WaitingCopies.note(File(it).parentFile!!) } ?: return row
+        return row.copy(mime = row.mime ?: note.mime, folder = note.folder, replacing = note.replacing, family = note.family?.groupId ?: row.family,
+            familyWorkspace = note.family?.workspaceId ?: row.familyWorkspace)
     }
 
     /*
@@ -440,10 +448,13 @@ object TransferQueue {
     /* The failed jobs whose work a Retry took on in this process: a list of WorkManager's from before that makes no row of them again. */
     private val sentOn: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
-    /* Whether a later job took over what this failed one was to send (its Retry carries its ledger key, or its slot): that job's row says how it went. */
+    /*
+     * Whether a later job took over what this failed one was to send (its Retry carries its ledger key, or its slot): that job's
+     * row says how it went. However it ended, cancelled too, where it was sent on from this very one.
+     */
     private fun sentAgain(info: WorkInfo, infos: List<WorkInfo>, records: FailedTransfers): Boolean {
         val same = info.tags.filter { it.startsWith("ledger:") || it.startsWith(WriteBacks.SLOT) }
-        return infos.any {
+        return infos.any { AFTER + info.id in it.tags } || infos.any {
             it.id != info.id && it.state != WorkInfo.State.CANCELLED && it.tags.any(same::contains) &&
                 // The one it was itself sent on from isn't a later one, its row still there or not.
                 (it.state != WorkInfo.State.FAILED || AFTER + it.id !in info.tags && records.has(it.id.toString()))

@@ -191,6 +191,41 @@ class UploadWorkerTest {
     }
 
     /*
+     * What waited has its new job and no row any more, and that job breaks off without a word. Fails if its row doesn't know
+     * where the copy was going, so that Retry has nothing to send.
+     */
+    @Test
+    fun aJobThatBrokeOffAfterItsRowWentCanBeSentAgain() {
+        val family = TransferQueue.Family(this.family.groupId, this.family.workspaceId)
+        for (to in listOf(null, family)) {
+            val row = waitingForTheUpdate(1).single()
+            val request = TransferQueue.uploadRequest(UUID.randomUUID(), File(row.file!!), null, row.folder!!, "n-old", to, ledger = row.ledgerKey, session = TransferQueue.accountTag(Shared.session(app)!!), after = row.id)
+            WaitingCopies.write(File(row.file!!).parentFile!!, WaitingCopies.Note(null, row.name, File(row.file!!).length(), "text/plain", row.folder, "n-old", to))
+            FailedTransfers.of(app).forget(row.id)
+            TransferQueue.recordUnrecordedFailures(app, listOf(WorkInfo(request.id, WorkInfo.State.FAILED, request.tags)), emptySet(), Reservations.generation) { row.name }
+            val now = FailedTransfers.of(app).all().single()
+            assertEquals(listOf(request.id.toString(), row.folder, "n-old", "text/plain", to?.groupId, to?.workspaceId),
+                listOf(now.id, now.folder, now.replacing, now.mime, now.family, now.familyWorkspace))
+            assertFalse(now.waits)
+            assertTrue(TransferQueue.retryUpload(now) { _, ledger -> assertEquals(row.ledgerKey, ledger) })
+            FailedTransfers.of(app).forget(now.id)
+        }
+    }
+
+    /* The next start: WorkManager still lists both jobs. Fails if the first one's row is made anew, to go again at the next look, over and over. */
+    @Test
+    fun aFileWhoseNewJobWasCancelledGetsNoRowAgain() {
+        val row = waitingForTheUpdate(1).single()
+        val account = TransferQueue.accountTag(Shared.session(app)!!)
+        val next = TransferQueue.uploadRequest(UUID.randomUUID(), File(row.file!!), row.mime, row.folder!!, null, ledger = row.ledgerKey, session = account, after = row.id)
+        FailedTransfers.of(app).forget(row.id)
+        assertTrue(File(row.file!!).delete())
+        val first = WorkInfo(UUID.fromString(row.id), WorkInfo.State.FAILED, setOf("ledger:${row.id}", "file:${row.file}", account))
+        TransferQueue.recordUnrecordedFailures(app, listOf(first, WorkInfo(next.id, WorkInfo.State.CANCELLED, next.tags)), emptySet(), Reservations.generation) { row.name }
+        assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
+    }
+
+    /*
      * The same, looked at by the app's next start before anything else wrote a row (`goOn`). Fails if the file goes out again
      * after the job it went on in was cancelled.
      */

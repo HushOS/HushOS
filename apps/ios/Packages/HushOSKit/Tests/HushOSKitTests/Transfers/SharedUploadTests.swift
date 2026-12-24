@@ -69,9 +69,124 @@ struct SharedUploadTests {
     @Test func aStopBeforeTheServersAnswerLeavesItOpen() throws {
         let file = note(anna).keep(try picked("scan"), video: nil, in: root).file
         #expect(!SharedUpload.isUnsure(file))
-        SharedUpload.asking(file)
+        try SharedUpload.asking(file)
         #expect(SharedUpload.isUnsure(try #require(SharedUpload.kept(of: anna, in: root).first?.file)))
         SharedUpload.answered(file)
         #expect(!SharedUpload.isUnsure(file), "an upload the server refused was said to be there, maybe")
+    }
+
+    /* A phone too full for one half: the note would have named two, and the next start found one, gone up without the other. */
+    @Test(arguments: [true, false]) func aLivePhotoMovesWholeOrStaysWhereItIs(pictureMissing: Bool) throws {
+        let (picture, video) = (try picked("picture"), try picked("video"))
+        try files.removeItem(at: pictureMissing ? picture : video)
+        let kept = note(anna, live: true).keep(picture, video: video, in: root)
+        #expect(kept.file == picture && kept.video == video)
+        #expect(files.fileExists(atPath: (pictureMissing ? video : picture).path), "the half that could be moved is gone from where it was")
+        #expect(try files.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
+
+    /* The sign-out question. Fails if a note that is there and says nothing is taken for no file. */
+    @Test(arguments: ["shared.json", "handoff.json"]) func anUnreadNoteIsNotNothingToLose(_ name: String) throws {
+        let folder = note(anna).keep(try picked("scan"), video: nil, in: root).file.deletingLastPathComponent()
+        #expect(ShareHandoff.unsent(of: anna, queued: [], in: root) == 0, "the store counts these itself")
+        let damaged = folder.appendingPathComponent(name)
+        try Data("{".utf8).write(to: damaged)
+        #expect(ShareHandoff.unsent(of: anna, queued: [], in: root) == nil)
+        try files.setAttributes([.posixPermissions: 0o000], ofItemAtPath: damaged.path)
+        #expect(ShareHandoff.unsent(of: anna, queued: [], in: root) == nil)
+    }
+}
+
+extension OnFakeDrive {
+    /* Those uploads on their way: where they go, what they go over, and what is still on the phone at each step. */
+    @Suite(.serialized) struct SharedUploadSendTests {
+        private let fixtures = AttributesTests()
+        private let root = FileManager.default.temporaryDirectory.appendingPathComponent("shared-send-\(UUID().uuidString)", isDirectory: true)
+
+        private func kept(in folder: String, of drive: String, over replaced: SharedUpload.Replaced? = nil, live: Bool = false) throws -> (file: URL, video: URL?) {
+            let owner = AccountOwner(userId: "anna", origin: "https://drive.test"), halves = PhotoHalf.both()
+            let note = SharedUpload(owner: owner, folderId: folder, workspaceId: drive, file: .init(name: "Scan.pdf", mime: nil, replaced: replaced, half: live ? halves.picture : nil),
+                                    video: live ? .init(name: "Scan.mov", mime: nil, replaced: nil, half: halves.video) : nil, videoLeft: false)
+            return note.keep(try fixtures.file(), video: live ? try fixtures.file() : nil, in: root)
+        }
+
+        /* A folder of Sam's with the id of one of this person's own, opened here. */
+        private func hold(_ id: String, of sam: String, in vault: Vault) async throws {
+            let key = try randomBytes(length: 32), parent = UUID().uuidString.lowercased()
+            let metadata = NodeMetadata(name: "Trips", mime: nil, size: nil, modified: nil, attributes: [:])
+            let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: sam, nodeId: id, metadataVersion: 1), nodeKey: key, metadata: metadata)
+            let wrapped = try nodeWrap(ctx: NodeKeyContext(workspaceId: sam, nodeId: id, parentId: parent, parentKeyEpoch: 1, keyEpoch: 1), parentKey: try randomBytes(length: 32), nodeKey: key)
+            _ = try await vault.adopt(NodeView(id: id, workspaceId: sam, parentId: parent, kind: "folder", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: base64urlEncode(bytes: wrapped),
+                                               metadataVersion: 1, metadataEnvelope: base64urlEncode(bytes: sealed), currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil),
+                                      nodeKey: key, metadata: metadata, in: sam)
+        }
+
+        /* Fails if a file for Sam's folder goes to this person's own of the same id, whether Sam's is open here or not. */
+        @Test(arguments: [true, false]) func aFileGoesToTheDriveItWasPickedForAndNoOther(open: Bool) async throws {
+            let server = try FakeDrive(), vault = try await fixtures.readyVault(server), sam = UUID().uuidString.lowercased()
+            if open { try await hold(server.b, of: sam, in: vault) }
+            var asked: [String] = []
+            server.intercept = { method, path, body in
+                if method == "POST" {
+                    asked += path + [body["workspaceId"] as? String ?? ""]
+                    return (500, ["message": "No."])
+                }
+                // Only Sam's drive could tell, and it doesn't here.
+                return open ? nil : (404, ["code": "not-found", "message": "Folder not found."])
+            }
+            let file = try kept(in: server.b, of: sam).file
+            await #expect(throws: DriveAPIError.self) { try await vault.uploadKept(file, name: "Scan.pdf", mime: nil, in: server.b, of: sam, over: nil) }
+            #expect(server.begins.isEmpty && !asked.contains(server.workspace) && asked.contains(sam) == open)
+            #expect(FileManager.default.fileExists(atPath: file.path))
+        }
+
+        /* Fails if Retry writes over a file that was moved to another folder, seen there by this phone or not, or over a newer one. */
+        @Test(arguments: ["moved", "moved, seen there", "newer", "neither"]) func onlyTheFileThePersonSawInThatFolderIsReplaced(_ what: String) async throws {
+            let server = try FakeDrive(), vault = try await fixtures.readyVault(server)
+            let version = try #require(await vault.item(server.g)?.node.currentVersion?.id)
+            let file = try kept(in: server.b, of: server.workspace, over: .init(id: server.g, versionId: version)).file
+            if what.hasPrefix("moved") { try server.movedElsewhere(server.g, to: server.a) }
+            if what == "moved, seen there" { _ = try await vault.listChildren(of: server.a) }
+            if what == "newer" { _ = try server.savedElsewhere(server.g) }
+            var begun = 0
+            server.intercept = { method, path, _ in
+                if method == "POST", path.last == "uploads" { begun += 1 }
+                return nil
+            }
+            func send() async throws { try await vault.uploadKept(file, name: "Scan.pdf", mime: nil, in: server.b, of: server.workspace, over: .init(id: server.g, versionId: version)) }
+            if what == "neither" { try await send() } else { await #expect(throws: DriveAPIError.self) { try await send() } }
+            #expect(begun == (what == "neither" ? 1 : 0))
+            #expect(FileManager.default.fileExists(atPath: file.path) == (what != "neither"))
+        }
+
+        /* The app stops while the video lands: the next start may find the video alone, or the picture would be there twice. */
+        @Test func aPicturesFileIsGoneBeforeItsVideoLands() async throws {
+            let server = try FakeDrive(), vault = try await fixtures.readyVault(server)
+            let live = try kept(in: server.b, of: server.workspace, live: true), video = try #require(live.video)
+            var left: [[Bool]] = []
+            server.intercept = { method, path, _ in
+                if method == "POST", path.last == "complete" { left.append([live.file, video].map { FileManager.default.fileExists(atPath: $0.path) }) }
+                return nil
+            }
+            let folder = server.b, drive = server.workspace, halves = PhotoHalf.both()
+            _ = try await LivePhoto.send { ready in
+                try await vault.uploadKept(live.file, name: "Scan.pdf", mime: nil, in: folder, of: drive, over: nil, half: halves.picture, ready: ready)
+            } video: { ready in
+                try await vault.uploadKept(video, name: "Scan.mov", mime: nil, in: folder, of: drive, over: nil, half: halves.video, ready: ready)
+            }
+            #expect(left == [[true, true], [false, true]])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+        }
+
+        /* A phone that can't note that the server was asked: asked all the same, a stop before the answer would let Retry make it two. */
+        @Test func theServerIsNotAskedWithoutTheMark() async throws {
+            let server = try FakeDrive(), vault = try await fixtures.readyVault(server)
+            let file = try kept(in: server.b, of: server.workspace).file, folder = file.deletingLastPathComponent()
+            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+            await #expect(throws: (any Error).self) { try await vault.uploadKept(file, name: "Scan.pdf", mime: nil, in: server.b, of: server.workspace, over: nil) }
+            #expect(server.completed.isEmpty && server.aborted.count == 1)
+            #expect(FileManager.default.fileExists(atPath: file.path) && !SharedUpload.isUnsure(file))
+        }
     }
 }

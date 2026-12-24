@@ -741,29 +741,44 @@ final class DriveStore {
         let url: URL
         let name: String
         let mime: String?
+        /* Its folder, with the drive that is in, and the file it goes over: as noted when it was picked. */
         let folder: String
-        var replacing: Opened?
+        let workspaceId: String?
+        let replaced: SharedUpload.Replaced?
         /* Which half of a Live Photo it is, and for the picture its video, which goes with it, or that it was left behind. */
         var half: PhotoHalf?
-        var video: (file: BackgroundTransfers.Sent, half: PhotoHalf)?
+        var video: (url: URL, file: SharedUpload.File)?
         var videoLeft = false
-        /* Found again after a stop: the folder's drive, and what it goes over as noted then (`SharedUpload`). */
-        var found: (workspaceId: String?, replaced: SharedUpload.Replaced?, videoReplaced: SharedUpload.Replaced?)?
 
-        var copies: [URL] { [url] + [video?.file.url].compactMap { $0 } }
+        var copies: [URL] { [url] + [video?.url].compactMap { $0 } }
         /* The video as an upload of its own, which is all that is left to send once the picture is there. */
-        var videoAlone: PendingUpload? {
-            video.map {
-                PendingUpload(url: $0.file.url, name: $0.file.name, mime: $0.file.mime, folder: folder, replacing: $0.file.replacing, half: $0.half,
-                              found: found.map { ($0.workspaceId, $0.videoReplaced, nil) })
+        var videoAlone: PendingUpload? { video.map { PendingUpload($0.file, at: $0.url, of: folder, in: workspaceId) } }
+
+        private init(_ file: SharedUpload.File, at url: URL, of folder: String, in workspaceId: String?) {
+            (self.url, name, mime, self.folder, self.workspaceId, replaced, half) = (url, file.name, file.mime, folder, workspaceId, file.replaced, file.half)
+        }
+
+        /* What `note` says of the files that are here: its video alone once the picture is there, nil with neither. */
+        init?(_ note: SharedUpload, file: URL?, video: URL?) {
+            let clip = note.video.flatMap { said in video.map { (url: $0, file: said) } }
+            guard let file else {
+                guard let clip else { return nil }
+                self.init(clip.file, at: clip.url, of: note.folderId, in: note.workspaceId)
+                return
             }
+            self.init(note.file, at: file, of: note.folderId, in: note.workspaceId)
+            (self.video, videoLeft) = (clip, note.videoLeft)
+            if clip == nil { half = nil }
         }
     }
     private var pendingUploads: [UUID: PendingUpload] = [:]
     /* Those whose turn hasn't come (`upload` sends one after another). */
     private var unbegun: [URL: PendingUpload] = [:]
+    /* Files picked or scanned that neither the queue nor `unbegun` has yet: a scan being made into its PDF, one whose folder is still asked about. */
+    private(set) var onTheirWay = 0
     /* How many files are going up from here, or wait for Retry. */
-    var unsentHere: Int { (Array(pendingUploads.values) + Array(unbegun.values)).reduce(0) { $0 + $1.copies.count } }
+    var unsentHere: Int { (Array(pendingUploads.values) + Array(unbegun.values)).reduce(onTheirWay) { $0 + $1.copies.count } }
+    func making(_ count: Int) { onTheirWay += count }
 
     /*
      * Files for somebody's share, put where they outlast this process (`SharedUpload`) before the first of them is sent, and
@@ -780,8 +795,7 @@ final class DriveStore {
             let kept = note.keep(item.file.url, video: item.file.video)
             let moved = Outgoing(file: StagedFile(url: kept.file, name: item.file.name, type: item.file.type, video: kept.video, videoLeft: item.file.videoLeft),
                                  name: item.name, replacing: item.replacing, replacingVideo: item.replacingVideo)
-            unbegun[kept.file] = PendingUpload(url: kept.file, name: item.name, mime: note.file.mime, folder: folder, replacing: item.replacing, half: halves?.picture,
-                                               video: moved.video.flatMap { video in halves.map { (video, $0.video) } }, videoLeft: item.file.videoLeft)
+            unbegun[kept.file] = PendingUpload(note, file: kept.file, video: kept.video)
             return moved
         }
     }
@@ -789,20 +803,7 @@ final class DriveStore {
     /* What a stop left of them: each its row, and Retry. */
     private func findUnsent() {
         for kept in SharedUpload.kept(of: account) {
-            let note = kept.note
-            let video: (file: BackgroundTransfers.Sent, half: PhotoHalf)? = note.video.flatMap { video in
-                guard let url = kept.video, let half = video.half else { return nil }
-                return (.init(url: url, name: video.name, mime: video.mime), half)
-            }
-            let whole = kept.file.map {
-                PendingUpload(url: $0, name: note.file.name, mime: note.file.mime, folder: note.folderId, half: video == nil ? nil : note.file.half,
-                              video: video, videoLeft: note.videoLeft, found: (note.workspaceId, note.file.replaced, note.video?.replaced))
-            }
-            // Its picture is there, and only the video is left.
-            let alone = video.map {
-                PendingUpload(url: $0.file.url, name: $0.file.name, mime: $0.file.mime, folder: note.folderId, half: $0.half, found: (note.workspaceId, note.video?.replaced, nil))
-            }
-            guard let upload = whole ?? alone else { continue }
+            guard let upload = PendingUpload(kept.note, file: kept.file, video: kept.video) else { continue }
             let ticket = beginSending(upload)
             pendingUploads[ticket] = upload
             finish(ticket, failed: true, message: upload.copies.contains(where: SharedUpload.isUnsure) ? ErrorWords.say(UploadSetback.unsureWords) : nil)
@@ -889,24 +890,11 @@ final class DriveStore {
     }
 
     private func send(_ upload: PendingUpload, _ ticket: UUID, _ thumbnail: Data?, ready: LivePhoto.Ready? = nil) async throws {
-        do {
-            var replacing = upload.replacing
-            if let found = upload.found {
-                // Its share isn't open yet after a start.
-                if await vault.item(upload.folder) == nil { await refreshMounts() }
-                replacing = try await vault.reopen(upload.folder, in: found.workspaceId, over: found.replaced)
-            }
-            _ = try await vault.upload(
-                fileURL: upload.url, name: upload.name, mime: upload.mime, in: upload.folder, replacing: replacing,
-                thumbnail: thumbnail, half: upload.half, progress: { fraction in Task { @MainActor in self.progress(ticket, fraction) } },
-                ready: { [url = upload.url] in
-                    try await ready?()
-                    SharedUpload.asking(url)
-                }
-            )
-        } catch is UploadLanded {
-            // On the server; only its row couldn't be looked up. Done, never a failure offering to send it again.
-        }
+        // Its share isn't open yet after a start. By its own drive: another may have a folder of the same id.
+        let held = if let drive = upload.workspaceId { await vault.item(NodeRef(workspaceId: drive, nodeId: upload.folder)) } else { await vault.item(upload.folder) }
+        if held == nil { await refreshMounts() }
+        try await vault.uploadKept(upload.url, name: upload.name, mime: upload.mime, in: upload.folder, of: upload.workspaceId, over: upload.replaced, thumbnail: thumbnail,
+                                   half: upload.half, progress: { fraction in Task { @MainActor in self.progress(ticket, fraction) } }, ready: ready)
     }
 
     /* An upload's end, on its row: its file goes, or stays for Retry. A video that can never be sent only counts, its picture being there. */
@@ -3786,9 +3774,13 @@ final class DriveStore {
      */
     func upload(_ picks: [Outgoing], to folder: String, picked: UploadPlace? = nil, in session: QueueSession) async {
         var items = picks, kept = false
+        // Told by a sign-out as well, until something else here counts them.
+        var left = picks.reduce(0) { $0 + $1.file.copies.count }
+        onTheirWay += left
+        func placed(_ count: Int) { (left, onTheirWay) = (left - count, onTheirWay - count) }
         holdBackground()
         // Those sent into somebody's share, all at once; the queue says its own.
-        defer { releaseBackground(); BackgroundTransfers.shared.sayLeftVideos() }
+        defer { placed(left); releaseBackground(); BackgroundTransfers.shared.sayLeftVideos() }
         for at in picks.indices {
             let item = items[at]
             // The files still to go, listed only when they don't: this runs for every one of them.
@@ -3802,6 +3794,8 @@ final class DriveStore {
                 // Closed meanwhile: what it would say now is only what's left of the session.
                 place = closed ? picked ?? now : now
             }
+            // Taken now by the queue, or by this store with all the rest; none waits in between.
+            defer { placed(min(left, item.file.copies.count)) }
             switch place ?? .shared {
             // A family folder's uploads go through the queue too: sealed with the area ledger's keys, and a key change
             // the folder hasn't reached yet is waited out there ("Finishing a key change…"), not failed.
@@ -3826,6 +3820,7 @@ final class DriveStore {
                     guard session.stands else { _ = session.keeps(rest()); return }
                     if closed { return sayStopped(dropping: rest(), in: session) }
                     items.replaceSubrange(at..., with: keepHere(items[at...], in: folder, workspaceId: workspaceId))
+                    placed(left)
                     kept = true
                 }
                 guard let upload = unbegun.removeValue(forKey: items[at].file.url) else { return sayStopped(dropping: rest(), in: session) }

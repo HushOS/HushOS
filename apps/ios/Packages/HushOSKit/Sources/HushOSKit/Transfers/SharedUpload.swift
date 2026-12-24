@@ -45,23 +45,33 @@ public struct SharedUpload: Codable, Sendable, Equatable {
 
     /*
      * Its files put where they last, before anything of it is sent. The note first: moving them takes no room then, and none lies
-     * there without one. What the disk doesn't take stays where it was and goes from there.
+     * there without one. What the disk doesn't take stays where it was and goes from there, the two halves of a Live Photo together.
      */
     public func keep(_ file: URL, video: URL?, in root: URL = ShareHandoff.transfers) -> (file: URL, video: URL?) {
         let folder = Unbacked.folder(root).appendingPathComponent(UUID().uuidString, isDirectory: true)
-        func move(_ from: URL, _ to: URL) -> URL {
-            guard (try? FileManager.default.moveItem(at: from, to: to)) != nil else { return from }
-            Unbacked.protectFile(to)
-            return to
-        }
+        let to = (file: QueuedFile.url(in: folder), video: video.map { _ in folder.appendingPathComponent(Self.videoName) })
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try JSONEncoder().encode(self).write(to: folder.appendingPathComponent(Self.note), options: .atomic)
+            if let video, let there = to.video { try FileManager.default.moveItem(at: video, to: there) }
+            do { try FileManager.default.moveItem(at: file, to: to.file) } catch {
+                if let video, let there = to.video { try FileManager.default.moveItem(at: there, to: video) }
+                throw error
+            }
         } catch {
-            try? FileManager.default.removeItem(at: folder)
-            return (file, video)
+            // One that couldn't go back is where it is, and its note with it.
+            guard let there = to.video, FileManager.default.fileExists(atPath: there.path) else {
+                try? FileManager.default.removeItem(at: folder)
+                return (file, video)
+            }
+            return (file, there)
         }
-        return (move(file, QueuedFile.url(in: folder)), video.map { move($0, folder.appendingPathComponent(Self.videoName)) })
+        for moved in [to.file, to.video].compactMap({ $0 }) { Unbacked.protectFile(moved) }
+        return to
+    }
+
+    private static func holdsFile(_ folder: URL) -> Bool {
+        [QueuedFile.url(in: folder), folder.appendingPathComponent(videoName)].contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     /* Those of `owner` a stop left, the oldest first; another account's, and a note whose files are gone, go. */
@@ -85,13 +95,15 @@ public struct SharedUpload: Codable, Sendable, Equatable {
         let files = FileManager.default, folder = file.deletingLastPathComponent()
         try? files.removeItem(at: file)
         answered(file)
-        guard files.fileExists(atPath: folder.appendingPathComponent(note).path),
-              ![QueuedFile.url(in: folder), folder.appendingPathComponent(videoName)].contains(where: { files.fileExists(atPath: $0.path) }) else { return }
+        guard files.fileExists(atPath: folder.appendingPathComponent(note).path), !holdsFile(folder) else { return }
         try? files.removeItem(at: folder)
     }
 
-    /* The server is about to be asked to put it there. Only its answer says whether it did: a stop before that leaves it open (`UploadSetback.unsure`). */
-    public static func asking(_ file: URL) { if isKept(file) { try? Data().write(to: asked(file)) } }
+    /*
+     * The server is about to be asked to put it there. Only its answer says whether it did: a stop before that leaves it open
+     * (`UploadSetback.unsure`). Throws where the phone can't note it, and then it isn't asked.
+     */
+    public static func asking(_ file: URL) throws { if isKept(file) { try Data().write(to: asked(file)) } }
     public static func answered(_ file: URL) { if isKept(file) { try? FileManager.default.removeItem(at: asked(file)) } }
     public static func isUnsure(_ file: URL) -> Bool { isKept(file) && FileManager.default.fileExists(atPath: asked(file).path) }
 
@@ -101,16 +113,38 @@ public struct SharedUpload: Codable, Sendable, Equatable {
 
 extension Vault {
     /*
-     * What a kept upload needs before it goes again, after a start that opened nothing of its share: its folder opened, and the
-     * file it goes over, still at the version the person saw.
+     * Sends one, for the first time or again: into the very folder it was picked for, in its own drive (`drive`; nil where that
+     * couldn't be told), over the file it was to replace while that is still in this folder at the version the person saw. Its
+     * file goes the moment it is there: a Live Photo's picture before its video lands, or a stop between the two sends it twice.
      */
-    public func reopen(_ folderId: String, in given: String?, over replaced: SharedUpload.Replaced?) async throws -> Opened? {
+    public func uploadKept(_ file: URL, name: String, mime: String?, in folderId: String, of drive: String?, over replaced: SharedUpload.Replaced?,
+                           thumbnail: Data? = nil, half: PhotoHalf? = nil, progress: @Sendable (Double) -> Void = { _ in }, ready: LivePhoto.Ready? = nil) async throws {
+        let (folder, replacing) = try await reopen(folderId, in: drive, over: replaced)
+        do {
+            _ = try await upload(source: .file(file), name: name, mime: mime, in: folderId, replacing: replacing, thumbnail: thumbnail, signing: (.own, .own),
+                                 attributes: [:], half: half, moveOf: nil, ready: {
+                try await ready?()
+                try SharedUpload.asking(file)
+            }, progress: progress, held: folder)
+        } catch is UploadLanded {
+            // On the server; only its row couldn't be looked up. Done, never a failure offering to send it again.
+        }
+        SharedUpload.drop(file)
+    }
+
+    /* Its folder, opened where a start opened nothing of its share yet, and the file it goes over. */
+    private func reopen(_ folderId: String, in drive: String?, over replaced: SharedUpload.Replaced?) async throws -> (NodeRef, Opened?) {
         let workspaceId: String
-        if let given { workspaceId = given } else { workspaceId = try await self.workspaceId(of: folderId) }
-        if item(NodeRef(workspaceId: workspaceId, nodeId: folderId)) == nil || replaced != nil { _ = try await openListing(of: folderId, in: workspaceId) }
-        guard let replaced else { return nil }
-        guard let now = item(NodeRef(workspaceId: workspaceId, nodeId: replaced.id)) else { throw DriveAPIError.server(404, "This item no longer exists.") }
+        if let drive { workspaceId = drive } else { workspaceId = try await self.workspaceId(of: folderId) }
+        let folder = NodeRef(workspaceId: workspaceId, nodeId: folderId)
+        let listed = item(folder) == nil || replaced != nil ? try await openListing(of: folderId, in: workspaceId).listing.children : []
+        guard item(folder) != nil else { throw DriveAPIError.server(404, "This folder no longer exists.") }
+        guard let replaced else { return (folder, nil) }
+        // By this listing: the row held may be of the folder the file was moved to since.
+        guard listed.contains(where: { $0.id == replaced.id }), let now = item(NodeRef(workspaceId: workspaceId, nodeId: replaced.id)) else {
+            throw DriveAPIError.server(404, "This item no longer exists.")
+        }
         guard now.node.currentVersion?.id == replaced.versionId else { throw DriveAPIError.server(409, KeyChangeWait.versionMoved) }
-        return now
+        return (folder, now)
     }
 }

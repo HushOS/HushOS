@@ -399,15 +399,28 @@ object WriteBacks {
 
     /*
      * How many files have a save that isn't uploaded: pending in their slot, or closed and not kept there, or named by a row (one
-     * rescued, or found never closed). Not one still open in the other app.
+     * rescued, or found never closed). Not one still open in the other app. Throws where a slot's save can't be told from one
+     * that is over.
      */
     internal fun unsent(context: Context): Int {
-        val slots = listedIn(File(context.filesDir, "queue")).filter { dir -> isSlot(dir.name) && hasPending(dir, dir.name) }.map { it.name }
+        val slots = listedIn(File(context.filesDir, "queue")).filter { dir -> isSlot(dir.name) && holdsSave(dir) }.map { it.name }
         val listed = FailedTransfers.of(context).stored().mapNotNull { row -> row.file.takeIf { row.stage != null } }.toSet()
         val edits = File(context.filesDir, EDITS).walkTopDown().onFail { _, error -> throw error }
             .filter { it.isFile && (it.name.endsWith(".closed") || ASIDE.matches(it.name) || RESCUED.matches(it.name) || it.path in listed) }
             .map { edit -> runCatching { decodeTarget(sidecarOf(edit).readText()) }.getOrNull()?.let { slotOf(it.workspaceId, it.nodeId) } ?: edit.path }
         return (slots + edits).toSet().size
+    }
+
+    /* As `hasPending`, but never no where a save lies there and its description, or how far the slot has got, can't be read. */
+    private fun holdsSave(dir: File): Boolean {
+        val saves = listedIn(dir).filter { it.name.endsWith(BIN) }.map { it.name.removeSuffix(BIN) }
+        val bounds = numbersOf(dir, dir.name)
+        if (bounds.unknown && saves.isNotEmpty()) throw java.io.IOException("A save's numbers can't be read.")
+        if (current(dir, dir.name) != null) return true
+        // One without a description was never whole, and one with a number passed is over.
+        if (saves.any { id -> File(dir, id + META).let { it.exists() && read(it, dir.name) == null } && (numberOfId(id) ?: Long.MAX_VALUE) > maxOf(bounds.landed, bounds.cancelled) })
+            throw java.io.IOException("A save can't be read.")
+        return false
     }
 
     /* What is in `dir`: nothing only while there is no such folder. One that can't be read throws. */

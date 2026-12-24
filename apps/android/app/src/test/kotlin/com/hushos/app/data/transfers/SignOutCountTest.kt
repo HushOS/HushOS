@@ -112,6 +112,26 @@ class SignOutCountTest {
         assertEquals("the same file again", 1, TransferQueue.unsent(app))
     }
 
+    /* A save in its slot whose numbers, or whose own description, can't be read. Fails if that is taken for no save. */
+    @Test
+    fun aSlotThatCannotBeReadIsNotNothing() {
+        val slot = WriteBacks.slotOf("w-count", "n-one")
+        assertTrue(WriteBacks.save(app, Reservations.generation, target("n-one"), edit("n-one")) != null)
+        val numbers = File(app.filesDir, "${WriteBacks.NUMBERS}/$slot")
+        val said = numbers.readText()
+        numbers.writeText("not the numbers")
+        assertThrows(java.io.IOException::class.java) { TransferQueue.unsent(app) }
+        numbers.writeText(said)
+        assertEquals(1, TransferQueue.unsent(app))
+        val notes = WriteBacks.dir(app, slot).listFiles().orEmpty().filter { it.name.endsWith(".json") }
+        assertTrue(notes.isNotEmpty())
+        notes.forEach { it.writeText("{") }
+        assertThrows(java.io.IOException::class.java) { TransferQueue.unsent(app) }
+        // Over, and only not tidied yet.
+        numbers.writeText("9 9 0")
+        assertEquals(0, TransferQueue.unsent(app))
+    }
+
     /* A disk that doesn't say what is there. Fails if that is taken for nothing to lose. */
     @Test
     fun whatCannotBeCountedIsNotNothing() {

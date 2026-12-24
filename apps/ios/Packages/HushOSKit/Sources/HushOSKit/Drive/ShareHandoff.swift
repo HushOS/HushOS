@@ -168,9 +168,25 @@ public struct ShareHandoff: Codable, Sendable, Equatable {
         }
     }
 
-    /* The files of `owner` still under way from Save to HushOS that the queue hasn't taken, adoptable by now or not: a sign-out takes them all. Nil when it can't be told. */
+    /*
+     * The files of `owner` still under way from Save to HushOS that the queue hasn't taken, adoptable by now or not: a sign-out
+     * takes them all. Nil when it can't be told, as where a note of one, or of an upload into somebody's share (`SharedUpload`),
+     * is there and can't be read.
+     */
     public static func unsent(of owner: AccountOwner, queued: Set<UUID>, in root: URL = transfers) -> Int? {
-        notes(in: root)?.count { $0.note.owner == owner && !queued.contains($0.note.id) }
+        guard let notes = notes(in: root), !hasUnread(in: root) else { return nil }
+        return notes.count { $0.note.owner == owner && !queued.contains($0.note.id) }
+    }
+
+    private static func hasUnread(in root: URL) -> Bool {
+        let files = FileManager.default
+        func unread<Note: Decodable>(_ type: Note.Type, _ file: URL) -> Bool {
+            guard let data = try? Data(contentsOf: file) else { return files.fileExists(atPath: file.path) }
+            return (try? JSONDecoder().decode(type, from: data)) == nil
+        }
+        return ((try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []).contains {
+            unread(ShareHandoff.self, $0.appendingPathComponent("handoff.json")) || unread(SharedUpload.self, $0.appendingPathComponent(SharedUpload.note))
+        }
     }
 
     /* What the sign-out question says of `count` files that are nowhere else yet; nil when it can't be told, which isn't none. */

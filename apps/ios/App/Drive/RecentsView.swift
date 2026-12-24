@@ -813,13 +813,13 @@ struct OnThisPhoneView: View {
                                             Divider()
                                         }
                                         NodeMenu(item: item, action: $action)
-                                    } else {
+                                    } else if goesAlone(entry) {
                                         // Kept from a share or a family folder this session hasn't opened: dropping the copy is all it can do.
                                         Button("Remove from this phone", systemImage: "iphone.slash", role: .destructive) { remove(entry) }
                                     }
                                 }.menuItems()
                             }
-                            .swipeActions { SwipeAction("Remove from this phone", symbol: "iphone.slash", role: .destructive, fill: Alpine.dangerFill) { remove(entry) } }
+                            .swipeActions { if goesAlone(entry) { SwipeAction("Remove from this phone", symbol: "iphone.slash", role: .destructive, fill: Alpine.dangerFill) { remove(entry) } } }
                             .itemRow()
                     }
                 } header: {
@@ -913,6 +913,9 @@ struct OnThisPhoneView: View {
     private func removeFolder(_ folder: Offline.KeptFolder) {
         store.removeKeptFolder(folder.keptID, name: folder.name)
     }
+
+    /* Whether a kept file goes from this phone by itself. One kept with a folder goes only with that, or it would come down again, unless it can't be opened here. */
+    private func goesAlone(_ entry: Offline.Entry) -> Bool { store.unopened.isNewer(entry.keptID) != nil || Offline.keptBy(entry.keptID) == nil }
 
     private func remove(_ entry: Offline.Entry) {
         Task { await store.removeKept(entry.keptID, in: items[entry.keptID]?.node.parentId) }
