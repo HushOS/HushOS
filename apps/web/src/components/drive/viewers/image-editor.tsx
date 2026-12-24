@@ -34,6 +34,7 @@ import {
 } from '@/components/drive/viewers/image-tools';
 import { useDrive } from '@/components/drive/drive-shell';
 import { Notice, Opening } from '@/components/drive/viewers/viewer-parts';
+import { toast } from '@/components/ui/toast';
 import { Spinner } from '@/components/shared/motion';
 import {
     AlertDialog,
@@ -63,7 +64,7 @@ import { placeTakesWrites } from '@/lib/drive/queued-writes';
 import { saveFailure } from '@/lib/editor/save-failure';
 import type { EditorRead } from '@/lib/editor/editor-marks';
 import { keepsDrive, useUnmounted } from '@/lib/editor/leave-guard';
-import { checkSources, SAVE_TO_MINE, useSavePlace } from '@/lib/editor/save-place';
+import { checkSources, notSavedToMine, SAVE_TO_MINE, useSavePlace } from '@/lib/editor/save-place';
 import { SaveRefused, startSaveRun } from '@/lib/drive/runs/save-runs';
 import {
     openedTarget,
@@ -596,13 +597,15 @@ export function ImageEditor({
         [],
     );
     /*
-     * Handed over with a save on its way: the save goes on for the editor that took it up, as long as the
-     * session it began in stands. A lock ends that for good, though the same person unlocks again.
+     * A save that goes on though its editor's page is gone: for the editor that took it up (`editor`), or a
+     * copy into the person's own files for nobody (`alone`), which lands quietly and says so if it fails. Only
+     * as long as the session it began in stands. A lock ends that for good, though the same person unlocks
+     * again.
      */
-    const carriedOn = useRef(false);
+    const carriedOn = useRef<'editor' | 'alone' | null>(null);
     const live = useCallback(
         (taken: SessionToken) =>
-            (mounted.current || (carriedOn.current && stands())) &&
+            (mounted.current || (carriedOn.current !== null && stands())) &&
             !guard.current.discarded &&
             !sessionEnding() &&
             deviceSession.generation() === taken.account &&
@@ -624,10 +627,16 @@ export function ImageEditor({
         heard.current = {};
         savingNow.current = true;
     }, []);
-    const beginSaving = useCallback(() => {
-        holdForSave();
-        setSaving(true);
-    }, [holdForSave]);
+    /* The save under way makes a new file in the person's own files. */
+    const intoMine = useRef(false);
+    const beginSaving = useCallback(
+        (mine = false) => {
+            holdForSave();
+            intoMine.current = mine;
+            setSaving(true);
+        },
+        [holdForSave],
+    );
     const endSaving = useCallback((landed: boolean) => {
         const was = pending.current;
         pending.current = null;
@@ -653,19 +662,21 @@ export function ImageEditor({
 
     /*
      * The page gone from under the editor (never a close, which asks): what isn't saved, once it is an edit
-     * of a file of their own, is handed to the shell, which opens the editor again over that file.
+     * of a file of their own, is handed to the shell, which opens the editor again over that file. A first
+     * copy into their own files still on its way goes on without one.
      */
     const leftOpen = useRef(() => {});
     useLayoutEffect(() => {
         leftOpen.current = () => {
             // One the shell opened goes with the shell alone: nobody is there to take it then.
             if (resume) return;
-            // Who can open the file was still being asked: nothing is on its way.
-            if (deciding.current.letGo()) endSaving(false);
+            // Who can open the file was still being asked: nothing is on its way. A copy into their own files
+            // asks only for its name, and nothing of the person.
+            if (!intoMine.current && deciding.current.letGo()) endSaving(false);
             const running = pending.current?.done;
             if (!opened || (!dirtyNow.current && !running)) return;
             if (guard.current.discarded || sessionEnding()) return;
-            carriedOn.current = handOver(
+            const handed = handOver(
                 {
                     bytes: opened.bytes,
                     photo: opened.photo,
@@ -685,6 +696,8 @@ export function ImageEditor({
                 },
                 own.workspaceId,
             );
+            if (handed) carriedOn.current = 'editor';
+            else if (running && intoMine.current) carriedOn.current = 'alone';
         };
     });
     useEffect(() => () => leftOpen.current(), []);
@@ -916,7 +929,8 @@ export function ImageEditor({
                     : file.name;
             let landed = false;
             let purgeComplete = true;
-            if (!how.begun) beginSaving();
+            const mine = how.mode === 'file' && how.mine === true;
+            if (!how.begun) beginSaving(mine);
             tell({ status: null, failure: null });
             let rendered: Awaited<ReturnType<typeof renderImage>['result']> | null = null;
             try {
@@ -929,7 +943,6 @@ export function ImageEditor({
                 running.current = render;
                 rendered = await render.result;
                 if (!live(taken)) return;
-                const mine = how.mode === 'file' && how.mine === true;
                 const asFile = how.mode === 'file' ? await copyFolder(file, mine) : null;
                 const listing = how.mode === 'file' ? null : await beside(file);
                 if (!live(taken)) return;
@@ -1052,6 +1065,8 @@ export function ImageEditor({
                 }
             } catch (error) {
                 if (!live(taken)) return;
+                if (carriedOn.current === 'alone')
+                    return void toast.add({ type: 'error', title: notSavedToMine(newName) });
                 if (error instanceof SaveRefused && error.reason === 'no-room' && error.room)
                     openStorageFull();
                 tell({ failure: editFailure(error) });
@@ -1115,7 +1130,7 @@ export function ImageEditor({
                 );
             const plan = (left: readonly Shown[], whoCanOpen: WhoCanOpen | null) =>
                 savePlan({ apart, source, textInk, edit, behind: left, whoCanOpen });
-            beginSaving();
+            beginSaving(mine);
             // Nothing an edit can take away is taken away: nothing to ask, and nobody is waited for.
             const most = plan([UNREAD], null);
             if (most.mark === 'none' && retry?.attempt.mode !== 'replace') return go(most);
