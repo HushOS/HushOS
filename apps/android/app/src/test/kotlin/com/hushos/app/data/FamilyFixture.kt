@@ -218,8 +218,6 @@ class FamilyFixture(val server: FakeDrive) {
     @Volatile var dueRotations: List<String> = emptyList()
     /* Route 3's `due.foldIn`: members whose keys aren't the ones the member list names. */
     @Volatile var dueFoldIn: List<String> = emptyList()
-    /* Route 9: the seals of the family's key each call carried, in order. */
-    val keySealPuts = java.util.Collections.synchronizedList(ArrayList<JSONArray>())
     /* Route 28's calls (the run each names), and its answer: null puts the key again. */
     val previousRoots = java.util.concurrent.CopyOnWriteArrayList<String>()
     @Volatile var previousRootRefusal: Pair<Int, JSONObject>? = null
@@ -288,6 +286,7 @@ class FamilyFixture(val server: FakeDrive) {
     fun mayaReplacedHerKeys() = keysMoved(server.replaceMyKeys())
     fun replacesTheirKeys(email: String) = keysMoved(server.replaceKeysOf(email))
     /* Grace started her account over: keys no link leads to. */
+    fun startsOver(email: String) = keysMoved(server.startOver(email))
     fun graceStartsOver() = run { server.startOverGrace(); keysMoved(server.grace) }
     private fun keysMoved(person: FakeDrive.Person) {
         if (joined.removeIf { it.id == person.id }) joined.add(person)
@@ -380,7 +379,6 @@ class FamilyFixture(val server: FakeDrive) {
                 if (notMember) notMemberAnswer() else 200 to JSONObject().put("plans", previewPlans)
             method == "POST" && segments.size == 5 && path.startsWith("groups/$groupId/members/") && segments[4] == "remove" -> applyRotating("remove", body)
             method == "POST" && path == "groups/$groupId/rosters" -> applyRotating("rosters", body)
-            method == "PUT" && path == "groups/$groupId/key-seals" -> { keySealPuts.add(body.getJSONArray("seals")); 200 to JSONObject() }
             // Route 28: a previous top-folder key put again, by the run it names; refused while `previousRootRefusal` says so.
             method == "PUT" && path == "groups/$groupId/areas/$workspaceId/previous-root" -> {
                 previousRoots.add(body.getString("rotationId"))

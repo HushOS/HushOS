@@ -400,8 +400,10 @@ private fun Vault.addDecided(contact: Contact, firstSeen: String): Added = when 
  * Looks a person up and says where this phone stands with them: for Check it's Maya and the changed-account notice. A
  * followed succession is saved; nobody is added here.
  */
-fun Vault.lookup(email: String): Lookup {
-    val contact = Auth.lookupContact(context, email, api.session)
+fun Vault.lookup(email: String): Lookup = standingWith(Auth.lookupContact(context, email, api.session))
+
+/* The rest of `lookup`, for keys looked up already: this account's pin and this phone's guard may move. */
+internal fun Vault.standingWith(contact: Contact): Lookup {
     // Every guard write and settings save moves the generation: one here is a change in trust.
     val generation = memory.generation.get()
     val standing = GuardTurn.run { stand(contact, act = true, follow = true) }

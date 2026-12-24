@@ -99,7 +99,7 @@ extension OnFakeDrive {
 
         /*
          * Grace replaced her keys on her own device: a manager's phone takes them into the member list along the link her old
-         * keys signed, with every folder's key under them, and seals the family's key to them when she manages it too. Fails if
+         * keys signed, with every folder's key under them, and the family's key when she manages it too. Fails if
          * she is left out of the folders until somebody opens the web, or a folder gets new keys for it.
          */
         @Test(arguments: [false, true])
@@ -120,7 +120,7 @@ extension OnFakeDrive {
             #expect(grants.map { ($0["granteeUserId"] as? String)?.lowercased() } == [id])
             #expect((grants.first?["granteeKeyVersion"] as? NSNumber)?.uint64Value == grace.keys.keyVersion)
             #expect(body["rotations"] == nil)
-            let seals = m.server.lock.withLock { m.server.manage.keySealPuts }.flatMap { $0 }
+            let seals = body["seals"] as? [[String: Any]] ?? []
             #expect(seals.map { ($0["holderUserId"] as? String)?.lowercased() } == (manages ? [id] : []))
             #expect(seals.allSatisfy { ($0["holderKeyVersion"] as? NSNumber)?.uint64Value == grace.keys.keyVersion })
             #expect(try await Self.due(m) == FamilySync.DueDone())
@@ -146,7 +146,8 @@ extension OnFakeDrive {
             #expect(entry.signingPublicKey == own.keys.signingPublicKey)
             #expect(try await Self.view(m, on: phone).areas.first?.opened == true)
             #expect(try Self.calls(m).last?["succession"] != nil)
-            #expect(m.server.lock.withLock { m.server.manage.keySealPuts }.isEmpty)
+            let holders = (try Self.calls(m).last?["seals"] as? [[String: Any]] ?? []).map { ($0["holderUserId"] as? String)?.lowercased() }
+            #expect(holders.filter { $0 == own.userId.lowercased() }.count == 1 && Set(holders).count == holders.count)
         }
 
         /*
@@ -236,15 +237,20 @@ extension OnFakeDrive {
 
         /*
          * Grace started her account over: no link leads to her keys, so they never go on the list, and aren't tried at every
-         * check. A departure beside it says why it waits, and nothing else is sent before it: not this account's own new keys
-         * either. Fails if the server's word alone changes an entry, or a list goes out that doesn't mark who left.
+         * check. A departure beside it waits too, and nothing says so nor goes out before it, not this account's own new keys
+         * either: the page offers Continue, which takes her back in over the keys served now, marks who left on the same list
+         * and gives every folder new keys. She managed the family, and doesn't over keys nobody checked. Fails if the
+         * server's word alone changes an entry, or Continue needs a second list.
          */
         @Test func keysNoLinkLeadsToAreNeverTaken() async throws {
             let m = try await FamilyManageTests.managed()
             defer { m.phone.done() }
             #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
-            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            let id = m.grace.userId.lowercased()
+            try m.server.creatorSetsRoles([id: [.members]])
+            let now = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
             m.server.lock.withLock {
+                m.server.manage.landsKeys = true
                 m.server.manage.links = [:]
                 m.server.manage.rosterCalls = []
                 m.server.dueRotations = [m.family.workspaceId]
@@ -254,9 +260,34 @@ extension OnFakeDrive {
             #expect(await m.phone.sync.hasDue(view, try await m.phone.sync.members(m.family.groupId)) == false)
             _ = try m.server.replaceOwnKeys()
             m.server.lock.withLock { m.server.dueMarkLeft = [m.family.creator.userId.lowercased()] }
-            let said = try await Self.due(m).said
-            #expect(said == ["Grace’s account changed. Open the family on the web to let them back in."], "\(said)")
+            #expect(try await Self.due(m).said == [])
+            #expect(await m.phone.sync.accountsChanged(m.family.groupId) == [id])
             #expect(m.server.lock.withLock { m.server.manage.rosterCalls.isEmpty && m.server.manage.areaRotationCalls.isEmpty })
+
+            let grace = FamilyMemberRef(userId: id, email: FamilyManageTests.graceEmail, name: "Grace Hopper")
+            #expect(try await m.phone.sync.letBackIn(m.summary, [grace]) == .landed(lostRole: [grace], left: []))
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.count == 1)
+            let members = try m.server.lock.withLock { try m.server.creatorChain() }.roster().members
+            let entry = try #require(members.first { $0.userId.lowercased() == id })
+            #expect(entry.signingPublicKey == now.keys.signingPublicKey && entry.status == .active && entry.roles.isEmpty)
+            #expect(members.first { $0.userId.lowercased() == m.family.creator.userId.lowercased() }?.status == .left)
+            #expect(await m.phone.sync.accountsChanged(m.family.groupId).isEmpty)
+            #expect(try await Self.due(m) == FamilySync.DueDone())
+
+            // Pressed for her again after she left: she is marked left, not let back in.
+            for area in try await Self.view(m).areas {
+                guard let running = area.rotation else { continue }
+                _ = try await m.phone.sync.walk(m.summary.id, WalkTarget(workspaceId: area.workspaceId, rotationId: running.id, nodeId: running.nodeId,
+                                                                         targetEpoch: running.targetEpoch))
+            }
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock {
+                m.server.manage.links = [:]
+                m.server.dueMarkLeft = [id]
+            }
+            #expect(try await m.phone.sync.letBackIn(m.summary, [grace]) == .landed(lostRole: [], left: [grace]))
+            let after = try m.server.lock.withLock { try m.server.creatorChain() }.roster().members
+            #expect(after.first { $0.userId.lowercased() == id }.map { [$0.status == .left, $0.signingPublicKey == now.keys.signingPublicKey] } == [true, true])
         }
 
         /*

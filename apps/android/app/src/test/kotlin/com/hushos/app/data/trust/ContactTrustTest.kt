@@ -439,10 +439,11 @@ class ContactTrustTest {
         vault.identityKeys()
         val served = server.extraRoutes
         var landed = 0
+        var unanswered = true
         server.extraRoutes = { method, segments, query, body ->
             when {
                 method == "POST" && segments == listOf("auth", "identity", "succession") -> { landed++; 200 to JSONObject() }
-                landed > 0 && method == "GET" && segments == listOf("auth", "identity") -> 503 to JSONObject().put("message", "Unavailable.")
+                unanswered && landed > 0 && method == "GET" && segments == listOf("auth", "identity") -> 503 to JSONObject().put("message", "Unavailable.")
                 else -> served?.invoke(method, segments, query, body)
             }
         }
@@ -450,6 +451,9 @@ class ContactTrustTest {
         assertEquals(listOf("Some shares aren’t updated yet. HushOS tries again the next time you open it."), done.skipped)
         assertEquals(1, landed)
         assertEquals(server.me.keys.keyVersion + 1uL, ShareSeals.of(context).pending)
+        // The keys from before are what the server gives back.
+        unanswered = false
+        assertEquals(done.skipped, vault.replaceSharingKeys().skipped)
     }
 
     @Test
