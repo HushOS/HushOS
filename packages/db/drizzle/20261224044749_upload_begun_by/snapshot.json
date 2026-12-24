@@ -1,47 +1,37 @@
 {
-  "type": "diff",
-  "version": "10",
-  "dialect": "postgres",
-  "id": "2875285d-b97d-4170-b17e-3e0eb9857148",
-  "prevIds": [
-    "b1fa117a-5077-4a82-be15-fe48a1005868"
-  ],
-  "footprints": [
-    {
-      "statementType": "add_column",
-      "statementTarget": [
-        "column",
-        "public",
-        "drive_uploads",
-        "begun_by"
-      ],
-      "writes": [
-        "s|col|public.drive_uploads.begun_by",
-        "n|col|public.drive_uploads.begun_by",
-        "e|col|public.drive_uploads.begun_by"
-      ],
-      "reads": [
-        "n|tbl|public.drive_uploads",
-        "n|sch|public"
-      ]
-    }
-  ],
-  "deltas": [
-    {
-      "op": "create",
-      "row": {
-        "schema": "public",
-        "table": "drive_uploads",
-        "name": "begun_by",
-        "type": "uuid",
-        "typeSchema": null,
-        "notNull": false,
-        "dimensions": 0,
-        "default": null,
-        "generated": null,
-        "identity": null,
-        "entityType": "columns"
-      }
-    }
-  ]
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "2875285d-b97d-4170-b17e-3e0eb9857148",
+    "prevIds": ["b1fa117a-5077-4a82-be15-fe48a1005868"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_uploads", "begun_by"],
+            "writes": [
+                "s|col|public.drive_uploads.begun_by",
+                "n|col|public.drive_uploads.begun_by",
+                "e|col|public.drive_uploads.begun_by"
+            ],
+            "reads": ["n|tbl|public.drive_uploads", "n|sch|public"]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_uploads",
+                "name": "begun_by",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        }
+    ]
 }
