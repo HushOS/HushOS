@@ -1,5 +1,6 @@
 package com.hushos.app.data.trust
 
+import com.hushos.app.data.account.AccountPartUnopened
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Unreachable
@@ -518,9 +519,10 @@ fun copyVersionSignature(seed: ByteArray, statement: VersionStatement, envelope:
 
 /*
  * Thrown where a write must not go ahead without knowing whom this person trusts (a rotation, a copy). `again`: it goes on by
- * itself later, as a key change does; a rename is the person's to try again.
+ * itself later, as a key change does; a rename is the person's to try again. A part of the account that doesn't open says so.
  */
 class TrustUnavailable(cause: Throwable? = null, again: Boolean = false) :
-    Refused("Nothing was changed", "HushOS couldn’t check who wrote it, so nothing was changed. ${if (again) "It tries" else "Try"} again later.") {
+    Refused("Nothing was changed", (cause as? AccountPartUnopened)?.takeIf { it.lasting }?.message
+        ?: "HushOS couldn’t check who wrote it, so nothing was changed. ${if (again) "It tries" else "Try"} again later.") {
     init { cause?.let { initCause(it) } }
 }

@@ -96,17 +96,19 @@ extension FamilySync {
         // Nothing is signed over a change still kept: the next check goes on.
         guard try records.outboxList(userId: userId, groupId: groupId).isEmpty else { return done }
         let detail = try await api.group(groupId)
+        // Nobody who doesn't manage the family is told who left and whose keys are other ones, and the rest is a manager's.
+        guard detail.due?.whole == true else { return done }
         if try !removing(groupId).isDisjoint(with: Self.changedKeys(detail.due)) {
             let names = Dictionary(detail.members.map { ($0.userId.lowercased(), FamilyLines.firstName($0.name)) }, uniquingKeysWith: { a, _ in a })
             let ends = try await continueRemovals(groupId, names: names)
             if ends.values.contains(.wiped) { return DueDone(wiped: true) }
             if !ends.isEmpty { done.changed = true }
         }
-        if !Self.gone(try await api.group(groupId).due).isEmpty {
+        if !Self.gone(try await api.managersDue(groupId)).isEmpty {
             let marked: CallEnd?
             do { marked = try await finishDepartures(groupId) } catch is RemovalFirst { return done }
             switch marked {
-            case nil: done.changed = true
+            case nil, .landed?: done.changed = true
             case .refused(let words)?:
                 done.refused = true
                 // A change kept here that the leaving held up is already told to be made again: one notice, not two. The
@@ -118,8 +120,8 @@ extension FamilySync {
             default: return done
             }
         }
-        if let stop = try await takeNewKeys(summary, newKeysDue(groupId, try await api.group(groupId).due), &done) { return stop }
-        for workspaceId in try await api.group(groupId).due?.keyChanges ?? [] where FamilyRecords.valid(workspaceId.lowercased()) {
+        if let stop = try await takeNewKeys(summary, newKeysDue(groupId, try await api.managersDue(groupId)), &done) { return stop }
+        for workspaceId in try await api.managersDue(groupId).keyChanges where FamilyRecords.valid(workspaceId.lowercased()) {
             switch try await replaceKeysInTurn(summary, workspaceId: workspaceId.lowercased()) {
             case .landed: done.changed = true
             case .refused(let words):
@@ -149,16 +151,16 @@ extension FamilySync {
      * with the succession when one of them managed the family. Members' new keys are taken in on the same list, so everyone
      * who stays gets the folders' new keys under the keys they have. Nil once nobody is due any more, whoever did it: another
      * manager's change landing first is read again and, if someone is still due, built over. Otherwise what it stopped at.
-     * Runs in the family's turn. `check` hears each call before it is kept. Throws `RemovalFirst` where the list would take
+     * Runs in the family's turn. `check` hears each call before it is kept. `landed` at once when a list did, with nothing asked
+     * after it; for a removal, when one that marks `person` left did. Throws `RemovalFirst` where the list would take
      * in the keys of someone a removal kept here is about.
      */
-    func finishDepartures(_ groupId: String, check: ((StagedCall) throws -> Void)? = nil) async throws -> CallEnd? {
+    func finishDepartures(_ groupId: String, of person: String? = nil, check: ((StagedCall) throws -> Void)? = nil) async throws -> CallEnd? {
         guard let summary = summaries[groupId] else { return .refused(ManageWords.couldntCheck(families[groupId] ?? "this family")) }
         finishing.insert(groupId)
         defer { finishing.remove(groupId) }
         for _ in 0 ..< 3 {
-            let detail = try await api.group(groupId)
-            let gone = Self.gone(detail.due)
+            let gone = Self.gone(try await api.managersDue(groupId))
             if gone.isEmpty { return nil }
             var managers: [String: String] = [:]
             var waitsForContinue = false
@@ -179,23 +181,25 @@ extension FamilySync {
             case .waiting: return .pending(ManageWords.earlierWaiting(summary.name))
             case .refused(let words):
                 // Refused because someone else marked them left since: done, and nothing to say.
-                if Self.gone(try await api.group(groupId).due) == gone {
+                if Self.gone(try await api.managersDue(groupId)) == gone {
                     if waitsForContinue { refusals[groupId] = .continueFirst }
                     return .refused(words)
                 }
             case .call(let call):
                 switch try await sendKept(groupId, outboxId: call.outboxId, entry: call.entry, only: nil) {
-                case .landed: try await sealAgain(groupId, managers)
+                case .landed:
+                    try await sealAgain(groupId, managers)
+                    if person.map(gone.contains) ?? true { return .landed }
                 case .stale: continue
                 case .pending(let words): return .pending(words)
                 case .refused(let words):
-                    if Self.gone(try await api.group(groupId).due) == gone { return .refused(words) }
+                    if Self.gone(try await api.managersDue(groupId)) == gone { return .refused(words) }
                 case .wiped: return .wiped
                 case .otherKeys, .other: return .refused(ManageWords.keepsChanging(summary.name))
                 }
             }
         }
-        if Self.gone(try await api.group(groupId).due).isEmpty { return nil }
+        if Self.gone(try await api.managersDue(groupId)).isEmpty { return nil }
         refusals[groupId] = .notYet
         return .refused(ManageWords.keepsChanging(summary.name))
     }

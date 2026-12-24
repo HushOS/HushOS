@@ -307,6 +307,8 @@ extension GroupsAPI {
     private func answer(_ method: String, _ path: String, body: Data) async throws -> CallAnswer {
         let (status, data) = try await exchange(method, path, body: body)
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        // A page in the server's place (a Wi-Fi sign-in) says nothing landed: the same call goes again.
+        if json == nil, (200 ..< 300).contains(status) { return CallAnswer(status: 0, code: nil) }
         let detail = (json?["data"]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
         return CallAnswer(status: status, code: json?["code"] as? String, data: detail, message: json?["message"] as? String)
     }

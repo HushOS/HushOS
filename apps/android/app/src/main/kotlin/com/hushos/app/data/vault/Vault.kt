@@ -9,6 +9,7 @@ import com.hushos.app.data.account.Auth
 import com.hushos.app.data.account.AuthFailure
 import com.hushos.app.data.account.IdentityMoved
 import com.hushos.app.data.account.MarksKey
+import com.hushos.app.data.account.EarlierIdentity
 import com.hushos.app.data.account.OpenedIdentities
 import com.hushos.app.data.account.SettingsMark
 import com.hushos.app.data.account.openOwnIdentity
@@ -550,7 +551,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
             )
         },
         // Each opened under the account key, which proves it is this account's own, not one the server added.
-        history = { Auth.identityHistory(context, api.session).map { runCatching { identityOpen(api.session.userId, unlockAccount(), it) } }.reversed() },
+        history = {
+            val accountKey = unlockAccount()
+            Auth.identityHistory(context, api.session).map { EarlierIdentity(it, runCatching { identityOpen(api.session.userId, accountKey, it) }) }.reversed()
+        },
     )
     /* Files sent through a link whose sizes were proven, and those the server was asked to take in without saying what came of it, by object (VaultTakingIn.kt). */
     internal val sentProven: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -1519,14 +1523,20 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // From here the shares wait to be sealed again: a pass cut short is finished on the next Drive open, never by minting again.
         ShareSeals.of(context).pending = succession.identity.keyVersion
         forgetIdentity()
-        val keys = identityKeys()
-        if (keys.signingPublicKey != succession.identity.signingPublicKey) throw ApiError(502, "HushOS answered with other keys than the new ones. Try again.")
         // The keys are replaced from here on, whatever happens next: a failure below is said, not undone or retried by minting again.
+        val later = RotationResult(0, listOf("Some shares aren’t updated yet. HushOS tries again the next time you open it."))
+        val keys = try {
+            identityKeys()
+        } catch (error: Exception) {
+            if (!com.hushos.app.data.families.FamilySync.transient(error)) throw error
+            return later
+        }
+        if (keys.signingPublicKey != succession.identity.signingPublicKey) throw ApiError(502, "HushOS answered with other keys than the new ones. Try again.")
         return try {
             resealLedgerShares(progress)
         } catch (error: Exception) {
             if (error is NotAuthenticated) throw error
-            RotationResult(0, listOf("Some shares aren’t updated yet. HushOS tries again the next time you open it."))
+            later
         }
     }
 

@@ -306,20 +306,19 @@ struct WordBadge: View {
 
 /* The filled primary capsule the board draws for an empty state's action. */
 struct PrimaryCapsuleStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { Capsule_(configuration: configuration) }
+    var height = Theme.control
+    func makeBody(configuration: Configuration) -> some View { Capsule_(configuration: configuration, height: height) }
 
     /* Off, it fades to a quiet fill with muted text, so it never reads as ready. */
     private struct Capsule_: View {
         let configuration: Configuration
+        let height: CGFloat
         @Environment(\.isEnabled) private var enabled
 
         var body: some View {
             configuration.label
-                .font(.body.weight(.semibold))
-                .multilineTextAlignment(.center)
                 .foregroundStyle(enabled ? Alpine.onPrimary : Theme.offInk)
-                .padding(.horizontal, 20)
-                .frame(minHeight: Theme.control)
+                .capsuleLabel(height)
                 .background(enabled ? (configuration.isPressed ? Alpine.primaryPressed : Alpine.primary) : Theme.quiet, in: Capsule())
         }
     }
@@ -327,24 +326,32 @@ struct PrimaryCapsuleStyle: ButtonStyle {
 
 /* The quiet capsule beside it. */
 struct SecondaryCapsuleStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { Label(configuration: configuration) }
+    var height = Theme.control
+    func makeBody(configuration: Configuration) -> some View { Label(configuration: configuration, height: height) }
 
     /* Off, it keeps its fill and so its shape; only the words are muted, and with Increase Contrast the edge fades. */
     private struct Label: View {
         let configuration: Configuration
+        let height: CGFloat
         @Environment(\.isEnabled) private var enabled
         @Environment(\.colorSchemeContrast) private var contrast
 
         var body: some View {
             configuration.label
-                .font(.body.weight(.semibold))
-                .multilineTextAlignment(.center)
                 .foregroundStyle(enabled ? Alpine.ink : Theme.offInk)
-                .padding(.horizontal, 20)
-                .frame(minHeight: Theme.control)
+                .capsuleLabel(height)
                 .background(enabled && configuration.isPressed ? Theme.quietPressed : Theme.quiet, in: Capsule())
                 .overlay { if contrast == .increased { Capsule().strokeBorder(Alpine.field.opacity(enabled ? 1 : 0.5), lineWidth: 1).allowsHitTesting(false) } }
         }
+    }
+}
+
+private extension View {
+    /* As tall as its text asks for: large text never touches the capsule's edge, one line or two. `height` is the least. */
+    func capsuleLabel(_ height: CGFloat) -> some View {
+        font(.body.weight(.semibold)).multilineTextAlignment(.center)
+            .padding(.horizontal, 20).padding(.vertical, 11)
+            .frame(minHeight: height)
     }
 }
 

@@ -456,9 +456,9 @@ struct SignInStepView: View {
             }
             if pressable(method) {
                 Button(action: { submit() }) {
-                    Text(action).font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 52)
+                    Text(action).font(.body.weight(.semibold)).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(PrimaryCapsuleStyle())
+                .buttonStyle(PrimaryCapsuleStyle(height: 52))
                 .disabled(busy)
             }
         } else {

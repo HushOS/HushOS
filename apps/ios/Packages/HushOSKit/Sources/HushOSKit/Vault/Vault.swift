@@ -139,6 +139,8 @@ public actor Vault {
     /* The identity in use, and the earlier ones (newest first) that shares sealed before a succession still need; see Vault+Identity. */
     var identity: IdentityKeys?
     var earlierIdentities: [IdentityKeys]?
+    /* What the last answer held of them that didn't open: the same again in the next one is there to stay. */
+    var unopenedIdentities: [IdentityEnvelope] = []
     /* The envelope `identity` was opened from, as served: what a later serving is compared with (see signingSeed). */
     var identityEnvelope: IdentityEnvelope?
     /* When the identity in use was last compared with the one the server serves (see signingSeed). */
@@ -648,28 +650,14 @@ public actor Vault {
         _ = refusedCopyGone()
         // As many refusals as every process heard before this was asked (`Mirror.putWorkspace`): Finder may hear one meanwhile.
         let asked = mirror?.driveRefusals
+        let grant: GrantView
         do {
-            view = try await api.workspace()
-        } catch let error where Self.ends(error) {
-            // Refused, or the session ended: what was drawn from the copy kept here goes, wherever the read came from (the
-            // screens' confirmation, a sync, a write); refused, the copy itself too, also where nothing was drawn from it.
-            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: error) } else { letGoOfRefused(nil, because: error) }
-            throw error
+            (view, grant) = try await askWorkspace()
         } catch DriveAPIError.transport(let message) {
             // Out of reach: the copy kept here answers for reading, as it did before, but isn't taken for the server's. Asked
             // again at the next read and sync (`confirmWorkspace`); writes wait for the server's (`catchUpBeforeWriting`).
             if let shown = savedWorkspace ?? savedCopy() { return shown }
             throw DriveAPIError.transport(message)
-        }
-        // An answer that lands after this account's session ended (signed out here, or suspended by a 401 anywhere) is nobody's.
-        if let ended = sessionEnded() {
-            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: ended) }
-            throw ended
-        }
-        guard let grant = view.grant else {
-            let refused = DriveAPIError.notFound(DriveAPIError.unloaded)
-            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: refused) } else { letGoOfRefused(nil, because: refused) }
-            throw refused
         }
         // Opened before anything is kept: a grant that doesn't open never replaces the copy that does.
         let opened = try workspaceOpen(userId: session.userId, accountKey: try unlockAccount(), grant: grant.grant)
@@ -687,6 +675,30 @@ public actor Vault {
         workspace = ready
         confirmed(ready, key: opened)
         return ready
+    }
+
+    /*
+     * The server's workspace, asked now. Refused, or the session ended: what was drawn from the copy kept here goes, wherever
+     * the read came from (the screens' confirmation, a sync, a write, Files); refused, the copy itself too, also where nothing
+     * was drawn from it.
+     */
+    func askWorkspace() async throws -> (view: WorkspaceView, grant: GrantView) {
+        let view: WorkspaceView
+        do { view = try await api.workspace() } catch let error where Self.ends(error) {
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: error) } else { letGoOfRefused(nil, because: error) }
+            throw error
+        }
+        // An answer that lands after this account's session ended (signed out here, or suspended by a 401 anywhere) is nobody's.
+        if let ended = sessionEnded() {
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: ended) }
+            throw ended
+        }
+        guard let grant = view.grant else {
+            let refused = DriveAPIError.notFound(DriveAPIError.unloaded)
+            if savedWorkspace != nil || feedHasTree { withdrawCatalogue(because: refused) } else { letGoOfRefused(nil, because: refused) }
+            throw refused
+        }
+        return (view, grant)
     }
 
     /*
@@ -902,6 +914,7 @@ public actor Vault {
         identity = nil
         identityEnvelope = nil
         earlierIdentities = nil
+        unopenedIdentities = []
         forgetSigners()
     }
 

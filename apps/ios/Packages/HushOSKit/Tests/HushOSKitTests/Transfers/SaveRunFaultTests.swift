@@ -133,6 +133,7 @@ final class FaultWorld: @unchecked Sendable {
             return upload.nodeId
         }
     }
+    func finished(_ uploadId: String) -> Bool { lock.withLock { uploads[uploadId]?.status == "completed" } }
     func abort(_ uploadId: String) -> DriveAPI.AbortFate {
         lock.withLock {
             guard var upload = uploads[uploadId] else { return .gone }
@@ -449,7 +450,10 @@ final class RunBox: @unchecked Sendable {
         var excused = false
         // What a stop left in the Trash, and said so, has no row: the person puts it back or empties the Trash.
         // Only where an answer or a row's write was lost, which can leave what the run knows it made short of what is there.
-        let forgets = plan.map { [.lost, .crash, .death, .full, .outage].contains($0.fault) } ?? false
+        // After a lock, only where the row still names an upload the server finished: its answer came after the stop had
+        // closed the row, and the lock kept the stop from asking.
+        let answeredLate = plan?.fault == .lock && rows.contains { $0.uploadIds.contains(where: world.finished) }
+        let forgets = answeredLate || (plan.map { [.lost, .crash, .death, .full, .outage].contains($0.fault) } ?? false)
         var inTrashSaid = false
         func said(_ id: String) -> Bool { excused || (inTrashSaid && world.inTrash(id)) }
         if case .stopped(let stopped) = played.outcome, !dead {
