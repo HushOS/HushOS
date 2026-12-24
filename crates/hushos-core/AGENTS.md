@@ -571,7 +571,7 @@ Rules that hold wherever you are:
 
 - `fuzz/` is a cargo-fuzz crate with its own workspace and `Cargo.lock`.
 - It is built with the nightly in `fuzz/rust-toolchain.toml`.
-- Targets: `canonical`, `roster`, `group_succession`, `roster_build`, `statements`, `identity`, `succession`, `share_open`, `key_seal_open`, `area_grant_open`, `key_seal_context`, `pins`, `accept`, `record_integrity`, `origin_open`, `area_ledger`, `kept`, `recovery_phrase`, `photo`, and the web readers' `archive`, `tar` and `heif_exif`.
+- Targets: `canonical`, `roster`, `group_succession`, `roster_build`, `statements`, `identity`, `succession`, `share_open`, `key_seal_open`, `area_grant_open`, `key_seal_context`, `pins`, `accept`, `record_integrity`, `origin_open`, `area_ledger`, `kept`, `recovery_phrase`, `photo`, `photo_index`, and the web readers' `archive`, `tar` and `heif_exif`.
 
 | File                                   | Holds                                            |
 | -------------------------------------- | ------------------------------------------------ |
@@ -594,6 +594,7 @@ Rules that hold wherever you are:
 - `accept` carries the root probe and mutates the anchor.
 - `kept` judges a page of kept keys and names in the cases' shape, and gives every verdict, every key each item had, and what a repair would write with. A confirmed item has one key, on a whole page.
 - `photo` seals any bytes as a value's body (cut or filled to 131) and reads them back; bytes that start with a printable one are read as the value's text.
+- `photo_index` reads any bytes as a photo index's before they are sealed, filled up to its whole step or as they are, and gives every photo read.
 - `area_ledger`: see [Area ledger fixtures](docs/families.md#area-ledger-fixtures).
 - `recovery_phrase` reads any text as a recovery phrase and opens the fixtures' account with it.
     - The core's side holds the reader to it: each word's place is a whole piece of the text, in order, and what the reader calls valid is exactly what opening takes.

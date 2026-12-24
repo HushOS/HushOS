@@ -238,6 +238,11 @@ pub mod fuzzing {
         crate::primitives::signatures::version_statement_as(form, statement, envelope)
     }
 
+    /// What a photo index's bytes say, or none for one that is thrown away (photo_index.rs).
+    pub fn photo_index(body: &[u8]) -> Option<Value> {
+        crate::drive::photo_index::read_for_fuzzing(body)
+    }
+
     /// A `photo` value whose body is these bytes, whatever they say (photo.rs).
     pub fn photo_seal_body(body: &[u8], content_key: &[u8], ctx: &crate::PhotoContext) -> Option<String> {
         crate::drive::photo::seal_body(body, content_key, ctx, &[0; 24]).ok()
