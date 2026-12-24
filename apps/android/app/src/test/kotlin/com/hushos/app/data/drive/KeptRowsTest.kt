@@ -147,6 +147,29 @@ class KeptRowsTest {
         assertEquals(listOf("after.txt", "fresh.txt"), vault.names(folder))
     }
 
+    /*
+     * The disk fails as a sync reads back what it brought: that sync isn't done, though the mirror has its changes, and the next
+     * one has them all, with nothing new from the server. Fails if a disk's failure is taken for a row that isn't there: the
+     * sync would go past a rename and a new file, and neither would be seen until it changed again.
+     */
+    @Test
+    fun aDiskThatFailsAsASyncReadsItsRowsBackLosesNoChange() {
+        val folder = server.folder(server.root, "Trips")
+        val held = server.file(folder, "before.txt", "1".toByteArray())
+        val vault = vault()
+        vault.buildCatalogue()
+        // Too large for one read: the row is there, and reading it is what fails.
+        onDisk("CREATE TABLE aside (id TEXT, json TEXT)",
+            "CREATE TRIGGER failing AFTER INSERT ON nodes BEGIN INSERT INTO aside VALUES (NEW.id, NEW.json); UPDATE nodes SET json = hex(zeroblob(4000000)) WHERE id = NEW.id; END")
+        server.renameAs(held, "after.txt")
+        server.file(folder, "fresh.txt", "2".toByteArray())
+        assertThrows(android.database.SQLException::class.java) { vault.sync() }
+        assertEquals("what was held is still listed", "before.txt", vault.item(held)!!.name)
+        onDisk("DROP TRIGGER failing", "UPDATE nodes SET json = (SELECT json FROM aside WHERE aside.id = nodes.id) WHERE id IN (SELECT id FROM aside)")
+        vault.sync()
+        assertEquals(listOf("after.txt", "fresh.txt"), vault.names(folder))
+    }
+
     /* Many are read back in parts, never one by one, and one that is missing leaves the others their answers. Fails if each row is a read of its own. */
     @Test
     fun manyAreReadBackInParts() {
