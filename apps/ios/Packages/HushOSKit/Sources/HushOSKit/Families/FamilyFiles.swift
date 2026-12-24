@@ -881,6 +881,8 @@ public actor FamilyFilesSource {
         #endif
         do {
             try admit()
+            // A vault closed on the way had no rows left to give, which reads as an empty folder.
+            try vault.api.calls.standing()
             try gate?.check()
         } catch {
             if let copy { try? FileManager.default.removeItem(at: copy) }

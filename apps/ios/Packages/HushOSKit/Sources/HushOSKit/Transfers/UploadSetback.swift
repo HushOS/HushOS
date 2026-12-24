@@ -21,6 +21,11 @@ public enum UploadSetback: Equatable, Sendable {
     case unsure
     /* It landed. The server is asked to finish it once more, and answers with the file. */
     case landed
+    /*
+     * Its session ended meanwhile (Vault.close), which says nothing of the upload: left as the disk has it, as if the app had been
+     * stopped at that moment. The same person's next session goes on from there.
+     */
+    case left
 
     /* An upload that can't be sent within a day would begin again for ever. Then Retry asks the person. */
     public static let limit = 3
@@ -103,11 +108,13 @@ extension Vault {
      */
     public func setback(of error: Error, on sealed: SealedUpload, rekeyed: Bool = false, restarts: Int, asked: Bool, in directory: URL,
                         now: Date = Date()) async -> UploadSetback {
+        guard !isOver else { return .left }
         let judged = rekeyed && QueuedFile.isKept(in: directory) ? .startAgain
             : UploadSetback.of(error, expiresAt: sealed.expiresAt, restarts: restarts, asked: asked, in: directory, now: now)
         let conflict = if case DriveAPIError.server(409, _) = error { true } else { false }
         guard judged == .startAgain || conflict else { return judged }
-        return judged.settled(await api.abortUploadFate(uploadId: sealed.uploadId, workspaceId: sealed.workspaceId), asked: asked)
+        let fate = await api.abortUploadFate(uploadId: sealed.uploadId, workspaceId: sealed.workspaceId)
+        return isOver ? .left : judged.settled(fate, asked: asked)
     }
 }
 

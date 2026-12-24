@@ -349,7 +349,7 @@ class SpaceArea(
 internal const val GROUP_WRITE_HEADER = "HushOS-Group-Write"
 internal const val GROUP_WRITE = "3"
 
-class GroupsApi(private val session: Shared.Session) {
+class GroupsApi(private val session: Shared.Session, private val calls: com.hushos.app.data.drive.SessionCalls = com.hushos.app.data.drive.SessionCalls()) {
     private val cookie = (if (session.origin.startsWith("https:")) "__Host-hushos-session" else "hushos-session") + "=" + session.token
 
     /* A family id goes into a path only as a lowercase UUID. */
@@ -362,7 +362,7 @@ class GroupsApi(private val session: Shared.Session) {
         val status: Int
         val text: String
         try {
-            val connection = URL(session.origin + "/api" + path).openConnection() as HttpURLConnection
+            val connection = calls.begun(URL(session.origin + "/api" + path).openConnection() as HttpURLConnection)
             connection.requestMethod = method
             connection.setRequestProperty("Cookie", cookie)
             connection.setRequestProperty("Origin", session.origin)
@@ -378,6 +378,8 @@ class GroupsApi(private val session: Shared.Session) {
             status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        } catch (ended: com.hushos.app.data.vault.SessionEnded) {
+            throw ended
         } catch (error: java.io.IOException) {
             throw GroupsApiError(0, null, GroupsApiError.NO_ANSWER)
         }
@@ -547,7 +549,7 @@ class GroupsApi(private val session: Shared.Session) {
         val status: Int
         val text: String
         try {
-            val connection = URL(session.origin + "/api" + path).openConnection() as HttpURLConnection
+            val connection = calls.begun(URL(session.origin + "/api" + path).openConnection() as HttpURLConnection)
             // Android's HttpURLConnection takes PATCH (DriveApi.updateLink sends one too).
             connection.requestMethod = method
             connection.setRequestProperty("Cookie", cookie)
@@ -562,6 +564,9 @@ class GroupsApi(private val session: Shared.Session) {
             status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        } catch (ended: com.hushos.app.data.vault.SessionEnded) {
+            // Never sent. One cut off on its way may have landed: no answer, below.
+            throw ended
         } catch (_: java.io.IOException) {
             return CallAnswer(0, null, null, GroupsApiError.NO_ANSWER)
         }

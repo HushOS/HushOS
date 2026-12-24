@@ -1,5 +1,6 @@
 package com.hushos.app.data.families
 
+import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.ENVELOPE_SUITE
 import com.hushos.app.data.drive.NewerFormat
@@ -291,7 +292,7 @@ internal fun Vault.walkFamilyFolder(target: WalkTarget, progress: (Int) -> Unit 
         else -> try {
             listChildren(rootId, ws)
         } catch (error: Exception) {
-            if (error is NotAuthenticated || error is Unreachable) throw error
+            if (error is NotAuthenticated || error is SessionEnded || error is Unreachable) throw error
         }
     }
     var done = 0
@@ -539,7 +540,7 @@ internal fun Vault.openWalkParent(ws: String, parentId: String, checkStop: () ->
         // The row's own number: one that doesn't open leaves the key held before.
         return page.folder.keyEpoch
     } catch (error: Exception) {
-        if (error is NotAuthenticated || error is Unreachable) throw error
+        if (error is NotAuthenticated || error is SessionEnded || error is Unreachable) throw error
     }
     val rows = HashMap<String, NodeView>()
     // The parent, then each folder above it, until one whose own parent the ledger holds at the epoch it is wrapped under;
@@ -565,7 +566,7 @@ internal fun Vault.openWalkParent(ws: String, parentId: String, checkStop: () ->
         val feed = try {
             api.changes(ws, cursor)
         } catch (error: Exception) {
-            if (error is NotAuthenticated || error is Unreachable) throw error
+            if (error is NotAuthenticated || error is SessionEnded || error is Unreachable) throw error
             return null
         }
         for (change in feed.changes) change.node?.takeIf { it.workspaceId.equals(ws, ignoreCase = true) }?.let { rows[it.id.lowercase()] = it }

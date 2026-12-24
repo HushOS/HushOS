@@ -132,6 +132,8 @@ public final class DriveAPI: Sendable {
     private let http: URLSession
     /* The last check every write passes right before it is sent (the vault's final gate, Vault.finalGate). */
     let writeGate = WriteGateBox()
+    /* Cut off, and refused from then on, as the session ends (Vault.close). */
+    let calls = SessionCalls()
 
     /*
      * A request that got no answer: the network's (`transport`, the offline line, retried by the
@@ -185,14 +187,19 @@ public final class DriveAPI: Sendable {
         return nil
     }
 
+    /* Nothing goes out under a session that is over or suspended, whichever process heard so (SessionVerdicts). */
+    private func sessionStands() throws {
+        try calls.standing()
+        guard !SessionVerdicts.isOut(session) else { throw DriveAPIError.notAuthenticated(session: session.tag) }
+    }
+
     /*
      * Every Drive write, right before it is sent: the vault's final gate (a family folder proven, or a
      * guard owed, since the write decided how to write). An abort, a look or a question about copies (photo
      * backup) writes nothing, and goes; the group routes are the families' own.
      */
     private func gate(_ request: URLRequest) async throws {
-        // Nothing goes out under a session that is over or suspended, whichever process heard so (SessionVerdicts).
-        guard !SessionVerdicts.isOut(session) else { throw DriveAPIError.notAuthenticated(session: session.tag) }
+        try sessionStands()
         guard let method = request.httpMethod, method != "GET", let url = request.url, url.path.contains("/api/drive/"),
               !["abort", "look", "reports"].contains(url.lastPathComponent), !url.path.hasSuffix("/copies/check"), let workspaceId = Self.workspace(of: request) else { return }
         try await writeGate.check(workspaceId)
@@ -212,15 +219,33 @@ public final class DriveAPI: Sendable {
     /* Sent in the same turn as the last look at the task's cancel, and deaf to it from then on. */
     private func dispatch(_ request: URLRequest, _ dispatch: Dispatch) async throws -> (Data, URLResponse) {
         try Task.checkCancellation()
+        try calls.standing()
         dispatch.go()
-        return try await withCheckedThrowingContinuation { done in
-            http.dataTask(with: request) { data, response, error in
-                if let data, let response {
+        return try await withCheckedThrowingContinuation { [calls] done in
+            let task = http.dataTask(with: request) { data, response, error in
+                if calls.over {
+                    done.resume(throwing: SessionOver())
+                } else if let data, let response {
                     done.resume(returning: (data, response))
                 } else {
                     done.resume(throwing: DriveAPIError.transport((error ?? URLError(.unknown)).localizedDescription))
                 }
-            }.resume()
+            }
+            calls.begun(task)
+            task.resume()
+        }
+    }
+
+    /* The answer, or that there was none. One that comes once the session is over is nobody's: a write may have landed all the same. */
+    private func answer(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        try calls.standing()
+        do {
+            let answer = try await http.data(for: request, delegate: calls)
+            try calls.standing()
+            return answer
+        } catch {
+            try calls.standing()
+            throw DriveAPI.noAnswer(error)
         }
     }
 
@@ -252,11 +277,7 @@ public final class DriveAPI: Sendable {
         if let kept {
             (data, response) = try await dispatch(request, kept)
         } else {
-            do {
-                (data, response) = try await http.data(for: request)
-            } catch {
-                throw DriveAPI.noAnswer(error)
-            }
+            (data, response) = try await answer(request)
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         SessionVerdicts.heard(status, session)
@@ -335,14 +356,10 @@ public final class DriveAPI: Sendable {
     /* The status and body as they came, for callers that read the refusal's code themselves; no answer at all throws `transport`. */
     func send(_ request: URLRequest) async throws -> (status: Int, data: Data) {
         try await gate(request)
-        do {
-            let (data, response) = try await http.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            SessionVerdicts.heard(status, session)
-            return (status, data)
-        } catch {
-            throw DriveAPI.noAnswer(error)
-        }
+        let (data, response) = try await answer(request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        SessionVerdicts.heard(status, session)
+        return (status, data)
     }
 
     // MARK: Reads
@@ -441,12 +458,14 @@ public final class DriveAPI: Sendable {
      * cancels the request.
      */
     public func range(_ url: URL, _ range: ByteRange) async throws -> Data {
+        try calls.standing()
         var request = URLRequest(url: url)
         request.setValue("bytes=\(range.start)-\(range.end)", forHTTPHeaderField: "Range")
         request.timeoutInterval = 120
         let load = RangeLoad(limit: Int(range.end - range.start + 1))
         let task = http.dataTask(with: request)
         task.delegate = load
+        calls.begun(task)
         let answer: RangeLoad.Answer
         do {
             answer = try await withTaskCancellationHandler {
@@ -455,8 +474,10 @@ public final class DriveAPI: Sendable {
                 load.cancel(task)
             }
         } catch {
+            try calls.standing()
             throw DriveAPI.noAnswer(error)
         }
+        try calls.standing()
         if answer.over { throw DriveAPIError.server(answer.status, "The store sent more than was asked for") }
         guard answer.status == 206 || answer.status == 200 else { throw DriveAPIError.server(answer.status, "Range request failed") }
         return answer.data
@@ -721,11 +742,16 @@ public final class DriveAPI: Sendable {
         request.setValue(String(data.count), forHTTPHeaderField: "Content-Length")
         request.timeoutInterval = 300
         let response: URLResponse
+        // As `answer`: none is sent once the session is over, and one on its way then stops the upload, tried again by nobody.
+        // Its address was given for a while, so the store would take it all the same.
+        try sessionStands()
         do {
-            (_, response) = try await http.upload(for: request, from: data)
+            (_, response) = try await http.upload(for: request, from: data, delegate: calls)
         } catch {
+            try calls.standing()
             throw DriveAPI.noAnswer(error)
         }
+        try calls.standing()
         guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
             throw DriveAPIError.server((response as? HTTPURLResponse)?.statusCode ?? 0, "Part upload failed")
         }

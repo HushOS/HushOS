@@ -28,6 +28,7 @@ import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.drainFamilyPurged
+import com.hushos.app.data.vault.drawn
 import com.hushos.app.data.vault.familyEpoch
 import com.hushos.app.data.vault.forgetFamilyCopies
 import com.hushos.app.data.families.walk
@@ -154,6 +155,8 @@ interface FamilyHost {
     val state: StateFlow<DriveState>
     val familyScope: CoroutineScope
     fun item(id: String): Opened?
+    /* A row of a workspace by its id, for what is drawn: none once the session is over. */
+    fun itemIn(workspaceId: String, id: String): Opened? = currentVault?.drawn { it.item(workspaceId, id) }
     fun updateState(change: (DriveState) -> DriveState)
     fun lostSession()
     /* This account isn't in `groupId` any more: what the drive queued into its folders ends (TransferQueue.endFamily). */
@@ -1452,7 +1455,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
      */
     fun waiting(folder: Opened): Boolean {
         val groupId = folders.groupOfWorkspace(folder.node.workspaceId) ?: return false
-        val now = model.currentVault?.item(folder.node.workspaceId, folder.id) ?: folder
+        val now = model.itemIn(folder.node.workspaceId, folder.id) ?: folder
         val view = (states[groupId] as? FamilyState.Accepted)?.view ?: return false
         val rotation = view.areas.firstOrNull { it.workspaceId.equals(folder.node.workspaceId, ignoreCase = true) }?.rotation
         return com.hushos.app.ui.drive.waitsForKeyChange(rotation?.targetEpoch, now.node)
@@ -1755,7 +1758,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     fun topFolder(workspaceId: String): Opened? {
         val groupId = folders.groupOfWorkspace(workspaceId) ?: return null
         val root = shown[groupId]?.areas?.firstOrNull { it.workspaceId.equals(workspaceId, ignoreCase = true) }?.root ?: return null
-        return model.currentVault?.item(workspaceId, root.id) ?: heldFolder(workspaceId, root.id)
+        return model.itemIn(workspaceId, root.id) ?: heldFolder(workspaceId, root.id)
     }
 
     /*

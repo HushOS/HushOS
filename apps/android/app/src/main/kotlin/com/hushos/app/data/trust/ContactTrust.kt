@@ -91,6 +91,9 @@ class TrustMemory {
     @Volatile var clock: () -> Long = System::currentTimeMillis
     @Volatile var guard: ContactGuard? = null
 
+    /* The session ended: no name or address of anybody stays. */
+    internal fun letGo() { lookedUp.clear(); changes.clear(); upgradesWithoutRoom.clear() }
+
     companion object {
         /* A lookup for display is kept this long: the server allows an account sixty lookups a minute. */
         const val LOOKUP_KEPT_MS = 60_000L
@@ -152,7 +155,7 @@ private fun firstSeenOfLegacy(pin: ContactPin, contact: Contact): ContactPin? {
 /* The people this phone found changed this session, so every screen that shows them says so until Continue or a check. */
 fun Vault.accountChanges(): Map<String, AccountChange> = memory.changes.toMap()
 
-private fun Vault.note(change: AccountChange): AccountChange = change.also { memory.changes[it.id] = it }
+private fun Vault.note(change: AccountChange): AccountChange = change.also { holding { memory.changes[it.id] = it } }
 
 internal fun Vault.clearChange(contactId: String) { memory.changes.remove(contactId.lowercase()) }
 
@@ -543,7 +546,7 @@ fun Vault.cachedLookup(email: String): Contact {
     val now = memory.clock()
     memory.lookedUp[key]?.let { (contact, at) -> if (now - at < TrustMemory.LOOKUP_KEPT_MS) return contact }
     val contact = Auth.lookupContact(context, email, api.session)
-    memory.lookedUp[key] = contact to now
+    holding { memory.lookedUp[key] = contact to now }
     return contact
 }
 

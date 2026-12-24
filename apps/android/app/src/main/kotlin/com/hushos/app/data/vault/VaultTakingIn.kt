@@ -283,7 +283,7 @@ internal fun Vault.takeIn(files: List<Pair<WaitingFile, String>>, folder: NodeVi
                 sending.zip(results).toMap(answers)
             } catch (error: Exception) {
                 // Of these it isn't known what came. Refused outright, nothing did, but of one sent before it may have.
-                if (unanswered(error)) for (id in sending) sentAsked[id] = asks.getValue(id)
+                if (unanswered(error)) holding { for (id in sending) sentAsked[id] = asks.getValue(id) }
                 throw error
             }
         }

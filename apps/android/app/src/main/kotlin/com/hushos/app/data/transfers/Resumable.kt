@@ -65,7 +65,8 @@ object Resumable {
             try {
                 return step()
             } catch (error: Exception) {
-                if (!retryable(error)) throw error
+                // The session of the vault that is asked is over: it never answers again, and the next run asks another (outcome).
+                if (error is com.hushos.app.data.vault.SessionEnded || !retryable(error)) throw error
                 if (error is ApiError && error.status == 403) onExpired()
                 if (!online()) {
                     // No network: wait for one without spending a try, up to a limit.

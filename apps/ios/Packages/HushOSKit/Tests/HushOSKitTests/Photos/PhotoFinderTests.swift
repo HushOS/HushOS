@@ -503,6 +503,22 @@ extension OnFakeDrive {
     }
 
     /*
+     * The session ends in the middle of a file. Fails if the look comes back as if the photo only had to wait: nobody would hear
+     * that the session is over.
+     */
+    @Test func aLookEndsWithItsSession() async throws {
+        let here = try await Here()
+        let big = String(repeating: "q", count: 9_000_000)
+        here.phone.take("1", big, "7")
+        try here.says(try await here.send(Data(big.utf8)).id, [:])
+        let before = Store.fetched
+        let vault = try #require(here.vault)
+        here.may = { if Store.fetched > before { vault.close() }; return true }
+        await #expect(throws: SessionOver.self) { try await here.look() }
+        #expect(Store.fetched == before + 1, "the first piece alone")
+    }
+
+    /*
      * One look reads a few files and leaves the rest for the next, or new photos would wait behind a whole library. Fails if
      * everything is read at once, if a large one is never read, or if what was read is read again.
      */

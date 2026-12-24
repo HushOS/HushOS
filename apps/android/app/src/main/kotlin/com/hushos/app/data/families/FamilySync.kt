@@ -203,7 +203,7 @@ sealed interface FamilyState {
 
 class FamilySync(
     internal val vault: Vault,
-    internal val api: GroupsApi = GroupsApi(vault.api.session),
+    internal val api: GroupsApi = GroupsApi(vault.api.session, vault.api.calls),
     records: FamilyRecords = FamilyRecords.of(vault.context),
     internal val now: () -> Instant = { Instant.now() },
     /*

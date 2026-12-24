@@ -1464,6 +1464,15 @@ object Auth {
         SessionGuard.storing { if (stillHere(context, session)) clearAccount(context, session) }
     }
 
+    /*
+     * What a download of a deleted account wrote after its files were wiped and before its vault closed. Not once somebody signed
+     * in since: what is in those folders is theirs by then.
+     */
+    fun wipeLateCopies(context: Context) = SessionGuard.storing {
+        if (Shared.session(context) == null && AccountStore.of(context).owner() == null)
+            for (folder in com.hushos.app.data.drive.DecryptedCopies.FOLDERS) java.io.File(context.cacheDir, folder).deleteRecursively()
+    }
+
     /* Under the session named, in its turn: the server's part of deleting the account. */
     internal fun deleteAccountAt(session: Shared.Session, password: String, twoStep: StepAnswer?) = passwordTurn {
         val opened = TypedPassword.open(password, session, { AuthFailure("The password is not right.") }) { _, request ->

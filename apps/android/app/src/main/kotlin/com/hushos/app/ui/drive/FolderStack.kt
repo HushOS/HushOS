@@ -100,7 +100,7 @@ internal fun familySpaceOf(model: DriveViewModel, start: Opened?): String? = sta
 // A family folder's rows a removal or a refusal took away are found again from what the families hold in memory, so a
 // fold or a rotation keeps the nested folder on screen, still saying so.
 internal fun foundFolder(model: DriveViewModel, familySpace: String?, id: String): Opened? =
-    if (familySpace != null) model.currentVault?.item(familySpace, id) ?: model.families.heldFolder(familySpace, id) else model.item(id)
+    if (familySpace != null) model.itemIn(familySpace, id) ?: model.families.heldFolder(familySpace, id) else model.item(id)
 
 /*
  * The folders BrowseScreen has open, over `start` if it has one, which close as their share ends; this draws nothing. Saved as

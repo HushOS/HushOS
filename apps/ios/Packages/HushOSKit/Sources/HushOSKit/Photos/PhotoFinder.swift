@@ -595,7 +595,7 @@ extension Vault {
     /* The session is over, or the server asks for a newer app: no look gets further, and the person has to hear of it. */
     static func endsPhotoLook(_ error: any Error) -> Bool {
         switch error {
-        case DriveAPIError.notAuthenticated, DriveAPIError.server(426, _): true
+        case DriveAPIError.notAuthenticated, DriveAPIError.server(426, _), is SessionOver: true
         default: false
         }
     }

@@ -1,6 +1,7 @@
 package com.hushos.app.data.drive
 
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.SessionEnded
 import java.util.concurrent.ConcurrentHashMap
 
 /* A workspace id as everything here compares and keys by it: the server's ids are UUIDs, whatever letters it sends. */
@@ -15,6 +16,19 @@ private fun canonical(workspaceId: String) = workspaceId.lowercase()
  * own entry first, and another workspace's only when there is none.
  */
 class NodeCache(private val ownWorkspace: () -> String?) {
+    /*
+     * The session ended (`shut`): nothing is held, and every question is refused, never answered with nothing, which would
+     * say that a file is gone or a folder empty. What a call under way puts here after it goes at once.
+     */
+    @Volatile private var over = false
+    private fun open() { if (over) throw SessionEnded() }
+    private fun <T> kept(put: () -> T): T {
+        open()
+        return put().also { if (over) { clear(); throw SessionEnded() } }
+    }
+    private fun clear() { keys.clear(); previous.clear(); rows.clear(); gone.clear(); ledgerOpened.clear(); unread.clear() }
+    fun shut() { over = true; clear() }
+
     /* node id -> workspace id -> value: an id-only lookup stays one map read. */
     private val keys = ConcurrentHashMap<String, ConcurrentHashMap<String, ByteArray>>()
     /*
@@ -42,42 +56,43 @@ class NodeCache(private val ownWorkspace: () -> String?) {
      */
     private val unread = ConcurrentHashMap<String, NodeView>()
 
-    fun unread(workspaceId: String, nodeId: String): NodeView? = unread[entry(workspaceId, nodeId)]
+    fun unread(workspaceId: String, nodeId: String): NodeView? { open(); return unread[entry(workspaceId, nodeId)] }
 
-    fun putUnread(node: NodeView) {
+    fun putUnread(node: NodeView) = kept {
         unread[entry(node.workspaceId, node.id)] = node
         gone[node.id]?.remove(canonical(node.workspaceId))
     }
 
-    fun unreadIn(workspaceId: String): List<NodeView> = canonical(workspaceId).let { ws -> unread.filterKeys { it.startsWith("$ws|") }.values.toList() }
+    fun unreadIn(workspaceId: String): List<NodeView> = canonical(workspaceId).let { ws -> open(); unread.filterKeys { it.startsWith("$ws|") }.values.toList() }
 
     /* Every unread row of one workspace dropped, as it is read again whole. */
     fun forgetUnread(workspaceId: String) { canonical(workspaceId).let { ws -> unread.keys.removeIf { it.startsWith("$ws|") } } }
 
     /* Whether the row and key held for this entry came through a family's area ledger. */
-    fun viaLedger(workspaceId: String, nodeId: String): Boolean = entry(workspaceId, nodeId) in ledgerOpened
+    fun viaLedger(workspaceId: String, nodeId: String): Boolean { open(); return entry(workspaceId, nodeId) in ledgerOpened }
 
-    fun key(workspaceId: String, nodeId: String): ByteArray? = keys[nodeId]?.get(canonical(workspaceId))
+    fun key(workspaceId: String, nodeId: String): ByteArray? { open(); return keys[nodeId]?.get(canonical(workspaceId)) }
     /* The node's key at `epoch`, when that is the one it had before the key change under way. */
     fun previousKey(workspaceId: String, nodeId: String, epoch: ULong): ByteArray? =
-        previous[entry(workspaceId, nodeId)]?.takeIf { it.first == epoch }?.second
+        previous(workspaceId, nodeId)?.takeIf { it.first == epoch }?.second
 
     /* The node's key from before the key change under way, and its epoch, whatever epoch is asked for (Vault.openAll). */
-    fun previous(workspaceId: String, nodeId: String): Pair<ULong, ByteArray>? = previous[entry(workspaceId, nodeId)]
+    fun previous(workspaceId: String, nodeId: String): Pair<ULong, ByteArray>? { open(); return previous[entry(workspaceId, nodeId)] }
 
     /* As the server serves it now: null once the key change is over. */
-    fun keepPrevious(workspaceId: String, nodeId: String, key: Pair<ULong, ByteArray>?) {
+    fun keepPrevious(workspaceId: String, nodeId: String, key: Pair<ULong, ByteArray>?) = kept {
         if (key == null) previous.remove(entry(workspaceId, nodeId)) else previous[entry(workspaceId, nodeId)] = key
     }
 
     fun key(item: Opened): ByteArray? = key(item.node.workspaceId, item.id)
-    fun row(workspaceId: String, nodeId: String): Opened? = rows[nodeId]?.get(canonical(workspaceId))
+    fun row(workspaceId: String, nodeId: String): Opened? { open(); return rows[nodeId]?.get(canonical(workspaceId)) }
 
     /* The workspaces this device holds a row of `nodeId` in. */
-    fun workspacesOf(nodeId: String): Set<String> = rows[nodeId]?.keys?.toSet().orEmpty()
+    fun workspacesOf(nodeId: String): Set<String> { open(); return rows[nodeId]?.keys?.toSet().orEmpty() }
 
     /* By id alone: this account's own row, or another workspace's when this account has none by that id. */
     fun find(nodeId: String): Opened? {
+        open()
         val byWorkspace = rows[nodeId] ?: return null
         ownWorkspace()?.let { own -> byWorkspace[canonical(own)]?.let { return it } }
         return byWorkspace.values.firstOrNull()
@@ -113,7 +128,7 @@ class NodeCache(private val ownWorkspace: () -> String?) {
     }
 
     /* A key alone (a rotation's): never one the ledger opened, so the entry is no longer answered as the ledger's. */
-    fun putKey(workspaceId: String, nodeId: String, key: ByteArray) {
+    fun putKey(workspaceId: String, nodeId: String, key: ByteArray) = kept {
         keys.getOrPut(nodeId) { ConcurrentHashMap() }[canonical(workspaceId)] = key
         ledgerOpened.remove(entry(workspaceId, nodeId))
     }
@@ -125,7 +140,7 @@ class NodeCache(private val ownWorkspace: () -> String?) {
     }
 
     /* A row and its key, under the workspace the row says it is in. */
-    fun put(row: Opened, key: ByteArray, viaLedger: Boolean = false) {
+    fun put(row: Opened, key: ByteArray, viaLedger: Boolean = false) = kept {
         putKey(row.node.workspaceId, row.id, key)
         if (viaLedger) ledgerOpened.add(entry(row.node.workspaceId, row.id)) else ledgerOpened.remove(entry(row.node.workspaceId, row.id))
         rows.getOrPut(row.id) { ConcurrentHashMap() }[canonical(row.node.workspaceId)] = row
@@ -148,7 +163,7 @@ class NodeCache(private val ownWorkspace: () -> String?) {
     /* The server has it again, or still: no row of it is held, and it isn't gone. */
     fun notGone(workspaceId: String, nodeId: String) { gone[nodeId]?.remove(canonical(workspaceId)) }
 
-    fun gone(workspaceId: String, nodeId: String): Boolean = gone[nodeId]?.contains(canonical(workspaceId)) == true
+    fun gone(workspaceId: String, nodeId: String): Boolean { open(); return gone[nodeId]?.contains(canonical(workspaceId)) == true }
 
     fun forgetRows() = rows.clear()
 
@@ -165,7 +180,7 @@ class NodeCache(private val ownWorkspace: () -> String?) {
         return row
     }
 
-    fun rowsIn(workspaceId: String): List<Opened> = canonical(workspaceId).let { ws -> rows.values.mapNotNull { it[ws] } }
+    fun rowsIn(workspaceId: String): List<Opened> = canonical(workspaceId).let { ws -> open(); rows.values.mapNotNull { it[ws] } }
 
     /* Every key and row of one workspace dropped (a family folder its family no longer opens here); the node ids. */
     fun forgetWorkspace(workspaceId: String): Set<String> {

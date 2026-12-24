@@ -1177,7 +1177,7 @@ fun FamilyFolderScreen(model: DriveViewModel, state: DriveState, groupId: String
     // The top folder as last opened here, held by the families beside the drive so a rotation or a fold keeps it: a
     // removal or a refusal forgets its row, and the folder stays on screen saying so (BrowseScreen's family problem).
     // This family's own top folder: its workspace's row of the id, never another's (an older route without one checks again).
-    val live = workspaceId?.let { model.currentVault?.item(it, rootId) }
+    val live = workspaceId?.let { model.itemIn(it, rootId) }
     if (live != null) androidx.compose.runtime.SideEffect { model.families.hold(live) }
     val root = live ?: workspaceId?.let { model.families.held(it, rootId) }
     if (root == null) {
