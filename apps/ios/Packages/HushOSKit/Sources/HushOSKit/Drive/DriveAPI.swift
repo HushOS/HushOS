@@ -87,6 +87,9 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
      */
     public static let unloaded = "Couldn’t load your files. Try again."
 
+    /* The server's own word that an item is gone, by which `DiskSaver.gone` knows it. */
+    static let itemGone = DriveAPIError.notFound("This item no longer exists.")
+
     public static func refusesDrive(_ error: Error) -> Bool {
         if case DriveAPIError.notFound(unloaded) = error { return true }
         return false
@@ -264,7 +267,8 @@ public final class DriveAPI: Sendable {
                 throw HeldDeleteUnsupported()
             }
             if status == 426 { throw DriveAPIError.server(426, AppUpdate.words) }
-            if status == 404 { throw DriveAPIError.notFound(message ?? "This item no longer exists.") }
+            // One without the server's words is from something in between, and says nothing of the item (`DiskSaver.gone`).
+            if status == 404 { throw DriveAPIError.notFound(message ?? DriveAPIError.noReply) }
             if status == 409, body?["code"] as? String == "trashed" { throw DriveAPIError.trashed(message ?? "This item is in the trash.") }
             if status == 409, body?["code"] as? String == "key-changed" {
                 throw DocumentKeyChanged(message: message ?? "This folder is being updated. Try again in a moment.")

@@ -21,6 +21,7 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator {
 
     func enumerateItems(for observer: NSFileProviderEnumerationObserver, startingAt page: NSFileProviderPage) {
         Task {
+            var asked: Vault?
             // A folder's listing, from the gate on: a cold one opens the workspace first. Each its own id, as Files may
             // ask for two folders at once. The working set and the Trash list nothing here.
             let folder = container != .workingSet && container != .trashContainer
@@ -28,6 +29,7 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator {
             defer { if let listing { marks.endInterval("List folder", listing) } }
             do {
                 let vault = try gate.open()
+                asked = vault
                 let rootId = try await vault.rootId()
                 if !folder {
                     observer.finishEnumerating(upTo: nil)
@@ -44,7 +46,7 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator {
                 observer.finishEnumerating(upTo: nil)
             } catch {
                 log.error("container \(self.container.rawValue, privacy: .public) failed: \(String(describing: type(of: error)), privacy: .public) \(String(describing: error), privacy: .private)")
-                observer.finishEnumeratingWithError(FileProviderExtension.translate(error))
+                observer.finishEnumeratingWithError(FileProviderExtension.translate(await FileProviderExtension.said(error, of: container, asked)))
             }
         }
     }
@@ -53,8 +55,10 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator {
     func enumerateChanges(for observer: NSFileProviderChangeObserver, from anchor: NSFileProviderSyncAnchor) {
         let since = Int(String(data: anchor.rawValue, encoding: .utf8) ?? "0") ?? 0
         Task {
+            var asked: Vault?
             do {
                 let vault = try gate.open()
+                asked = vault
                 let rootId = try await vault.rootId()
                 guard let changes = try await vault.changes(since: since) else {
                     observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
@@ -67,7 +71,7 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator {
                 log.notice("changes since \(since): \(changes.updated.count) updated, \(changes.deleted.count) deleted, next \(changes.nextCursor)")
                 observer.finishEnumeratingChanges(upTo: NSFileProviderSyncAnchor(String(changes.nextCursor).data(using: .utf8)!), moreComing: changes.hasMore)
             } catch {
-                observer.finishEnumeratingWithError(FileProviderExtension.translate(error))
+                observer.finishEnumeratingWithError(FileProviderExtension.translate(await FileProviderExtension.said(error, of: .workingSet, asked)))
             }
         }
     }
