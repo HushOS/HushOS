@@ -1,0 +1,53 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_42e9612ac17399 921
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/UploadBatches.kt
+  s_4677cab5ae2f49::t_bf7bed0c031c64 4,11-15,52-60
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/BackupUploads.kt
+  s_4677cab5ae2f49::t_afac7f33e6cd96 51,276-280,282-291,294-298,300,370,387-396
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_87d39ceb1b4b1e 992,1016,1021
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/BackupUploadsTest.kt
+  s_4677cab5ae2f49::t_bca5789843cbbb 15,292-298,300-301,304-314,319,326-368,381-382,420,422
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_7d194a6a4d99f9 490
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_24b279912ce77b 684-685,688
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/UploadBatches.swift
+  s_4677cab5ae2f49::t_cebca63f730167 8-12,38,40,44,51-54,82-86
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+BackupUploads.swift
+  s_4677cab5ae2f49::t_f3a0e87cca5db6 64-67,102-103,245-250,252,272-275,303,308-317
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/BackupUploadsTests.swift
+  s_4677cab5ae2f49::t_bcdbf48da6c584 134-139,268-274,276,279-284,292-344,383
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/BatchRoutes.swift
+  s_4677cab5ae2f49::t_359b8ce2e53c54 19,41-45,99-106
+docs/drive-design.md
+  s_4677cab5ae2f49::t_4ead1db23b15e0 574,1205
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_0f5c60a43da18b 2640-2644
+packages/db/drizzle/20261224044749_upload_begun_by/migration.sql
+  s_4677cab5ae2f49::t_936bff137c3d4e 1-8
+packages/db/drizzle/20261224044749_upload_begun_by/snapshot.json
+  s_4677cab5ae2f49::t_5d946580983f01 1-47
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_1aad6518b326c0 2918,2958,3056-3057,3086-3089,3187-3203,3889-3890
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_b4b84d76ac4cf0 546-551
+packages/drive/src/server.upload-batches.test.ts
+  s_4677cab5ae2f49::t_47070575862c89 158-200,546-629
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "dac91c6059995a376942282a998427a9a57114ba",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
