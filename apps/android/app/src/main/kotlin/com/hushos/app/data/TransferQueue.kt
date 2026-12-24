@@ -86,6 +86,8 @@ object TransferQueue {
     /* A copy an earlier version left without saying where it goes: its row has no folder, and Retry takes your own files. */
     const val NO_FOLDER = "Its folder isn’t known any more. Retry saves it in Files."
     const val FOLDER_GONE = "Its folder is gone. Retry saves it in Files."
+    /* What a row says of one that stopped with nothing said of why. */
+    const val TRY_AGAIN = "This didn’t finish. Try again."
     /* Whether Retry takes a failed upload into your own files, under a name free there, for want of its folder. */
     fun savesInFiles(reason: String?): Boolean = reason == NO_FOLDER || reason == FOLDER_GONE
     /* An upload the person cancelled whose copy the disk didn't let go of: only to be removed, never sent again. */
@@ -128,16 +130,70 @@ object TransferQueue {
     fun upload(context: Context, staged: File, name: String, mime: String?, folderId: String, replacingId: String?, family: Family? = null,
                session: Shared.Session? = Shared.session(context), replacingVersion: String? = null, id: UUID = UUID.randomUUID(),
                generation: Long = Reservations.generation): UUID {
+        val file = takeIn(context, staged, WaitingCopies.Note(session?.let(::accountTag), name, staged.length(), mime, folderId, replacingId, family), replacingVersion, id, generation)
+        Reservations.whileAccount(generation) { enqueueJob(context, id, file, mime, folderId, replacingId, family, id.toString(), session) }
+        return id
+    }
+
+    /*
+     * The same for a folder in somebody else's drive (`drive`), which no job here can open: kept as a queued file is, but the
+     * open app sends it (`sendHeld`), and only the person sends it again. Returns the row it has once something stops it. The
+     * caller holds it (WaitingCopies.claim); let go of unsent, a sweep gives it that row (`adopt`).
+     */
+    fun hold(context: Context, staged: File, name: String, mime: String?, folderId: String, drive: String, replacingId: String?, replacingVersion: String?,
+             session: Shared.Session?, id: UUID, generation: Long): FailedTransfer {
+        val note = WaitingCopies.Note(session?.let(::accountTag), name, staged.length(), mime, folderId, replacingId, null, share = drive)
+        return heldRow(id.toString(), takeIn(context, staged, note, replacingVersion, id, generation), note)
+    }
+
+    private fun heldRow(id: String, copy: File, note: WaitingCopies.Note) =
+        FailedTransfer(id, UPLOAD, note.name, TRY_AGAIN, System.currentTimeMillis(), copy.path, note.mime, note.folder, note.replacing, workspace = note.share)
+
+    /*
+     * Sends one `hold` keeps, for the first time or again; it is gone from here the moment it is there. Its reservations go under
+     * its own key, as a job's: what became of an earlier try is asked before anything is sent, so a lost answer never makes it two.
+     */
+    fun sendHeld(context: Context, vault: Vault, held: FailedTransfer, thumbnail: ByteArray?, progress: (Float) -> Unit = {}) {
+        val copy = File(held.file!!)
+        try {
+            vault.uploadKept(copy, held.name, held.mime, held.folder!!, held.workspace!!, held.replacing?.let { it to SaveRecord.beside(copy).replaces }, thumbnail, held.id, progress)
+        } catch (_: Reservations.Landed) {
+            // There already, or only what follows a landing failed: never a reason to send it again.
+        }
+        if (WaitingCopies.drop(copy.parentFile!!)) Reservations.forgetLanded(context, held.id)
+    }
+
+    /* Its Retry: true for the one press that has it now, its row gone while it is under way. */
+    fun takeHeld(context: Context, held: FailedTransfer, generation: Long): Boolean {
+        val dir = File(held.file!!).parentFile!!
+        if (!WaitingCopies.claim(dir)) return false
+        return try {
+            (Reservations.whileAccount(generation) { FailedTransfers.of(context).forget(held.id); true } == true).also { if (!it) WaitingCopies.release(dir) }
+        } catch (error: Exception) {
+            WaitingCopies.release(dir)
+            throw error
+        }
+    }
+
+    /* What stopped it, on its row. One the disk refuses gets it from the next sweep. */
+    fun heldStopped(context: Context, held: FailedTransfer, reason: String, generation: Long) {
+        runCatching { Reservations.whileAccount(generation) { if (!held.sourceGone()) FailedTransfers.of(context).record(held.copy(reason = reason, at = System.currentTimeMillis())) } }
+            .onFailure { android.util.Log.w("HushOS", "a stopped upload has no row yet: ${it.javaClass.name}") }
+        WaitingCopies.release(File(held.file!!).parentFile!!)
+    }
+
+    /* `staged` moved into the queue's folder for `id`, held, its note first; or NotQueued, and it is where it was. */
+    private fun takeIn(context: Context, staged: File, note: WaitingCopies.Note, replacingVersion: String?, id: UUID, generation: Long): File {
         val dir = File(context.filesDir, "queue/$id")
         val placed = dir.exists()
         WaitingCopies.claim(dir)
-        val file = try {
+        return try {
             Reservations.whileAccount(generation) {
                 dir.mkdirs()
                 if (replacingVersion != null) SaveRecord.beside(File(dir, WaitingCopies.COPY)).goesOver(replacingVersion)
-                WaitingCopies.write(dir, WaitingCopies.Note(session?.let(::accountTag), name, staged.length(), mime, folderId, replacingId, family))
+                WaitingCopies.write(dir, note)
                 // All a full disk can refuse comes before the copy leaves the caller.
-                JobNames.of(context).put(id.toString(), name)
+                JobNames.of(context).put(id.toString(), note.name)
                 WaitingCopies.moveIn(staged, dir)
             } ?: throw NotQueued(null)
         } catch (error: Exception) {
@@ -146,8 +202,6 @@ object TransferQueue {
             WaitingCopies.release(dir)
             throw error as? NotQueued ?: NotQueued(error)
         }
-        Reservations.whileAccount(generation) { enqueueJob(context, id, file, mime, folderId, replacingId, family, id.toString(), session) }
-        return id
     }
 
     /* Nothing was queued: something the upload needs on record couldn't be written, or its account left. The caller has its file still. */
@@ -174,13 +228,13 @@ object TransferQueue {
      * becomes of the app; `placed` is for a phone that loses power, after a whole pick's places: a sync each on the way would
      * leave the last of a large pick without one for seconds.
      */
-    fun expect(context: Context, id: UUID, name: String, folderId: String, replacingId: String?, family: Family?, session: Shared.Session?, generation: Long): Boolean {
+    fun expect(context: Context, id: UUID, name: String, folderId: String, replacingId: String?, family: Family?, session: Shared.Session?, generation: Long, share: String? = null): Boolean {
         val dir = File(context.filesDir, "queue/$id")
         WaitingCopies.claim(dir)
         return try {
             Reservations.whileAccount(generation) {
                 dir.mkdirs()
-                WaitingCopies.write(dir, WaitingCopies.Note(session?.let(::accountTag), name, WaitingCopies.UNCOPIED, null, folderId, replacingId, family), synced = false)
+                WaitingCopies.write(dir, WaitingCopies.Note(session?.let(::accountTag), name, WaitingCopies.UNCOPIED, null, folderId, replacingId, family, share = share), synced = false)
                 true
             } == true
         } catch (error: Exception) {
@@ -610,6 +664,7 @@ object TransferQueue {
     @Synchronized
     fun retryOutcome(context: Context, failed: FailedTransfer, job: UUID = UUID.randomUUID(), generation: Long = Reservations.generation): Retry {
         if (failed.cancelled) return Retry.GONE
+        check(!failed.intoShare) { "Only the open app sends it (sendHeld)." }
         val records = FailedTransfers.of(context)
         if (underWay(context, failed)) return Retry.UNDER_WAY
         if (failed.kind == UPLOAD && WorkManager.getInstance(context).getWorkInfosByTag("ledger:${failed.ledgerKey}").get().any { takesOver(it, failed) }) {
@@ -1047,6 +1102,12 @@ object TransferQueue {
                 note == null && copied == null -> WaitingCopies.drop(dir)
                 // Another account's, which left this phone.
                 note?.account != null && note.account != accountTag(session) -> WaitingCopies.drop(dir)
+                // Into somebody else's drive: never by itself, so a row with Retry.
+                whole && note?.share != null -> {
+                    FailedTransfers.of(context).record(heldRow(dir.name, copy, note))
+                    listed = true
+                    WaitingCopies.release(dir)
+                }
                 whole && note?.folder != null -> {
                     // Its own id among them: noted, and the phone died before it was moved. That one isn't over.
                     over(context, note.instead - dir.name)

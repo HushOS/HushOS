@@ -4195,19 +4195,37 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     fun upload(file: File, name: String, mime: String?, parentId: String, replacing: Opened?, thumbnail: ByteArray? = null, copy: Prior? = null,
                attributes: Map<String, String> = emptyMap(), job: String = "", copied: PhotoDetails? = null, moveOf: MoveOf? = null,
-               onBegun: (String) -> Unit = {}, progress: (Float) -> Unit = {}): Opened = writing {
+               onBegun: (String) -> Unit = {}, held: Opened? = null, progress: (Float) -> Unit = {}): Opened = writing {
         try {
             // `onBegun` hears the node once the server took the begin (a queued job's pending row is that node's).
             val plain = Plain.OnDisk(file)
             saying(plain, name, mime, copied, job) { photo ->
-                uploadInside(plain, photo, name, mime, parentId, replacing, thumbnail, copy, attributes, job, moveOf, progress, onBegun = { onBegun(it.nodeId) })
+                uploadInside(plain, photo, name, mime, parentId, replacing, thumbnail, copy, attributes, job, moveOf, progress, onBegun = { onBegun(it.nodeId) }, held = held)
             }
         } catch (error: ApiError) {
             // Refused for room in someone's shared folder: that is its owner's storage, never this person's to make room in.
-            val ws = replacing?.node?.workspaceId ?: workspaceOf(parentId)
+            val ws = (replacing ?: held)?.node?.workspaceId ?: workspaceOf(parentId)
             if (error.status == 402 && !ownPlace(ws)) throw SharedFolderFull()
             throw error
         }
+    }
+
+    /*
+     * One the phone keeps for a folder in somebody else's drive (TransferQueue.hold), for the first time or again: into that very
+     * folder of `drive`, whatever else here has its id, and over `replaced` (a file and the version the person saw) only while the
+     * folder still lists it at that version. After a start nothing of the share is open yet. `job`: its key, kept by every try.
+     */
+    fun uploadKept(file: File, name: String, mime: String?, folderId: String, drive: String, replaced: Pair<String, String?>?, thumbnail: ByteArray?, job: String,
+                   progress: (Float) -> Unit = {}): Opened {
+        if (nodes.row(drive, folderId) == null) mountShares()
+        val listed = if (nodes.row(drive, folderId) == null || replaced != null) list(folderId, drive, fresh = true).rows else emptyList()
+        val folder = nodes.row(drive, folderId) ?: throw NotFound("This folder no longer exists.")
+        val over = replaced?.let { (id, version) ->
+            val now = listed.firstOrNull { it.id == id } ?: throw NotFound("This item no longer exists.")
+            if (now.node.currentVersion?.id != version) throw com.hushos.app.data.drive.Refused("Something changed", com.hushos.app.data.families.FamilyUploads.VERSION_MOVED)
+            now
+        }
+        return upload(file, name, mime, folderId, over, thumbnail, job = job, held = folder, progress = progress)
     }
 
     /*

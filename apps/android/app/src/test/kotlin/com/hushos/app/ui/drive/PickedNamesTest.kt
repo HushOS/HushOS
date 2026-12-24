@@ -674,6 +674,44 @@ class PickedNamesTest {
         eventually("said") { notices == listOf("That name was taken, so “Notes.txt” was added as “Notes (2).txt”.") }
         assertEquals(listOf("Notes (2).txt", "Notes.txt"), queued())
     }
+
+    /*
+     * Two files for a folder in Grace's drive, and the server fails: both keep a row with Retry, though the app closes and
+     * opens again, and each goes there once it is pressed. Fails if the first's failure loses the second, if either goes by
+     * itself, or if a sign-out says less than two.
+     */
+    @Test
+    fun filesForSomebodyElsesFolderWaitForThePersonOverAStop() {
+        val shared = server.folder(server.graceRoot, "Shared")
+        server.shareWithMe(shared)
+        server.pinGrace()
+        fun listed(to: DriveViewModel) {
+            to.refreshShares()
+            eventually("the share is mounted") { to.state.value.shares?.isNotEmpty() == true }
+            to.refresh(shared)
+            eventually("the share is listed") { to.state.value.folders[shared] != null }
+        }
+        listed(model)
+        server.extraRoutes = { method, path, _, _ -> if (method == "POST" && path == listOf("drive", "uploads")) 500 to org.json.JSONObject().put("message", "No.") else null }
+        val upload = model.upload(listOf("One.txt", "Two.txt").map { Outgoing(picked(it), it) }, shared)
+        fun rows(of: DriveViewModel) = of.state.value.queued.filter { it.failed && it.retry != null }
+        eventually("both have a row") { upload.isCompleted && rows(model).map { it.name }.sorted() == listOf("One.txt", "Two.txt") }
+        assertEquals(emptyList<String>(), queued())
+
+        server.extraRoutes = null
+        model.viewModelScope.cancel()
+        WaitingCopies.forgetClaims()
+        model = DriveViewModel(app)
+        eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+        model.loadRoot()
+        listed(model)
+        eventually("both rows are back") { rows(model).size == 2 }
+        assertEquals(2, kotlinx.coroutines.runBlocking { model.unsentFiles() })
+        assertEquals(0, server.children(shared).size)
+        rows(model).forEach { it.retry!!() }
+        eventually("both arrived") { server.children(shared).map { server.record(it.id).name }.sorted() == listOf("One.txt", "Two.txt") && rows(model).isEmpty() }
+        assertEquals(0, kotlinx.coroutines.runBlocking { model.unsentFiles() })
+    }
 }
 
 /* Another app's folder Trips, with two files in it. */
