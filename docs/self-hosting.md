@@ -2200,10 +2200,10 @@ From a deployment that still runs a separate API service:
 
 ### Unfinished uploads kept for 8 days
 
-**Upgrading to 1.17 needs one change at the store, unless you use the bundled Garage.**
+**Upgrading to 2.0 needs one change at the store. The bundled Garage makes it itself, once it has the new script.**
 
 - A phone that backs up a large video sends it in several lots, and may now take up to 7 days. The rule that aborts incomplete multipart uploads has to wait longer than that: raise it from 3 days to 8.
-- `garage-init` does it for the bundled Garage on the next start, with the new `scripts/garage-init.ts`. On R2, B2 and S3, change it in the provider's console.
+- `garage-init` does it for the bundled Garage on the next start, with the new `scripts/garage-init.ts`. The published images don't carry that file, it is read from your copy of the repository: an upgrade that changes only `HUSHOS_IMAGE_TAG` keeps the old rule. Take the new file, then run `docker compose -f compose.yaml -f compose.images.yaml up -d --force-recreate garage-init`. On R2, B2 and S3, change it in the provider's console.
 - With the old rule nothing is lost, but a video that takes longer than 3 days is sent from the beginning again.
 
 ### Release migration notes

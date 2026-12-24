@@ -59,7 +59,11 @@ export async function expireUploads({ primary }: Stores, limit = 200) {
                 }
             }
         }
-        const result = await driveRepository.abortUpload(row.workspaceId, row.id, { force: true });
+        const result = await driveRepository.abortUpload(row.workspaceId, row.id, {
+            force: true,
+            // One that was completing is due by its hour, which was settled above.
+            due: row.status !== 'completing',
+        });
         if (result.status === 'ok') {
             if (!result.alreadyAborted)
                 await primary.abortMultipart(row.objectKey, row.multipartId).catch(() => {});

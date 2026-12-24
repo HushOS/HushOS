@@ -2239,8 +2239,17 @@ async function reserveUpload(input: driveRepository.UploadBegin) {
 async function openUpload(userId: string, workspaceId: string, uploadId: string) {
     await requireUploadAccess(userId, workspaceId, uploadId);
     const row = await driveRepository.getUpload(workspaceId, uploadId);
-    if (!row) throw new DriveError('not-found', 'This upload no longer exists.', 404);
+    if (!row) throw uploadGone();
     return row;
+}
+
+const uploadGone = () => new DriveError('not-found', 'This upload no longer exists.', 404);
+
+/* Refuses one that takes no more parts, and says which it is: finished or let go of, or out of time. */
+function requireOpen({ status, expiresAt }: { status: string; expiresAt: Date }) {
+    if (status !== 'open')
+        throw new DriveError('conflict', `This upload is ${status}.`, 409, { status });
+    if (expiresAt.getTime() <= Date.now()) throw uploadExpired();
 }
 
 /*
@@ -2255,21 +2264,19 @@ export async function uploadPartUrls(
     count: number,
 ) {
     const row = await openUpload(userId, workspaceId, uploadId);
-    if (row.status !== 'open')
-        throw new DriveError('conflict', `This upload is ${row.status}.`, 409, {
-            status: row.status,
-        });
-    if (row.expiresAt.getTime() <= Date.now()) throw uploadExpired();
+    requireOpen(row);
     if (!Number.isInteger(from) || from < 1 || from > (row.chunkCount ?? 0))
         throw new DriveError('invalid', 'Invalid part number.');
     let { expiresAt } = row;
-    if (row.audience && row.begunBy === userId) {
-        const longer = await driveRepository.extendUpload(workspaceId, uploadId, userId, {
+    if (row.begunBy === userId) {
+        const now = await driveRepository.extendUpload(workspaceId, uploadId, userId, {
             hours: QUEUED_UPLOAD_TTL_HOURS,
             most: QUEUED_UPLOAD_MOST_HOURS,
         });
-        if (!longer) throw uploadExpired();
-        expiresAt = longer;
+        if (!now) throw uploadGone();
+        // It may have been finished, or have ended, since it was read.
+        requireOpen(now);
+        ({ expiresAt } = now);
     }
     return {
         ...(await presignParts(row, from, Math.min(Math.max(1, count), MAX_PART_URLS_PER_REQUEST))),

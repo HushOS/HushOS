@@ -1220,7 +1220,7 @@ A phone's backup finishes with nobody watching, so it sends its uploads through 
 - What waits counts against whoever owns the folder's space, for all that time. So a person a manager has paused still takes up to 10 GiB of a family's storage (or one larger upload) until their time is up.
 - The expiry job leaves one alone until its time is up, also when the job itself was the one that found it refused.
 
-An upload begun in a batch may take 60 hours instead of 24. A large file goes in several lots, so whenever whoever began it asks for more part addresses (`GET /uploads/:id/parts`), it has 60 hours again, but never past 7 days after it began. The answer says until when (`uploadExpiresAt`; an older server leaves it out and gives no more time). The store drops unfinished ones after 8 days, and ours must be over before that. One that is never finished holds its reservation until then: 60 hours, or up to 7 days if its sender keeps asking. A server from before these routes answers them with 501.
+An upload begun in a batch may take 60 hours instead of 24. A large file goes in several lots, so whenever whoever began it asks for more part addresses (`GET /uploads/:id/parts`), it has 60 hours again, but never past 7 days after it began. During a pause, or once they left, they get no more time. The answer says until when (`uploadExpiresAt`; an older server leaves it out and gives no more time). The store drops unfinished ones after 8 days, and ours must be over before that. One that is never finished holds its reservation until then: 60 hours, or up to 7 days if its sender keeps asking. A server from before these routes answers them with 501.
 
 #### Retries and purge
 

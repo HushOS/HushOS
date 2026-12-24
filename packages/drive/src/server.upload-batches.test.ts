@@ -410,34 +410,103 @@ describe('beginning', () => {
             // The sweep may have it in hand as it is asked for.
             const over = await sent();
             await age(over, 61, -1);
-            expect(await longer(over)).toBeNull();
+            await longer(over);
             expect(await left(over)).toBe(-1);
             // Kept for its uploader's yes: three days from the refusal, and no longer.
             const kept = await sent();
             await share(owner, year, sam, 'viewer');
             await complete(kept);
             const until = (await row(kept)).expiresAt;
-            expect(await longer(kept)).toBeNull();
+            await longer(kept);
             await expect(more(kept)).rejects.toMatchObject({ code: 'conflict' });
             expect((await row(kept)).expiresAt).toEqual(until);
         });
 
-        test('let go of while more is asked for: no addresses to send to', async () => {
-            const id = await sent();
-            const held = lockObserver();
-            try {
-                await held.query('begin');
-                await held.query(`update drive_uploads set status = 'aborted' where id = $1`, [id]);
-                const asked = more(id);
-                asked.catch(() => {});
-                await vi.waitFor(async () => {
-                    expect(await held.waitingOn('drive_uploads')).toBe(true);
-                });
-                await held.query('commit');
-                await expect(asked).rejects.toMatchObject({ code: 'expired' });
-            } finally {
-                await held.end();
-            }
+        test.each(['aborted', 'completing', 'completed'])(
+            '%s while more is asked for: no addresses, and the sender hears which',
+            async (status) => {
+                const id = await sent();
+                const held = lockObserver();
+                try {
+                    await held.query('begin');
+                    await held.query(
+                        `update drive_uploads set status = $2,
+                            completing_at = case when $2 = 'completing' then now() end where id = $1`,
+                        [id, status],
+                    );
+                    const asked = more(id);
+                    asked.catch(() => {});
+                    await vi.waitFor(async () => {
+                        expect(await held.waitingOn('drive_uploads')).toBe(true);
+                    });
+                    await held.query('commit');
+                    await expect(asked).rejects.toMatchObject({
+                        code: 'conflict',
+                        data: { status },
+                    });
+                } finally {
+                    await held.end();
+                }
+            },
+        );
+
+        test.each(['given more time', 'being finished'])(
+            'the sweep leaves one alone that is %s as it comes to it',
+            async (what) => {
+                const id = await sent();
+                await age(id, 61, -1);
+                const held = lockObserver();
+                try {
+                    await held.query('begin');
+                    // Asked for in time, and not written yet as the sweep makes its list.
+                    await held.query(
+                        what === 'being finished'
+                            ? `update drive_uploads set status = 'completing', completing_at = now() where id = $1`
+                            : `update drive_uploads set expires_at = now() + interval '60 hours' where id = $1`,
+                        [id],
+                    );
+                    const swept = run();
+                    await vi.waitFor(async () => {
+                        expect(await held.waitingOn('drive_uploads')).toBe(true);
+                    });
+                    await held.query('commit');
+                    expect(await swept).toMatchObject({ examined: 1, aborted: 0 });
+                } finally {
+                    await held.end();
+                }
+                expect((await row(id)).status).not.toBe('aborted');
+                expect((await storage()).reserved).toBeGreaterThan(0n);
+            },
+        );
+
+        test('no more time during a pause, nor for someone who left; the addresses still come', async () => {
+            const { area, groupId, summer, family } = await summerFolder();
+            const id = await sent(yes(family), summer, area);
+            const its = async () =>
+                (await driveRepository.getUpload(area.workspaceId, id))!.expiresAt.toISOString();
+            const ask = () => server.uploadPartUrls(area.userId, area.workspaceId, id, 1, 1);
+            await age(id, 50, 10);
+            const end = await its();
+            await db.$client.query(
+                `insert into group_holds (group_id, user_id, expires_at) values ($1, $2, now() + interval '1 day')`,
+                [groupId, area.userId],
+            );
+            const paused = await ask();
+            expect(paused.uploadExpiresAt).toBe(end);
+            expect(paused.parts).toHaveLength(1);
+            expect(await its()).toBe(end);
+            await db.$client.query('delete from group_holds');
+            await ask();
+            expect(await its()).not.toBe(end);
+            // Gone between the look at their access and the time they'd be given.
+            await age(id, 50, 10);
+            const then = await its();
+            await setTestMember({ groupId, userId: area.userId, state: 'left' });
+            await driveRepository.extendUpload(area.workspaceId, id, area.userId, {
+                hours: 60,
+                most: 168,
+            });
+            expect(await its()).toBe(then);
         });
     });
 
