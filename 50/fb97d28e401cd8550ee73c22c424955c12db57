@@ -1,0 +1,55 @@
+apps/ios/App/Photos/PhotoGrid.swift
+  s_4677cab5ae2f49::t_64c46ebd4040bc 87,117,123,140,184,226
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PreviewPlaces.swift
+  s_4677cab5ae2f49::t_bad81b2ad93d40 1-24
+docs/photos-design.md
+  s_4677cab5ae2f49::t_5273020471cbdb 482-493
+apps/ios/App/Viewers/PreviewRow.swift
+  s_4677cab5ae2f49::t_b63fcfec189741 1-205
+apps/ios/App/Photos/PhotoPictures.swift
+  s_4677cab5ae2f49::t_e81c57ef1dc200 18,20-22,43-45,59-60,117
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_a2cc1221bf322f 17,20,24,28,34,36,50,58-59,71,81,93,101,108,110,134-135,170-172,256,261,403-405,412-425,427-428,430-435,438-441,474-475,497,500,502,511,515-520,523-524,543-563,611-617,619,621-626,638-640,653,669,677,679-680,685-694,696-700,702
+apps/android/app/src/main/kotlin/com/hushos/app/ui/photos/PhotoPictures.kt
+  s_4677cab5ae2f49::t_ff1a604ec90fa4 70
+apps/android/app/src/test/kotlin/com/hushos/app/ui/viewers/PreviewSlideTest.kt
+  s_4677cab5ae2f49::t_1715257448a15a 1-136
+apps/ios/App/Photos/PhotosView.swift
+  s_4677cab5ae2f49::t_514ec4f0a8393a 13-14,32,86,90
+apps/ios/App/Photos/PhotosStore.swift
+  s_4677cab5ae2f49::t_b4fe53b6b54b2d 15-35
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/PreviewPlacesTests.swift
+  s_4677cab5ae2f49::t_a5d869625a5c15 1-31
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ViewerFiles.kt
+  s_4677cab5ae2f49::t_48e58751d9b710 1-55
+apps/android/app/src/main/kotlin/com/hushos/app/ui/photos/PhotoGrid.kt
+  s_4677cab5ae2f49::t_c2048685f0f5df 130-131
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/PreviewRow.kt
+  s_4677cab5ae2f49::t_ef5000a6a01196 1-247
+apps/android/app/src/test/kotlin/com/hushos/app/ui/viewers/PreviewRowTest.kt
+  s_4677cab5ae2f49::t_5e276d0e2aa05c 1-79
+apps/ios/App/Viewers/PagedContent.swift
+  s_4677cab5ae2f49::t_7f3411b195e36a 18-19,27,41-42,86-93
+apps/android/app/src/main/kotlin/com/hushos/app/ui/photos/PhotosScreen.kt
+  s_4677cab5ae2f49::t_a0993dceaaf54e 88,92
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_18bc280a9c7bea 58-75,77,83-84,87-88,120,123,133,136,157,168,189,192,195,275-289,320,334-338,341,357-359,371,518-519,523,557,579-583,585-679,729-762,1029-1035
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_01d6fbff8ad830 4678-4691
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "50fb97d28e401cd8550ee73c22c424955c12db57",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
