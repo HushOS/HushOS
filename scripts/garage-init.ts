@@ -1,7 +1,7 @@
 // Bootstraps the bundled Garage for HushOS Drive through its admin API, and is safe to run
 // on every start: the single-node layout, the access key from STORAGE_ACCESS_KEY_ID and
 // STORAGE_SECRET_ACCESS_KEY, the bucket, browser CORS for APP_ORIGIN, and a rule that aborts
-// multipart uploads left incomplete for 3 days, behind the worker's own expiry job.
+// multipart uploads left incomplete for 8 days, behind the worker's own expiry job.
 const admin = process.env.GARAGE_ADMIN_URL ?? 'http://garage:3903';
 const authorization = `Bearer ${required('GARAGE_ADMIN_TOKEN')}`;
 const accessKeyId = required('STORAGE_ACCESS_KEY_ID');
@@ -64,7 +64,8 @@ await post(`UpdateBucket?id=${id}`, {
             ID: 'abort-incomplete-uploads',
             Status: 'Enabled',
             Filter: { Prefix: '' },
-            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 3 },
+            // A day after the last of ours (QUEUED_UPLOAD_MOST_HOURS): sooner, its parts would go while it is open.
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 8 },
         },
     ],
 });

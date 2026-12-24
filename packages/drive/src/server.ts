@@ -67,6 +67,7 @@ import {
     NAME_MAX_CODE_POINTS,
     PART_URL_TTL_SECONDS,
     QUEUED_PART_URL_TTL_SECONDS,
+    QUEUED_UPLOAD_MOST_HOURS,
     QUEUED_UPLOAD_TTL_HOURS,
     BATCH_PART_URLS,
     MAX_BATCH_PARTS,
@@ -2242,7 +2243,10 @@ async function openUpload(userId: string, workspaceId: string, uploadId: string)
     return row;
 }
 
-/* More presigned part URLs; they expire (presignParts) and can always be reissued. */
+/*
+ * More presigned part URLs; they expire (presignParts) and can always be reissued. Whoever began the
+ * upload in a batch has longer to finish it from then on (QUEUED_UPLOAD_TTL_HOURS).
+ */
 export async function uploadPartUrls(
     userId: string,
     workspaceId: string,
@@ -2255,11 +2259,22 @@ export async function uploadPartUrls(
         throw new DriveError('conflict', `This upload is ${row.status}.`, 409, {
             status: row.status,
         });
-    if (row.expiresAt.getTime() <= Date.now())
-        throw new DriveError('expired', 'This upload expired. Start it again.', 409);
+    if (row.expiresAt.getTime() <= Date.now()) throw uploadExpired();
     if (!Number.isInteger(from) || from < 1 || from > (row.chunkCount ?? 0))
         throw new DriveError('invalid', 'Invalid part number.');
-    return presignParts(row, from, Math.min(Math.max(1, count), MAX_PART_URLS_PER_REQUEST));
+    let { expiresAt } = row;
+    if (row.audience && row.begunBy === userId) {
+        const longer = await driveRepository.extendUpload(workspaceId, uploadId, userId, {
+            hours: QUEUED_UPLOAD_TTL_HOURS,
+            most: QUEUED_UPLOAD_MOST_HOURS,
+        });
+        if (!longer) throw uploadExpired();
+        expiresAt = longer;
+    }
+    return {
+        ...(await presignParts(row, from, Math.min(Math.max(1, count), MAX_PART_URLS_PER_REQUEST))),
+        uploadExpiresAt: expiresAt.toISOString(),
+    };
 }
 
 /* The upload's state and the parts the store already holds, for a resume. */

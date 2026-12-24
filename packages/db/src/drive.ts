@@ -3018,6 +3018,36 @@ export async function getUpload(workspaceId: string, uploadId: string): Promise<
 }
 
 /*
+ * More time for an upload begun in a batch, for whoever began it: `hours` from now, never past `most`
+ * hours after it began. When it ends then; null for one that isn't open any more, or isn't theirs.
+ * One that ended stays ended: the sweep may be letting go of it. What it reserves doesn't change.
+ */
+export async function extendUpload(
+    workspaceId: string,
+    uploadId: string,
+    userId: string,
+    { hours, most }: { hours: number; most: number },
+) {
+    const [row] = await db
+        .update(driveUploads)
+        .set({
+            expiresAt: sql`least(now() + make_interval(hours => ${hours}), ${driveUploads.createdAt} + make_interval(hours => ${most}))`,
+        })
+        .where(
+            and(
+                eq(driveUploads.id, uploadId),
+                eq(driveUploads.workspaceId, workspaceId),
+                eq(driveUploads.begunBy, userId),
+                isNotNull(driveUploads.audience),
+                eq(driveUploads.status, 'open'),
+                gt(driveUploads.expiresAt, sql`now()`),
+            ),
+        )
+        .returning({ expiresAt: driveUploads.expiresAt });
+    return row?.expiresAt ?? null;
+}
+
+/*
  * The uploads `userId` began with these versions here, whatever became of them: a batch sent again,
  * its answer lost, is told of what it began and begins nothing twice.
  */
