@@ -72,9 +72,9 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
         mirror.apply(workspaceId, page.changes, page.nextCursor, since)
         // What came is not in the catalogue yet.
         if (page.changes.isNotEmpty()) catalogueFiled = null
-        // In the mirror by now, and read back from there as they are opened. A build reads everything from there: a list of the
-        // whole drive beside it would only take room.
-        if (own != null) page.changes.mapTo(arrived) { it.copy(node = it.node?.keptBy(mirror.unbound)?.light()) }
+        // In the mirror by now. What an ordinary sync brings stays in full until it is filed; the rest of a long one is read back
+        // from there as it is opened. A build reads everything from there: a list of the whole drive beside it would only take room.
+        if (own != null) page.changes.mapTo(arrived) { it.copy(node = it.node?.keptBy(mirror.unbound)?.let { row -> if (arrived.size < syncInFull) row else row.light() }) }
         first = false
         cursor = page.nextCursor
         if (!page.hasMore) break
@@ -86,10 +86,39 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
     Pulled(arrived, reset)
 }
 
-/* All the feed brought is filed, by a pull begun when `emptyings` said `since`: the catalogue answers for the Trash, unless some of it was emptied meanwhile. */
+/*
+ * All the feed brought is filed, by a pull begun when `emptyings` said `since`: the catalogue answers for the Trash, unless some of
+ * it was emptied meanwhile, or a row that couldn't be read back is still to be filed.
+ */
 private fun Vault.filedWhole(since: Int) {
     catalogueFiled = Any()
-    if (emptyings.get() != since) catalogueFiled = null
+    if (emptyings.get() != since || rowsMissed.isNotEmpty()) catalogueFiled = null
+}
+
+/* A row of this drive the feed brought that couldn't be read back to be filed: the next sync asks for it again. */
+internal fun Vault.missed(row: NodeView) {
+    if (row.workspaceId == ownWorkspaceId) rowsMissed[row.id] = row.changeSeq ?: 0
+}
+
+/*
+ * What a sync's pull brought with what earlier ones missed: as the mirror has it by now, or else from the feed again, from before
+ * the change that was missed, which writes the mirror's rows afresh too. What neither gives stays missed. Null when that pull had to
+ * start over.
+ */
+private fun Vault.withMissed(workspaceId: String, brought: List<NodeChange>): List<NodeChange>? {
+    val ids = rowsMissed.keys - brought.mapNotNull { it.node?.id ?: it.nodeId }.toSet()
+    if (ids.isEmpty()) return brought
+    val there = try { mirror.kept(workspaceId, ids) } catch (_: android.database.SQLException) { emptyMap() }
+    val lost = ids - there.keys
+    val again = if (lost.isEmpty()) brought else try {
+        // Never from nothing: that would be a first fill.
+        pullFeed(workspaceId, (lost.minOf { rowsMissed[it] ?: 0 } - 1).coerceAtLeast(1)).also { if (it.reset) return null }.changes
+    } catch (_: StaleCursor) {
+        return null
+    } catch (_: Unreachable) {
+        brought
+    }
+    return there.values.map { NodeChange("node", it.changeSeq ?: 0, it, null) } + again
 }
 
 /* Rows in an order every parent precedes its children; rows whose parent is missing come back separately. */
@@ -417,6 +446,7 @@ private fun Vault.buildInTurn(atHead: Boolean): Boolean {
         // Filed apart and put in place at the end: a folder that opened early from the device's copy keeps answering meanwhile.
         val filed = HashMap<String, MutableSet<String>>()
         nodes.forgetUnread(workspaceId)
+        rowsMissed.clear()
         file(ordered, workspaceId, filed)
         catalogueHeldBack = emptySet()
         holdBack(held, ordered, atHead = pulled && !at.refilling, workspaceId)
@@ -452,9 +482,13 @@ private fun Vault.buildInTurn(atHead: Boolean): Boolean {
                                     id !in placed -> forget(workspaceId, id)
                                     // Only an early copy older than the build's is opened again: a row held newer (a listing that re-keyed
                                     // it while the build opened) stays, as the build's batch kept it and opened what is under it under its key.
+                                    // One that can't be read back says nothing yet: what opened early stays until the next sync.
                                     nodes.row(workspaceId, id)?.node.let { held -> held?.sealed != row.sealed && (held == null || !row.olderThan(held)) } -> {
-                                        forget(workspaceId, id)
-                                        runCatching { open(row, replace = true) }.onFailure { nodes.putUnread(row) }
+                                        val now = row.wholeOrNull()
+                                        if (now == null) missed(row) else {
+                                            forget(workspaceId, id)
+                                            runCatching { open(now, replace = true) }.onFailure { nodes.putUnread(row) }
+                                        }
                                     }
                                 }
                             }
@@ -526,7 +560,8 @@ private fun Vault.pullAndFile(): Set<String>? {
     val pulled = try { pullFeed(workspaceId, catalogueCursor) } catch (stale: StaleCursor) { null }
     // The mirror was cleared (by this pull's resync or another vault's) or is mid-refill: the catalogue starts again from it.
     if (pulled == null || pulled.reset) return rebuildCatalogue(workspaceId)
-    val changes = pulled.changes
+    val changes = withMissed(workspaceId, pulled.changes) ?: return rebuildCatalogue(workspaceId)
+    for (change in changes) rowsMissed.remove(change.node?.id ?: change.nodeId ?: continue)
     if (changes.isEmpty()) {
         if (catalogueFiled == null) filedWhole(emptied)
         return emptySet()

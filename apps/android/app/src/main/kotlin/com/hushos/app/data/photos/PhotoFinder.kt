@@ -18,6 +18,7 @@ import com.hushos.app.data.families.GroupsApiError
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.whole
 import com.hushos.app.data.vault.familyOf
 import com.hushos.app.data.vault.ownPhoto
 import com.hushos.core.CopySaid
@@ -157,9 +158,8 @@ class PhotoFinder internal constructor(
         val known = HashMap<String, MutableList<Copy>>()
         val silent = HashMap<Long, MutableList<Opened>>()
         val shut = ArrayList(there.shut)
-        for (file in there.files) {
+        for (part in there.files.chunked(500)) for ((file, print) in part.zip(printsOf(part, check))) {
             check()
-            val print = printOf(file)
             if (print != null) known.getOrPut(print) { ArrayList() } += file.here()
             // Its record doesn't say what its bytes are: compared by reading it once, if one of the same exact size comes up.
             else file.size?.let { silent.getOrPut(it) { ArrayList() } += file } ?: shut.add(file.node)
@@ -375,11 +375,17 @@ class PhotoFinder internal constructor(
     private fun length(file: NodeView): ShutFile = JSONObject(file.rawJson).getJSONObject("currentVersion")
         .let { ShutFile(it.getInt("contentSuite").toUInt(), it.optString("ciphertextSize").toULongOrNull()) }
 
-    /* What the file's bytes are, by this account's own word alone: whoever can edit a file can write any fingerprint into its record. */
-    private fun printOf(file: Opened): String? {
-        val version = file.node.currentVersion!!.id
-        return prints.getOrPut(version to file.metadata.attributes[ATTRIBUTE]) { vault.ownPhoto(file)?.fingerprint?.let(list::keyed) ?: NONE }
-            .takeIf { it != NONE } ?: list.read(version)
+    /*
+     * What each file's bytes are, by this account's own word alone: whoever can edit a file can write any fingerprint into its
+     * record. Those that need their envelopes for it are read back together.
+     */
+    private fun printsOf(files: List<Opened>, check: () -> Unit): List<String?> {
+        fun key(file: Opened) = file.node.currentVersion!!.id to file.metadata.attributes[ATTRIBUTE]
+        for (file in files.filter { it.metadata.attributes[ATTRIBUTE] != null && key(it) !in prints }.whole()) {
+            check()
+            prints[key(file)] = vault.ownPhoto(file)?.fingerprint?.let(list::keyed) ?: NONE
+        }
+        return files.map { file -> prints[key(file)]?.takeIf { it != NONE } ?: list.read(file.node.currentVersion!!.id) }
     }
 
     /*

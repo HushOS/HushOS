@@ -148,6 +148,9 @@ class NodeCache(private val ownWorkspace: () -> String?) {
         gone[row.id]?.remove(canonical(row.node.workspaceId))
     }
 
+    /* The same row held another way, its key and where it came from as they are; not once another took its place. */
+    fun replace(was: Opened, now: Opened) = kept { rows[was.id]?.replace(canonical(was.node.workspaceId), was, now) }
+
     /* Drops the row to be read again (its key stays, for children still wrapped under it). */
     fun forget(workspaceId: String, nodeId: String) {
         rows[nodeId]?.remove(canonical(workspaceId))

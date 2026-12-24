@@ -85,6 +85,7 @@ import com.hushos.app.data.drive.openFromDevice
 import com.hushos.app.data.drive.openRecentFromDevice
 import com.hushos.app.data.drive.tagsFromDevice
 import com.hushos.app.data.drive.notReplaceableIn
+import com.hushos.app.data.drive.atHand
 import com.hushos.app.data.drive.requireAtHead
 import com.hushos.app.data.platform.WriteMarks
 import com.hushos.app.data.UploadOutput
@@ -3530,7 +3531,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         refreshTrust()
     }
 
-    private val readBack = ReadBack(viewModelScope)
+    private val readBack = ReadBack(viewModelScope) { vault?.readRow(it) }
 
     /* The session is over: nothing that was read back or judged of its rows stays. */
     private fun forgetJudged() {
@@ -3567,7 +3568,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (key in integrity) return integrity[key]
         // Only a check asks for its envelopes; without the trusted keys there is none.
         val whole = if (trust is com.hushos.app.data.trust.TrustState.Ready) readBack.of(node) ?: return integrityBefore[key] else node
-        return com.hushos.app.data.trust.markOf(whole, trust).also { integrity[key] = it }
+        return com.hushos.app.data.trust.markOf(whole, trust).also {
+            // Not remembered of one that couldn't be read: a row the server served since says more.
+            if (whole === node || whole.atHand) integrity[key] = it
+        }
     }
 
     /* Whether a row carries a mark: its writer unverified by the personal trust set, or by its family's member list. */

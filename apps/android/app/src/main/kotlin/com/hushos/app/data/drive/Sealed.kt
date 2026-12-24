@@ -44,7 +44,7 @@ interface KeptRows {
 }
 
 /* `held`, or what `from` keeps of the row under that digest. Equal by what is in it, whichever way it is held. */
-class Sealed private constructor(private val held: SealedParts?, private val from: KeptRows?, private val workspaceId: String, private val id: String, @Volatile private var known: RowDigest?) {
+class Sealed internal constructor(private val held: SealedParts?, private val from: KeptRows?, private val workspaceId: String, private val id: String, @Volatile private var known: RowDigest?) {
     constructor(parts: SealedParts) : this(parts, null, "", "", null)
 
     internal val digest: RowDigest get() = known ?: held!!.digest().also { known = it }
@@ -74,8 +74,27 @@ private fun NodeView.sealedAs(now: Sealed) = copy(sealed = now, currentVersion =
 fun NodeView.keptBy(rows: KeptRows): NodeView = sealedAs(sealed.keptBy(rows, workspaceId, id))
 fun NodeView.light(): NodeView = sealed.light().let { if (it === sealed) this else sealedAs(it) }
 
-/* The row with its parts in it; throws RowUnread. */
-fun NodeView.whole(): NodeView = if (sealed.source() == null) this else listOf(this).whole()[0] ?: throw RowUnread()
+/* Whether every part of the row and of its version, which may be another row's (`versionInFull`), answers without the disk. */
+val NodeView.atHand: Boolean get() = sealed.atHand && currentVersion?.sealed?.atHand != false
+
+private object Nowhere : KeptRows {
+    override fun kept(workspaceId: String, ids: Collection<String>) = emptyMap<String, NodeView>()
+}
+
+/* The row as one that couldn't be read back: asked for its envelopes it says so, and never looks for them again. */
+fun NodeView.unreadable(): NodeView = Sealed(null, Nowhere, workspaceId, id, sealed.digest).let { none ->
+    copy(sealed = none, currentVersion = currentVersion?.let { if (it.sealed == sealed) it.copy(sealed = none) else it })
+}
+
+/* The row with its parts in it, its version's too; throws RowUnread. */
+fun NodeView.whole(): NodeView {
+    val row = if (sealed.source() == null) this else listOf(this).whole()[0] ?: throw RowUnread()
+    val version = row.currentVersion?.takeIf { !it.sealed.atHand } ?: return row
+    return row.copy(currentVersion = version.copy(sealed = Sealed(version.sealed.parts)))
+}
+
+/* The same, or null where it couldn't be read back. */
+fun NodeView.wholeOrNull(): NodeView? = try { whole() } catch (_: RowUnread) { null }
 
 /*
  * The same for many, in one go; null for one that couldn't be. A long list goes in parts (`readInParts`), or they are all in
@@ -92,7 +111,7 @@ fun List<NodeView>.whole(orFail: Boolean = false): List<NodeView?> {
 }
 
 /* Its version to go on with beside another row: with its envelope in it, as the mirror will hold that other row by then. */
-fun NodeView.versionInFull(): VersionView? = (try { whole() } catch (_: RowUnread) { this }).currentVersion
+fun NodeView.versionInFull(): VersionView? = (wholeOrNull() ?: this).currentVersion
 
 /* What `read` makes of each row in full, a few hundred in memory at a time; null for one that couldn't be read back. */
 fun <T> List<NodeView>.readInParts(read: (NodeView) -> T): List<T?> = chunked(500).flatMap { part -> part.whole().map { it?.let(read) } }

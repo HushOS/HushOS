@@ -83,6 +83,7 @@ import com.hushos.app.data.editor.TextSave
 import com.hushos.app.data.editor.TextLines
 import com.hushos.app.data.editor.TextSaved
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.whole
 import com.hushos.app.data.transfers.VaultSaveWriter
 import com.hushos.app.data.editor.readDraft
 import com.hushos.app.data.editor.removeDraft
@@ -778,7 +779,8 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                     into = folder
                     gone = folder == null
                     if (folder == null) null else bytes to TextSave.copy(bytes, file, folder, writer.copySources(from, named = file, contentKnown = sourceKnown), TextSave.runs(writer, SaveRunJournal.of(context)),
-                        stillOn = { session.live(token) })
+                        // In full, as the row opened is: the next copy may be signed as this one.
+                        stillOn = { session.live(token) }).let { made -> made.copy(file = listOf(made.file).whole().single()) }
                 }
             }
             if (sessionRefused(result.exceptionOrNull())) {

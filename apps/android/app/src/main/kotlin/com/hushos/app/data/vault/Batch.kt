@@ -1,6 +1,7 @@
 package com.hushos.app.data.vault
 
 import com.hushos.app.data.drive.light
+import com.hushos.app.data.drive.missed
 import com.hushos.app.data.drive.whole
 import android.os.Process
 import com.hushos.app.data.drive.NameOrder
@@ -60,14 +61,19 @@ internal fun Vault.openAll(rows: List<NodeView>, replace: Boolean, forget: Boole
 
 /*
  * With their envelopes read back first, in one go. Of a row that couldn't be, nothing new is known: what is held of it stays as it
- * is, its key too, and one never opened is filed as unread until the feed brings it again: the mirror has a later row of it, which
- * this catalogue's own cursor hasn't come to. A disk that fails is no such row, and ends the sync, which is then done again.
+ * is, its key too, one never opened is filed as unread, and the next sync asks for it again (`rowsMissed`). A disk that fails is no
+ * such row, and ends the sync, which is then done again.
  */
 private fun Vault.openRead(rows: List<NodeView>, replace: Boolean, forget: Boolean, parallelism: Int): List<Opened?> {
     val whole = rows.whole(orFail = true)
     val opened = openBatched(whole.filterNotNull(), replace, forget, parallelism).iterator()
     return rows.zip(whole) { row, read ->
-        if (read != null) opened.next() else synchronized(this) { nodes.row(row.workspaceId, row.id) ?: null.also { nodes.putUnread(row) } }
+        if (read != null) opened.next() else synchronized(this) {
+            synchronized(familyCopiesLock) {
+                missed(row)
+                nodes.row(row.workspaceId, row.id) ?: null.also { nodes.putUnread(row) }
+            }
+        }
     }
 }
 

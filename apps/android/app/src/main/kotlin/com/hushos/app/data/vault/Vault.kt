@@ -2,6 +2,8 @@ package com.hushos.app.data.vault
 
 import com.hushos.app.data.drive.ItemKind
 import com.hushos.app.data.drive.versionInFull
+import com.hushos.app.data.drive.atHand
+import com.hushos.app.data.drive.wholeOrNull
 import com.hushos.app.data.drive.light
 import com.hushos.app.data.drive.whole
 import com.hushos.app.data.drive.RowUnread
@@ -227,6 +229,9 @@ const val UNREADABLE_NAME = "Unreadable item"
  * shows are there and nothing acts on: without a key or a name, their ids say only that.
  */
 data class Listed(val rows: List<Opened>, val unread: List<NodeView> = emptyList())
+
+/* With their envelopes read back in one go; one that couldn't be stays as it is. */
+internal fun List<Opened>.whole(): List<Opened> = map { it.node }.whole().zip(this) { node, item -> if (node == null || node === item.node) item else item.copy(node = node) }
 
 /* A node with its metadata opened: what every list, row and provider cursor is built from. */
 data class Opened(
@@ -461,6 +466,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * page brings a change until that is filed, and another object after each filing, so a list read across one is told.
      */
     @Volatile internal var catalogueFiled: Any? = null
+    /* Rows the feed brought that couldn't be read back to be filed (`missed`), by id, each with its change number: asked for again by the next sync. */
+    internal val rowsMissed = ConcurrentHashMap<String, Int>()
+    /* The most rows of a sync held in full until they are filed: an ordinary one never reads back what it just had. */
+    internal var syncInFull = 2_000
     /* The feed was read to its head once in this session. What came since may not be filed yet (`catalogueFiled`). */
     @Volatile internal var cataloguePulled = false
     /* Batches of the Trash the server was asked to empty: what one took is in the catalogue until a pull begun after it is filed. */
@@ -2078,11 +2087,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * copyPrior for many items (Compress's walk): personal records judged under one trust snapshot, read once with its guard,
-     * never a settings read per item; a family's as copyPrior does.
+     * never a settings read per item; a family's as copyPrior does. A few hundred at a time: they are read back together.
      */
-    fun copyPriors(): (Opened) -> Prior {
+    fun copyPriors(): (List<Opened>) -> List<Prior> {
         val trust by lazy { trustForWrite() }
-        return { source -> if (isFamilyWorkspace(source.node.workspaceId)) movePrior(source) else Prior.of(inFull(source).node, trust) }
+        return { sources -> sources.whole().map { source -> if (isFamilyWorkspace(source.node.workspaceId)) movePrior(source) else Prior.of(inFull(source).node, trust) } }
     }
 
     private fun movePrior(moved: Opened): Prior {
@@ -2961,6 +2970,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 throw ListingMismatch()
             }
             val rows = ArrayList<Opened>()
+            mend(page.ancestors + page.folder + page.children)
             openFolder(page, ws)
             for (child in page.children) {
                 if (child.workspaceId != ws) continue
@@ -3569,16 +3579,39 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * done, as the server has it now (`readAgain`). By then it may be another row: refused as the server refuses a write then,
      * and for its content alone (`content`) only when that is another version's. Never refused as gone.
      */
-    private fun inFull(item: Opened, content: Boolean = false): Opened {
-        try { return if (item.node.sealed.atHand) item else item.copy(node = item.node.whole()) } catch (_: RowUnread) { }
-        val now = readAgain(item)?.let { it.copy(node = it.node.whole()) } ?: throw RowUnread()
+    internal fun inFull(item: Opened, content: Boolean = false): Opened {
+        if (item.node.atHand) return item
+        item.node.wholeOrNull()?.let { return item.copy(node = it) }
+        val now = readAgain(item)?.let { again -> (again.node.wholeOrNull() ?: servedAgain(again))?.let { again.copy(node = it) } } ?: throw RowUnread()
         fun NodeView.stands() = if (content) listOf(keyEpoch, currentVersion?.id) else listOf(keyEpoch, currentVersion?.id, metadataVersion, parentId)
         if (now.node.stands() == item.node.stands()) return now
         throw if (content) Refused("Couldn’t open", "It changed meanwhile. Try again.") else ApiError(409, "This item changed. Refresh and try again.", "stale")
     }
 
-    /* Null where its envelopes can't be read back just now, which says nothing of them. */
-    private fun Opened.wholeOrNull(): NodeView? = try { node.whole() } catch (_: RowUnread) { null }
+    /*
+     * The same row from its folder's listing, for one the feed has nothing new of and the mirror no longer gives back: held in full
+     * from there (`mend`). Null when it isn't listed there as it is held.
+     */
+    private fun servedAgain(item: Opened): NodeView? {
+        val ws = item.node.workspaceId
+        try { list(item.node.parentId ?: item.id, ws, fresh = true) } catch (_: NotFound) { return null }
+        return nodes.row(ws, item.id)?.node?.wholeOrNull()
+    }
+
+    /* `row` in full, for what is said of it on screen after a Try again; null when it can't be had, or is another row by now. */
+    internal fun readRow(row: NodeView): NodeView? = nodes.row(row.workspaceId, row.id)?.takeIf { it.node.sealed == row.sealed }
+        ?.let { runCatching { inFull(it).node }.getOrNull() }?.takeIf { it.sealed == row.sealed }
+
+    /*
+     * Rows held here that the mirror no longer gives back, of those the server just served as they are held: held in full from now
+     * on, as served. A listing would otherwise leave each as it is, for there is nothing new in it. Read back in one go.
+     */
+    private fun mend(served: List<NodeView>) {
+        val same = served.mapNotNull { row -> nodes.row(row.workspaceId, row.id)?.takeIf { !it.node.atHand && sameRecords(it.node, row) }?.let { it to row } }
+        same.map { it.first.node }.whole().zip(same) { read, (held, row) -> if (read == null) nodes.replace(held, held.copy(node = row)) }
+    }
+
+    private fun Opened.wholeOrNull(): NodeView? = node.wholeOrNull()
 
     /* The key this very row's envelope opens to; null where that can't be told here. In a family folder, the ledger's, while it is this row's. */
     private fun rowKey(node: NodeView): ByteArray? = runCatching {
@@ -3592,7 +3625,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         metadataOpen(MetadataContext(node.workspaceId, node.id, node.metadataVersion), key, base64urlDecode(node.metadataEnvelope))
     }.isSuccess
 
-    private fun sealRecord(item: Opened, change: (NodeMetadata) -> NodeMetadata): Opened {
+    private fun sealRecord(held: Opened, change: (NodeMetadata) -> NodeMetadata): Opened {
+        // In full through the write: its answer has no version, and is kept with this one's.
+        val item = inFull(held)
         val id = item.id
         val family = familyTarget(item.node.workspaceId)
         // In a family folder only the ledger's writable key, at the epoch it was opened at.
@@ -3669,7 +3704,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     private fun moveOnce(id: String, parentId: String): Opened {
-        val item = resolve(id)
+        // In full through the write: its answer has no version, and is kept with this one's.
+        val item = inFull(resolve(id))
         val parent = resolve(parentId)
         // Within one family folder through the ledger (rewrap); across spaces nothing moves.
         familyTarget(item.node.workspaceId)
@@ -3917,11 +3953,13 @@ class Vault(internal val context: Context, val api: DriveApi) {
         if (family && entry.parentTrashed && top == null) throw FamilyUnavailable()
         familyTarget(ws)
         val item = nodes.row(ws, entry.item.id) ?: open(entry.item.node)
+        // What is held may be the last to have its version's envelope: read before the answer, which has none.
+        val before = item.node.wholeOrNull()?.let { item.copy(node = it) } ?: item
         val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
         val toRoot = if (entry.parentTrashed) (if (family) familyTop(top!!, ws) else resolve(rootId)).let { root -> rewrap(item, root) } else null
         sendingIntoFamily(item.node.workspaceId)
         val node = api.restore(item.id, item.node.workspaceId, toRoot) { gate?.let(::requireAllowed) }
-        adoptWritten(node.keepingVersionOf(item), key, item.metadata, item.node.workspaceId, item.id).also { foldersChanged(listOf(it.node.parentId)) }
+        adoptWritten(node.keepingVersionOf(before), key, item.metadata, item.node.workspaceId, item.id).also { foldersChanged(listOf(it.node.parentId)) }
     }
 
     /* The Trash a write was asked for from, held to: My files' is this account's own drive, a family's that family's folders. */

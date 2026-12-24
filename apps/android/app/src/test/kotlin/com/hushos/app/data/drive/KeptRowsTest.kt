@@ -123,28 +123,110 @@ class KeptRowsTest {
     }
 
     /*
-     * What a sync brought can't be read back as it came (another part of the app wrote a later row over it meanwhile): the row held
-     * stays with its key, a new one waits as one that didn't open, and both are there with the next change. Fails if either
-     * is lost from its folder, or if a half-read row takes the place of the one held.
+     * What a long sync brought can't be read back to be filed (gone wrong in the mirror, or a later row there by then): the row held
+     * stays with its key, a new one waits as one that didn't open, and the Trash isn't answered from here. The next sync has both,
+     * with nothing new from the server. Fails if a missed change is passed over until the item changes again, or if a half-read
+     * row takes the place of the one held.
      */
     @Test
-    fun aSyncThatCantReadARowBackKeepsTheOneHeld() {
+    fun aSyncAsksAgainForWhatItCouldntReadBack() {
         val folder = server.folder(server.root, "Trips")
         val held = server.file(folder, "before.txt", "1".toByteArray())
         val vault = vault()
         vault.buildCatalogue()
-        onDisk("CREATE TRIGGER later AFTER INSERT ON nodes BEGIN UPDATE nodes SET json = replace(json, '\"changeSeq\":', '\"changeSeq\":9') WHERE id = NEW.id; END")
+        assertNotNull(vault.catalogueFiled)
+        vault.syncInFull = 0
         server.renameAs(held, "after.txt")
         val fresh = server.file(folder, "fresh.txt", "2".toByteArray())
+        onDisk("CREATE TRIGGER later AFTER INSERT ON nodes BEGIN UPDATE nodes SET json = CASE id WHEN '$held' THEN '{' ELSE replace(json, '\"kind\":', '\"later\":1,\"kind\":') END WHERE id = NEW.id; END")
         vault.sync()
         assertEquals(listOf("before.txt"), vault.names(folder))
         assertNotNull(vault.nodes.key(vault.workspaceId, held))
         assertNotNull(vault.nodes.unread(vault.workspaceId, fresh))
+        assertNull("not everything is filed", vault.catalogueFiled)
         onDisk("DROP TRIGGER later")
-        server.touch(held)
-        server.touch(fresh)
-        vault.sync()
+        val touched = vault.sync()!!
         assertEquals(listOf("after.txt", "fresh.txt"), vault.names(folder))
+        assertTrue("the screens hear of both", touched.containsAll(listOf(held, fresh, folder)))
+        assertNotNull(vault.catalogueFiled)
+        assertNull(vault.verdict(held))
+    }
+
+    /* An ordinary sync files what it brought as it came, whatever became of the mirror's copy meanwhile. Fails if it reads that back first. */
+    @Test
+    fun anOrdinarySyncNeedsNothingReadBack() {
+        val held = server.file(server.root, "before.txt", "1".toByteArray())
+        val vault = vault()
+        vault.buildCatalogue()
+        server.renameAs(held, "after.txt")
+        onDisk("CREATE TRIGGER broken AFTER INSERT ON nodes BEGIN UPDATE nodes SET json = '{' WHERE id = NEW.id; END")
+        vault.sync()
+        assertEquals("after.txt", vault.item(held)!!.name)
+        assertNotNull(vault.catalogueFiled)
+    }
+
+    /*
+     * A row the mirror no longer gives back, with nothing new of it on the server: its content opens and it can be renamed, from a
+     * fresh listing, and it is verified again from then on. Fails if it stays "Couldn't check" for good, or if the listing's row,
+     * the same as the one held, is thrown away for the one that can't be read.
+     */
+    @Test
+    fun aRowTheMirrorLostIsTakenFromTheServer() {
+        val folder = server.folder(server.root, "Trips")
+        val id = server.file(folder, "Plan.txt", "1".toByteArray())
+        val vault = vault()
+        vault.buildCatalogue()
+        val trust = vault.trust()
+        onDisk("DELETE FROM nodes WHERE id = '$id'")
+        val drawn = vault.item(id)!!
+        assertEquals(Integrity.UNCHECKED, unverifiedOf(drawn.node, trust)?.integrity)
+        assertEquals(drawn.node.currentVersion!!.id, vault.openVersion(drawn).versionId)
+        assertNull(unverifiedOf(vault.item(id)!!.node, trust))
+        assertEquals("Kept.txt", vault.rename(id, "Kept.txt").name)
+    }
+
+    /*
+     * Someone else saves the file while it is edited here, and the mirror has theirs: a copy of what was edited is still signed as
+     * the row it was opened as was checked. Fails if Save as a copy needs that row from a mirror that has only the newer one.
+     */
+    @Test
+    fun aCopyIsSignedAsTheRowTheEditorOpenedOnceTheFileMovedOn() {
+        val id = server.file(server.root, "Plan.txt", "1".toByteArray())
+        val vault = vault()
+        vault.buildCatalogue()
+        val writer = com.hushos.app.data.transfers.VaultSaveWriter(vault) { throw IllegalStateException("not asked") }
+        val opened = writer.editTarget(vault.item(id)!!).second!!
+        val before = writer.copySources(opened)
+        server.newVersion(id, "theirs".toByteArray())
+        vault.sync()
+        assertEquals(before, writer.copySources(opened))
+    }
+
+    /*
+     * A file opened early from the phone's copy, renamed elsewhere since, whose newer row can't be read back as the whole tree takes
+     * over: it stays as it opened, and the next sync has the new name. Fails if it is let go of before the newer row is in hand: a
+     * file that opened would turn into one that can't be read.
+     */
+    @Test
+    fun aRowOpenedEarlyStaysUntilTheOneInItsPlaceIsRead() {
+        val folder = server.folder(server.root, "Trips")
+        val id = server.file(folder, "before.txt", "1".toByteArray())
+        val gone = server.folder(server.root, "Gone")
+        vault().run { loadWorkspace(); buildCatalogue() }
+        server.renameAs(id, "after.txt")
+        server.bury(gone)
+        val vault = vault()
+        vault.loadSavedWorkspace()
+        vault.openFromDevice(server.root)
+        assertTrue("opened early", "before.txt" in vault.listFromDevice(folder)!!.rows.map { it.name })
+        // As the build has read the mirror's rows and goes on to open them.
+        onDisk("CREATE TRIGGER late AFTER DELETE ON purged BEGIN UPDATE nodes SET json = '{' WHERE id = '$id'; END")
+        vault.buildCatalogue()
+        assertEquals(listOf("before.txt"), vault.names(folder))
+        assertNull(vault.nodes.unread(vault.workspaceId, id))
+        onDisk("DROP TRIGGER late")
+        vault.sync()
+        assertEquals(listOf("after.txt"), vault.names(folder))
     }
 
     /*
@@ -158,6 +240,7 @@ class KeptRowsTest {
         val held = server.file(folder, "before.txt", "1".toByteArray())
         val vault = vault()
         vault.buildCatalogue()
+        vault.syncInFull = 0
         // Too large for one read: the row is there, and reading it is what fails.
         onDisk("CREATE TABLE aside (id TEXT, json TEXT)",
             "CREATE TRIGGER failing AFTER INSERT ON nodes BEGIN INSERT INTO aside VALUES (NEW.id, NEW.json); UPDATE nodes SET json = hex(zeroblob(4000000)) WHERE id = NEW.id; END")

@@ -3,6 +3,7 @@ package com.hushos.app.ui.drive
 import android.os.Looper
 import com.hushos.app.data.drive.KeptRows
 import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.RowUnread
 import com.hushos.app.data.drive.keptBy
 import com.hushos.app.data.drive.light
 import kotlinx.coroutines.CoroutineScope
@@ -13,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -62,6 +64,8 @@ class ReadBackTest {
         rows.forEach { assertNull(back.of(it)) }
         val lost = wait { back.of(rows[3]) }
         assertFalse(lost.sealed.atHand)
+        // Checked right here, on the main thread, it says so without another look.
+        assertThrows(RowUnread::class.java) { lost.metadataEnvelope }
         assertEquals("name 4", back.of(rows[4])?.metadataEnvelope)
         rows.forEach { assertNotNull(back.of(it)) }
         assertEquals(listOf(rows.map { it.id }), asked)
