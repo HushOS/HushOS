@@ -335,7 +335,7 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
             SheetDivider()
             if (can.versions && !item.isFolder) SheetRow("Versions", Icons.Outlined.History) { sheet = ItemSheet.VERSIONS }
             if (can.info) SheetRow("Info", Icons.Outlined.Info) { sheet = ItemSheet.INFO }
-            if (can.report || item.mayReportSent) {
+            if (can.reports(item)) {
                 SheetDivider()
                 SheetRow("Report", Icons.Outlined.Flag) { sheet = ItemSheet.REPORT }
             }

@@ -277,9 +277,9 @@ struct MainView: View {
                     try? await Task.sleep(for: .milliseconds(400))
                 }
             }
-            if !updateOwed { updating = false }
             // Said by the screen, and not once more by an alert when the tabs are back.
-            if store?.error == AppUpdate.words { store?.error = nil }
+            if updating, store?.error == AppUpdate.words { store?.error = nil }
+            if !updateOwed { updating = false }
         }
         .task(id: scenePhase) {
             guard scenePhase == .active, let origin = model.vault?.api.session.origin else { return }
@@ -348,7 +348,10 @@ extension View {
     }
 }
 
-/* What an action's error says. That this version is no longer served has a screen of its own (UpdateView). */
+/*
+ * What an action's error says. That this version is no longer served has a screen of its own (UpdateView); until the server
+ * has said so of the app itself, the way to the update is here.
+ */
 private struct ProblemAlerts: ViewModifier {
     let store: DriveStore
     let updateOwed: Bool
@@ -356,7 +359,13 @@ private struct ProblemAlerts: ViewModifier {
 
     func body(content: Self.Content) -> some View {
         content
-            .alert("That didn’t work", isPresented: Binding(get: { store.error != nil && !said }, set: { if !$0 { store.error = nil } })) {
+            .alert("Update HushOS", isPresented: Binding(get: { store.error == AppUpdate.words && !said }, set: { if !$0 { store.error = nil } })) {
+                Button("Not now", role: .cancel) { store.error = nil }
+                Button("Update") { store.error = nil; UIApplication.shared.open(AppUpdate.page) }
+            } message: {
+                Text(AppUpdate.words)
+            }
+            .alert("That didn’t work", isPresented: Binding(get: { store.error != nil && store.error != AppUpdate.words && !said }, set: { if !$0 { store.error = nil } })) {
                 Button("OK") { store.error = nil }
             } message: {
                 Text(store.error ?? "")

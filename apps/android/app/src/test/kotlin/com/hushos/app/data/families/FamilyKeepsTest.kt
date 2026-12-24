@@ -258,6 +258,28 @@ class FamilyKeepsTest {
         assertEquals(listOf("marker-family"), bytes())
     }
 
+    /*
+     * A start under the update's screen: what a stop left off the list is found again, and nothing is asked of a server that
+     * refuses this version. Fails if a file kept here stays unseen until the update, or if a request goes out.
+     */
+    @Test
+    fun whatIsKeptIsFoundAgainWithoutTheServer() {
+        keep(family.fileId)
+        assertTrue(File(app.filesDir, "kept/list").delete())
+        newProcess()
+        val phone = vault()
+        server.requests.clear()
+        phone.startKept(asking = false)
+        assertEquals(listOf(family.fileId to "marker-family"), Offline.entries(app).map { it.id to text(it.id) })
+        // Nothing kept here yet: the key waits for a start that may ask.
+        Offline.clear(app)
+        newProcess()
+        assertThrows(com.hushos.app.data.drive.Unreachable::class.java) { phone.startKept(asking = false) }
+        assertEquals(emptyList<String>(), server.requests.toList())
+        phone.startKept()
+        assertTrue("one that may ask didn't", server.requests.isNotEmpty())
+    }
+
     private fun Vault.isHereNow(id: String) = resolve(id).let { Offline.isHere(app, keepKey(it), it) || keptCopy(it) != null }
 
     /*

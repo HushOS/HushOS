@@ -36,6 +36,9 @@ data class FailedTransfer(
     /* Whose reservations this row's upload holds: its ledger key, or its own id for a job that carried none. */
     val ledgerKey: String get() = ledger ?: id
 
+    /* Which queued copy this row is about; none for a save another app made, which its slot settles, and for a keep. */
+    internal val copyKey: String? get() = ledgerKey.takeIf { kind == TransferQueue.UPLOAD && slot == null && stage == null }
+
     /* Cancelled by the person: it can only be removed. */
     val cancelled: Boolean get() = reason == TransferQueue.CANCELLED
 
@@ -82,8 +85,13 @@ class FailedTransfers(private val store: File) {
         emptyList()
     }
 
-    /* A failure to keep on the list; the same id again replaces it. */
-    fun record(transfer: FailedTransfer) = synchronized(LOCK) { write(stored().filter { it.id != transfer.id } + transfer) }
+    /*
+     * A failure to keep on the list; the same id again replaces it. An upload's takes the place of the row it was sent on from
+     * too, in the same write: a copy has one row, which says how its last job ended.
+     */
+    fun record(transfer: FailedTransfer) = synchronized(LOCK) {
+        write(stored().filter { it.id != transfer.id && (transfer.copyKey == null || it.copyKey != transfer.copyKey) } + transfer)
+    }
 
     /* Retried, made room for (and so sent again), or removed: off the list. */
     fun forget(id: String) = forgetWhere { it.id == id }

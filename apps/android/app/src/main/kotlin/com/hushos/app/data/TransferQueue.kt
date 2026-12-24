@@ -406,7 +406,8 @@ object TransferQueue {
                 Reservations.whileAccount(generation) {
                     sessionCurrent(context, info.tags).also { here ->
                         if (here && !records.has(info.id.toString()) && !landed.has(info.id.toString()) && !obsolete(context, info))
-                            records.record(FailedTransfer.fromWork(info, nameOf(info)))
+                            // Sent on from a row still here: that one has all its Retry needs, where a job that broke off says nothing.
+                            records.record(records.all().firstOrNull { AFTER + it.id in info.tags }?.endedWith(info) ?: FailedTransfer.fromWork(info, nameOf(info)))
                     }
                 }
             }.onFailure { android.util.Log.w("HushOS", "a failed transfer wasn't listed: ${it.javaClass.name}") }.getOrNull().let { if (it != true) said = false }
@@ -439,7 +440,11 @@ object TransferQueue {
     /* Whether a later job took over what this failed one was to send (its Retry carries its ledger key, or its slot): that job's row says how it went. */
     private fun sentAgain(info: WorkInfo, infos: List<WorkInfo>, records: FailedTransfers): Boolean {
         val same = info.tags.filter { it.startsWith("ledger:") || it.startsWith(WriteBacks.SLOT) }
-        return infos.any { it.id != info.id && it.state != WorkInfo.State.CANCELLED && it.tags.any(same::contains) && (it.state != WorkInfo.State.FAILED || records.has(it.id.toString())) }
+        return infos.any {
+            it.id != info.id && it.state != WorkInfo.State.CANCELLED && it.tags.any(same::contains) &&
+                // The one it was itself sent on from isn't a later one, its row still there or not.
+                (it.state != WorkInfo.State.FAILED || AFTER + it.id !in info.tags && records.has(it.id.toString()))
+        }
     }
 
     /*
@@ -692,7 +697,7 @@ object TransferQueue {
             } else if (!retryUpload(failed, job) { id, ledger ->
                     Reservations.whileAccount(generation) {
                         enqueueUpload(context, id, File(failed.file!!), failed.name, failed.mime, failed.folder!!, failed.replacing,
-                            failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } }, ledger)
+                            failed.family?.let { group -> failed.familyWorkspace?.let { Family(group, it) } }, ledger, after = failed.id)
                     } ?: throw SessionEnded()
                 }) return Retry.GONE
             KEEP -> {
@@ -768,7 +773,7 @@ object TransferQueue {
         if (com.hushos.app.data.platform.AppUpdate.owed(session.origin)) return
         for (transfer in waited) {
             if (Reservations.generation != generation) return
-            runCatching { retryOutcome(context, transfer, generation = generation) }
+            runCatching { if (!passedOn(context, transfer, generation)) retryOutcome(context, transfer, generation = generation) }
                 .onFailure { android.util.Log.w("HushOS", "a transfer that waited for an update stayed: ${it.javaClass.name}") }
         }
         // Only when one went: the panel, which hears it, looks here again.
@@ -776,18 +781,37 @@ object TransferQueue {
     }
 
     /*
+     * Whether what `row` waits to send was sent on already, and that job is over without its own row having taken this one's
+     * place: the app was stopped in between. How that job ended is this row's end then, and it goes on only if that one waits too.
+     */
+    private fun passedOn(context: Context, row: FailedTransfer, generation: Long): Boolean {
+        val next = WorkManager.getInstance(context).getWorkInfosByTag(AFTER + row.id).get()
+            .firstOrNull { it.state == WorkInfo.State.FAILED || it.state == WorkInfo.State.CANCELLED } ?: return false
+        val now = if (next.state == WorkInfo.State.CANCELLED) row.copy(reason = CANCELLED, waits = false) else row.endedWith(next)
+        Reservations.whileAccount(generation) {
+            val records = FailedTransfers.of(context)
+            if (now.cancelled && now.sourceGone()) records.forget(row.id) else records.record(now)
+        }
+        return true
+    }
+
+    /* This row as the failure of `job`, which sent it on. */
+    private fun FailedTransfer.endedWith(job: WorkInfo) = FailedTransfer.fromWork(job, name).let { copy(id = it.id, reason = it.reason, at = it.at, ledger = ledgerKey, waits = it.waits) }
+
+    /*
      * How many files a sign-out would take that aren't uploaded: by what is on the disk, whatever the list shows of them. Queued
-     * ones (waiting, under way or failed with their copy), saves other apps made, and photos and scans not queued yet.
+     * ones (waiting, under way or failed with their copy), saves other apps made, and photos and scans not queued yet. Throws
+     * when it can't be read: that isn't none.
      */
     fun unsent(context: Context): Int {
         val landed = LandedJobs.of(context)
         val queue = File(context.filesDir, "queue")
-        val copies = queue.listFiles { dir ->
+        val copies = WriteBacks.listedIn(queue).filter { dir ->
             !WriteBacks.isSlot(dir.name) && !WaitingCopies.isDone(dir) && !landed.has(dir.name) && File(dir, WaitingCopies.COPY).isFile
-        }.orEmpty()
-        val captured = taken(context).listFiles { file ->
+        }
+        val captured = WriteBacks.listedIn(taken(context)).filter { file ->
             file.length() > 0 && !file.name.endsWith(PART) && File(queue, "${captureJob(file)}/${WaitingCopies.COPY}").length() != file.length()
-        }.orEmpty()
+        }
         return copies.size + captured.size + WriteBacks.unsent(context)
     }
 
@@ -1040,14 +1064,15 @@ object TransferQueue {
     internal fun queuedHere(id: UUID): Boolean = id in queuedHere
 
     private fun enqueueUpload(context: Context, id: UUID, file: File, name: String, mime: String?, folderId: String, replacingId: String?, family: Family? = null,
-                              ledger: String = id.toString(), session: Shared.Session? = Shared.session(context)): UUID {
+                              ledger: String = id.toString(), session: Shared.Session? = Shared.session(context), after: String? = null): UUID {
         JobNames.of(context).put(id.toString(), name)
-        enqueueJob(context, id, file, mime, folderId, replacingId, family, ledger, session)
+        enqueueJob(context, id, file, mime, folderId, replacingId, family, ledger, session, after)
         return id
     }
 
-    private fun enqueueJob(context: Context, id: UUID, file: File, mime: String?, folderId: String, replacingId: String?, family: Family?, ledger: String, session: Shared.Session?) {
-        val request = uploadRequest(id, file, mime, folderId, replacingId, family, ledger, session?.let(::accountTag))
+    private fun enqueueJob(context: Context, id: UUID, file: File, mime: String?, folderId: String, replacingId: String?, family: Family?, ledger: String, session: Shared.Session?,
+                           after: String? = null) {
+        val request = uploadRequest(id, file, mime, folderId, replacingId, family, ledger, session?.let(::accountTag), after)
         queuedHere.add(id)
         val dir = file.parentFile!!
         WaitingCopies.claim(dir)
@@ -1058,9 +1083,9 @@ object TransferQueue {
     }
 
     /* An upload's job as WorkManager keeps it: ids and paths only, never the file's name (JobNames holds that). */
-    /* `ledger`: the key its reservations are kept under (Reservations), the job's own id unless a Retry carries the first job's. */
+    /* `ledger`: the key its reservations are kept under (Reservations), the job's own id unless a Retry carries the first job's; `after`: the row that Retry was pressed on. */
     internal fun uploadRequest(id: UUID, file: File, mime: String?, folderId: String, replacingId: String?, family: Family? = null, ledger: String = id.toString(),
-                               session: String? = null) =
+                               session: String? = null, after: String? = null) =
         OneTimeWorkRequestBuilder<UploadWorker>()
             .setId(id)
             .setConstraints(constraints())
@@ -1075,7 +1100,11 @@ object TransferQueue {
             .apply { if (family != null) addTag("family:${family.groupId.lowercase()}") }
             // The account that queued it (TransferQueue.accountTag): only that account runs it, ends it or shows it.
             .apply { if (session != null) addTag(session) }
+            .apply { if (after != null) addTag(AFTER + after) }
             .build()
+
+    /* The failed row a job sends again (`passedOn`). */
+    private const val AFTER = "after:"
 
     /*
      * Queues a file or a folder to be kept on this phone; one job per item, so asking twice

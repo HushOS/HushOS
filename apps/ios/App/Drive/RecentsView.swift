@@ -873,10 +873,12 @@ struct OnThisPhoneView: View {
     @ViewBuilder private func row(_ entry: Offline.Entry) -> some View {
         // In the size's place: what matters of a file that doesn't open.
         let line = store.unopened.isNewer(entry.keptID).map(Self.shut) ?? entry.size.map { formatBytes(Int64($0)) }
+        // Replaced since: only the copy here opens then, so the row is of that one, and it says so once open.
+        let older = store.updateOwed && items[entry.keptID].map { $0.node.currentVersion?.id != entry.versionId } == true
         Button {
             // Nothing but the copy here opens then.
             guard !store.updateOwed else {
-                KeptOpener.open(entry, store: store)
+                KeptOpener.open(entry, store: store, older: older)
                 return
             }
             Task {
@@ -888,7 +890,7 @@ struct OnThisPhoneView: View {
                 else { KeptOpener.open(entry, store: store) }
             }
         } label: {
-            if let item = items[entry.keptID] {
+            if let item = items[entry.keptID], !older {
                 NodeRow(item: item, note: line)
             } else {
                 // Kept from a share or a family folder this session hasn't opened: the name and size are all the phone knows.

@@ -67,6 +67,9 @@ public struct FolderCapabilities: Sendable, Equatable {
     public let saveCopy: Bool
     /* Report. */
     public let report: Bool
+    private let updateOwed: Bool
+    /* A file that came by a link may be reported wherever it lies, but as anything only while the server serves this version. */
+    public func reports(_ item: Opened) -> Bool { report || !updateOwed && item.mayReportSent }
     /*
      * Restore and Delete forever, from the Trash: only where this device may write. What an editor trashed in someone
      * else's folder is in its owner's Trash, never this person's.
@@ -93,6 +96,7 @@ public struct FolderCapabilities: Sendable, Equatable {
      */
     public init(_ place: FolderPlace, updateOwed: Bool = false) {
         open = true
+        self.updateOwed = updateOwed
         info = !updateOwed
         if updateOwed {
             keepOffline = true
@@ -181,6 +185,7 @@ public struct FolderCapabilities: Sendable, Equatable {
         (self.upload, self.newFolder, self.editTools, self.tags, self.share, self.saveCopy, self.report) = (upload, newFolder, editTools, tags, share, saveCopy, report)
         self.restore = restore
         self.whoCanOpen = whoCanOpen
+        updateOwed = false
     }
 
     private func meet(_ other: FolderCapabilities) -> FolderCapabilities {

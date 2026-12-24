@@ -2501,6 +2501,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     val updateOwed: Boolean get() = vault?.api?.session?.origin?.let(com.hushos.app.data.platform.AppUpdate::owed) == true
 
+    /* What a stopped keep left finished is listed again before this phone's files are shown, with nothing asked of the server. */
+    suspend fun recoverKept() {
+        vault?.let { vault -> withContext(Dispatchers.IO) { runCatching { vault.startKept(asking = false) }.onFailure { android.util.Log.w("HushOSOffline", "kept files weren't checked: ${it.javaClass.name}") } } }
+        refreshOffline()
+    }
+
     /*
      * The app starts or comes to the front: a server that no longer served this version is asked again, and what waited for that
      * goes on once it does (AppUpdate, TransferQueue.goOn).
@@ -4651,7 +4657,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private var older: Pair<Opened, () -> Unit>? = null
 
     private suspend fun showOlder(entry: Offline.Entry, item: Opened, usual: () -> Unit) {
-        older = item to usual
+        // Not while the app waits for its update: nothing newer comes then.
+        older = (item to usual).takeUnless { updateOwed }
         if (showKeptArchive(entry, older = true) || showKeptViewer(entry, listOf(entry), older = true)) return
         val file = leaving(entry)
         val markdown = com.hushos.app.data.editor.MarkdownDocument
@@ -4659,6 +4666,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (!markdown.handles(file.name, file.mime) || (entry.size ?: Long.MAX_VALUE) > markdown.LIMIT) return _state.update { it.copy(olderAsk = entry) }
         val uri = handOn(entry, null) ?: return
         _state.update { it.copy(reading = Reading(uri, file, entry.workspaceId, older = true)) }
+    }
+    /* A kept file known to be older while the app waits for its update: from this phone all the same, and said. */
+    fun openKeptOlder(entry: Offline.Entry, item: Opened) {
+        if (Offline.isHere(context, entry)) viewModelScope.launch { showOlder(entry, item) {} }
     }
     fun closeOlderAsk() = _state.update { it.copy(olderAsk = null) }
     fun openOlder(entry: Offline.Entry) {
@@ -4670,7 +4681,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun showNewest() {
         val (item, usual) = older ?: return
         fun shown() = state.value.run { archive?.older == true || viewing?.older == true || reading?.older == true || olderAsk != null }
-        if (shown() && unanswered(item)?.let(com.hushos.app.data.platform.Problems::offline) == true) return
+        if (shown() && (unanswered(item)?.let(com.hushos.app.data.platform.Problems::offline) == true || updateOwed)) return
         if (older?.first !== item) return
         older = null
         if (!shown()) return
@@ -6347,10 +6358,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return ok
     }
 
-    /* How many files that aren't uploaded a sign-out takes (TransferQueue.unsent), those of the uploads this app runs itself among them. */
-    suspend fun unsentFiles(): Int {
+    /* How many files that aren't uploaded a sign-out takes (TransferQueue.unsent), those of the uploads this app runs itself among them. Null when it can't be told. */
+    suspend fun unsentFiles(): Int? {
         val here = (stagedCopies.values + sendingNow).toSet().count { it.parentFile?.name != com.hushos.app.data.TransferQueue.TAKEN }
-        return here + withContext(Dispatchers.IO) { runCatching { com.hushos.app.data.TransferQueue.unsent(context) }.getOrDefault(0) }
+        return withContext(Dispatchers.IO) {
+            runCatching { com.hushos.app.data.TransferQueue.unsent(context) }.onFailure { android.util.Log.w("HushOS", "what isn't uploaded couldn't be counted: ${it.javaClass.name}") }.getOrNull()
+        }?.let { it + here }
     }
 
     private val stagedRoot get() = File(context.cacheDir, "staged")

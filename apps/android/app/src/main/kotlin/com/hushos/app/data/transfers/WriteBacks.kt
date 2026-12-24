@@ -394,14 +394,24 @@ object WriteBacks {
 
     /* One set aside by a rebuild: `<id>.q<number>`. */
     private val ASIDE = Regex("^[^.]+\\.q(\\d+)$")
+    /* A whole save taken out of a slot whose bounds can't be read (`rescued-<id>`): its row may not be there yet. */
+    private val RESCUED = Regex("^rescued-[^.]+$")
 
-    /* How many files have a save that isn't uploaded: pending in their slot, or closed and not kept there. */
+    /*
+     * How many files have a save that isn't uploaded: pending in their slot, or closed and not kept there, or named by a row (one
+     * rescued, or found never closed). Not one still open in the other app.
+     */
     internal fun unsent(context: Context): Int {
-        val slots = File(context.filesDir, "queue").listFiles { dir -> isSlot(dir.name) && hasPending(dir, dir.name) }.orEmpty().map { it.name }
-        val edits = File(context.filesDir, EDITS).walkTopDown().filter { it.isFile && (it.name.endsWith(".closed") || ASIDE.matches(it.name)) }
+        val slots = listedIn(File(context.filesDir, "queue")).filter { dir -> isSlot(dir.name) && hasPending(dir, dir.name) }.map { it.name }
+        val listed = FailedTransfers.of(context).stored().mapNotNull { row -> row.file.takeIf { row.stage != null } }.toSet()
+        val edits = File(context.filesDir, EDITS).walkTopDown().onFail { _, error -> throw error }
+            .filter { it.isFile && (it.name.endsWith(".closed") || ASIDE.matches(it.name) || RESCUED.matches(it.name) || it.path in listed) }
             .map { edit -> runCatching { decodeTarget(sidecarOf(edit).readText()) }.getOrNull()?.let { slotOf(it.workspaceId, it.nodeId) } ?: edit.path }
         return (slots + edits).toSet().size
     }
+
+    /* What is in `dir`: nothing only while there is no such folder. One that can't be read throws. */
+    internal fun listedIn(dir: File): List<File> = dir.listFiles()?.toList() ?: if (dir.exists()) throw java.io.IOException("A folder can't be read.") else emptyList()
 
     /* Every closed edit of `slot` on disk, by the number in its name: the saves never kept in the slot. Never throws. */
     fun closedEditsOf(context: Context, slot: String): List<Pair<Long, File>> = runCatching {

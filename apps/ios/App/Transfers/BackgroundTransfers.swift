@@ -131,6 +131,8 @@ final class BackgroundTransfers {
     }
 
     private(set) var records: [Record] = []
+    /* The list was there at the start and couldn't be read: what waited in it can't be told. */
+    let unread: Bool
     /* Bytes in flight per record and piece, for the bars; not persisted. */
     private(set) var inFlight: [UUID: [Int: Double]] = [:]
     /* Called when an upload or keep lands: kept until a drive listens, so one finished before any screen exists is still told. */
@@ -183,8 +185,10 @@ final class BackgroundTransfers {
         // Plaintext waiting to be sealed and the records naming it: on this phone only, never in a backup.
         Unbacked.folder(root)
         relay.root = root
-        if let data = try? Data(contentsOf: root.appendingPathComponent("records.json")),
-           let saved = try? JSONDecoder().decode([Record].self, from: data) {
+        let list = root.appendingPathComponent("records.json")
+        let saved = (try? Data(contentsOf: list)).flatMap { try? JSONDecoder().decode([Record].self, from: $0) }
+        unread = saved == nil && FileManager.default.fileExists(atPath: list.path)
+        if let saved {
             records = saved.filter { $0.state != .done }
             // Landed, and the app stopped before its folder went: the file in it goes now.
             for landed in saved where landed.state == .done { try? FileManager.default.removeItem(at: root.appendingPathComponent(landed.id.uuidString, isDirectory: true)) }

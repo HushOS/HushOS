@@ -44,7 +44,7 @@ fun UpdateScreen(model: DriveViewModel, state: DriveState) {
         Box(Modifier.fillMaxSize().background(alpine.ground).safeDrawingPadding().readableWidth()) { OnThisPhoneScreen(model, state) { phone = false } }
         return
     }
-    LaunchedEffect(Unit) { model.refreshOffline() }
+    LaunchedEffect(Unit) { model.recoverKept() }
     var signingOut by rememberSaveable { mutableStateOf(false) }
     val waiting = state.queued.count { it.kind == TransferQueue.UPLOAD && (!it.done || it.waitsForUpdate) }
     Column(Modifier.fillMaxSize().background(alpine.ground).safeDrawingPadding().readableWidth(Frame.Form).verticalScroll(rememberScrollState()).padding(AlpineSpace.S6),

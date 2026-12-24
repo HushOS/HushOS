@@ -156,6 +156,57 @@ class UploadWorkerTest {
         }
     }
 
+    /*
+     * The process dies after a waiting file has its new job and before its row is gone, and that job fails for a reason of its own:
+     * with its row written, or, on a full disk, without. Fails if what waited goes on beside or after it without the person, if the
+     * copy has two rows or none, or if a Retry then sends nothing.
+     */
+    @Test
+    fun aFileWhoseNewJobFailedWaitsForThePerson() {
+        val account = TransferQueue.accountTag(Shared.session(app)!!)
+        for (written in listOf(true, false)) {
+            val row = waitingForTheUpdate(1).single()
+            val request = TransferQueue.uploadRequest(UUID.randomUUID(), File(row.file!!), row.mime, UUID.randomUUID().toString(), null, ledger = row.ledgerKey, session = account, after = row.id)
+            WorkManager.getInstance(app).enqueue(request)
+            JobNames.of(app).put(request.id.toString(), row.name)
+            if (!written) FailedTransfers.beforeWrite = { throw java.io.IOException("No space left on device") }
+            // One that breaks off is a failure to WorkManager too, and says nothing.
+            val ended = try {
+                runCatching { run(TestListenableWorkerBuilder<UploadWorker>(app).setId(request.id).setInputData(request.workSpec.input).setTags(request.tags.toList()).build()) }.getOrNull()
+            } finally { FailedTransfers.beforeWrite = null }
+            assertEquals("$ended", written, ended is ListenableWorker.Result.Failure)
+            val info = WorkInfo(request.id, WorkInfo.State.FAILED, request.tags, ended?.outputData ?: androidx.work.Data.EMPTY)
+            if (!written) TransferQueue.recordUnrecordedFailures(app, listOf(WorkInfo(UUID.fromString(row.id), WorkInfo.State.FAILED, setOf("ledger:${row.id}", account)), info), emptySet(), Reservations.generation) { row.name }
+            assertEquals("$written", listOf(request.id.toString() to false), FailedTransfers.of(app).all().map { it.id to it.waits })
+            TransferQueue.goOn(app)
+            assertEquals("sent again by itself", 1, jobs(row).size)
+            WorkManager.getInstance(app).cancelWorkById(request.id).result.get()
+            fun sending() = WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().count { !it.state.isFinished }
+            val before = sending()
+            assertTrue(TransferQueue.retry(app, FailedTransfers.of(app).all().single()))
+            assertEquals("the person's Retry sent nothing", before + 1, sending())
+        }
+    }
+
+    /*
+     * The same, looked at by the app's next start before anything else wrote a row (`goOn`). Fails if the file goes out again
+     * after the job it went on in was cancelled.
+     */
+    @Test
+    fun aFileWhoseNewJobWasCancelledIsNotSentAgain() {
+        val row = waitingForTheUpdate(1).single()
+        val request = TransferQueue.uploadRequest(UUID.randomUUID(), File(row.file!!), row.mime, row.folder!!, null, ledger = row.ledgerKey, session = TransferQueue.accountTag(Shared.session(app)!!), after = row.id)
+        WorkManager.getInstance(app).enqueue(request).result.get()
+        WorkManager.getInstance(app).cancelWorkById(request.id).result.get()
+        TransferQueue.goOn(app)
+        assertEquals(1, jobs(row).size)
+        assertEquals("its copy is still here", listOf(true), FailedTransfers.of(app).all().map { it.cancelled })
+        FailedTransfers.of(app).record(row)
+        assertTrue(File(row.file!!).delete())
+        TransferQueue.goOn(app)
+        assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
+    }
+
     /* The account leaves the phone while its files are being sent again. Fails if one of them goes out after that, under whoever is here next. */
     @Test
     fun nothingGoesOnOnceItsAccountLeft() {
@@ -492,7 +543,7 @@ class UploadWorkerTest {
         assertEquals(listOf(id.toString()), records().map { it.job })
         // Run as WorkManager would start it: the request Retry queued (its tags as stored), the failed job's copy and folder.
         val expected = TransferQueue.uploadRequest(queued, File(failed.file!!), failed.mime, failed.folder!!, failed.replacing, familyOf, failed.ledgerKey,
-            TransferQueue.accountTag(Shared.session(app)!!))
+            TransferQueue.accountTag(Shared.session(app)!!), after = failed.id)
         assertEquals(expected.tags, WorkManager.getInstance(app).getWorkInfoById(queued).get()!!.tags)
         val retried = TestListenableWorkerBuilder<UploadWorker>(app).setId(queued).setInputData(expected.workSpec.input).setTags(expected.tags.toList()).build()
         val reserved = begins()
@@ -606,7 +657,7 @@ class UploadWorkerTest {
     /* A job as WorkManager starts the one a Retry queued: the request it built (checked against the tags it stored). */
     private fun queuedRetry(queued: UUID, failed: FailedTransfer): UploadWorker {
         val expected = TransferQueue.uploadRequest(queued, File(failed.file!!), failed.mime, failed.folder!!, failed.replacing, familyOf, failed.ledgerKey,
-            TransferQueue.accountTag(Shared.session(app)!!))
+            TransferQueue.accountTag(Shared.session(app)!!), after = failed.id)
         assertEquals(expected.tags, WorkManager.getInstance(app).getWorkInfoById(queued).get()!!.tags)
         return TestListenableWorkerBuilder<UploadWorker>(app).setId(queued).setInputData(expected.workSpec.input).setTags(expected.tags.toList()).build()
     }

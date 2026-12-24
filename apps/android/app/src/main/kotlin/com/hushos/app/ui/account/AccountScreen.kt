@@ -70,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
@@ -295,19 +296,32 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
 fun SignOutQuestion(model: DriveViewModel, close: () -> Unit) {
     val context = LocalContext.current
     val keptHere = remember { !com.hushos.app.data.drive.Offline.isKnown(context) || com.hushos.app.data.drive.Offline.entries(context).isNotEmpty() || model.state.value.unopened.unnamed.isNotEmpty() || com.hushos.app.data.drive.Offline.folders(context).isNotEmpty() }
-    val unsent by androidx.compose.runtime.produceState(0) { value = model.unsentFiles() }
+    // Not said yet: nobody signs out before it is, and a count that can't be told isn't none.
+    val unsent by androidx.compose.runtime.produceState<UnsentFiles?>(null) { value = UnsentFiles(model.unsentFiles()) }
     AlertDialog(
         onDismissRequest = close,
         title = { Text("Sign out of HushOS?") },
         text = {
             Text(listOfNotNull(
                 if (keptHere) "You’ll need your email and password to get back in. Files kept on this phone are removed." else "You’ll need your email and password to get back in.",
-                if (unsent == 1) "1 file that hasn’t been uploaded will be lost." else "$unsent files that haven’t been uploaded will be lost.".takeIf { unsent > 0 },
+                unsent?.words,
             ).joinToString("\n"))
         },
-        confirmButton = { TextButton(onClick = { close(); model.signOut() }) { Text("Sign out", color = Alpine.colors.danger) } },
+        confirmButton = {
+            TextButton(enabled = unsent != null, onClick = { close(); model.signOut() }) { Text("Sign out", color = if (unsent != null) Alpine.colors.danger else Color.Unspecified) }
+        },
         dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
     )
+}
+
+/* What the question says of files that aren't uploaded: `count` of them, null when it can't be told. */
+internal class UnsentFiles(private val count: Int?) {
+    val words: String? get() = when (count) {
+        null -> "Files that haven’t been uploaded will be lost."
+        0 -> null
+        1 -> "1 file that hasn’t been uploaded will be lost."
+        else -> "$count files that haven’t been uploaded will be lost."
+    }
 }
 
 @Composable

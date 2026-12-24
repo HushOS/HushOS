@@ -699,10 +699,11 @@ enum KeptOpener {
 
     /*
      * `newest`: given for an older copy, and run once the phone is back online. `session`: the one the tap was in, when the
-     * server was asked since. False when its copy isn't on this phone, or that session ended.
+     * server was asked since. `older`: such a copy too, with nothing newer to be had. False when its copy isn't on this phone, or
+     * that session ended.
      */
     @discardableResult
-    static func open(_ entry: Offline.Entry, store: DriveStore, session begun: DriveStore.Session? = nil, newest: (@MainActor (_ close: @escaping Close) async -> Void)? = nil) -> Bool {
+    static func open(_ entry: Offline.Entry, store: DriveStore, session begun: DriveStore.Session? = nil, older: Bool = false, newest: (@MainActor (_ close: @escaping Close) async -> Void)? = nil) -> Bool {
         guard Offline.isHere(entry), let top = TextPrompt.topController(),
               let session = begun ?? store.beginSession(), store.current(session) else { return false }
         let host = UIHostingController(rootView: AnyView(EmptyView()))
@@ -712,7 +713,7 @@ enum KeptOpener {
         }
         var later: (@MainActor () async -> Void)?
         if let newest { later = { await newest(close) } }
-        host.rootView = AnyView(KeptCopyViewer(entry: entry, session: session, newest: later).environment(store).tint(Alpine.primary))
+        host.rootView = AnyView(KeptCopyViewer(entry: entry, session: session, older: older, newest: later).environment(store).tint(Alpine.primary))
         // Over the app, not in place of it: .fullScreen takes the main view off screen, and with it the loop that asks the
         // server for changes, so a page saying "offline" never learnt it was back online.
         host.modalPresentationStyle = .overFullScreen
@@ -732,6 +733,7 @@ private struct KeptCopyViewer: View {
     let entry: Offline.Entry
     /* The session it was opened in: this page is over the app, not in it, so it closes itself when that ends. */
     let session: DriveStore.Session
+    let older: Bool
     /* Set for a copy older than the file is now: tried when the phone is back online, to put the newer one here. */
     let newest: (@MainActor () async -> Void)?
     /* The file Quick Look shows, once it is there. */
@@ -744,8 +746,8 @@ private struct KeptCopyViewer: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if newest != nil {
-                    OfflineCapsule(text: "You’re offline. This is an older version.").padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2)
+                if newest != nil || older {
+                    OfflineCapsule(text: older ? "This is an older version." : "You’re offline. This is an older version.").padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2)
                 }
                 if isArchive {
                     ArchiveScreen(kept: entry)

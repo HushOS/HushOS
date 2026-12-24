@@ -16,7 +16,10 @@ import com.hushos.app.data.drive.Unreachable
  * "The coroutine was canceled because it left the composition") and goes to the log, never on screen.
  * `alone`: the sentence where no title stands above it (a field, a notice), for a body that needs its title.
  */
-data class Problem(val title: String, val body: String, val alone: String = body)
+data class Problem(val title: String, val body: String, val way: Way? = null, val alone: String = body) {
+    /* What the alert's button does, when it isn't only OK. */
+    enum class Way { UPDATE }
+}
 
 object Problems {
     const val OFFLINE = "Couldn’t reach HushOS. Check your connection and try again."
@@ -90,7 +93,7 @@ object Problems {
         else -> false
     }
 
-    val OUTDATED = Problem("Update HushOS", UPDATE)
+    val OUTDATED = Problem("Update HushOS", UPDATE, Problem.Way.UPDATE)
 
     fun updatePage(installer: String?): String =
         if (installer == "com.android.vending") "https://play.google.com/store/apps/details?id=com.hushos.app" else "https://github.com/HushOS/HushOS/releases/latest"

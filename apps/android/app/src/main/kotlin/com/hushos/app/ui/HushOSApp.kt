@@ -205,12 +205,17 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
             // Its screen takes the tabs' place once nothing is open over them: an editor, or a sheet, dialog or menu (each a
             // window of its own, which has the focus). Known from an earlier start, it comes first.
             var updating by rememberSaveable(origin) { mutableStateOf(owed) }
-            val alone = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused && state.editing == null && state.editingImage == null
+            // Not kept waiting by the refusal's own alert, which has the focus too.
+            val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+            val refused = state.error == com.hushos.app.data.platform.Problems.OUTDATED
+            var front by remember { mutableStateOf(focused) }
+            LaunchedEffect(focused, refused) { if (!refused) front = focused }
+            val alone = front && state.editing == null && state.editingImage == null
             LaunchedEffect(owed, alone) {
                 if (!owed) updating = false else if (alone) updating = true
             }
-            // Said by the screen, and not by an alert too.
-            LaunchedEffect(owed, state.error) { if (owed && state.error == com.hushos.app.data.platform.Problems.OUTDATED) model.clearError() }
+            // Said by the screen, and not by an alert too. The alert stays while there is no screen: it has the way to the update.
+            LaunchedEffect(updating, refused) { if (updating && refused) model.clearError() }
             if (updating) Noticed(model, state) { UpdateScreen(model, state) } else Main(model, state)
         }
     }
@@ -236,13 +241,13 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         MarkdownViewer(reading, close = model::closeReading, openElsewhere = {
             model.closeReading()
             openElsewhere(context, reading.uri, reading.file, model)
-        })
+        }, updateOwed = model.updateOwed)
     }
     state.olderAsk?.let { copy ->
         AlertDialog(
             onDismissRequest = model::closeOlderAsk,
             title = { Text("Open “${copy.name}”?") },
-            text = { Text(OLDER_COPY) },
+            text = { Text(if (model.updateOwed) OLDER_KEPT else OLDER_COPY) },
             confirmButton = { TextButton(onClick = { model.openOlder(copy) }) { Text("Open") } },
             dismissButton = { TextButton(onClick = model::closeOlderAsk) { Text("Cancel") } },
         )
@@ -267,8 +272,12 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         AlertDialog(
             onDismissRequest = model::clearError,
             confirmButton = {
-                TextButton(onClick = model::clearError) { Text("OK") }
+                when (problem.way) {
+                    null -> TextButton(onClick = model::clearError) { Text("OK") }
+                    com.hushos.app.data.platform.Problem.Way.UPDATE -> TextButton(onClick = { model.clearError(); model.openStore() }) { Text("Update") }
+                }
             },
+            dismissButton = if (problem.way == null) null else ({ TextButton(onClick = model::clearError) { Text("Not now") } }),
             title = { Text(problem.title) },
             text = { Text(problem.body) },
         )

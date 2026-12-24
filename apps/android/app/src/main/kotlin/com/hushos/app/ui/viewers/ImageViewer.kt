@@ -456,7 +456,7 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
                 },
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
-                    if (viewing.older) OfflineCapsule(older = true)
+                    if (viewing.older) OfflineCapsule(older = true, updateOwed = model.updateOwed)
                     // The version on screen's verdict (docs/integrity-design.md, "Reading"): Unverified or Couldn't check,
                     // a family's mark, Saved from a link, as the editor and the rows show it. Paging changes it with the file.
                     if (current.node.currentVersion != null) key(ViewerPages.key(current)) { ViewerMarks(model, state, current) }

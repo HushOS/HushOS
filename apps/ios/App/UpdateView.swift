@@ -40,7 +40,7 @@ struct UpdateView: View {
     @Environment(AppModel.self) private var model
     @State private var signingOut = false
 
-    private var waiting: Int { BackgroundTransfers.shared.records.count { $0.kind == .upload && $0.state != .done && $0.state != .failed } }
+    private var waiting: Int { store.unsentHere + BackgroundTransfers.shared.records.count { $0.kind == .upload && $0.state != .done && $0.state != .failed } }
     private var kept: Bool {
         _ = store.offlineVersion
         return !Offline.entries().isEmpty || !Offline.keptFolders().isEmpty || !store.unopened.unnamed.isEmpty
@@ -59,7 +59,7 @@ struct UpdateView: View {
                 Spacer()
                 Button { UIApplication.shared.open(AppUpdate.page) } label: { Text("Update").frame(maxWidth: .infinity) }
                     .buttonStyle(PrimaryCapsuleStyle())
-                if kept { NavigationLink { OnThisPhoneView() } label: { quiet("On this phone") }.buttonStyle(.plain) }
+                if kept { NavigationLink { OnThisPhoneView().environment(store) } label: { quiet("On this phone") }.buttonStyle(.plain) }
                 Button { signingOut = true } label: { quiet("Sign out") }.buttonStyle(.plain)
             }
             .signOutQuestion($signingOut, model: model, store: store)
@@ -67,6 +67,7 @@ struct UpdateView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .background(Alpine.ground.ignoresSafeArea())
             .toolbarVisibility(.hidden, for: .navigationBar)
+            .task { await store.recoverKept() }
         }
     }
 

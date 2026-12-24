@@ -1251,9 +1251,9 @@ extension View {
             Button("Sign out", role: .destructive) { Task { await model.signOut() } }
         } message: {
             // Signing out removes the kept copies, and what is nowhere else yet: said when there are some, of kept ones also when that can't be told.
-            let unsent = asked.wrappedValue ? store.unsentFiles : 0
+            let lost = asked.wrappedValue ? ShareHandoff.lostWords(store.unsentFiles) : nil
             Text("You’ll need your email and password to get back in." + (Offline.isKnown() && Offline.entries().isEmpty && store.unopened.isEmpty ? "" : " Files kept on this iPhone are removed.")
-                + (unsent == 0 ? "" : unsent == 1 ? "\n1 file that hasn’t been uploaded will be lost." : "\n\(unsent) files that haven’t been uploaded will be lost."))
+                + (lost.map { "\n" + $0 } ?? ""))
         }
     }
 }

@@ -75,7 +75,7 @@ class ProblemsTest {
     @Test
     fun aVersionNoLongerServedIsToldWhatHelps() {
         val refused = ApiError(426, "Update android to version 9.0.0 or later to keep using Drive.", "unsupported")
-        assertEquals(Problem("Update HushOS", Problems.UPDATE), Problems.of(refused))
+        assertEquals(Problem("Update HushOS", Problems.UPDATE, Problem.Way.UPDATE), Problems.of(refused))
         // Under a transfer that stopped for it.
         assertFalse(Problems.say(refused, "The transfer failed.") == "The transfer failed.")
     }

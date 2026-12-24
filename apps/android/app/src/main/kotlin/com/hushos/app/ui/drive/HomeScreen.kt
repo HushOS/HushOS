@@ -463,14 +463,15 @@ fun OnThisPhoneScreen(model: DriveViewModel, state: DriveState, onBack: () -> Un
     fun rowOf(key: Offline.Key): Opened? = (if (key.workspaceId != null) model.itemIn(key.workspaceId, key.id) else model.item(key.id))?.takeIf { model.keepKey(it).groupId == key.groupId }
     // Its row when the file was replaced since it was kept: that opens as any other row does.
     fun replaced(entry: Offline.Entry): Opened? = rowOf(entry.key)?.takeIf { row -> row.node.currentVersion?.id.let { it != null && it != entry.versionId } }
-    // Nothing but what is here opens while the app waits for an update (UpdateScreen): a folder as its kept files, a file as kept.
+    // Nothing but what is here opens while the app waits for an update (UpdateScreen): a folder as its kept files, a file as kept,
+    // and one known to be older says so.
     val onlyHere = model.updateOwed
     val open = { entry: Offline.Entry ->
-        val now = if (onlyHere) null else replaced(entry)
+        val now = replaced(entry)
         // A kept zip opens as its list, from the kept copy, never in another app; an image or a PDF in the viewer, paging
         // through the loose kept files from their copies.
-        if (now != null) model.openReplaced(now)
-        else model.openKept(entry, looseFiles.filter { onlyHere || replaced(it) == null })
+        if (now != null) { if (onlyHere) model.openKeptOlder(entry, now) else model.openReplaced(now) }
+        else model.openKept(entry, looseFiles.filter { replaced(it) == null })
     }
     Column(Modifier.fillMaxSize()) {
         DestinationBar(held?.name ?: "On this phone", onBack = { if (held != null) holding = null else onBack() }) {
