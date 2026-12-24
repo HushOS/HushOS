@@ -6213,12 +6213,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun uploadNow(file: File, name: String, mime: String?, folder: String, replacing: Opened?): Boolean {
         val ticket = begin("upload", name)
         var reason: String? = null
-        val ok = write(folder, { reason = it }) { vault ->
-            vault.upload(file, name, mime, folder, replacing, vault.makeThumbnail(file, mime)) { fraction -> progress(ticket, fraction) }
+        val pick = Pick(vault)
+        val thumbnail = withContext(Dispatchers.IO) { pick.from?.makeThumbnail(file, name, mime) }
+        // A video's picture can take half a minute: signed out or in again meanwhile, nothing is sent.
+        val ok = current(pick) && write(folder, { reason = it }) { vault ->
+            vault.upload(file, name, mime, folder, replacing, thumbnail) { fraction -> progress(ticket, fraction) }
         }
         if (ok) {
             dropStaged(file)
             finish(ticket)
+        } else if (pick.from != null && !current(pick)) {
+            // Its session's rows are gone (`letGoCopies`): a picked file is the other app's still, a taken one the only copy.
+            drop(ticket)
+            if (file.parentFile?.parentFile == stagedRoot) dropStaged(file) else leaveTaken(file, pick.from)
         } else {
             stagedCopies[ticket] = file
             finish(ticket, failed = true, message = reason, retry = {

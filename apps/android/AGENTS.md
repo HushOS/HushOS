@@ -68,7 +68,7 @@ Toolchain on this Mac:
     - keys opened on demand;
     - a node-to-parent index in `filesDir`;
     - downloads and uploads chunk by chunk through the core;
-    - thumbnails as JPEG at upload.
+    - thumbnails as JPEG at upload, a video's from its frame a second in (`VideoFrame`, at most 30 seconds).
 - `HushOSDocumentsProvider` serves roots, children, recents (from the change feed), open (download to cache), write-back on close (a new version), thumbnails, create, rename, move and delete (to the trash).
 - Writes use `workspaceOf(parentId)`, so an editor can add to a shared folder.
 
