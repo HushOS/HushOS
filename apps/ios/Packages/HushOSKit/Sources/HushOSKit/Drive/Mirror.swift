@@ -253,11 +253,20 @@ final class Mirror: AccountDatabase {
         }
     }
 
+    /* The folders photos are backed up to, which the index goes by, as the document `key` (`photoFoldersKey`): written and gone as the index is. */
+    func keepPhotoFolders(_ json: Data, as key: String, on: String, gate: FamilyCopyGate, asked: Int) throws {
+        try keepingPhotos(gate) {
+            driveRefusals == asked && document(on) == Self.photosOn && run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, json])
+        }
+    }
+    static func photoFoldersKey(_ userId: String) -> String { "photo-folders:\(userId)" }
+    private func forgetPhotoFolders() -> Bool { run("DELETE FROM documents WHERE key GLOB ?", bind: [Self.photoFoldersKey("*")]) }
+
     /* Whether the server has Photos switched on, as the document `key` keeps it. Off, every index goes with it. */
     func hasPhotos(_ key: String) -> Bool { document(key) == Self.photosOn }
     func putPhotos(_ on: Bool, as key: String, gate: FamilyCopyGate) throws {
         try keepingPhotos(gate) {
-            run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, on ? Self.photosOn : Data("false".utf8)]) && (on || exec("DELETE FROM photo_index"))
+            run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, on ? Self.photosOn : Data("false".utf8)]) && (on || exec("DELETE FROM photo_index") && forgetPhotoFolders())
         }
     }
     private static let photosOn = Data("true".utf8)
@@ -571,7 +580,7 @@ final class Mirror: AccountDatabase {
             guard let kept = checkedQuery("SELECT json FROM documents WHERE key = ?", bind: [key], row: { blob($0, 0) }) else { return false }
             let named = kept.first.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }?["workspaceId"] as? String
             if workspaceId == nil || named == nil || named?.lowercased() == workspaceId?.lowercased() {
-                guard run("DELETE FROM documents WHERE key = ?", bind: [key]) else { return false }
+                guard run("DELETE FROM documents WHERE key = ?", bind: [key]), forgetPhotoFolders() else { return false }
             }
             guard let drives = (workspaceId ?? named).map({ [$0] }) ?? ofNoFamily(),
                   inMemory || thumbnails?.letGo(of: Set(drives)) == true,

@@ -125,7 +125,7 @@ class PhotoKeeperTest {
     }
 
     /* Its details as its current version's bytes have them, as an upload or an editor writes both. */
-    private fun describe(id: String, name: String, taken: Long?) {
+    private fun describe(id: String, name: String, taken: Long?, modified: String = "2020-05-01T00:00:00.000Z") {
         val version = server.node(id).version!!
         val content = versionOpen(VersionContext(server.workspace, id, version.id, version.objectId), version.suite, server.keyOf(id),
             base64urlDecode(version.contentKeyEnvelope), null).key
@@ -133,10 +133,11 @@ class PhotoKeeperTest {
             photoSeal(PhotoDetails(PhotoKind.PICTURE, false, PhotoTaken.Local(it, 0), PhotoSpot.None, null, PhotoPair.None, null), content,
                 PhotoContext(server.workspace, version.objectId), null)
         }
-        server.renameAs(id, name, value?.let { mapOf(photoAttribute() to it) }.orEmpty(), mime = null, modified = "2020-05-01T00:00:00.000Z")
+        server.renameAs(id, name, value?.let { mapOf(photoAttribute() to it) }.orEmpty(), mime = null, modified = modified)
     }
 
-    private fun quick(between: (() -> Unit)? = null) = PhotoKeeper.Pace(rows = 2, values = 1, tell = 1, keep = 1, again = 5, backup = 300_000, between = between)
+    private fun quick(listed: (() -> Unit)? = null, between: (() -> Unit)? = null) =
+        PhotoKeeper.Pace(rows = 2, values = 1, tell = 1, keep = 1, again = 5, backup = 300_000, between = between, listed = listed)
 
     private fun keeper(vault: Vault, pace: PhotoKeeper.Pace = quick()) = PhotoKeeper(server.workspace, vault, pace).also {
         // As a start finds it where the server had them switched on.
@@ -171,6 +172,15 @@ class PhotoKeeperTest {
 
     /* Has `wanted`, at the latest after some seconds. */
     private fun settles(keeper: PhotoKeeper, vararg wanted: String) = assertEquals(wanted.toList(), eventually({ it == wanted.toList() }) { ids(keeper) })
+
+    /* Another device of the account backs up to A. */
+    private fun tabletBacksUp() {
+        val begun = backupRecordRead(BackupRow.Missing, null, UUID.randomUUID().toString())
+            .change(listOf(BackupChange.Start(UUID.randomUUID().toString()), BackupChange.Device("Tablet", listOf(BackupPlace(server.workspace, a)))))
+        record = base64urlEncode(documentSeal(DocumentContext(server.workspace, "backup", 1uL), server.workspaceKey, begun.document!!))
+    }
+
+    private fun foldersKept(): String? = Mirror.shared(context).document(Mirror.photoFoldersKey(server.userId))
 
     private fun keptBytes(): ByteArray = eventually({ it != null }) { kept() }!!
 
@@ -263,16 +273,17 @@ class PhotoKeeperTest {
         picture("one.jpg", a, noon)
         val vault = start()
         vault.buildCatalogue()
+        val book = vault.openPhotoIndex(server.workspace)
         var woken = 0
         vault.nodes.onOwnRow = vault.photos.news::row
         vault.photos.news.listen { woken++ }
-        assertTrue(vault.takePhotoNews(vault.photoLife)!!.all)
+        assertTrue(vault.takePhotoNews(book)!!.all)
         server.rekeyFolderAs(a)
         vault.sync()
-        assertFalse("read again whole", vault.takePhotoNews(vault.photoLife)!!.all)
+        assertFalse("read again whole", vault.takePhotoNews(book)!!.all)
         server.moveAs(a, b)
         vault.sync()
-        assertTrue("moved, with what is inside", vault.takePhotoNews(vault.photoLife)!!.all)
+        assertTrue("moved, with what is inside", vault.takePhotoNews(book)!!.all)
         assertTrue(woken >= 2)
     }
 
@@ -316,6 +327,59 @@ class PhotoKeeperTest {
 
     @Test
     fun aWalkOfATreeThatLacksSomeTakesNothingAway() = walkBrokenOff({ it.catalogueWhole = false }) { it.catalogueWhole = true }
+
+    /* The tree is let go of (a key change here) just as its files are listed: none were named, and none of them is gone. */
+    @Test
+    fun aTreeEmptiedAsItIsListedTakesNothingAway() {
+        val all = (0 until 3).map { picture("$it.jpg", a, noon - it * day) }.toTypedArray()
+        lastStart(*all)
+        val vault = start()
+        vault.buildCatalogue()
+        val walked = CountDownLatch(1)
+        vault.nodes.forgetWorkspace(server.workspace)
+        vault.catalogueChildren.clear()
+        val keeper = keeper(vault, quick(listed = { if (walked.count > 0) vault.catalogueState = CatalogueState.IDLE; walked.countDown() }))
+        assertTrue(walked.await(10, TimeUnit.SECONDS))
+        Thread.sleep(80)
+        assertEquals(all.toList(), ids(keeper))
+    }
+
+    /*
+     * A row was dropped to be read again (its key changed) as the walk came by: its photo stays. The walk hasn't ended with that, so
+     * what is gone from the drive goes with another one once the row is there, which only says something of itself.
+     */
+    @Test
+    fun aRowOnItsWayBackInKeepsItsPhoto() {
+        val all = (0 until 4).map { picture("$it.jpg", a, noon - it * day) }.toTypedArray()
+        lastStart(*all)
+        server.bury(all[3])
+        val vault = start()
+        vault.buildCatalogue()
+        val row = vault.nodes.row(server.workspace, all[1])!!
+        val key = vault.nodes.key(server.workspace, all[1])!!
+        vault.forget(server.workspace, all[1])
+        val keeper = keeper(vault)
+        Thread.sleep(150)
+        assertEquals(all.toList(), ids(keeper))
+        vault.nodes.put(row, key)
+        settles(keeper, all[0], all[1], all[2])
+    }
+
+    /* The disk fails once what changed was asked for: nobody else says it again. Fails if the photos stay away after it. */
+    @Test
+    fun whatChangedIsAskedForAgainAfterTheDiskFailed() {
+        val one = picture("one.jpg", a, noon)
+        val vault = start()
+        vault.buildCatalogue()
+        val change = { sql: String -> Mirror.shared(context).write { it.execSQL(sql) } }
+        val failed = CountDownLatch(1)
+        val keeper = keeper(vault, quick(listed = { if (failed.count > 0) change("ALTER TABLE documents RENAME TO away"); failed.countDown() }))
+        assertTrue(failed.await(10, TimeUnit.SECONDS))
+        Thread.sleep(80)
+        assertEquals(emptyList<String>(), ids(keeper))
+        change("ALTER TABLE away RENAME TO documents")
+        settles(keeper, one)
+    }
 
     /*
      * What the feed brought couldn't be read back to be filed (gone wrong on the disk, or another part of the app wrote there): the
@@ -382,6 +446,25 @@ class PhotoKeeperTest {
         val three = picture("three.jpg", a, noon + day)
         vault.sync()
         settles(keeper, three, one, two)
+    }
+
+    /* The newest can't be read back, and nothing changes in the drive: the older ones get their day all the same, and it gets its own once the disk answers. */
+    @Test
+    fun aPhotoThatCantBeReadBackHoldsUpNoOther() {
+        val one = picture("one.jpg", a, noon)
+        val two = picture("two.jpg", a, noon - day)
+        // Asked for first.
+        describe(one, "one.jpg", noon, modified = "2021-05-01T00:00:00.000Z")
+        val vault = start()
+        vault.buildCatalogue()
+        onDisk("CREATE TABLE aside AS SELECT * FROM nodes", "UPDATE nodes SET json = '{' WHERE id = '$one'")
+        val keeper = keeper(vault)
+        settles(keeper, two)
+        Thread.sleep(80)
+        assertEquals(listOf(two), ids(keeper))
+        onDisk("UPDATE nodes SET json = (SELECT json FROM aside WHERE aside.id = nodes.id)")
+        settles(keeper, one, two)
+        assertTrue(photos(keeper)!!.all { it.dated })
     }
 
     /* A disk that doesn't answer is no empty index: written over, everything is read anew. */
@@ -522,6 +605,76 @@ class PhotoKeeperTest {
     }
 
     /*
+     * The Files app hears the refusal while the app's tree is open: it is of a drive that is gone. Fails if its photos are read from that
+     * tree again and written back. Served again, the drive is read anew.
+     */
+    @Test
+    fun aTreeFromBeforeARefusalHeardElsewhereBringsNothingBack() {
+        val one = picture("one.jpg", a, noon)
+        tabletBacksUp()
+        val vault = start()
+        vault.backup.deviceId = UUID.randomUUID().toString()
+        val keeper = keeper(vault)
+        vault.buildCatalogue()
+        settles(keeper, one)
+        keptBytes()
+        assertNotNull(eventually({ it != null }) { foldersKept() })
+        val before = vault.openPhotoIndex(server.workspace)
+        val served = server.extraRoutes
+        refuse()
+        assertNotNull(runCatching { start().buildCatalogue() }.exceptionOrNull())
+        assertEquals(CatalogueState.READY, vault.catalogueState)
+        vault.photos.news.everything()
+        settles(keeper)
+        Thread.sleep(150)
+        assertEquals(emptyList<String>(), ids(keeper))
+        assertNull(kept())
+        // Nor the folders of its backup, asked for before.
+        vault.photos.backedUp = emptySet()
+        vault.lookAtBackupFolders(before)
+        assertNull(foldersKept())
+        server.extraRoutes = served
+        vault.sync()
+        settles(keeper, one)
+    }
+
+    /* The same where the disk held on to the refused drive's copy, so that the next sync finds nothing changed. */
+    @Test
+    fun aDriveServedAgainAfterARefusalHeardElsewhereHasItsPhotos() {
+        val one = picture("one.jpg", a, noon)
+        val vault = start()
+        val keeper = keeper(vault)
+        vault.buildCatalogue()
+        settles(keeper, one)
+        keptBytes()
+        Mirror.shared(context).write { it.execSQL("CREATE TRIGGER held BEFORE DELETE ON photo_index BEGIN SELECT RAISE(ABORT, 'held'); END") }
+        val served = server.extraRoutes
+        refuse()
+        assertNotNull(runCatching { start().buildCatalogue() }.exceptionOrNull())
+        Mirror.shared(context).write { it.execSQL("DROP TRIGGER held") }
+        server.extraRoutes = served
+        val two = picture("two.jpg", a, noon - day)
+        vault.sync()
+        settles(keeper, one, two)
+    }
+
+    /* The keeper began before it was known which drive the account has: the index is of the one the tree is, or nothing in it opens and it is kept as another's. */
+    @Test
+    fun theIndexIsOfTheDriveTheTreeIs() {
+        val one = picture("one.jpg", a, noon)
+        val other = UUID.randomUUID().toString()
+        val vault = start()
+        vault.photosAreOn()
+        val keeper = PhotoKeeper(other, vault, quick()).also(vault::begin).also { it.start(scope) }
+        assertNotNull(eventually({ it != null }) { keeper.index })
+        vault.buildCatalogue()
+        settles(keeper, one)
+        assertTrue(eventually({ found -> found!!.all { it.dated } }) { photos(keeper) }!!.all { it.dated })
+        keptBytes()
+        assertNull(Mirror.shared(context).photoIndex(other))
+    }
+
+    /*
      * The disk doesn't let go of the refused drive's copy just then. Fails if its photos are drawn again from the index that is
      * still there, if what was asked for before counts as said after, or if the index isn't gone once the disk lets go.
      */
@@ -637,11 +790,19 @@ class PhotoKeeperTest {
         assertTrue(runCatching { second.keepPhotos(scope) }.isFailure)
         settles(second.photoKeeper!!, one)
 
-        // Switched off: nothing of them stays.
+        // Switched off: nothing of them stays, nor of the folders they went by, asked for before.
+        tabletBacksUp()
+        second.backup.deviceId = UUID.randomUUID().toString()
+        val book = second.openPhotoIndex(server.workspace)
+        second.lookAtBackupFolders(book)
+        assertNotNull(foldersKept())
         on = false
         second.keepPhotos(scope)
         assertNull(second.photoKeeper)
         assertNull(kept())
+        assertNull(foldersKept())
+        second.lookAtBackupFolders(book)
+        assertNull(foldersKept())
     }
 
     /* A picture without a day of its own is a photo where another of the account's phones backs up to, at any depth. */
@@ -650,9 +811,7 @@ class PhotoKeeperTest {
         val inside = server.folder(a, "2026")
         val plain = picture("screen.png", inside, null)
         picture("other.png", b, null)
-        val begun = backupRecordRead(BackupRow.Missing, null, UUID.randomUUID().toString())
-            .change(listOf(BackupChange.Start(UUID.randomUUID().toString()), BackupChange.Device("Tablet", listOf(BackupPlace(server.workspace, a)))))
-        record = base64urlEncode(documentSeal(DocumentContext(server.workspace, "backup", 1uL), server.workspaceKey, begun.document!!))
+        tabletBacksUp()
         val vault = start()
         vault.backup.deviceId = UUID.randomUUID().toString()
         val keeper = keeper(vault)
@@ -664,7 +823,7 @@ class PhotoKeeperTest {
         recordDown = true
         val second = start()
         second.buildCatalogue()
-        assertEquals(listOf(true), second.photoRows(listOf(plain), second.photoLife)!!.rows.map { it.backedUp })
+        assertEquals(listOf(true), second.photoRows(listOf(plain), second.openPhotoIndex(server.workspace))!!.rows.map { it.backedUp })
     }
 
     /* Another phone begins to back up to a folder: no row changes with it. Fails if its pictures wait for one that does. */
@@ -680,9 +839,7 @@ class PhotoKeeperTest {
         vault.buildCatalogue()
         assertTrue(asked.await(10, TimeUnit.SECONDS))
         assertEquals(emptyList<String>(), ids(keeper))
-        val begun = backupRecordRead(BackupRow.Missing, null, UUID.randomUUID().toString())
-            .change(listOf(BackupChange.Start(UUID.randomUUID().toString()), BackupChange.Device("Tablet", listOf(BackupPlace(server.workspace, a)))))
-        record = base64urlEncode(documentSeal(DocumentContext(server.workspace, "backup", 1uL), server.workspaceKey, begun.document!!))
+        tabletBacksUp()
         Thread.sleep(80)
         vault.sync()
         settles(keeper, plain)

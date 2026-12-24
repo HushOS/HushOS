@@ -45,6 +45,9 @@ public actor PhotoKeeper {
     private var failed = 0
     private var toldAt: ContinuousClock.Instant?
     private var askedBackup: ContinuousClock.Instant?
+    /* The whole tree is looked through again after this: what was asked wasn't answered to its end. */
+    private var again: Task<Void, Never>?
+    private var broken = 0
 
     init(space: String, vault: Vault, pace: Pace = Pace(), told: @escaping @Sendable (PhotoProgress?) -> Void) {
         (self.space, self.vault, self.pace, self.told) = (space, vault, pace, told)
@@ -70,6 +73,7 @@ public actor PhotoKeeper {
     /* For good: the vault begins another. What is drawn from the index stays until the screen lets go of it. */
     public func stop() {
         run?.cancel()
+        again?.cancel()
         news.continuation.finish()
         book = nil
     }
@@ -109,7 +113,9 @@ public actor PhotoKeeper {
         // The tree isn't whole and open: it is heard of once it is.
         while let news = await vault.takePhotoNews(life: book.life) {
             try Task.checkCancellation()
-            if news.all { await walk(book, vault) } else if !news.ids.isEmpty { await handOver(Array(news.ids), to: book, vault) }
+            // A row on its way back in is heard of when it is there; a walk would drop its photo.
+            let taken = if news.all { await walk(book, vault) } else { await handOver(Array(news.ids), to: book, vault) != nil }
+            if !taken { walkAgain() }
             let more = await read(book, vault)
             tell(book.index, ifDue: more)
             try await keep(book, vault, ended: !more)
@@ -118,14 +124,14 @@ public actor PhotoKeeper {
         if walked, askedBackup.map({ clock.now - $0 >= pace.backup }) ?? true {
             askedBackup = clock.now
             // Another folder than was known: the vault says so as news of the whole tree.
-            await vault.lookAtBackupFolders()
+            await vault.lookAtBackupFolders(book)
         }
     }
 
     private func opened(_ vault: Vault) async throws -> PhotoBook {
         if let book, await vault.photoLife == book.life { return book }
         if book != nil { told(nil) }
-        (book, walked, kept) = (nil, false, nil)
+        (book, walked, kept, askedBackup) = (nil, false, nil, nil)
         let begun = try await vault.openPhotoIndex(space)
         // Stopped meanwhile.
         try Task.checkCancellation()
@@ -138,25 +144,41 @@ public actor PhotoKeeper {
         return begun
     }
 
-    /* The whole tree. Broken off, it hasn't ended: what it didn't name yet stays, and the vault says so once it can go on. */
-    private func walk(_ book: PhotoBook, _ vault: Vault) async {
-        guard let ids = await vault.photoFiles(life: book.life) else { return }
-        book.index.walkBegins()
-        guard await handOver(ids, to: book, vault), await vault.photosStand(book.life) else { return }
-        book.index.walkEnds()
-        walked = true
+    /* In a while, and later each time. */
+    private func walkAgain() {
+        again?.cancel()
+        let rest = pace.again * (1 << min(broken, 8))
+        broken += 1
+        again = Task { [weak vault] in
+            guard (try? await Task.sleep(for: rest)) != nil else { return }
+            await vault?.photosAgain()
+        }
     }
 
-    @discardableResult
-    private func handOver(_ ids: [String], to book: PhotoBook, _ vault: Vault) async -> Bool {
+    /* The whole tree. It ends only if it could name all there is: what it didn't stays, and it is walked again. */
+    private func walk(_ book: PhotoBook, _ vault: Vault) async -> Bool {
+        guard let ids = await vault.photoFiles(life: book.life) else { return false }
+        book.index.walkBegins()
+        guard await handOver(ids, to: book, vault) == true, await vault.photosStand(book.life) else { return false }
+        book.index.walkEnds()
+        walked = true
+        again?.cancel()
+        broken = 0
+        return true
+    }
+
+    /* Whether each could be told of; nil once the tree stopped answering. */
+    private func handOver(_ ids: [String], to book: PhotoBook, _ vault: Vault) async -> Bool? {
+        var all = true
         for start in stride(from: 0, to: ids.count, by: pace.rows) {
-            guard !Task.isCancelled, let (rows, gone) = await vault.photoRows(Array(ids[start ..< min(start + pace.rows, ids.count)]), life: book.life) else { return false }
+            guard !Task.isCancelled, let (rows, gone, away) = await vault.photoRows(Array(ids[start ..< min(start + pace.rows, ids.count)]), life: book.life) else { return nil }
+            if away { all = false }
             each(rows) { try book.index.rows(rows: $0) }
             each(gone) { try book.index.gone(ids: $0) }
             tell(book.index, ifDue: true)
             if let between = pace.between { await between() }
         }
-        return true
+        return all
     }
 
     /* The next few values; whether there are more. */

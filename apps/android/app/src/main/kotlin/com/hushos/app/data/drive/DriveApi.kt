@@ -173,7 +173,7 @@ data class VersionView(
     /* Whether the store holds the version's bytes: `missing` when the server found them gone. */
     val objectStatus: String?,
     /* When it was begun, and when it was whole; absent from an older server. */
-    val createdAt: String?, val readyAt: String?,
+    val createdMillis: Long?, val readyMillis: Long?,
     /* What it holds came through a link that lets people add files, and is still that. */
     val byLink: Boolean,
     /* Its envelope, nonce and signature (null before signatures): its row's, when it came with one. */
@@ -182,7 +182,7 @@ data class VersionView(
     constructor(
         id: String, objectId: String, contentKeyEnvelope: String, status: String, contentSuite: UInt, chunkCount: Int, contentNonce: String, plaintextSize: String?,
         signer: Signer? = null, signature: String? = null, objectStatus: String? = null, createdAt: String? = null, readyAt: String? = null, byLink: Boolean = false,
-    ) : this(id, objectId, status, contentSuite, chunkCount, plaintextSize, signer, objectStatus, createdAt, readyAt, byLink,
+    ) : this(id, objectId, status, contentSuite, chunkCount, plaintextSize, signer, objectStatus, createdAt?.let(::millisOf), readyAt?.let(::millisOf), byLink,
         Sealed(SealedParts(contentKeyEnvelope = contentKeyEnvelope, contentNonce = contentNonce, contentSignature = signature)))
 
     /* Each throws RowUnread where the row is only kept and can't be read back. */

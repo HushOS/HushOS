@@ -81,6 +81,8 @@ extension Vault {
     /* The drive was refused (its index went from the disk with the rest of its copy), or is another one: the keeper opens one anew. */
     func beginPhotosAgain() {
         photoLife &+= 1
+        // As the disk has them: they went from there with the index.
+        (backupFolders, photoBackedUp) = (nil, [:])
         photoNews.everything()
     }
 
@@ -105,12 +107,16 @@ extension Vault {
 
     /*
      * The tree, while it can say all that is in the drive: not while it is built, was withdrawn, or lacks some of it, nor once
-     * the drive was refused or is another one (`life`). A refusal another process heard is found out here too.
+     * the drive was refused or is another one (`life`). A refusal another process heard is found out here too. The feed is asked
+     * itself: a page it missed is found in the middle of a sync, and `catalogueWhole` says so only after it.
      */
     private func photoFeed(_ life: UInt64) -> HushOSClient.Feed? {
-        guard catalogueStands(), life == photoLife, catalogueWhole else { return nil }
-        return catalogueFeed
+        guard catalogueStands(), life == photoLife else { return nil }
+        return catalogueFeed.flatMap { $0.whole() ? $0 : nil }
     }
+
+    /* All of it is looked through again. */
+    func photosAgain() { photoNews.everything() }
 
     /* Whether a walk under way named all there is. */
     func photosStand(_ life: UInt64) -> Bool { photoFeed(life) != nil }
@@ -126,19 +132,20 @@ extension Vault {
     /* Everything the tree has: walked a few hundred at a time (`photoRows`). Nil while it can't be told. */
     func photoFiles(life: UInt64) -> [String]? { photoFeed(life)?.all(standing: .live) }
 
-    /* As `ids` stand now: the files among them, and what isn't there to be seen any more. A row that waits to be opened is neither. */
-    func photoRows(_ ids: [String], life: UInt64) -> (rows: [PhotoRow], gone: [String])? {
+    /* As `ids` stand now: the files among them, and what isn't there to be seen any more. A row that waits to be opened is neither, and `away` says there was one. */
+    func photoRows(_ ids: [String], life: UInt64) -> (rows: [PhotoRow], gone: [String], away: Bool)? {
         guard let feed = photoFeed(life) else { return nil }
+        var away = false
         var rows: [PhotoRow] = []
         var gone: [String] = []
         for id in ids {
             switch standing(id, in: feed) {
             case .there(let item): photoRow(item, in: feed).map { rows.append($0) }
             case .gone: gone.append(id)
-            case .unread: break
+            case .unread: away = true
             }
         }
-        return (rows, gone)
+        return (rows, gone, away)
     }
 
     /* What the index asked for next, with the keys of their contents. */
@@ -199,31 +206,26 @@ extension Vault {
      * Which folders the account's devices back up to, asked again: a picture without a date of its own counts as a photo there.
      * While the record can't be read, or can't be gone by, what was known stays. Another answer is news of the whole tree.
      */
-    func lookAtBackupFolders() async {
-        guard let now = try? await foldersBackedUpTo(), now != knownBackupFolders() else { return }
+    func lookAtBackupFolders(_ book: PhotoBook) async {
+        guard let now = try? await foldersBackedUpTo(), photoKeeper != nil, book.life == photoLife, now != knownBackupFolders() else { return }
         backupFolders = now
         // Kept, or every start would let go of those pictures and take them in again.
-        if let data = try? JSONEncoder().encode(now) { try? mirror?.putDocument(backupFoldersKey, data, gate: copyGate(familyWorkspace: nil)) }
+        keepPhotoFolders(book, now)
         photoNews.everything()
     }
 
-    private var backupFoldersKey: String { "photo-folders:\(session.userId)" }
+    /* Whether they were kept: as the index is, and not once it wouldn't be. */
+    @discardableResult
+    func keepPhotoFolders(_ book: PhotoBook, _ folders: Set<String>) -> Bool {
+        guard !isOver, book.life == photoLife, let mirror, let data = try? JSONEncoder().encode(folders) else { return false }
+        return (try? mirror.keepPhotoFolders(data, as: Mirror.photoFoldersKey(session.userId), on: photosOnKey, gate: copyGate(familyWorkspace: nil), asked: book.asked)) != nil
+    }
 
     private func knownBackupFolders() -> Set<String> {
         if let backupFolders { return backupFolders }
-        let kept = mirror?.document(backupFoldersKey).flatMap { try? JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
+        let kept = mirror?.document(Mirror.photoFoldersKey(session.userId)).flatMap { try? JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
         backupFolders = kept
         return kept
-    }
-
-    /* Every device's folders, this drive's own; none where nothing was ever backed up. Nil while the record can't be gone by. */
-    private func foldersBackedUpTo() async throws -> Set<String>? {
-        let reading = try await readBackup()
-        switch reading.state() {
-        case .new: return []
-        case .ready: return Set(reading.devices().flatMap(\.to).map { $0.folder.lowercased() })
-        default: return nil
-        }
     }
 }
 

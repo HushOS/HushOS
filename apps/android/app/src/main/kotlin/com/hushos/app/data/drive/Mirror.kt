@@ -67,6 +67,7 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         private const val PART = 1_000_000
 
         fun tagsKey(workspaceId: String) = "tags:$workspaceId"
+        fun photoFoldersKey(userId: String) = "photo-folders:$userId"
 
         /* The whole store, unfenced: the wipe that clears it, and reads that belong to no session. */
         fun shared(context: Context): Mirror = Mirror(store(context), null)
@@ -170,7 +171,10 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         store.refusals.incrementAndGet()
         write { db ->
             val named = document(key)?.let { runCatching { JSONObject(it).getString("workspaceId") }.getOrNull() }
-            if (workspaceId == null || named == null || named.equals(workspaceId, ignoreCase = true)) db.delete("documents", "key = ?", arrayOf(key))
+            if (workspaceId == null || named == null || named.equals(workspaceId, ignoreCase = true)) {
+                db.delete("documents", "key = ?", arrayOf(key))
+                forgetPhotoFolders(db)
+            }
             val drives = workspaces().filter { workspaceId == null || it.equals(workspaceId, ignoreCase = true) }
             val whose = (drives + listOfNotNull(workspaceId ?: named)).distinctBy { it.lowercase() }
             if (!pictures.letGo(whose)) throw SQLiteException("the small pictures are still there")
@@ -220,10 +224,22 @@ class Mirror private constructor(private val store: Store, val accountGeneration
         true
     }
 
+    /* The folders photos are backed up to, which the index goes by, as the document `key` of `photoFoldersKey`: written and gone as the index is. */
+    fun keepPhotoFolders(key: String, json: String, on: String, since: Int): Boolean = write(since) {
+        if (document(on) != "true") return@write false
+        putDocument(key, json)
+        true
+    }
+
+    private fun forgetPhotoFolders(db: SQLiteDatabase) = db.delete("documents", "key GLOB ?", arrayOf(photoFoldersKey("*")))
+
     /* Whether the server has Photos switched on, kept as the document `key`. Off, every index goes with it. */
     fun putPhotos(on: Boolean, key: String) = write { db ->
         putDocument(key, on.toString())
-        if (!on) db.delete("photo_index", null, null)
+        if (!on) {
+            db.delete("photo_index", null, null)
+            forgetPhotoFolders(db)
+        }
     }
 
     internal fun forgetPhotoIndex(space: String) = write { it.delete("photo_index", "space = ?", arrayOf(space.lowercase())) }

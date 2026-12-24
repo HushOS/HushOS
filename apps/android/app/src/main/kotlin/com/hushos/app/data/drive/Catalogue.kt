@@ -522,6 +522,7 @@ private fun Vault.buildInTurn(atHead: Boolean): Boolean {
                         mirror.refusalSince(refusals)?.let { throw it }
                         for ((parent, children) in filed) catalogueChildren[parent] = children
                         catalogueChildren.keys.retainAll(filed.keys)
+                        catalogueUnder = refusals
                         catalogueWhole = !at.refilling
                         catalogueState = CatalogueState.READY
                         // Every row filed from a mirror the feed was read to the head of: writes need not wait any more.
@@ -576,6 +577,8 @@ private fun Vault.pullAndFile(): Set<String>? {
     if (catalogueState != CatalogueState.READY && (owedFiled != null || catalogueChildren.isNotEmpty())) return rebuildCatalogue(loadWorkspace().workspaceId)
     if (catalogueState != CatalogueState.READY) return if (buildCatalogue()) emptySet() else null
     val workspaceId = loadWorkspace().workspaceId
+    // Refused since, as another vault heard, and served again: never gone on with what is from before.
+    if (catalogueUnder != mirror.refusals) return rebuildCatalogue(workspaceId)
     val emptied = emptyings.get()
     val pulled = try { pullFeed(workspaceId, catalogueCursor) } catch (stale: StaleCursor) { null }
     // The mirror was cleared (by this pull's resync or another vault's) or is mid-refill: the catalogue starts again from it.

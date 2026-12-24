@@ -30,7 +30,7 @@ import kotlin.math.min
  * The index is only ever a copy: nothing is done with a photo on its word. The tree is asked a few hundred rows at a time, and
  * the values are opened the newest first.
  */
-class PhotoKeeper internal constructor(private val space: String, private val vault: Vault, private val pace: Pace = Pace()) {
+class PhotoKeeper internal constructor(private var space: String, private val vault: Vault, private val pace: Pace = Pace()) {
     internal class Pace(
         /* Rows handed over, and values opened, in one go. */
         val rows: Int = 500, val values: Int = 100,
@@ -42,8 +42,8 @@ class PhotoKeeper internal constructor(private val space: String, private val va
         val again: Long = 1_000,
         /* Which folders the account's devices back up to is asked again after this. */
         val backup: Long = 300_000,
-        /* Between two handfuls of the tree: a test's own. */
-        val between: (() -> Unit)? = null,
+        /* Between two handfuls of the tree, and before the first: a test's own. */
+        val between: (() -> Unit)? = null, val listed: (() -> Unit)? = null,
     )
 
     @Volatile private var book: PhotoBook? = null
@@ -65,6 +65,13 @@ class PhotoKeeper internal constructor(private val space: String, private val va
     private var failed = 0
     private var toldAt = 0L
     private var askedBackup: Long? = null
+    /* The whole tree is looked through again after this: what was asked wasn't answered to its end. */
+    private var again: Job? = null
+    private var broken = 0
+    /* Values that couldn't be read back just now, passed over until `waitsUntil`: they are the newest, and would keep the rest waiting. */
+    private val waiting = HashSet<String>()
+    private var waitsUntil = 0L
+    private var waits = 0
 
     /* The vault's: something changed that may be a photo. */
     internal fun hear() { news.trySend(Unit) }
@@ -119,9 +126,9 @@ class PhotoKeeper internal constructor(private val space: String, private val va
         // Where the tree isn't whole and open, it is heard of once it is.
         while (true) {
             coroutineContext.ensureActive()
-            val changed = vault.takePhotoNews(book.life) ?: break
-            if (changed.all) walk(book) else handOver(changed.files, book)
-            val more = read(book)
+            val changed = vault.takePhotoNews(book) ?: break
+            if (!takeIn(changed, book)) walkAgain(scope)
+            val more = read(book, scope)
             tell(book.index, due = more)
             keep(book, scope, ended = !more)
             if (!more) break
@@ -129,15 +136,18 @@ class PhotoKeeper internal constructor(private val space: String, private val va
         if (walked && askedBackup?.let { now() - it >= pace.backup } != false) {
             askedBackup = now()
             // Another folder than was known: the vault says so as news of the whole tree.
-            withContext(Dispatchers.IO) { vault.lookAtBackupFolders() }
+            withContext(Dispatchers.IO) { vault.lookAtBackupFolders(book) }
         }
     }
 
     private suspend fun opened(): PhotoBook {
-        book?.let { if (vault.photoLife == it.life) return it }
+        book?.let { if (vault.isOpen(it)) return it }
         draw(null)
         walked = false
+        askedBackup = null
+        waiting.clear()
         val begun = withContext(Dispatchers.IO) { vault.openPhotoIndex(space) }
+        space = begun.space
         // As it was kept: nothing to keep until something changes.
         keptAt = now() - pace.keep
         toldAt = now()
@@ -145,36 +155,73 @@ class PhotoKeeper internal constructor(private val space: String, private val va
         return begun
     }
 
-    /* The whole tree. Broken off, it hasn't ended: what it didn't name yet stays, and the vault says so once it can go on. */
-    private suspend fun walk(book: PhotoBook) {
-        val ids = vault.photoFiles(book.life) ?: return
-        book.index.walkBegins()
-        if (!handOver(ids, book)) return
-        book.index.walkEnds()
-        walked = true
+    /* Whether all of it was taken in. The vault has let go of this news: what fails on the way is only known as everything. */
+    private suspend fun takeIn(changed: PhotoNews.Changed, book: PhotoBook): Boolean = try {
+        waiting.removeAll(changed.files.toSet())
+        // A row on its way back in is heard of when it is there; a walk would drop its photo.
+        if (changed.all) walk(book) else handOver(changed.files, book) != null
+    } catch (error: Exception) {
+        if (error !is CancellationException) vault.photos.news.everything()
+        throw error
     }
 
-    private suspend fun handOver(ids: List<String>, book: PhotoBook): Boolean {
+    /* In a while, and later each time. */
+    private fun walkAgain(scope: CoroutineScope) {
+        again?.cancel()
+        again = scope.launch {
+            delay(pace.again shl min(broken++, 8))
+            vault.photos.news.everything()
+        }
+    }
+
+    /* The whole tree. It ends only if it could name all there is: what it didn't stays, and it is walked again. */
+    private suspend fun walk(book: PhotoBook): Boolean {
+        val ids = vault.photoFiles(book) ?: return false
+        pace.listed?.invoke()
+        book.index.walkBegins()
+        if (handOver(ids, book) != true || !vault.photosStand(book)) return false
+        book.index.walkEnds()
+        walked = true
+        again?.cancel()
+        broken = 0
+        return true
+    }
+
+    /* Whether each could be told of; null once the tree stopped answering. */
+    private suspend fun handOver(ids: List<String>, book: PhotoBook): Boolean? {
+        var all = true
         for (some in ids.chunked(pace.rows)) {
             coroutineContext.ensureActive()
-            val found = vault.photoRows(some, book.life) ?: return false
+            val found = vault.photoRows(some, book) ?: return null
+            if (found.away) all = false
             each(found.rows, book.index::rows)
             each(found.gone, book.index::gone)
             tell(book.index, due = true)
             pace.between?.invoke()
         }
-        return true
+        return all
     }
 
     /* The next few values; whether there are more. */
-    private fun read(book: PhotoBook): Boolean {
-        val due = book.index.due(pace.values.toUInt())
-        if (due.isEmpty()) return false
-        val found = vault.photoValues(due, book.life) ?: return false
+    private fun read(book: PhotoBook, scope: CoroutineScope): Boolean {
+        if (now() >= waitsUntil) waiting.clear()
+        val due = book.index.due((pace.values + waiting.size).toUInt()).filter { it.id !in waiting }.take(pace.values)
+        if (due.isEmpty()) {
+            if (waiting.isEmpty()) waits = 0
+            return false
+        }
+        val found = vault.photoValues(due, book) ?: return false
         each(found.values, book.index::opened)
         each(found.gone, book.index::gone)
-        // Rows on their way back in (a key change) are neither: heard of when they are.
-        return found.values.isNotEmpty() || found.gone.isNotEmpty()
+        if (found.left.isNotEmpty()) {
+            if (waiting.isEmpty()) {
+                val rest = pace.again shl min(waits++, 8)
+                waitsUntil = now() + rest
+                later(scope, rest + 1)
+            }
+            waiting.addAll(found.left)
+        }
+        return true
     }
 
     /* All of them, or one by one where the core refuses one (an id that is none): the rest never go without for it. */

@@ -2,12 +2,13 @@ package com.hushos.app.data.photos
 
 import android.database.sqlite.SQLiteException
 import com.hushos.app.data.drive.CatalogueState
+import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.liveRule
+import com.hushos.app.data.drive.millisOf
 import com.hushos.app.data.drive.whole
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
-import com.hushos.core.BackupState
 import com.hushos.core.PhotoDue
 import com.hushos.core.PhotoIndex
 import com.hushos.core.PhotoOwner
@@ -17,15 +18,16 @@ import com.hushos.core.photoAttribute
 import com.hushos.core.photoIndex
 import kotlinx.coroutines.CoroutineScope
 import org.json.JSONArray
-import java.time.Instant
 
 /*
  * What the photos' keeper (`PhotoKeeper`) asks of the vault: the catalogue's files as the core's index takes them, a few
  * hundred at a time, and what their `photo` values open with. This account's own drive alone. The catalogue decides what is
  * there: nothing is asked of the server but the backup record, for the folders photos are backed up to.
  */
-internal class PhotoRows(val rows: List<PhotoRow>, val gone: List<String>)
-internal class PhotoValues(val values: List<PhotoValue>, val gone: List<String>)
+/* `away`: some of them wait to be opened again, and nothing was said of those. */
+internal class PhotoRows(val rows: List<PhotoRow>, val gone: List<String>, val away: Boolean)
+/* `left`: nothing can be said of these just now. */
+internal class PhotoValues(val values: List<PhotoValue>, val gone: List<String>, val left: List<String>)
 
 /* What the vault holds for the photos. */
 internal class PhotosHere {
@@ -46,7 +48,7 @@ internal class PhotoBook(val space: String, val index: PhotoIndex, val life: Int
 }
 
 private val Vault.photosOnKey get() = "photos-on:${api.session.userId}"
-private val Vault.backedUpKey get() = "photo-folders:${api.session.userId}"
+private val Vault.backedUpKey get() = Mirror.photoFoldersKey(api.session.userId)
 
 /* What keeps this account's photos, while the server has Photos switched on (`keepPhotos`). */
 val Vault.photoKeeper: PhotoKeeper? get() = photos.keeper
@@ -99,14 +101,17 @@ internal fun Vault.closePhotos() {
 }
 
 /*
- * The keeper's index: as this phone kept it, or an empty one. Throws where that can't be told just now, and while a refused
- * drive's copy is still on the disk.
+ * The index of the drive this vault has open, or of `last` while it has none: as this phone kept it, or an empty one. Throws
+ * where that can't be told just now, and while a refused drive's copy is still on the disk.
  */
-internal fun Vault.openPhotoIndex(space: String): PhotoBook {
+internal fun Vault.openPhotoIndex(last: String): PhotoBook {
     standing()
     if (!refusedCopyGone()) throw SQLiteException("a refused drive is still on disk")
     // The refusals first: one heard after this has moved them, and nothing is written behind it.
     val life = photoLife
+    val space = ownWorkspaceId ?: last
+    // As the disk has them: they went from there with the index.
+    photos.backedUp = null
     return PhotoBook(space, photoIndex(PhotoOwner(api.session.userId, unlockAccount()), space, mirror.photoIndex(space)), life)
 }
 
@@ -119,33 +124,47 @@ internal fun Vault.keepPhotoIndex(book: PhotoBook, sealed: ByteArray): Boolean =
     false
 }
 
-/* The own workspace, while the catalogue can say everything that is in it: not while it is built, nor since the drive was refused. */
-private fun Vault.photoSpace(life: Int): String? = ownWorkspaceId?.takeIf {
-    catalogueState == CatalogueState.READY && catalogueWhole && rowsMissed.isEmpty() && photoLife == life
+/* Whether `book` is of the drive there is: not once it was refused, nor once this vault has another one open. */
+internal fun Vault.isOpen(book: PhotoBook): Boolean = photoLife == book.life && ownWorkspaceId.let { it == null || it.equals(book.space, ignoreCase = true) }
+
+/*
+ * The book's own workspace, while the catalogue can say everything that is in it: not while it is built, nor one from before the
+ * drive was refused, whichever vault heard that.
+ */
+private fun Vault.photoSpace(book: PhotoBook): String? = ownWorkspaceId?.takeIf {
+    catalogueState == CatalogueState.READY && catalogueWhole && rowsMissed.isEmpty() && catalogueUnder == book.life && isOpen(book)
 }
 
-/* What changed since it was last asked; null while the catalogue can't say it all. It says so once it can, as news of everything. */
-internal fun Vault.takePhotoNews(life: Int): PhotoNews.Changed? = photoSpace(life)?.let { photos.news.take() }
+/* Whether a walk under way named all there is. */
+internal fun Vault.photosStand(book: PhotoBook): Boolean = photoSpace(book) != null
 
-/* Every file the tree has: walked a few hundred at a time (`photoRows`). Null while it can't be told. */
-internal fun Vault.photoFiles(life: Int): List<String>? {
-    val space = photoSpace(life) ?: return null
-    return nodes.rowsIn(space).mapNotNull { if (it.isFolder) null else it.id }
+/* What changed since it was last asked; null while the catalogue can't say it all. It says so once it can, as news of everything. */
+internal fun Vault.takePhotoNews(book: PhotoBook): PhotoNews.Changed? = photoSpace(book)?.let { photos.news.take() }
+
+/*
+ * Every file the tree has: walked a few hundred at a time (`photoRows`). Null while it can't be told. With them what stands in the
+ * tree while its row was dropped to be read again: a walk that didn't name it would drop its photo.
+ */
+internal fun Vault.photoFiles(book: PhotoBook): List<String>? {
+    val space = photoSpace(book) ?: return null
+    val files = nodes.rowsIn(space).mapNotNullTo(ArrayList()) { if (it.isFolder) null else it.id }
+    for (inside in catalogueChildren.values) for (id in inside) if (nodes.row(space, id) == null) files.add(id)
+    return files
 }
 
 /* As `ids` stand now: the files among them, and what isn't there to be seen any more. A row that waits to be opened is neither. */
-internal fun Vault.photoRows(ids: List<String>, life: Int): PhotoRows? {
-    val look = PhotoLook(this, photoSpace(life) ?: return null)
+internal fun Vault.photoRows(ids: List<String>, book: PhotoBook): PhotoRows? {
+    val look = PhotoLook(this, photoSpace(book) ?: return null)
     val rows = ArrayList<PhotoRow>()
     val gone = ArrayList<String>()
     for (id in ids) look.at(id, gone)?.let(look::row)?.let(rows::add)
     // Withdrawn, or begun again, meanwhile: what was missing isn't gone.
-    return photoSpace(life)?.let { PhotoRows(rows, gone) }
+    return photoSpace(book)?.let { PhotoRows(rows, gone, look.away) }
 }
 
 /* What the index asked for next, with the keys of their contents. */
-internal fun Vault.photoValues(due: List<PhotoDue>, life: Int): PhotoValues? {
-    val look = PhotoLook(this, photoSpace(life) ?: return null)
+internal fun Vault.photoValues(due: List<PhotoDue>, book: PhotoBook): PhotoValues? {
+    val look = PhotoLook(this, photoSpace(book) ?: return null)
     val values = ArrayList<PhotoValue>()
     val gone = ArrayList<String>()
     val there = due.mapNotNull { ask -> look.at(ask.id, gone)?.let { ask.turn to it } }
@@ -158,7 +177,8 @@ internal fun Vault.photoValues(due: List<PhotoDue>, life: Int): PhotoValues? {
         val key = try { openVersion(item).content.key } catch (error: Exception) { error.rethrowIfCancelled(); null }
         values.add(PhotoValue(ask.first, row, item.node.currentVersion!!.objectId, value, key))
     }
-    return photoSpace(life)?.let { PhotoValues(values, gone) }
+    val read = values.mapTo(HashSet()) { it.turn }
+    return photoSpace(book)?.let { PhotoValues(values, gone, due.mapNotNull { ask -> ask.id.takeIf { ask.turn !in read && it !in gone } }) }
 }
 
 /* One look at some of the tree: what it found of a folder holds for all it is asked. */
@@ -166,13 +186,15 @@ private class PhotoLook(private val vault: Vault, private val space: String) {
     private val live = vault.liveRule(space)
     private val folders = vault.backupFolders()
     private val backedUp = HashMap<String, Boolean>()
+    /* Something asked for was only dropped to be read again. */
+    var away = false
 
     /* The row as it stands, where it can be seen; named in `gone` where it can't any more. */
     fun at(id: String, gone: MutableList<String>): Opened? {
         val row = vault.nodes.row(space, id)
         if (row != null && live(row)) return row
         // One that doesn't open is no photo. One only dropped to be read again is heard of when it is.
-        if (row != null || vault.nodes.unread(space, id) != null || vault.removed(space, id) || !vault.catalogueParents.containsKey(id)) gone.add(id)
+        if (row != null || vault.nodes.unread(space, id) != null || vault.removed(space, id) || !vault.catalogueParents.containsKey(id)) gone.add(id) else away = true
         return null
     }
 
@@ -181,8 +203,7 @@ private class PhotoLook(private val vault: Vault, private val space: String) {
         val folder = item.node.parentId ?: return null
         if (item.isFolder) return null
         // Never the row's own time, which a move changes too.
-        val changed = listOf(item.metadata.modified, version.createdAt, version.readyAt, item.node.createdAt)
-            .firstNotNullOfOrNull { at -> at?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } } ?: 0L
+        val changed = item.metadata.modified?.let(::millisOf) ?: version.createdMillis ?: version.readyMillis ?: item.node.createdAt?.let(::millisOf) ?: 0L
         return PhotoRow(
             id = item.id, versionId = version.id, detailsVersion = item.node.metadataVersion.coerceAtMost(UInt.MAX_VALUE.toULong()).toUInt(),
             name = item.name, mime = item.metadata.mime, folderId = folder, backedUp = isBackedUp(folder), changedAt = changed,
@@ -212,25 +233,23 @@ private class PhotoLook(private val vault: Vault, private val space: String) {
  * Which folders the account's devices back up to, asked again: a picture without a date of its own counts as a photo there.
  * While the record can't be read, or can't be gone by, what was known stays. Another answer is news of the whole tree.
  */
-internal fun Vault.lookAtBackupFolders() {
-    val now = try { foldersBackedUpTo() } catch (error: Exception) { error.rethrowIfCancelled(); null }
+internal fun Vault.lookAtBackupFolders(book: PhotoBook) {
+    val now = try { backup.folders() } catch (error: Exception) { error.rethrowIfCancelled(); null }
     if (now == null || now == backupFolders()) return
-    photos.backedUp = now
-    // Kept, or every start would let go of those pictures and take them in again.
-    keepDocument(backedUpKey, JSONArray(now.sorted()).toString())
+    // Kept, or every start would let go of those pictures and take them in again. Not once the index itself wouldn't be: refused, or Photos switched off meanwhile.
+    val stands = try {
+        mirror.keepPhotoFolders(backedUpKey, JSONArray(now.sorted()).toString(), photosOnKey, book.life)
+    } catch (_: SQLiteException) {
+        true
+    } catch (error: Exception) {
+        error.rethrowIfCancelled()
+        false
+    }
+    if (!stands) return
+    synchronized(photos) { if (photos.keeper != null) photos.backedUp = now else return }
     photos.news.everything()
 }
 
 private fun Vault.backupFolders(): Set<String> = photos.backedUp ?: (mirror.document(backedUpKey)?.let { text ->
     runCatching { JSONArray(text).let { all -> (0 until all.length()).mapTo(HashSet(), all::getString) } }.getOrNull()
 } ?: emptySet<String>()).also { photos.backedUp = it }
-
-/* Every device's folders, this drive's own; none where nothing was ever backed up. Null while the record can't be gone by. */
-private fun Vault.foldersBackedUpTo(): Set<String>? {
-    val reading = backup.read()
-    return when (reading.state()) {
-        BackupState.NEW -> emptySet()
-        BackupState.READY -> reading.devices().flatMapTo(HashSet()) { device -> device.to.map { it.folder.lowercase() } }
-        else -> null
-    }
-}

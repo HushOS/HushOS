@@ -335,6 +335,83 @@ extension OnFakeDrive {
         #expect(await settles(again, on: Array(all.dropLast())) == Array(all.dropLast()))
     }
 
+    /*
+     * A row waits to be opened as the walk comes by (another process changed it on the disk just then): its photo stays. The walk
+     * hasn't ended with that, so what is gone from the drive goes with another one once the row is there, which only says
+     * something of itself.
+     */
+    @Test func aRowOnItsWayBackInKeepsItsPhoto() async throws {
+        let phone = try Phone()
+        var all: [String] = []
+        for n in 0 ..< 4 { all.append(try phone.picture("\(n).jpg", in: phone.drive.a, taken: Self.noon - Int64(n) * Self.day)) }
+        let first = try await phone.start()
+        let begun = await keeper(first, phone)
+        #expect(await first.buildCatalogue())
+        #expect(await settles(begun, on: all) == all)
+        await begun.keepNow()
+        #expect(await isKept(phone) != nil)
+        await begun.stop()
+
+        phone.feed.bury(all[3], at: phone.next())
+        let second = try await phone.start()
+        #expect(await second.buildCatalogue())
+        let row = try #require(await second.takeAway(all[1], of: phone.drive.workspace))
+        let again = await keeper(second, phone)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(await ids(again) == all)
+        await second.putBack(row)
+        #expect(await settles(again, on: Array(all.dropLast())) == Array(all.dropLast()))
+    }
+
+    /*
+     * A photo moved into a folder whose page this phone missed: the sync finds that and fetches the drive anew, for as long as it
+     * takes. Fails if the photos are looked through meanwhile and it is dropped.
+     */
+    @Test func aPhotoOfAFolderStillBeingFetchedStays() async throws {
+        let phone = try Phone()
+        let one = try phone.picture("one.jpg", in: phone.drive.a, taken: Self.noon)
+        let two = try phone.picture("two.jpg", in: phone.drive.a, taken: Self.noon - Self.day)
+        let vault = try await phone.start()
+        let keeper = await keeper(vault, phone)
+        #expect(await vault.buildCatalogue())
+        #expect(await settles(keeper, on: [one, two]) == [one, two])
+
+        let new = try phone.drive.folder("New", in: phone.drive.root)
+        phone.feed.show(new, at: phone.next())
+        try phone.picture("two.jpg", in: new, taken: Self.noon - Self.day, id: two, details: 2)
+        phone.feed.hideOnce = [new]
+        let held = phone.feed.hold(request: phone.feed.asked.count + 2)
+        let syncing = Task { try await vault.sync() }
+        await held.arrived()
+        #expect(await vault.catalogueWhole)
+        await vault.photosAgain()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(await ids(keeper) == [one, two])
+        held.release()
+        _ = try await syncing.value
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(await settles(keeper, on: [one, two]) == [one, two])
+    }
+
+    /*
+     * A folder was moved into the one photos are backed up to, and its row came with a listing before the feed said so: only then
+     * does the tree have it there. Fails if what is inside, which says nothing, is left as it was.
+     */
+    @Test func whatIsInAFolderTheFeedMovesIsLookedAtAgain() async throws {
+        let phone = try Phone()
+        let vault = try await phone.start()
+        #expect(await vault.buildCatalogue())
+        try phone.drive.movedElsewhere(phone.drive.b, to: phone.drive.a)
+        let seq = phone.next()
+        phone.feed.show(phone.drive.b, at: seq)
+        // As a listing leaves it.
+        let listed = try await vault.open(phone.drive.nodes[phone.drive.b]!.sequenced(seq), replacing: true)
+        #expect(listed.node.parentId == phone.drive.a)
+        await vault.listenForPhotoNews()
+        _ = try await vault.sync()
+        #expect(await vault.isAllPhotoNews())
+    }
+
     /* A disk that doesn't answer (a phone not unlocked since it started) is no empty index: written over, everything is read anew. */
     @Test func aKeptIndexThatCantBeReadJustNowIsTriedAgainAndNeverReplaced() async throws {
         let phone = try Phone()
@@ -379,6 +456,8 @@ extension OnFakeDrive {
             let vault = try await phone.start()
             let book = try await vault.openedPhotos()
             #expect(await vault.keepPhotoIndex(book, Data([1])))
+            // The folders photos are backed up to, which it goes by, come and go with it.
+            #expect(await vault.keepPhotoFolders(book, []))
             switch meanwhile {
             case "signed out":
                 TemporaryCopies.endAccount(phone.session)
@@ -391,8 +470,10 @@ extension OnFakeDrive {
                 try await vault.keepPhotos { _ in }
             }
             #expect(await !vault.keepPhotoIndex(book, Data([2])))
+            #expect(await !vault.keepPhotoFolders(book, []))
             // A session that only ended here leaves what there is to the next one.
             #expect(try phone.kept() == (["suspended", "closed"].contains(meanwhile) ? Data([1]) : nil))
+            #expect(try (#require(Mirror(url: phone.mirror)).document(Mirror.photoFoldersKey(phone.drive.session.userId)) != nil) == ["suspended", "closed"].contains(meanwhile))
         }
     }
 
@@ -617,6 +698,12 @@ extension Vault {
         opened.changed = { [photoNews] in photoNews.row($0, was: $1, now: $2) }
     }
     func isAllPhotoNews() -> Bool { photoNews.take().all }
+    /* The row of an item that stands in the tree, let go of to be read again; and back. */
+    func takeAway(_ id: String, of space: String) -> Opened? {
+        defer { opened[NodeRef(workspaceId: space, nodeId: id)] = nil }
+        return opened[NodeRef(workspaceId: space, nodeId: id)]
+    }
+    func putBack(_ row: Opened) { opened[NodeRef(workspaceId: row.node.workspaceId, nodeId: row.id)] = row }
     func useTestDevice(_ id: String) { backupDeviceId = id }
     /* As a key change on this phone leaves the catalogue while it goes on, or a refill that didn't end; and as it is again after it. */
     /* As the tree has them now, whole or not. */

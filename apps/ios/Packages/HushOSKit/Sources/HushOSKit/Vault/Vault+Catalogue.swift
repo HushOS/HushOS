@@ -545,7 +545,12 @@ extension Vault {
                 if change.now == nil { feedDeleted.insert(ref.nodeId) }
                 continue
             }
-            photoNews.file(ref.nodeId)
+            // A folder's own row may have come before, with a listing: only now does the tree have it where it is, with what is inside.
+            if let was = change.was, was.parent != now.parent || was.standing != now.standing, opened[ref]?.isFolder != false {
+                photoNews.everything()
+            } else {
+                photoNews.file(ref.nodeId)
+            }
             if !now.opened, let have = opened[ref]?.node.changeSeq, have < 0 || UInt64(have) <= now.changeSeq { opened[ref] = nil }
         }
         return touched

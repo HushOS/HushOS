@@ -188,14 +188,27 @@ class Backup internal constructor(private val vault: Vault) {
 
     private fun entry(reading: BackupReading): BackupDevice? = me().let { me -> reading.devices().firstOrNull { it.id == me } }
 
-    /* The record as the server has it now, judged by what this phone saw before. No answer is that, and nothing else. */
-    internal fun read(): BackupReading {
+    /*
+     * Every device's folders, this drive's own; none where nothing was ever backed up, null while the record can't be gone by.
+     * Only a look: that another device started the record again is left to whoever checks it (`check`).
+     */
+    internal fun folders(): Set<String>? {
+        val reading = read(noting = false)
+        return when (reading.state()) {
+            BackupState.NEW -> emptySet()
+            BackupState.READY -> reading.devices().flatMapTo(HashSet()) { device -> device.to.map { it.folder.lowercase() } }
+            else -> null
+        }
+    }
+
+    /* The record as the server has it now, judged by what this phone saw before. No answer is that, and nothing else. `noting`: this counts as seen from now on. */
+    internal fun read(noting: Boolean = true): BackupReading {
         val row = row()
         return synchronized(this) {
             val kept = kept()
             val reading = backupRecordRead(row, kept.mark, me())
             val mark = reading.mark()
-            if (mark != null && BackupKept.follows(kept.mark, mark)) {
+            if (noting && mark != null && BackupKept.follows(kept.mark, mark)) {
                 val entry = entry(reading)
                 keep(if (entry == null) kept.copy(mark = mark) else kept.copy(mark = mark, name = entry.name, to = entry.to))
             }
