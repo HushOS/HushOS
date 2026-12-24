@@ -464,7 +464,11 @@ extension Vault {
      * changed-account notice. A followed succession is saved; nobody is added here.
      */
     public func lookup(email: String) async throws -> Lookup {
-        let contact = try await Auth.lookupContact(email: email, as: session)
+        try await standingWith(try await Auth.lookupContact(email: email, as: session))
+    }
+
+    /* The rest of `lookup`, for keys looked up already: this account's pin and this phone's guard may move. */
+    func standingWith(_ contact: Contact) async throws -> Lookup {
         // Every guard write and settings save forgets the signers (moves this generation): one here is a change in trust.
         let generation = signersGeneration
         let standing = try await withGuardTurn { try await stand(contact, act: true, follow: true) }

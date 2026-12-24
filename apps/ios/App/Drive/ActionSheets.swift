@@ -696,7 +696,7 @@ struct InfoSheet: View {
             .contactSteps($step) { Task { await store.refreshSigners() } }
             .sheet(item: $familyCheck) { check in
                 MemberCheckSheet(check: check.check, summary: check.summary, me: check.me, organizer: check.organizer,
-                                 checked: { Task { await store.refreshSigners(); await store.rejudgeFamilies(check.summary.id) } },
+                                 checked: { _ in Task { await store.refreshSigners(); await store.rejudgeFamilies(check.summary.id) } },
                                  done: { familyCheck = nil })
                     .environment(store)
             }

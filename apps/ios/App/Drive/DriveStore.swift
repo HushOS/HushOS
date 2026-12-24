@@ -562,6 +562,9 @@ final class DriveStore {
     @ObservationIgnored let familyPasses = FamilyPasses()
     /* Families whose departures this phone is finishing now, and the refusals said already (finishDue). */
     var dueRunning: Set<String> = []
+    /* By family, members whose account changed and who wait for Continue, and whether one is going. */
+    var accountsChanged: [String: Set<String>] = [:]
+    var lettingBackIn = false
     @ObservationIgnored var dueSaid: Set<String> = []
     @ObservationIgnored var walkEnded: [String: (attempts: Int, until: Date)] = [:]
     /* Moved as every showing of a family's check finishes (its folders listed again), whatever it found: what a family page reads its labels again on. */

@@ -1878,7 +1878,11 @@ pub fn areas_to_rotate(chain: Arc<AcceptedRosters>, members: Vec<RosterMember>) 
     if !leaving {
         return vec![];
     }
-    // A retired area (design 2.10) is never rotated again.
+    live_areas(&chain)
+}
+
+/* Every area on the list but a retired one, which is never rotated again (design 2.10). */
+pub(crate) fn live_areas(chain: &AcceptedRosters) -> Vec<String> {
     let mut areas: Vec<String> =
         chain.area_keys.keys().filter(|id| !chain.retired_areas.contains(id)).cloned().collect();
     areas.sort();

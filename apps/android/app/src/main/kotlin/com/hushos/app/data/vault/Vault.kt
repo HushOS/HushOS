@@ -1538,7 +1538,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             if (!com.hushos.app.data.families.FamilySync.transient(error)) throw error
             return later
         }
-        if (keys.signingPublicKey != succession.identity.signingPublicKey) throw ApiError(502, "HushOS answered with other keys than the new ones. Try again.")
+        if (keys.signingPublicKey != succession.identity.signingPublicKey) return later
         return try {
             resealLedgerShares(progress)
         } catch (error: Exception) {

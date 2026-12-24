@@ -3685,11 +3685,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * followed someone or settled an act): rows are judged again, Shared with me mounts again, and what was shared with
      * someone whose keys were accepted is sealed again.
      */
-    fun trustMoved() = viewModelScope.launch {
-        refreshTrust()
-        families.rejudge()
-        if (state.value.shares != null) refreshShares()
-        resealIfDue()
+    override fun trustMoved() {
+        viewModelScope.launch {
+            refreshTrust()
+            families.rejudge()
+            if (state.value.shares != null) refreshShares()
+            resealIfDue()
+        }
     }
 
     /* Check it's Maya and the changed-account notice: where this phone stands with them now. */

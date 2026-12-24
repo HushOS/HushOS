@@ -23,7 +23,8 @@ struct MemberCheckSheet: View {
     let summary: GroupSummary
     let me: String
     let organizer: String?
-    let checked: () -> Void
+    /* With the pin, when it was their own words that matched. */
+    let checked: (ContactPin?) -> Void
     let done: () -> Void
 
     var body: some View {
@@ -45,7 +46,8 @@ struct FamilyCheckView: View {
     let me: String
     /* Who to ask for help when the words differ: the organizer, or nil when it's this person. */
     let organizer: String?
-    let checked: () -> Void
+    /* With the pin, when it was their own words that matched. */
+    let checked: (ContactPin?) -> Void
     let done: () -> Void
 
     private enum Stage { case words, mismatch }
@@ -213,7 +215,7 @@ struct FamilyCheckView: View {
                     return
                 }
                 store.notify(saved.verified ? "You and \(who) checked each other" : "You and \(who) see the same family")
-                checked()
+                checked(nil)
                 done()
             } catch let removed as FamilyRemovedNow {
                 // Removed meanwhile (adopted above, as the session's). Wiped: out of the family. Refused with the storage words
