@@ -12,6 +12,7 @@ import com.hushos.core.BackupRefused
 import com.hushos.core.BackupStop
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -288,19 +289,81 @@ class BackupUploadsTest {
             "no word of the file at all" to JSONObject().put("status", "completed"),
             "a word this app doesn't know" to JSONObject().put("status", "waiting").put("node", here),
             "the word of another request" to JSONObject().put("status", "begun").put("node", here),
+            "a word in the file's place" to JSONObject().put("status", "completed").put("node", "gone"),
+            "a list in the file's place" to JSONObject().put("status", "completed").put("node", JSONArray().put(here)),
+            "a file that can't be read" to JSONObject().put("status", "completed").put("node", JSONObject().put("id", sent.single().copy.id)),
+            "made just now, and nothing there" to JSONObject().put("status", "completed").put("node", JSONObject.NULL),
+            // `here` is the first photo's file under this one's id: another version.
+            "made just now, of other bytes" to JSONObject().put("status", "completed").put("node", here),
+            "no word of when it was made" to JSONObject().put("status", "completed").put("node", here).put("published", JSONObject.NULL),
         )) {
-            server.extraRoutes = { _, path, _, _ -> if (path.last() != "complete-batch") null else 200 to JSONObject().put("results", org.json.JSONArray().put(said.put("id", sent.single().uploadId))) }
+            if (!said.has("published")) said.put("published", true)
+            server.extraRoutes = { _, path, _, _ -> if (path.last() != "complete-batch") null else 200 to JSONObject().put("results", JSONArray().put(said.put("id", sent.single().uploadId))) }
             assertEquals(what, listOf(stopped(BackupStop.LATER, true)), finish(sent))
         }
+        // One that can't be read holds up no other of its batch.
+        server.extraRoutes = null
+        val some = send(photo("four"), photo("five"))
+        server.dropReply = { _, path -> path.endsWith("complete-batch") }
+        finish(some)
+        server.dropReply = null
+        val said = listOf(JSONObject().put("node", JSONObject().put("id", some[0].copy.id)), JSONObject().put("node", server.node(some[1].copy.id).json()))
+        server.extraRoutes = { _, path, _, _ ->
+            if (path.last() != "complete-batch") null else 200 to JSONObject().put("results", JSONArray(some.zip(said) { one, it -> it.put("id", one.uploadId).put("status", "completed").put("published", false) }))
+        }
+        assertEquals(listOf(stopped(BackupStop.LATER, true), BackupEnd.Landed(some[1].copy)), finish(some))
         // Each answer is good, and in the other's place.
         server.extraRoutes = null
         val two = sent + send(photo("three"))
         server.extraRoutes = { _, path, _, _ ->
-            if (path.last() != "complete-batch") null else 200 to JSONObject().put("results", org.json.JSONArray(two.reversed().map {
+            if (path.last() != "complete-batch") null else 200 to JSONObject().put("results", JSONArray(two.reversed().map {
                 JSONObject().put("id", it.uploadId).put("status", "refused").put("code", "frozen")
             }))
         }
         assertEquals(List(2) { stopped(BackupStop.LATER, true) }, finish(two))
+    }
+
+    /*
+     * The photo landed, and no answer came. By the next look it was edited on another device, or deleted for good. Fails if the
+     * phone waits for ever for the file as it sent it, or sends it again: it would be back in a folder it was deleted from.
+     */
+    @Test
+    fun whatBecameOfItSinceIsNotThisPhonesToMend() {
+        val (edited, deleted) = send(photo("one"), photo("two"))
+        server.dropReply = { _, path -> path.endsWith("complete-batch") }
+        assertEquals(List(2) { stopped(BackupStop.LATER, true) }, finish(listOf(edited, deleted)))
+        server.dropReply = null
+        val later = server.node(edited.copy.id).json().apply { getJSONObject("currentVersion").put("id", "55555555-0000-4000-8000-000000000005") }
+        server.extraRoutes = { _, path, _, _ ->
+            if (path.last() != "complete-batch") null else 200 to JSONObject().put("results", JSONArray(listOf(edited to later, deleted to JSONObject.NULL).map { (one, node) ->
+                JSONObject().put("id", one.uploadId).put("status", "completed").put("published", false).put("node", node)
+            }))
+        }
+        assertEquals(listOf(BackupEnd.Landed(edited.copy), BackupEnd.Landed(deleted.copy)), finish(listOf(edited, deleted)))
+        assertEquals(emptyList<BackupSent>(), vault.keptBackups())
+    }
+
+    /*
+     * The person chooses another folder while the phone has no connection. Fails if a photo that is let go of then holds its room
+     * for days because nobody asks again, or if nothing at all knows of it where the disk is full as well.
+     */
+    @Test
+    fun oneLetGoOfWithoutAnAnswerIsAskedAboutAgain() {
+        val (one, two) = send(photo("one"), photo("two"))
+        server.extraRoutes = { _, path, _, _ -> if (path.last() == "abort") 503 to JSONObject().put("message", "Down.") else null }
+        vault.dropBackup(one)
+        assertEquals(listOf(two), vault.keptBackups())
+        val rename = Reservations.rename
+        Reservations.rename = { _, _ -> false }
+        vault.dropBackup(two)
+        Reservations.rename = rename
+        assertEquals("on neither list", listOf(two), vault.keptBackups())
+        server.extraRoutes = null
+        restarted()
+        assertEquals(setOf(two.uploadId), server.uploadsHeld)
+        vault.dropBackup(two)
+        assertEquals(emptySet<String>(), server.uploadsHeld)
+        assertEquals(emptyList<Reservations.Record>(), Reservations.all(app))
     }
 
     /*
@@ -315,8 +378,8 @@ class BackupUploadsTest {
                     val files = body.getJSONArray("files").let { all -> (0 until all.length()).map(all::getJSONObject) }
                     val uploads = change(files.map { JSONObject().put("id", "of-${it.getString("versionId")}").put("status", "open").put("versionId", it.getString("versionId"))
                         .put("nodeId", it.getJSONObject("node").getString("id")).put("chunkCount", it.getLong("chunkCount")) })
-                    200 to JSONObject().put("results", org.json.JSONArray(files.zip(uploads) { file, upload ->
-                        JSONObject().put("id", file.getString("versionId")).put("status", upload.remove("said") ?: "begun").put("upload", upload).put("parts", org.json.JSONArray())
+                    200 to JSONObject().put("results", JSONArray(files.zip(uploads) { file, upload ->
+                        JSONObject().put("id", file.getString("versionId")).put("status", upload.remove("said") ?: "begun").put("upload", upload).put("parts", JSONArray())
                     }))
                 }
             }
@@ -354,9 +417,9 @@ class BackupUploadsTest {
     fun anUploadThatIsOverTakesNoBytes() {
         server.extraRoutes = { _, path, _, body ->
             if (path.last() != "begin-batch") null else body.getJSONArray("files").getJSONObject(0).let { file ->
-                200 to JSONObject().put("results", org.json.JSONArray().put(JSONObject().put("id", file.getString("versionId")).put("status", "begun")
+                200 to JSONObject().put("results", JSONArray().put(JSONObject().put("id", file.getString("versionId")).put("status", "begun")
                     .put("upload", JSONObject().put("id", "over").put("status", "aborted").put("versionId", file.getString("versionId"))
-                        .put("nodeId", file.getJSONObject("node").getString("id")).put("chunkCount", file.getLong("chunkCount"))).put("parts", org.json.JSONArray())))
+                        .put("nodeId", file.getJSONObject("node").getString("id")).put("chunkCount", file.getLong("chunkCount"))).put("parts", JSONArray())))
             }
         }
         assertEquals(listOf(BackupBegun.Stopped(BackupStop.AGAIN)), begin(photo("one")))

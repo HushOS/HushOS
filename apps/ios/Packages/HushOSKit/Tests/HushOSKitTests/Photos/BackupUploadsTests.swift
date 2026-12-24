@@ -112,8 +112,12 @@ extension OnFakeDrive {
         let here = try await Here()
         var failed: String?
         here.routes.refuses = { id in failed = failed ?? id; return id == failed ? "unavailable" : nil }
-        await here.vault.use(backupPause: { _ in throw CancellationError() })
-        await #expect(throws: CancellationError.self) { try await here.begin([here.photo("one"), here.photo("two")]) }
+        await here.vault.use(backupPause: { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            throw CancellationError()
+        })
+        let beginning = Task { try await here.begin([here.photo("one"), here.photo("two")]) }
+        await #expect(throws: CancellationError.self) { try await beginning.value }
         #expect(here.server.begins.count == 1)
         #expect(here.routes.held.isEmpty)
     }
@@ -242,15 +246,81 @@ extension OnFakeDrive {
             ("no word of the file at all", ["status": "completed"]),
             ("a word this app doesn't know", ["status": "waiting", "node": its]),
             ("the word of another request", ["status": "begun", "node": its]),
+            ("a word in the file's place", ["status": "completed", "node": "gone"]),
+            ("a list in the file's place", ["status": "completed", "node": [its]]),
+            ("a file that can't be read", ["status": "completed", "node": ["id": photos[0].upload.nodeId]]),
+            ("made just now, and nothing there", ["status": "completed", "node": NSNull()]),
+            // `its` is the first photo's file under this one's id: another version.
+            ("made just now, of other bytes", ["status": "completed", "node": its]),
+            ("no word of when it was made", ["status": "completed", "node": its, "published": NSNull()]),
         ] as [(String, [String: Any])] {
-            here.routes.instead = { _, _ in (200, ["results": [said.merging(["id": photos[0].upload.id]) { $1 }]]) }
+            here.routes.instead = { _, _ in (200, ["results": [["published": true].merging(said) { $1 }.merging(["id": photos[0].upload.id]) { $1 }]]) }
             #expect(try await here.finish(photos) == [Self.stopped(.later, true)], "\(what)")
         }
+        // One that can't be read holds up no other of its batch.
+        here.routes.instead = { _, _ in nil }
+        let some = try await here.sent(here.photo("four"), here.photo("five"))
+        let fifth = its.merging(["id": some[1].upload.nodeId]) { $1 }
+        here.routes.instead = { _, _ in (200, ["results": zip(some, ["gone", fifth] as [Any]).map { ["id": $0.upload.id, "status": "completed", "published": false, "node": $1] as [String: Any] }]) }
+        #expect(try await here.finish(some) == [Self.stopped(.later, true), .landed(some[1].upload.copy)])
         // Each answer is good, and in the other's place.
         here.routes.instead = { _, _ in nil }
         let two = photos + (try await here.sent(here.photo("three")))
         here.routes.instead = { _, _ in (200, ["results": two.reversed().map { ["id": $0.upload.id, "status": "refused", "code": "frozen"] }]) }
         #expect(try await here.finish(two) == [Self.stopped(.later, true), Self.stopped(.later, true)])
+    }
+
+    /*
+     * The photo landed, and no answer came. By the next look it was edited on another device, or deleted for good. Fails if the
+     * phone waits for ever for the file as it sent it, or sends it again: it would be back in a folder it was deleted from.
+     */
+    @Test func whatBecameOfItSinceIsNotThisPhonesToMend() async throws {
+        let here = try await Here()
+        let photos = try await here.sent(here.photo("one"), here.photo("two"))
+        here.routes.loses = { $0 == "complete-batch" }
+        #expect(try await here.finish(photos) == [Self.stopped(.later, true), Self.stopped(.later, true)])
+        here.routes.loses = { _ in false }
+        let there = try JSONEncoder().encode(try #require(here.server.nodes[photos[0].upload.nodeId]))
+        var edited = try #require(try JSONSerialization.jsonObject(with: there) as? [String: Any])
+        let version = try #require(edited["currentVersion"] as? [String: Any])
+        edited["currentVersion"] = version.merging(["id": "55555555-0000-4000-8000-000000000005"]) { $1 }
+        let now = [edited, NSNull()] as [Any]
+        here.routes.instead = { _, _ in (200, ["results": zip(photos, now).map { ["id": $0.upload.id, "status": "completed", "published": false, "node": $1] as [String: Any] }]) }
+        #expect(try await here.finish(photos) == photos.map { .landed($0.upload.copy) })
+    }
+
+    /*
+     * The server refuses a photo for good, or the person chooses another folder, and letting go of it gets no answer. Fails if the
+     * caller is told that it is gone: nobody would ask again, and its room would be held for days.
+     */
+    @Test func oneLetGoOfWithoutAnAnswerStaysOnTheList() async throws {
+        let here = try await Here()
+        let photos = try await here.sent(here.photo("one"), here.photo("two"))
+        here.routes.refuses = { $0 == photos[0].upload.id ? "frozen" : nil }
+        // The second is a hotel's sign-in page.
+        for page in [(503, ["message": "Down."]), (404, [:])] {
+            here.routes.instead = { step, _ in step == "abort" ? page : nil }
+            #expect(try await here.finish([photos[0]]) == [Self.stopped(.setAside, true)])
+            #expect(await !here.vault.dropBackup(photos[1].upload))
+        }
+        #expect(here.routes.held.count == 2)
+        here.routes.instead = { _, _ in nil }
+        #expect(try await here.finish([photos[0]]) == [Self.stopped(.setAside, false)])
+        #expect(await here.vault.dropBackup(photos[1].upload))
+        #expect(here.routes.held.isEmpty)
+    }
+
+    /* The system stops the app while a photo is sealed. Fails if the request that lets go of it is stopped with the rest. */
+    @Test func oneStoppedWhileItIsSealedHoldsNoRoom() async throws {
+        let here = try await Here()
+        guard case .ready(let begun) = try await here.begin([here.photo("one")])[0] else { Issue.record("not begun"); return }
+        let parts = here.folder.appendingPathComponent("parts")
+        let sealing = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await here.vault.sealBackup(begun, into: parts)
+        }
+        await #expect(throws: CancellationError.self) { try await sealing.value }
+        #expect(here.routes.held.isEmpty)
     }
 
     /*
@@ -291,7 +361,7 @@ extension OnFakeDrive {
         let here = try await Here()
         let photos = try await here.sent(here.photo("one"))
         for (status, page, why) in [(404, [:], BackupStop.later), (501, [:], .later), (404, ["code": "not-found", "message": "No."], .folderGone)] {
-            here.routes.instead = { _, _ in (status, page) }
+            here.routes.instead = { step, _ in step == "abort" ? nil : (status, page) }
             #expect(try await here.begin([here.photo("two")]).map(Self.why) == [why])
             #expect(try await here.finish(photos) == [Self.stopped(why, why == .later)])
         }

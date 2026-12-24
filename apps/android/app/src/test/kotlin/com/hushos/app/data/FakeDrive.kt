@@ -989,6 +989,7 @@ class FakeDrive : AutoCloseable {
             refusesInBatch(id)?.let { return@map refused(it) }
             val folder = nodes[if (begins) body.getString("parentId") else uploads[id]?.body?.getJSONObject("node")?.getString("parentId").orEmpty()]
             val trashed = folder?.let { listOf(it) + above(it) }.orEmpty().any { it.trashedAt != null }
+            var again = false
             val (status, answer) = if (begins) {
                 if (folder == null) return 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
                 if (trashed) return@map refused("trashed")
@@ -1009,11 +1010,12 @@ class FakeDrive : AutoCloseable {
                     if (!opens(folder.id, file.getString("audience"))) return@map refused("audience-changed", kept.put("audience", JSONArray(audiences[folder.id].orEmpty())))
                 }
                 batched -= id
+                again = id in completedUploads
                 route("POST", "drive/uploads/$id/complete", emptyMap(), file, linkToken)!!
             }
             if (status != 200) return@map refused(answer.optString("code").ifEmpty { "not-found" })
             if (begins) answer.getJSONObject("upload").put("status", "open").put("versionId", id).put("nodeId", file.getJSONObject("node").getString("id")).put("chunkCount", file.getLong("chunkCount"))
-            answer.put("id", id).put("status", if (begins) "begun" else "completed").also { if (!begins) it.put("published", true) }
+            answer.put("id", id).put("status", if (begins) "begun" else "completed").also { if (!begins) it.put("published", !again) }
         }
         return ok(JSONObject().put("results", JSONArray(results)))
     }

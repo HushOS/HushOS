@@ -16,7 +16,7 @@ final class BatchRoutes: @unchecked Sendable {
     var batches = true
     /* What it says of one file instead, by its version's id as it begins and its upload's as it is completed. */
     var refuses: (String) -> String? = { _ in nil }
-    /* A whole request's answer instead, by `begin-batch` or `complete-batch`; and one done whose answer is lost. */
+    /* A whole request's answer instead, by `begin-batch`, `complete-batch` or `abort`; and one done whose answer is lost. */
     var instead: (_ step: String, _ body: [String: Any]) -> Reply? = { _, _ in nil }
     var loses: (_ step: String) -> Bool = { _ in false }
     private(set) var asked: [(step: String, body: [String: Any])] = []
@@ -34,7 +34,11 @@ final class BatchRoutes: @unchecked Sendable {
     /* `rest`: the path after /api/drive. Nil for a route that is another's. */
     func answer(_ method: String, _ rest: [String], _ body: [String: Any]) throws -> Reply? {
         guard method == "POST", rest.first == "uploads", let step = rest.last else { return nil }
-        if step == "abort" { held[rest[1]] = nil; return nil }
+        if step == "abort" {
+            if let instead = instead(step, body) { return instead }
+            held[rest[1]] = nil
+            return nil
+        }
         guard step.hasSuffix("-batch") else { alone += 1; return nil }
         asked.append((step, body))
         if let instead = instead(step, body) { return instead }
@@ -85,8 +89,13 @@ final class BatchRoutes: @unchecked Sendable {
         let kept: [String: Any] = ["keptUntil": "2099-01-01T00:00:00Z"]
         guard folder(into)?.keyEpoch == (node["parentKeyEpoch"] as? NSNumber)?.uint64Value else { return refused(id, "conflict", kept.merging(["conflicted": true]) { $1 }) }
         guard opens(into, sent["audience"]) else { return refused(id, "audience-changed", kept) }
-        let said = answered(id, "completed", single("uploads/\(id)/complete", sent))
-        if said["status"] as? String == "completed" { (held[id], landed[id]) = (nil, said) }
-        return said
+        return lands(id, single("uploads/\(id)/complete", sent))
+    }
+    /* Said again, it had landed before. */
+    private func lands(_ id: String, _ reply: Reply) -> [String: Any] {
+        let said = answered(id, "completed", reply)
+        guard said["status"] as? String == "completed" else { return said }
+        (held[id], landed[id]) = (nil, said.merging(["published": false]) { $1 })
+        return said.merging(["published": true]) { $1 }
     }
 }
