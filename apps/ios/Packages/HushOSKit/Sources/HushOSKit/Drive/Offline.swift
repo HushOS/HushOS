@@ -809,23 +809,25 @@ extension Vault {
     }
 
     /*
-     * Whether an item is gone itself, by the server's own 404 for it. While it refuses a whole drive or share, it answers 404
-     * for everything in it. So after the first the drive is asked for, and the shares for an item of one: a share the server no
-     * longer lists has ended, and what was kept from it goes. Then the item once more, now that what it is in is served. A drive
-     * answered as another than this vault opened says nothing: what is in the one opened is no share's. Any question without an
-     * answer decides nothing either, and the copy stays.
+     * Whether an item is gone itself, by the server's own 404 for it, given again once what it is in is served (`surely`): the
+     * drive this vault opened, and the shares for an item of one. A share the server no longer lists has ended, and what was
+     * kept from it goes. Any question without an answer decides nothing, and the copy stays.
      */
     private func goneByItself(_ ref: NodeRef, isFolder: Bool) async -> Bool { (try? await saidGone(ref, isFolder: isFolder)) == true }
 
     /* The same, throwing what left a question without an answer. */
     private func saidGone(_ ref: NodeRef, isFolder: Bool) async throws -> Bool {
-        guard try await answersGone(ref, isFolder: isFolder) else { return false }
-        let drive = try await api.workspace()
-        guard drive.grant != nil, drive.workspaceId.lowercased() == shownWorkspace?.workspaceId.lowercased() else { return false }
-        if ref.workspaceId.lowercased() != drive.workspaceId.lowercased() {
-            guard try await api.sharedWithMe().contains(where: { $0.workspaceId.lowercased() == ref.workspaceId.lowercased() }) else { return true }
-        }
-        return try await answersGone(ref, isFolder: isFolder)
+        do {
+            try await surely(served: {
+                guard let drive = shownWorkspace?.workspaceId else { throw Self.askAgain }
+                try await driveServed(drive)
+                guard ref.workspaceId.lowercased() != drive.lowercased() else { return }
+                guard try await api.sharedWithMe().contains(where: { $0.workspaceId.lowercased() == ref.workspaceId.lowercased() }) else { throw DriveAPIError.itemGone }
+            }) {
+                if try await answersGone(ref, isFolder: isFolder) { throw DriveAPIError.itemGone }
+            }
+        } catch where DiskSaver<Vault>.gone(error) { return true }
+        return false
     }
 
     /*
@@ -871,13 +873,13 @@ extension Vault {
         if kept[folder] != nil { return true }
         guard mirror.state(drive)?.whole == true else { return nil }
         do {
-            if try await hasFolder(folder, in: drive) { return true }
-            guard !OlderUpload.madeHere(name) else { return nil }
-            // It answers 404 for everything while it refuses the drive as a whole (`saidGone`, which takes the Trash for gone too).
-            let served = try await api.workspace()
-            guard served.grant != nil, served.workspaceId.lowercased() == drive.lowercased() else { return nil }
-            return try await hasFolder(folder, in: drive)
+            return try await surely(in: drive) {
+                if try await hasFolder(folder, in: drive) { return true }
+                if OlderUpload.madeHere(name) { return nil }
+                throw DriveAPIError.itemGone
+            }
         } catch {
+            if DiskSaver<Vault>.gone(error) { return false }
             if AppUpdate.needed(error) { throw error }
             return nil
         }
