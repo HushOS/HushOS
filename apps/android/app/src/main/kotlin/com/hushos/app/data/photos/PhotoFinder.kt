@@ -164,10 +164,13 @@ class PhotoFinder internal constructor(
         // A photo that wouldn't go up whatever HushOS has needs nothing looked up. Nor does one that is there by a file's own word.
         val open = read.filter { (_, listed, reading) -> photoCompare(listed?.sent, reading.read, true).step == PhotoStep.ASK }
         fun matching(reading: Reading) = known[reading.read.fingerprint].orEmpty()
-        val said = HashMap(answers(open.flatMapTo(LinkedHashSet()) { matching(it.third) }, check))
+        val reads = Reads { answers(it, check) }
+        val said = reads.said
+        reads.ask(open.flatMapTo(LinkedHashSet()) { matching(it.third) })
         fun decided(copies: List<Copy>) = copies.isNotEmpty() && photoAnswered(copies.size.toUInt(), copies.mapNotNull { said[it] }).let { it is PhotoAnswer.Kept || it == PhotoAnswer.Wait }
         val undecided = open.filterNot { decided(matching(it.third)) }.associate { it.first to silent[it.third.size].orEmpty() }
-        val reads = Reads(undecided.values.flatten().mapTo(LinkedHashSet()) { it.here() }.toList()) { answers(it, check).also(said::putAll) }
+        // By length, and not by photo: a thousand raw photos of one length would name a thousand files each.
+        reads.files = undecided.entries.distinctBy { (_, files) -> files.firstOrNull()?.size }.flatMap { (_, files) -> files.map { it.here() } }
         val looks = ArrayList<Look>()
         val asks = LinkedHashSet<Copy>()
         for ((photo, listed, reading) in read) {
@@ -191,7 +194,7 @@ class PhotoFinder internal constructor(
         }
         // What is lost of an earlier picture of a photo may be back, too: out of the Trash, or from another phone.
         val owed = list.owed(place).associateWith { known[it].orEmpty() }
-        said += answers(asks + owed.values.flatten() - said.keys, check)
+        reads.ask(asks + owed.values.flatten() - said.keys)
         val back = owed.filterValues { copies -> copies.any { said[it]?.run { placed && state == "there" } == true } }
         if (back.isNotEmpty()) list.back(place, back.keys)
         for (look in looks) {
@@ -374,31 +377,33 @@ class PhotoFinder internal constructor(
      */
     private fun sameBytes(file: Opened, reading: Reading, reads: Reads, check: () -> Unit): Copy? {
         val copy = file.here()
-        val print = list.read(copy.versionId) ?: run {
+        val print = reads.prints[copy.versionId] ?: run {
             if (!mayRead() || !photoReadFits(reads.bytes, reading.size.toULong())) throw Unread()
             // Only one that would count is worth fetching.
             val word = reads.word(copy) ?: throw NoAnswer()
             if (!word.placed || word.state !in listOf("there", "trashed")) return null
-            reads.bytes += reading.size.toULong()
-            fetched(file, copy, check) ?: return null
+            fetched(file, copy, reads, check).also { reads.prints[copy.versionId] = it }
         }
         return copy.takeIf { print == reading.read.fingerprint }
     }
 
-    /* Null for one HushOS hasn't got whole: the photo goes up, for a copy nobody can read is none. */
-    private fun fetched(file: Opened, copy: Copy, check: () -> Unit): String? {
+    /* NONE for one HushOS hasn't got whole: the photo goes up, for a copy nobody can read is none. */
+    private fun fetched(file: Opened, copy: Copy, reads: Reads, check: () -> Unit): String {
         val hash = MessageDigest.getInstance("SHA-256")
         try {
             // The phone may leave its Wi-Fi in the middle of a file.
-            vault.readThrough(file, copy.versionId, before = { if (!mayRead()) throw Unread() }) { check(); hash.update(it) }
+            vault.readThrough(file, copy.versionId, before = { if (!mayRead()) throw Unread() }) { check(); reads.bytes += it.size.toULong(); hash.update(it) }
         } catch (error: Unread) {
             throw error
         } catch (error: Exception) {
             error.rethrowIfCancelled()
             when {
                 endsAll(error) -> throw error
-                // A piece came whole and isn't of the file; or the server's own word, or its store's, that there are no bytes.
-                error is CoreException || error is NotFound && error.said || error is ApiError && error.status in listOf(404, 409) -> return null
+                // A piece came whole and isn't of the file. Kept as what this version holds, or it would be read again at every look
+                // and those behind it never.
+                error is CoreException -> return NONE.also { list.keepRead(copy.versionId, it) }
+                // The server's own word, or its store's, that there are no bytes.
+                error is NotFound && error.said || error is ApiError && error.status in listOf(404, 409) -> return NONE
                 // Anything else says nothing of the copy: no network, half an answer, a phone that is full, a family that was closed.
                 else -> throw NoAnswer()
             }
@@ -501,25 +506,37 @@ private class NoAnswer : Exception()
 private class Unread : Exception()
 
 /*
- * What one look reads from HushOS to compare it. The server is asked about the files a question at a time, as they come up: about
- * one at a time they would use up what it answers in a minute, and about all of them when only a few are read, too.
+ * What one look asks HushOS, and what it reads from there to compare it. The server is asked about `files` a question at a time, as
+ * they come up: about one at a time they would use up what it answers in a minute, and about all of them when only a few are read,
+ * too. Once a question went unanswered it is asked nothing more: a photo that waits for one answer has left out what else could be
+ * compared with it, so an answer that came later in the same look would send it.
  */
-private class Reads(private val files: List<Copy>, private val ask: (Set<Copy>) -> Map<Copy, CopySaid>) {
+private class Reads(private val answers: (Set<Copy>) -> Map<Copy, CopySaid>) {
+    val said = HashMap<Copy, CopySaid>()
+    /* What the files read in this look hold, by version; NONE for one that can't be read. */
+    val prints = HashMap<String, String>()
     var bytes = 0uL
+    var files: List<Copy> = emptyList()
     private var next = 0
-    private val said = HashMap<Copy, CopySaid>()
+    private var unanswered = false
+
+    fun ask(copies: Set<Copy>) {
+        if (unanswered || copies.isEmpty()) return
+        said += answers(copies)
+        unanswered = copies.any { it !in said }
+    }
 
     fun word(copy: Copy): CopySaid? {
-        while (copy !in said && next < files.size) {
+        while (copy !in said && !unanswered && next < files.size) {
             val asked = files.subList(next, minOf(next + 200, files.size))
             next += asked.size
-            said += ask(asked.toSet())
+            ask(asked.toSet())
         }
         return said[copy]
     }
 }
 
 private val ATTRIBUTE by lazy { photoAttribute() }
-/* In `prints`, for a file whose record doesn't say what its bytes are. */
+/* No fingerprint: of a file whose record doesn't say what its bytes are, and of one that can't be read whole. */
 private const val NONE = ""
 private const val MONTH_MS = 30L * 24 * 60 * 60_000

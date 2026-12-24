@@ -95,26 +95,32 @@ public actor PhotoFinder {
     private struct Unread: Error {}
 
     /*
-     * What one look reads from HushOS to compare it. The server is asked about the files a question at a time, as they come up:
-     * about one at a time they would use up what it answers in a minute, and about all of them when only a few are read, too.
+     * What one look asks HushOS, and what it reads from there to compare it. The server is asked about `files` a question at a
+     * time, as they come up: about one at a time they would use up what it answers in a minute, and about all of them when only a
+     * few are read, too. Once a question went unanswered it is asked nothing more: a photo that waits for one answer has left out
+     * what else could be compared with it, so an answer that came later in the same look would send it.
      */
     private struct Reads {
-        let files: [PhotoCopy]
-        var bytes: UInt64 = 0
-        var next = 0
         var said: [PhotoCopy: CopySaid] = [:]
+        /* What the files read in this look hold, by version; `none` for one that can't be read. */
+        var prints: [String: String] = [:]
+        var bytes: UInt64 = 0
+        var files: [PhotoCopy] = []
+        var next = 0
+        var unanswered = false
+    }
 
-        init(files: [PhotoCopy]) {
-            var seen: Set<PhotoCopy> = []
-            self.files = files.filter { seen.insert($0).inserted }
-        }
+    private func ask(_ copies: Set<PhotoCopy>, _ reads: inout Reads) async throws {
+        if reads.unanswered || copies.isEmpty { return }
+        reads.said.merge(try await answers(copies)) { $1 }
+        reads.unanswered = copies.contains { reads.said[$0] == nil }
     }
 
     private func word(on copy: PhotoCopy, _ reads: inout Reads) async throws -> CopySaid? {
-        while reads.said[copy] == nil, reads.next < reads.files.count {
+        while reads.said[copy] == nil, !reads.unanswered, reads.next < reads.files.count {
             let asked = reads.files[reads.next...].prefix(200)
             reads.next += asked.count
-            reads.said.merge(try await answers(Set(asked))) { $1 }
+            try await ask(Set(asked), &reads)
         }
         return reads.said[copy]
     }
@@ -198,20 +204,22 @@ public actor PhotoFinder {
         }
         // A photo that wouldn't go up whatever HushOS has needs nothing looked up. Nor does one that is there by a file's own word.
         let open = read.filter { photoCompare(listed: $0.1?.sent, read: $0.2.read, matched: true).step == .ask }
-        let ofKnown = try await answers(Set(open.flatMap { known[$0.2.read.fingerprint] ?? [] }))
-        var said = ofKnown
+        var reads = Reads()
+        try await ask(Set(open.flatMap { known[$0.2.read.fingerprint] ?? [] }), &reads)
+        let ofKnown = reads.said
         let undecided = open.filter { !Self.decided(known[$0.2.read.fingerprint] ?? [], ofKnown) }
         let compared = Dictionary(undecided.map { ($0.0, silent[$0.2.size] ?? []) }) { first, _ in first }
-        var reads = Reads(files: undecided.flatMap { compared[$0.0] ?? [] }.compactMap(\.photoCopy))
+        // By length, and not by photo: a thousand raw photos of one length would name a thousand files each.
+        var lengths: Set<UInt64> = []
+        reads.files = undecided.map(\.2.size).filter { lengths.insert($0).inserted }.flatMap { (silent[$0] ?? []).compactMap(\.photoCopy) }
         var looks: [Look] = []
         var asks: Set<PhotoCopy> = []
         for (photo, listed, reading) in read {
             var copies = known[reading.read.fingerprint] ?? []
             do {
                 for file in compared[photo] ?? [] {
-                    if Self.decided(copies, said) { break }
+                    if Self.decided(copies, reads.said) { break }
                     if let copy = try await sameBytes(file, reading, &reads) { copies.append(copy) }
-                    said.merge(reads.said) { $1 }
                 }
             } catch is NoAnswer {
                 found[photo] = .waits(photo)
@@ -227,7 +235,8 @@ public actor PhotoFinder {
         }
         // What is lost of an earlier picture of a photo may be back, too: out of the Trash, or from another phone.
         let owed = Dictionary(uniqueKeysWithValues: try mirror.photosOwed(at: place).map { ($0, known[$0] ?? []) })
-        said.merge(try await answers(asks.union(owed.values.joined()).subtracting(said.keys))) { $1 }
+        try await ask(asks.union(owed.values.joined()).subtracting(reads.said.keys), &reads)
+        let said = reads.said
         let back = owed.filter { $1.contains { said[$0]?.placed == true && said[$0]?.state == "there" } }
         if !back.isEmpty { try mirror.photosBack(Set(back.keys), at: place, gate: list.gate) }
         var going: [Look] = []
@@ -407,6 +416,7 @@ public actor PhotoFinder {
                 size += UInt64(piece.count)
             }
         }
+        var taken: UInt64 { lock.withLock { size } }
         func end() -> (String, UInt64) { lock.withLock { (base64urlEncode(bytes: Data(hash.finalize())), size) } }
     }
 
@@ -430,26 +440,32 @@ public actor PhotoFinder {
      */
     private func sameBytes(_ file: Opened, _ reading: Reading, _ reads: inout Reads) async throws -> PhotoCopy? {
         guard let copy = file.photoCopy else { return nil }
-        if let print = try mirror.photoRead(copy.versionId) { return print == reading.read.fingerprint ? copy : nil }
+        if let print = reads.prints[copy.versionId] { return print == reading.read.fingerprint ? copy : nil }
         guard mayRead(), photoReadFits(already: reads.bytes, size: reading.size) else { throw Unread() }
         // Only one that would count is worth fetching.
         guard let word = try await word(on: copy, &reads) else { throw NoAnswer() }
         guard word.placed, ["there", "trashed"].contains(word.state) else { return nil }
-        reads.bytes += reading.size
-        guard let print = try await fetched(file, copy) else { return nil }
+        let print = try await fetched(file, copy, &reads)
+        reads.prints[copy.versionId] = print
         return print == reading.read.fingerprint ? copy : nil
     }
 
-    /* Nil for one HushOS hasn't got whole: the photo goes up, for a copy nobody can read is none. */
-    private func fetched(_ file: Opened, _ copy: PhotoCopy) async throws -> String? {
+    /* `none` for one HushOS hasn't got whole: the photo goes up, for a copy nobody can read is none. */
+    private func fetched(_ file: Opened, _ copy: PhotoCopy, _ reads: inout Reads) async throws -> String {
         let hashing = Hashing()
+        defer { reads.bytes += hashing.taken }
         // The phone may leave its Wi-Fi in the middle of a file.
         do { try await vault.readThrough(file, versionId: copy.versionId, before: { [mayRead] in if !mayRead() { throw Unread() } }) { try hashing.take($0) } } catch is Unread { throw Unread() } catch {
             try Task.checkCancellation()
             if error is CancellationError || Vault.endsPhotoLook(error) { throw error }
             switch error {
-            // A piece came whole and isn't of the file; or the server's own word, or its store's, that there are no bytes.
-            case is CoreError, DriveAPIError.notFound, DriveAPIError.server(404, _), DriveAPIError.server(409, _): return nil
+            // A piece came whole and isn't of the file. Kept as what this version holds, or it would be read again at every look and
+            // those behind it never.
+            case is CoreError:
+                try mirror.putPhotoRead(copy.versionId, Self.none, gate: list.gate)
+                return Self.none
+            // The server's own word, or its store's, that there are no bytes.
+            case DriveAPIError.notFound, DriveAPIError.server(404, _), DriveAPIError.server(409, _): return Self.none
             // Anything else says nothing of the copy: no network, half an answer, a family that was closed.
             default: throw NoAnswer()
             }

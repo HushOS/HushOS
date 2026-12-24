@@ -52,6 +52,8 @@ extension OnFakeDrive {
         nonisolated(unsafe) static var instead: (status: Int, bytes: Int)?
         /* How many bytes short its next answer comes: something on the way cut it. */
         nonisolated(unsafe) static var short = 0
+        /* Whether the next piece of this version comes spoiled. */
+        nonisolated(unsafe) static var spoils: (String) -> Bool = { _ in false }
         override func startLoading() {
             let parts = (request.url?.path ?? "").split(separator: "/").map(String.init)
             guard request.httpMethod == "GET", parts.first == "objects", let server = FakeDrive.current else { return super.startLoading() }
@@ -67,7 +69,9 @@ extension OnFakeDrive {
             let range = (request.value(forHTTPHeaderField: "Range") ?? "").dropFirst("bytes=".count).split(separator: "-").compactMap { Int($0) }
             guard range.count == 2, range[0] <= range[1], range[1] < whole.count else { client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse)); return }
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 206, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: whole.subdata(in: range[0] ..< range[1] + 1 - Self.short))
+            var piece = whole.subdata(in: range[0] ..< range[1] + 1 - Self.short)
+            if Self.spoils(parts[1]) { piece[0] &+= 1 }
+            client?.urlProtocol(self, didLoad: piece)
             Self.short = 0
             client?.urlProtocolDidFinishLoading(self)
         }
@@ -519,6 +523,50 @@ extension OnFakeDrive {
     }
 
     /*
+     * A file that is broken at the server uses up what one look may read. Fails if it does so at every look, so that the photo's
+     * own file behind it is never read and the photo never settled.
+     */
+    @Test func aBrokenFileHoldsUpNoOther() async throws {
+        let here = try await Here()
+        let text = String(repeating: "q", count: 33 << 20)
+        here.phone.take("1", text, "7")
+        for _ in 0 ..< 2 { try here.says(try await here.send(Data(text.utf8)).id, [:]) }
+        // Whichever is read first comes with its last piece spoiled.
+        nonisolated(unsafe) var pieces: [String] = []
+        defer { Store.spoils = { _ in false } }
+        Store.spoils = { version in
+            pieces.append(version)
+            return version == pieces[0] && pieces.count { $0 == version } % 5 == 0
+        }
+        #expect(try await here.look() == .compares(Self.one))
+        #expect(pieces.count == 5, "the broken one alone")
+        #expect(try await here.look() == .settled(Self.one))
+        #expect(pieces.count == 10, "and only once")
+    }
+
+    /*
+     * Of the photo's own file nobody could say anything, so another as long as it wasn't looked at. Fails if a later answer in the
+     * same look, that the first is gone, sends the photo though the second has its very bytes.
+     */
+    @Test func anAnswerThatComesTooLateSendsNothing() async throws {
+        let here = try await Here()
+        let two = PhotoRef(id: "2")
+        here.phone.take("1", "a|home", "7")
+        let sent = try await here.back(.send)
+        let other = try await here.send(Data("a|home".utf8))
+        try here.says(other.id, [:])
+        here.said[sent.id] = ("gone", false)
+        here.phone.take("2", "a|home", "7")
+        _ = try await here.vault.sync()
+        here.asked = []
+        here.whileAsked = { [unowned here] in here.refuses = here.asked.count == 1 ? 503 : nil }
+        #expect(try await here.finder().find([two]) == [.waits(two)])
+        #expect(here.asked.count == 1, "one question")
+        #expect(try await here.look(two) == .settled(two))
+        #expect(try await here.row(two)?.copy.id == other.id)
+    }
+
+    /*
      * Hundreds of files as long as one photo, as raw ones are. Fails if all are asked about or read though the first is the photo,
      * or if one that doesn't count anywhere keeps the photo from going up.
      */
@@ -533,7 +581,10 @@ extension OnFakeDrive {
         here.phone.take("1", "a|home", "7")
         _ = try here.goes(.send, try await here.look())
         #expect(Set(here.asked.flatMap { ($0["items"] as? [[String: String]] ?? []).compactMap { $0["id"] } }) == files, "every one of them")
-        (here.asked, here.said) = ([], [:])
+        (here.asked, here.refuses) = ([], 503)
+        #expect(try await here.look() == .waits(Self.one))
+        #expect(here.asked.count == 1, "a server that is down is asked once")
+        (here.asked, here.said, here.refuses) = ([], [:], nil)
         let before = Store.fetched
         #expect(try await here.look() == .settled(Self.one))
         #expect(here.asked.count == 1 && Store.fetched == before + 1, "one question, one file")

@@ -40,15 +40,17 @@ pub enum BackupHold {
 /// // Back up now goes on with a low battery, and never over mobile data that wasn't allowed.
 /// assert_eq!(backup_held(BackupNow { asked: true, ..low }, false), None);
 /// assert_eq!(backup_held(BackupNow { asked: true, ..mobile }, false), Some(BackupHold::Costly));
-/// // No network at all isn't a wait for Wi-Fi where mobile data would do.
-/// assert_eq!(backup_held(BackupNow { online: false, ..mobile }, true), Some(BackupHold::Offline));
+/// // No network at all is a wait for Wi-Fi only where mobile data wouldn't do.
+/// let none = BackupNow { online: false, ..wifi };
+/// assert_eq!(backup_held(none, true), Some(BackupHold::Offline));
+/// assert_eq!(backup_held(none, false), Some(BackupHold::Costly));
 /// ```
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn backup_held(now: BackupNow, mobile_data: bool) -> Option<BackupHold> {
-    if !now.online {
-        Some(BackupHold::Offline)
-    } else if now.costly && !mobile_data {
+    if !mobile_data && (now.costly || !now.online) {
         Some(BackupHold::Costly)
+    } else if !now.online {
+        Some(BackupHold::Offline)
     } else if now.low && !now.asked {
         Some(BackupHold::Battery)
     } else {

@@ -448,6 +448,47 @@ class PhotoFinderTest {
     }
 
     /*
+     * A file that is broken at the server uses up what one look may read. Fails if it does so at every look, so that the photo's
+     * own file behind it is never read and the photo never settled.
+     */
+    @Test
+    fun aBrokenFileHoldsUpNoOther() {
+        val bytes = ByteArray(33 * (1 shl 20)) { 7 }
+        phone.bytes["1"] = bytes
+        phone.marks["1"] = "7"
+        repeat(2) { server.file(camera, "IMG_$it.DNG", bytes) }
+        // Whichever is read first comes with its last piece spoiled.
+        val pieces = java.util.Collections.synchronizedList(ArrayList<String>())
+        server.storeStatus = { _, path -> pieces += path; null }
+        server.storeSends = { piece -> if (pieces.last() == pieces.first() && pieces.count { it == pieces.first() } % 5 == 0) piece.apply { this[0] = (this[0] + 1).toByte() } else piece }
+        assertEquals(PhotoFound.Compares(one), look())
+        assertEquals("the broken one alone", 5, pieces.size)
+        assertEquals(PhotoFound.Settled(one), look())
+        assertEquals("and only once", 10, pieces.size)
+    }
+
+    /*
+     * Of the photo's own file nobody could say anything, so another as long as it wasn't looked at. Fails if a later answer in the
+     * same look, that the first is gone, sends the photo though the second has its very bytes.
+     */
+    @Test
+    fun anAnswerThatComesTooLateSendsNothing() {
+        phone.take("1", "a|home", "7")
+        val sent = back(PhotoStep.SEND)
+        val other = server.file(camera, "IMG_2.HEIC", "a|home".toByteArray())
+        said[sent.id] = "gone" to false
+        val two = PhotoRef("2")
+        phone.take("2", "a|home", "7")
+        vault.sync()
+        asked.clear()
+        whileAsked = { refuses = if (asked.size == 1) 503 else null }
+        assertEquals(listOf(PhotoFound.Waits(two)), finder().find(listOf(two)))
+        assertEquals("one question", 1, asked.size)
+        assertEquals(PhotoFound.Settled(two), look(two))
+        assertEquals(other, row(two)!!.copy.id)
+    }
+
+    /*
      * Hundreds of files as long as one photo, as raw ones are. Fails if all are asked about or read though the first is the photo,
      * or if one that doesn't count anywhere keeps the photo from going up.
      */
@@ -458,6 +499,11 @@ class PhotoFinderTest {
         for (id in files) said[id] = "gone" to false
         goes(PhotoStep.SEND, look())
         assertEquals("every one of them", files.toSet(), asked.flatMap(::items).map { it.first }.toSet())
+        asked.clear()
+        refuses = 503
+        assertEquals(PhotoFound.Waits(one), look())
+        assertEquals("a server that is down is asked once", 1, asked.size)
+        refuses = null
         asked.clear()
         said.clear()
         fun fetched() = server.requests.count { "/store/objects/" in it }
