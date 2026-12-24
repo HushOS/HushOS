@@ -174,6 +174,8 @@ class PhotoFinder internal constructor(
                         read += Triple(photo, listed, reading)
                     }
                 } catch (_: NoSuchPhoto) {
+                    // It may come back under the mark it had, and nobody read it.
+                    if (compareAll) due(photo)
                     found[photo] = PhotoFound.Gone(photo)
                 } catch (_: IOException) {
                     // The phone couldn't read it now: that says nothing of what it is.

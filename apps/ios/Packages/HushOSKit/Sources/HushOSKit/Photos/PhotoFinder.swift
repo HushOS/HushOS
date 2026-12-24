@@ -44,8 +44,8 @@ public struct PhotoGoing: Sendable, Equatable {
 /* What became of a photo that is settled. */
 enum PhotoKept: Equatable, Sendable {
     case thrownAway
-    /* `print`: of the bytes that are there, as the phone's list has it. */
-    case there(pair: String?, print: String, copy: PhotoCopy)
+    /* `print`: of the bytes that are there, as the phone's list has it. `name`: its name there. `video`: whether one with its number lies beside it. */
+    case there(pair: String?, print: String, copy: PhotoCopy, name: String?, video: Bool)
 }
 
 /*
@@ -100,6 +100,8 @@ public actor PhotoFinder {
 
     /* The names in the very folder photos go to, as the last look at an edited one found it. */
     private(set) var names: [String] = []
+    /* What this account has there that opens here, as the last look found it. */
+    private var files: [Opened] = []
 
     /* What the last month's question (`recheck`) found to be lost of the photos it asked about. */
     private(set) var missed: Set<PhotoRef> = []
@@ -208,6 +210,8 @@ public actor PhotoFinder {
                 }
                 let reading: Reading
                 do { if let held = await held(photo, whole: whole, era) { reading = held } else { reading = try await self.read(photo, whole: whole, large: large[photo]) } } catch is NoSuchPhoto {
+                    // It may come back under the mark it had, and nobody read it.
+                    if compareAll { try due(photo) }
                     found[photo] = .gone(photo)
                     continue
                 } catch {
@@ -254,6 +258,7 @@ public actor PhotoFinder {
         var known: [String: [PhotoCopy]] = [:]
         var silent: [UInt64: [Opened]] = [:]
         var shut = tree.shut
+        files = tree.files
         for file in tree.files {
             try Task.checkCancellation()
             guard let copy = file.photoCopy else { continue }
@@ -410,11 +415,16 @@ public actor PhotoFinder {
         let rows = try photos.compactMap { photo in try mirror.photo(photo, at: place).map { (photo, $0) } }
         let said = try await answers(Set(rows.map(\.1.copy)))
         var kept: [PhotoRef: PhotoKept] = [:]
+        var videos: Set<String>?
         for (photo, row) in rows {
             switch said[row.copy]?.state {
             // Out of a folder others can open somebody else may have taken it. It isn't sent again either.
             case "trashed", "gone": kept[photo] = .thrownAway
-            case "there": kept[photo] = .there(pair: await vault.photoPair(row.copy, in: place), print: row.sent.fingerprint ?? "", copy: row.copy)
+            case "there":
+                let pair = await vault.photoPair(row.copy, in: place)
+                if pair != nil, videos == nil { videos = await vault.pairedVideos(among: files, in: place) }
+                let name = files.first { $0.photoCopy == row.copy }?.name
+                kept[photo] = .there(pair: pair, print: row.sent.fingerprint ?? "", copy: row.copy, name: name, video: pair.map { videos?.contains($0) == true } ?? false)
             default: break
             }
         }
@@ -777,6 +787,15 @@ extension Vault {
             above = trustedRow(NodeRef(workspaceId: place.space, nodeId: at))?.node.parentId?.lowercased()
         }
         return PhotoStands(inFolder: inFolder, sameVersion: file.photoCopy?.versionId == copy.versionId, ownVersion: isOwnVersion(file.node))
+    }
+
+    /* The numbers of the Live Photos' videos this account has in that folder itself, but for those in the Trash. */
+    func pairedVideos(among files: [Opened], in place: PhotoTarget) -> Set<String> {
+        Set(files.compactMap { file in
+            guard file.node.trashedAt == nil, file.node.parentId?.lowercased() == place.folder, ItemKind.of(file) == .video,
+                  case .liveVideo(let id) = ownPhoto(of: file)?.pair else { return nil }
+            return id
+        })
     }
 
     /* The number this account gave the file as half of a Live Photo, if it is in that folder itself. */

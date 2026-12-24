@@ -80,6 +80,9 @@ class BackupRunTest {
     private class Gallery : PhotoLibrary {
         val photos = LinkedHashMap<String, Triple<ByteArray, String, Long>>()
         val broken = HashSet<String>()
+        /* Listed, and gone as they are opened; `unmarked`: also as their marks are asked for. */
+        val vanished = HashSet<String>()
+        var unmarked = false
         var reads = 0
         override val era = "library-1"
         override var source = "the phone"
@@ -94,8 +97,9 @@ class BackupRunTest {
         var sizes = true
         var opened: () -> Unit = {}
         override fun whole() = true
-        override fun mark(photo: PhotoRef) = photos[photo.id]?.second
+        override fun mark(photo: PhotoRef) = photos[photo.id]?.second?.takeUnless { unmarked && photo.id in vanished }
         override fun open(photo: PhotoRef): ByteArrayInputStream {
+            if (photo.id in vanished) throw NoSuchPhoto()
             if (photo.id in broken) throw IOException("the phone can't read it now")
             val bytes = (photos[photo.id] ?: throw NoSuchPhoto()).first
             reads++
@@ -1236,6 +1240,71 @@ class BackupRunTest {
         })
         assertEquals(setOf("1", "a", "b", "new"), ran.standing(BackupStands.IN_HUSHOS))
         assertTrue(landed("1.MOV", old))
+        assertTrue(landed("1 (edited).MOV", edit))
+    }
+
+    /* The first round is stopped once one of two large videos is there, and that one is edited before the next. Fails if the month begins only with the round's end: the edit would wait for another. */
+    @Test
+    fun theMonthBeginsBeforeTheFirstLargeVideoGoes() {
+        gallery.exact = false
+        film("1", video(78), 1)
+        val edit = video(77)
+        film("2", edit.copyOf(), 2)
+        assertThrows(CancellationException::class.java) { run(check = { if (server.uploadsHeld.isEmpty() && puts.isNotEmpty()) throw CancellationException() }) }
+        assertEquals(listOf("2"), there())
+        edit[5] = (edit[5] + 1).toByte()
+        film("2", edit, 2)
+        clock += 31 * 86_400_000L
+        phone.charging = true
+        assertEquals(setOf("1", "2"), run().standing(BackupStands.IN_HUSHOS))
+        assertTrue(landed("2 (edited).MOV", edit))
+    }
+
+    /*
+     * Two picked folders have one large video in common. Half of it is there when it can't be opened through the second any more.
+     * Fails if a run of that one lets go of what the first has sent.
+     */
+    @Test
+    fun aLargeVideoGoneFromOneFolderStaysOfTheOther() {
+        for (unmarked in listOf(false, true)) {
+            val name = "film $unmarked"
+            val video = video(if (unmarked) 82 else 81)
+            film(name, video, 1)
+            stopAfter(2)
+            run()
+            goesOn()
+            val begins = server.begins.size
+            gallery.source = "another folder"
+            gallery.unmarked = unmarked
+            gallery.vanished += name
+            run()
+            assertEquals("$unmarked", 1, server.uploadsHeld.size)
+            gallery.source = "the phone"
+            gallery.vanished.clear()
+            assertEquals(setOf(name), run().standing(BackupStands.IN_HUSHOS))
+            assertEquals(begins, server.begins.size)
+            assertTrue(landed("$name.MOV", video))
+            gallery.photos.clear()
+            server.forgetBytes()
+        }
+    }
+
+    /* A large video is edited, and gone for a moment as the month's reading comes to it. Fails if the old mark speaks for the edit once it is back. */
+    @Test
+    fun aLargeVideoThatComesBackIsRead() {
+        gallery.exact = false
+        val edit = video(80)
+        film("1", edit.copyOf(), 1)
+        assertEquals(setOf("1"), run().standing(BackupStands.IN_HUSHOS))
+        edit[5] = (edit[5] + 1).toByte()
+        film("1", edit, 1)
+        clock += 31 * 86_400_000L
+        phone.charging = true
+        gallery.vanished += "1"
+        run()
+        gallery.vanished.clear()
+        phone.charging = false
+        assertEquals(setOf("1"), run().standing(BackupStands.IN_HUSHOS))
         assertTrue(landed("1 (edited).MOV", edit))
     }
 
