@@ -1706,6 +1706,7 @@ fn root_at(
         name_before: None,
         parts: None,
         change_seq: None,
+        history: None,
     }
 }
 

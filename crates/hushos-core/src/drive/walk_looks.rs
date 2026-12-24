@@ -570,7 +570,7 @@ impl WalkLooks {
         }
         comparing.asking.sort();
         for verdict in verdicts {
-            let ReplacedVerdict { id, change_seq, answer } = verdict;
+            let ReplacedVerdict { id, change_seq, answer, .. } = verdict;
             let key = match answer {
                 ReplacedAnswer::Confirm => {
                     comparing.fine.push(ItemAt { id, change_seq });
@@ -828,7 +828,7 @@ mod tests {
     }
     fn back(id: &str, change_seq: u64, key: bool) -> ReplacedVerdict {
         let answer = ReplacedAnswer::PutBack { key, name: None, versions: vec![], within: None, by: None };
-        ReplacedVerdict { id: id.into(), change_seq, answer }
+        ReplacedVerdict { id: id.into(), change_seq, answer, past: false }
     }
     fn walk(failed: &[&str]) -> Arc<WalkLooks> {
         let walk = WalkLooks::new("ws".into(), "root".into(), TARGET);
@@ -962,7 +962,8 @@ mod tests {
         walk.ask_compared();
         walk.compared(page(&[("a", "root", 1)], &[("root", "ws")], Some("b")), vec![], vec![]).unwrap();
         assert_eq!(walk.ask_compared(), Some(vec!["c".into()]));
-        let fine = ReplacedVerdict { id: "c".into(), change_seq: 7, answer: ReplacedAnswer::Confirm };
+        let fine =
+            ReplacedVerdict { id: "c".into(), change_seq: 7, answer: ReplacedAnswer::Confirm, past: false };
         walk.compared(page(&[("c", "root", 1)], &[("root", "ws")], None), vec![fine], vec![]).unwrap();
         assert_eq!(walk.ask_compared(), None);
         assert_eq!(walk.settle_compared().confirm, [ItemAt { id: "c".into(), change_seq: 7 }]);

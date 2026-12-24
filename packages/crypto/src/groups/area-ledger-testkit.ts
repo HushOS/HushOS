@@ -368,7 +368,7 @@ export function readStep(value: unknown): Step | undefined {
             const rows: (Listed & { damaged: boolean })[] = [];
             for (const row of value.rows) {
                 const listed = listedOf(row);
-                const damaged = (row as Doc).damaged ?? false;
+                const damaged = (row as Doc | null)?.damaged ?? false;
                 if (!listed || typeof damaged !== 'boolean') return undefined;
                 rows.push({ ...listed, damaged });
             }

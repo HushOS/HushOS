@@ -143,6 +143,7 @@ export async function ringOf(
     const made = await rekeyRing({
         workspaceId: drives.workspaceId,
         nodeId: item.id,
+        kind: 'file',
         history: history
             ? {
                   entries: history.entries.map((entry) => ({
