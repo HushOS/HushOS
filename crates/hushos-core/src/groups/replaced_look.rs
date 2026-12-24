@@ -17,19 +17,23 @@
 use crate::account::identity::IdentityKeys;
 use crate::drive::drive::{version_open, VersionContext};
 use crate::drive::kept::{KeptFamily, KeptWorkspaceKey};
+use crate::drive::past::PastTrust;
 use crate::drive::replaced::{
     judge_replaced_in, settle_replaced, ReplacedAnswer, ReplacedAnswers, ReplacedAsk, ReplacedFile,
     ReplacedHeld, ReplacedNameAnswer, ReplacedVerdict, ReplacedWait,
 };
+use crate::drive::ring::PastRepair;
 use crate::drive::stored_file::{FileProof, FileStep, StoredFile};
 use crate::groups::area_ledger::AreaLedger;
 use crate::groups::group_trust::{AcceptedRosters, GroupVerdict, SuccessionCache};
-use crate::groups::group_verdicts::{GroupWriter, Judge, RecordReader, RecordStatement};
-use crate::groups::groups::{area_grant_open_earlier, AreaGrantContext, MemberStatus};
-use crate::groups::rotation_records::{CarriedParts, RotatingNode, ServedRekey};
+use crate::groups::group_verdicts::{is_active, GroupWriter, Judge, RecordReader, RecordStatement};
+use crate::groups::groups::{area_grant_open_earlier, AreaGrantContext};
+use crate::groups::rotation_records::{CarriedParts, RotatingNode, RotatingVersion, ServedRekey};
 use crate::primitives::bytes::{decode, SecretBytes};
 use crate::primitives::error::{input, CoreResult};
-use crate::primitives::signatures::{Integrity, MetadataStatement, NodeKind, ServedOrigin, VersionStatement};
+use crate::primitives::signatures::{
+    digest, Integrity, MetadataStatement, NodeKind, ServedOrigin, VersionStatement,
+};
 use serde::{Deserialize, Deserializer};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -98,8 +102,12 @@ struct Version {
     #[serde(default, deserialize_with = "number")]
     plaintext_size: Option<u64>,
     content_nonce: String,
+    /* Not the file's present one: with who signed it, for a file with past keys. */
     #[serde(default)]
-    unopened: bool,
+    earlier: bool,
+    signer: Option<Person>,
+    signature: Option<String>,
+    rekey: Option<Rekey>,
 }
 
 /* A size as the server sends it, in words, as a file's may pass what a number holds. */
@@ -220,6 +228,10 @@ pub(crate) struct PutBack {
     pub(crate) key: Option<Secret>,
     pub(crate) name: Option<DueName>,
     pub(crate) versions: HashMap<String, DueRecord>,
+    /* Those of them that are earlier ones, as they are now: a file with past keys seals them under its new key again. */
+    pub(crate) earlier: Vec<RotatingVersion>,
+    /* And of its past keys, in a change that carries them (drive/past.rs). */
+    pub(crate) past: Option<PastRepair>,
     /* Something of it is kept that couldn't be opened here. */
     pub(crate) unsettled: bool,
 }
@@ -282,6 +294,22 @@ fn signed_by(
     })
 }
 
+impl Version {
+    fn rotating(&self) -> CoreResult<RotatingVersion> {
+        let SignedBy { signer, signature, rekey } = signed_by(&self.signer, &self.signature, &self.rekey)?;
+        Ok(RotatingVersion {
+            version_id: self.id.clone(),
+            object_id: self.object_id.clone(),
+            content_suite: self.content_suite,
+            envelope: decode("envelope", &self.content_key_envelope, None)?,
+            signer,
+            signature,
+            rekey,
+            unopened: false,
+        })
+    }
+}
+
 fn same_person(one: &Option<String>, other: &Option<String>) -> bool {
     match (one, other) {
         (Some(one), Some(other)) => one.eq_ignore_ascii_case(other),
@@ -314,10 +342,6 @@ impl Item {
     fn version_part(&self, id: &str) -> CoreResult<&Part> {
         self.part(|part| part.version_id.as_deref() == Some(id))
     }
-}
-
-fn is_active(chain: &AcceptedRosters, user_id: &str) -> bool {
-    chain.roster.entry(user_id).is_some_and(|entry| entry.status == MemberStatus::Active)
 }
 
 /* What the signatures say of an item that is asked about, and how an earlier name that goes back is signed. */
@@ -366,7 +390,7 @@ fn answers_to(
     }
     for asked in ask.versions.iter().filter(|asked| asked.part.shut) {
         let (part, version) = (item.version_part(&asked.id)?, item.version(&asked.id)?);
-        let Some(key) = held.versions.get(&asked.id) else { continue };
+        let Some((key, _)) = held.versions.get(&asked.id) else { continue };
         let statement = RecordStatement::Version {
             statement: VersionStatement {
                 workspace_id: workspace_id.to_owned(),
@@ -414,9 +438,6 @@ impl Asking {
         kept: bool,
     ) -> CoreResult<crate::drive::drive::ContentKey> {
         let version = self.item.version(version_id)?;
-        if version.unopened && !kept {
-            return Err(input("This item could not be opened. It may be damaged."));
-        }
         let envelope =
             if kept { &self.item.version_part(version_id)?.envelope } else { &version.content_key_envelope };
         let context = VersionContext {
@@ -430,7 +451,8 @@ impl Asking {
     }
 
     fn kept_key(&self, version_id: &str) -> CoreResult<&Secret> {
-        self.held.versions.get(version_id).ok_or_else(|| input("Unsupported item."))
+        let held = self.held.versions.get(version_id).ok_or_else(|| input("Unsupported item."))?;
+        Ok(&held.0)
     }
 
     /* The files to ask: every version a signature didn't settle. */
@@ -447,7 +469,7 @@ impl Asking {
     }
 
     fn file(&mut self, version_id: &str, said: FileSaid) -> CoreResult<FileStep> {
-        let Some(asked) = self.ask.versions.iter().find(|version| version.id == version_id) else {
+        let Some((_, own)) = self.held.versions.get(version_id) else {
             return Ok(FileStep::Settled { file: ReplacedFile::Unreachable });
         };
         let step = match said {
@@ -461,8 +483,7 @@ impl Asking {
                     nonce: decode("contentNonce", &version.content_nonce, Some(16))?,
                 };
                 let kept = self.record(version_id, self.kept_key(version_id)?, true)?;
-                let keys = self.held.present.iter().filter(|_| asked.part.opens);
-                let present = keys.filter_map(|key| self.record(version_id, key, false).ok()).next();
+                let present = own.as_ref().and_then(|key| self.record(version_id, key, false).ok());
                 let proof = FileProof::new(&file, present, kept);
                 let step = proof.step();
                 self.proofs.insert(version_id.to_owned(), proof);
@@ -492,6 +513,16 @@ impl Asking {
             let envelope = decode("envelope", &part.envelope, None)?;
             Ok(DueRecord { envelope, key_epoch: part.key_epoch, signer, signature, rekey, key })
         };
+        // An earlier version of a file with past keys goes back in a change of its own, before what is wrong of
+        // those: which versions are under a key, a list signed again says.
+        let earlier = self
+            .item
+            .versions
+            .iter()
+            .filter(|version| version.earlier && versions.contains(&version.id))
+            .map(Version::rotating)
+            .collect::<CoreResult<Vec<_>>>()?;
+        let past = self.held.past.take().filter(|_| earlier.is_empty());
         let due = PutBack {
             change_seq: verdict.change_seq,
             key: self.held.key.take().filter(|_| *key),
@@ -510,6 +541,8 @@ impl Asking {
                     Ok((id.clone(), record(self.item.version_part(id)?, key)?))
                 })
                 .collect::<CoreResult<_>>()?,
+            earlier,
+            past,
             unsettled: self.ask.unsettled.is_some()
                 || versions.len() < self.ask.versions.len()
                 // What a move left of it is that look's to settle (drive/kept.rs).
@@ -616,8 +649,18 @@ impl AreaLedger {
         // Outside the lock: a page can take seconds.
         let earlier = earlier_keys(&ground, &workspace_id, &signed.grants, &grantees);
         ground.keys.extend(earlier);
-        let mut judged =
-            judge_replaced_in(&workspace_id, &ground.keys, Some(&ground.family), &page, changing, None)?;
+        let judge = &ground.judge;
+        let trust =
+            PastTrust { signer: &|id| judge.list_signer(id), here: &|id| is_active(&ground.chain, id) };
+        let mut judged = judge_replaced_in(
+            &workspace_id,
+            &ground.keys,
+            Some(&ground.family),
+            &page,
+            changing,
+            None,
+            Some(&trust),
+        )?;
         let mut items: HashMap<String, Item> =
             signed.items.into_iter().map(|item| (item.node.id.clone(), item)).collect();
         let mut out = vec![];
@@ -688,7 +731,7 @@ impl AreaLedger {
     ) -> CoreResult<ReplacedVerdict> {
         let Some((generation, asking)) = self.take_asking(&workspace_id, &node_id, change_seq) else {
             let answer = ReplacedAnswer::Wait { reason: ReplacedWait::Fetch };
-            return Ok(ReplacedVerdict { id: node_id, change_seq, answer });
+            return Ok(ReplacedVerdict { id: node_id, change_seq, answer, past: false });
         };
         let (verdict, due) = asking.settle()?;
         let due = due.map(|due| Waiting::Due(Arc::new(due)));
@@ -702,5 +745,26 @@ impl AreaLedger {
     pub fn replaced_reach(&self, workspace_id: String, key_version: u64) -> CoreResult<String> {
         let chain = self.chain_of_folder(&workspace_id)?;
         Ok(format!("{}.{key_version}", chain.roster.roster_version))
+    }
+
+    /// [`AreaLedger::replaced_reach`] where files have past keys: what is known
+    /// here of `writers`, whom [`AreaLedger::judge_replaced`] judges the folder
+    /// by, says who may have closed one.
+    pub fn replaced_reach_by(
+        &self,
+        workspace_id: String,
+        key_version: u64,
+        mut writers: Vec<GroupWriter>,
+    ) -> CoreResult<String> {
+        writers.sort_by(|one, other| one.user_id.cmp(&other.user_id));
+        // Every writer by themselves, with what a device doesn't keep of them.
+        let mut said = vec![];
+        for writer in &writers {
+            let known = serde_json::to_vec(writer).map_err(|_| input("Unsupported item."))?;
+            said.extend((known.len() as u64).to_be_bytes());
+            said.extend(known);
+            said.push(writer.gone.into());
+        }
+        Ok(format!("{}.{}", self.replaced_reach(workspace_id, key_version)?, digest(&said)))
     }
 }

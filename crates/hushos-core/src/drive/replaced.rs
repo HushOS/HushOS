@@ -21,6 +21,8 @@ use crate::drive::kept::{
     judge_page, At, FormerKey, FormerName, Item, KeptFamily, KeptKeys, KeptWorkspaceKey, Node, Page, Step,
     SUITE, UNREADABLE,
 };
+use crate::drive::past::{judge_past, open_past, EarlierRow, PastLook, PastPage, PastTrust};
+use crate::drive::ring::{FileAt, HeldKey, PastRepair};
 use crate::primitives::bytes::decode;
 use crate::primitives::canonical::uuid;
 use crate::primitives::envelope::open;
@@ -38,19 +40,29 @@ use zeroize::Zeroizing;
 #[serde(rename_all = "camelCase")]
 struct Version {
     id: String,
-    object_id: String,
-    content_suite: u32,
-    content_key_envelope: String,
+    #[serde(flatten)]
+    row: EarlierRow,
     #[serde(default)]
     unopened: bool,
+    /* Not the file's present one. */
+    #[serde(default)]
+    earlier: bool,
 }
 
 /* A person as the server names them, or as the worker's input and the shared cases do. */
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum By {
+pub(crate) enum By {
     Id(String),
     Person { id: String },
+}
+
+impl By {
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            By::Id(id) | By::Person { id } => id,
+        }
+    }
 }
 
 /* A name, by its version, or a file version's record, by its id. */
@@ -66,10 +78,7 @@ struct Part {
 
 impl Part {
     fn by(&self) -> Vec<String> {
-        let id = |by: &By| match by {
-            By::Id(id) | By::Person { id } => id.clone(),
-        };
-        self.replaced_by.iter().map(id).collect()
+        self.replaced_by.iter().map(|by| by.id().to_owned()).collect()
     }
 }
 
@@ -97,6 +106,8 @@ struct ReplacedItem {
     names: Vec<FormerName>,
     versions: Vec<Version>,
     replaced: Replaced,
+    /* A file's past keys, where it has any. */
+    past: Option<PastPage>,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +124,7 @@ struct ReplacedPage {
 struct Beside {
     versions: Vec<Version>,
     parts: Vec<Part>,
+    past: Option<PastPage>,
     /* How many of the item's former keys a move left: those a batch replaced come after them. */
     moved: usize,
 }
@@ -126,7 +138,7 @@ impl ReplacedItem {
         let id = |id: &str| uuid(id, "id").is_ok();
         let from_one = |number: u64| (1..=MAX_SAFE_INTEGER).contains(&number);
         let (mut there, mut names, mut versions) = (HashSet::new(), HashSet::new(), HashSet::new());
-        self.versions.iter().all(|each| id(&each.id) && id(&each.object_id) && there.insert(&each.id))
+        self.versions.iter().all(|each| id(&each.id) && id(&each.row.object_id) && there.insert(&each.id))
             && self.replaced.parts.iter().all(|part| {
                 from_one(part.key_epoch)
                     && match (part.metadata_version, &part.version_id) {
@@ -145,8 +157,8 @@ impl ReplacedPage {
     fn split(self) -> (Page, Vec<Beside>) {
         let mut beside = vec![];
         let items = self.items.into_iter().map(|item| {
-            let ReplacedItem { node, needs_new_keys, mut keys, names, versions, replaced } = item;
-            beside.push(Beside { versions, parts: replaced.parts, moved: keys.len() });
+            let ReplacedItem { node, needs_new_keys, mut keys, names, versions, replaced, past } = item;
+            beside.push(Beside { versions, parts: replaced.parts, past, moved: keys.len() });
             keys.extend(replaced.keys.into_iter().map(|key| FormerKey {
                 key_epoch: key.key_epoch,
                 key_envelope: key.key_envelope,
@@ -206,6 +218,9 @@ pub struct ReplacedAsk {
     pub key: bool,
     pub name: Option<ReplacedNameAsk>,
     pub versions: Vec<ReplacedVersionAsk>,
+    /// Something of its past keys goes back, by one of those who replaced
+    /// anything of it.
+    pub past: Option<Vec<String>>,
     /// Something else is kept that nothing can be said of yet.
     pub unsettled: Option<ReplacedWait>,
     /// The highest folder above it that has no key here now: put right first.
@@ -234,6 +249,11 @@ pub enum ReplacedWait {
     File,
     /// The stored file couldn't be asked just now.
     Fetch,
+    /// Who signed a past key's list can't be told now.
+    List,
+    /// No key here opens an earlier version whose key a batch named, or
+    /// couldn't.
+    Unnamed,
 }
 
 /// Of an asked name, whose signature holds.
@@ -296,6 +316,10 @@ pub struct ReplacedVerdict {
     pub id: String,
     pub change_seq: u64,
     pub answer: ReplacedAnswer,
+    /// Of what goes back: some of it is of the file's past keys, which its key
+    /// change puts right.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub past: bool,
 }
 
 /* ------------------------------------------------------------------ */
@@ -312,7 +336,9 @@ pub struct ReplacedHeld {
     /* Those it has now: the present one, or those kept of it since by a move. */
     pub(crate) present: Vec<Secret>,
     pub(crate) name: Option<Secret>,
-    pub(crate) versions: HashMap<String, Secret>,
+    /* What opens the kept record, and what opens the one there is now, if a key does. */
+    pub(crate) versions: HashMap<String, (Secret, Option<Secret>)>,
+    pub(crate) past: Option<PastRepair>,
 }
 
 pub struct JudgedReplaced {
@@ -324,7 +350,7 @@ pub struct JudgedReplaced {
 
 enum Judged {
     Settled(ReplacedAnswer),
-    Asked(ReplacedAsk, ReplacedHeld),
+    Asked(ReplacedAsk, Box<ReplacedHeld>),
 }
 
 struct Comparing<'a> {
@@ -337,6 +363,7 @@ struct Comparing<'a> {
     present: &'a HashSet<String>,
     /* Folders and items a key may be missing for here. */
     closed: &'a HashSet<At>,
+    trust: Option<&'a PastTrust<'a>>,
 }
 
 /* A record's bytes under the first of `keys` that opens it. */
@@ -388,7 +415,7 @@ impl<'a> Comparing<'a> {
         let wait = |reason| Ok(Judged::Settled(ReplacedAnswer::Wait { reason }));
         let chain = self.chain_of(node);
         if chain.iter().any(|each| each.envelope_suite != SUITE)
-            || beside.versions.iter().any(|each| version_envelope_len(each.content_suite).is_err())
+            || beside.versions.iter().any(|each| version_envelope_len(each.row.content_suite).is_err())
         {
             return wait(ReplacedWait::Format);
         }
@@ -464,6 +491,29 @@ impl<'a> Comparing<'a> {
             break;
         }
 
+        // The page names the file's earlier versions, and has each beside it.
+        let row_of = |id: &str| beside.versions.iter().find(|each| each.id == id).map(|each| &each.row);
+        let past = beside.past.as_ref().map(|past| past.read(row_of)).transpose()?;
+        let mut epochs: Vec<u64> = vec![];
+        for key in replaced {
+            if !epochs.contains(&key.key_epoch) {
+                epochs.push(key.key_epoch);
+            }
+        }
+        let had: Vec<HeldKey> = epochs
+            .into_iter()
+            .flat_map(|epoch| keys_at(epoch).into_iter().map(move |key| HeldKey { key, epoch }))
+            .collect();
+        let look = past.as_ref().map(|past| PastLook {
+            at: FileAt { workspace_id: self.workspace_id, node_id: &node.id },
+            past,
+            present: &present,
+            had: &had,
+            missing: !all || replaced.iter().any(|key| missing(key.key_epoch)),
+        });
+        let ring = look.as_ref().map(open_past).transpose()?;
+        let past_keys: Vec<Secret> =
+            ring.iter().flat_map(|ring| ring.known.iter()).map(|(_, each)| each.key.clone()).collect();
         let mut versions = vec![];
         for part in &beside.parts {
             let Some(version) =
@@ -475,9 +525,9 @@ impl<'a> Comparing<'a> {
                 workspace_id: self.workspace_id.to_owned(),
                 node_id: node.id.clone(),
                 version_id: version.id.clone(),
-                object_id: version.object_id.clone(),
+                object_id: version.row.object_id.clone(),
             };
-            let aad = version_context(&context, version.content_suite)?;
+            let aad = version_context(&context, version.row.content_suite)?;
             let keys = keys_at(part.key_epoch);
             let Some((key, kept)) = read(&part.envelope, &keys, &aad) else {
                 if missing(part.key_epoch) {
@@ -486,19 +536,28 @@ impl<'a> Comparing<'a> {
                 continue;
             };
             mine.key.get_or_insert_with(|| key.clone());
-            let own = (!version.unopened)
-                .then(|| read(&version.content_key_envelope, &present, &aad))
-                .flatten()
-                .map(|(_, record)| record);
-            if own.as_ref() == Some(&kept) {
+            // The present version is under the present key. An earlier one may be under a past one, marked or not.
+            let ring = ring.as_ref().filter(|_| version.earlier);
+            let under = |keys| read(&version.row.content_key_envelope, keys, &aad);
+            let own = (!version.unopened || ring.is_some())
+                .then(|| under(&present).or_else(|| under(if version.earlier { &past_keys } else { &[] })))
+                .flatten();
+            if own.as_ref().is_some_and(|(_, record)| *record == kept) {
                 continue;
             }
             let opens = own.is_some();
+            let shut = !opens && all && !ring.is_some_and(|ring| ring.missing);
             versions.push(ReplacedVersionAsk {
                 id: version.id.clone(),
-                part: ReplacedPartAsk { opens, shut: !opens && all, by: part.by() },
+                part: ReplacedPartAsk { opens, shut, by: part.by() },
             });
-            mine.versions.insert(version.id.clone(), key.clone());
+            let own = own.map(|(key, _)| key.clone());
+            mine.versions.insert(version.id.clone(), (key.clone(), own));
+        }
+        if let (Some(look), Some(ring)) = (&look, &ring) {
+            let judged = judge_past(look, ring, self.trust)?;
+            mine.past = judged.repair;
+            unsettled = unsettled.or(judged.wait);
         }
 
         // With a key a move left waiting, that is what puts it right (kept.rs), and this look comes after.
@@ -511,7 +570,7 @@ impl<'a> Comparing<'a> {
         }
         let shut_above: Vec<&&Node> =
             chain[1..].iter().filter(|folder| !self.present.contains(&folder.id)).collect();
-        if !key && name.is_none() && versions.is_empty() {
+        if !key && name.is_none() && versions.is_empty() && mine.past.is_none() {
             // While a folder above it has no key, nothing was compared.
             if !shut_above.is_empty() {
                 return wait(ReplacedWait::Folder);
@@ -525,6 +584,7 @@ impl<'a> Comparing<'a> {
             return wait(ReplacedWait::Trash);
         }
         let within = shut_above.last().map(|folder| folder.id.clone());
+        let past = mine.past.is_some().then(|| beside.parts.iter().flat_map(Part::by).collect());
         mine.present = present;
         let ask = ReplacedAsk {
             id: node.id.clone(),
@@ -532,17 +592,20 @@ impl<'a> Comparing<'a> {
             key,
             name,
             versions,
+            past,
             unsettled,
             within,
         };
-        Ok(Judged::Asked(ask, mine))
+        Ok(Judged::Asked(ask, Box::new(mine)))
     }
 }
 
 /// What a page of replaced keys and records says by itself. `changing`: asked
 /// in a key change that is under way, which gives what is in the Trash new
-/// keys as well. Refused for a page nothing may be decided from, as
+/// keys as well. `trust`: who may close a file's past keys, and without it
+/// that can't be told. Refused for a page nothing may be decided from, as
 /// [`crate::judge_kept`] refuses one.
+#[allow(clippy::too_many_arguments)]
 pub fn judge_replaced_in(
     workspace_id: &str,
     workspace_keys: &[KeptWorkspaceKey],
@@ -550,6 +613,7 @@ pub fn judge_replaced_in(
     page: &str,
     changing: bool,
     tries: Option<u32>,
+    trust: Option<&PastTrust>,
 ) -> CoreResult<JudgedReplaced> {
     let page: ReplacedPage = serde_json::from_str(page).map_err(|_| input(UNREADABLE))?;
     let items_whole = page.items.iter().all(ReplacedItem::is_whole);
@@ -566,6 +630,7 @@ pub fn judge_replaced_in(
         whole: judged.whole,
         present: &judged.present,
         closed: &judged.closed,
+        trust,
     };
     let mut out = JudgedReplaced { verdicts: vec![], asks: vec![], held: HashMap::new() };
     // Each by itself, where not all of the page could be tried.
@@ -579,11 +644,16 @@ pub fn judge_replaced_in(
         let Node { id, change_seq, .. } = &item.node;
         match judged {
             Judged::Settled(answer) => {
-                out.verdicts.push(ReplacedVerdict { id: id.clone(), change_seq: *change_seq, answer });
+                out.verdicts.push(ReplacedVerdict {
+                    id: id.clone(),
+                    change_seq: *change_seq,
+                    answer,
+                    past: false,
+                });
             }
             Judged::Asked(ask, held) => {
                 out.asks.push(ask);
-                out.held.insert(id.clone(), held);
+                out.held.insert(id.clone(), *held);
             }
         }
     }
@@ -592,7 +662,8 @@ pub fn judge_replaced_in(
 
 /// What becomes of an item, once its questions are answered.
 pub fn settle_replaced(ask: &ReplacedAsk, answers: &ReplacedAnswers) -> ReplacedVerdict {
-    let verdict = |answer| ReplacedVerdict { id: ask.id.clone(), change_seq: ask.change_seq, answer };
+    let verdict =
+        |answer| ReplacedVerdict { id: ask.id.clone(), change_seq: ask.change_seq, answer, past: false };
     let file = |version: &ReplacedVersionAsk| match answers.versions.get(&version.id) {
         None => ReplacedFile::Unreachable,
         Some(ReplacedFile::Signed) if version.part.shut => ReplacedFile::Kept,
@@ -621,24 +692,21 @@ pub fn settle_replaced(ask: &ReplacedAsk, answers: &ReplacedAnswers) -> Replaced
     if ask.versions.iter().any(|version| file(version) == ReplacedFile::Neither) {
         unsettled.get_or_insert(ReplacedWait::File);
     }
-    if !ask.key && back.is_empty() {
+    if !ask.key && back.is_empty() && ask.past.is_none() {
         return verdict(match unsettled {
             Some(reason) => ReplacedAnswer::Wait { reason },
             None => ReplacedAnswer::Confirm,
         });
     }
-    let people: BTreeSet<&String> = back.iter().flat_map(|part| &part.by).collect();
+    let people: BTreeSet<&String> =
+        back.iter().flat_map(|part| &part.by).chain(ask.past.iter().flatten()).collect();
     let by = match people.len() {
         1 => people.into_iter().next().cloned(),
         _ => None,
     };
-    verdict(ReplacedAnswer::PutBack {
-        key: ask.key,
-        name,
-        versions: versions.into_iter().map(|version| version.id.clone()).collect(),
-        within: ask.within.clone(),
-        by,
-    })
+    let versions = versions.into_iter().map(|version| version.id.clone()).collect();
+    let answer = ReplacedAnswer::PutBack { key: ask.key, name, versions, within: ask.within.clone(), by };
+    ReplacedVerdict { past: ask.past.is_some(), ..verdict(answer) }
 }
 
 /// The page for these items alone, out of one that has more: each by itself
@@ -734,7 +802,7 @@ impl ReplacedHeld {
         (
             self.key.as_ref().map(bytes),
             self.name.as_ref().map(bytes),
-            self.versions.iter().map(|(id, key)| (id.clone(), key.to_vec())).collect(),
+            self.versions.iter().map(|(id, (key, _))| (id.clone(), key.to_vec())).collect(),
         )
     }
 }

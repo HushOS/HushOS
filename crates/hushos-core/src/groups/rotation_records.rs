@@ -30,10 +30,13 @@ use crate::drive::drive::{
     version_context, version_envelope_len, version_rekey_with, MetadataContext, MetadataRead,
     OriginKeyContext, OriginRecord, VersionContext,
 };
+use crate::drive::kept::KeptKeys;
 use crate::drive::links::{link_seal, link_secret_open, link_secret_seal, LinkContext, LINK_KDF_VERSION};
+use crate::drive::ring::{FileAt, FileHistory, FileKeys, PastKeyRing, RingSigner, Secret};
 use crate::drive::shares::{share_seal, ShareContext};
 use crate::groups::area_ledger::SHARED_IN_FAMILY;
 use crate::groups::family_shares::{link_grantee, CarryItem, GranteeKeys, SignedShareRecord};
+use crate::groups::group_verdicts::Closers;
 use crate::groups::replaced_look::{DueName, DueRecord, PutBack};
 use crate::primitives::envelope::open;
 use crate::primitives::error::{input, CoreError, CoreResult};
@@ -192,6 +195,11 @@ pub struct RotatingNode {
     /// ([`crate::AreaLedger::judge_replaced`]). None puts nothing back.
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub change_seq: Option<u64>,
+    /// A file's past keys, in a change that carries them: its `versions` are then those this change
+    /// seals again, and the answer has its `ring` ([`crate::AreaLedger::use_past_signers`] comes
+    /// first). None for a folder, and in any other change.
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub history: Option<FileHistory>,
 }
 
 impl RotatingNode {
@@ -303,6 +311,12 @@ pub struct RotatedNode {
     /// that resumes the walk opens what is still under that key with it.
     #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub prev_key_envelope: Option<Vec<u8>>,
+    /// A file's past keys, where the change carries them ([`RotatingNode::history`]).
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub ring: Option<PastKeyRing>,
+    /// Something of them was put right of what a member's batch replaced.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub past_from_replaced: bool,
 }
 
 /*
@@ -462,11 +476,13 @@ pub(crate) fn reseal_grants(
 pub(crate) struct OldKeys<'a> {
     pub(crate) present: Option<&'a [u8]>,
     pub(crate) former: Vec<&'a [u8]>,
+    /* It opened only with its folder's present key: nothing is carried for it, and no other key of it counts. */
+    pub(crate) relabeled: bool,
 }
 
 impl<'a> OldKeys<'a> {
     pub(crate) fn only(present: &'a [u8]) -> Self {
-        OldKeys { present: Some(present), former: vec![] }
+        OldKeys { present: Some(present), former: vec![], relabeled: false }
     }
 
     /* What `open` makes of the first key it takes, or its refusal of the first one tried. */
@@ -788,6 +804,54 @@ pub(crate) fn rekey_node_records(
     }
     let from_replaced = due_name.map(|name| name.metadata_version);
     Ok(RekeyedRecords { metadata, from_kept, from_replaced, versions })
+}
+
+/*
+ * The past keys of a file in its key change, where the change carries them. The key that ends is the one
+ * its records are read with first: the one going back, else the one a look called right, else its present one.
+ */
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rekey_past(
+    workspace_id: &str,
+    node: &RotatingNode,
+    old: &OldKeys,
+    kept: Option<&KeptKeys>,
+    fresh: &[u8],
+    target_epoch: u64,
+    signing_seed: &[u8],
+    due: Option<&PutBack>,
+    closers: Option<&Closers>,
+) -> CoreResult<Option<PastKeyRing>> {
+    let Some(history) = &node.history else { return Ok(None) };
+    // Asked for with nobody to judge it by: the app says who first (use_past_signers).
+    let closers = closers.ok_or_else(|| input("Unsupported item."))?;
+    let kept = kept.filter(|_| !old.relabeled);
+    let goes_back = due.is_some_and(|due| due.key.is_some());
+    let right = kept.filter(|_| !goes_back).and_then(|kept| kept.called_right(&node.node_id));
+    let secret = |key: &[u8]| -> Secret { Zeroizing::new(key.to_vec()) };
+    let own = right
+        .cloned()
+        .or_else(|| old.present.or_else(|| old.former.first().copied()).map(secret))
+        .ok_or_else(damaged)?;
+    let others = old.present.into_iter().chain(old.former.iter().copied());
+    let keys = FileKeys {
+        others: others.filter(|key| **key != **own).map(secret).collect(),
+        earlier: kept.map_or_else(Vec::new, |kept| kept.had_before(&node.node_id, node.key_epoch)),
+        own,
+    };
+    let ring = history.rekeyed(
+        FileAt { workspace_id, node_id: &node.node_id },
+        node.key_epoch,
+        keys,
+        fresh,
+        target_epoch,
+        due.and_then(|due| due.past.as_ref()),
+        due.map_or(&[], |due| &due.earlier),
+        goes_back,
+        RingSigner { user_id: &closers.user_id, key_version: closers.past.key_version, signing_seed },
+        &|user_id| closers.signer(user_id),
+    )?;
+    Ok(Some(ring))
 }
 
 impl DueRecord {

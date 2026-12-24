@@ -15,6 +15,7 @@ import {
     joinSessionScenarios,
     keptCases,
     lookCases,
+    pastCases,
     replacedCases,
     ledgerScenarios,
     photoCases,
@@ -859,6 +860,13 @@ export function documents(target: Target): Uint8Array[] {
             return replacedCases().map((k: Json) =>
                 json({ ...k, name: undefined, expected: undefined }),
             );
+        case 'ring':
+        case 'past': {
+            const { rings, judged, versions } = pastCases();
+            return (target === 'ring' ? rings : [...judged, ...versions]).map((k: Json) =>
+                json({ ...k, name: undefined, expected: undefined }),
+            );
+        }
         case 'area_ledger':
             // Each scenario's steps, and its first half: a walk or a write cut short.
             return ledgerScenarios().scenarios.flatMap((k: Json) => [

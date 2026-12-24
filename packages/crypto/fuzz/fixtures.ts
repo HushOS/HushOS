@@ -57,6 +57,8 @@ export const keptCases = () => read('crates/hushos-core/fixtures/kept-cases.json
 export const lookCases = () => read('crates/hushos-core/fixtures/look-cases.json').cases;
 /* crates/hushos-core/fixtures/replaced-cases.json: what is made of what a key change's batch replaced. */
 export const replacedCases = () => read('crates/hushos-core/fixtures/replaced-cases.json').cases;
+/* crates/hushos-core/fixtures/past-cases.json: what becomes of a file's past keys. */
+export const pastCases = () => read('crates/hushos-core/fixtures/past-cases.json');
 /* packages/crypto/src/__fixtures__/core-area-ledger.json: the core's run of them, and the nodes it walked. */
 export const coreLedger = () => read('packages/crypto/src/__fixtures__/core-area-ledger.json');
 /* crates/hushos-core/fixtures/web-area-ledger.json: the same as this twin ran and walked them. */

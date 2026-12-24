@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { decode, encode } from '../primitives/keys';
+import { historyListBy } from './history';
 import { garbage, idOf, keptDrive } from './kept-testkit';
 import {
     judgeReplaced,
@@ -10,6 +11,7 @@ import {
     type ReplacedInput,
     type ReplacedVerdict,
 } from './replaced';
+import { listedBytes } from './ring';
 
 type Case = {
     name: string;
@@ -19,6 +21,12 @@ type Case = {
     page: ReplacedInput['page'];
     changing?: boolean;
     tries?: number;
+    /* Where an item has past keys: whose signature may close one, and who is on the member list now. */
+    signers?: ({ userId: string } & (
+        | { unchecked: true }
+        | { keys: string[]; linksLoaded: boolean }
+    ))[];
+    here?: string[];
     expected: (
         | { verdict: ReplacedVerdict }
         | {
@@ -59,9 +67,26 @@ const { cases } = JSON.parse(
     ),
 ) as { cases: Case[] };
 
-const judge = ({ workspaceKeys, family, ...input }: Omit<Case, 'expected'>) =>
+const judge = ({ workspaceKeys, family, signers, here, ...input }: Omit<Case, 'expected'>) =>
     judgeReplaced({
         ...input,
+        checked: (nodeId, { keyId, listed, signature, signerId, signerKeyVersion }) => {
+            const signer = signers!.find(({ userId }) => userId === signerId) ?? null;
+            const list = {
+                version: 1,
+                workspaceId: input.workspaceId,
+                nodeId,
+                closes: { key: decode(keyId) },
+                signer: { userId: signerId, keyVersion: signerKeyVersion },
+            };
+            const by =
+                signer &&
+                ('unchecked' in signer
+                    ? ('unchecked' as const)
+                    : { ...signer, keys: signer.keys.map((key) => decode(key)) });
+            return historyListBy(list, listedBytes(listed), decode(signature), by);
+        },
+        here: (userId) => here!.includes(userId),
         workspaceKeys: workspaceKeys.map(({ version, key }) => ({ version, key: decode(key) })),
         family: family && { version: family.version, topKey: decode(family.topKey) },
     });

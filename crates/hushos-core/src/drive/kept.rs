@@ -17,6 +17,7 @@ use crate::drive::drive::{
     NodeMetadata, VersionContext,
 };
 use crate::drive::links::{link_secret_open, LinkContext, LinkSecret};
+use crate::drive::ring::HeldKey;
 use crate::primitives::bytes::{decode, expect_len, SecretBytes, KEY_BYTES};
 use crate::primitives::canonical::uuid;
 use crate::primitives::error::{input, CoreResult};
@@ -1031,6 +1032,22 @@ impl KeptKeys {
     /* Every key the item or folder had at the epoch. */
     pub(crate) fn had(&self, node_id: &str, epoch: u64) -> impl Iterator<Item = &Zeroizing<Vec<u8>>> {
         self.keys.get(&(node_id.to_owned(), epoch)).into_iter().flatten().map(|key| &self.held[*key].key)
+    }
+
+    /* And at every other epoch, the earliest first: a file's past keys may still be sealed under one (ring.rs). */
+    pub(crate) fn had_before(&self, node_id: &str, epoch: u64) -> Vec<HeldKey> {
+        let mut epochs: Vec<u64> =
+            self.keys.keys().filter(|(id, at)| id == node_id && *at != epoch).map(|(_, at)| *at).collect();
+        epochs.sort_unstable();
+        epochs
+            .into_iter()
+            .flat_map(|epoch| self.had(node_id, epoch).map(move |key| HeldKey { key: key.clone(), epoch }))
+            .collect()
+    }
+
+    /* The one of them that a look called right, if it did. */
+    pub(crate) fn called_right(&self, node_id: &str) -> Option<&Zeroizing<Vec<u8>>> {
+        self.right.get(node_id).map(|key| &self.held[*key].key)
     }
 
     /* A key opened with any its folder has had: to read with, and nothing is vouched for by it. */
