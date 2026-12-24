@@ -72,7 +72,9 @@ private fun Vault.pullFeed(workspaceId: String, own: Int?): Pulled = synchronize
         mirror.apply(workspaceId, page.changes, page.nextCursor, since)
         // What came is not in the catalogue yet.
         if (page.changes.isNotEmpty()) catalogueFiled = null
-        arrived.addAll(page.changes)
+        // In the mirror by now, and read back from there as they are opened. A build reads everything from there: a list of the
+        // whole drive beside it would only take room.
+        if (own != null) page.changes.mapTo(arrived) { it.copy(node = it.node?.keptBy(mirror.unbound)?.light()) }
         first = false
         cursor = page.nextCursor
         if (!page.hasMore) break
@@ -125,7 +127,7 @@ private fun Vault.file(rows: List<NodeView>, workspaceId: String, into: MutableM
     // Where each was found, written to the index on disk once for them all.
     val found = HashMap<String, String>()
     val mine = rows.filter { it.workspaceId == workspaceId }
-    val early = mine.filter { row -> row.id in catalogueEarly && nodes.row(workspaceId, row.id)?.node?.rawJson == row.rawJson }.mapTo(HashSet()) { it.id }
+    val early = mine.filter { row -> row.id in catalogueEarly && nodes.row(workspaceId, row.id)?.node?.sealed == row.sealed }.mapTo(HashSet()) { it.id }
     val before = mine.associate { it.id to parents[it.id] }
     // In place of a row held meanwhile: an early open (`wantFolder`) may put the device's older copy back between the
     // forget and here, and the feed's row must win over it, or the cursor moves past a change never filed. Each is forgotten
@@ -450,7 +452,7 @@ private fun Vault.buildInTurn(atHead: Boolean): Boolean {
                                     id !in placed -> forget(workspaceId, id)
                                     // Only an early copy older than the build's is opened again: a row held newer (a listing that re-keyed
                                     // it while the build opened) stays, as the build's batch kept it and opened what is under it under its key.
-                                    nodes.row(workspaceId, id)?.node.let { held -> held?.rawJson != row.rawJson && (held == null || !row.olderThan(held)) } -> {
+                                    nodes.row(workspaceId, id)?.node.let { held -> held?.sealed != row.sealed && (held == null || !row.olderThan(held)) } -> {
                                         forget(workspaceId, id)
                                         runCatching { open(row, replace = true) }.onFailure { nodes.putUnread(row) }
                                     }

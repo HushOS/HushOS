@@ -59,7 +59,7 @@ class NodeCache(private val ownWorkspace: () -> String?) {
     fun unread(workspaceId: String, nodeId: String): NodeView? { open(); return unread[entry(workspaceId, nodeId)] }
 
     fun putUnread(node: NodeView) = kept {
-        unread[entry(node.workspaceId, node.id)] = node
+        unread[entry(node.workspaceId, node.id)] = node.light()
         gone[node.id]?.remove(canonical(node.workspaceId))
     }
 

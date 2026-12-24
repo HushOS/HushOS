@@ -1,6 +1,12 @@
 package com.hushos.app.data.vault
 
 import com.hushos.app.data.drive.ItemKind
+import com.hushos.app.data.drive.versionInFull
+import com.hushos.app.data.drive.light
+import com.hushos.app.data.drive.whole
+import com.hushos.app.data.drive.RowUnread
+import com.hushos.app.data.drive.SealedParts
+import com.hushos.app.data.drive.Sealed
 import com.hushos.app.data.platform.Problems
 import android.content.Context
 import android.graphics.Bitmap
@@ -320,7 +326,7 @@ class Recents(items: List<Opened>, limit: Int, keep: (Opened) -> Boolean, parent
  * still describes the newer upload; the envelope is what the file is now.
  */
 /* Its place among names is worked out here, off the main thread, so a list or a search of thousands sorts as it is drawn. */
-internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray) = Opened(node, metadata, sealedSize(node, key)).also(com.hushos.app.data.drive.NameOrder::place)
+internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray) = Opened(node.light(), metadata, sealedSize(node, key)).also(com.hushos.app.data.drive.NameOrder::place)
 
 /* The current version's size from its own envelope, or null when it doesn't open with this key. */
 internal fun sealedSize(node: NodeView, key: ByteArray): Long? {
@@ -1883,7 +1889,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         refuseFamilyWrite(source.node.workspaceId)
         refuseFamilyWrite(workspaceOf(parentId))
         val checked = trust ?: trustForWrite()
-        val prior = Prior.of(source.node, checked)
+        val prior = Prior.of(inFull(source).node, checked)
         if (source.isFolder) {
             val made = createFolder(parentId, name ?: source.name, prior, source.metadata.attributes)
             val listed = list(source.id)
@@ -2076,10 +2082,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     fun copyPriors(): (Opened) -> Prior {
         val trust by lazy { trustForWrite() }
-        return { source -> if (isFamilyWorkspace(source.node.workspaceId)) movePrior(source) else Prior.of(source.node, trust) }
+        return { source -> if (isFamilyWorkspace(source.node.workspaceId)) movePrior(source) else Prior.of(inFull(source).node, trust) }
     }
 
-    private fun movePrior(source: Opened): Prior {
+    private fun movePrior(moved: Opened): Prior {
+        val source = inFull(moved)
         val ws = source.node.workspaceId
         if (!isFamilyWorkspace(ws)) return Prior.of(source.node, trustForWrite())
         val metadata = familyPrior(FamilySync.metadataRecord(source.node), ws)
@@ -2752,7 +2759,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * `replace` (a listing's own rows): a row of this drive or a share served differently from the one held, and not older,
      * is opened afresh and kept in its place once it opened; until then, and if it can't be opened, the held one stays.
      */
-    fun open(node: NodeView, replace: Boolean = false, writeEpoch: Long? = null): Opened {
+    fun open(served: NodeView, replace: Boolean = false, writeEpoch: Long? = null): Opened {
+        var node = served
         checkSuite(node.envelopeSuite)
         val family = isFamilyWorkspace(node.workspaceId)
         nodes.row(node.workspaceId, node.id)?.let { held ->
@@ -2764,11 +2772,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val trusted = !family || nodes.viaLedger(node.workspaceId, node.id)
             if (trusted && (sameRecords(held.node, node) || node.olderThan(held.node))) return held
             if (!family && !replace) return held
+            // Its envelopes, where only the mirror has them: what is held stays when they can't be read back (RowUnread).
+            node = node.whole()
             if (family) {
                 nodes.forget(node.workspaceId, node.id)
                 nodes.dropKey(node.workspaceId, node.id)
             }
         }
+        node = node.whole()
         // One id, one workspace on this phone where a family is involved: a family row whose id another workspace's row
         // holds (a personal file, a share), or a row of another workspace whose id a family row holds, is refused, so no
         // lookup or list keyed by node id can mix a family's item with another's (a server serving colliding ids).
@@ -2886,7 +2897,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * opens straight after (before a listing or the feed brings the full row again).
      */
     private fun NodeView.keepingVersionOf(held: Opened): NodeView =
-        if (currentVersion != null || kind != "file") this else copy(currentVersion = held.node.currentVersion)
+        if (currentVersion != null || kind != "file") this else copy(currentVersion = held.node.versionInFull())
 
     internal fun adoptWritten(node: NodeView, key: ByteArray, metadata: NodeMetadata, workspaceId: String, nodeId: String): Opened {
         checkWritten(node, workspaceId, nodeId)
@@ -3065,7 +3076,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
         // Whatever reads it: a row from before a save here names what the save replaced.
         if (version == null && SavedHere.behind(item.node)) throw Refused("Couldn’t open", "It changed meanwhile. Try again.")
-        val current = item.node.currentVersion
+        val current = if (version != null) item.node.currentVersion else inFull(item, content = true).node.currentVersion
         val id = version?.id ?: current?.id ?: throw NotFound("This file has no content yet.")
         val objectId = version?.objectId ?: current!!.objectId
         val envelope = version?.contentKeyEnvelope ?: current!!.contentKeyEnvelope
@@ -3426,9 +3437,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
             .put("keyEnvelope", keyEnvelope).put("metadataVersion", 1).put("metadataEnvelope", metadataEnvelope).put("metadataSignature", signature)
             .put("currentVersion", JSONObject.NULL).put("trashedAt", JSONObject.NULL).put("envelopeSuite", ENVELOPE_SUITE)
             .put("prevKeyEnvelope", JSONObject.NULL).put("prevKeyEpoch", JSONObject.NULL).put("prevParentKeyEpoch", JSONObject.NULL)
-        return served.copy(parentId = parent.id, kind = "folder", keyEpoch = epoch, parentKeyEpoch = parent.node.keyEpoch, keyEnvelope = keyEnvelope,
-            metadataVersion = 1uL, metadataEnvelope = metadataEnvelope, currentVersion = null, trashedAt = null, rawJson = raw.toString(),
-            envelopeSuite = ENVELOPE_SUITE, metadataSignature = signature)
+        return served.copy(parentId = parent.id, kind = "folder", keyEpoch = epoch, parentKeyEpoch = parent.node.keyEpoch,
+            metadataVersion = 1uL, currentVersion = null, trashedAt = null, envelopeSuite = ENVELOPE_SUITE,
+            sealed = Sealed(SealedParts(raw.toString(), keyEnvelope, metadataEnvelope, signature, served.previousKey)))
     }
 
     fun rename(id: String, name: String): Opened = writing {
@@ -3553,6 +3564,22 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return seq.takeIf { rowKey(node)?.contentEquals(key) == true }
     }
 
+    /*
+     * `item` with its envelopes in it, for what is made or opened from it: read back from the mirror, or where that can't be
+     * done, as the server has it now (`readAgain`). By then it may be another row: refused as the server refuses a write then,
+     * and for its content alone (`content`) only when that is another version's. Never refused as gone.
+     */
+    private fun inFull(item: Opened, content: Boolean = false): Opened {
+        try { return if (item.node.sealed.atHand) item else item.copy(node = item.node.whole()) } catch (_: RowUnread) { }
+        val now = readAgain(item)?.let { it.copy(node = it.node.whole()) } ?: throw RowUnread()
+        fun NodeView.stands() = if (content) listOf(keyEpoch, currentVersion?.id) else listOf(keyEpoch, currentVersion?.id, metadataVersion, parentId)
+        if (now.node.stands() == item.node.stands()) return now
+        throw if (content) Refused("Couldn’t open", "It changed meanwhile. Try again.") else ApiError(409, "This item changed. Refresh and try again.", "stale")
+    }
+
+    /* Null where its envelopes can't be read back just now, which says nothing of them. */
+    private fun Opened.wholeOrNull(): NodeView? = try { node.whole() } catch (_: RowUnread) { null }
+
     /* The key this very row's envelope opens to; null where that can't be told here. In a family folder, the ledger's, while it is this row's. */
     private fun rowKey(node: NodeView): ByteArray? = runCatching {
         val ws = node.workspaceId
@@ -3578,7 +3605,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* `item`'s record sealed again as `metadata`, as a rename sends it, or a new version's completion. */
-    private fun sealedName(item: Opened, metadata: NodeMetadata, key: ByteArray, family: Boolean): DriveApi.CompletedName {
+    private fun sealedName(named: Opened, metadata: NodeMetadata, key: ByteArray, family: Boolean): DriveApi.CompletedName {
+        val item = inFull(named)
         val next = item.node.metadataVersion + 1uL
         // The type, size and date are carried over into the re-signed record: signed as it checked, never vouched for blind;
         // in a family folder as its member list judges it.
@@ -3589,7 +3617,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* A node's key wrapped under a new parent's; both in one workspace, or the envelope would name the wrong one. */
-    private fun rewrap(item: Opened, parent: Opened): DriveApi.Rewrapped {
+    private fun rewrap(moved: Opened, into: Opened): DriveApi.Rewrapped {
+        val (item, parent) = inFull(moved) to inFull(into)
         // The key this row's own envelope holds, under another folder: the same key, and said so. Otherwise neither is.
         // In a family folder that is the key the ledger wraps, below.
         val held = if (isFamilyWorkspace(item.node.workspaceId)) areaLedger.nodeKey(item.node.workspaceId, item.id)?.key else nodes.key(item)
@@ -3631,7 +3660,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             val listed = resolve(id)
             val into = resolve(parentId)
             // Refused here, before anything went (rewrap): a key change running on this phone, which the feed knows nothing of.
-            val sent = listOf(listed, into).all { opensUnder(it.node, nodes.key(it) ?: ByteArray(0)) }
+            val sent = listOf(listed, into).all { row -> row.wholeOrNull()?.let { opensUnder(it, nodes.key(row) ?: ByteArray(0)) } != false }
             for (folder in setOfNotNull(parentId, listed.node.parentId)) list(folder, ws, fresh = true)
             // Nothing in either folder says why: it went somewhere else meanwhile, and the feed says where.
             if (sent && nodes.row(ws, id)?.node?.changeSeq == listed.node.changeSeq && nodes.row(ws, parentId)?.node?.keyEpoch == into.node.keyEpoch) readAgain(listed)
@@ -3682,7 +3711,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         if (!family) nodes.key(parent) ?: throw ApiError(500, "Open the containing folder first.")
         val newName = typedName(name ?: source.name)
         val checked = if (family) null else trust ?: trustForWrite()
-        val prior = if (checked != null) Prior.of(source.node, checked) else movePrior(source)
+        val prior = if (checked != null) Prior.of(inFull(source).node, checked) else movePrior(source)
         if (source.isFolder) {
             val made = createFolder(parent.id, newName, prior, source.metadata.attributes, copyWithin = family)
             val listed = list(source.id, source.node.workspaceId.takeIf { family })
@@ -4181,7 +4210,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // unverified name is re-sealed rather than vouched for, and nothing is uploaded when the check can't run. In a
         // family folder as its member list judges it.
         // A tool's new version (`result`) keeps the name it has: it isn't refused for want of whom to trust.
-        val keptName = if (result) null else replacing?.let { if (family) familyPrior(FamilySync.metadataRecord(it.node), ws) else replacedNamePrior(it) }
+        val keptName = if (result) null else replacing?.let(::inFull)?.let { if (family) familyPrior(FamilySync.metadataRecord(it.node), ws) else replacedNamePrior(it) }
         val size = plain.size.toULong()
         val modified = Instant.ofEpochMilli(plain.modified).toString()
         val madeVersion = IdField.VERSION.mint(ws)
@@ -4228,7 +4257,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 val removed = takesOut(photo, replacing)
                 landingName = try {
                     // Not over a record this key doesn't open, whose name would be lost.
-                    if (!opens(replacing.node, nodeKey)) throw ApiError(409, "This item changed. Refresh and try again.", "stale")
+                    if (!opens(inFull(replacing).node, nodeKey)) throw ApiError(409, "This item changed. Refresh and try again.", "stale")
                     LandingName(sealedName(replacing, now, nodeKey, family), now)
                 } catch (error: Exception) {
                     // What the person took out of the photo would stay in the record: nothing is sent. Any other version goes
@@ -4490,7 +4519,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 try { list(node.parentId ?: ws, ws, fresh = true) } catch (error: Exception) { error.rethrowIfCancelled(); if (closed) throw error }
                 val served = nodes.row(ws, nodeId) ?: return Opened(node, final)
                 if (!ours(served.node)) return served.also { SavedHere.note(it.node); foldersChanged(listOf(it.node.parentId)) }
-                node = served.node
+                node = served.wholeOrNull() ?: served.node
                 key = if (isFamilyWorkspace(ws)) writableKey(served) else nodes.key(served) ?: throw ApiError(500, "Node not opened")
             }
             val next = node.metadataVersion + 1uL

@@ -28,6 +28,7 @@ import com.hushos.app.data.drive.sync
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.trust.SharedLoad
 import com.hushos.app.data.trust.TrustState
+import com.hushos.app.data.drive.whole
 import com.hushos.app.data.trust.providerSummary
 import java.io.File
 import java.io.FileNotFoundException
@@ -168,7 +169,10 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         return current.after(result)
     }
 
-    private fun summaryOf(item: Opened, trust: TrustState): String? = providerSummary(item.node, trust)
+    /* Each row's label, their envelopes read back in one go; one that couldn't be says that it couldn't be checked. */
+    private fun addRows(cursor: MatrixCursor, items: List<Opened>, vault: Vault, trust: TrustState = trustFor(vault)) = items.chunked(500).forEach { part ->
+        part.zip(part.map { it.node }.whole()) { item, whole -> addRow(cursor, item, vault, providerSummary(whole ?: item.node, trust)) }
+    }
 
     private val rootColumns = arrayOf(Root.COLUMN_ROOT_ID, Root.COLUMN_FLAGS, Root.COLUMN_ICON, Root.COLUMN_TITLE, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_SUMMARY)
     private val documentColumns = arrayOf(
@@ -251,7 +255,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.lowercase()) ?: "application/octet-stream"
     }
 
-    private fun addRow(cursor: MatrixCursor, item: Opened, vault: Vault, trust: TrustState = trustFor(vault)) {
+    private fun addRow(cursor: MatrixCursor, item: Opened, vault: Vault, summary: String?) {
         var flags = Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME or Document.FLAG_SUPPORTS_MOVE
         if (item.isFolder) flags = flags or Document.FLAG_DIR_SUPPORTS_CREATE
         else {
@@ -268,7 +272,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             .add(Document.COLUMN_FLAGS, flags)
             .add(Document.COLUMN_SIZE, pending?.first ?: item.size)
             // The same verdict the app's rows show, so a planted file is not passed off as clean in a picker.
-            .add(Document.COLUMN_SUMMARY, if (item.id == vault.rootId) null else summaryOf(item, trust))
+            .add(Document.COLUMN_SUMMARY, if (item.id == vault.rootId) null else summary)
     }
 
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor = guarded {
@@ -286,7 +290,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         }
         val id = nodeId(documentId, vault)
         val item = if (id == vault.rootId) { vault.listChildren(id); vault.item(id)!! } else vault.resolve(id)
-        addRow(cursor, item, vault)
+        addRows(cursor, listOf(item), vault)
         cursor
     }
 
@@ -303,7 +307,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             return@guarded cursor
         }
         val trust = trustFor(vault)
-        for (child in vault.listChildren(nodeId(parentDocumentId, vault))) addRow(cursor, child, vault, trust)
+        addRows(cursor, vault.listChildren(nodeId(parentDocumentId, vault)), vault, trust)
         cursor.setNotificationUri(context!!.contentResolver, DocumentsContract.buildChildDocumentsUri(authority, parentDocumentId))
         listedAt = android.os.SystemClock.elapsedRealtime()
         pulls.request(parentDocumentId)
@@ -396,7 +400,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         val trust = trustFor(vault)
         // Files only: DocumentsUI's Recent drops folders from what a provider returns (its RecentsLoader
         // rejects the directory type), so a folder standing in for what it holds would hide its files.
-        for (item in vault.recents(64) { !it.isFolder }.rows) addRow(cursor, item, vault, trust)
+        addRows(cursor, vault.recents(64) { !it.isFolder }.rows, vault, trust)
         cursor
     }
 

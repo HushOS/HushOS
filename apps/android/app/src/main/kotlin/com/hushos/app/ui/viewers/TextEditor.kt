@@ -1213,7 +1213,8 @@ fun EditorMarks(model: DriveViewModel, state: DriveState, row: Opened, contentUn
     }
     val unjudged = family && model.families.verdict(row) == null
     LaunchedEffect(row.node, unjudged) { if (unjudged) model.families.judge(listOf(row)) }
-    val saved = remember(row.node, state.trust) { com.hushos.app.data.trust.savedLineOf(row.node, state.trust) }
+    val whole = model.inFull(row)
+    val saved = remember(whole, state.trust) { whole?.let { com.hushos.app.data.trust.savedLineOf(it, state.trust) } }
     // Who sent it through a link, as they typed it, says that already.
     val line = row.sentBy?.line ?: saved
     if (!model.marked(row, state) && line == null && !contentUnknown) return
