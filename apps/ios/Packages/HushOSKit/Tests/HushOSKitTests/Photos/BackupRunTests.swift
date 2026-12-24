@@ -24,14 +24,19 @@ extension OnFakeDrive {
         var broken: Set<String> = []
         var reads = 0
         var era: String { "library-1" }
-        var exact: Bool { true }
+        var exact = true
+        /* Whether its so-manieth reading breaks in the middle, the first being 1. */
+        var tears: (Int) -> Bool = { _ in false }
+        var whileRead: () async throws -> Void = {}
         func whole() async -> Bool { true }
         func mark(of photo: PhotoRef) async -> String? { photos[photo.id] == nil ? nil : "1" }
         func read(_ photo: PhotoRef, into take: @escaping @Sendable (Data) throws -> Void) async throws {
             if broken.contains(photo.id) { throw URLError(.notConnectedToInternet) }
             guard let bytes = photos[photo.id]?.bytes else { throw NoSuchPhoto() }
             reads += 1
-            try take(bytes)
+            let torn = tears(reads)
+            try await whileRead()
+            try take(torn ? bytes.prefix(bytes.count / 2) : bytes)
         }
         /* `day`: when it was taken, the newest having the highest. */
         func take(_ id: String, _ bytes: Data, _ day: Int) { photos[id] = (bytes, day) }
@@ -58,20 +63,28 @@ extension OnFakeDrive {
         var loses = false
         /* The first sent is 1. */
         var losesOnly: Set<Int> = []
+        /* Those it can't send now. */
+        var stuck: Set<String> = []
+        private(set) var sessions: Set<String> = []
+        var whileAsked: () -> Void = {}
         var whileGiven: () -> Void = {}
         var whileSending: () throws -> Void = {}
 
         init(_ api: DriveAPI) { self.api = api }
         deinit { try? FileManager.default.removeItem(at: root) }
 
-        func directory(for uploadId: String) -> URL { root.appendingPathComponent(uploadId) }
-        func carry(_ uploadId: String, in space: String, urls: [Int: String], mobileData: Bool) async throws {
+        func directory(for uploadId: String) -> URL {
+            whileAsked()
+            return root.appendingPathComponent(uploadId)
+        }
+        func carry(_ uploadId: String, in space: String, urls: [Int: String], mobileData: Bool, for session: String) async throws {
             whileGiven()
             try Task.checkCancellation()
             lock.withLock {
                 given.append((uploadId, urls))
                 states[uploadId] = .going
                 overMobile.insert(mobileData)
+                sessions.insert(session)
                 most = max(most, given.count)
             }
         }
@@ -87,7 +100,7 @@ extension OnFakeDrive {
         /* Sends up to so many. */
         func goesOn(_ count: Int = 50) async throws {
             for _ in 0 ..< count {
-                guard let next = lock.withLock({ given.isEmpty ? nil : given.removeFirst() }) else { return }
+                guard let next = lock.withLock({ given.firstIndex { !stuck.contains($0.id) }.map { given.remove(at: $0) } }) else { return }
                 try whileSending()
                 var etags: [String] = []
                 for part in next.urls.keys.sorted() {
@@ -116,8 +129,9 @@ extension OnFakeDrive {
         private(set) var vault: Vault!
         private var seq = 100
         var down = false
-        private let began = Date(timeIntervalSince1970: 1_800_000_000)
+        private var began = Date(timeIntervalSince1970: 1_800_000_000)
         private lazy var clock = began
+        func later(days: Double) { (began, clock) = (clock + days * 86_400, clock + days * 86_400) }
 
         var server: FakeDrive { account.feed.drive }
         var place: BackupPlace { BackupPlace(space: server.workspace, folder: server.a) }
@@ -219,7 +233,7 @@ extension OnFakeDrive {
         #expect(ran.ends == .through)
         #expect(ran.standing(.inHushOS) == Set((1 ... 60).map(String.init)))
         #expect(try await here.there() == (1 ... 60).reversed().map(String.init))
-        #expect(here.system.overMobile == [false])
+        #expect(here.system.overMobile == [false] && here.system.sessions == [here.vault.api.session.tag])
         let (reads, sent) = (here.gallery.reads, here.system.sent)
         try await here.launch()
         #expect(try await here.run().standing(.inHushOS).count == 60)
@@ -525,6 +539,244 @@ extension OnFakeDrive {
         here.routes.instead = { _, _ in nil }
         #expect(try await here.run(at: other).standing(.inHushOS) == ["1", "2"])
         #expect(try await here.there().isEmpty && here.routes.held.isEmpty)
+    }
+
+    /*
+     * The person turns backup off, or chooses another folder, while photos are read or sent. Fails if one still turns up in the
+     * folder, is begun, or holds room there.
+     */
+    @Test(arguments: [false, true]) func aRunEndsWithTheChoiceOfItsFolder(another: Bool) async throws {
+        let here = try await Here()
+        defer { here.done() }
+        let place = here.place, now = another ? [BackupPlace(space: place.space, folder: here.server.b)] : []
+        for day in 1 ... 3 { here.gallery.take("\(day)", "photo \(day)", day) }
+        let ran = try await here.run(rest: {
+            try await here.system.goesOn()
+            let saved = try await here.vault.chooseBackup(name: "Phone") { $0 = now }
+            #expect(saved == .saved)
+        })
+        #expect(ran.ends == .notChosen)
+        #expect(try await here.there().isEmpty && here.routes.held.isEmpty)
+        #expect(await here.system.carried().isEmpty)
+        #expect(try here.mirror().photosWaiting().isEmpty)
+        #expect(try await here.vault.chooseBackup(name: "Phone") { $0 = [place] } == .saved)
+        let begun = here.server.begins.count
+        here.gallery.whileRead = {
+            here.gallery.whileRead = {}
+            let saved = try await here.vault.chooseBackup(name: "Phone") { $0 = now }
+            #expect(saved == .saved)
+        }
+        #expect(try await here.run().ends == .notChosen)
+        #expect(here.server.begins.count == begun, "begun for a folder nobody chose")
+    }
+
+    /* A sign-out while a long video is sealed. Fails if the system is still given it, and sends it for an account that isn't there. */
+    @Test func whatIsSealedAsTheSessionEndsIsNotGivenAway() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        here.system.whileAsked = { here.vault.close() }
+        await #expect(throws: SessionOver.self) { try await here.run() }
+        #expect(here.system.sessions.isEmpty)
+    }
+
+    /*
+     * A photo changes as it is copied to be sent, or its last bytes don't come. Fails if half of it counts as backed up, or if
+     * the whole one never goes.
+     */
+    @Test func onlyTheBytesThatWereComparedGoUp() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        here.gallery.tears = { $0.isMultiple(of: 2) }
+        let ran = try await here.run()
+        #expect(ran.ends == .through && ran.standing(.waits) == ["1"])
+        #expect(here.server.begins.isEmpty)
+        here.gallery.tears = { _ in false }
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(try await here.there() == ["1"])
+    }
+
+    /* The copy isn't what it was by the time it is sealed. Fails if what was begun for it holds room for days, or if the photo is given up. */
+    @Test func aCopyThatChangedIsBegunAnew() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        here.system.whileAsked = {
+            here.system.whileAsked = {}
+            let root = AppGroup.temporary
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] {
+                let copy = root.appendingPathComponent("\(name)/1")
+                if (try? Data(contentsOf: copy)) == Data("a photo".utf8) { try? Data("b photo".utf8).write(to: copy) }
+            }
+        }
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
+        #expect(here.server.begins.count == 2 && here.routes.held.isEmpty)
+        #expect(try await here.there() == ["1"])
+    }
+
+    /* Fails if one line of what waits that can't be read keeps every photo from HushOS for good. */
+    @Test func aLineThatCantBeReadStopsNothing() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        // The list's own key comes with its first photo.
+        here.gallery.take("1", "a photo", 1)
+        _ = try await here.run()
+        #expect(try here.mirror().exec("INSERT INTO photos_waiting VALUES ('44444444-0000-4000-8000-000000000001', '{')"))
+        here.gallery.take("2", "another", 2)
+        #expect(try await here.run().standing(.inHushOS) == ["1", "2"])
+        #expect(try here.mirror().photosWaiting().isEmpty)
+    }
+
+    /*
+     * A photo may be one of two files: reading the first broke off three times, so it waits for a night on power, and of the
+     * second HushOS has no bytes. Fails if the second counts as progress at every look, for the run then never ends.
+     */
+    @Test func aFileWithoutBytesIsAskedForOnce() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        defer { PhotoFinderTests.Store.instead = nil }
+        var versions: [String] = []
+        for name in ["a", "b"] {
+            let url = AppGroup.temporary.appendingPathComponent(UUID().uuidString)
+            try Data("photo \(name)".utf8).write(to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let up = try await here.vault.upload(fileURL: url, name: "\(name).HEIC", mime: "image/heic", in: here.server.a, replacing: nil)
+            try here.server.says(up.id, [:])
+            here.changed(up.id)
+            versions.append(try #require(here.server.nodes[up.id]?.currentVersion?.id))
+        }
+        // The list begins with its first run.
+        _ = try await here.run()
+        try here.mirror().setPhotoBroken(versions[0], 3, gate: here.vault.copyGate(familyWorkspace: nil))
+        PhotoFinderTests.Store.instead = (404, 0)
+        here.gallery.take("1", "photo 1", 1)
+        nonisolated(unsafe) var looks = 0
+        // Of its own, since a test that is cancelled counts as passed.
+        let ran = Task {
+            try await here.run(newer: {
+                looks += 1
+                if looks > 20 { withUnsafeCurrentTask { $0?.cancel() } }
+                return false
+            })
+        }
+        #expect(try await ran.value.standing(.compares) == ["1"])
+    }
+
+    /* The phone refuses to write down the second of three that were begun. Fails if the third holds room that nobody knows of. */
+    @Test func aBatchThatCantBeWrittenDownHoldsNoRoom() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        for day in 1 ... 3 { here.gallery.take("\(day)", "photo \(day)", day) }
+        #expect(try here.mirror().exec("CREATE TRIGGER refuses BEFORE INSERT ON photos_waiting WHEN (SELECT count(*) FROM photos_waiting) > 0 BEGIN SELECT RAISE(FAIL, 'full'); END"))
+        await #expect(throws: (any Error).self) { try await here.run() }
+        #expect(here.server.begins.count == 3 && here.routes.held.isEmpty)
+        #expect(try here.mirror().exec("DROP TRIGGER refuses"))
+        #expect(try await here.run().standing(.inHushOS).count == 3)
+    }
+
+    /* The Wi-Fi goes, and nobody answers any more. Fails if each of fifty photos is asked about and waits out its time, or if one holds room for good. */
+    @Test func oneQuestionWithoutAnAnswerIsEnough() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        for day in 1 ... 5 { here.gallery.take("\(day)", "photo \(day)", day) }
+        here.system.whileGiven = { here.phone.state.costly = true }
+        nonisolated(unsafe) var asked = 0
+        here.routes.instead = { step, _ in
+            guard step == "abort" else { return nil }
+            asked += 1
+            return (503, ["message": "Down."])
+        }
+        #expect(try await here.run().ends == .held(.costly))
+        #expect(asked == 1)
+        here.routes.instead = { _, _ in nil }
+        (here.system.whileGiven, here.phone.state.costly) = ({}, false)
+        #expect(try await here.run().standing(.inHushOS).count == 5)
+        #expect(here.routes.held.isEmpty)
+    }
+
+    /* The system lost one, and nobody answers as it is let go of. Fails if the run waits for it without end, or gives its photo up. */
+    @Test func oneThatNobodyLetsGoOfIsNotWaitedFor() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        for day in 1 ... 3 { here.gallery.take("\(day)", "photo \(day)", day) }
+        here.system.losesOnly = [1]
+        here.routes.instead = { step, _ in step == "abort" ? (503, ["message": "Down."]) : nil }
+        let ran = try await here.run()
+        #expect(ran.ends == .through && ran.standing(.inHushOS) == ["1", "2", "3"])
+        #expect(try await here.there().count == 3)
+        here.routes.instead = { _, _ in nil }
+        _ = try await here.run()
+        #expect(here.routes.held.isEmpty)
+    }
+
+    /* The phone backs up to two folders, and what is on its way to the other one is stuck. Fails if this folder's run waits for it. */
+    @Test func aRunWaitsOnlyForItsOwnFolder() async throws {
+        let here = try await Here()
+        let (place, other) = (here.place, BackupPlace(space: here.server.workspace, folder: here.server.b))
+        #expect(try await here.vault.chooseBackup(name: "Phone") { $0 = [place, other] } == .saved)
+        here.gallery.take("1", "a photo", 1)
+        await #expect(throws: CancellationError.self) { try await here.run(at: other, rest: { throw CancellationError() }) }
+        here.system.stuck = Set(await here.system.carried().keys)
+        #expect(here.system.stuck.count == 1)
+        let ran = try await here.run()
+        #expect(ran.ends == .through && ran.standing(.inHushOS) == ["1"])
+        here.system.stuck = []
+        #expect(try await here.run(at: other).standing(.inHushOS) == ["1"])
+        here.done()
+    }
+
+    /* Copies left behind when the app is stopped are cleared by their name at its next start. Fails if a run's have another. */
+    @Test func copiesHaveANameThatIsCleared() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        for day in 1 ... 2 { here.gallery.take("\(day)", "photo \(day)", day) }
+        nonisolated(unsafe) var seen: Set<String> = []
+        here.gallery.whileRead = {
+            let root = AppGroup.temporary
+            for name in try FileManager.default.contentsOfDirectory(atPath: root.path) where FileManager.default.fileExists(atPath: root.appendingPathComponent("\(name)/1").path) { seen.insert(name) }
+        }
+        _ = try await here.run()
+        let left = seen.filter { name in !TemporaryCopies.alwaysPrefixes.contains { name.hasPrefix($0) } }
+        #expect(!seen.isEmpty && left.isEmpty)
+    }
+
+    /*
+     * A picked folder's photo is edited and keeps its size and date. Fails if that is never found out, if the phone reads every
+     * photo of the folder at each run or on its battery, if it begins anew each time the charger is pulled, or if an edit that
+     * was found and couldn't be sent waits for another month.
+     */
+    @Test func onceAMonthEveryPhotoIsReadAgain() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.exact = false
+        func files() -> Int { here.server.nodes.values.count { $0.parentId == here.server.a && $0.currentVersion != nil } }
+        func reads() async throws -> Int {
+            let before = here.gallery.reads
+            _ = try await here.run()
+            return here.gallery.reads - before
+        }
+        for day in 1 ... 60 { here.gallery.take(day < 10 ? "0\(day)" : "\(day)", "photo \(day)", day) }
+        #expect(try await here.run().standing(.inHushOS).count == 60)
+        let sent = files()
+        here.gallery.take("55", "EDITED55", 55)
+        here.phone.charging = true
+        #expect(try await reads() == 0)
+        here.later(days: 31)
+        here.phone.charging = false
+        #expect(try await reads() == 0)
+        here.phone.charging = true
+        here.gallery.whileRead = { here.phone.charging = false }
+        #expect(try await reads() == 50, "the charger is pulled")
+        here.gallery.whileRead = {}
+        here.phone.charging = true
+        here.system.loses = true
+        #expect(try await reads() < 20, "goes on where it was")
+        #expect(files() == sent)
+        here.system.loses = false
+        _ = try await here.run()
+        #expect(files() == sent + 1, "the edit is a file of its own")
+        #expect(try await reads() == 0)
     }
 }
 }

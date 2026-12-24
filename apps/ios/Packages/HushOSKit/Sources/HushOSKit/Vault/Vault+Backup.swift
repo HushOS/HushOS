@@ -27,7 +27,7 @@ extension Vault {
         guard unsure else { return first }
         try await Task.sleep(for: backupRest)
         let second = try await lookAtBackup(spots)
-        return BackupCheck(decisions: second.decisions, question: second.question, restartedBy: first.restartedBy ?? second.restartedBy)
+        return BackupCheck(decisions: second.decisions, question: second.question, restartedBy: first.restartedBy ?? second.restartedBy, chosen: second.chosen)
     }
 
     private func lookAtBackup(_ asked: [BackupSpot]) async throws -> BackupCheck {
@@ -71,7 +71,8 @@ extension Vault {
             let named = seen
             _ = try? await writeBackup { _ in named }
         }
-        return BackupCheck(decisions: decisions, question: folders.isEmpty ? nil : BackupQuestion(folders: folders, asked: shown, first: met), restartedBy: restartedBy)
+        return BackupCheck(decisions: decisions, question: folders.isEmpty ? nil : BackupQuestion(folders: folders, asked: shown, first: met), restartedBy: restartedBy,
+                           chosen: backupEntry(in: reading)?.to ?? kept.to.map(\.core))
     }
 
     /*

@@ -158,7 +158,7 @@ pub struct PhotoCompared {
 /// // They are: the list takes them, and nothing is read at the next look.
 /// let there = CopySaid { state: "there".into(), placed: true };
 /// assert_eq!(photo_answered(1, vec![there]), PhotoAnswer::Kept { copy: 0 });
-/// let list = photo_landed(compared.list.unwrap(), compared.place_only, true, Some(sent.clone()));
+/// let list = photo_landed(compared.list.unwrap(), compared.place_only, Some(sent.clone()));
 /// assert_eq!(photo_look(Some(list), mark, true, false), PhotoStep::Leave);
 /// // They aren't: it goes up as the edit it is, beside what was sent.
 /// let gone = CopySaid { state: "gone".into(), placed: false };
@@ -225,28 +225,19 @@ fn owe(owed: &mut Vec<PhotoOwed>, sent: &PhotoSent) {
     }
 }
 
-/// The list once the photo is in HushOS, sent or found there. `as_read`: with the bytes it was compared by. If
-/// it changed on its way nobody knows what is there: the next look reads it again.
+/// The list once the photo is in HushOS, sent or found there, with the very bytes it was compared by.
 /// `place_only`: as it was compared; that the marks are equal says nothing here, for a picked folder's stays through an edit.
 /// `listed`: the row as it is now, and it alone says what is owed: since the photo was compared, what was sent
 /// before may have been found lost, or be back.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn photo_landed(
-    list: PhotoSent,
-    place_only: bool,
-    as_read: bool,
-    listed: Option<PhotoSent>,
-) -> PhotoSent {
+pub fn photo_landed(list: PhotoSent, place_only: bool, listed: Option<PhotoSent>) -> PhotoSent {
     let mut owed = list.owed;
     if let Some(was) = listed {
         owed = was.owed.clone();
         // The photo itself is there now, where only its copy without the place was.
-        if !(as_read && place_only) {
+        if !place_only {
             owe(&mut owed, &was);
         }
-    }
-    if !as_read {
-        return PhotoSent { fingerprint: None, owed, ..list };
     }
     owed.retain(|owed| Some(&owed.fingerprint) != list.fingerprint.as_ref());
     PhotoSent { owed, ..list }

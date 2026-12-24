@@ -336,7 +336,10 @@ extension OnFakeDrive {
         let parts = here.folder.appendingPathComponent("parts")
         let sealing = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await here.vault.sealBackup(begun, into: parts)
+            do { return try await here.vault.sealBackup(begun, into: parts) } catch {
+                #expect(await here.vault.dropBackup(begun.upload))
+                throw error
+            }
         }
         await #expect(throws: CancellationError.self) { try await sealing.value }
         #expect(here.routes.held.isEmpty)
@@ -418,14 +421,14 @@ extension OnFakeDrive {
         #expect(try await here.begin([here.photo("one")]).map(Self.why) == [.again])
     }
 
-    /* The photo is edited as it goes up. Fails if what the record says isn't what is sent, or if room is held for it. */
-    @Test func aPhotoThatChangesOnTheWayIsLetGoOf() async throws {
+    /* The photo is edited as it goes up. Fails if other bytes are sent than its record speaks of. */
+    @Test func aPhotoThatChangesOnTheWayIsNotSealed() async throws {
         let here = try await Here()
         let photo = try here.photo("as it was")
         let begun = try await here.begin([photo])[0]
         try Data("as it is!".utf8).write(to: photo.url)
         await #expect(throws: SourceChanged.self) { try await here.send(begun) }
-        #expect(here.routes.held.isEmpty && here.server.begins.count == 1)
+        #expect(here.server.begins.count == 1 && here.server.stored.isEmpty)
     }
 
     /*

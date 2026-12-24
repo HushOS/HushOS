@@ -71,6 +71,8 @@ public struct BackupCheck: Sendable {
     public let question: BackupQuestion?
     /* Another device started the record again, once: its name, empty where the record has none. */
     public let restartedBy: String?
+    /* The folders this phone backs up to, as the same look saw them (`Vault.backupPlaces`). */
+    public let chosen: [BackupPlace]
 }
 
 public enum BackupSaved: Equatable, Sendable {

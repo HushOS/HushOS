@@ -153,7 +153,7 @@ class PhotoFinderTest {
     }
     private fun back(step: PhotoStep, photo: PhotoRef = one, at: PhotoTarget = place): Copy {
         val goes = goes(step, look(photo, at))
-        return send(goes).also { finder(at).landed(goes, it, asRead = true) }
+        return send(goes).also { finder(at).landed(goes, it) }
     }
     private fun files() = server.children(camera).size
     private fun list() = PhotoList(context, vault.mirror, server.userId)
@@ -189,7 +189,7 @@ class PhotoFinderTest {
         val both = finder().find(listOf(one, two))
         assertEquals(PhotoFound.Waits(two), both[1])
         val goes = goes(PhotoStep.SEND, both[0])
-        finder().landed(goes, send(goes), asRead = true)
+        finder().landed(goes, send(goes))
         assertEquals(PhotoFound.Settled(two), look(two))
         assertEquals(1, files())
     }
@@ -343,6 +343,13 @@ class PhotoFinderTest {
         may = { true }
         assertEquals(PhotoFound.Compares(one), look())
         assertEquals(3, fetched())
+        val finder = finder()
+        finder.find(listOf(one))
+        val reads = phone.reads
+        finder.find(listOf(one))
+        assertEquals("nothing says that it changed", reads, phone.reads)
+        finder.find(listOf(one), compareAll = true)
+        assertEquals("read all the same when every photo is", reads + 1, phone.reads)
         phone.take("2", other, "7")
         val there = server.file(camera, "VID_2.MOV", other.toByteArray())
         assertEquals(PhotoFound.Settled(PhotoRef("2")), look(PhotoRef("2")))
@@ -400,14 +407,6 @@ class PhotoFinderTest {
         assertEquals(PhotoFound.Settled(PhotoRef("5")), look(PhotoRef("5")))
         phone.take("6", "c|home", "7")
         goes(PhotoStep.SEND, look(PhotoRef("6")))
-        // Changed on its way: the file has other bytes than the photo was decided by, and nobody may say it has those.
-        phone.take("9", "f|home", "7")
-        val decided = goes(PhotoStep.SEND, look(PhotoRef("9")))
-        phone.take("9", "g|home", "8")
-        val other = send(decided).also { finder().landed(decided, it, asRead = false) }
-        codedBefore(other.id, "g|home")
-        phone.take("10", "f|home", "7")
-        goes(PhotoStep.SEND, look(PhotoRef("10")))
     }
 
     /*
@@ -680,12 +679,6 @@ class PhotoFinderTest {
         phone.whileReading = {}
         phone.take("2", "b2|home", "7")
         goes(PhotoStep.EDITED, look(two))
-        // Changed on its way up: nobody knows what went, so the mark alone doesn't make it backed up.
-        val goes = goes(PhotoStep.EDITED, look())
-        finder().landed(goes, send(goes), asRead = false)
-        val reads = phone.reads
-        look()
-        assertEquals(reads + 1, phone.reads)
     }
 
     /* The library starts over and its marks begin again: an edit has the mark the photo was sent with. Fails if it is passed over. */
@@ -708,7 +701,7 @@ class PhotoFinderTest {
         // It began again while that one was on its way up: its mark is an old one too.
         phone.era = "library-4"
         assertEquals(PhotoFound.Gone(PhotoRef("9")), look(PhotoRef("9")))
-        finder().landed(goes, send(goes), asRead = true)
+        finder().landed(goes, send(goes))
         phone.take("1", "c|home", "7")
         goes(PhotoStep.EDITED, look())
         // Or in the middle of a look.
@@ -882,7 +875,7 @@ class PhotoFinderTest {
         refuses = null
         assertEquals(1, month())
         assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 1), finder().lost())
-        goes(PhotoStep.SEND, look()).let { goes -> finder().landed(goes, copy, asRead = true) }
+        goes(PhotoStep.SEND, look()).let { goes -> finder().landed(goes, copy) }
         assertEquals(emptyMap<PhotoLoss, Int>(), finder().lost())
         // The phone has it no longer: it may exist nowhere, and that is said.
         phone.bytes.clear()
@@ -912,7 +905,7 @@ class PhotoFinderTest {
         val edit = goes(PhotoStep.EDITED, look())
         said[original.id] = "missing" to true
         assertEquals(1, month())
-        finder().landed(edit, send(edit), asRead = true)
+        finder().landed(edit, send(edit))
         assertEquals(PhotoFound.Settled(one), look())
         assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 1), finder().lost())
         phone.take("1", "c|home", "9")
@@ -920,7 +913,7 @@ class PhotoFinderTest {
         assertEquals(mapOf(PhotoLoss.NOT_BACKED_UP to 1), finder().lost())
         phone.take("1", "a|home", "10")
         val undone = goes(PhotoStep.EDITED, look())
-        finder().landed(undone, send(undone), asRead = true)
+        finder().landed(undone, send(undone))
         assertEquals(emptyMap<PhotoLoss, Int>(), finder().lost())
     }
 
@@ -987,7 +980,7 @@ class PhotoFinderTest {
     fun theListSaysNothingWithoutItsKeyAndGoesWithTheAccount() {
         phone.take("1", "a|home", "7")
         val goes = goes(PhotoStep.SEND, look())
-        finder().landed(goes, send(goes), asRead = true)
+        finder().landed(goes, send(goes))
         fun disk() = context.getDatabasePath("mirror.db").parentFile!!.listFiles()!!.filter { it.name.startsWith("mirror.db") }.joinToString("") { String(it.readBytes(), Charsets.ISO_8859_1) }
         assertTrue("the list is there", row() != null)
         assertFalse(goes.fingerprint in disk())

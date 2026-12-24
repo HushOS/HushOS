@@ -73,10 +73,10 @@ sealed interface PhotoFound {
     data class Gone(override val photo: PhotoRef) : PhotoFound
     /*
      * It goes up as a file of its own, whatever `step` says (Send or Edited): backup never writes over, moves or deletes what is in
-     * HushOS. `era`: the library's when it was read.
+     * HushOS. `size`: of the bytes that have the fingerprint. `era`: the library's when it was read.
      */
     data class Goes(
-        override val photo: PhotoRef, val step: PhotoStep, val fingerprint: String, internal val compared: PhotoCompared, internal val era: String,
+        override val photo: PhotoRef, val step: PhotoStep, val fingerprint: String, val size: Long, internal val compared: PhotoCompared, internal val era: String,
     ) : PhotoFound
 }
 
@@ -105,7 +105,10 @@ class PhotoFinder internal constructor(
     /* Fingerprints of files already opened here, by version and value, NONE where the record doesn't say. In memory alone. */
     private val prints = HashMap<Pair<String, String?>, String>()
 
-    /* How many files of HushOS this finder has read to their end, and whether its last look had no answer from there. */
+    /* Files HushOS has no bytes of, by its own word: not asked for again by this finder. */
+    private val empty = HashSet<String>()
+
+    /* How many files of HushOS this finder has settled by reading them, each once, and whether its last look had no answer from there. */
     internal var compared = 0
         private set
     internal var unheard = false
@@ -139,7 +142,10 @@ class PhotoFinder internal constructor(
                 PhotoStep.LEAVE -> found[photo] = PhotoFound.Settled(photo)
                 PhotoStep.HIDDEN -> found[photo] = PhotoFound.Hidden(photo)
                 else -> try {
-                    val reading = begun(photo, whole, era) ?: read(photo, whole, check)
+                    val reading = (if (compareAll) null else begun(photo, whole, era)) ?: read(photo, whole, check)
+                    // An edit under the mark the photo was sent with: without it the next look finds the edit too, if this one can't send it.
+                    if (compareAll && listed != null && !listed.sent.blanked && listed.sent.fingerprint != reading.read.fingerprint)
+                        list.change(place, photo, era) { row -> row?.takeIf { it.copy == listed.copy }?.let { it.copy(sent = it.sent.copy(mark = null)) } }
                     // It changed while it was read. Its mark goes now, whatever becomes of this look: the library may come back to it.
                     if (reading.read.before != reading.read.after) found[photo] = settle(photo, listed, reading, photoCompare(listed?.sent, reading.read, false), era)
                     else read += Triple(photo, listed, reading)
@@ -195,8 +201,9 @@ class PhotoFinder internal constructor(
             try {
                 for (file in undecided[photo].orEmpty()) {
                     if (decided(copies)) break
+                    if (file.node.currentVersion!!.id in empty) continue
                     // It broke off too often. The others go on: one of them may be the photo.
-                    if (!reads.prints.containsKey(file.node.currentVersion!!.id) && !again(list.broken(file.node.currentVersion.id))) { left = true; continue }
+                    if (!reads.prints.containsKey(file.node.currentVersion.id) && !again(list.broken(file.node.currentVersion.id))) { left = true; continue }
                     sameBytes(file, reading, reads, check)?.let(copies::add)
                 }
                 if (left && !decided(copies)) throw Unread()
@@ -249,13 +256,13 @@ class PhotoFinder internal constructor(
 
     /* The copy that was found stands for the photo from now on. What the month's question found meanwhile is in the row as it is now. */
     private fun keep(look: Look, copy: Copy, compared: PhotoCompared, era: String, deleted: Boolean): PhotoFound {
-        list.change(place, look.photo, era) { row -> inHushOS(compared, true, row, copy, deleted) }
+        list.change(place, look.photo, era) { row -> inHushOS(compared, row, copy, deleted) }
         holds(copy, look.reading.fingerprint)
         return PhotoFound.Settled(look.photo)
     }
 
-    private fun inHushOS(compared: PhotoCompared, asRead: Boolean, row: ListedPhoto?, copy: Copy, deleted: Boolean = false): ListedPhoto {
-        val sent = photoLanded(compared.list!!, compared.placeOnly, asRead, row?.sent)
+    private fun inHushOS(compared: PhotoCompared, row: ListedPhoto?, copy: Copy, deleted: Boolean = false): ListedPhoto {
+        val sent = photoLanded(compared.list!!, compared.placeOnly, row?.sent)
         // Only in the Trash: where others can change things nobody knows who put it there, so it is said at once as the month's question would.
         return ListedPhoto(if (deleted) photoChecked(sent, "trashed", null, place.open)!! else sent, copy, now(), place.open)
     }
@@ -271,17 +278,14 @@ class PhotoFinder internal constructor(
             PhotoStep.SAME, PhotoStep.LEAVE -> { kept(); PhotoFound.Settled(photo) }
             PhotoStep.HIDDEN -> { kept(); PhotoFound.Hidden(photo) }
             PhotoStep.READ, PhotoStep.ASK -> { kept(); PhotoFound.Waits(photo) }
-            PhotoStep.SEND, PhotoStep.EDITED -> PhotoFound.Goes(photo, compared.step, reading.fingerprint, compared, era)
+            PhotoStep.SEND, PhotoStep.EDITED -> PhotoFound.Goes(photo, compared.step, reading.fingerprint, reading.size, compared, era)
         }
     }
 
-    /*
-     * `goes` is in HushOS as `copy`. `asRead`: the bytes sent were those it was decided by; if the photo changed on its way
-     * nobody knows them, and the next look reads it again.
-     */
-    fun landed(goes: PhotoFound.Goes, copy: Copy, asRead: Boolean) {
-        list.change(place, goes.photo, goes.era) { row -> inHushOS(goes.compared, asRead, row, copy) }
-        if (asRead) holds(copy, goes.fingerprint)
+    /* `goes` is in HushOS as `copy`, with the very bytes that have its fingerprint. */
+    fun landed(goes: PhotoFound.Goes, copy: Copy) {
+        list.change(place, goes.photo, goes.era) { row -> inHushOS(goes.compared, row, copy) }
+        holds(copy, goes.fingerprint)
     }
 
     /*
@@ -453,7 +457,7 @@ class PhotoFinder internal constructor(
                 // and those behind it never.
                 error is CoreException -> return NONE.also { list.keepRead(copy.versionId, it) }
                 // The server's own word, or its store's, that there are no bytes.
-                error is NotFound && error.said || error is ApiError && error.status in listOf(404, 409) -> return NONE
+                error is NotFound && error.said || error is ApiError && error.status in listOf(404, 409) -> return NONE.also { empty += copy.versionId }
                 // Anything else says nothing of the copy: no network, half an answer, a phone that is full, a family that was closed.
                 else -> throw NoAnswer()
             }
@@ -590,4 +594,4 @@ private class Reads(private val answers: (Set<Copy>) -> Map<Copy, CopySaid>) {
 private val ATTRIBUTE by lazy { photoAttribute() }
 /* No fingerprint: of a file whose record doesn't say what its bytes are, and of one that can't be read whole. */
 private const val NONE = ""
-private const val MONTH_MS = 30L * 24 * 60 * 60_000
+internal const val MONTH_MS = 30L * 24 * 60 * 60_000

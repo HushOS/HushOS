@@ -58,7 +58,7 @@ class Backup internal constructor(private val vault: Vault) {
         if (first.decisions.values.none { it == BackupDecision.Ask || it == BackupDecision.Wait(BackupState.AGAIN) }) return first
         rest()
         val second = look(spots)
-        return BackupCheck(second.decisions, second.question, first.restartedBy ?: second.restartedBy)
+        return BackupCheck(second.decisions, second.question, first.restartedBy ?: second.restartedBy, second.chosen)
     }
 
     private fun look(wanted: List<BackupSpot>): BackupCheck {
@@ -101,7 +101,7 @@ class Backup internal constructor(private val vault: Vault) {
         }
         // Not worth failing over: the next look names them again.
         if (seen.isNotEmpty()) try { write { seen } } catch (error: Exception) { error.rethrowIfCancelled() }
-        return BackupCheck(decisions, folders.takeIf { it.isNotEmpty() }?.let { BackupQuestion(it, shown, met) }, restartedBy)
+        return BackupCheck(decisions, folders.takeIf { it.isNotEmpty() }?.let { BackupQuestion(it, shown, met) }, restartedBy, entry(reading)?.to ?: kept.to)
     }
 
     /*

@@ -228,21 +228,16 @@ extension Vault {
     }
 
     /*
-     * Seals one's bytes into `directory`, a `part-N` each, and answers with every part's address. Whatever stops it, the upload is
-     * let go of; a photo that changed since it was begun as well (SourceChanged).
+     * Seals one's bytes into `directory`, a `part-N` each, and answers with every part's address. Whatever stops it, the caller
+     * lets go of the upload (`dropBackup`): also a photo that changed since it was begun (SourceChanged).
      */
     func sealBackup(_ photo: BackupBegun.Ready, into directory: URL) async throws -> BackupUpload {
         var upload = photo.upload
-        do {
-            // It has all it needs in hand, and would go on for a session that is over.
-            try standing()
-            upload.urls = try await sealParts(of: photo.file.url, fingerprint: photo.fingerprint, as: photo.content, chunks: photo.chunks, thumbnail: photo.file.thumbnail,
-                                              into: directory, uploadId: upload.id, urls: upload.urls)
-            return upload
-        } catch {
-            await dropBackup(upload)
-            throw error
-        }
+        upload.urls = try await sealParts(of: photo.file.url, fingerprint: photo.fingerprint, as: photo.content, chunks: photo.chunks, thumbnail: photo.file.thumbnail,
+                                          into: directory, uploadId: upload.id, urls: upload.urls)
+        // A long video takes its time, and the server isn't asked for a thing: the session may have ended meanwhile.
+        try standing()
+        return upload
     }
 
     /*

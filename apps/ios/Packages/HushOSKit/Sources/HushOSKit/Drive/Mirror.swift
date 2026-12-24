@@ -232,13 +232,19 @@ final class Mirror: AccountDatabase {
     }
 
     /* What waits for its end (`WaitingBackup`), as it was put. */
-    func photosWaiting() throws -> [String] { try photos("SELECT record FROM photos_waiting ORDER BY rowid", bind: []) { text($0, 0) } }
+    func photosWaiting() throws -> [(upload: String, record: String)] { try photos("SELECT upload_id, record FROM photos_waiting ORDER BY rowid", bind: []) { (text($0, 0), text($0, 1)) } }
     func putPhotoWaiting(_ uploadId: String, _ record: String, gate: FamilyCopyGate) throws {
         // Written over in its place, so that the oldest stays the first.
         try keepingPhotos(gate) { run("INSERT INTO photos_waiting (upload_id, record) VALUES (?, ?) ON CONFLICT (upload_id) DO UPDATE SET record = excluded.record", bind: [uploadId, record]) }
     }
     func photoWaited(_ uploadId: String, gate: FamilyCopyGate) throws {
         try keepingPhotos(gate) { run("DELETE FROM photos_waiting WHERE upload_id = ?", bind: [uploadId]) }
+    }
+
+    /* How far the month's reading of a place's photos is, as `PhotoList` puts it. */
+    func photosReading(at place: PhotoTarget) throws -> String? { try photoState("reading \(place.space) \(place.folder)") }
+    func putPhotosReading(_ value: String, at place: PhotoTarget, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { says("reading \(place.space) \(place.folder)", value) }
     }
 
     /* How many readings of this version from HushOS were begun and never came to their end. */

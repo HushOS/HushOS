@@ -15,6 +15,7 @@ import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import org.json.JSONException
 import org.json.JSONObject
 
 /* A file in HushOS at the version this phone knows. */
@@ -171,13 +172,24 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
      * is. While one is here no start of the app lets go of its upload (Reservations.settleAll).
      */
     fun waiting(): List<BackupSent> = mirror.photosRead { db ->
-        db.rawQuery("SELECT record FROM photos_waiting ORDER BY rowid", null).use { rows -> generateSequence { if (rows.moveToNext()) BackupSent.from(JSONObject(rows.getString(0))) else null }.toList() }
+        db.rawQuery("SELECT upload_id, record FROM photos_waiting ORDER BY rowid", null).use { rows -> generateSequence { if (rows.moveToNext()) rows.getString(0) to rows.getString(1) else null }.toList() }
+    }.mapNotNull { (upload, record) ->
+        // One that can't be read can't be finished either, and must not stop the others: the server lets go of it by itself.
+        try { BackupSent.from(JSONObject(record)) } catch (_: JSONException) { null.also { waited(upload) } }
     }
     fun wait(photo: BackupSent) = mirror.photoRows { db ->
         db.insertWithOnConflict("photos_waiting", null, ContentValues().apply { put("upload_id", photo.uploadId); put("record", photo.record().toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
         Unit
     }
     fun waited(uploadId: String) = mirror.photoRows { db -> db.delete("photos_waiting", "upload_id = ?", arrayOf(uploadId)); Unit }
+
+    /*
+     * The month's reading of every photo of a place whose library's marks prove little: when the last one ended, and how far one
+     * that has begun is.
+     */
+    fun reading(place: PhotoTarget): Pair<Long, String?>? = mirror.photosRead { said(it, reads(place)) }?.split(" ", limit = 2)?.let { it[0].toLong() to it.getOrNull(1) }
+    fun keepReading(place: PhotoTarget, ended: Long, upTo: String?) = mirror.photoRows { say(it, reads(place), listOfNotNull("$ended", upTo).joinToString(" ")) }
+    private fun reads(place: PhotoTarget) = "reading ${place.space.lowercase()} ${place.folder.lowercase()}"
 
     private fun said(db: SQLiteDatabase, name: String): String? =
         db.rawQuery("SELECT value FROM photos_state WHERE name = ?", arrayOf(name)).use { if (it.moveToFirst()) it.getString(0) else null }

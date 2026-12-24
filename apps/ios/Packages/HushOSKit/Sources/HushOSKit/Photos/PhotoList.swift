@@ -82,11 +82,30 @@ struct PhotoList {
     }
 
     /* Those begun and not finished yet, oldest first. */
-    func waiting() throws -> [WaitingBackup] { try mirror.photosWaiting().map { try JSONDecoder().decode(WaitingBackup.self, from: Data($0.utf8)) } }
+    func waiting() throws -> [WaitingBackup] {
+        try mirror.photosWaiting().compactMap { upload, record in
+            if let one = try? JSONDecoder().decode(WaitingBackup.self, from: Data(record.utf8)) { return one }
+            // Without it nothing can finish that one, and it must not stop the others: the server lets go of it by itself.
+            try waited(upload)
+            return nil
+        }
+    }
     func wait(_ photo: WaitingBackup) throws {
         try mirror.putPhotoWaiting(photo.upload.id, String(decoding: JSONEncoder().encode(photo), as: UTF8.self), gate: gate)
     }
     func waited(_ uploadId: String) throws { try mirror.photoWaited(uploadId, gate: gate) }
+
+    /*
+     * The month's reading of every photo of a place whose library's marks prove little: when the last one ended, and how far one
+     * that has begun is.
+     */
+    func reading(at place: PhotoTarget) throws -> (ended: Date, upTo: String?)? {
+        guard let said = try mirror.photosReading(at: place)?.split(separator: " ", maxSplits: 1), let ended = said.first.flatMap({ Double($0) }) else { return nil }
+        return (Date(timeIntervalSince1970: ended), said.count > 1 ? String(said[1]) : nil)
+    }
+    func keepReading(at place: PhotoTarget, ended: Date, upTo: String?) throws {
+        try mirror.putPhotosReading(["\(ended.timeIntervalSince1970)", upTo].compactMap(\.self).joined(separator: " "), at: place, gate: gate)
+    }
 
     /* A fingerprint as this phone keeps and compares it. */
     func keyed(_ fingerprint: String) -> String {

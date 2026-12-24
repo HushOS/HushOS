@@ -175,7 +175,7 @@ extension OnFakeDrive {
         func back(_ step: PhotoStep, _ photo: PhotoRef = one) async throws -> PhotoCopy {
             let going = try goes(step, try await look(photo))
             let copy = try await send(going)
-            try await finder().landed(going, as: copy, asRead: true)
+            try await finder().landed(going, as: copy)
             return copy
         }
         func changed(_ id: String) { seq += 1; feed.show(id, at: seq) }
@@ -244,7 +244,7 @@ extension OnFakeDrive {
         let both = try await here.finder().find([Self.one, two])
         #expect(both[1] == .waits(two))
         let going = try here.goes(.send, both[0])
-        try await here.finder().landed(going, as: try await here.send(going), asRead: true)
+        try await here.finder().landed(going, as: try await here.send(going))
         #expect(try await here.look(two) == .settled(two))
         #expect(here.files == 1)
     }
@@ -433,16 +433,6 @@ extension OnFakeDrive {
         #expect(try await here.look(five) == .settled(five))
         here.phone.take("6", "c|home", "7")
         _ = try here.goes(.send, try await here.look(six))
-        // Changed on its way: the file has other bytes than the photo was decided by, and nobody may say it has those.
-        let nine = PhotoRef(id: "9"), ten = PhotoRef(id: "10")
-        here.phone.take("9", "f|home", "7")
-        let decided = try here.goes(.send, try await here.look(nine))
-        here.phone.take("9", "g|home", "8")
-        let other = try await here.send(decided)
-        try await here.finder().landed(decided, as: other, asRead: false)
-        try await codedBefore(other.id, "g|home")
-        here.phone.take("10", "f|home", "7")
-        _ = try here.goes(.send, try await here.look(ten))
     }
 
     /*
@@ -516,6 +506,13 @@ extension OnFakeDrive {
         here.may = { true }
         #expect(try await here.look() == .compares(Self.one))
         #expect(Store.fetched == before + 3)
+        let finder = try await here.finder()
+        _ = try await finder.find([Self.one])
+        let reads = here.phone.reads
+        _ = try await finder.find([Self.one])
+        #expect(here.phone.reads == reads, "nothing says that it changed")
+        _ = try await finder.find([Self.one], compareAll: true)
+        #expect(here.phone.reads == reads + 1, "read all the same when every photo is")
         here.phone.take("2", other, "7")
         let second = try await here.send(Data(other.utf8))
         try here.says(second.id, [:])
@@ -753,12 +750,6 @@ extension OnFakeDrive {
         here.phone.whileReading = {}
         here.phone.take("2", "b2|home", "7")
         _ = try here.goes(.edited, try await here.look(two))
-        // Changed on its way up: nobody knows what went, so the mark alone doesn't make it backed up.
-        let going = try here.goes(.edited, try await here.look())
-        try await here.finder().landed(going, as: try await here.send(going), asRead: false)
-        let reads = here.phone.reads
-        _ = try await here.look()
-        #expect(here.phone.reads == reads + 1)
     }
 
     /* The library starts over and its marks begin again: an edit has the mark the photo was sent with. Fails if it is passed over. */
@@ -781,7 +772,7 @@ extension OnFakeDrive {
         // It began again while that one was on its way up: its mark is an old one too.
         here.phone.era = "library-4"
         #expect(try await here.look(PhotoRef(id: "9")) == .gone(PhotoRef(id: "9")))
-        try await here.finder().landed(going, as: try await here.send(going), asRead: true)
+        try await here.finder().landed(going, as: try await here.send(going))
         here.phone.take("1", "c|home", "7")
         _ = try here.goes(.edited, try await here.look())
         // Or in the middle of a look.
@@ -977,7 +968,7 @@ extension OnFakeDrive {
         let going = try here.goes(.send, found)
         let copy = try await here.send(going)
         TemporaryCopies.endAccount(here.epoch)
-        await #expect(throws: (any Error).self) { try await finder.landed(going, as: copy, asRead: true) }
+        await #expect(throws: (any Error).self) { try await finder.landed(going, as: copy) }
         #expect(try await here.row() == nil)
     }
 
@@ -999,7 +990,7 @@ extension OnFakeDrive {
         #expect(try await here.month() == 1)
         #expect(try await here.finder().lost() == [.notBackedUp: 1])
         let again = try here.goes(.send, try await here.look())
-        try await here.finder().landed(again, as: copy, asRead: true)
+        try await here.finder().landed(again, as: copy)
         #expect(try await here.finder().lost() == [:])
         // The phone has it no longer: it may exist nowhere, and that is said.
         here.phone.bytes = [:]
@@ -1029,7 +1020,7 @@ extension OnFakeDrive {
         let edit = try here.goes(.edited, try await here.look())
         here.said[original.id] = ("missing", true)
         #expect(try await here.month() == 1)
-        try await here.finder().landed(edit, as: try await here.send(edit), asRead: true)
+        try await here.finder().landed(edit, as: try await here.send(edit))
         #expect(try await here.look() == .settled(Self.one))
         #expect(try await here.finder().lost() == [.notBackedUp: 1])
         here.phone.take("1", "c|home", "9")
@@ -1037,7 +1028,7 @@ extension OnFakeDrive {
         #expect(try await here.finder().lost() == [.notBackedUp: 1])
         here.phone.take("1", "a|home", "10")
         let undone = try here.goes(.edited, try await here.look())
-        try await here.finder().landed(undone, as: try await here.send(undone), asRead: true)
+        try await here.finder().landed(undone, as: try await here.send(undone))
         #expect(try await here.finder().lost() == [:])
     }
 
@@ -1088,7 +1079,7 @@ extension OnFakeDrive {
         let here = try await Here()
         here.phone.take("1", "a|home", "7")
         let going = try here.goes(.send, try await here.look())
-        try await here.finder().landed(going, as: try await here.send(going), asRead: true)
+        try await here.finder().landed(going, as: try await here.send(going))
         #expect(try await here.row() != nil, "the list is there")
         for name in ["", "-wal"] {
             let disk = (try? Data(contentsOf: URL(fileURLWithPath: here.file.path + name))) ?? Data()

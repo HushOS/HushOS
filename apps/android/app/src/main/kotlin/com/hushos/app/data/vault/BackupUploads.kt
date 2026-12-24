@@ -62,8 +62,8 @@ import org.json.JSONObject
  * Every photo goes up as a new file. Nothing here can replace, move or delete one.
  */
 
-/* One photo to send. */
-internal class BackupFile(val plain: Plain, val name: String, val mime: String?, val thumbnail: ByteArray? = null)
+/* One photo to send. `fingerprint`: what the caller found its bytes to be, for when they can't be read once more here. */
+internal class BackupFile(val plain: Plain, val name: String, val mime: String?, val thumbnail: ByteArray? = null, val fingerprint: String? = null)
 
 /*
  * A photo whose bytes are all at the server: what finishes it, also on another day. `print`: its fingerprint as the phone's list
@@ -88,7 +88,7 @@ internal sealed interface BackupBegun {
     class Ready internal constructor(
         internal val file: BackupFile, internal val space: String, internal val folder: String, internal val copy: Copy, internal val upload: UploadBegun,
         internal val content: Content, internal val layout: ContentLayout,
-        /* The hash of the bytes its record speaks of; null where they couldn't be read ahead. */
+        /* The hash of its bytes; null where nobody could read them ahead. */
         val fingerprint: String?,
         internal val sealed: String,
     ) : BackupBegun
@@ -222,7 +222,7 @@ private fun Vault.sealPhoto(file: BackupFile, parent: Opened, keyEpoch: ULong, f
     body.putId(version).putId(stored).put("contentNonce", base64urlEncode(content.nonce))
         .put("contentSuite", content.suite.toInt()).put("chunkCount", layout.chunkCount.toLong()).put("ciphertextSize", layout.ciphertextSize.toString())
         .getJSONObject("node").put("existing", false)
-    return Sealing(parent.id.lowercase(), node.id, version.id, body, content, layout, photo.fingerprint, kept)
+    return Sealing(parent.id.lowercase(), node.id, version.id, body, content, layout, photo.fingerprint ?: file.fingerprint, kept)
 }
 
 private fun Vault.waitingPlace(ws: String, versionId: String) = WaitingPlace(api.session.userId, ws, versionId)
@@ -250,9 +250,9 @@ private fun Vault.sealFile(photo: WaitingPhoto, node: ScopedId, versionId: Strin
 /*
  * Sends one's bytes, and has it on the phone's list of those to finish from then on (`keptBackups`). `before`: asked before each
  * part, and throws to stop (`backupHeld`: the phone may leave its Wi-Fi halfway). Whatever stops it, the upload is let go of; a
- * photo that changed since it was begun as well (SourceChanged).
+ * photo that changed since it was begun as well (SourceChanged). `letGo`: how, for a caller that asks no more once nobody answers.
  */
-internal fun Vault.sendBackup(photo: BackupBegun.Ready, before: () -> Unit = {}, progress: (Float) -> Unit = {}): BackupSent = try {
+internal fun Vault.sendBackup(photo: BackupBegun.Ready, before: () -> Unit = {}, letGo: (BackupBegun.Ready) -> Unit = { dropBackup(it) }, progress: (Float) -> Unit = {}): BackupSent = try {
     val etags = sendParts(photo.file.plain, photo.fingerprint, photo.space, photo.upload, photo.layout, photo.content, photo.file.thumbnail, before, progress)
     val list = waitingPhotos()
     BackupSent(photo.upload.uploadId, photo.space, photo.folder, photo.copy, (0 until etags.length()).map { etags.getJSONObject(it).getString("etag") },
@@ -263,7 +263,7 @@ internal fun Vault.sendBackup(photo: BackupBegun.Ready, before: () -> Unit = {},
         Reservations.idle(it.uploadId)
     }
 } catch (error: Exception) {
-    dropBackup(photo)
+    letGo(photo)
     throw error
 }
 
@@ -272,13 +272,14 @@ private fun Vault.waitingPhotos() = PhotoList(context, mirror, api.session.userI
 /* The photos whose bytes are all at the server, of every folder and every run before. */
 internal fun Vault.keptBackups(): List<BackupSent> = waitingPhotos().waiting()
 
-internal fun Vault.dropBackup(photo: BackupBegun.Ready) = letGo(photo.upload.uploadId, photo.space, photo.copy)
+/* Whether the server let go of it. Without `ask` it is only left on the record of uploads to let go of, for the next start to ask. */
+internal fun Vault.dropBackup(photo: BackupBegun.Ready, ask: Boolean = true): Boolean = letGo(photo.upload.uploadId, photo.space, photo.copy, ask)
 /*
  * One that was kept, for good: the person chose another folder, or it goes from its beginning. It is back on the record of uploads
  * to let go of before it leaves the photos' list, so that the next start asks again when no answer came to this. Where the disk
  * refuses that, it stays on the list until an answer comes.
  */
-internal fun Vault.dropBackup(photo: BackupSent) {
+internal fun Vault.dropBackup(photo: BackupSent, ask: Boolean = true): Boolean {
     val back = try {
         val now = Reservations.now()
         Reservations.reserved(context, photo.uploadId, photo.space, "", now, now + KEPT_MS, ledgerGeneration)
@@ -288,16 +289,18 @@ internal fun Vault.dropBackup(photo: BackupSent) {
     } catch (_: IOException) {
         false
     }
-    if (letGo(photo.uploadId, photo.space, photo.copy) || back) waitingPhotos().waited(photo.uploadId)
+    val gone = letGo(photo.uploadId, photo.space, photo.copy, ask)
+    if (gone || back) waitingPhotos().waited(photo.uploadId)
+    return gone
 }
 
 /* How long the server keeps one it refused (packages/db/src/drive.ts KEPT_UPLOAD_HOURS), and none is open for longer. */
 private const val KEPT_MS = 72 * 60 * 60 * 1000L
 
 /* Whether the server's answer settled it. */
-private fun Vault.letGo(uploadId: String, ws: String, copy: Copy): Boolean {
+private fun Vault.letGo(uploadId: String, ws: String, copy: Copy, ask: Boolean): Boolean {
     try {
-        return abortReserved(uploadId, ws)
+        return ask && abortReserved(uploadId, ws)
     } finally {
         Reservations.idle(uploadId)
         if (isFamilyWorkspace(ws)) areaLedger.forgetNodeKey(ws, copy.id)
