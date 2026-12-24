@@ -6439,21 +6439,35 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         fetchToOpen(tapped, version)?.let { com.hushos.app.ui.openWith(from, it, this) }
     }
 
-    /* Open in another app, from the viewer. `kept`: the copy its page shows, opened from On this phone. */
-    suspend fun openFromViewer(from: Context, item: Opened, kept: com.hushos.app.ui.viewers.KeptCopy?) = withItsScreen {
+    /*
+     * Open in another app, from the viewer. `kept`: the copy its page shows, opened from On this phone. It ends with that viewer:
+     * closed by going elsewhere, its question goes too, and no other viewer is closed for it.
+     */
+    suspend fun openFromViewer(from: Context, item: Opened, kept: com.hushos.app.ui.viewers.KeptCopy?) {
+        val viewer = state.value.viewing?.token ?: return
+        withItsScreen(viewer) { handOverFrom(from, item, kept) }
+    }
+
+    private suspend fun handOverFrom(from: Context, item: Opened, kept: com.hushos.app.ui.viewers.KeptCopy?) {
         val way = com.hushos.app.ui.sharing.RunAsk.Way.OPEN
-        val (uri, file) = if (kept != null) (handOn(kept.entry, way, kept.leaving) ?: return@withItsScreen) to kept.leaving
-        else downloadOpened(item, way = way)?.let { it.uri to it.file } ?: return@withItsScreen
-        // Out of the viewer first: with no app for the type, the notice offering Send a copy is drawn beneath it.
+        val (uri, file) = if (kept != null) (handOn(kept.entry, way, kept.leaving) ?: return) to kept.leaving
+        else downloadOpened(item, way = way)?.let { it.uri to it.file } ?: return
+        // Out of the viewer first: with no app for the type, the notice offering Send a copy is drawn beneath it. That ends this
+        // job too, so nothing after it may wait.
         closeViewer()
         com.hushos.app.ui.openElsewhere(from, uri, file, this)
     }
 
-    /* What a tap began ends with the screen it was tapped on; not while its question is up, which a turned or unfolded phone still shows. */
-    private suspend fun withItsScreen(work: suspend () -> Unit) {
-        val job = viewModelScope.launch { work() }
+    /*
+     * What a tap began ends with the screen it was tapped on; not while its own question is up, which a turned or unfolded phone still
+     * shows. `viewer`: the one it was tapped in, which it never outlives.
+     */
+    private suspend fun withItsScreen(viewer: Long? = null, work: suspend () -> Unit) {
+        val tap = com.hushos.app.ui.sharing.AddLinksModel.Tap()
+        val job = viewModelScope.launch(tap) { work() }
+        if (viewer != null) viewModelScope.launch { state.first { it.viewing?.token != viewer }; job.cancel() }.let { ends -> job.invokeOnCompletion { ends.cancel() } }
         try { job.join() } catch (gone: kotlinx.coroutines.CancellationException) {
-            if (addLinks.running == null) job.cancel()
+            if (!addLinks.asks(tap)) job.cancel()
             throw gone
         }
     }
