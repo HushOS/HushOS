@@ -1,0 +1,132 @@
+apps/android/AGENTS.md
+  h_f7ba60a6997566 926
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  h_f7ba60a6997566 20,30-31,1358-1375,1461,1491-1492,1494-1495,1622,1709
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/AreaIndex.kt
+  h_f7ba60a6997566 276,306,314
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Catalogue.kt
+  h_f7ba60a6997566 3,76-78,90-93,96-134,172,381-382,389,463,499-505,577-579,583-592
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  h_f7ba60a6997566 13,112,169-172,174,176-178,180-190,229-230,232-234,239-241,243-251,253-259,275
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/FamilyMirror.kt
+  h_f7ba60a6997566 20,105-112
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Mirror.kt
+  h_f7ba60a6997566 31,240-251,254,265
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/NodeCache.kt
+  h_f7ba60a6997566 62,151-153
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Sealed.kt
+  h_f7ba60a6997566 1-118
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/UploadBatches.kt
+  h_f7ba60a6997566 16-17,26,46-51,68
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySessions.kt
+  h_f7ba60a6997566 76,79-80,113-128
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  h_f7ba60a6997566 3-4,1052,1057,1261-1263,1272-1273
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyUploads.kt
+  h_f7ba60a6997566 11,133-134
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoFinder.kt
+  h_f7ba60a6997566 3-5,21,161,210-213,333-339,378-388,485,489
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/Compress.kt
+  h_f7ba60a6997566 136-137
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SaveRuns.kt
+  h_f7ba60a6997566 1806-1807
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Integrity.kt
+  h_f7ba60a6997566 139-140,144,168-171
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/BackupUploads.kt
+  h_f7ba60a6997566 10-11,33-34,38,41,49-50,69-72,74-75,77,82,93,104,182,218-233,236-239,242-243,259,309-310,321-325,330-382,389
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Batch.kt
+  h_f7ba60a6997566 3-5,60-78,193
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Kept.kt
+  h_f7ba60a6997566 3,597
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Rotation.kt
+  h_f7ba60a6997566 3,450-451
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  h_f7ba60a6997566 4-11,113,233-235,334,468-471,1916,2105-2106,2108,2110-2115,2118-2119,2167-2169,2182,2387,2395-2397,2399-2401,2406-2423,2448,2816-2817,2829-2830,2836,2920-2926,2960,3024,3140,3254-3265,3273-3277,3498-3500,3625-3663,3676-3678,3691-3692,3703-3704,3746,3755-3756,3798,4004-4005,4010,4299,4346,4608
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultFamilies.kt
+  h_f7ba60a6997566 3,62-64,830-831
+apps/android/app/src/main/kotlin/com/hushos/app/files/HushOSDocumentsProvider.kt
+  h_f7ba60a6997566 31,172-175,258,275,293,310,403
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  h_f7ba60a6997566 88,805,1193,1547,1664,3528-3544,3546-3548,3560-3564,3567-3574,3792,4172
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  h_f7ba60a6997566 851-852,866-867,888
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ReadBack.kt
+  h_f7ba60a6997566 1-79
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  h_f7ba60a6997566 108,752-753
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  h_f7ba60a6997566 540-541
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  h_f7ba60a6997566 86,782-783,1218-1219
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  h_f7ba60a6997566 1029-1032,1046-1083,1369
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/AreaIndexTest.kt
+  h_f7ba60a6997566 532-556
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/DeviceFirstTest.kt
+  h_f7ba60a6997566 849,937-964
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/KeptRowsTest.kt
+  h_f7ba60a6997566 1-345
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunTest.kt
+  h_f7ba60a6997566 2647
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/UploadWorkerTest.kt
+  h_f7ba60a6997566 18-19,143-201,240-264
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/BackupUploadsTest.kt
+  h_f7ba60a6997566 416,431-439,441,485-638,699-764
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/DamagedItemTest.kt
+  h_f7ba60a6997566 186-187,270-331
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/ResealTest.kt
+  h_f7ba60a6997566 94-95,116
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/SessionEndTest.kt
+  h_f7ba60a6997566 212-240
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/ReadBackTest.kt
+  h_f7ba60a6997566 1-79
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/WritesShownTest.kt
+  h_f7ba60a6997566 12,73-74,437-456
+apps/ios/AGENTS.md
+  h_f7ba60a6997566 501
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/UploadBatches.swift
+  h_f7ba60a6997566 13-14,27,32,87-92,100
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+BackupUploads.swift
+  h_f7ba60a6997566 21-25,29-31,33,58,79,158-159,164-165,192-210,213-217,220-221,258-260,264,271-272,292,300-308,319-379
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/BackupUploadsTests.swift
+  h_f7ba60a6997566 30,32,40-48,77-86,220-221,391,394,402,404-406,408,431-565,611,613,620-630
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/BatchRoutes.swift
+  h_f7ba60a6997566 7,19,27-30,54,94-97,108-127
+crates/hushos-core/src/drive.rs
+  h_f7ba60a6997566 9
+crates/hushos-core/src/drive/backup_send.rs
+  h_f7ba60a6997566 114-142
+crates/hushos-core/src/drive/backup_waiting.rs
+  h_f7ba60a6997566 1-189
+crates/hushos-core/src/lib.rs
+  h_f7ba60a6997566 41
+docs/drive-design.md
+  h_f7ba60a6997566 574
+docs/photos-design.md
+  h_f7ba60a6997566 353
+docs/self-hosting.md
+  h_f7ba60a6997566 2640-2645
+packages/db/drizzle/20261224051329_upload_begun_by_index/migration.sql
+  h_f7ba60a6997566 1-5
+packages/db/drizzle/20261224051329_upload_begun_by_index/snapshot.json
+  h_f7ba60a6997566 1-49
+packages/db/src/auth.delete-account.test.ts
+  h_f7ba60a6997566 35,260-358
+packages/db/src/auth.ts
+  h_f7ba60a6997566 32,1348,1380-1394
+packages/db/src/readiness.ts
+  h_f7ba60a6997566 14
+packages/db/src/schema/drive.ts
+  h_f7ba60a6997566 548-549,565-568
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fd6eb23351587ea4ab8c1dbd952653f9043cc75a",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
