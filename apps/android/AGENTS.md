@@ -233,7 +233,10 @@ The same four tabs as iOS: Home, Files, Shared and Settings.
 ### A version no longer served
 
 - A 426 (this version is below the server's minimum) is `Problems.OUTDATED`, from the drive, a family's read or what a write asked for first: Update and a button to Google Play, or to the releases on GitHub for a copy Play didn't install (`updatePage`; the keys differ). Never the session's end.
-- An upload that stopped for it keeps its file and its Retry.
+- Once the server itself says it serves this version no more (`AppUpdate`: asked without a session, kept with the session's encrypted preferences), `UpdateScreen` takes the tabs' place. Every menu then offers only what works on the phone (`FolderCapabilities.of(…, updateOwed)`).
+- An upload that stopped for it keeps its file and waits (`FailedTransfer.waits`): `TransferQueue.goOn` sends it once the version is served. By that mark, never by the row's words. One refused alone keeps its Retry.
+    - A job sent on from a row names it (`after:<row>`), and a queued copy has one row (`FailedTransfers.record`): however that job ends, its end is the copy's, and only the person sends it again (`passedOn`). One that broke off says nothing: where it was going is in the note beside its copy (`WaitingCopies.note`), or, for one 1.16.0 left without a note, said by the job it was sent on from. One cancelled whose copy is still here has a row to be removed (`cancelledHere`), never a sweep's new job.
+- The sign-out question counts what is nowhere else (`TransferQueue.unsent`), by what is on the disk. Sign out waits for the count; one that can't be read, a save's slot included, says files will be lost.
 - A key change refused for it stays owed, and is said until read at the stop and at the next start (`StopWords`, `KeysNeedUpdate`): `UPDATE_TO_FINISH`, since the app goes on otherwise. By the refusal, never by the item's name, which may not open here. Every other change owed is still asked.
 
 ### Items that don't open

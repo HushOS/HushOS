@@ -956,7 +956,10 @@ const partUrlsFields = {
 export const beginUploadResponse = t.Object({ upload, ...partUrlsFields });
 
 /* GET /drive/uploads/:id/parts. */
-export const partUrlsResponse = t.Object(partUrlsFields);
+export const partUrlsResponse = t.Object({
+    ...partUrlsFields,
+    uploadExpiresAt: t.Optional(t.String()),
+});
 
 /* GET /drive/uploads/:id: the upload and the parts the store holds (none unless it is open). */
 export const uploadStateResponse = t.Object({

@@ -61,6 +61,7 @@ class Sealed internal constructor(private val held: SealedParts?, private val fr
 
     internal fun keptBy(rows: KeptRows, workspaceId: String, id: String) = Sealed(held, rows, workspaceId, id, digest)
     internal fun light() = if (held == null || from == null) this else Sealed(null, from, workspaceId, id, digest)
+    internal fun of(workspaceId: String) = if (from == null) this else Sealed(held, from, workspaceId, id, known)
     internal fun source() = from.takeIf { held == null }
 
     override fun equals(other: Any?): Boolean = this === other || (other is Sealed && if (held != null && other.held != null) held == other.held else digest == other.digest)
@@ -68,7 +69,7 @@ class Sealed internal constructor(private val held: SealedParts?, private val fr
     override fun toString(): String = "Sealed(${digest.a.toULong().toString(16)}, ${if (held != null) "held" else "kept"})"
 }
 
-private fun NodeView.sealedAs(now: Sealed) = copy(sealed = now, currentVersion = currentVersion?.let { if (it.sealed == sealed) it.copy(sealed = now) else it })
+internal fun NodeView.sealedAs(now: Sealed) = copy(sealed = now, currentVersion = currentVersion?.let { if (it.sealed == sealed) it.copy(sealed = now) else it })
 
 /* As `rows` keeps it by now: only its digest stays here (`light`), until it is asked for. */
 fun NodeView.keptBy(rows: KeptRows): NodeView = sealedAs(sealed.keptBy(rows, workspaceId, id))

@@ -1308,7 +1308,8 @@ export type ThumbnailUrls = { urls: { versionId: string; url: string }[]; urlExp
 export type MoveOf = { workspaceId: string; nodeId: string; versionId: string; changeSeq?: number };
 
 export type PartUrl = { partNumber: number; length: number; url: string };
-export type PartUrls = { parts: PartUrl[]; urlExpiresAt: string };
+/* `uploadExpiresAt`: when the upload itself ends, with more of them only; a server from before it says nothing. */
+export type PartUrls = { parts: PartUrl[]; urlExpiresAt: string; uploadExpiresAt?: string };
 /* A file begun through a link that lets people add files. */
 export type SentFileBegun = PartUrls & { id: string; expiresAt: string };
 export type StoredPart = { partNumber: number; etag: string; size: number };

@@ -344,6 +344,172 @@ describe('beginning', () => {
         expect([...store.ttls]).toEqual([3600]);
     });
 
+    describe('a large file sent in lots', () => {
+        /* `id` as if it had been begun `ago` hours before now, with `left` hours to go. */
+        const age = (id: string, ago: number, left: number) =>
+            db.$client.query(
+                `update drive_uploads set created_at = now() - make_interval(mins => $2),
+                                          expires_at = now() + make_interval(mins => $3) where id = $1`,
+                [id, ago * 60, left * 60],
+            );
+        const row = async (id: string) => (await driveRepository.getUpload(owner.workspaceId, id))!;
+        const left = async (id: string) =>
+            Math.round(((await row(id)).expiresAt.getTime() - Date.now()) / HOUR);
+        const more = (id: string, by = owner) =>
+            server.uploadPartUrls(by.userId, owner.workspaceId, id, 1, 1);
+
+        test('has sixty hours again with each, and keeps its place', async () => {
+            const id = await sent();
+            await age(id, 50, 10);
+            const before = await storage();
+            const answer = await more(id);
+            expect(await left(id)).toBe(60);
+            expect(answer.uploadExpiresAt).toBe((await row(id)).expiresAt.toISOString());
+            expect(await storage()).toEqual(before);
+        });
+
+        test('ends seven days after it began, whatever is asked for', async () => {
+            const id = await sent();
+            await age(id, 6 * 24, 5);
+            await more(id);
+            await more(id);
+            expect(await left(id)).toBe(24);
+            await age(id, 7 * 24, 0);
+            await expect(more(id)).rejects.toMatchObject({ code: 'expired' });
+            await run();
+            expect(await driveRepository.getUpload(owner.workspaceId, id)).toBeNull();
+            expect((await storage()).reserved).toBe(0n);
+        });
+
+        test('nobody else keeps it open, though they may add to the folder', async () => {
+            const id = await sent();
+            await age(id, 50, 10);
+            await share(owner, year, sam, 'editor');
+            const { uploadExpiresAt } = await more(id, sam);
+            expect(await left(id)).toBe(10);
+            expect(uploadExpiresAt).toBe((await row(id)).expiresAt.toISOString());
+        });
+
+        test('one begun alone keeps its day', async () => {
+            const { upload } = await server.beginUpload(
+                owner.userId,
+                owner.workspaceId,
+                await uploadInput(owner, owner, year),
+            );
+            await age(upload.id, 20, 4);
+            await more(upload.id);
+            expect(await left(upload.id)).toBe(4);
+        });
+
+        test('one that ended meanwhile stays ended', async () => {
+            const longer = (id: string) =>
+                driveRepository.extendUpload(owner.workspaceId, id, owner.userId, {
+                    hours: 60,
+                    most: 168,
+                });
+            // The sweep may have it in hand as it is asked for.
+            const over = await sent();
+            await age(over, 61, -1);
+            await longer(over);
+            expect(await left(over)).toBe(-1);
+            // Kept for its uploader's yes: three days from the refusal, and no longer.
+            const kept = await sent();
+            await share(owner, year, sam, 'viewer');
+            await complete(kept);
+            const until = (await row(kept)).expiresAt;
+            await longer(kept);
+            await expect(more(kept)).rejects.toMatchObject({ code: 'conflict' });
+            expect((await row(kept)).expiresAt).toEqual(until);
+        });
+
+        test.each(['aborted', 'completing', 'completed'])(
+            '%s while more is asked for: no addresses, and the sender hears which',
+            async (status) => {
+                const id = await sent();
+                const held = lockObserver();
+                try {
+                    await held.query('begin');
+                    await held.query(
+                        `update drive_uploads set status = $2,
+                            completing_at = case when $2 = 'completing' then now() end where id = $1`,
+                        [id, status],
+                    );
+                    const asked = more(id);
+                    asked.catch(() => {});
+                    await vi.waitFor(async () => {
+                        expect(await held.waitingOn('drive_uploads')).toBe(true);
+                    });
+                    await held.query('commit');
+                    await expect(asked).rejects.toMatchObject({
+                        code: 'conflict',
+                        data: { status },
+                    });
+                } finally {
+                    await held.end();
+                }
+            },
+        );
+
+        test.each(['given more time', 'being finished'])(
+            'the sweep leaves one alone that is %s as it comes to it',
+            async (what) => {
+                const id = await sent();
+                await age(id, 61, -1);
+                const held = lockObserver();
+                try {
+                    await held.query('begin');
+                    // Asked for in time, and not written yet as the sweep makes its list.
+                    await held.query(
+                        what === 'being finished'
+                            ? `update drive_uploads set status = 'completing', completing_at = now() where id = $1`
+                            : `update drive_uploads set expires_at = now() + interval '60 hours' where id = $1`,
+                        [id],
+                    );
+                    const swept = run();
+                    await vi.waitFor(async () => {
+                        expect(await held.waitingOn('drive_uploads')).toBe(true);
+                    });
+                    await held.query('commit');
+                    expect(await swept).toMatchObject({ examined: 1, aborted: 0 });
+                } finally {
+                    await held.end();
+                }
+                expect((await row(id)).status).not.toBe('aborted');
+                expect((await storage()).reserved).toBeGreaterThan(0n);
+            },
+        );
+
+        test('no more time during a pause, nor for someone who left; the addresses still come', async () => {
+            const { area, groupId, summer, family } = await summerFolder();
+            const id = await sent(yes(family), summer, area);
+            const its = async () =>
+                (await driveRepository.getUpload(area.workspaceId, id))!.expiresAt.toISOString();
+            const ask = () => server.uploadPartUrls(area.userId, area.workspaceId, id, 1, 1);
+            await age(id, 50, 10);
+            const end = await its();
+            await db.$client.query(
+                `insert into group_holds (group_id, user_id, expires_at) values ($1, $2, now() + interval '1 day')`,
+                [groupId, area.userId],
+            );
+            const paused = await ask();
+            expect(paused.uploadExpiresAt).toBe(end);
+            expect(paused.parts).toHaveLength(1);
+            expect(await its()).toBe(end);
+            await db.$client.query('delete from group_holds');
+            await ask();
+            expect(await its()).not.toBe(end);
+            // Gone between the look at their access and the time they'd be given.
+            await age(id, 50, 10);
+            const then = await its();
+            await setTestMember({ groupId, userId: area.userId, state: 'left' });
+            await driveRepository.extendUpload(area.workspaceId, id, area.userId, {
+                hours: 60,
+                most: 168,
+            });
+            expect(await its()).toBe(then);
+        });
+    });
+
     test('a file named twice, or more than fifty: nothing begins', async () => {
         const one = await photo();
         const many = Array.from({ length: 51 }, () => ({ ...one, versionId: randomUUID() }));

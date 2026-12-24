@@ -176,7 +176,7 @@ _Built on the server 2026-12-22 (`audienceAt` and `settleCompletion` in `package
 - **For the person's own files and a family's folders.** Someone who adds to another person's folder through a share isn't told who else can open it, not even by a yes or a no. Backing up into such a folder needs a rule of its own before it can be offered.
 - A refused upload is kept for three days, and up to 10 GiB for one person. Past that the oldest go first, and are sent again from the phone.
 - It is kept as well while the folder is in the Trash, and while a manager has paused the person.
-- **All of it takes up space meanwhile,** in the storage of the folder it goes to. A paused person's kept uploads count against the family until their three days are over. An upload that was begun and never sent holds its place for 60 hours, where a single one holds it for 24.
+- **All of it takes up space meanwhile,** in the storage of the folder it goes to. A paused person's kept uploads count against the family until their three days are over. An upload that was begun and never sent holds its place for 60 hours, where a single one holds it for 24. A large video that goes in several pieces holds it until 60 hours after the phone last asked where the next piece goes, and never longer than 7 days.
 
 **What the family's entry holds through:**
 

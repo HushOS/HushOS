@@ -212,7 +212,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
 
     sealed interface Phase {
         data object Loading : Phase
-        data object Failed : Phase
+        data class Failed(val words: String) : Phase
         data class ReadOnly(val reason: TextReadOnly, val text: String?) : Phase
         data object Editing : Phase
     }
@@ -633,7 +633,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
             if (!session.live(token)) return@launch
             val loaded = opened.getOrNull()
             if (loaded == null) {
-                phase = Phase.Failed
+                phase = Phase.Failed(if (com.hushos.app.data.platform.Problems.refusedAsOld(opened.exceptionOrNull())) com.hushos.app.data.platform.Problems.UPDATE else EditorWords.FAILED)
                 return@launch
             }
             val (file, text, bytes, tabled) = loaded
@@ -1118,7 +1118,7 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                     TextEdit.Phase.Loading -> Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator(color = alpine.primary)
                     }
-                    TextEdit.Phase.Failed -> EmptyState(EditorWords.FAILED, modifier = Modifier.padding(top = 96.dp)) {
+                    is TextEdit.Phase.Failed -> EmptyState(phase.words, modifier = Modifier.padding(top = 96.dp)) {
                         com.hushos.app.ui.Button(onClick = { edit.load() }) { Text(EditorWords.TRY_AGAIN) }
                     }
                     is TextEdit.Phase.ReadOnly -> {

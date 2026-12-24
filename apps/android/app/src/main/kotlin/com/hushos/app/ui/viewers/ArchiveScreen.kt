@@ -178,7 +178,7 @@ fun ArchiveScreen(model: DriveViewModel, browse: ArchiveBrowse, close: () -> Uni
         BackHandler(onBack = ::back)
         Scaffold(containerColor = alpine.ground, topBar = { DestinationBar(item.name, onBack = ::back) }) { padding ->
             Column(Modifier.fillMaxSize().padding(padding)) {
-                if (item.older) OfflineCapsule(older = true)
+                if (item.older) OfflineCapsule(older = true, updateOwed = model.updateOwed)
                 val failure = browse.failure
                 when {
                     failure != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

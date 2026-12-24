@@ -7,6 +7,7 @@ import com.hushos.app.data.trust.unverifiedOf
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.Integrity
 import com.hushos.core.deviceRemember
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -341,5 +342,62 @@ class KeptRowsTest {
         while (files.get() != null && System.currentTimeMillis() < until) { System.gc(); Thread.sleep(50) }
         assertNull("let go of", files.get())
         assertEquals(app.item(id)!!.node.currentVersion!!.id, app.openVersion(app.item(id)!!).versionId)
+    }
+
+    private val drive = UUID(0, 1).toString()
+
+    private fun row(number: Int, changeSeq: Int) = NodeChange(
+        "node", changeSeq,
+        NodeView.from(
+            JSONObject().put("id", UUID(1, number.toLong()).toString()).put("workspaceId", drive).put("parentId", drive).put("kind", "folder").put("keyEpoch", 1)
+                .put("parentKeyEpoch", 1).put("keyEnvelope", "key").put("metadataVersion", 1).put("metadataEnvelope", "name").put("changeSeq", changeSeq)
+                .put("updatedAt", java.time.Instant.ofEpochMilli(changeSeq * 1000L).toString()),
+        ),
+        null,
+    )
+
+    /*
+     * Rows asked for by their ids are found by them and read in the order they lie on the disk. Fails if SQLite goes by the
+     * workspace instead: it then reads every row of the drive for each few hundred, and a drive of 100,000 files opens half a
+     * minute later. And if it reads them in the order of their ids, which jumps about the disk.
+     */
+    @Test
+    fun rowsAskedForByIdAreFoundByIt() {
+        val ids = (1..3).map { UUID(1, it.toLong()).toString() }
+        val mirror = Mirror.shared(context)
+        mirror.apply(drive, (1..5).map { row(it, it) }, 5)
+        val plan = mirror.readableDatabase.rawQuery("EXPLAIN QUERY PLAN " + Mirror.named(ids.size), arrayOf(drive) + ids).use { steps ->
+            generateSequence { if (steps.moveToNext()) steps.getString(steps.getColumnIndexOrThrow("detail")) else null }.toList()
+        }
+        assertTrue(plan.toString(), plan.first().endsWith("(rowid=?)"))
+        assertTrue(plan.toString(), plan.last().endsWith("(id=?)"))
+        assertFalse(plan.toString(), plan.any { it.contains("nodes_workspace") })
+        assertEquals(ids.toSet(), mirror.rowsWith(drive, ids).map { it.id }.toSet())
+        assertEquals("none of another drive's", emptyList<NodeView>(), mirror.rowsWith(UUID(0, 2).toString(), ids))
+    }
+
+    /*
+     * The whole drive is read in parts, and others may write between them. Fails if a row changed or added meanwhile is missing,
+     * is there twice, or is there as it was before, whether the place read last is before or behind it.
+     */
+    @Test
+    fun aRowWrittenWhileTheDriveIsReadIsNotLost() {
+        val many = Mirror.ROWS * 2 + 10
+        val written = many + 100
+        val changed = listOf(1, Mirror.ROWS, Mirror.ROWS + 1, many)
+        for (read in listOf<(Mirror) -> List<Pair<String, Long?>>>(
+            { mirror -> mirror.rows(drive).map { it.id to it.updatedMillis } }, { mirror -> mirror.shapes(drive)!!.map { it.id to it.updatedMillis } },
+        )) {
+            freshMirror()
+            val mirror = Mirror.shared(context)
+            mirror.apply(drive, (1..many).map { row(it, it) }, many)
+            var parts = 0
+            mirror.betweenParts = { if (parts++ == 0) mirror.apply(drive, (changed + (many + 1)).map { row(it, written) }, written) }
+            val found = read(mirror)
+            val expected = (1..many + 1).associate { UUID(1, it.toLong()).toString() to if (it in changed || it > many) written * 1000L else it * 1000L }
+            assertEquals("in parts", 3, parts)
+            assertEquals("each once", expected.size, found.size)
+            assertEquals(expected, found.toMap())
+        }
     }
 }

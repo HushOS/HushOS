@@ -116,14 +116,18 @@ public struct ShareHandoff: Codable, Sendable, Equatable {
      * id. One the extension claimed goes only once its process is gone (it was killed while
      * sealing, leaving the plaintext in `content`), or after a day (a reused process id). One
      * nobody claimed goes after a day. Age alone said nothing: a sheet suspended mid-seal writes
-     * nothing for minutes, and its folder held the only copy of the file. The queue's records stay.
+     * nothing for minutes, and its folder held the only copy of the file. The queue's records stay. One a stop left half filled
+     * (`SharedUpload.placing`) goes after a day too.
      */
     public static func sweepOrphans(keeping queued: Set<UUID>, now: Date = Date(), in root: URL = transfers,
                                     running: (Int32) -> Bool = processRuns) {
         let files = FileManager.default
         for folder in (try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
+            if folder.pathExtension == SharedUpload.placing, now.timeIntervalSince(lastTouched(folder)) > unclaimedAge { try? files.removeItem(at: folder) }
             guard let id = UUID(uuidString: folder.lastPathComponent), !queued.contains(id),
-                  !files.fileExists(atPath: folder.appendingPathComponent("handoff.json").path)
+                  !files.fileExists(atPath: folder.appendingPathComponent("handoff.json").path),
+                  // An upload into somebody's share, kept until it is there or given up.
+                  !files.fileExists(atPath: folder.appendingPathComponent(SharedUpload.note).path)
             else { continue }
             let age = now.timeIntervalSince(lastTouched(folder))
             let abandoned = owner(of: folder).map { !running($0) } ?? false
@@ -154,12 +158,52 @@ public struct ShareHandoff: Codable, Sendable, Equatable {
         try JSONEncoder().encode(self).write(to: Self.note(id), options: .atomic)
     }
 
-    /* Notes the app may adopt: released ones, and held ones older than any extension lives. */
-    public static func waiting(now: Date = Date()) -> [ShareHandoff] {
-        let folders = (try? FileManager.default.contentsOfDirectory(at: transfers, includingPropertiesForKeys: nil)) ?? []
+    /* Every note there is, with its file. Nil when the folder can't be read. */
+    private static func notes(in root: URL) -> [(note: ShareHandoff, file: URL)]? {
+        guard let folders = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else {
+            return FileManager.default.fileExists(atPath: root.path) ? nil : []
+        }
         return folders.compactMap { folder in
             let file = folder.appendingPathComponent("handoff.json")
             guard let data = try? Data(contentsOf: file), let note = try? JSONDecoder().decode(ShareHandoff.self, from: data) else { return nil }
+            return (note, file)
+        }
+    }
+
+    /*
+     * The files of `owner` still under way from Save to HushOS that the queue hasn't taken, adoptable by now or not: a sign-out
+     * takes them all. Nil when it can't be told, as where a note of one, or of an upload into somebody's share (`SharedUpload`),
+     * is there and can't be read.
+     */
+    public static func unsent(of owner: AccountOwner, queued: Set<UUID>, in root: URL = transfers) -> Int? {
+        guard let notes = notes(in: root), !hasUnread(in: root) else { return nil }
+        return notes.count { $0.note.owner == owner && !queued.contains($0.note.id) }
+    }
+
+    private static func hasUnread(in root: URL) -> Bool {
+        let files = FileManager.default
+        func unread<Note: Decodable>(_ type: Note.Type, _ file: URL) -> Bool {
+            guard let data = try? Data(contentsOf: file) else { return files.fileExists(atPath: file.path) }
+            return (try? JSONDecoder().decode(type, from: data)) == nil
+        }
+        return ((try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []).contains {
+            unread(ShareHandoff.self, $0.appendingPathComponent("handoff.json")) || unread(SharedUpload.self, $0.appendingPathComponent(SharedUpload.note))
+        }
+    }
+
+    /* What the sign-out question says of `count` files that are nowhere else yet; nil when it can't be told, which isn't none. */
+    public static func lostWords(_ count: Int?) -> String? {
+        switch count {
+        case nil: "Files that haven’t been uploaded will be lost."
+        case 0: nil
+        case 1: "1 file that hasn’t been uploaded will be lost."
+        case let count?: "\(count) files that haven’t been uploaded will be lost."
+        }
+    }
+
+    /* Notes the app may adopt: released ones, and held ones older than any extension lives. */
+    public static func waiting(now: Date = Date()) -> [ShareHandoff] {
+        (notes(in: transfers) ?? []).compactMap { note, file in
             if note.released { return note }
             let written = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? now
             return now.timeIntervalSince(written) > heldAge ? note : nil

@@ -264,6 +264,32 @@ import Testing
         #expect(TransferOwnership.of(older.owner, signedIn: alice) == .drop)
     }
 
+    /* A sign-out takes what Save to HushOS is still sending, also in the two minutes the app leaves it to the extension: said before. */
+    @Test func everyHandoffOfTheAccountCountsAsUnsent() throws {
+        let root = base.appendingPathComponent("handoffs", isDirectory: true)
+        func leave(_ owner: AccountOwner, released: Bool) throws -> UUID {
+            let sealed = Vault.SealedUpload(uploadId: "u", workspaceId: "w", nodeId: "n", parentId: "p", partCount: 1, replacing: false,
+                                            name: "Scan.pdf", mime: nil, size: 3, modified: nil, urls: [1: "https://store/part-1"])
+            var note = ShareHandoff(id: UUID(), name: "Scan.pdf", folderId: "p", mime: nil, size: 3, sealed: sealed, owner: owner)
+            note.released = released
+            let folder = root.appendingPathComponent(note.id.uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try JSONEncoder().encode(note).write(to: folder.appendingPathComponent("handoff.json"))
+            return note.id
+        }
+        _ = try leave(alice, released: false)
+        _ = try leave(alice, released: true)
+        let taken = try leave(alice, released: true)
+        _ = try leave(bob, released: true)
+        #expect(ShareHandoff.unsent(of: alice, queued: [taken], in: root) == 2)
+        // A folder that doesn't say what is in it: not nothing to lose.
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: root.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path) }
+        let untold = ShareHandoff.unsent(of: alice, queued: [], in: root)
+        #expect(untold == nil && ShareHandoff.lostWords(untold) == "Files that haven’t been uploaded will be lost.")
+        #expect(ShareHandoff.unsent(of: alice, queued: [], in: base.appendingPathComponent("none")) == 0 && ShareHandoff.lostWords(0) == nil)
+    }
+
     // MARK: - Decrypted copies per account
 
     @Test func decryptedCopiesGoWhenAnotherAccountIsServed() throws {

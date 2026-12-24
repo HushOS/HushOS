@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
@@ -298,10 +299,12 @@ fun FieldLabel(text: String, modifier: Modifier = Modifier) {
 
 /* Said wherever a kept copy opens in place of a version this phone hasn't got. */
 const val OLDER_COPY = "You’re offline. This is an older version."
+/* The same while the app waits for its update, online or not. */
+const val OLDER_KEPT = "This is an older version."
 
 /* Kept from today's line, restyled as a quiet strip in the list rather than a bar across the top. */
 @Composable
-fun OfflineCapsule(modifier: Modifier = Modifier, older: Boolean = false) {
+fun OfflineCapsule(modifier: Modifier = Modifier, older: Boolean = false, updateOwed: Boolean = false) {
     val alpine = Alpine.colors
     Row(
         modifier.padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2).fillMaxWidth()
@@ -309,9 +312,9 @@ fun OfflineCapsule(modifier: Modifier = Modifier, older: Boolean = false) {
             .padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S3),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.CloudOff, null, tint = alpine.inkMuted, modifier = Modifier.size(20.dp))
+        Icon(if (older && updateOwed) Icons.Outlined.History else Icons.Outlined.CloudOff, null, tint = alpine.inkMuted, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(AlpineSpace.S3))
-        Text(if (older) OLDER_COPY else "You’re offline. Showing what’s on this phone.", style = MaterialTheme.typography.bodyMedium, color = alpine.ink)
+        Text(if (older) (if (updateOwed) OLDER_KEPT else OLDER_COPY) else "You’re offline. Showing what’s on this phone.", style = MaterialTheme.typography.bodyMedium, color = alpine.ink)
     }
 }
 

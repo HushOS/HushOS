@@ -9,6 +9,7 @@ import {
     inArray,
     isNotNull,
     isNull,
+    lte,
     lt,
     ne,
     notExists,
@@ -3018,6 +3019,51 @@ export async function getUpload(workspaceId: string, uploadId: string): Promise<
 }
 
 /*
+ * More time for an upload begun in a batch, for whoever began it: `hours` from now, never past `most`
+ * hours after it began. How it stands then: null for one that is gone. One that isn't open any more
+ * gets none, and one that ended stays ended, for the sweep may be letting go of it. Nor does anybody
+ * who may not write here now, held or no longer a member: it would keep their room taken all the
+ * longer. What it reserves doesn't change.
+ */
+export async function extendUpload(
+    workspaceId: string,
+    uploadId: string,
+    userId: string,
+    { hours, most }: { hours: number; most: number },
+) {
+    return db.transaction(async (tx) => {
+        const mayWrite = await requireStillWriter(tx, workspaceId, userId).then(
+            () => true,
+            (error: unknown) => {
+                if (error instanceof AccessEndedError) return false;
+                throw error;
+            },
+        );
+        const its = and(eq(driveUploads.id, uploadId), eq(driveUploads.workspaceId, workspaceId));
+        if (mayWrite)
+            await tx
+                .update(driveUploads)
+                .set({
+                    expiresAt: sql`least(now() + make_interval(hours => ${hours}), ${driveUploads.createdAt} + make_interval(hours => ${most}))`,
+                })
+                .where(
+                    and(
+                        its,
+                        // Set only on one begun in a batch.
+                        eq(driveUploads.begunBy, userId),
+                        eq(driveUploads.status, 'open'),
+                        gt(driveUploads.expiresAt, sql`now()`),
+                    ),
+                );
+        const [stands] = await tx
+            .select({ status: driveUploads.status, expiresAt: driveUploads.expiresAt })
+            .from(driveUploads)
+            .where(its);
+        return stands ?? null;
+    });
+}
+
+/*
  * The uploads `userId` began with these versions here, whatever became of them: a batch sent again,
  * its answer lost, is told of what it began and begins nothing twice.
  */
@@ -4142,12 +4188,13 @@ async function abortRefusal(tx: Tx, row: UploadRow, by: string) {
 
 /*
  * Abort, from the client (`by`, whose right to it is settled here, under the lock) or from
- * expiry. Refuses an upload that is completing.
+ * expiry. Refuses an upload that is completing. `due`: only while it is past its time, as the
+ * sweep listed it: whoever sends it may have been given more since (extendUpload), or finish it now.
  */
 export async function abortUpload(
     workspaceId: string,
     uploadId: string,
-    options: { force?: boolean; by?: string } = {},
+    options: { force?: boolean; by?: string; due?: boolean } = {},
 ) {
     return db.transaction(async (tx) => {
         const read = () =>
@@ -4173,6 +4220,21 @@ export async function abortUpload(
         const row = upload as UploadRow;
         const refused = by ? await abortRefusal(tx, row, by) : null;
         if (refused) return { status: refused };
+        if (options.due) {
+            // Asked only now, with the row locked: what was read before may be out of date.
+            const [over] = await tx
+                .select({ id: driveUploads.id })
+                .from(driveUploads)
+                .where(
+                    and(
+                        eq(driveUploads.id, uploadId),
+                        inArray(driveUploads.status, ['open', 'conflicted']),
+                        lte(driveUploads.expiresAt, sql`now()`),
+                    ),
+                );
+            // There is none that is due.
+            if (!over) return { status: 'not-found' as const };
+        }
         // Only the expiry sweep, which has asked the store what happened, may abort
         // an upload that is completing.
         if (row.status === 'completing' && !options.force) return { status: 'completing' as const };

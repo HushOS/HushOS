@@ -30,9 +30,14 @@ data class FailedTransfer(
     val stage: String? = null,
     /* A keep that is no family's: the drive its file or folder is in (TransferQueue.GivenUp). */
     val workspace: String? = null,
+    /* An upload that only waits for the app to be updated (TransferQueue.goOn): it goes on by itself. By this alone, never by the reason's words. */
+    val waits: Boolean = false,
 ) {
     /* Whose reservations this row's upload holds: its ledger key, or its own id for a job that carried none. */
     val ledgerKey: String get() = ledger ?: id
+
+    /* Which queued copy this row is about; none for a save another app made, which its slot settles, and for a keep. */
+    internal val copyKey: String? get() = ledgerKey.takeIf { kind == TransferQueue.UPLOAD && slot == null && stage == null }
 
     /* Cancelled by the person: it can only be removed. */
     val cancelled: Boolean get() = reason == TransferQueue.CANCELLED
@@ -50,7 +55,7 @@ data class FailedTransfer(
                 System.currentTimeMillis(), out.getString("file") ?: tag("file:"), out.getString("mime"), out.getString("folder"), out.getString("replacing"),
                 tag("node:"), "folder" in info.tags, out.getString("share"),
                 family = out.getString("family") ?: tag("family:"), familyWorkspace = out.getString("familyWorkspace"), ledger = out.getString("ledger") ?: tag("ledger:"),
-                slot = out.getString("slot") ?: tag(WriteBacks.SLOT), workspace = out.getString("workspace") ?: tag(TransferQueue.KEPT_DRIVE))
+                slot = out.getString("slot") ?: tag(WriteBacks.SLOT), workspace = out.getString("workspace") ?: tag(TransferQueue.KEPT_DRIVE), waits = out.getBoolean("waits", false))
         }
     }
 
@@ -80,8 +85,13 @@ class FailedTransfers(private val store: File) {
         emptyList()
     }
 
-    /* A failure to keep on the list; the same id again replaces it. */
-    fun record(transfer: FailedTransfer) = synchronized(LOCK) { write(stored().filter { it.id != transfer.id } + transfer) }
+    /*
+     * A failure to keep on the list; the same id again replaces it. An upload's takes the place of the row it was sent on from
+     * too, in the same write: a copy has one row, which says how its last job ended.
+     */
+    fun record(transfer: FailedTransfer) = synchronized(LOCK) {
+        write(stored().filter { it.id != transfer.id && (transfer.copyKey == null || it.copyKey != transfer.copyKey) } + transfer)
+    }
 
     /* Retried, made room for (and so sent again), or removed: off the list. */
     fun forget(id: String) = forgetWhere { it.id == id }
@@ -109,13 +119,13 @@ class FailedTransfers(private val store: File) {
 
     private fun encode(t: FailedTransfer) = listOf(
         t.id, t.kind, t.name, t.reason, t.at.toString(), t.file, t.mime, t.folder, t.replacing, t.node, t.isFolder.toString(), t.shareRoot,
-        t.family, t.familyWorkspace, t.ledger, t.slot, t.stage, t.workspace,
+        t.family, t.familyWorkspace, t.ledger, t.slot, t.stage, t.workspace, t.waits.toString(),
     ).joinToString("\t") { if (it == null) "-" else "=" + URLEncoder.encode(it, "UTF-8") }
 
     private fun decode(line: String): FailedTransfer? = runCatching {
         val f = line.split("\t").map { if (it == "-") null else URLDecoder.decode(it.removePrefix("="), "UTF-8") }
         FailedTransfer(f[0]!!, f[1]!!, f[2]!!, f[3]!!, f[4]!!.toLong(), f[5], f[6], f[7], f[8], f[9], f[10] == "true", f[11], f.getOrNull(12), f.getOrNull(13), f.getOrNull(14),
-            f.getOrNull(15), f.getOrNull(16), f.getOrNull(17))
+            f.getOrNull(15), f.getOrNull(16), f.getOrNull(17), f.getOrNull(18) == "true")
     }.getOrNull()
 
     companion object {

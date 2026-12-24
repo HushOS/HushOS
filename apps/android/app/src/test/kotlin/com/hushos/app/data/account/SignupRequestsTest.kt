@@ -2,6 +2,7 @@ package com.hushos.app.data.account
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -48,6 +49,20 @@ class SignupRequestsTest {
     fun aServerFromBeforeCodesLeavesTheLink() {
         val refusal = assertThrows(SignupCodeRefusal::class.java) { check(ScriptedServer.refused(404, "Not found.")) }
         assertEquals("Codes don’t work right now. Open the link in the email instead." to true, refusal.said to refusal.linkOnly)
+    }
+
+    /*
+     * A version the server no longer serves, in the words it has for Android. Fails if the sign-in screens can't tell it, and so
+     * offer no Update, or if they take something in front of the server for it.
+     */
+    @Test
+    fun aVersionTooOldIsSaidInTheAppsWords() {
+        fun said(reply: ScriptedServer.Reply) = ScriptedServer { _, _, _ -> reply }.use { server ->
+            assertThrows(AuthFailure::class.java) { Auth.requestSignupEmail(server.origin, maya) }.message
+        }
+        val old = "Update HushOS to keep using it. On Android 10, use HushOS in your browser instead."
+        assertEquals(com.hushos.app.data.platform.Problems.UPDATE, said(ScriptedServer.refused(426, old, "unsupported")))
+        assertNotEquals(com.hushos.app.data.platform.Problems.UPDATE, said(ScriptedServer.refused(426, "Upgrade required")))
     }
 
     /* The limit every route has is not the code's own: another try is still worth it. */

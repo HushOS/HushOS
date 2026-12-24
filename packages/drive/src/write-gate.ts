@@ -202,7 +202,7 @@ export const DRIVE_ROUTES: { [K in keyof DriveApi]: Route<K> } = {
     downloadUrls: read,
     thumbnailUrls: read,
     uploadState: read,
-    // Signs URLs for an upload already begun; stores nothing.
+    // Signs URLs for an upload already begun, and at most gives that longer.
     uploadPartUrls: read,
 
     // Writes.

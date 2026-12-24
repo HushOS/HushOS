@@ -415,7 +415,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                 return@launch
             }
             val loaded = opened.getOrElse { error ->
-                phase = (error as? Refusal)?.let { Phase.Failed(it.words, it.retry) } ?: Phase.Failed(ImageEditing.FAILED, true)
+                phase = (error as? Refusal)?.let { Phase.Failed(it.words, it.retry) } ?: Phase.Failed(if (com.hushos.app.data.platform.Problems.refusedAsOld(error)) com.hushos.app.data.platform.Problems.UPDATE else ImageEditing.FAILED, true)
                 return@launch
             }
             bytes?.fill(0)

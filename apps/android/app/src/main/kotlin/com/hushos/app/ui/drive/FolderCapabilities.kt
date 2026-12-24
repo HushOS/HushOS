@@ -2,6 +2,7 @@ package com.hushos.app.ui.drive
 
 import com.hushos.app.data.editor.EditRights
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.mayReportSent
 import com.hushos.app.ui.viewers.EditorWords
 
 /*
@@ -70,12 +71,23 @@ data class FolderCapabilities(
      * else's folder is in its owner's Trash, never this person's.
      */
     val restore: Boolean,
+    private val updateOwed: Boolean = false,
 ) {
+    /* Report in an item's own menu: also a file that came by a link, whoever's it is now, but nothing while the server refuses this version. */
+    fun reports(item: Opened): Boolean = report || !updateOwed && item.mayReportSent
+
     /* Whether a selection can start here: it has to be able to do something beyond sending a copy. */
     val selects: Boolean get() = copy || change
 
     companion object {
-        fun of(place: FolderPlace): FolderCapabilities = when (place) {
+        /*
+         * `updateOwed`: the server serves this version no more (AppUpdate), so only what is on this phone works, wherever it is
+         * from: a kept file opens, goes to another app, and comes off the phone.
+         */
+        fun of(place: FolderPlace, updateOwed: Boolean = false): FolderCapabilities = if (updateOwed) FolderCapabilities(
+            open = true, info = false, versions = false, copy = false, keepOffline = true, change = false, add = false, newFolder = false,
+            editTools = false, tags = false, share = false, whoCanOpen = false, saveCopy = false, report = false, restore = false, updateOwed = true,
+        ) else when (place) {
             is FolderPlace.Mine -> FolderCapabilities(
                 open = true, info = true, versions = true, copy = true, keepOffline = true, change = true, add = true, newFolder = true,
                 editTools = place.known, tags = true, share = true, whoCanOpen = true, saveCopy = false, report = false, restore = true,
@@ -219,7 +231,7 @@ fun standing(asked: List<Opened>, gone: (Opened) -> Boolean, now: (Opened) -> Op
 
 /* What the folder screen offers for `item`. */
 fun capabilitiesOf(model: DriveViewModel, state: DriveState, item: Opened, inside: Boolean = false): FolderCapabilities =
-    FolderCapabilities.of(placeOf(model, state, item, inside))
+    FolderCapabilities.of(placeOf(model, state, item, inside), model.updateOwed)
 
 /*
  * What a list outside the folder screen offers for an item (docs/folder-capabilities.md, Lists): Home, search, the Trash

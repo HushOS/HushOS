@@ -1737,10 +1737,10 @@ Browsers upload to and download from the bucket directly, through presigned URLs
 - Format: `web/1.0.0,ios/1.0.0,android/1.0.0`.
 - Every request carries `HushOS-Client: name/version`.
 - Drive and families ask for it, and so do the account's routes that hand out or take keys: signing in and up, recovery, a new password, contacts, and the settings that keep the contacts. The session check, signing out, devices, approving a sign-in and deleting the account serve every version.
-- A client below its minimum is refused with 426 and told to update. The web app tells the person to reload. Nobody is signed out, and a phone's kept files still open.
+- A client below its minimum is refused with 426 and told to update. The web app tells the person to reload. A phone shows one screen with the way to the update, until it is updated or the server serves it again. Nobody is signed out, and a phone's kept files still open.
 - **Before raising a phone's minimum,** let people finish their uploads. What waits to upload on a phone below it is not sent until the app is updated:
     - An iPhone upload that was already on its way goes on by itself after the update, from the start if it took longer than 24 hours. In version 1.15 or earlier it is lost at once.
-    - On Android it stops as failed. The file stays on the phone, and Retry sends it after the update.
+    - On Android it waits, and goes on by itself after the update.
     - A phone too old for the update can never send it.
 - Clients from before 1.0.0 sent a protocol number (`ios/3`). They count as older than any product-version minimum.
 - Clients with no entry are served whatever their version, unless something you turned on needs a newer one: [`DRIVE_PAST_KEYS_ENABLED`](#earlier-versions-in-a-key-change) does.
@@ -1791,7 +1791,7 @@ On every start, `garage-init` (`scripts/garage-init.ts`):
 2. imports the access key from `STORAGE_ACCESS_KEY_ID` and `STORAGE_SECRET_ACCESS_KEY`;
 3. creates `STORAGE_BUCKET`;
 4. allows browser requests from `APP_ORIGIN`;
-5. adds the rule that aborts incomplete multipart uploads after 3 days.
+5. adds the rule that aborts incomplete multipart uploads after 8 days.
 
 #### Keys
 
@@ -1834,7 +1834,7 @@ Cleanup is the application's job. Nothing at the bucket should expire objects on
 
 - The worker aborts abandoned multipart uploads and deletes objects through an outbox.
 - With a replica configured, a published object's primary copy is deleted only once the replica holds it. The replica copy goes 30 days later, which is the window for undoing a bad purge.
-- A lifecycle rule that aborts incomplete multipart uploads after 3 days is the second layer. `garage-init` sets it on the bundled Garage. On R2, B2 and S3, add it in the provider's console.
+- A lifecycle rule that aborts incomplete multipart uploads after 8 days is the second layer. `garage-init` sets it on the bundled Garage. On R2, B2 and S3, add it in the provider's console. Not sooner than 8 days: a phone may take up to 7 to send a large video.
 
 ## Groups
 
@@ -2197,6 +2197,14 @@ From a deployment that still runs a separate API service:
 - The published `compose.yaml` carries the default itself (`${NOTIFICATIONS_ENABLED:-false}` before 1.11). An upgrade that changes only `HUSHOS_IMAGE_TAG` keeps the old file, so notifications stay off: take the new `compose.yaml`, or set `NOTIFICATIONS_ENABLED=true`.
 - A phone that turns on **On this phone** registers with `push.hushos.com`, and from then on its events are pinged through it, which learns your server's address (see [Notifications](#notifications)). Signing in alone sends nothing there. Set `PUSH_RELAY_URL` empty to keep browser notifications and send none to phones.
 - To keep notifications off, set `NOTIFICATIONS_ENABLED=false` before upgrading.
+
+### Unfinished uploads kept for 8 days
+
+**Upgrading to 2.0 needs one change at the store. The bundled Garage makes it itself, once it has the new script.**
+
+- A phone that backs up a large video sends it in several lots, and may now take up to 7 days. The rule that aborts incomplete multipart uploads has to wait longer than that: raise it from 3 days to 8.
+- `garage-init` does it for the bundled Garage on the next start, with the new `scripts/garage-init.ts`. The published images don't carry that file, it is read from your copy of the repository: an upgrade that changes only `HUSHOS_IMAGE_TAG` keeps the old rule. Take the new file, then run `docker compose -f compose.yaml -f compose.images.yaml up -d --force-recreate garage-init`. On R2, B2 and S3, change it in the provider's console.
+- With the old rule nothing is lost, but a video that takes longer than 3 days is sent from the beginning again.
 
 ### Release migration notes
 
