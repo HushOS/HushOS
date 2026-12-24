@@ -168,9 +168,11 @@ public actor PhotoFinder {
 
     /*
      * `compareAll`: read every photo again though nothing seems to have changed: when the library no longer says what changed,
-     * and once a month where its marks prove little.
+     * and once a month where its marks prove little. `large`: those that may be too large to be copied, whose parts are hashed as
+     * well. With `later` none of them is read: they wait, for reading them all could take longer than the app is given.
      */
-    public func find(_ photos: [PhotoRef], compareAll: Bool = false, inParts: Set<PhotoRef> = []) async throws -> [PhotoFound] {
+    public func find(_ photos: [PhotoRef], compareAll: Bool = false, large: [PickedPhoto] = [], later: Bool = false) async throws -> [PhotoFound] {
+        let large = Dictionary(large.map { ($0.photo, $0) }) { first, _ in first }
         // Asked at every look, also of a finder that is kept: marks that began again mean nothing.
         let era = await library.era
         try mirror.photosFollow(era: era, gate: list.gate)
@@ -192,9 +194,14 @@ public actor PhotoFinder {
                         row.sent.mark = nil
                         return row
                     }
+                    begun[photo] = nil
+                }
+                if later, large[photo] != nil {
+                    found[photo] = .waits(photo)
+                    continue
                 }
                 let reading: Reading
-                do { if !compareAll, let held = await held(photo, whole: whole, era) { reading = held } else { reading = try await self.read(photo, whole: whole, inParts: inParts.contains(photo)) } } catch is NoSuchPhoto {
+                do { if !compareAll, let held = await held(photo, whole: whole, era) { reading = held } else { reading = try await self.read(photo, whole: whole, large: large[photo]) } } catch is NoSuchPhoto {
                     found[photo] = .gone(photo)
                     continue
                 } catch {
@@ -222,7 +229,7 @@ public actor PhotoFinder {
             for (photo, _, reading) in read {
                 let again = switch found[photo] {
                 case .compares: true
-                // A large video goes only once every photo has, and by a look of its own.
+                // A large video that couldn't go now isn't read again for the next look.
                 case .goes: reading.parts != nil && backupIsLarge(size: reading.size)
                 default: false
                 }
@@ -521,12 +528,16 @@ public actor PhotoFinder {
         return reading
     }
 
-    /* One reading of a photo's bytes, the library's mark taken before and after it. */
-    private func read(_ photo: PhotoRef, whole: Bool, inParts: Bool) async throws -> Reading {
+    /*
+     * One reading of a photo's bytes, the library's mark taken before and after it. `large`: a video that goes by the hashes of
+     * this reading. One that broke off would make a beginning pass for the whole, so it has to be as long as the library says.
+     */
+    private func read(_ photo: PhotoRef, whole: Bool, large: PickedPhoto?) async throws -> Reading {
         let before = await library.mark(of: photo)
-        let hashing = Hashing(inParts: inParts)
+        let hashing = Hashing(inParts: large != nil)
         try await library.read(photo) { try hashing.take($0) }
         let (fingerprint, size) = hashing.end()
+        if let says = large?.size, size < says { throw SourceChanged() }
         // The person may have changed what the phone shows meanwhile: bytes read half with places would count as whole.
         let shows = await library.whole()
         let read = PhotoRead(before: before, after: await library.mark(of: photo), exact: await library.exact, fingerprint: list.keyed(fingerprint), whole: whole && shows)

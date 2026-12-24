@@ -136,10 +136,11 @@ class PhotoFinder internal constructor(
 
     /*
      * `compareAll`: read every photo again though nothing seems to have changed: once a month for a picked folder, and when the
-     * library no longer says what changed. `inParts`: those whose parts are hashed as well, for they may be too large to be sent
-     * in one go. `check`: throws to stop.
+     * library no longer says what changed. `large`: those that may be too large to be sent in one go, with their length as the
+     * library says it, whose parts are hashed as well. With `later` none of them is read: they wait, for reading them all could
+     * take longer than the app is given. `check`: throws to stop.
      */
-    fun find(photos: List<PhotoRef>, compareAll: Boolean = false, inParts: Set<PhotoRef> = emptySet(), check: () -> Unit = {}): List<PhotoFound> {
+    fun find(photos: List<PhotoRef>, compareAll: Boolean = false, large: Map<PhotoRef, Long?> = emptyMap(), later: Boolean = false, check: () -> Unit = {}): List<PhotoFound> {
         // Asked at every look, also of a finder that is kept: marks that began again mean nothing.
         val era = library.era
         list.follow(era)
@@ -155,8 +156,12 @@ class PhotoFinder internal constructor(
                 PhotoStep.HIDDEN -> found[photo] = PhotoFound.Hidden(photo)
                 else -> try {
                     // Without its mark until it is settled: one that can't be read now, or an edit that can't be sent, stays due for the next look.
-                    if (compareAll) list.change(place, photo, era) { row -> row?.let { it.copy(sent = it.sent.copy(mark = null)) } }
-                    val reading = (if (compareAll) null else begun(photo, whole, era)) ?: read(photo, whole, photo in inParts, check)
+                    if (compareAll) {
+                        list.change(place, photo, era) { row -> row?.let { it.copy(sent = it.sent.copy(mark = null)) } }
+                        forget(photo)
+                    }
+                    if (later && photo in large) { found[photo] = PhotoFound.Waits(photo); continue }
+                    val reading = begun(photo, whole, era) ?: read(photo, whole, photo in large, large[photo], check)
                     // It changed while it was read. Its mark goes now, whatever becomes of this look: the library may come back to it.
                     if (reading.read.before != reading.read.after) found[photo] = settle(photo, listed, reading, photoCompare(listed?.sent, reading.read, false), era)
                     else read += Triple(photo, listed, reading)
@@ -176,7 +181,7 @@ class PhotoFinder internal constructor(
             if (there == null) { unheard = true; read.forEach { found[it.first] = PhotoFound.Waits(it.first) } } else decide(read, there, found, era, check)
             for ((photo, _, reading) in read) {
                 val its = found[photo]
-                // A large video goes only once every photo has, and by a look of its own.
+                // A large video that couldn't go now isn't read again for the next look.
                 val again = its is PhotoFound.Compares || its is PhotoFound.Goes && reading.parts != null && backupIsLarge(reading.size.toULong())
                 if (again) begun[photo] = era to reading else begun.remove(photo)
             }
@@ -376,10 +381,14 @@ class PhotoFinder internal constructor(
     }
     internal fun forget(photo: PhotoRef) { begun -= photo }
 
-    /* One reading of a photo's bytes, the library's mark taken before and after it. */
-    private fun read(photo: PhotoRef, whole: Boolean, inParts: Boolean, check: () -> Unit): Reading {
+    /*
+     * One reading of a photo's bytes, the library's mark taken before and after it. `says`: how long the library says that a
+     * large video is. It goes by the hashes of this reading, and one that broke off would make a beginning pass for the whole.
+     */
+    private fun read(photo: PhotoRef, whole: Boolean, inParts: Boolean, says: Long?, check: () -> Unit): Reading {
         val before = library.mark(photo)
         val (print, size, parts) = library.open(photo).use { hashed(it, inParts, check) }
+        if (says != null && size < says) throw IOException("The phone gave only a part of this video.")
         // The person may have changed what the phone shows meanwhile: bytes read half with places would count as whole.
         val shows = whole && library.whole()
         return Reading(PhotoRead(before, library.mark(photo), library.exact, list.keyed(print), shows), print, size, parts)

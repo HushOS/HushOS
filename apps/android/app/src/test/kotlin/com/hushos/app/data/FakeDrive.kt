@@ -1001,6 +1001,8 @@ class FakeDrive : AutoCloseable {
     /* The uploads begun in a batch: only a batch completes them. */
     private val batched = HashSet<String>()
     /* Those it still has, begun and not finished or let go of. */
+    /* What the files hold: a few large videos would not fit in the tests' memory. */
+    fun forgetBytes() = synchronized(lock) { objects.clear() }
     val uploadsHeld: Set<String> get() = synchronized(lock) { uploads.keys.toSet() }
 
     /* As packages/drive/src/server.ts (beginUploads, completeUploads): each file as if it came alone, held to who it names. */

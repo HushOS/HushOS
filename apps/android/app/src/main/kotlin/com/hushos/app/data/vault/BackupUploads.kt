@@ -96,13 +96,14 @@ internal data class BackupSent(val uploadId: String, val space: String, val fold
 /*
  * What the phone keeps of a large video on its way, beside its row: `parts`, the hash of each and the small picture, sealed
  * (`LargeBackup`), and the photo as it was read (`PhotoFinder.remember`), so that it isn't read whole again to go on with it.
+ * `source`: of its library (`PhotoLibrary.source`), since another one can't say that it is gone.
  */
-internal data class LargeSent(val parts: String, val photo: PhotoRef, val era: String, val mark: String?, val blanked: Boolean, val size: Long) {
-    fun record(): JSONObject = JSONObject().put("parts", parts).put("photo", photo.id).put("role", photo.role).put("era", era).put("mark", mark).put("blanked", blanked).put("size", size)
+internal data class LargeSent(val parts: String, val photo: PhotoRef, val era: String, val mark: String?, val blanked: Boolean, val size: Long, val source: String) {
+    fun record(): JSONObject = JSONObject().put("parts", parts).put("photo", photo.id).put("role", photo.role).put("era", era).put("mark", mark).put("blanked", blanked).put("size", size).put("source", source)
 
     companion object {
         fun from(record: JSONObject) = LargeSent(record.getString("parts"), PhotoRef(record.getString("photo"), record.getString("role")), record.getString("era"),
-            if (record.has("mark")) record.getString("mark") else null, record.getBoolean("blanked"), record.getLong("size"))
+            if (record.has("mark")) record.getString("mark") else null, record.getBoolean("blanked"), record.getLong("size"), record.getString("source"))
     }
 }
 
@@ -321,10 +322,10 @@ internal class UploadOver : Exception()
 /*
  * Sends what is still missing of a large video, a part at a time, straight from `plain`: none but the very bytes it was found to
  * have (SourceChanged for others, and nothing of them is sealed). Each part that is there is noted before the next, so whatever
- * stops it (`before`, asked before each) costs no more than one. The answer is the row as it waits to be finished.
+ * stops it (`before`, asked before each, by its place) costs no more than one. The answer is the row as it waits to be finished.
  * `urls`: what the server gave as it was begun; asked for again, they give the upload more time.
  */
-internal fun Vault.sendLarge(row: BackupSent, plain: Plain, urls: MutableMap<Int, String>, before: () -> Unit): BackupSent {
+internal fun Vault.sendLarge(row: BackupSent, plain: Plain, urls: MutableMap<Int, String>, before: (Int) -> Unit): BackupSent {
     val large = row.large ?: return row
     val list = waitingPhotos()
     val video = try {
@@ -334,10 +335,10 @@ internal fun Vault.sendLarge(row: BackupSent, plain: Plain, urls: MutableMap<Int
         var now = row
         plain.open().use { reader ->
             for (index in row.etags.size until video.count().toInt()) {
-                before()
+                before(index)
                 val sealed = video.part(index.toULong(), plain.chunk(reader, index * PART_BYTES, chunkLength(large.size.toULong(), index.toULong()).toInt())) ?: throw SourceChanged()
-                val etag = try { sendPart(row.uploadId, row.space, index + 1, sealed, urls, before) } catch (error: ApiError) {
-                    throw if (error.code in listOf("expired", "conflict")) UploadOver() else error
+                val etag = try { sendPart(row.uploadId, row.space, index + 1, sealed, urls) { before(index) } } catch (error: ApiError) {
+                    throw if (error.status == 409 && error.code in listOf("expired", "conflict")) UploadOver() else error
                 } catch (error: NotFound) {
                     throw if (error.said) UploadOver() else error
                 }

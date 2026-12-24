@@ -33,8 +33,9 @@ interface PhotoLibrary {
 /*
  * A photo's bytes from anywhere in it, as the library has them now. The stream is wound forward, which costs nothing for a file on
  * the phone; what lies further back is read from the beginning again, and so is all of it where the library hands over a pipe.
+ * `size`: how long it was found to be. One that goes on behind that is another by now (SourceChanged).
  */
-internal class LibraryReader(private val library: PhotoLibrary, private val photo: PhotoRef) : Plain.Reader {
+internal class LibraryReader(private val library: PhotoLibrary, private val photo: PhotoRef, private val size: Long) : Plain.Reader {
     private var stream: InputStream? = null
     private var at = 0L
 
@@ -53,6 +54,7 @@ internal class LibraryReader(private val library: PhotoLibrary, private val phot
             here += some
         }
         at += here
+        if (at == size && from.read() >= 0) throw SourceChanged()
     }
 
     override fun close() {

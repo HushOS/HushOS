@@ -28,7 +28,7 @@ public protocol PhotoLibrary: Sendable {
     func whole() async -> Bool
     /* The library's change mark of the photo as it is now; nil where it gives none. */
     func mark(of photo: PhotoRef) async -> String?
-    /* The photo's bytes as the phone has them, handed over piece by piece; NoSuchPhoto for one the library doesn't hold any more. */
+    /* The photo's bytes as the phone has them, handed over piece by piece; NoSuchPhoto for one the library doesn't hold any more. What `take` throws ends it. */
     func read(_ photo: PhotoRef, into take: @escaping @Sendable (Data) throws -> Void) async throws
     /* A file with just those bytes, to be read at any place in it; nil where the library has none that the app may open. */
     func file(of photo: PhotoRef) async throws -> PhotoFile?

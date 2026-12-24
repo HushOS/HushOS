@@ -36,7 +36,7 @@ class LibraryReaderTest {
         val file = File.createTempFile("video", null).apply { writeBytes(bytes); deleteOnExit() }
         for (stream in listOf<() -> InputStream>({ file.inputStream() }, { Pipe(ByteArrayInputStream(bytes)) })) {
             val library = Library(stream)
-            LibraryReader(library, PhotoRef("1")).use { reader ->
+            LibraryReader(library, PhotoRef("1"), 5_000).use { reader ->
                 fun at(offset: Int, length: Int) = assertArrayEquals("$offset", bytes.copyOfRange(offset, offset + length), ByteArray(length).also { reader.read(offset.toLong(), it) })
                 at(3_000, 700)
                 at(3_700, 100)
@@ -54,7 +54,19 @@ class LibraryReaderTest {
     fun aShorterFileHasChanged() {
         val file = File.createTempFile("video", null).apply { writeBytes(bytes); deleteOnExit() }
         for (stream in listOf<() -> InputStream>({ file.inputStream() }, { Pipe(ByteArrayInputStream(bytes)) })) for (offset in listOf(4_990L, 9_000L)) {
-            LibraryReader(Library(stream), PhotoRef("1")).use { assertThrows(SourceChanged::class.java) { it.read(offset, ByteArray(100)) } }
+            LibraryReader(Library(stream), PhotoRef("1"), 9_100).use { assertThrows(SourceChanged::class.java) { it.read(offset, ByteArray(100)) } }
+        }
+    }
+
+    /* It goes on behind the end it was found to have. Fails if its last bytes are handed over all the same: a beginning would pass for the whole. */
+    @Test
+    fun aLongerFileHasChanged() {
+        val file = File.createTempFile("video", null).apply { writeBytes(bytes); deleteOnExit() }
+        for (stream in listOf<() -> InputStream>({ file.inputStream() }, { Pipe(ByteArrayInputStream(bytes)) })) {
+            LibraryReader(Library(stream), PhotoRef("1"), 4_999).use {
+                it.read(4_800, ByteArray(100))
+                assertThrows(SourceChanged::class.java) { it.read(4_900, ByteArray(99)) }
+            }
         }
     }
 }

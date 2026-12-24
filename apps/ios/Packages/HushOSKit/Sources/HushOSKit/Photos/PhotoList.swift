@@ -63,7 +63,8 @@ struct WaitingBackup: Codable, Sendable {
 /*
  * What the phone keeps of a large video on its way (docs/photos-design.md 3.8). `parts`: the hash of each and the small picture,
  * sealed (`LargeBackup`). The photo as it was read, so that it isn't read whole again to go on with it (`PhotoFinder.remember`).
- * `etags`: of the parts that are at the server, from the first on. `wave`: how many after those were given to the system.
+ * `source`: of its library (`PhotoLibrary.source`), since another one can't say that it is gone. `etags`: of the parts that are at
+ * the server, from the first on. `wave`: how many after those were given to the system.
  */
 struct LargeWaiting: Codable, Sendable {
     let parts: Data
@@ -71,6 +72,7 @@ struct LargeWaiting: Codable, Sendable {
     let era: String
     let mark: String?
     let blanked: Bool
+    let source: String
     var etags: [String] = []
     var wave = 0
 

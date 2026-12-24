@@ -267,13 +267,11 @@ extension Vault {
         return ownPhoto(of: whole)?.fingerprint
     }
 
-    /* Nothing is left of the upload at the server, or it takes no more of it: the video goes from its beginning. */
-    struct UploadOver: Error {}
-
     /*
      * Seals the `count` parts of a large video after the first `sent` into `directory`, a `part-N` each, and answers their addresses.
      * None but the very bytes it was found to have: others are SourceChanged, and nothing of them is sealed. `read`: hands over
-     * those of them that aren't behind its last byte. The server is asked first: that gives the upload more time.
+     * those of them that aren't behind its last byte. The server is asked first: that gives the upload more time. Only its own word
+     * that it has it no longer is UploadOver.
      */
     func sealLarge(_ upload: BackupUpload, _ its: LargeWaiting, _ count: Int, of size: UInt64, into directory: URL,
                    read: (Range<Int>, @escaping @Sendable (Int, Data) throws -> Void) async throws -> Void) async throws -> [Int: String] {
@@ -283,11 +281,12 @@ extension Vault {
         let parts = its.etags.count ..< its.etags.count + count
         var urls: [Int: String] = [:]
         while urls.count < count {
-            do {
-                let more = try await api.partUrls(uploadId: upload.id, workspaceId: upload.space, from: parts.lowerBound + urls.count + 1, count: min(count - urls.count, 64), certain: true)
-                if more.parts.isEmpty { throw UploadOver() }
-                for part in more.parts { urls[part.partNumber] = part.url }
-            } catch DriveAPIError.notFound { throw UploadOver() } catch DriveAPIError.server(409, _) { throw UploadOver() }
+            let from = parts.lowerBound + urls.count + 1, most = min(count - urls.count, 64)
+            let more: PartUrls
+            do { more = try await api.partUrls(uploadId: upload.id, workspaceId: upload.space, from: from, count: most, certain: true) } catch DriveAPIError.notFound { throw UploadOver() }
+            // Just those that were asked for, or it is no answer.
+            guard more.parts.map(\.partNumber).sorted() == Array(from ..< from + most) else { throw DriveAPIError.transport(DriveAPIError.noReply) }
+            for part in more.parts { urls[part.partNumber] = part.url }
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let seal: @Sendable (Int, Data) throws -> Void = { index, bytes in
