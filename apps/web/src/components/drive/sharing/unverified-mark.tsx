@@ -122,7 +122,8 @@ export function SavedFromLinkLine({
  * and nobody checked (docs/optional-verification.md 2.6, 6.4): their name,
  * then "Not verified" in muted text with Check it's Maya. No mark: nothing is
  * wrong, it just hasn't been checked. Null for anything else. Of a file that
- * came through a link it is "Changed by", whoever that was.
+ * came through a link it is "Changed by", whoever that was; of one a tool made
+ * from such a file "Added by", whoever that was.
  */
 export function useSeenBy(
     node: Pick<DriveNode, 'metadata' | 'metadataSigner' | 'currentVersion' | 'integrity'>,
@@ -135,7 +136,8 @@ export function useSeenBy(
         enabled: userId !== null,
     });
     const line = seenLine(node, names);
-    const seen = sentOf(node) ? changedSince(node, names) : line && { ...line, checked: false };
+    const sent = sentOf(node);
+    const seen = sent ? changedSince(node, names, sent.made) : line && { ...line, checked: false };
     if (!seen) return null;
     const pin = pinOf(settings.data?.settings.contacts ?? {}, seen.signer.id)?.pin;
     const member = area?.members[seen.signer.id.toLowerCase()];

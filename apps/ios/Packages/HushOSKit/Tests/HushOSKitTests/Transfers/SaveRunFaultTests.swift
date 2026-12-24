@@ -240,7 +240,7 @@ struct FaultyDrive: SaveRunWriter {
         return opened(id, parent: folder.id)
     }
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
-                      signing: (metadata: Signing, version: Signing), editSession: EditSessionSave?,
+                      signing: (metadata: Signing, version: Signing), attributes: [String: String], editSession: EditSessionSave?,
                       onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                       onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         let nodeId = replacing?.id ?? "node-\(UUID().uuidString.prefix(8))"
@@ -261,7 +261,7 @@ struct FaultyDrive: SaveRunWriter {
     }
     /* As the vault streams one: begun and recorded, then read a piece at a time (each read a wait that may fail), then completed. */
     func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
-                        onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
+                        attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
                         onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
         let nodeId = "node-\(UUID().uuidString.prefix(8))"
         let uploadId = try await call(.begin, { world.begin(nodeId, version: false, parent: folder.id) }, refused: refuse)

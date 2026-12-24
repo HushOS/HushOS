@@ -128,10 +128,10 @@ extension OnFakeDrive {
                     _ = try KeptStore(userId: server.session.userId).makeKey(accountKey: accountKey, served: try settingsKeyCreate(userId: server.session.userId, accountKey: accountKey).envelope)
                     try await vault.startKept()
                     SessionVerdicts.suspend(server.session)
-                    await #expect(throws: DriveAPIError.self) { try await vault.assembleKeep(plan, from: home) }
+                    await #expect(throws: DriveAPIError.self) { try await vault.assembleKeep(plan, from: home) { true } }
                     #expect(Offline.entries().isEmpty && !FileManager.default.fileExists(atPath: KeptStore.root().appendingPathComponent("drives").path))
                     SessionVerdicts.lift(SessionVerdicts.suspensions(server.session), server.session)
-                    try await vault.assembleKeep(plan, from: home)
+                    try await vault.assembleKeep(plan, from: home) { true }
                     #expect(Offline.entries().map(\.id) == [item.id] && Offline.entries().first.flatMap(Offline.bytes) == words)
                 }
             }

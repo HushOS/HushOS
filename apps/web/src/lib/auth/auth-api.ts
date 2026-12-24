@@ -1,12 +1,17 @@
 import type { AuthApi } from '@hushos/auth/api';
 import { NAMED_STEP_METHODS } from '@hushos/auth/client';
-import { apiClient, unwrap } from '@/lib/platform/api-client';
+import { apiClient, unwrap, unwrapUnread } from '@/lib/platform/api-client';
 
 const api = () => apiClient().auth;
 /*
  * The server can hold identities of version 3 and their links (docs/identity-v3-design.md 2). This app
  * follows a contact to them and holds only version 2 ones itself: an identity of its own passes through
  * here as it comes, and is refused where its keys are opened.
+ */
+/*
+ * `unwrapUnread` where the auth client reads the reply itself, never taking a 200 on trust
+ * (login-reply.ts, device-step.ts): it alone knows what to say when an answer was another page's and
+ * the server may have done what was asked. Everything else fails as an answer that never came.
  */
 type Read<Call extends keyof AuthApi> = ReturnType<AuthApi[Call]>;
 
@@ -26,53 +31,55 @@ export const authApi: AuthApi = {
     loginStart: (input) => unwrap(api().login.start.post(input)),
     // `twoStep: 1`: this client can answer a second step, so the server may send one. The
     // reply is read by the auth client, which never takes a 200 on trust (login-reply.ts).
-    loginFinish: (input) => unwrap(api().login.finish.post({ ...input, twoStep: 1 })),
-    loginTwoStep: (input) => unwrap(api().login['two-step'].post(input)),
+    loginFinish: (input) => unwrapUnread(api().login.finish.post({ ...input, twoStep: 1 })),
+    loginTwoStep: (input) => unwrapUnread(api().login['two-step'].post(input)),
     // Every kind of method this page can list, whether or not this browser can use one.
     twoStep: () =>
         unwrap(api()['two-step'].get({ query: { methods: NAMED_STEP_METHODS.join(',') } })),
     twoStepReauth: (input) => unwrap(api()['two-step'].reauth.post(input)),
     twoStepChallenge: (purpose, twoStepMethods) =>
-        unwrap(
+        unwrapUnread(
             api()['two-step'].challenge.post({
                 purpose,
                 ...(twoStepMethods ? { twoStepMethods } : {}),
             }),
         ),
-    twoStepKeyOptions: (input) => unwrap(api()['two-step'].keys.options.post(input)),
-    twoStepAddKey: (input) => unwrap(api()['two-step'].keys.post(input)),
+    twoStepKeyOptions: (input) => unwrapUnread(api()['two-step'].keys.options.post(input)),
+    twoStepAddKey: (input) => unwrapUnread(api()['two-step'].keys.post(input)),
     twoStepRenameMethod: (id, name) => unwrap(api()['two-step'].methods({ id }).put({ name })),
     twoStepSetDefault: (kind) => unwrap(api()['two-step'].default.put({ kind })),
-    twoStepStartDevice: (input) => unwrap(api()['two-step'].device.post(input)),
+    twoStepStartDevice: (input) => unwrapUnread(api()['two-step'].device.post(input)),
     twoStepConfirmDevice: (id, input) =>
-        unwrap(api()['two-step'].device({ id }).confirm.post(input)),
-    approvalStart: (input) => unwrap(api().approvals.post(input)),
+        unwrapUnread(api()['two-step'].device({ id }).confirm.post(input)),
+    approvalStart: (input) => unwrapUnread(api().approvals.post(input)),
     // The step token only reads here, so it goes in a header: never in the address.
     approvalStatus: (id, stepToken) =>
-        unwrap(
+        unwrapUnread(
             api()
                 .approvals({ id })
                 .get({ headers: { 'x-step-token': stepToken } }),
         ),
-    approvalReveal: (id, input) => unwrap(api().approvals({ id }).reveal.post(input)),
-    approvals: () => unwrap(api().approvals.get()),
-    approvalOpen: (id, ephemeralKey) => unwrap(api().approvals({ id }).open.post({ ephemeralKey })),
+    approvalReveal: (id, input) => unwrapUnread(api().approvals({ id }).reveal.post(input)),
+    approvals: () => unwrapUnread(api().approvals.get()),
+    approvalOpen: (id, ephemeralKey) =>
+        unwrapUnread(api().approvals({ id }).open.post({ ephemeralKey })),
     approvalApprove: (id, signature, codeDigest) =>
-        unwrap(
+        unwrapUnread(
             api()
                 .approvals({ id })
                 .approve.post({ signature, ...(codeDigest ? { codeDigest } : {}) }),
         ),
     approvalDeny: (id, reason) => unwrap(api().approvals({ id }).deny.post({ reason })),
-    twoStepStartTotp: (input) => unwrap(api()['two-step'].totp.post(input)),
+    twoStepStartTotp: (input) => unwrapUnread(api()['two-step'].totp.post(input)),
     twoStepConfirmTotp: (id, code, removeOthers) =>
-        unwrap(
+        unwrapUnread(
             api()
                 ['two-step'].totp({ id })
                 .confirm.post({ code, ...(removeOthers ? { removeOthers } : {}) }),
         ),
-    twoStepRemoveMethod: (id, input) => unwrap(api()['two-step'].methods({ id }).delete(input)),
-    twoStepBackupCodes: (input) => unwrap(api()['two-step']['backup-codes'].post(input)),
+    twoStepRemoveMethod: (id, input) =>
+        unwrapUnread(api()['two-step'].methods({ id }).delete(input)),
+    twoStepBackupCodes: (input) => unwrapUnread(api()['two-step']['backup-codes'].post(input)),
     securityEvents: () => unwrap(api()['security-events'].get()),
     session: () => unwrap(api().session.get()),
     forgetSession: () => unwrap(api().session.forget.post({})),
@@ -86,16 +93,16 @@ export const authApi: AuthApi = {
     setup: () => unwrap(api().setup.get()),
     initialize: (input) => unwrap(api().setup.post(input)),
     recoverStart: (input) => unwrap(api().recover.start.post(input)),
-    recoverFinish: (input) => unwrap(api().recover.finish.post(input)),
+    recoverFinish: (input) => unwrapUnread(api().recover.finish.post(input)),
     recoveryBackup: () => unwrap(api()['recovery-key'].get()),
     openRecoveryBackup: (proof) => unwrap(api()['recovery-key'].post(proof)),
     confirmRecoveryBackup: (recoveryVersion) =>
         unwrap(api()['recovery-key'].confirm.post({ recoveryVersion })),
     storage: () => unwrap(api().storage.get()),
     securityStart: (input) => unwrap(api().security.start.post(input)) as Read<'securityStart'>,
-    securityFinish: (input) => unwrap(api().security.finish.post(input)),
+    securityFinish: (input) => unwrapUnread(api().security.finish.post(input)),
     deleteStart: (input) => unwrap(api().delete.start.post(input)),
-    deleteFinish: (input) => unwrap(api().delete.finish.post(input)),
+    deleteFinish: (input) => unwrapUnread(api().delete.finish.post(input)),
     updateProfile: (name) => unwrap(api().profile.post({ name })),
     identity: () => unwrap(api().identity.get()) as Read<'identity'>,
     identityHistory: () => unwrap(api().identity.history.get()) as Read<'identityHistory'>,

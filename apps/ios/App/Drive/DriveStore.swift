@@ -1576,6 +1576,12 @@ final class DriveStore {
         trust.savedCopy(of: item.node)
     }
 
+    /* Who made a file that a tool made from one sent through a link, for Info. */
+    func maker(of item: Opened) -> String? {
+        guard item.sentBy?.made == true else { return nil }
+        return isFamily(item) ? familyVerdict(of: item)?.maker : trust.maker(of: item.node)
+    }
+
     func savedCopy(of version: VersionListView, in item: Opened) -> SavedCopy? {
         trust.savedCopy(of: version, in: item.node)
     }

@@ -43,7 +43,7 @@ import {
 import { editableImage } from '@/lib/images/editable';
 import { extensionOf } from '@/lib/viewers/previews';
 import { saveSealedCopy } from '@/lib/drive/sealed-copy';
-import { sentOf, sentWords } from '@/lib/drive/sent-by';
+import { sentOf, sentWords, type Sent } from '@/lib/drive/sent-by';
 import { useSharpImage } from '@/lib/viewers/sharp-image';
 import { cue } from '@/lib/platform/sounds';
 import { placeTagsQueryOptions } from '@/lib/drive/tags';
@@ -373,6 +373,17 @@ function ChangedBy({ issue }: { issue: IntegrityIssue }) {
     return <span>{changedByWords(issue, useSignerNames(userId, true))}</span>;
 }
 
+/* Who sent it through a link, or what it was made from: the whole name, however long. */
+function SentFact({ label, sent }: { label: string; sent: Sent }) {
+    return (
+        <Fact label={label}>
+            <span data-sent className="wrap-anywhere">
+                <bdi>{sentWords(sent)}</bdi>
+            </span>
+        </Fact>
+    );
+}
+
 export function ItemDetails({
     node,
     heading,
@@ -469,18 +480,13 @@ export function ItemDetails({
                         </span>
                     </Fact>
                 )}
-                {sent && (
-                    <Fact label="Added by">
-                        <span data-sent className="wrap-anywhere">
-                            <bdi>{sentWords(sent)}</bdi>
-                        </span>
-                    </Fact>
-                )}
+                {sent && !sent.made && <SentFact label="Added by" sent={sent} />}
                 {seenBy && !rekeyed.writtenBy && (
-                    <Fact label={sent ? 'Changed by' : 'Added by'}>
+                    <Fact label={sent && !sent.made ? 'Changed by' : 'Added by'}>
                         <SeenBy seen={seenBy} />
                     </Fact>
                 )}
+                {sent?.made && <SentFact label="From" sent={sent} />}
                 {rekeyed.writtenBy && unverified.length === 0 && (
                     <Fact label="Written by">
                         <span data-written-by>

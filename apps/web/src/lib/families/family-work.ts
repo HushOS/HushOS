@@ -54,6 +54,8 @@ export function startFamilyWork(
     const ctx = familyContext(userId);
     setFamilyWork(groupId, { running: true });
     const pass = (async () => {
+        // Something due landed, and the pages don't know yet.
+        let untold = false;
         try {
             // Before any folder's keys change: what members' moves there replaced, put right first.
             if (options.manager)
@@ -66,8 +68,10 @@ export function startFamilyWork(
             const report = await runDue(ctx, groupId, {
                 manager: options.manager,
                 areas: result.areas,
+                onLanded: () => (untold = true),
             });
             setFamilyWork(groupId, { error: null, needsCheck: report.needsCheck });
+            untold = false;
             if (report.done.length > 0) options.onChanged();
             // What is shared now, seen at every check, on every member's device: any of them may walk
             // the key change after someone leaves, and carries what that person shared only if it
@@ -77,6 +81,8 @@ export function startFamilyWork(
             setFamilyWork(groupId, {
                 error: error instanceof Error ? error.message : 'Please try again.',
             });
+            // What landed before it shows all the same.
+            if (untold) options.onChanged();
         }
         // A share or link this browser ended whose record a folder's list still holds (its write
         // failed) comes off it now, before a walk carries shares by that list.

@@ -302,8 +302,8 @@ extension TextEditing {
     }
 
     public static func contentUnknown(_ source: SaveSource) -> SaveSource {
-        guard case let .file(metadata, _, fromLink) = source else { return source }
-        return .file(metadata: metadata, version: .unchecked, fromLink: fromLink)
+        guard case let .file(metadata, _, fromLink, sent) = source else { return source }
+        return .file(metadata: metadata, version: .unchecked, fromLink: fromLink, sent: sent)
     }
 }
 

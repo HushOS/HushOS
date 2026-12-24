@@ -1,8 +1,10 @@
 // @vitest-environment node
+import { treaty } from '@elysia/eden';
 import type { RosterCallBody } from '@hushos/crypto';
 import { parseRoster } from '@hushos/crypto/groups';
 import { describe, expect, test, vi } from 'vitest';
-import { GroupApiError } from './api';
+import type { Api } from '@/lib/api.server';
+import { createGroupsApi, GroupApiError } from './api';
 import type { GroupContext } from './context';
 import { keepRemoval, loadRemovals, type FamilyEntry } from './kept-removals';
 import { createFamily, stageChange } from './outbox';
@@ -532,6 +534,26 @@ describe('a removal kept on this device', () => {
         expect(said).toEqual([['Bob is no longer in Lindqvist.', true]]);
         expect(await continueRemovals(ctx, groupId, 'Lindqvist')).toBe(false);
         expect(said).toHaveLength(1);
+    });
+
+    test('a page in the place of the server’s answer: he is never said to be out, and the removal goes on by itself', async () => {
+        const { ctx, groupId } = await family();
+        const said = hears(ctx);
+        const fetcher = async () =>
+            new Response('<!doctype html><title>Sign in</title>', {
+                headers: { 'content-type': 'text/html' },
+            });
+        const elsewhere = createGroupsApi(
+            () => treaty<Api>('http://hushos.test', { fetcher: fetcher as never }).api,
+        );
+        const sent = vi.spyOn(ctx.api, 'removeMember').mockImplementation(elsewhere.removeMember);
+        expect(await remove(ctx, groupId, BOB)).toEqual(LATER);
+        expect(await stateOf(ctx, groupId, BOB)).toBe('active');
+        sent.mockRestore();
+        await syncGroup(ctx, groupId);
+        await continueRemovals(ctx, groupId, 'Lindqvist');
+        expect(await stateOf(ctx, groupId, BOB)).toBe('left');
+        expect(said).toEqual([['Bob is no longer in Lindqvist.', true]]);
     });
 
     test('no answer to the very first question: kept, and it goes on by itself', async () => {
@@ -1412,6 +1434,54 @@ describe('work a manager’s device does on its own', () => {
         const again = await runDue(ctx, groupId, { manager: true, areas: synced.areas });
         expect(again.done).toEqual([]);
         expect(server.sent('rosters')).toHaveLength(1);
+    });
+
+    test('a departure marked is told as it lands, whatever becomes of the step after it', async () => {
+        const { server, ctx, groupId } = await family();
+        server.departures.push(BOB);
+        const group = ctx.api.group;
+        vi.spyOn(ctx.api, 'group').mockImplementation(async (id) => {
+            if (server.departures.length === 0) throw noAnswer();
+            return group(id);
+        });
+        const onLanded = vi.fn();
+        await expect(runDue(ctx, groupId, { manager: true, areas: [], onLanded })).rejects.toThrow(
+            noAnswer().message,
+        );
+        expect(server.sent('rosters')).toHaveLength(1);
+        expect(onLanded).toHaveBeenCalledTimes(1);
+    });
+
+    /* Fails if the rest goes on as the answer before said: here, a folder's keys replaced once more. */
+    test('an answer that says nothing of what is due ends the pass', async () => {
+        const { server, ctx, groupId, workspaceId } = await family();
+        server.departures.push(BOB);
+        const group = ctx.api.group;
+        vi.spyOn(ctx.api, 'group').mockImplementation(async (id) => {
+            const { due, ...answer } = await group(id);
+            return server.departures.length === 0
+                ? answer
+                : { ...answer, due: { ...due!, rotations: [workspaceId] } };
+        });
+        const report = await runDue(ctx, groupId, { manager: true, areas: [] });
+        expect(report.done).toEqual(['mark-left']);
+        expect(server.sent('rosters')).toHaveLength(1);
+        expect(server.sent('rotation')).toEqual([]);
+    });
+
+    test('so are a folder’s own new keys, where the next folder can’t be read', async () => {
+        const { server, ctx, groupId, workspaceId } = await family();
+        const answer = await ctx.api.group(groupId);
+        vi.spyOn(ctx.api, 'group').mockResolvedValue({
+            ...answer,
+            due: { ...answer.due!, rotations: [workspaceId, crypto.randomUUID()] },
+        });
+        const onLanded = vi.fn();
+        await expect(
+            runDue(ctx, groupId, { manager: true, areas: [], onLanded }),
+        ).rejects.toThrow();
+        expect(server.sent('rotation')).toHaveLength(1);
+        expect(onLanded).toHaveBeenCalledTimes(1);
     });
 
     test('a member who does not manage the family marks nobody left', async () => {
