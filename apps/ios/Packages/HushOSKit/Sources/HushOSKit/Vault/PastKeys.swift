@@ -56,7 +56,7 @@ private extension PastWork.Entry {
     func wire() throws -> PastKeyEntry {
         PastKeyEntry(keyId: try base64urlDecode(value: keyId), keyEnvelope: try keyEnvelope.map { try base64urlDecode(value: $0) }, keyEpoch: keyEpoch, ofEpoch: ofEpoch,
                      closed: try closed.map {
-                         PastKeyClosed(listed: try base64urlDecode(value: $0.listed), signerId: $0.signerId, signerKeyVersion: $0.signerKeyVersion,
+                         PastKeyClosed(listed: try base64urlDecode(value: $0.listed), signerId: $0.signerId.lowercased(), signerKeyVersion: $0.signerKeyVersion,
                                        signature: try base64urlDecode(value: $0.signature))
                      })
     }
@@ -69,10 +69,10 @@ private extension PastWork.Open {
 }
 
 extension RotationWorkNode.Version {
-    /* An envelope that doesn't decode opens under nothing. */
+    /* An envelope that doesn't decode opens under nothing. Accounts' ids in lower case, as what is signed has them. */
     var rotating: RotatingVersion {
         RotatingVersion(versionId: id, objectId: objectId, contentSuite: contentSuite, envelope: (try? base64urlDecode(value: contentKeyEnvelope)) ?? Data(),
-                        signer: signer?.id, signature: FamilySync.signature(signature), rekey: FamilySync.rekey(rekey), unopened: unopened == true)
+                        signer: signer?.id.lowercased(), signature: FamilySync.signature(signature), rekey: FamilySync.rekey(rekey), unopened: unopened == true)
     }
 }
 
@@ -111,7 +111,7 @@ struct OwnPast {
         guard let keys = trusted.trusted(Signer(id: userId)), let history = try? past.history(unnamed: entry.unnamed) else { return nil }
         let change = PastKeysChange(workspaceId: workspaceId, nodeId: entry.node.id, keyEpoch: entry.node.keyEpoch, targetEpoch: target, history: history,
                                     oldKey: old, freshKey: fresh, kept: kept)
-        return try? rotatePastKeys(change: change, owner: RecordReader(userId: userId, keys: keys), walker: walker)
+        return try? rotatePastKeys(change: change, owner: RecordReader(userId: userId.lowercased(), keys: keys), walker: walker)
     }
 }
 

@@ -1189,6 +1189,12 @@ class FakeDrive : AutoCloseable {
                 bump(node)
                 ok(JSONObject().put("results", JSONArray().put(JSONObject().put("id", node.id).put("status", "restored").put("node", node.json()))))
             } ?: unserved
+            // The restore from before that: the version itself takes the present one's place.
+            post && at("drive", "versions", "*", "restore") -> versionById(segments[2])?.let { (node, version) ->
+                node.version = version
+                bump(node)
+                ok(JSONObject().put("node", node.json()))
+            }
             get && at("drive", "versions", "*", "url") -> versionById(segments[2])?.let { ok(JSONObject().put("url", objectUrl(it.second.objectId))) }
             get && at("drive", "thumbnails") -> ok(JSONObject().put("urls", JSONArray(query["versions"].orEmpty().split(",").mapNotNull { id ->
                 versionById(id)?.let { JSONObject().put("versionId", id).put("url", objectUrl(it.second.objectId)) }

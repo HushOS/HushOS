@@ -521,7 +521,7 @@ final class FakeDrive: @unchecked Sendable {
     var shelf: KeptShelf?
     /* Files' past keys and earlier versions, carried and served as the server does (PastShelf.swift); without it the server has none. */
     var past: PastShelf?
-    static let unserved: (Int, Any) = (501, ["code": "unsupported", "message": "Not supported."])
+    static var unserved: (Int, Any) { (501, ["code": "unsupported", "message": "Not supported."]) }
     /* `version` takes the place of the one there, under the key the file has now, named as an app that says so names it. */
     private func putAside(_ id: String, for version: VersionView, key: String?, epoch: UInt64) {
         guard let past else { return }
@@ -727,7 +727,7 @@ final class FakeDrive: @unchecked Sendable {
         let version = VersionView(id: versionId, objectId: objectId, contentKeyEnvelope: base64urlEncode(bytes: sealed.envelope), status: "ready", contentSuite: 3,
                                   chunkCount: 1, contentNonce: base64urlEncode(bytes: try randomBytes(length: 16)), plaintextSize: nil, ciphertextSize: nil, readyAt: nil,
                                   signer: writer, signature: base64urlEncode(bytes: signature))
-        putAside(id, for: version, key: base64urlEncode(bytes: historyKeyId(nodeKey: try serverKey(id))), epoch: old.keyEpoch)
+        try putAside(id, for: version, key: base64urlEncode(bytes: historyKeyId(key: serverKey(id))), epoch: old.keyEpoch)
         nodes[id] = placed(old, under: old.parentId, parentEpoch: old.parentKeyEpoch, envelope: old.keyEnvelope, version: version)
         return versionId
     }

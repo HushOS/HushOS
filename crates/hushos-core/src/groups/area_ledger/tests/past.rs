@@ -533,6 +533,49 @@ fn a_key_and_what_a_comparison_found_of_the_past_keys_go_back_together() {
 }
 
 #[test]
+fn what_a_comparison_found_of_a_past_key_stands_before_the_list_served_with_it() {
+    let f = family();
+    // Person 3, who has left since, closed the first key; a batch then took the file along without that key's entry.
+    let earlier = version_by(&f, 1, &FIRST, Some(2));
+    let (under_first, digest) = closed(&f, &FIRST, &line(&earlier), 3);
+    let of_first = entry(&FIRST, &HAD, 1, Some(digest.clone()));
+    let mut now = file(&f);
+    now.change_seq = Some(AT);
+    let page = json!({
+        "entries": [{
+            "keyId": encode(&id_of(&FIRST)), "keyEnvelope": null, "keyEpoch": 2, "ofEpoch": 1, "waits": false,
+            "listed": "", "signerId": f.id(3), "signerKeyVersion": 1,
+            "signature": encode(&under_first.signature), "rest": "",
+        }],
+        "kept": [{
+            "keyId": encode(&id_of(&FIRST)), "keyEnvelope": encode(&of_first), "keyEpoch": 1, "since": false,
+        }],
+        "versions": [{ "id": version_id(1), "keyId": encode(&id_of(&FIRST)) }],
+    });
+    let ledger = ready(&f, 1);
+    let rows = [row(&f, &now.versions[0], false), row(&f, &earlier, true)];
+    let before = file_node(&f, &HAD, 1, 2, Some(2));
+    assert!(judged(&f, &ledger, (&now, &before), &rows, json!([]), page).past);
+
+    // A look has the first key too, and by the list alone it would be sealed without one: whoever signed that has left.
+    let had = file_node(&f, &FIRST, 1, 2, Some(2));
+    let kept = ledger.judge_kept(AREA.into(), kept_page(&f, &now, &[&had]), None).unwrap();
+    let entries = vec![PastKeyEntry {
+        key_id: id_of(&FIRST),
+        key_envelope: None,
+        key_epoch: 2,
+        of_epoch: Some(1),
+        closed: Some(under_first),
+    }];
+    let history = FileHistory { entries, ..FileHistory::default() };
+    let work = RotatingNode { history: Some(history), ..now };
+    let walker = f.people[0].keys.clone();
+    let rotated = ledger.rotate_node_with_kept(AREA.into(), work, 3, walker, None, kept).unwrap().node;
+    let found = holds(&rotated, &FIRST, &f).unwrap();
+    assert_eq!((found.key.to_vec(), found.list), (FIRST.to_vec(), Some(digest)));
+}
+
+#[test]
 fn a_list_no_entry_names_is_taken_in_a_comparison_only_from_a_member_of_now() {
     let f = family();
     let earlier = version_by(&f, 1, &FIRST, Some(4));

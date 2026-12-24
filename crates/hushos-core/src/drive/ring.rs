@@ -876,8 +876,8 @@ mod tests {
         assert!(version_restore(marked, third.into(), id(6), Integrity::Resealed, seed).is_err());
     }
 
-    /* A look at the file in `drive`, which has `present` at epoch 2, with one more key kept of it. */
-    fn looked_in(drive: &str, present: &[u8], name: &[u8], (epoch, key): (u64, &[u8])) -> Arc<KeptKeys> {
+    /* A look at the file in `drive`, which has `present` at epoch 2, or a key nobody has, and `kept` of it. */
+    fn looked_in(drive: &str, present: Option<&[u8]>, name: &[u8], kept: &[(u64, &[u8])]) -> Arc<KeptKeys> {
         use crate::primitives::bytes::encode;
         use serde_json::json;
         let workspace = random(32);
@@ -892,17 +892,20 @@ mod tests {
             encode(&crate::node_wrap(context, workspace.clone(), key.to_vec()).unwrap())
         };
         let node = json!({
-            "id": FILE, "parentId": null, "keyEpoch": 2, "parentKeyEpoch": 1, "keyEnvelope": wrap(2, present),
+            "id": FILE, "parentId": null, "keyEpoch": 2, "parentKeyEpoch": 1, "keyEnvelope": present.map_or(encode(&[7; 72]), |key| wrap(2, key)),
             "prevKeyEnvelope": null, "prevKeyEpoch": null, "prevParentKeyEpoch": null,
             "metadataVersion": 1, "metadataEnvelope": encode(name),
             "metadataSigner": null, "trashedAt": null, "changeSeq": 7, "envelopeSuite": 1,
         });
-        let kept = json!({
-            "keyEpoch": epoch, "keyEnvelope": wrap(epoch, key), "parentId": drive, "parentKeyEpoch": 1,
-            "replacedBy": null,
-        });
+        let row = |(epoch, key): &(u64, &[u8])| {
+            json!({
+                "keyEpoch": epoch, "keyEnvelope": wrap(*epoch, key), "parentId": drive, "parentKeyEpoch": 1,
+                "replacedBy": null,
+            })
+        };
+        let kept: Vec<_> = kept.iter().map(row).collect();
         let page = json!({
-            "items": [{ "node": node, "needsNewKeys": true, "keys": [kept], "names": [] }],
+            "items": [{ "node": node, "needsNewKeys": true, "keys": kept, "names": [] }],
             "above": [], "steps": [], "cut": false,
         });
         let held = vec![crate::KeptWorkspaceKey { version: 1, key: workspace.clone().into() }];
@@ -910,7 +913,7 @@ mod tests {
     }
 
     fn looked(present: &[u8], name: &[u8], kept: (u64, &[u8])) -> Arc<KeptKeys> {
-        looked_in(DRIVE, present, name, kept)
+        looked_in(DRIVE, Some(present), name, &[kept])
     }
 
     #[test]
@@ -979,18 +982,20 @@ mod tests {
         let alone = change(&second, 2, &third, history);
         let made = rotate_past_keys(alone.clone(), owner(&keys), walker.clone()).unwrap();
         assert!(made.named[0].key.is_none() && !past_keys_whole(made));
-        let with_kept = PastKeysChange { kept: vec![kept.clone()], ..alone.clone() };
+        let with_kept = PastKeysChange { kept: vec![kept], ..alone.clone() };
         let made = rotate_past_keys(with_kept, owner(&keys), walker.clone()).unwrap();
         assert!(past_keys_whole(made.clone()));
         assert_eq!(made.named[0].key, Some(NamedKey { id: key_id_of(&first).unwrap(), epoch: 1 }));
-        // No look called another right, and the caller has no key that opens: the one the looks have at its epoch ends.
+        // The present key opens for nobody, and of two kept ones the look calls none right: the first of them ends.
+        let kept = looked_in(DRIVE, None, &[7; 60], &[(2, &second), (2, &random(32))]);
+        assert!(kept.called_right(FILE).is_none());
         let own = version(2, &second, &walker.signing_seed);
         let history = FileHistory { unnamed: vec![own], ..FileHistory::default() };
-        let shut = PastKeysChange { old_key: None, kept: vec![kept.clone()], history, ..alone.clone() };
+        let shut = PastKeysChange { old_key: None, kept: vec![kept], history, ..alone.clone() };
         let made = rotate_past_keys(shut, owner(&keys), walker.clone()).unwrap();
         assert_eq!(made.closes[0].key_id, key_id_of(&second).unwrap());
         // The keys of another drive are none of this one's.
-        let of_another = looked_in(&id(8), &second, &[7; 60], (1, &first));
+        let of_another = looked_in(&id(8), Some(&second), &[7; 60], &[(1, &first)]);
         let other = PastKeysChange { kept: vec![of_another], ..alone };
         assert!(rotate_past_keys(other, owner(&keys), walker).unwrap().named[0].key.is_none());
     }

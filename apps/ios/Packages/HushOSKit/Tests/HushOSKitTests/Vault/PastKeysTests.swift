@@ -20,7 +20,7 @@ extension OnFakeDrive {
         server = try FakeDrive()
         server.past = past
         key = try server.serverKeyForTests(server.g)
-        past.names[server.nodes[server.g]!.currentVersion!.id] = PastShelf.Name(keyId: base64urlEncode(bytes: historyKeyId(nodeKey: key)), epoch: 1)
+        past.names[server.nodes[server.g]!.currentVersion!.id] = try PastShelf.Name(keyId: base64urlEncode(bytes: historyKeyId(key: key)), epoch: 1)
         first = try Self.opened(server.nodes[server.g]!.currentVersion!, under: key, in: server)
     }
 
@@ -77,7 +77,7 @@ extension OnFakeDrive {
         try server.locked { try server.savedElsewhere(server.g) }
         past.names[old.id] = nil
         try await changeKeys()
-        #expect(past.names[old.id]?.keyId == base64urlEncode(bytes: historyKeyId(nodeKey: key)))
+        #expect(try past.names[old.id]?.keyId == base64urlEncode(bytes: historyKeyId(key: key)))
         #expect(past.earlier[server.g]?.first?.contentKeyEnvelope == old.contentKeyEnvelope)
         let (vault, file) = try await phone()
         let listed = try #require(try await vault.versions(of: file.ref).last)
@@ -93,10 +93,12 @@ extension OnFakeDrive {
         let old = current
         _ = server.keeping()
         try server.movedBy(KeptTests.carol, server.g, to: server.b, .swapped(try randomBytes(length: 32)))
+        // Renamed and saved since, by a device that has the key of now.
+        try server.renamedBy(KeptTests.carol, server.g, to: "plan.txt")
         try server.locked { try server.savedElsewhere(server.g) }
         past.names[old.id] = nil
         try await changeKeys()
-        #expect(past.names[old.id]?.keyId == base64urlEncode(bytes: historyKeyId(nodeKey: key)))
+        #expect(try past.names[old.id]?.keyId == base64urlEncode(bytes: historyKeyId(key: key)))
         let (vault, file) = try await phone()
         let listed = try #require(try await vault.versions(of: file.ref).last)
         #expect(try await vault.openVersion(file, version: listed).content.key == first)
@@ -107,7 +109,7 @@ extension OnFakeDrive {
         let (vault, _) = try await phone()
         let copy = try await vault.copy(server.g, to: server.root)
         let node = try #require(server.nodes[copy.id])
-        #expect(past.names[node.currentVersion!.id] == PastShelf.Name(keyId: base64urlEncode(bytes: historyKeyId(nodeKey: try server.serverKeyForTests(copy.id))), epoch: node.keyEpoch))
+        #expect(try past.names[node.currentVersion!.id] == PastShelf.Name(keyId: base64urlEncode(bytes: historyKeyId(key: server.serverKeyForTests(copy.id))), epoch: node.keyEpoch))
     }
 
     // Restoring.
@@ -125,7 +127,7 @@ extension OnFakeDrive {
         #expect(current.id != old.id && current.objectId == old.objectId)
         let now = try server.serverKeyForTests(server.g)
         #expect(try Self.opened(current, under: now, in: server) == first)
-        #expect(past.names[current.id] == PastShelf.Name(keyId: base64urlEncode(bytes: historyKeyId(nodeKey: now)), epoch: server.nodes[server.g]!.keyEpoch))
+        #expect(try past.names[current.id] == PastShelf.Name(keyId: base64urlEncode(bytes: historyKeyId(key: now)), epoch: server.nodes[server.g]!.keyEpoch))
         #expect(server.statements["version:" + current.id] == "ordinary")
         // The one it was made of stays where it was.
         #expect(past.earlier[server.g]?.contains { $0.id == old.id } == true)

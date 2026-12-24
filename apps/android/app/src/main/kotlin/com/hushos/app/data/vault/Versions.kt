@@ -45,7 +45,7 @@ private fun pastKey(served: JSONObject, ofEpoch: ULong?): PastKey {
     fun bytes(name: String) = runCatching { base64urlDecode(served.getString(name)) }.getOrDefault(ByteArray(0))
     val signer = served.optJSONObject("signer")
     return PastKey(bytes("keyId"), if (served.isNull("keyEnvelope")) null else bytes("keyEnvelope"), served.optLong("keyEpoch").toULong(), ofEpoch,
-        bytes("listed"), signer?.optString("id").orEmpty(), (signer?.optLong("keyVersion") ?: 0).toULong(), bytes("signature"))
+        bytes("listed"), signer?.optString("id").orEmpty().lowercase(), (signer?.optLong("keyVersion") ?: 0).toULong(), bytes("signature"))
 }
 
 private fun VersionListView.toRead(node: NodeView): VersionToRead {

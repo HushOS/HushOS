@@ -43,7 +43,7 @@ private fun JSONObject.count(name: String): ULong = getLong(name).also { if (it 
 private fun entries(past: JSONObject) = past.getJSONArray("entries").objects().map { entry ->
     val closed = if (entry.isNull("closed")) null else entry.getJSONObject("closed")
     PastKeyEntry(entry.bytes("keyId"), entry.bytesOrNull("keyEnvelope"), entry.count("keyEpoch"), if (entry.isNull("ofEpoch")) null else entry.count("ofEpoch"),
-        closed?.let { PastKeyClosed(it.bytes("listed"), it.getString("signerId"), it.count("signerKeyVersion"), it.bytes("signature")) })
+        closed?.let { PastKeyClosed(it.bytes("listed"), it.getString("signerId").lowercase(), it.count("signerKeyVersion"), it.bytes("signature")) })
 }
 
 private fun open(past: JSONObject) = past.getJSONArray("open").objects().map { EndingKey(it.bytes("keyId"), it.count("count"), it.bytes("digest"), it.bytesOrNull("listed")) }
@@ -54,11 +54,11 @@ internal fun RotationWorkNode.history(past: JSONObject): FileHistory? = try {
     FileHistory(entries(past), open(past), unnamed.map(::rotatingVersion), before?.let { FileHistoryBefore(entries(it), open(it), it.count("keyEpoch")) }, fromBefore = false)
 } catch (_: JSONException) { null } catch (_: CoreException) { null }
 
-/* A served version as a key change takes it. An envelope that doesn't decode opens under nothing. */
+/* A served version as a key change takes it. An envelope that doesn't decode opens under nothing. Accounts' ids in lower case, as what is signed has them. */
 internal fun rotatingVersion(version: JSONObject) = RotatingVersion(
     version.getString("id"), version.getString("objectId"), version.getInt("contentSuite").toUInt(),
     runCatching { base64urlDecode(version.getString("contentKeyEnvelope")) }.getOrDefault(ByteArray(0)),
-    version.optJSONObject("signer")?.optString("id")?.ifEmpty { null }, FamilySync.signature(version.opt("signature").takeIf { !version.isNull("signature") }),
+    version.optJSONObject("signer")?.optString("id")?.ifEmpty { null }?.lowercase(), FamilySync.signature(version.opt("signature").takeIf { !version.isNull("signature") }),
     FamilySync.rekey(version.optJSONObject("rekey")), version.optBoolean("unopened"),
 )
 
@@ -86,7 +86,7 @@ internal class OwnPast(private val workspaceId: String, private val target: ULon
     fun ring(entry: RotationWorkNode, history: FileHistory, old: ByteArray?, fresh: ByteArray, kept: List<KeptKeys>): PastKeyRing? {
         val keys = trust.keysFor(trust.userId) ?: return null
         val change = PastKeysChange(workspaceId, entry.node.id, entry.node.keyEpoch, target, history, old, fresh, kept)
-        return try { rotatePastKeys(change, RecordReader(trust.userId, keys), walker) } catch (_: CoreException) { null }
+        return try { rotatePastKeys(change, RecordReader(trust.userId.lowercase(), keys), walker) } catch (_: CoreException) { null }
     }
 }
 

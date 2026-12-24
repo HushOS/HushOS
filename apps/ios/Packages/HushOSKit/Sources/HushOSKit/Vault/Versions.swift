@@ -26,7 +26,7 @@ public struct PastKeyView: Codable, Sendable, Hashable {
     var wire: PastKey {
         func bytes(_ value: String) -> Data { (try? base64urlDecode(value: value)) ?? Data() }
         return PastKey(keyId: bytes(keyId), keyEnvelope: keyEnvelope.map(bytes), keyEpoch: keyEpoch, ofEpoch: ofEpoch, listed: bytes(listed),
-                       signerId: signer.id, signerKeyVersion: signer.keyVersion, signature: bytes(signature))
+                       signerId: signer.id.lowercased(), signerKeyVersion: signer.keyVersion, signature: bytes(signature))
     }
 }
 
@@ -125,7 +125,7 @@ extension VersionListView {
         VersionToRead(
             workspaceId: node.workspaceId, nodeId: node.id,
             version: RotatingVersion(versionId: id, objectId: objectId, contentSuite: contentSuite, envelope: (try? base64urlDecode(value: contentKeyEnvelope)) ?? Data(),
-                                     signer: signer?.id, signature: FamilySync.signature(signature), rekey: FamilySync.rekey(rekey), unopened: unopened == true),
+                                     signer: signer?.id.lowercased(), signature: FamilySync.signature(signature), rekey: FamilySync.rekey(rekey), unopened: unopened == true),
             plaintextSize: plaintextSize.flatMap { UInt64($0) }, pastKey: pastKey?.wire
         )
     }

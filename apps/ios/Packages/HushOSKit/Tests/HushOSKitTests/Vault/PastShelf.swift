@@ -141,7 +141,7 @@ final class PastShelf {
         versions.compactMap { version -> Data? in
             guard let signature = version.rekey?.signature ?? version.signature, let signer = version.signer?.id else { return nil }
             func of(_ value: String) -> String { digest((try? base64urlDecode(value: value)) ?? Data()) }
-            let line = #"["hushos/drive/listed",1,"\#(version.id)","\#(version.objectId)",\#(version.contentSuite),"\#(of(version.contentKeyEnvelope))",["account","\#(signer)"],"\#(of(signature))"]"#
+            let line = #"["hushos/drive/listed",1,"\#(version.id.lowercased())","\#(version.objectId.lowercased())",\#(version.contentSuite),"\#(of(version.contentKeyEnvelope))",["account","\#(signer.lowercased())"],"\#(of(signature))"]"#
             return Data(SHA256.hash(data: Data(line.utf8)))
         }.sorted { $0.lexicographicallyPrecedes($1) }.reduce(Data(), +)
     }

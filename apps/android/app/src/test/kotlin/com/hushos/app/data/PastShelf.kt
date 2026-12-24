@@ -11,7 +11,11 @@ import java.security.MessageDigest
  * entry of each key that ended with the list that closed it, and a page of a file's history.
  */
 class PastShelf {
-    class Entry(val keyId: String, var envelope: String?, var keyEpoch: Long, var listed: ByteArray, var signer: String, var signature: String)
+    /* `signer`: in lower case, as the server's ids are and what is signed has them; the web fixture's account has capitals. */
+    class Entry(val keyId: String, var envelope: String?, var keyEpoch: Long, var listed: ByteArray, signer: String, var signature: String) {
+        var signer = signer.lowercase()
+            set(id) { field = id.lowercase() }
+    }
     /* By version: the name of its key and that key's epoch. None for one saved by an app that didn't say. */
     val names = HashMap<String, Pair<String, Long>>()
     val entries = HashMap<String, LinkedHashMap<String, Entry>>()
@@ -104,7 +108,7 @@ class PastShelf {
     private fun listOf(versions: List<FakeDrive.Version>): ByteArray = versions.mapNotNull { version ->
         val signature = version.rekey?.getString("signature") ?: version.signature.ifEmpty { return@mapNotNull null }
         fun of(value: String) = digest(base64urlDecode(value))
-        sha256("""["hushos/drive/listed",1,"${version.id}","${version.objectId}",${version.suite},"${of(version.contentKeyEnvelope)}",["account","${version.signer}"],"${of(signature)}"]""".toByteArray())
+        sha256("""["hushos/drive/listed",1,"${version.id.lowercase()}","${version.objectId.lowercase()}",${version.suite},"${of(version.contentKeyEnvelope)}",["account","${version.signer.lowercase()}"],"${of(signature)}"]""".toByteArray())
     }.sortedWith { a, b -> java.util.Arrays.compareUnsigned(a, b) }.fold(ByteArray(0)) { all, line -> all + line }
 
     private fun digest(bytes: ByteArray) = base64urlEncode(sha256(bytes))

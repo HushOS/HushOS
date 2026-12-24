@@ -18,7 +18,7 @@ extension OnFakeDrive {
         }
         private let kit = ReplacedFamilyTests()
 
-        private func keyId(_ key: Data) -> String { base64urlEncode(bytes: historyKeyId(nodeKey: key)) }
+        private func keyId(_ key: Data) -> String { base64urlEncode(bytes: try! historyKeyId(key: key)) }
 
         /* The photo with its first version under a key by name, and the server serving its history. */
         private func bench() async throws -> Bench {
@@ -123,7 +123,7 @@ extension OnFakeDrive {
                 b.past.closedUnsigned(try #require(b.server.tree[id]), ended, by: b.family.creator.userId, now: keyId(try #require(b.server.keyOf(id))))
             }
             let restored = await kit.look(b.under)
-            #expect(restored.map(\.nodeId) == [id] && b.under.shelf.isEmpty)
+            #expect(restored.map(\.ref.nodeId) == [id] && b.under.shelf.isEmpty)
             #expect(b.under.shelf.asked("change").count == 1)
             let entry = try #require(b.past.entries[id]?.first)
             #expect(entry.keyId == ended && entry.envelope != nil && entry.signer == b.family.member.userId)
