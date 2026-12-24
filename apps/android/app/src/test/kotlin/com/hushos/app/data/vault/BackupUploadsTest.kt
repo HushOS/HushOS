@@ -224,8 +224,9 @@ class BackupUploadsTest {
     @Test
     fun onlyTheServerSaysThatTheFolderIsGone() {
         val sent = send(photo("one"))
-        for ((page, why) in listOf(JSONObject() to BackupStop.LATER, JSONObject().put("code", "not-found").put("message", "No.") to BackupStop.FOLDER_GONE)) {
-            server.extraRoutes = { _, path, _, _ -> if (path.last().endsWith("-batch")) 404 to page else null }
+        val gone = JSONObject().put("code", "not-found").put("message", "No.")
+        for ((answer, why) in listOf((404 to JSONObject()) to BackupStop.LATER, (501 to JSONObject()) to BackupStop.LATER, (404 to gone) to BackupStop.FOLDER_GONE)) {
+            server.extraRoutes = { _, path, _, _ -> if (path.last().endsWith("-batch")) answer else null }
             assertEquals(listOf(BackupBegun.Stopped(why)), begin(photo("two")))
             assertEquals(listOf(stopped(why, why == BackupStop.LATER)), finish(sent))
         }

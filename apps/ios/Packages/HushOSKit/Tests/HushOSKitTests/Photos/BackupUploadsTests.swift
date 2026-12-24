@@ -193,8 +193,8 @@ extension OnFakeDrive {
     @Test func onlyTheServerSaysThatTheFolderIsGone() async throws {
         let here = try await Here()
         let photos = try await here.sent(here.photo("one"))
-        for (page, why) in [([:], BackupStop.later), (["code": "not-found", "message": "No."], .folderGone)] {
-            here.routes.instead = { _, _ in (404, page) }
+        for (status, page, why) in [(404, [:], BackupStop.later), (501, [:], .later), (404, ["code": "not-found", "message": "No."], .folderGone)] {
+            here.routes.instead = { _, _ in (status, page) }
             #expect(try await here.begin([here.photo("two")]).map(Self.why) == [why])
             #expect(try await here.finish(photos) == [Self.stopped(why, why == .later)])
         }
@@ -237,9 +237,10 @@ extension OnFakeDrive {
             return server.answer(request, body: try? JSONSerialization.data(withJSONObject: body))
         }
         // The fake's own single routes are asked through the same door: only what the phone sends is looked at.
-        nonisolated(unsafe) var within = false
+        nonisolated(unsafe) var within = false, page = true
         server.keptRoute = { method, rest, sent, _ in
             if within { return nil }
+            if page, rest.last == "epochs" { return (404, [:]) }
             within = true
             defer { within = false }
             return (try? routes.answer(method, rest, sent)) ?? nil
@@ -256,6 +257,8 @@ extension OnFakeDrive {
         _ = try await phone.vault.listChildren(of: family.rootId, in: family.workspaceId)
         var full: String?
         routes.refuses = { id in if full == nil { full = id }; return id == full ? "over-quota" : nil }
+        #expect(try await phone.vault.beginBackup(in: place, audience: [], [photo("one")]).map(Self.why) == [.later], "a page's 404 is no folder that is gone")
+        page = false
         let begun = try await phone.vault.beginBackup(in: place, audience: [], [photo("no"), photo("yes"), photo("dropped")])
         #expect(Self.why(begun[0]) == .full)
         let sent = try await Here.send(begun[1], phone.vault, into: files.appendingPathComponent("parts"))
