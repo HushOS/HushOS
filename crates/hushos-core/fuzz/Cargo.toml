@@ -71,6 +71,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "video_info"
+path = "fuzz_targets/video_info.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "canonical"
 path = "fuzz_targets/canonical.rs"
 test = false

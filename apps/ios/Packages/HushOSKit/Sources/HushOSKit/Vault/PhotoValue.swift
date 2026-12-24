@@ -55,7 +55,7 @@ extension Vault {
                     case .memory(let data, _): bytes = HeldBytes(data)
                     case .stream: return unread
                     }
-                    // A picture that can't be read has its hash all the same.
+                    // A picture or video that can’t be read has its hash all the same.
                     var said = (try? HushOSCore.photoRead(name: name, mime: mime, source: bytes, control: control)) ?? unread
                     try control.check()
                     said.fingerprint = whole.fingerprint

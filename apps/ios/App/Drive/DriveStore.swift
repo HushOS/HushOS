@@ -784,7 +784,7 @@ final class DriveStore {
         // The new session's vault has its own area ledger: families are checked again under it, and nothing the
         // old session asked lands in this one.
         resetFamilies()
-        BackgroundTransfers.shared.vault = next
+        BackgroundTransfers.shared.signedIn(next)
         // Told to leave when the last session closed, if it did.
         listenToLandings()
         attachFamilies()
@@ -815,7 +815,7 @@ final class DriveStore {
         sessionGate.session = { [weak self] in self?.vault }
         keyChanges.settled = { NoticeCenter.shared.settled($0) }
         // The background queue shares this vault, and a landed transfer redraws the lists.
-        BackgroundTransfers.shared.vault = vault
+        BackgroundTransfers.shared.signedIn(vault)
         attachFamilies()
         incomingFiles.account = AccountOwner(vault.api.session)
         listenToLandings()
