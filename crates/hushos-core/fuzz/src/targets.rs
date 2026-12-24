@@ -41,6 +41,8 @@ pub const TARGETS: &[&str] = &[
     "photo",
     "look",
     "replaced",
+    "ring",
+    "past",
 ];
 
 /// The verdict of `target` on `data`; `None` for a target this crate does not have.
@@ -67,6 +69,8 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "photo" => photo(data),
         "look" => with_json(data, look),
         "replaced" => with_json(data, replaced),
+        "ring" => with_json(data, ring),
+        "past" => with_json(data, past),
         // Not in TARGETS: its twin is the web's archive reader, compared by
         // apps/web/src/lib/archives/differential.ts rather than packages/crypto.
         "archive" => archive(data),
@@ -1919,6 +1923,53 @@ pub fn replaced(value: &Value) -> Option<Value> {
     Some(ok(json!({ "verdicts": verdicts, "asks": asks })))
 }
 
+/// A file's past keys in its key change (`fixtures/past-cases.md`, `rings`).
+/// Invariants: every past key it had is still there, none twice, and the
+/// entries of a change whose key opens them say the key they are for.
+pub fn ring(value: &Value) -> Option<Value> {
+    let made = match ring_case(value)? {
+        Ok(made) => made,
+        Err(_) => return Some(refused()),
+    };
+    let ids: Vec<&Value> = made["entries"].as_array()?.iter().map(|entry| &entry["keyId"]).collect();
+    for (at, id) in ids.iter().enumerate() {
+        assert!(!ids[..at].contains(id), "a past key twice");
+    }
+    for entry in value["history"]["entries"].as_array().into_iter().flatten() {
+        assert!(ids.contains(&&entry["keyId"]), "a past key left out");
+    }
+    Some(ok(made))
+}
+
+/// What a manager's device puts right of a file's past keys
+/// (`fixtures/past-cases.md`, `judged`), and with a `version`, what a reader
+/// finds that one under (`versions`). Invariants: nothing is written while a
+/// key or a signer is waited for, only keys the file has are put right, and
+/// nothing is told of a version without its key.
+pub fn past(value: &Value) -> Option<Value> {
+    if !value["version"].is_null() {
+        let Ok(found) = version_case(value)? else { return Some(refused()) };
+        assert!(
+            found.is_null() || found["listed"] == "unchecked" || !found["key"].is_null(),
+            "told without a key"
+        );
+        return Some(ok(found));
+    }
+    let found = match judged_case(value)? {
+        Ok(found) => found,
+        Err(_) => return Some(refused()),
+    };
+    let (repair, wait) = (&found["repair"], &found["wait"]);
+    assert!(repair.is_null() || wait.is_null() || wait == "unnamed", "written from half a view");
+    for part in ["entries", "sign"] {
+        for id in repair[part].as_object().into_iter().flat_map(|part| part.keys()) {
+            let has = value["past"]["entries"].as_array()?.iter().any(|entry| entry["keyId"] == id.as_str());
+            assert!(has, "put right a key it doesn't have");
+        }
+    }
+    Some(ok(found))
+}
+
 /*
  * An outbox entry's JSON (`entry`, any value) read for the roster-call
  * family, kept under `id` (none: any), with the admin's pin of an admission's
@@ -2851,6 +2902,21 @@ mod tests {
             for wanted in case["expected"].as_array().unwrap() {
                 let got = verdict["out"].as_array().unwrap().iter().find(|got| got["id"] == wanted["id"]);
                 assert_eq!(got.unwrap()["do"], wanted["do"], "{}", case["name"]);
+            }
+        }
+    }
+
+    /* Every shared case of a file's past keys through its target and the invariants, its answer as stated by hand. */
+    #[test]
+    fn the_past_key_verdicts_hold_to_every_case() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/past-cases.json");
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for section in ["rings", "judged", "versions"] {
+            for case in fixture[section].as_array().unwrap() {
+                let target = if section == "rings" { ring } else { past };
+                let stated = &case["expected"];
+                let wanted = if stated["refused"] == true { refused() } else { ok(stated.clone()) };
+                assert_eq!(target(case), Some(wanted), "{}", case["name"]);
             }
         }
     }

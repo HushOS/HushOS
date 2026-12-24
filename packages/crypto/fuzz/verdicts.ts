@@ -65,6 +65,15 @@ import {
 import { checkGroupPin, pinVerified, type GroupPin } from '../src/trust/pins';
 import { judgeKept, keptRef, type KeptInput } from '../src/drive/kept';
 import { judgeLook, type LookInput } from '../src/drive/look';
+import {
+    checkedBy,
+    judgedCase,
+    ringCase,
+    versionCase,
+    type JudgedCase,
+    type RingCase,
+    type VersionCase,
+} from '../src/drive/past-testkit';
 import { judgeReplaced, settleReplaced, type ReplacedInput } from '../src/drive/replaced';
 import { openShareKey, type ShareContext } from '../src/drive/shares';
 import {
@@ -194,6 +203,8 @@ export const TARGETS = [
     'photo',
     'look',
     'replaced',
+    'ring',
+    'past',
 ] as const;
 export type Target = (typeof TARGETS)[number];
 
@@ -2192,6 +2203,10 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return withJson(data, look);
         case 'replaced':
             return withJson(data, replaced);
+        case 'ring':
+            return withJson(data, ring);
+        case 'past':
+            return withJson(data, past);
     }
 }
 
@@ -2483,6 +2498,281 @@ async function look(value: Doc): Promise<Verdict | undefined> {
     );
 }
 
+const isBytes = (value: unknown) => {
+    try {
+        return value === '' || (isText(value) && decode(value as string).length > 0);
+    } catch {
+        return false;
+    }
+};
+const isKeyId = (value: unknown) =>
+    !!value && isBytes(value) && decode(value as string).length === 16;
+const isU32 = (value: unknown) => whole(value) && (value as number) < 2 ** 32;
+const isRow = fields({
+    objectId: isText,
+    contentSuite: isU32,
+    contentKeyEnvelope: isText,
+    signer: maybe((by) => isText(by) || isPerson(by)),
+    signature: maybe(isText),
+    rekey: maybe(fields({ signature: isText })),
+});
+/* Its bytes in our letters, none of them left out. */
+const isReadable = (value: unknown) => {
+    const row = value as Doc;
+    const { signature } = (row.rekey ?? {}) as Doc;
+    return (
+        !!row.contentKeyEnvelope &&
+        isBytes(row.contentKeyEnvelope) &&
+        (row.signature == null || (!!row.signature && isBytes(row.signature))) &&
+        (row.rekey == null || (!!signature && isBytes(signature)))
+    );
+};
+const isVersion = (value: unknown) =>
+    fields({ id: isText })(value) && isRow(value) && isReadable(value);
+const isPastPage = fields({
+    entries: every(
+        fields({
+            keyId: isText,
+            keyEnvelope: maybe(isText),
+            keyEpoch: u64,
+            ofEpoch: maybe(u64),
+            waits: isFlag,
+            listed: isText,
+            signerId: isText,
+            signerKeyVersion: u64,
+            signature: isText,
+            rest: maybe(isText),
+        }),
+    ),
+    kept: every(fields({ keyId: isText, keyEnvelope: isText, keyEpoch: u64, since: isMark })),
+    versions: every(fields({ id: isText, keyId: maybe(isText) })),
+});
+/* A page the core refuses whole for what is in it, where this twin's validator would (the server's own answers). */
+function isPastRead(past: JudgedCase['past']) {
+    const said = (value: unknown) => !!value && isBytes(value);
+    return (
+        past.entries.every(
+            (entry) =>
+                isKeyId(entry.keyId) &&
+                (!entry.keyEnvelope || isBytes(entry.keyEnvelope)) &&
+                whole(entry.keyEpoch) &&
+                (entry.ofEpoch == null || whole(entry.ofEpoch)) &&
+                whole(entry.signerKeyVersion) &&
+                isBytes(entry.listed) &&
+                said(entry.signature) &&
+                isBytes(entry.rest ?? ''),
+        ) &&
+        past.kept.every(
+            (each) => isKeyId(each.keyId) && said(each.keyEnvelope) && whole(each.keyEpoch),
+        ) &&
+        past.versions.every(
+            (version) => isReadable(version) && (version.keyId == null || isKeyId(version.keyId)),
+        )
+    );
+}
+/* As the case test and the core's reader have it: what the server leaves out is null. */
+const pastOf = (past: JudgedCase['past']): JudgedCase['past'] => ({
+    entries: past.entries.map((entry) => ({
+        ...entry,
+        keyEnvelope: entry.keyEnvelope || null,
+        ofEpoch: entry.ofEpoch ?? null,
+        rest: entry.rest ?? null,
+    })),
+    kept: past.kept,
+    versions: past.versions.map((version) => ({
+        ...versionOf(version),
+        keyId: version.keyId ?? null,
+    })),
+});
+function versionOf<T extends { signer: string | null; signature: string | null }>(version: T): T {
+    const by: unknown = version.signer;
+    const signer = isObject(by) ? (by.id as string) : version.signer;
+    return { ...version, signer: signer ?? null, signature: version.signature ?? null };
+}
+const isAt = fields({ workspaceId: isText, nodeId: isText });
+const isHeld = fields({ key: (key) => !!keyOf(key), epoch: whole });
+const isSigners = every(
+    (each) =>
+        fields({ userId: isText })(each) &&
+        ((each as Doc).unchecked === true ||
+            fields({ keys: every((key) => !!keyOf(key)), linksLoaded: isFlag })(each)),
+);
+const isNamed = maybe(fields({ id: isBytes, epoch: whole }));
+/* An object whose keys are the names of keys. */
+const byName = (is: (value: unknown) => boolean) => (value: unknown) =>
+    isObject(value) && Object.entries(value).every(([id, each]) => isKeyId(id) && is(each));
+
+const isRingCase = (value: Doc) => {
+    const { history, back } = value as { history: Doc | null; back: Doc | null };
+    const entry = fields({
+        keyId: isBytes,
+        keyEnvelope: maybe(isBytes),
+        keyEpoch: whole,
+        ofEpoch: maybe(whole),
+        closed: maybe(
+            fields({
+                listed: isBytes,
+                signerId: isText,
+                signerKeyVersion: whole,
+                signature: isBytes,
+            }),
+        ),
+    });
+    const open = fields({ keyId: isBytes, count: whole, digest: isBytes, listed: maybe(isBytes) });
+    return (
+        isAt(value) &&
+        (history == null ||
+            fields({ entries: every(entry), open: every(open), unnamed: every(isVersion) })(
+                history,
+            )) &&
+        fields({
+            leave: every(isVersion),
+            keys: every(isHeld),
+            keyEpoch: whole,
+            fresh: (key) => !!keyOf(key),
+            targetEpoch: whole,
+            signer: fields({
+                userId: isText,
+                keyVersion: whole,
+                signingSeed: (seed) => !!keyOf(seed),
+            }),
+            signers: isSigners,
+            goesBack: isFlag,
+        })(value) &&
+        (back == null ||
+            (fields({
+                versions: every(isVersion),
+                keys: byName(isHeld),
+                entries: byName(
+                    fields({
+                        key: (key) => !!keyOf(key),
+                        list: maybe(isBytes),
+                        upgrade: maybe(isBytes),
+                        reserved: maybe(isBytes),
+                    }),
+                ),
+                sign: byName(fields({ count: whole, digest: isBytes })),
+                names: (names) => isObject(names) && Object.values(names).every(isNamed),
+            })(back) &&
+                Object.keys(back.names as Doc).every((id) =>
+                    (back.versions as Doc[]).some((version) => version.id === id),
+                )))
+    );
+};
+/* As the core reads an object: by name. */
+const inNameOrder = <T>(of: Record<string, T>) =>
+    Object.fromEntries(
+        Object.entries(of).sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b))),
+    );
+
+/*
+ * A file's past keys in its key change (crates/hushos-core/fixtures/past-cases.md, `rings`). Invariants as the core's
+ * target states.
+ */
+async function ring(value: Doc): Promise<Verdict | undefined> {
+    if (!isRingCase(value)) return undefined;
+    const input = value as unknown as RingCase;
+    if (!input.keys.length) return refused;
+    const isThere = (envelope: string | null) =>
+        envelope ? { keyEnvelope: envelope } : { keyEnvelope: null };
+    const history = input.history && {
+        entries: input.history.entries.map((entry) => ({
+            ...entry,
+            ...isThere(entry.keyEnvelope),
+            ofEpoch: entry.ofEpoch ?? null,
+            closed: entry.closed ?? null,
+        })),
+        open: input.history.open.map((open) => ({ ...open, listed: open.listed ?? null })),
+        unnamed: input.history.unnamed.map(versionOf),
+    };
+    const back = input.back && {
+        versions: input.back.versions.map(versionOf),
+        keys: inNameOrder(input.back.keys),
+        entries: inNameOrder(input.back.entries),
+        sign: inNameOrder(input.back.sign),
+        names: inNameOrder(input.back.names),
+    };
+    return either(
+        () => ringCase({ ...input, history, back, leave: input.leave.map(versionOf) }),
+        (made) => {
+            const ids = made.entries.map(({ keyId }) => keyId);
+            invariant(new Set(ids).size === ids.length, 'a past key twice');
+            invariant(
+                (history?.entries ?? []).every(({ keyId }) => ids.includes(keyId)),
+                'a past key left out',
+            );
+            return made;
+        },
+    );
+}
+
+/*
+ * What a manager's device puts right of a file's past keys (past-cases.md, `judged`), and with a `version`, what a
+ * reader finds that one under (`versions`). Invariants as the core's target states.
+ */
+async function past(value: Doc): Promise<Verdict | undefined> {
+    if (!isAt(value) || !isSigners(value.signers)) return undefined;
+    if (value.version != null) {
+        const served = isObject(value.version) ? value.version.pastKey : null;
+        const isServed = fields({
+            keyId: isBytes,
+            keyEnvelope: maybe(isBytes),
+            keyEpoch: whole,
+            ofEpoch: maybe(whole),
+            listed: isBytes,
+            signerId: isText,
+            signerKeyVersion: whole,
+            signature: isBytes,
+        });
+        if (!isServed(served) || !isVersion(value.version)) return undefined;
+        if (value.presentKey != null && !keyOf(value.presentKey)) return undefined;
+        const input = value as unknown as VersionCase;
+        const { pastKey } = input.version;
+        const version = {
+            ...versionOf(input.version),
+            pastKey: {
+                ...pastKey,
+                keyEnvelope: pastKey.keyEnvelope || null,
+                ofEpoch: pastKey.ofEpoch ?? null,
+            },
+        };
+        return either(
+            () => versionCase({ ...input, presentKey: input.presentKey ?? null, version }),
+            (found) => {
+                invariant(
+                    !found || found.listed === 'unchecked' || !!found.key,
+                    'told without a key',
+                );
+                return found;
+            },
+        );
+    }
+    if (!isPastPage(value.past) || !every(isText)(value.here)) return undefined;
+    if (!(value.past as JudgedCase['past']).versions.every((version) => isRow(version)))
+        return undefined;
+    if (!every((key) => !!keyOf(key))(value.present) || !every(isHeld)(value.had)) return undefined;
+    if (!isFlag(value.missing)) return undefined;
+    const input = value as unknown as JudgedCase;
+    if (!isPastRead(input.past)) return refused;
+    return either(
+        () => judgedCase({ ...input, past: pastOf(input.past) }),
+        (found) => {
+            invariant(
+                !found.repair || found.wait === null || found.wait === 'unnamed',
+                'written from half a view',
+            );
+            const ids = input.past.entries.map(({ keyId }) => keyId);
+            invariant(
+                Object.keys({ ...found.repair?.entries, ...found.repair?.sign }).every((id) =>
+                    ids.includes(id),
+                ),
+                'put right a key it doesn’t have',
+            );
+            return found;
+        },
+    );
+}
+
 const isReplacedPage = (value: unknown) =>
     isKeptPage(value) &&
     fields({
@@ -2490,14 +2780,11 @@ const isReplacedPage = (value: unknown) =>
         items: every(
             fields({
                 versions: every(
-                    fields({
-                        id: isText,
-                        objectId: isText,
-                        contentSuite: (suite) => whole(suite) && (suite as number) < 2 ** 32,
-                        contentKeyEnvelope: isText,
-                        unopened: isMark,
-                    }),
+                    (version) =>
+                        isRow(version) &&
+                        fields({ id: isText, unopened: isMark, earlier: isMark })(version),
                 ),
+                past: maybe(isPastPage),
                 replaced: fields({
                     keys: every(
                         fields({
@@ -2530,12 +2817,25 @@ const isReplacedPage = (value: unknown) =>
 async function replaced(value: Doc): Promise<Verdict | undefined> {
     const input = judgeInput(value);
     if (!input || !(value.changing == null || isFlag(value.changing))) return undefined;
+    if (!(value.signers == null || isSigners(value.signers))) return undefined;
     if (!isReplacedPage(value.page)) return refused;
+    const signers = (value.signers ?? []) as JudgedCase['signers'];
+    const here = Array.isArray(value.here) ? value.here : [];
     const sent = value.page as ReplacedInput['page'];
+    /* The versions the server only names, from beside them. */
+    const pasts = sent.items.map(({ past, versions }) => {
+        const rows = past?.versions.flatMap((version) => {
+            const row = isRow(version) ? version : versions.find(({ id }) => id === version.id);
+            return row ? [{ ...row, id: version.id, keyId: version.keyId }] : [];
+        });
+        return past ? { ...past, versions: rows! as JudgedCase['past']['versions'] } : null;
+    });
+    if (pasts.some((past) => past && !isPastRead(past))) return refused;
     const page: ReplacedInput['page'] = {
         ...sent,
-        items: sent.items.map((item) => ({
+        items: sent.items.map((item, index) => ({
             ...item,
+            past: pasts[index] && pastOf(pasts[index]),
             replaced: {
                 ...item.replaced,
                 parts: item.replaced.parts.map((part) => ({
@@ -2557,7 +2857,15 @@ async function replaced(value: Doc): Promise<Verdict | undefined> {
         [true, true],
     ] as const;
     return either(
-        () => judgeReplaced({ ...input, page, changing: value.changing === true }),
+        () =>
+            judgeReplaced({
+                ...input,
+                page,
+                changing: value.changing === true,
+                checked: (nodeId, entry) =>
+                    checkedBy({ workspaceId: input.workspaceId, nodeId }, signers)(entry),
+                here: (userId) => here.includes(userId),
+            }),
         ({ verdicts, asks, held }) => ({
             verdicts,
             asks: asks.map((ask) => {
