@@ -84,13 +84,14 @@ describe('the transfers headline', () => {
         expect(settled('done', 'cancelled', 'done')).toMatchObject({
             title: '2 files uploaded',
             mode: 'done',
-            line: '2 of 2 files',
+            line: null,
         });
-        // One that failed is what to look at, whatever was cancelled beside it.
+        // One that failed is what to look at, whatever was cancelled beside it, and how many made it still says something.
         expect(settled('failed', 'cancelled')).toMatchObject({
             title: '1 transfer didn’t finish',
             mode: 'failed',
             line: '0 of 1 file',
         });
+        expect(settled('failed', 'cancelled', 'done').line).toBe('1 of 2 files');
     });
 });

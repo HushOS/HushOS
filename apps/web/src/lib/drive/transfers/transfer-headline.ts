@@ -28,11 +28,14 @@ export type HeadlineMode =
     | 'done'
     | 'cancelled';
 
-/* The line under a settled headline. A cancelled file isn't one still to come, so it isn't counted. */
+/*
+ * The line under a headline with nothing moving. A cancelled file isn't one still to come, so it isn't
+ * counted; with every other one done, the headline has said it all.
+ */
 export function doneLine(items: readonly { status: string }[]): string | null {
     const done = items.filter((item) => item.status === 'done').length;
     const all = items.filter((item) => item.status !== 'cancelled').length;
-    return all === 0 ? null : `${done} of ${plural(all, 'file')}`;
+    return done === all ? null : `${done} of ${plural(all, 'file')}`;
 }
 
 export function transferHeadline({
