@@ -66,7 +66,7 @@ class BackupUploadsTest {
         return all
     }
     private fun send(vararg photos: BackupFile, audience: List<String> = emptyList()) = begin(*photos, audience = audience).map { vault.sendBackup(it as BackupBegun.Ready) }
-    private fun finish(photos: List<BackupSent>, audience: List<String> = emptyList()) = vault.finishBackup(photos, audience)
+    private fun finish(photos: List<BackupSent>, audience: List<String> = emptyList()) = vault.finishBackup(photos, { audience })
     private fun stopped(why: BackupStop, kept: Boolean) = BackupEnd.Stopped(BackupRefused(why, kept))
     private fun posts(step: String) = server.requests.count { it.startsWith("POST") && it.endsWith("/uploads/$step") }
     /* What an earlier process left goes at the app's next start. */
@@ -357,12 +357,12 @@ class BackupUploadsTest {
         Reservations.rename = { _, _ -> false }
         vault.dropBackup(two)
         Reservations.rename = rename
-        assertEquals("on neither list", listOf(two), vault.keptBackups())
+        assertEquals("still there to be finished", emptyList<BackupSent>(), vault.keptBackups())
+        assertEquals("nobody knows of it", listOf(two.uploadId), vault.leftBackups().map { it.uploadId })
         server.extraRoutes = null
         restarted()
-        assertEquals(setOf(two.uploadId), server.uploadsHeld)
-        vault.dropBackup(two)
-        assertEquals(emptySet<String>(), server.uploadsHeld)
+        vault.leftBackups().forEach(vault::dropBackup)
+        assertEquals(emptySet<String>() to emptyList<BackupSent>(), server.uploadsHeld to vault.leftBackups())
         assertEquals(emptyList<Reservations.Record>(), Reservations.all(app))
     }
 
@@ -506,8 +506,8 @@ class BackupUploadsTest {
         val next = Vault.fromShared(app)!!
         next.listChildren(server.root)
         val stored = server.requests.count { it.startsWith("PUT") }
-        vault.finishBackup(sent, emptyList()).forEach { assertEquals(stopped(BackupStop.KEYS, true), it) }
-        val ends = heard(next).finishBackup(next.keptBackups(), emptyList()).map { (it as BackupEnd.Landed).copy }
+        vault.finishBackup(sent, { emptyList() }).forEach { assertEquals(stopped(BackupStop.KEYS, true), it) }
+        val ends = heard(next).finishBackup(next.keptBackups(), { emptyList() }).map { (it as BackupEnd.Landed).copy }
         assertEquals(mapOf(ends[0].id to "IMG_1.HEIC: one", ends[1].id to "IMG_2.HEIC: two"), there())
         assertEquals("the same versions", sent.map { it.copy.versionId }, ends.map { it.versionId })
         assertEquals("sent again", listOf(stored, 2), listOf(server.requests.count { it.startsWith("PUT") }, server.begins.size))
@@ -658,7 +658,7 @@ class BackupUploadsTest {
         val begun = phone.vault.beginBackup(BackupPlace(family.workspaceId, family.rootId), emptyList(), listOf(photo("no"), photo("yes")))
         assertEquals(BackupBegun.Stopped(BackupStop.FULL), begun[0])
         val sent = phone.vault.sendBackup(begun[1] as BackupBegun.Ready)
-        val landed = phone.vault.finishBackup(listOf(sent), emptyList()).single() as BackupEnd.Landed
+        val landed = phone.vault.finishBackup(listOf(sent), { emptyList() }).single() as BackupEnd.Landed
         assertNotNull(phone.vault.areaLedger.nodeKey(family.workspaceId, landed.copy.id))
         val dropped = phone.vault.beginBackup(BackupPlace(family.workspaceId, family.rootId), emptyList(), listOf(photo("dropped"))).single() as BackupBegun.Ready
         phone.vault.dropBackup(dropped)
@@ -691,10 +691,10 @@ class BackupUploadsTest {
         val asked = posts("begin-batch") + posts("complete-batch")
         phone.vault.familyAreas.remove(family.workspaceId)
         assertEquals(listOf(BackupBegun.Stopped(BackupStop.KEYS)), phone.vault.beginBackup(into, emptyList(), listOf(photo("three"))))
-        assertEquals(listOf(stopped(BackupStop.KEYS, true)), phone.vault.finishBackup(listOf(sent), emptyList()))
+        assertEquals(listOf(stopped(BackupStop.KEYS, true)), phone.vault.finishBackup(listOf(sent), { emptyList() }))
         assertEquals("nothing was asked", asked, posts("begin-batch") + posts("complete-batch"))
         val again = family.phone().also { it.sync.sync(family.summary) }.vault
-        assertTrue(again.finishBackup(again.keptBackups(), emptyList()).single() is BackupEnd.Landed)
+        assertTrue(again.finishBackup(again.keptBackups(), { emptyList() }).single() is BackupEnd.Landed)
     }
 
     /*
@@ -714,7 +714,7 @@ class BackupUploadsTest {
         val sent = begun.map { phone.vault.sendBackup(it as BackupBegun.Ready) }
         keysChange(into)
         look(phone.vault)
-        val ends = phone.vault.finishBackup(sent, emptyList()).map { (it as BackupEnd.Landed).copy.id }
+        val ends = phone.vault.finishBackup(sent, { emptyList() }).map { (it as BackupEnd.Landed).copy.id }
         assertEquals("an epoch of its own for each", 3, (ends + into).map { server.node(it).keyEpoch }.toSet().size)
         assertTrue(ends.all { server.node(it).keyEpoch > server.node(into).keyEpoch })
         fun held(id: String) = phone.vault.areaLedger.nodeKey(family.workspaceId, id) != null
@@ -749,7 +749,7 @@ class BackupUploadsTest {
             db.setCustomScalarFunction("names") { record -> stuck = JSONObject(record).getString("node"); record }
             db.execSQL("CREATE TRIGGER stuck BEFORE INSERT ON photos_waiting WHEN NEW.upload_id = '${sent[2].uploadId}' BEGIN SELECT names(NEW.record); SELECT RAISE(ABORT, 'stuck'); END")
         }
-        val ends = phone.vault.finishBackup(sent, emptyList())
+        val ends = phone.vault.finishBackup(sent, { emptyList() })
         phone.vault.mirror.photoRows { it.execSQL("DROP TRIGGER stuck") }
         assertTrue(stuck != "" && stuck != sent[2].copy.id)
         assertNull(phone.vault.areaLedger.nodeKey(family.workspaceId, stuck))
@@ -759,7 +759,7 @@ class BackupUploadsTest {
         // Its folder opens again under its next keys.
         keysChange(folders[0])
         look()
-        val then = phone.vault.finishBackup(phone.vault.keptBackups(), emptyList())
+        val then = phone.vault.finishBackup(phone.vault.keptBackups(), { emptyList() })
         assertTrue("$then", then.size == 2 && then.all { it is BackupEnd.Landed })
     }
 }

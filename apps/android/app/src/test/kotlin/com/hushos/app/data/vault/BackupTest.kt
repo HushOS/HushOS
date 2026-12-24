@@ -411,6 +411,32 @@ class BackupTest {
         assertEquals(before to tablet, puts to reading().asked().record)
     }
 
+    /*
+     * The person turns backup off through another vault, as the app's two screens have. Fails if the first one, which knew the
+     * old choice, puts this phone back into the record at its next look.
+     */
+    @Test
+    fun turnedOffThroughAnotherVaultStaysOff() {
+        chosen()
+        assertEquals(BackupSaved.Saved, launched().backup.choose("Phone") { emptyList() })
+        assertEquals(emptyList<BackupPlace>(), vault.backup.check(emptyList()).chosen)
+        assertEquals(emptyList<BackupPlace>(), vault.backup.places())
+        assertEquals(0, reading().devices().size)
+    }
+
+    /*
+     * Another device took this phone's entry out, and then the person turned backup off here: there is nothing to write any more.
+     * Fails if the phone doesn't remember, for at its next look it would put itself back.
+     */
+    @Test
+    fun turnedOffWithoutAnEntryStaysOff() {
+        chosen()
+        elsewhere { listOf(BackupChange.DropDevice(phone)) }
+        assertEquals(BackupSaved.Saved, vault.backup.choose("Phone") { emptyList() })
+        assertEquals(emptyList<BackupPlace>(), vault.backup.check(emptyList()).chosen)
+        assertEquals(0, reading().devices().size)
+    }
+
     /* Who can open it couldn't be asked: not "nobody", whichever of the two lists is missing. */
     @Test
     fun anUnansweredSharingListIsNotNobody() {

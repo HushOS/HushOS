@@ -27,15 +27,16 @@ extension Vault {
         guard unsure else { return first }
         try await Task.sleep(for: backupRest)
         let second = try await lookAtBackup(spots)
-        return BackupCheck(decisions: second.decisions, question: second.question, restartedBy: first.restartedBy ?? second.restartedBy)
+        return BackupCheck(decisions: second.decisions, question: second.question, restartedBy: first.restartedBy ?? second.restartedBy, chosen: second.chosen)
     }
 
     private func lookAtBackup(_ asked: [BackupSpot]) async throws -> BackupCheck {
         var reading = try await readBackup()
         let restartedBy = reading.restarted() ? reading.startedBy() ?? "" : nil
         // Started again elsewhere, or tidied away by mistake: a phone that still backs up puts its own entry back.
-        if reading.state() == .ready, let (name, to) = keptBackupEntry(), backupEntry(in: reading) == nil {
-            _ = try await writeBackup { _ in [.device(name: name, to: to)] }
+        // Asked again inside the write: the person may turn backup off in this very moment, through another vault.
+        if reading.state() == .ready, keptBackupEntry(missingIn: reading) != nil {
+            _ = try await writeBackup { self.keptBackupEntry(missingIn: $0).map { [$0] } ?? [] }
             reading = try await readBackup()
         }
         let met = reading.state() == .ready && reading.mark()?.agreed != true
@@ -71,7 +72,8 @@ extension Vault {
             let named = seen
             _ = try? await writeBackup { _ in named }
         }
-        return BackupCheck(decisions: decisions, question: folders.isEmpty ? nil : BackupQuestion(folders: folders, asked: shown, first: met), restartedBy: restartedBy)
+        return BackupCheck(decisions: decisions, question: folders.isEmpty ? nil : BackupQuestion(folders: folders, asked: shown, first: met), restartedBy: restartedBy,
+                           chosen: chosenBackup(reading))
     }
 
     /*
@@ -79,8 +81,14 @@ extension Vault {
      * here puts the old one back. As last seen while the record can't be gone by.
      */
     public func backupPlaces() async throws -> [BackupPlace] {
-        let reading = try await readBackup()
-        return backupEntry(in: reading)?.to ?? backupKept().to.map(\.core)
+        chosenBackup(try await readBackup())
+    }
+
+    /* By the record as `reading` has it, unless this phone knows of a later one: the choice made since may be another. */
+    private func chosenBackup(_ reading: BackupReading) -> [BackupPlace] {
+        let kept = backupKept()
+        let old = reading.mark().map { !BackupKept.follows(kept.mark, BackupKept.Mark($0)) } ?? false
+        return (old ? nil : backupEntry(in: reading)?.to) ?? kept.to.map(\.core)
     }
 
     /* Who can open a folder before this phone backs up to it; nil for one nobody else can. */
@@ -104,12 +112,16 @@ extension Vault {
      * The person changed where this phone backs up to: `change` is made on its entry as the record has it now. A folder
      * others can open is added with the answer to `backupQuestion(adding:)`, in the one write. It counts as chosen once
      * this says `saved`.
+     *
+     * What this phone keeps of it on the disk is the word every vault goes by: only what stands there is ever put back into
+     * a record that lost it. So a folder leaves it before the record is written, and a new one comes to it after. Thrown
+     * where the disk refuses that.
      */
     public func chooseBackup(name: String, answering question: BackupQuestion? = nil, _ change: @escaping @Sendable (inout [BackupPlace]) -> Void) async throws -> BackupSaved {
-        let kept = backupKept().to.map(\.core)
-        let saved = try await writeBackup(whole: true, starts: true) { reading in
-            let before = self.backupEntry(in: reading)?.to ?? (reading.state() == .ready ? kept : [])
-            var to = before
+        var to: [BackupPlace] = []
+        let saved = try await writeBackup(whole: true, starts: true, choice: { (to.isEmpty ? nil : name, to) }) { reading in
+            let before = self.backupEntry(in: reading)?.to ?? (reading.state() == .ready ? self.backupKept().to.map(\.core) : [])
+            to = before
             change(&to)
             guard !to.isEmpty else { return self.backupDevice().map { [.dropDevice(id: $0)] } ?? [] }
             // The first folder's answer is about all there is, so meeting the record needs no second question.
@@ -136,9 +148,9 @@ extension Vault {
      * every device asks again. The core refuses it before two looks agreed.
      */
     public func startBackupAgain(name: String) async throws -> BackupSaved {
-        let to = backupKept().to.map(\.core)
-        return try await writeBackup(whole: true) { reading in
+        try await writeBackup(whole: true) { reading in
             guard [.older, .broken].contains(reading.state()) else { return [] }
+            let to = self.backupKept().to.map(\.core)
             return [.start(id: UUID().uuidString.lowercased())] + (to.isEmpty ? [] : [.device(name: name, to: to)])
         }
     }
@@ -150,7 +162,7 @@ extension Vault {
         }
     }
 
-    private func keepAnswers(_ question: BackupQuestion) {
+    private func keepAnswers(_ question: BackupQuestion) { Self.backupKeeping.withLock {
         var kept = backupKept()
         // Of this record, at this count: whatever is older holds nothing any more. A first record's id is the write's own.
         let record = question.asked.record ?? kept.mark?.id
@@ -163,7 +175,7 @@ extension Vault {
             }
         }
         keepBackup(kept)
-    }
+    } }
 
     // MARK: The record
 
@@ -175,10 +187,10 @@ extension Vault {
         return reading.devices().first { $0.id == me }
     }
 
-    private func keptBackupEntry() -> (name: String, to: [BackupPlace])? {
+    private func keptBackupEntry(missingIn reading: BackupReading) -> BackupChange? {
         let kept = backupKept()
-        guard let name = kept.name, !kept.to.isEmpty else { return nil }
-        return (name, kept.to.map(\.core))
+        guard let name = kept.name, !kept.to.isEmpty, backupEntry(in: reading) == nil else { return nil }
+        return .device(name: name, to: kept.to.map(\.core))
     }
 
     /*
@@ -198,8 +210,9 @@ extension Vault {
     func readBackup(noting: Bool = true) async throws -> BackupReading {
         guard let me = backupDevice() else { throw DriveAPIError.notAuthenticated(session: session.tag) }
         let reading = backupRecordRead(row: try await backupRow(), mark: backupKept().mark?.core, me: me)
-        var kept = backupKept()
-        if noting, let mark = reading.mark().map(BackupKept.Mark.init), BackupKept.follows(kept.mark, mark) {
+        Self.backupKeeping.withLock {
+            var kept = backupKept()
+            guard noting, let mark = reading.mark().map(BackupKept.Mark.init), BackupKept.follows(kept.mark, mark) else { return }
             kept.mark = mark
             if let entry = backupEntry(in: reading) { (kept.name, kept.to) = (entry.name, entry.to.map(BackupKept.Place.init)) }
             keepBackup(kept)
@@ -223,37 +236,62 @@ extension Vault {
 
     /*
      * Makes `changes` on the newest record and sends it, and again on the next one when another device wrote first.
-     * `whole`: all of them stand or nothing is sent. `starts`: begins the account's first record where there is none.
+     * `whole`: all of them stand or nothing is sent. `starts`: begins the account's first record where there is none. `choice`:
+     * this phone's name and folders as `changes` has made them, for the write that is the person's own choice.
      */
-    private func writeBackup(whole: Bool = false, starts: Bool = false, _ changes: (BackupReading) -> [BackupChange]) async throws -> BackupSaved {
+    private func writeBackup(whole: Bool = false, starts: Bool = false, choice: (() -> (name: String?, to: [BackupPlace]))? = nil,
+                             _ changes: (BackupReading) -> [BackupChange]) async throws -> BackupSaved {
         try await inWriteTurn {
-            let drive = try await loadWorkspace().workspaceId
-            for _ in 0 ..< Self.backupTries {
-                let reading = try await readBackup()
-                let begins = starts && reading.state() == .new
-                let write = try reading.change(changes: (begins ? [.start(id: UUID().uuidString.lowercased())] : []) + changes(reading))
-                if write.full { return .full }
-                if whole, write.applied.contains(false) { return reading.state() == .ready || begins ? .askAgain : .wait(reading.state()) }
-                guard let document = write.document else {
-                    // Nothing to send, so its mark counts at once.
-                    if let mark = write.mark { keepBackupWrite(mark, entry: nil) }
-                    return [.ready, .new].contains(reading.state()) ? .saved : .wait(reading.state())
-                }
-                guard let key = workspaceKeyData() else { throw notOpened("Workspace not opened") }
-                let envelope = try documentSeal(ctx: DocumentContext(workspaceId: drive, kind: Self.backupKind, version: write.over + 1), workspaceKey: key, json: document)
-                do {
-                    _ = try await api.putDocument(workspaceId: drive, kind: Self.backupKind, version: Int(write.over), envelope: base64urlEncode(bytes: envelope))
-                } catch DriveAPIError.stale { continue }
-                // Only now that the server took it: kept after a stale one, it would say the person agreed to a record that was never written.
-                if let mark = write.mark { keepBackupWrite(mark, entry: document) }
-                return .saved
-            }
-            return .askAgain
+            try await Self.backupTurns.take()
+            let saved: Result<BackupSaved, any Error>
+            do { saved = .success(try await writeBackupInTurn(whole, starts, choice, changes)) } catch { saved = .failure(error) }
+            await Self.backupTurns.give()
+            return try saved.get()
         }
     }
 
+    /* One write of the record at a time in the app, whichever vault makes it, with what the phone keeps of it. */
+    private static let backupTurns = ArchiveTurns()
+    /* From reading what the phone keeps to writing it down: the vaults share it. */
+    private static let backupKeeping = NSRecursiveLock()
+
+    private func writeBackupInTurn(_ whole: Bool, _ starts: Bool, _ choice: (() -> (name: String?, to: [BackupPlace]))?,
+                                   _ changes: (BackupReading) -> [BackupChange]) async throws -> BackupSaved {
+        let drive = try await loadWorkspace().workspaceId
+        func chosen() throws {
+            if let (name, to) = choice?() { try keepBackupChoice { ($0.name, $0.to) = (name, to.map(BackupKept.Place.init)) } }
+        }
+        for _ in 0 ..< Self.backupTries {
+            let reading = try await readBackup()
+            let begins = starts && reading.state() == .new
+            let write = try reading.change(changes: (begins ? [.start(id: UUID().uuidString.lowercased())] : []) + changes(reading))
+            if write.full { return .full }
+            if whole, write.applied.contains(false) { return reading.state() == .ready || begins ? .askAgain : .wait(reading.state()) }
+            guard let document = write.document else {
+                // Nothing to send, so its mark counts at once.
+                if let mark = write.mark { keepBackupWrite(mark, entry: nil) }
+                guard [.ready, .new].contains(reading.state()) else { return .wait(reading.state()) }
+                try chosen()
+                return .saved
+            }
+            if let to = choice?().to.map(BackupKept.Place.init) {
+                try keepBackupChoice { $0.to.removeAll { !to.contains($0) } }
+            }
+            guard let key = workspaceKeyData() else { throw notOpened("Workspace not opened") }
+            let envelope = try documentSeal(ctx: DocumentContext(workspaceId: drive, kind: Self.backupKind, version: write.over + 1), workspaceKey: key, json: document)
+            do {
+                _ = try await api.putDocument(workspaceId: drive, kind: Self.backupKind, version: Int(write.over), envelope: base64urlEncode(bytes: envelope))
+            } catch DriveAPIError.stale { continue }
+            // Only now that the server took it: kept after a stale one, it would say the person agreed to a record that was never written.
+            if let mark = write.mark { keepBackupWrite(mark, entry: document) }
+            try chosen()
+            return .saved
+        }
+        return .askAgain
+    }
+
     /* The mark of a write, and this phone's entry as it was written: read back from the document, as any device will. */
-    private func keepBackupWrite(_ mark: BackupMark, entry document: String?) {
+    private func keepBackupWrite(_ mark: BackupMark, entry document: String?) { Self.backupKeeping.withLock {
         var kept = backupKept()
         let next = BackupKept.Mark(mark)
         guard BackupKept.follows(kept.mark, next) else { return }
@@ -263,24 +301,37 @@ extension Vault {
             (kept.name, kept.to) = (entry?.name, (entry?.to ?? []).map(BackupKept.Place.init))
         }
         keepBackup(kept)
-    }
+    } }
 
     // MARK: What this phone keeps
 
     private var backupKey: String { "backup:\(session.userId)" }
 
+    /*
+     * `backupHeld`: what the disk refused, so that such a phone goes by what it saw until it stops. Never of where it backs up
+     * to: the app has more vaults than one, and on what the disk says of that they all agree.
+     */
     func backupKept() -> BackupKept {
-        if let backupHeld { return backupHeld }
-        let kept = mirror?.document(backupKey).flatMap { try? JSONDecoder().decode(BackupKept.self, from: $0) } ?? BackupKept()
-        backupHeld = kept
-        return kept
+        let disk = mirror?.document(backupKey).flatMap { try? JSONDecoder().decode(BackupKept.self, from: $0) } ?? BackupKept()
+        guard var held = backupHeld, let mark = held.mark, BackupKept.follows(disk.mark, mark) else { return disk }
+        (held.name, held.to) = (disk.name, disk.to)
+        return held
     }
 
-    /* Held here as well, so a phone whose disk refuses goes by what it saw until it stops. */
     private func keepBackup(_ kept: BackupKept) {
         guard kept != backupKept() else { return }
-        backupHeld = kept
-        if let data = try? JSONEncoder().encode(kept) { try? mirror?.putDocument(backupKey, data, gate: copyGate(familyWorkspace: nil)) }
+        backupHeld = (try? putBackup(kept)) == nil ? kept : nil
+    }
+    private func keepBackupChoice(_ change: (inout BackupKept) -> Void) throws {
+        try Self.backupKeeping.withLock {
+            var kept = backupKept()
+            change(&kept)
+            if kept != backupKept() { try putBackup(kept) }
+        }
+    }
+    private func putBackup(_ kept: BackupKept) throws {
+        guard let mirror else { throw Mirror.PhotosUnkept() }
+        try mirror.putDocument(backupKey, JSONEncoder().encode(kept), gate: copyGate(familyWorkspace: nil))
     }
 
     // MARK: Who can open it

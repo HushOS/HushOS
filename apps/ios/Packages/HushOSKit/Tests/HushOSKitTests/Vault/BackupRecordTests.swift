@@ -411,6 +411,19 @@ extension OnFakeDrive {
         #expect(try phone.served.puts == puts && phone.served.reading().asked().record == Self.tablet)
     }
 
+    /*
+     * Another device took this phone's entry out, and then the person turned backup off here: there is nothing to write any more.
+     * Fails if the phone doesn't remember, for at its next look it would put itself back.
+     */
+    @Test func turnedOffWithoutAnEntryStaysOff() async throws {
+        defer { done() }
+        let phone = try await phone()
+        try phone.served.elsewhere { _ in [.dropDevice(id: Self.phone)] }
+        #expect(try await phone.vault.chooseBackup(name: "Phone") { $0 = [] } == .saved)
+        #expect(try await phone.vault.backupCheck([]).chosen.isEmpty)
+        #expect(try phone.served.reading().devices().isEmpty)
+    }
+
     /* Who can open it couldn't be asked: not "nobody", whichever of the two lists is missing. */
     @Test(arguments: ["shares", "links"]) func anUnansweredSharingListIsNotNobody(list: String) async throws {
         defer { done() }
@@ -459,6 +472,9 @@ extension OnFakeDrive {
         let list = try await FamilySharingTests.elsewhere(m, after: nil, [entry], version: 1)
         m.server.storeDocument(workspace, "family-shares", version: 1, envelope: list.envelope)
 
+        let file = AppGroup.temporary.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: file) }
+        await vault.useMirror(try #require(Mirror(url: file)), page: 100)
         await vault.backUp(as: Self.phone)
         let place = BackupPlace(space: workspace, folder: root)
         let question = try #require(try await vault.backupQuestion(adding: place))

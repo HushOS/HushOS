@@ -33,6 +33,22 @@ struct ListedPhoto: Equatable {
 }
 
 /*
+ * A photo the server holds room for. On the list from the moment it was begun, since nothing else knows of it, until it is a
+ * file or is let go of. `print`: of its bytes, under this phone's key; it isn't sent again while it waits. `size`: what it takes
+ * on the phone until it is sent. `etags`: once every byte is at the server. `left`: let go of, and the server hasn't said so
+ * yet. Nothing finishes it any more, whatever the person chooses since.
+ */
+struct WaitingBackup: Codable, Sendable {
+    var upload: BackupUpload
+    let print: String
+    let size: UInt64
+    var etags: [String]? = nil
+    var left: Bool? = nil
+
+    var sent: BackupSent? { etags.map { BackupSent(upload: upload, etags: $0) } }
+}
+
+/*
  * This phone's list of what it sent (docs/photos-design.md 3.5), a table of the mirror: it goes with the account, and a write
  * after a wipe is refused there. The library's ids and marks are in the clear, and no name: they mean something only beside
  * the phone's own library.
@@ -55,6 +71,42 @@ struct PhotoList {
         // every photo would look like an edit. Without them it is read again, and HushOS is asked for a match. What is owed goes
         // too: nobody could ever tell that those bytes are back, and it would be said to be lost for good.
         try mirror.photosBegin(key: keyed("this list's key"), gate: gate)
+    }
+
+    /* `key`: a test's own; else the one in the keychain. */
+    static func open(for vault: Vault, key: Data? = nil) async throws -> sending PhotoList {
+        // Its own connection to the vault's store: over one, a write here would land inside whatever the vault was writing then.
+        guard let store = await vault.photoStore(), let mirror = Mirror(url: store.url, stands: store.stands) else { throw Mirror.PhotosUnkept() }
+        // Kept to this vault's session, whatever becomes of a family: what is written speaks of the phone's photos.
+        let gate = vault.copyGate(familyWorkspace: nil)
+        let its = if let key { key } else { try await SharedKeychain.photoListKey(for: vault.api.session) }
+        return try PhotoList(mirror, key: its, gate: gate)
+    }
+
+    /* Those begun and not finished yet, oldest first. */
+    func waiting() throws -> [WaitingBackup] {
+        try mirror.photosWaiting().compactMap { upload, record in
+            if let one = try? JSONDecoder().decode(WaitingBackup.self, from: Data(record.utf8)) { return one }
+            // Without it nothing can finish that one, and it must not stop the others: the server lets go of it by itself.
+            try waited(upload)
+            return nil
+        }
+    }
+    func wait(_ photo: WaitingBackup) throws {
+        try mirror.putPhotoWaiting(photo.upload.id, String(decoding: JSONEncoder().encode(photo), as: UTF8.self), gate: gate)
+    }
+    func waited(_ uploadId: String) throws { try mirror.photoWaited(uploadId, gate: gate) }
+
+    /*
+     * The month's reading of every photo of a library whose marks prove little (`source`), for one place: when the last one ended,
+     * and how far one that has begun is.
+     */
+    func reading(at place: PhotoTarget, of source: String) throws -> (ended: Date, upTo: String?)? {
+        guard let said = try mirror.photosReading(at: place, of: source)?.split(separator: " ", maxSplits: 1), let ended = said.first.flatMap({ Double($0) }) else { return nil }
+        return (Date(timeIntervalSince1970: ended), said.count > 1 ? String(said[1]) : nil)
+    }
+    func keepReading(at place: PhotoTarget, of source: String, ended: Date, upTo: String?) throws {
+        try mirror.putPhotosReading(["\(ended.timeIntervalSince1970)", upTo].compactMap(\.self).joined(separator: " "), at: place, of: source, gate: gate)
     }
 
     /* A fingerprint as this phone keeps and compares it. */

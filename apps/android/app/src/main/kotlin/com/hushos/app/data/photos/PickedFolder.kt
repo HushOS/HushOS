@@ -29,6 +29,7 @@ data class PickedPhoto(val photo: PhotoRef, val name: String, val mime: String, 
 class PickedFolder internal constructor(private val resolver: ContentResolver, private val tree: Uri, private val keyed: (String) -> String) : PhotoLibrary {
     /* Paths aren't ids of the system's library, nor sizes and dates its marks: a phone that goes over to that one starts anew. */
     override val era = "picked-1"
+    override val source by lazy { keyed(tree.toString()) }
     override val exact = false
     override fun whole() = true
 

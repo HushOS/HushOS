@@ -12,6 +12,7 @@ extension OnFakeDrive {
     private struct Phone: PhotoLibrary {
         var text = "a photo"
         let era = "library-1"
+        let source = "the phone"
         let exact = true
         func whole() -> Bool { true }
         func mark(of photo: PhotoRef) -> String? { "7" }
@@ -50,7 +51,7 @@ extension OnFakeDrive {
         }
 
         func finder() async throws -> PhotoFinder {
-            try await PhotoFinder(phone.vault, Phone(text: text), PhotoTarget(space: family.workspaceId, folder: family.rootId, open: true), key: key, families: phone.sync, mayRead: { true }) { [self] in clock }
+            try await PhotoFinder(phone.vault, Phone(text: text), PhotoTarget(space: family.workspaceId, folder: family.rootId, open: true), key: key, families: phone.sync, mayRead: { true }, again: { $0 < 3 }) { [self] in clock }
         }
         func look(_ photo: PhotoRef = PhotoFamilyTests.one) async throws -> PhotoFound { try #require(try await finder().find([photo]).first) }
         /* The Files extension hears the family refused: its rows stay, and nothing of it is answered before the next check. */

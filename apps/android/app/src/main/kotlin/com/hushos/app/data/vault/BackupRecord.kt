@@ -64,9 +64,9 @@ sealed interface BackupDecision {
 
 /*
  * `question`: what to ask, for every Ask at once. `restartedBy`: another device started the record again, said once: its name,
- * empty where the record has none.
+ * empty where the record has none. `chosen`: the folders this phone backs up to, as the same look saw them (`Backup.places`).
  */
-class BackupCheck(val decisions: Map<BackupSpot, BackupDecision>, val question: BackupQuestion?, val restartedBy: String?)
+class BackupCheck(val decisions: Map<BackupSpot, BackupDecision>, val question: BackupQuestion?, val restartedBy: String?, val chosen: List<BackupPlace>)
 
 sealed interface BackupSaved {
     data object Saved : BackupSaved
