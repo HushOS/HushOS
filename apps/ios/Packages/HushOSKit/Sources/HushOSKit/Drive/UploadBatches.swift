@@ -21,7 +21,7 @@ struct UploadAsked: Sendable {
 }
 
 /*
- * Photos' uploads in batches: begun in one folder, and finished. Each file is answered for itself, and the same request may be
+ * Photos' uploads in batches: begun in one folder, finished, and given new keys. Each file is answered for itself, and the same request may be
  * sent again when its answer was lost. `audience`: who may open the folder, as the person agreed to it (`uploadAudienceDigest`).
  */
 extension DriveAPI {
@@ -70,8 +70,16 @@ extension DriveAPI {
             ["id": upload.id, "audience": audience,
              "parts": upload.etags.enumerated().map { ["partNumber": $0.offset + 1, "etag": $0.element] as [String: Any] }] as [String: Any]
         }]
-        return try await answers(try mutationPublic("/uploads/complete-batch", body: body), uploads.map(\.id), "completed") { $1.saysNode ? .landed($1.node) : .unclear }
+        return try await answers(try mutationPublic("/uploads/complete-batch", body: body), uploads.map(\.id), "completed", good: Self.landed)
     }
+
+    /* New keys, and what makes a file of it, by the upload held for them (`UploadSaid.refused`, `conflicted`). */
+    func attachBatchRequest(workspaceId: String, audience: String, uploads: [(id: String, attach: [String: Any])]) throws -> URLRequest {
+        try mutationPublic("/uploads/attach-batch", body: ["workspaceId": workspaceId, "uploads": uploads.map { ["id": $0.id, "audience": audience, "attach": $0.attach] as [String: Any] }])
+    }
+    func attachUploads(_ request: URLRequest, _ ids: [String]) async throws -> [UploadSaid] { try await answers(request, ids, "completed", good: Self.landed) }
+
+    private static func landed(_ at: Int, _ answer: Answer) -> UploadSaid { answer.saysNode ? .landed(answer.node) : .unclear }
 
     /* One for each that was asked, in its place, or it is no answer: a file's would be taken for another's. `word`: the one good status. */
     private func answers(_ request: URLRequest, _ ids: [String], _ word: String, good: (Int, Answer) -> UploadSaid) async throws -> [UploadSaid] {

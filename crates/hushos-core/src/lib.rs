@@ -38,6 +38,7 @@ pub use drive::backup_photo::*;
 pub use drive::backup_record::*;
 pub use drive::backup_run::*;
 pub use drive::backup_send::*;
+pub use drive::backup_waiting::*;
 pub use drive::batch::*;
 pub use drive::colour::*;
 pub use drive::content_root::*;

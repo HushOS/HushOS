@@ -27,14 +27,24 @@ extension OnFakeDrive {
             let routes = BatchRoutes(folder: { server.nodes[$0] }) { path, body in
                 (try? server.answerLater("POST", parts: ["api", "drive"] + path.split(separator: "/").map(String.init), body: JSONSerialization.data(withJSONObject: body))) ?? (500, [:])
             }
+            routes.takesPlace = { second, first in server.uploads[first] = server.uploads.removeValue(forKey: second) }
             (self.server, self.routes) = (server, routes)
-            vault = try await RotationTests().readyVault(server)
+            vault = try await Self.phone(server, accountKey)
             server.intercept = { method, path, body in try routes.answer(method, Array(path.dropFirst(2)), body) }
             await vault.use(backupPause: { _ in })
             _ = try await vault.listChildren(of: server.a)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
         deinit { try? FileManager.default.removeItem(at: folder) }
+
+        private let accountKey = Data(repeating: 7, count: 32)
+        private static func phone(_ server: FakeDrive, _ accountKey: Data) async throws -> Vault {
+            let vault = try await RotationTests().readyVault(server)
+            await vault.adopt(accountKey: accountKey)
+            return vault
+        }
+        /* The same account's vault after a start of the app. `accountKey`: another device may have changed it. */
+        func started(accountKey: Data? = nil) async throws -> Vault { try await Self.phone(server, accountKey ?? self.accountKey) }
 
         func photo(_ text: String, _ name: String = "IMG_1.HEIC") throws -> BackupFile {
             let url = folder.appendingPathComponent(UUID().uuidString)
@@ -64,7 +74,16 @@ extension OnFakeDrive {
             for one in try await begin(photos, audience) { all.append(try await send(one)) }
             return all
         }
-        func finish(_ photos: [BackupSent], _ audience: [String] = []) async throws -> [BackupEnd] { try await vault.finishBackup(photos, audience: audience) }
+        /* The list the app keeps of those that wait, by their uploads. */
+        nonisolated(unsafe) var kept: [String: BackupSent] = [:]
+        func finish(_ photos: [BackupSent], _ audience: [String] = [], by other: Vault? = nil) async throws -> [BackupEnd] {
+            try await (other ?? vault).finishBackup(photos, audience: audience) { kept[$0.upload.id] = $0 }
+        }
+        /* Another device changed the folder's keys. `heard`: this phone knows. */
+        func keysChange(heard: Bool = true) async throws {
+            try server.rekeyHeld(server.a)
+            if heard { _ = try await vault.listChildren(of: server.root) }
+        }
 
         /* What another device reads of a photo: its name, and its bytes as the store has them. */
         func read(_ copy: PhotoCopy) async throws -> String {
@@ -193,8 +212,8 @@ extension OnFakeDrive {
         #expect(try await here.finish(photos) == [Self.stopped(.audience, true)])
         #expect(here.there == before && Array(here.routes.held.keys) == [photos[0].upload.id])
         let kept = try JSONDecoder().decode([BackupSent].self, from: JSONEncoder().encode(photos))
-        let next = try await RotationTests().readyVault(here.server)
-        #expect(try await next.finishBackup(kept, audience: ["somebody"]) == [.landed(photos[0].upload.copy)])
+        let next = try await here.started()
+        #expect(try await here.finish(kept, ["somebody"], by: next) == [.landed(photos[0].upload.copy)])
         #expect(try await here.read(photos[0].upload.copy) == "IMG_1.HEIC: a long video")
         #expect(here.routes.count("begin-batch") == 1)
     }
@@ -318,6 +337,85 @@ extension OnFakeDrive {
     }
 
     /*
+     * The folder's keys change while photos wait, as when somebody is removed from it. Fails if one is sent a second time, is
+     * given up because this phone hadn't heard of the change, or can't be opened by another device under its own name and bytes.
+     * The app was started anew meanwhile: what gives them new keys is on its list.
+     */
+    @Test func keysThatChangeCostNoByte() async throws {
+        let here = try await Here()
+        let before = here.there
+        let photos = try await here.sent(here.photo("one", "IMG_1.HEIC"), here.photo("two", "IMG_2.HEIC"))
+        try await here.keysChange(heard: false)
+        #expect(try await here.finish(photos) == [Self.stopped(.keys, true), Self.stopped(.keys, true)])
+        let list = try JSONDecoder().decode([BackupSent].self, from: JSONEncoder().encode(photos.map { here.kept[$0.upload.id] ?? $0 }))
+        let next = try await here.started()
+        _ = try await next.listChildren(of: here.server.a)
+        let ends = try await here.finish(list, by: next).map(Self.landed)
+        #expect(try await here.read(ends[0]) == "IMG_1.HEIC: one")
+        #expect(try await here.read(ends[1]) == "IMG_2.HEIC: two")
+        #expect(ends.map(\.versionId) == photos.map(\.upload.versionId), "the same versions")
+        #expect(here.there == before.union(ends.map(\.id)) && here.routes.held.isEmpty)
+        #expect(here.routes.count("begin-batch") == 1, "sent again")
+    }
+
+    /*
+     * The server gave a photo its new keys, and none of its answers came. Fails if the phone doesn't know the file for this
+     * photo's afterwards, which would then be there twice. And one it failed for is asked for under the same id again.
+     */
+    @Test func newKeysWhoseAnswerIsLostAreTheSamePhotos() async throws {
+        let here = try await Here()
+        let before = here.there
+        let photos = try await here.sent(here.photo("one"), here.photo("two"))
+        try await here.keysChange()
+        here.routes.refuses = { $0 == photos[1].upload.id && here.routes.count("attach-batch") > 0 ? "unavailable" : nil }
+        here.routes.loses = { $0 == "attach-batch" }
+        #expect(try await here.finish(photos) == [Self.stopped(.later, true), Self.stopped(.later, true)])
+        #expect(here.there.count == before.count + 1)
+        here.routes.loses = { _ in false }
+        here.routes.refuses = { _ in nil }
+        let ends = try await here.finish(photos.compactMap { here.kept[$0.upload.id] }).map(Self.landed)
+        #expect(here.there == before.union(ends.map(\.id)))
+        let asked = here.routes.asked.filter { $0.step == "attach-batch" }.flatMap { $0.body["uploads"] as? [[String: Any]] ?? [] }
+            .compactMap { (($0["attach"] as? [String: Any])?["node"] as? [String: Any])?["id"] as? String }
+        #expect(Set(asked) == Set(ends.map(\.id)), "one id for each")
+    }
+
+    /* Somebody is let into the folder with the new keys. Fails if a photo shows there unasked, or is given up. */
+    @Test func newKeysAskWhoMayOpenTheFolderToo() async throws {
+        let here = try await Here()
+        let before = here.there
+        let photos = try await here.sent(here.photo("one"))
+        try await here.keysChange()
+        // Between the two requests: the first one heard of the keys alone.
+        here.routes.instead = { step, _ in if step == "attach-batch" { here.routes.audiences[here.server.a] = ["somebody"] }; return nil }
+        #expect(try await here.finish(photos) == [Self.stopped(.audience, true)])
+        #expect(here.there == before)
+        #expect(try await here.finish(photos.compactMap { here.kept[$0.upload.id] }, ["somebody"]).map(Self.landed).count == 1)
+    }
+
+    /*
+     * The account's key was changed on another device while a photo waited, so what the phone kept of it doesn't open. Fails if a
+     * file is made that nobody can open, or if the photo waits for ever: it goes from its beginning.
+     */
+    @Test func oneWhoseKeyIsLostGoesFromItsBeginning() async throws {
+        let here = try await Here()
+        let before = here.there
+        let photos = try await here.sent(here.photo("one"))
+        try await here.keysChange()
+        let next = try await here.started(accountKey: Data(repeating: 8, count: 32))
+        _ = try await next.listChildren(of: here.server.a)
+        #expect(try await here.finish(photos, by: next) == [Self.stopped(.again, false)])
+        #expect(here.there == before && here.routes.held.isEmpty)
+    }
+
+    /* Fails if the app's list says a photo's name to whoever reads the phone's storage. */
+    @Test func theListSaysNoName() async throws {
+        let here = try await Here()
+        let sent = try await here.sent(here.photo("one", "The harbour.HEIC"))
+        #expect(!sent[0].upload.sealed.isEmpty && !String(decoding: sent[0].upload.sealed, as: UTF8.self).contains("harbour"))
+    }
+
+    /*
      * Into a family's folder: at an epoch the server gave, under keys this phone forgets for what never got there. Fails if
      * another phone can't open the photo, or if the ledger fills with the keys of files that don't exist.
      */
@@ -362,9 +460,9 @@ extension OnFakeDrive {
         let next = try await family.phone(server)
         defer { next.done() }
         let asked = routes.asked.count
-        #expect(try await next.vault.finishBackup([sent], audience: []) == [Self.stopped(.keys, true)])
+        #expect(try await next.vault.finishBackup([sent], audience: []) { _ in } == [Self.stopped(.keys, true)])
         #expect(routes.asked.count == asked, "nothing was asked")
-        let copy = try Self.landed(try await phone.vault.finishBackup([sent], audience: [])[0])
+        let copy = try Self.landed(try await phone.vault.finishBackup([sent], audience: []) { _ in }[0])
         guard case .ready(let dropped) = begun[2] else { Issue.record("\(begun[2])"); return }
         await phone.vault.dropBackup(dropped.upload)
         let ids = (routes.asked[0].body["files"] as? [[String: Any]] ?? []).compactMap { ($0["node"] as? [String: Any])?["id"] as? String }

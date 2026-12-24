@@ -19,7 +19,7 @@ internal sealed interface UploadSaid {
 internal data class UploadToFinish(val uploadId: String, val parts: JSONArray)
 
 /*
- * Photos' uploads in batches: begun in one folder, and finished. Each file is answered for itself, and the same request may be
+ * Photos' uploads in batches: begun in one folder, finished, and given new keys. Each file is answered for itself, and the same request may be
  * sent again when its answer was lost. `audience`: who may open the folder, as the person agreed to it (`uploadAudienceDigest`).
  */
 internal fun DriveApi.beginUploads(workspaceId: String, folderId: String, audience: String, files: List<JSONObject>): List<UploadSaid> =
@@ -37,7 +37,16 @@ internal fun DriveApi.beginUploads(workspaceId: String, folderId: String, audien
 internal fun DriveApi.completeUploads(workspaceId: String, audience: String, uploads: List<UploadToFinish>): List<UploadSaid> =
     answers(write(workspaceId, "/uploads/complete-batch", JSONObject().put("workspaceId", workspaceId).put("uploads",
         JSONArray(uploads.map { JSONObject().put("id", it.uploadId).put("audience", audience).put("parts", it.parts) }))),
-        uploads.map { it.uploadId }, "completed") { _, said -> if (said.has("node")) UploadSaid.Landed(said.optJSONObject("node")?.let(NodeView::from)) else UploadSaid.Unclear }
+        uploads.map { it.uploadId }, "completed", ::landed)
+
+/* New keys, and what makes a file of it, by the upload held for them (`UploadSaid.Refused.conflicted`). */
+internal fun DriveApi.attachUploads(workspaceId: String, audience: String, uploads: List<Pair<String, JSONObject>>): List<UploadSaid> =
+    answers(write(workspaceId, "/uploads/attach-batch", JSONObject().put("workspaceId", workspaceId).put("uploads",
+        JSONArray(uploads.map { (id, attach) -> JSONObject().put("id", id).put("audience", audience).put("attach", attach) }))),
+        uploads.map { it.first }, "completed", ::landed)
+
+private fun landed(at: Int, said: JSONObject): UploadSaid =
+    if (said.has("node")) UploadSaid.Landed(said.optJSONObject("node")?.let(NodeView::from)) else UploadSaid.Unclear
 
 /* One for each that was asked, in its place, or it is no answer: a file's would be taken for another's. `word`: the one good status. */
 private fun DriveApi.answers(reply: JSONObject, ids: List<String>, word: String, good: (Int, JSONObject) -> UploadSaid): List<UploadSaid> {

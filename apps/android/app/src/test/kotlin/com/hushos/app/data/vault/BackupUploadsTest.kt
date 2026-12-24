@@ -387,6 +387,103 @@ class BackupUploadsTest {
         assertEquals(emptySet<String>(), server.uploadsHeld)
     }
 
+    /* Another device changed the folder's keys, and this phone has heard of it once `heard`. */
+    private fun keysChange(folder: String = camera) = server.rekeyFolderAs(folder)
+    private fun heard(by: Vault = vault) = by.also { it.listChildren(server.root) }
+    /* The ids a photo was asked to be under, as it was given new keys. */
+    private fun attached(): List<String> = CopyOnWriteArrayList<String>().also { ids ->
+        val inner = server.extraRoutes
+        server.extraRoutes = { method, path, query, body ->
+            if (path.last() == "attach-batch") body.getJSONArray("uploads").let { all -> repeat(all.length()) { ids += all.getJSONObject(it).getJSONObject("attach").getJSONObject("node").getString("id") } }
+            inner?.invoke(method, path, query, body)
+        }
+    }
+
+    /*
+     * The folder's keys change while photos wait, as when somebody is removed from it. Fails if one is sent a second time, is
+     * given up because this phone hadn't heard of the change, or can't be opened by another device under its own name and bytes.
+     * The app was started anew meanwhile: what gives them new keys is on the phone's list.
+     */
+    @Test
+    fun keysThatChangeCostNoByte() {
+        val sent = send(photo("one", "IMG_1.HEIC"), photo("two", "IMG_2.HEIC"))
+        keysChange()
+        val next = Vault.fromShared(app)!!
+        next.listChildren(server.root)
+        val stored = server.requests.count { it.startsWith("PUT") }
+        vault.finishBackup(sent, emptyList()).forEach { assertEquals(stopped(BackupStop.KEYS, true), it) }
+        val ends = heard(next).finishBackup(next.keptBackups(), emptyList()).map { (it as BackupEnd.Landed).copy }
+        assertEquals(mapOf(ends[0].id to "IMG_1.HEIC: one", ends[1].id to "IMG_2.HEIC: two"), there())
+        assertEquals("the same versions", sent.map { it.copy.versionId }, ends.map { it.versionId })
+        assertEquals("sent again", listOf(stored, 2), listOf(server.requests.count { it.startsWith("PUT") }, server.begins.size))
+        assertEquals(emptyList<BackupSent>(), next.keptBackups())
+        assertEquals(emptySet<String>(), server.uploadsHeld)
+    }
+
+    /*
+     * The server gave a photo its new keys, and none of its answers came. Fails if the phone doesn't know the file for this
+     * photo's afterwards, which would then be there twice. And one it failed for is asked for under the same id again.
+     */
+    @Test
+    fun newKeysWhoseAnswerIsLostAreTheSamePhotos() {
+        val sent = send(photo("one"), photo("two"))
+        keysChange()
+        heard()
+        val asked = attached()
+        server.refusesInBatch = { if (it == sent[1].uploadId && posts("attach-batch") > 0) "unavailable" else null }
+        server.dropReply = { _, path -> path.endsWith("attach-batch") }
+        assertEquals(List(2) { stopped(BackupStop.LATER, true) }, finish(sent))
+        server.dropReply = null
+        assertEquals(1, there().size)
+        server.refusesInBatch = { null }
+        val ends = finish(vault.keptBackups()).map { (it as BackupEnd.Landed).copy.id }
+        assertEquals(ends.toSet(), there().keys)
+        assertEquals("one id for each", ends.toSet(), asked.toSet())
+    }
+
+    /* Somebody is let into the folder with the new keys, or it goes to the Trash. Fails if a photo shows there unasked, or is given up. */
+    @Test
+    fun newKeysAskWhoMayOpenTheFolderToo() {
+        val sent = send(photo("one"))
+        keysChange()
+        heard()
+        // Between the two requests: the first one heard of the keys alone.
+        server.extraRoutes = { _, path, _, _ -> if (path.last() == "attach-batch") server.audiences[camera] = listOf("somebody"); null }
+        assertEquals(listOf(stopped(BackupStop.AUDIENCE, true)), finish(sent))
+        assertEquals(emptyMap<String, String>(), there())
+        server.extraRoutes = null
+        server.node(camera).trashedAt = "2026-10-01T00:00:00Z"
+        assertEquals(listOf(stopped(BackupStop.TRASH, true)), finish(vault.keptBackups(), listOf("somebody")))
+        server.node(camera).trashedAt = null
+        assertTrue(finish(vault.keptBackups(), listOf("somebody")).single() is BackupEnd.Landed)
+    }
+
+    /*
+     * What the phone kept of a photo doesn't open: the account's key changed since, or it is another's. Fails if a file is made
+     * that nobody can open, or if the photo waits for ever; it goes from its beginning, and nobody else's does.
+     */
+    @Test
+    fun oneWhoseKeyIsLostGoesFromItsBeginning() {
+        val (one, two) = send(photo("one"), photo("two"))
+        keysChange()
+        heard()
+        val ends = finish(listOf(one.copy(sealed = two.sealed), two))
+        assertEquals(stopped(BackupStop.AGAIN, false), ends[0])
+        assertEquals(listOf("IMG_1.HEIC: two"), there().values.toList())
+        assertEquals(listOf((ends[1] as BackupEnd.Landed).copy.id), there().keys.toList())
+        assertEquals(emptySet<String>(), server.uploadsHeld)
+        assertEquals(emptyList<BackupSent>(), vault.keptBackups())
+    }
+
+    /* Fails if the phone's list says a photo's name or its key to whoever reads the phone's storage. */
+    @Test
+    fun theListSaysNoNameAndNoKey() {
+        val begun = begin(photo("one", "The harbour.HEIC")).single() as BackupBegun.Ready
+        vault.sendBackup(begun)
+        val row = vault.mirror.photosRead { db -> db.rawQuery("SELECT record FROM photos_waiting", null).use { it.moveToFirst(); it.getString(0) } }
+        assertTrue(row, "harbour" !in row && com.hushos.core.base64urlEncode(begun.content.key) !in row)
+    }
+
     /*
      * Into a family's folder: at an epoch the server gave, under keys this phone forgets for what never got there. Fails if
      * another member can't open the photo, or if the ledger fills with the keys of files that don't exist.
@@ -446,5 +543,32 @@ class BackupUploadsTest {
         assertEquals("nothing was asked", asked, posts("begin-batch") + posts("complete-batch"))
         val again = family.phone().also { it.sync.sync(family.summary) }.vault
         assertTrue(again.finishBackup(again.keptBackups(), emptyList()).single() is BackupEnd.Landed)
+    }
+
+    /*
+     * The same in a family's folder, where new keys come after every removal. Fails if a photo goes under an epoch the server
+     * didn't give, if another member can't open it, or if the ledger keeps the key of the file that never came to be.
+     */
+    @Test
+    fun aFamilyFolderWhoseKeysChangedTakesThemToo() {
+        val family = FamilyFixture(server)
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val into = server.folder(family.rootId, "Camera")
+        val phone = family.phone()
+        assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)
+        fun look(vault: Vault) = vault.run { listChildren(family.rootId, family.workspaceId); listChildren(into, family.workspaceId) }
+        look(phone.vault)
+        val begun = phone.vault.beginBackup(BackupPlace(family.workspaceId, into), emptyList(), listOf(photo("one"), photo("two")))
+        val sent = begun.map { phone.vault.sendBackup(it as BackupBegun.Ready) }
+        keysChange(into)
+        look(phone.vault)
+        val ends = phone.vault.finishBackup(sent, emptyList()).map { (it as BackupEnd.Landed).copy.id }
+        assertEquals("an epoch of its own for each", 3, (ends + into).map { server.node(it).keyEpoch }.toSet().size)
+        assertTrue(ends.all { server.node(it).keyEpoch > server.node(into).keyEpoch })
+        fun held(id: String) = phone.vault.areaLedger.nodeKey(family.workspaceId, id) != null
+        assertEquals(listOf(false, false, true, true), (sent.map { it.copy.id } + ends).map(::held))
+        val other = family.phone().also { it.sync.sync(family.summary) }.vault
+        look(other)
+        assertEquals(listOf("one", "two"), ends.map { id -> File(app.cacheDir, "family-${System.nanoTime()}/it").also { other.download(id, it, workspaceId = family.workspaceId) }.readText() })
     }
 }

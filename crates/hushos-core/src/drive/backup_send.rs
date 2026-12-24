@@ -111,6 +111,30 @@ pub fn backup_not_landed(code: &str, conflicted: bool) -> BackupRefused {
     BackupRefused { why, kept }
 }
 
+/// What the server said of one that was given new keys, as it was to be published. Read as [`backup_not_landed`] does, but for
+/// what only this request meets: the folder's keys changed once more, or the change isn't through, and nothing of the upload
+/// is lost for that.
+///
+/// ```
+/// use hushos_core::{backup_not_rekeyed, BackupRefused, BackupStop};
+///
+/// let kept = |why| BackupRefused { why, kept: true };
+/// assert_eq!(backup_not_rekeyed("stale", false), kept(BackupStop::Keys));
+/// assert_eq!(backup_not_rekeyed("rotating", false), kept(BackupStop::Keys));
+/// assert_eq!(backup_not_rekeyed("audience-changed", false), kept(BackupStop::Audience));
+/// // Moved too deep since it was begun: nothing may be added there.
+/// assert_eq!(backup_not_rekeyed("policy", false), BackupRefused { why: BackupStop::FolderGone, kept: false });
+/// assert_eq!(backup_not_rekeyed("not-found", false), BackupRefused { why: BackupStop::Again, kept: false });
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn backup_not_rekeyed(code: &str, conflicted: bool) -> BackupRefused {
+    match code {
+        "stale" | "rotating" | "key-changed" => BackupRefused { why: BackupStop::Keys, kept: true },
+        "policy" | "too-deep" => BackupRefused { why: BackupStop::FolderGone, kept: false },
+        _ => backup_not_landed(code, conflicted),
+    }
+}
+
 /// `MAX_UPLOAD_BATCH` and `MAX_BATCH_PARTS` in packages/drive/src/protocol.ts.
 const FILES_AT_ONCE: usize = 50;
 const PARTS_AT_ONCE: u64 = 10_000;
