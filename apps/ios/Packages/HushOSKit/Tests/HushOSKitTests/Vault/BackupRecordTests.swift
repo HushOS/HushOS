@@ -424,6 +424,26 @@ extension OnFakeDrive {
         #expect(try phone.served.reading().devices().isEmpty)
     }
 
+    /*
+     * The person turns backup off on a phone whose disk is full. Fails if that is called saved, or sent to the server: the folder
+     * still stands on the disk, and the next look would put it back into the record.
+     */
+    @Test func aChoiceTheDiskRefusesIsNotSaved() async throws {
+        defer { done() }
+        let phone = try await phone()
+        let store = try #require(try await phone.vault.photoStore())
+        let mirror = try #require(Mirror(url: store.url))
+        #expect(mirror.exec("CREATE TRIGGER full BEFORE INSERT ON documents WHEN NEW.key LIKE 'backup:%' BEGIN SELECT RAISE(ABORT, 'full'); END"))
+        let puts = phone.served.puts
+        await #expect(throws: Mirror.PhotosUnkept.self) { try await phone.vault.chooseBackup(name: "Phone") { $0 = [] } }
+        #expect(phone.served.puts == puts)
+        #expect(try phone.served.reading().devices().count == 1)
+        #expect(mirror.exec("DROP TRIGGER full"))
+        #expect(try await phone.vault.chooseBackup(name: "Phone") { $0 = [] } == .saved)
+        #expect(try await phone.vault.backupCheck([]).chosen.isEmpty)
+        #expect(try phone.served.reading().devices().isEmpty)
+    }
+
     /* Who can open it couldn't be asked: not "nobody", whichever of the two lists is missing. */
     @Test(arguments: ["shares", "links"]) func anUnansweredSharingListIsNotNobody(list: String) async throws {
         defer { done() }

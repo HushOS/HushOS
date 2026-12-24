@@ -278,6 +278,11 @@ private fun Vault.waitingPhotos() = PhotoList(context, mirror, api.session.userI
 internal fun Vault.keptBackups(): List<BackupSent> = waitingPhotos().waiting().filterNot { it.left }
 internal fun Vault.leftBackups(): List<BackupSent> = waitingPhotos().waiting().filter { it.left }
 
+/* What the files of these are named, as far as they open here. */
+internal fun Vault.backupNames(photos: List<BackupSent>): List<String> = photos.mapNotNull {
+    try { waitingPhotoOpen(unlockAccount(), waitingPlace(it.space, it.copy.versionId), base64urlDecode(it.sealed)).metadata.name } catch (_: CoreException) { null }
+}
+
 /* Whether the server let go of it. Without `ask` it is only left on the record of uploads to let go of, for the next start to ask. */
 internal fun Vault.dropBackup(photo: BackupBegun.Ready, ask: Boolean = true): Boolean = letGo(photo.upload.uploadId, photo.space, photo.copy, ask)
 /*

@@ -142,10 +142,13 @@ public enum LivePhoto {
      * Whether the video may go with its picture. A picture without a place, while its video names one, is one whose place was
      * taken out on the way here: its video would put it back. A video that can't be read counts as naming one.
      */
-    public static func videoMayGo(_ video: URL, with picture: URL) async -> Bool {
-        if case .at = said(of: picture, as: "image/heic").place { return true }
-        if case .at = said(of: video, as: "video/quicktime").place { return false }
-        return await !namesPlace(video)
+    public static func videoMayGo(_ video: URL, with picture: URL) async -> Bool { await Self.video(video, tellsMoreThan: picture) == .no }
+
+    enum Tells { case no, place, unread }
+    static func video(_ video: URL, tellsMoreThan picture: URL) async -> Tells {
+        if case .at = said(of: picture, as: "image/heic").place { return .no }
+        if case .at = said(of: video, as: "video/quicktime").place { return .place }
+        return await namesPlace(video)
     }
 
     private static func said(of file: URL, as mime: String) -> PhotoSaid {
@@ -157,7 +160,7 @@ public enum LivePhoto {
     }
 
     /* As the system reads it: in the video itself, in one of its tracks, or in a track of its own that runs along. */
-    private static func namesPlace(_ video: URL) async -> Bool {
+    private static func namesPlace(_ video: URL) async -> Tells {
         let asset = AVURLAsset(url: video)
         do {
             var items = try await asset.load(.metadata)
@@ -166,11 +169,11 @@ public enum LivePhoto {
                 guard track.mediaType == .metadata else { continue }
                 for format in try await track.load(.formatDescriptions) {
                     let kinds = CMMetadataFormatDescriptionGetIdentifiers(format) as? [String] ?? []
-                    if kinds.contains(where: isPlace) { return true }
+                    if kinds.contains(where: isPlace) { return .place }
                 }
             }
-            return items.contains { $0.commonKey == .commonKeyLocation || isPlace($0.identifier?.rawValue ?? "") }
-        } catch { return true }
+            return items.contains { $0.commonKey == .commonKeyLocation || isPlace($0.identifier?.rawValue ?? "") } ? .place : .no
+        } catch { return .unread }
     }
 
     private static func isPlace(_ kind: String) -> Bool {

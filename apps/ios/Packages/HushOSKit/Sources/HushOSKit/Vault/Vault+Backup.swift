@@ -331,7 +331,18 @@ extension Vault {
     }
     private func putBackup(_ kept: BackupKept) throws {
         guard let mirror else { throw Mirror.PhotosUnkept() }
-        try mirror.putDocument(backupKey, JSONEncoder().encode(kept), gate: copyGate(familyWorkspace: nil))
+        func targets(_ kept: BackupKept) -> [PhotoTarget] { kept.to.map { PhotoTarget(space: $0.space, folder: $0.folder, open: false) } }
+        let next = targets(kept)
+        try mirror.putBackup(backupKey, JSONEncoder().encode(kept), leaving: targets(backupKept()).filter { !next.contains($0) }, gate: copyGate(familyWorkspace: nil))
+    }
+
+    /*
+     * "Back up anyway", for Live Photos a run said `placeInVideo` or `placeUnread` of: both halves of just these go as they are,
+     * at this run or a later one. One that is edited since is asked about again.
+     */
+    public func backUpAnyway(_ photos: [PhotoRef], to place: BackupPlace) async throws { try await backUpAnyway(photos, to: place, key: nil) }
+    func backUpAnyway(_ photos: [PhotoRef], to place: BackupPlace, key: Data?) async throws {
+        try await PhotoList.open(for: self, key: key).anyway(photos, at: PhotoTarget(space: place.space, folder: place.folder, open: false))
     }
 
     // MARK: Who can open it
@@ -342,7 +353,11 @@ extension Vault {
      */
     func folderSharing(_ spot: BackupSpot) async throws -> FolderSharing {
         let space = spot.place.space
-        let page = try await api.children(of: spot.into, workspaceId: space, after: nil)
+        let page: Listing
+        let itself = spot.into.lowercased() == spot.place.folder.lowercased()
+        do { page = try await api.children(of: spot.into, workspaceId: space, after: nil, certain: true) } catch DriveAPIError.notFound where itself {
+            throw BackupFolderAway(place: spot.place, why: .folderGone)
+        } catch DriveAPIError.trashed where itself { throw BackupFolderAway(place: spot.place, why: .trash) }
         let rows = page.ancestors + [page.folder]
         let path = try FolderSharing.path(to: spot.into, page: rows)
         // Opened, each under the one above it, or the server could name any folders it likes.

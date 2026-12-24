@@ -249,6 +249,12 @@ extension Vault {
         return upload
     }
 
+    /* What the files of these are named, as far as they open here. */
+    func backupNames(of uploads: [BackupUpload]) -> [String] {
+        guard !uploads.isEmpty, let key = try? unlockAccount() else { return [] }
+        return uploads.compactMap { try? waitingPhotoOpen(accountKey: key, at: waitingPlace($0.space, $0.versionId), sealed: $0.sealed).metadata.name }
+    }
+
     /*
      * Lets go of one, at any time before it lands, and answers whether it is: with no answer it may still hold room, so it stays
      * on the caller's list and is let go of again. In a task of its own: the caller's may be cancelled, and is the reason then.

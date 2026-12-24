@@ -940,6 +940,25 @@ extension OnFakeDrive {
         #expect(here.asked.flatMap { $0["items"] as? [[String: String]] ?? [] }.map { $0["id"] } == [first.id], "still due")
     }
 
+    /*
+     * More are due than one question takes. Fails if it ends after the first while there is time for more, if it goes on when
+     * there is none, or if it asks for ever about one nobody can say anything of.
+     */
+    @Test func theMonthsQuestionGoesOnWhileThereIsTime() async throws {
+        let here = try await Here()
+        for (at, id) in ["1", "2", "3", "4"].enumerated() {
+            here.phone.take(id, "\(id)|home", "7")
+            let copy = try await here.back(.send, PhotoRef(id: id))
+            if at == 1 { here.said = [copy.id: ("replaced", true)] }
+            here.clock += 1
+        }
+        here.clock += 31 * 24 * 60 * 60
+        here.asked = []
+        #expect(try await here.finder().recheck(most: 1, since: here.clock) == 1)
+        #expect(try await here.finder().recheck(most: 1, since: here.clock, more: { true }) == 2)
+        #expect(here.asked.count == 4)
+    }
+
     /* A lost file goes back where it was, not where somebody has moved it out of since. */
     @Test func aLostFileIsJudgedWhereItIsNow() async throws {
         let here = try await Here()

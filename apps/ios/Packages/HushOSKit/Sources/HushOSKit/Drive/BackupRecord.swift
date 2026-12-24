@@ -87,6 +87,12 @@ public enum BackupSaved: Equatable, Sendable {
 /* This phone can't say who can open a folder. Never taken for "nobody". */
 public struct BackupUntold: Error {}
 
+/* The server itself says that the backup folder isn't there (`folderGone`), or that it is in the Trash. */
+public struct BackupFolderAway: Error {
+    public let place: BackupPlace
+    public let why: BackupStop
+}
+
 /* A folder's sharing as it is now: the folder, everything above it, and who each of those is shared with. */
 struct FolderSharing: Sendable {
     /* Somebody this phone's own sealed list has an item shared with: an account's id, or `link:<id>`. */

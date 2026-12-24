@@ -113,6 +113,9 @@ class PhotoFinder internal constructor(
         private set
     internal var unheard = false
         private set
+    /* The names in the very folder photos go to, as the last look at an edited one found it. */
+    internal var names = emptyList<String>()
+        private set
 
     /* What was read of the photos whose comparing isn't over, with the era it was read in: a long video isn't read again for each file it is compared with. */
     private val begun = HashMap<PhotoRef, Pair<String, Reading>>()
@@ -230,6 +233,7 @@ class PhotoFinder internal constructor(
         }
         // Asked of the core once for all of them: a first backup has thousands, and each file here is read only once for it.
         val going = looks.filter { found[it.photo] is PhotoFound.Goes }
+        if (going.any { (found[it.photo] as PhotoFound.Goes).step == PhotoStep.EDITED }) names = there.files.filter { it.node.parentId.equals(place.folder, ignoreCase = true) }.map { it.name }
         if (going.isEmpty() || shut.isEmpty()) return
         val lengths = shut.readInParts(::length)
         // Of one that can't be read back just now not even its length is known, and it may be any of them.
@@ -297,15 +301,28 @@ class PhotoFinder internal constructor(
      * The month's question: whether what this phone sent is still there. At most `most` photos, those asked about longest ago
      * first; how many got an answer. Nothing is changed without one. A photo whose stored file was lost is sent by the next
      * look, and said to be lost until HushOS has the same bytes again.
+     *
+     * `more`: whether another `most` may be asked about; not once an answer didn't come. `since`: one that couldn't be decided
+     * since then isn't asked about again.
      */
-    fun recheck(most: Int = 200, check: () -> Unit = {}): Int {
-        val due = list.toAsk(place, now() - MONTH_MS, most)
-        if (due.isEmpty()) return 0
+    fun recheck(most: Int = 200, since: Long? = null, more: () -> Boolean = { false }, check: () -> Unit = {}): Int {
+        var answered = 0
+        while (true) {
+            val due = list.toAsk(place, now() - MONTH_MS, since ?: Long.MAX_VALUE, most)
+            val (its, heard) = recheck(due, check) ?: return answered
+            answered += its
+            if (!heard || due.size < most || !more()) return answered
+        }
+    }
+
+    /* Null where there is nothing to ask, or nobody can say who the folder is open to. Else how many got an answer, and whether the server had a word on each. */
+    private fun recheck(due: List<Pair<PhotoRef, ListedPhoto>>, check: () -> Unit): Pair<Int, Boolean>? {
+        if (due.isEmpty()) return null
         val copies = due.mapTo(LinkedHashSet()) { it.second.copy }
         val said = try { ask(copies, check) } catch (_: NotFound) {
             // The question itself is refused where the whole folder is closed, and also where the person may only look there now.
             // The phone's own families say which, brought up to date first.
-            when (closed()) { true -> copies.associateWith { CopySaid("gone", false) }; false -> throw PhotoPlaceClosed(); null -> return 0 }
+            when (closed()) { true -> copies.associateWith { CopySaid("gone", false) }; false -> throw PhotoPlaceClosed(); null -> return null }
         }
         // Open to others now, or when it was last asked about: `gone` says nothing of where it was.
         fun open(word: CopySaid) = place.open || word.state != "gone" && !word.placed
@@ -322,7 +339,7 @@ class PhotoFinder internal constructor(
             list.checked(place, photo, row.copy, sent.lost, now(), shared = open(word) || word.state == "gone" && row.shared)
             answered++
         }
-        return answered
+        return answered to copies.all { it in said }
     }
 
     /* How many photos of this place aren't backed up any more, and why. */

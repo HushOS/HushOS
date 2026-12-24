@@ -56,6 +56,29 @@ struct WaitingBackup: Codable, Sendable {
 }
 
 /*
+ * A Live Photo that isn't sent by itself: its video says where it was taken, and its picture doesn't; or, with `unread`, nobody
+ * can tell whether it does. `files`: its files as they were read, so that neither is read or copied anew before one changes.
+ * One HushOS had already has no `print`. `anyway`: the person wants just these sent as they are. Another picture or video of
+ * the photo is asked about again.
+ */
+struct HeldPhoto: Codable, Equatable, Sendable {
+    struct File: Codable, Equatable, Sendable {
+        let role: String
+        let mark: String?
+        let print: String?
+        let size: UInt64
+        let blanked: Bool
+    }
+    let era: String
+    let files: [File]
+    let unread: Bool
+    var anyway = false
+
+    /* `print` is of one of these files. */
+    func has(_ print: String, as role: String) -> Bool { files.contains { $0.role == role && $0.print == print } }
+}
+
+/*
  * This phone's list of what it sent (docs/photos-design.md 3.5), a table of the mirror: it goes with the account, and a write
  * after a wipe is refused there. The library's ids and marks are in the clear, and no name: they mean something only beside
  * the phone's own library.
@@ -103,6 +126,30 @@ struct PhotoList {
         try mirror.putPhotoWaiting(photo.upload.id, String(decoding: JSONEncoder().encode(photo), as: UTF8.self), gate: gate)
     }
     func waited(_ uploadId: String) throws { try mirror.photoWaited(uploadId, gate: gate) }
+
+    /* The Live Photos held back at a place, by the library's id. One a later version wrote is found anew. */
+    func held(at place: PhotoTarget) throws -> [String: HeldPhoto] {
+        let some = try mirror.photosHeld(at: place).compactMap { photo, record in Self.held(record).map { (photo, $0) } }
+        return Dictionary(some) { first, _ in first }
+    }
+    func holdBack(_ photo: String, at place: PhotoTarget, _ its: HeldPhoto) throws { try changeHeld(photo, at: place) { _ in its } }
+    func notHeld(_ photo: String, at place: PhotoTarget) throws { try changeHeld(photo, at: place) { _ in nil } }
+    /* The person wants these sent as they are: `photos` as a run counted them. */
+    func anyway(_ photos: [PhotoRef], at place: PhotoTarget) throws {
+        for photo in photos {
+            try changeHeld(photo.id, at: place) { its in
+                var its = its
+                its?.anyway = true
+                return its
+            }
+        }
+    }
+    private func changeHeld(_ photo: String, at place: PhotoTarget, _ change: (HeldPhoto?) -> HeldPhoto?) throws {
+        try mirror.changePhotoHeld(photo, at: place, gate: gate) { record in
+            change(record.flatMap(Self.held)).flatMap { try? JSONEncoder().encode($0) }.map { String(decoding: $0, as: UTF8.self) }
+        }
+    }
+    private static func held(_ record: String) -> HeldPhoto? { try? JSONDecoder().decode(HeldPhoto.self, from: Data(record.utf8)) }
 
     /*
      * The month's reading of every photo of a library whose marks prove little (`source`), for one place: when the last one ended,

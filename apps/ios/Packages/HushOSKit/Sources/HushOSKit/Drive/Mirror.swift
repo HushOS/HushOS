@@ -75,7 +75,7 @@ final class Mirror: AccountDatabase {
 
     // MARK: Photos backup (PhotoList)
 
-    /* A photo is one row for each folder it is backed up to. `owed`: what `PhotoSent.owed` says, "<loss>:<print>" with spaces between. `tried_at`: when the month's question last got a word on it that didn't decide. `photos_read`: what a file of HushOS was found to be where its record doesn't say. `photos_tried`: how often reading one broke off. */
+    /* A photo is one row for each folder it is backed up to. `owed`: what `PhotoSent.owed` says, "<loss>:<print>" with spaces between. `tried_at`: when the month's question last got a word on it that didn't decide. `photos_read`: what a file of HushOS was found to be where its record doesn't say. `photos_tried`: how often reading one broke off. `photos_held`: Live Photos whose video may give away a place (`HeldPhoto`). */
     private static let photoTables = [
         "photos_sent": """
             (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL, mark TEXT, print TEXT,
@@ -86,6 +86,7 @@ final class Mirror: AccountDatabase {
         "photos_read": "(version_id TEXT PRIMARY KEY, print TEXT NOT NULL)",
         "photos_tried": "(version_id TEXT PRIMARY KEY, tries INTEGER NOT NULL)",
         "photos_waiting": "(upload_id TEXT PRIMARY KEY, record TEXT NOT NULL)",
+        "photos_held": "(space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (space, folder, photo))",
         "photos_state": "(name TEXT PRIMARY KEY, value TEXT NOT NULL)",
         "photo_index": "(space TEXT NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (space, part))",
     ]
@@ -111,7 +112,7 @@ final class Mirror: AccountDatabase {
     /* `key`: what this phone's key makes of a word of its own; another, and no fingerprint here can be compared. */
     func photosBegin(key: String, gate: FamilyCopyGate) throws {
         guard try photoState("key") != key else { return }
-        try keepingPhotos(gate) { exec("UPDATE photos_sent SET print = NULL, owed = NULL") && exec("DELETE FROM photos_read") && exec("DELETE FROM photos_waiting") && says("key", key) }
+        try keepingPhotos(gate) { exec("UPDATE photos_sent SET print = NULL, owed = NULL") && exec("DELETE FROM photos_read") && exec("DELETE FROM photos_waiting") && exec("DELETE FROM photos_held") && says("key", key) }
     }
 
     /*
@@ -178,10 +179,13 @@ final class Mirror: AccountDatabase {
         try keepingPhotos(gate) { run("UPDATE photos_sent SET tried_at = ? WHERE \(Self.onePhoto)", bind: [Int(at.timeIntervalSince1970)] + Self.one(photo, place)) }
     }
 
-    /* The photos of this place the server said nothing of since `before`, those nobody asked about for longest first. */
-    func photosToAsk(at place: PhotoTarget, before: Date, most: Int) throws -> [(PhotoRef, ListedPhoto)] {
-        try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND asked_at < ? ORDER BY MAX(asked_at, tried_at) LIMIT ?",
-                   bind: [place.space, place.folder, Int(before.timeIntervalSince1970), most]) { listed($0) }
+    /*
+     * The photos of this place the server said nothing of since `before`, those nobody asked about for longest first; none that
+     * was asked about since `tried` without its being decided.
+     */
+    func photosToAsk(at place: PhotoTarget, before: Date, tried: Date, most: Int) throws -> [(PhotoRef, ListedPhoto)] {
+        try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND asked_at < ? AND tried_at < ? ORDER BY MAX(asked_at, tried_at) LIMIT ?",
+                   bind: [place.space, place.folder, Int(before.timeIntervalSince1970), Int(tried.timeIntervalSince1970), most]) { listed($0) }
     }
 
     /* The photos of this place that aren't backed up any more, and why: each once, one that goes up again among `notBackedUp`. */
@@ -235,11 +239,45 @@ final class Mirror: AccountDatabase {
     /* What waits for its end (`WaitingBackup`), as it was put. */
     func photosWaiting() throws -> [(upload: String, record: String)] { try photos("SELECT upload_id, record FROM photos_waiting ORDER BY rowid", bind: []) { (text($0, 0), text($0, 1)) } }
     func putPhotoWaiting(_ uploadId: String, _ record: String, gate: FamilyCopyGate) throws {
-        // Written over in its place, so that the oldest stays the first.
-        try keepingPhotos(gate) { run("INSERT INTO photos_waiting (upload_id, record) VALUES (?, ?) ON CONFLICT (upload_id) DO UPDATE SET record = excluded.record", bind: [uploadId, record]) }
+        // Written over in its place, so that the oldest stays the first. One that was given up meanwhile stays given up.
+        try keepingPhotos(gate) {
+            run("""
+                INSERT INTO photos_waiting (upload_id, record) VALUES (?, ?) ON CONFLICT (upload_id) DO UPDATE SET record =
+                CASE WHEN json_valid(record) AND json_extract(record, '$.left') THEN json_set(excluded.record, '$.left', json('true')) ELSE excluded.record END
+                """, bind: [uploadId, record])
+        }
     }
     func photoWaited(_ uploadId: String, gate: FamilyCopyGate) throws {
         try keepingPhotos(gate) { run("DELETE FROM photos_waiting WHERE upload_id = ?", bind: [uploadId]) }
+    }
+
+    /*
+     * What this phone keeps of its backup, as a document. `leaving`: the folders it backs up to no more. What waits for them is
+     * only to be let go of from then on, in the same write: chosen again before a run saw that, they get nothing from before.
+     */
+    func putBackup(_ key: String, _ json: Data, leaving: [PhotoTarget], gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) {
+            run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, json]) && leaving.allSatisfy {
+                run("""
+                    UPDATE photos_waiting SET record = json_set(record, '$.left', json('true')) WHERE CASE WHEN json_valid(record)
+                    THEN lower(json_extract(record, '$.upload.space')) = ? AND lower(json_extract(record, '$.upload.folder')) = ? END
+                    """, bind: [$0.space, $0.folder])
+            }
+        }
+    }
+
+    /* The photos held back at a place (`HeldPhoto`), by the library's id, as they were put. */
+    func photosHeld(at place: PhotoTarget) throws -> [(photo: String, record: String)] {
+        try photos("SELECT photo, record FROM photos_held WHERE space = ? AND folder = ?", bind: [place.space, place.folder]) { (text($0, 0), text($0, 1)) }
+    }
+    /* `change` made to one of them as it is now, in one step; nil takes it off. */
+    func changePhotoHeld(_ photo: String, at place: PhotoTarget, gate: FamilyCopyGate, _ change: (String?) -> String?) throws {
+        let one: [Any] = [place.space, place.folder, photo]
+        try keepingPhotos(gate) {
+            guard let now = checkedQuery("SELECT record FROM photos_held WHERE space = ? AND folder = ? AND photo = ?", bind: one, row: { text($0, 0) }) else { return false }
+            guard let record = change(now.first) else { return run("DELETE FROM photos_held WHERE space = ? AND folder = ? AND photo = ?", bind: one) }
+            return run("INSERT OR REPLACE INTO photos_held (space, folder, photo, record) VALUES (?, ?, ?, ?)", bind: one + [record])
+        }
     }
 
     /* How far the month's reading of a place's photos is, as `PhotoList` puts it. */
@@ -308,12 +346,10 @@ final class Mirror: AccountDatabase {
         query("SELECT json FROM documents WHERE key = ?", bind: [key]) { blob($0, 0) }.first
     }
 
-    /* Refused once the session it was asked for in ended. */
-    func putDocument(_ key: String, _ json: Data, gate: FamilyCopyGate) throws {
-        try gate.perform { try writing { run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [key, json]) } }
-    }
-
-    /* The same with `change` made to what is there, in one transaction: another process writes here too. */
+    /*
+     * `change` made to what is there, in one transaction: another process writes here too. Refused once the session it was asked
+     * for in ended. That the disk didn't take it, nobody is told.
+     */
     func changeDocument(_ key: String, gate: FamilyCopyGate, _ change: (Data?) -> Data?) throws {
         try gate.perform {
             try writing {
