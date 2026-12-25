@@ -1,0 +1,25 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_fe3d405d636efc 234-235,1178-1179,1184-1187,3097,3137,3147
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_4677cab5ae2f49::t_11726e2bc1491d 365-366,420,430-432,489,506-507
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/GrantSeenTest.kt
+  s_4677cab5ae2f49::t_83b20f73a0e22e 12-15,165-205
+apps/ios/App/Sharing/Sharing.swift
+  s_4677cab5ae2f49::t_688a48152dfa07 24,26,78,179-180,328,629,661,663,711,732,757,789
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "84ad965987e92a9d079f9f679f93d482574256ca",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
