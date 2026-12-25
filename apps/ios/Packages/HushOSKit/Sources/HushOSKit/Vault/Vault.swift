@@ -1291,6 +1291,8 @@ public actor Vault {
     /* A folder's listing, whole, with the children whose rows didn't open here. */
     struct OpenedListing: Sendable {
         let listing: Listing
+        /* The folder itself as the last page served it. */
+        let folder: NodeView
         let closed: [NodeRef: ClosedRow]
     }
 
@@ -1535,6 +1537,7 @@ public actor Vault {
         var all: [NodeView] = []
         var closed: [NodeRef: ClosedRow] = [:]
         var first: Listing? = nil
+        var last: NodeView? = nil
         repeat {
             try refuseEndedSession()
             let page = try await api.children(of: folderId, workspaceId: workspaceId, after: after)
@@ -1545,10 +1548,11 @@ public actor Vault {
             remember(page)
             all.append(contentsOf: page.children)
             first = first ?? page
+            last = page.folder
             after = page.nextCursor
         } while after != nil
-        guard let base = first else { throw notThere("This folder no longer exists.") }
-        return OpenedListing(listing: Listing(folder: base.folder, ancestors: base.ancestors, children: all, nextCursor: nil), closed: closed)
+        guard let base = first, let last else { throw notThere("This folder no longer exists.") }
+        return OpenedListing(listing: Listing(folder: base.folder, ancestors: base.ancestors, children: all, nextCursor: nil), folder: last, closed: closed)
     }
 
     /* A folder's children, opened and sorted folders first; `workspace` as listChildren's. */

@@ -335,6 +335,22 @@ class ImageCleanTest {
         assertEquals(null, com.hushos.app.ui.sharing.changedAccount(ImageClean.NotShared(api(403), null)))
     }
 
+    /*
+     * Somebody new was added before the change was met: Review goes on with that contact, never by the address, which may be
+     * another account's by then. With nobody added, by the address and the account it was. Fails if either is left out.
+     */
+    @Test
+    fun reviewIsHandedTheAccountItWasAbout() {
+        val change = com.hushos.app.data.trust.AccountChange("maya", "Maya Lind", "maya@example.com")
+        val keys = com.hushos.core.PinKeys(null, "x", "s", null, null, "")
+        val pin = com.hushos.app.data.trust.ContactPin.of("maya", "maya@example.com", "Maya Lind", keys, "", "added")
+        val cleaned = runBlocking { clean(FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-original")), ImageClean.Mode.REPLACE) }
+        fun handed(known: com.hushos.app.data.trust.ContactPin?) =
+            com.hushos.app.ui.sharing.Interrupted.ofNew(change, known, "maya@example.com", "editor", ImageClean.Choice.REPLACE, cleaned)
+        assertEquals(com.hushos.app.ui.sharing.Interrupted.Share(pin, "editor", ImageClean.Choice.REPLACE, cleaned), handed(pin))
+        assertEquals(com.hushos.app.ui.sharing.Interrupted.New("maya@example.com", "maya", "editor", ImageClean.Choice.REPLACE, cleaned), handed(null))
+    }
+
     /* A replaced original is never removed, and a failure after it is the share's own words. */
     @Test
     fun aReplacedOriginalStaysWhateverBecomesOfItsShare() = runBlocking {

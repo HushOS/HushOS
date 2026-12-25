@@ -1043,6 +1043,38 @@ extension OnFakeDrive {
         }
 
         /*
+         * Shared by somebody else once more between two pages of its own listing: the last page's number is the one held, and
+         * goes. Fails if the first page's stands for the folder.
+         */
+        private final class Pages: @unchecked Sendable { var seen = 0; var last: Int? }
+
+        @Test func aTopFolderSharedBetweenTwoPagesOfItsListingIsStillShared() async throws {
+            let (m, grace) = try await Self.sharing()
+            defer { m.phone.done() }
+            // A second one in it, for a second page.
+            _ = try await m.phone.vault.createFolder(in: m.family.rootId, name: "Trips")
+            _ = try await m.phone.vault.children(of: m.family.rootId)
+            let top = try #require(await m.phone.vault.item(m.family.rootId))
+            let pages = Pages()
+            let (server, root) = (m.server, m.family.rootId)
+            server.lock.withLock {
+                server.change(root) { _ in }
+                server.childrenPage = 1
+            }
+            await m.phone.vault.listingPage {
+                server.lock.withLock {
+                    pages.seen += 1
+                    if pages.seen == 1 { server.change(root) { _ in } }
+                    pages.last = server.tree[root]?.changeSeq
+                }
+            }
+            _ = try await m.phone.vault.share(top, with: grace, role: "viewer")
+            await m.phone.vault.listingPage(nil)
+            #expect(server.lock.withLock { pages.seen } == 2)
+            #expect(server.lock.withLock { server.manage.grantsNamed } == [top.node.changeSeq, pages.last])
+        }
+
+        /*
          * A role change replaces the pair's entry in the same edit, and an end then leaves nothing of it, even when the
          * server serves the statement from before the role change. Fails if the old record stays listed, or a stale
          * statement keeps the current grant on the list.

@@ -438,14 +438,15 @@ extension Vault {
      * Add someone (6.2): looked up by email and, when the keys statement holds, remembered at once
      * as a first-seen pin of the keys served now. No words. Someone already added is said so; a
      * change from the keys this phone holds for them (a contact removed and added again over other
-     * keys included) is the notice instead.
+     * keys included) is the notice instead. `account`, after Review: the one it was about, which the address must still be.
      */
-    public func addContact(email: String, writer: String? = nil, firstSeen: String = "added") async throws -> Added {
+    public func addContact(email: String, writer: String? = nil, firstSeen: String = "added", account: String? = nil) async throws -> Added {
         let contact = try await Auth.lookupContact(email: email, as: session)
         // From a mark: the account that wrote the item, which the address must be.
         if let writer, contact.userId.lowercased() != writer.lowercased() {
             throw ContactError.message("This isn’t the account that wrote it. Check the address, then try again.")
         }
+        if let account, contact.userId.lowercased() != account.lowercased() { throw ContactError.changed }
         guard contact.upgraded else { throw ContactError.notUpgraded(contact.displayName) }
         // Every guard write and settings save forgets the signers (moves this generation): one during the add is a change
         // in trust, even for someone already there.
@@ -653,12 +654,13 @@ extension Vault {
      * somebody this phone holds at other keys. The server ends the share of whoever a key change leaves out, so nobody is, for
      * a link it didn't bring. Asked for once a person and key version; that there is none stands for ten seconds, since the link
      * can come a moment after the keys. A server that can't be asked is no answer: that throws, and the key change stops with
-     * nothing sent. What this decision was told already (`chain`) isn't asked for again.
+     * nothing sent. What this decision was told already (`chain`) isn't asked for again, and counts before "none" from an
+     * earlier one: its own question left without an answer is no answer.
      */
     private func withUpgrade(_ contact: Contact, _ chain: Chain) async throws -> Contact {
         let asked = "\(contact.userId.lowercased())/\(contact.keyVersion ?? 0)"
         var found = contact
-        if let held = upgradesAsked[asked], held.link != nil || (0 ..< Self.noUpgradeLasts).contains(Date().timeIntervalSince(held.at)) {
+        if let held = upgradesAsked[asked], held.link != nil || chain.told == nil && (0 ..< Self.noUpgradeLasts).contains(Date().timeIntervalSince(held.at)) {
             found.upgrade = held.link
             return found
         }

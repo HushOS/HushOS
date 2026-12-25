@@ -632,8 +632,8 @@ extension Vault {
     func listedNow(_ item: Opened) async throws -> Opened? {
         let workspaceId = item.node.workspaceId
         if isFamilyWorkspace(workspaceId) { try await outsideWriteTurn { await familyJudge?.recheck(workspaceId) } }
-        let listing = try await listChildren(of: item.node.parentId ?? item.id, in: workspaceId)
-        let served = item.node.parentId == nil ? listing.folder : listing.children.first { $0.ref == item.ref }
+        let found = try await openListing(of: item.node.parentId ?? item.id, in: workspaceId)
+        let served = item.node.parentId == nil ? found.folder : found.listing.children.first { $0.ref == item.ref }
         guard let served, let held = trustedRow(item.ref), held.node == served else { return nil }
         return held
     }

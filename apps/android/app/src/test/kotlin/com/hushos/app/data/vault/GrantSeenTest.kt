@@ -9,6 +9,7 @@ import com.hushos.core.deviceRemember
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -124,5 +125,37 @@ class GrantSeenTest {
             assertEquals("the share's own check, and the one request", checks + 1 to sent + 1, lookups() to server.grantsNamed.size)
         }
         assertEquals(0, server.sharesMade.size)
+    }
+
+    /*
+     * Renamed, and read anew here, while the folder's later pages were still coming: the first page's row isn't what is held
+     * any more. Fails if that row goes out again.
+     */
+    @Test
+    fun anItemReadAnewWhileItsFolderWasListedIsNotSentAgain() {
+        server.file(server.root, "Plan.pdf", ByteArray(40))
+        server.childrenPage = 1
+        val first = vault.list(server.root, fresh = true).rows.map { it.id }
+        server.childrenPage = null
+        val onFirstPage = server.children(server.root).first().id
+        assertTrue(onFirstPage in first)
+        shown = vault.item(onFirstPage)!!
+        server.touch(onFirstPage)
+        server.childrenPage = 1
+        var pages = 0
+        server.beforeAnswer = { method, path ->
+            if (method == "GET" && path.endsWith("/children") && ++pages == 2) {
+                server.childrenPage = null
+                server.renameAs(onFirstPage, "Everything.zip")
+                vault.list(server.root, fresh = true)
+                server.childrenPage = 1
+            }
+        }
+        val sent = server.grantsNamed.size
+        assertEquals("stale", assertThrows(ApiError::class.java) { link() }.code)
+        server.beforeAnswer = null
+        assertTrue("$pages pages", pages > 2)
+        assertEquals("Everything.zip", vault.item(onFirstPage)!!.name)
+        assertEquals("the one request", sent + 1, server.grantsNamed.size)
     }
 }

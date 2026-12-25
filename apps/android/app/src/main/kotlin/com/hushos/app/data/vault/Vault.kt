@@ -1172,12 +1172,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
     }
 
-    /* `item` as its folder lists it now (one in no folder: as its own listing has it), opened from that; null when it isn't there, or doesn't open. */
+    /*
+     * `item` as its folder lists it now (one in no folder: as its own listing has it), opened from that, and still the row held
+     * once every page is in; null when it isn't there, doesn't open, or was read anew meanwhile.
+     */
     private fun listedNow(item: Opened): Opened? {
         val ws = item.node.workspaceId
         val listed = list(item.node.parentId ?: item.id, ws, fresh = true, served = true)
-        if (item.node.parentId != null) return listed.rows.firstOrNull { it.id == item.id }
-        return nodes.row(ws, item.id)?.takeIf { held -> listed.folder?.let { sameRecords(held.node, it) } == true }
+        val served = if (item.node.parentId != null) listed.rows.firstOrNull { it.id == item.id }?.node else listed.folder
+        return nodes.row(ws, item.id)?.takeIf { held -> served != null && sameRecords(held.node, served) }
     }
 
     private val ownGrants = OwnGrants()

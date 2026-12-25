@@ -190,6 +190,19 @@ extension OnFakeDrive {
             #expect(server.linksAsked == asked + 1)
         }
 
+        /* The same with "none" from a moment ago still kept. Fails if that stands for the answer this decision didn't get. */
+        @Test func noneFromAnEarlierDecisionIsNoAnswerToThisOne() async throws {
+            defer { done() }
+            let vault = try await known()
+            await #expect(throws: (any Error).self) { _ = try await vault.trustGrantee(try contact("third"), follow: false) }
+            #expect(await vault.upgradesAsked.count == 1)
+            server.linksAnswer = (503, ["message": "Try again."])
+            do {
+                _ = try await vault.trustGrantee(try contact("third"), follow: true)
+                Issue.record("sealed to keys no link leads to")
+            } catch { #expect(!(error is AccountChangedError)) }
+        }
+
         @Test func aReplacementAfterItWaitsForThePersonsActAndIsSaid() async throws {
             defer { done() }
             let vault = try await known()

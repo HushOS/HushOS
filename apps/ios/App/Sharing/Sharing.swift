@@ -74,9 +74,13 @@ struct ShareItemSheet: View {
 
     private static let said = "said"
 
+    /*
+     * It goes on with the account Review was about, whoever the address belongs to by then: by the pin, or with nobody
+     * pinned, only while it is `account`'s.
+     */
     enum Interrupted: Equatable {
         case share(ContactPin, role: String, choice: CleanChoice)
-        case new(email: String, role: String, choice: CleanChoice)
+        case new(email: String, account: String, role: String, choice: CleanChoice)
     }
 
     /* Remove location and camera details as it stood when Share or New link was pressed: frozen then. */
@@ -90,12 +94,12 @@ struct ShareItemSheet: View {
 
     enum ReplaceAct: Equatable, Identifiable {
         case share(ContactPin, role: String)
-        case new(email: String, role: String)
+        case new(email: String, role: String, account: String?)
         case link
         var id: String {
             switch self {
             case .share(let pin, _): "share-\(pin.userId)"
-            case .new(let email, _): "new-\(email)"
+            case .new(let email, _, _): "new-\(email)"
             case .link: "link"
             }
         }
@@ -339,7 +343,7 @@ struct ShareItemSheet: View {
                     replacing = nil
                     switch act {
                     case .share(let pin, let role): self.role = role; share(with: pin, choice: .replace, confirmed: true)
-                    case .new(let email, let role): self.role = role; shareWithNew(email, choice: .replace, confirmed: true)
+                    case .new(let email, let role, let account): self.role = role; shareWithNew(email, choice: .replace, confirmed: true, account: account)
                     case .link: newLink(choice: .replace, confirmed: true)
                     }
                 }
@@ -605,7 +609,7 @@ struct ShareItemSheet: View {
         Task { await load() }
         switch act {
         case .share(let pin, let role, let choice)?: self.role = role; share(with: pin, choice: choice)
-        case .new(let email, let role, let choice)?: self.role = role; shareWithNew(email, choice: choice)
+        case .new(let email, let account, let role, let choice)?: self.role = role; shareWithNew(email, choice: choice, account: account)
         case nil: break
         }
     }
@@ -720,6 +724,7 @@ struct ShareItemSheet: View {
                 }
                 becomeCopy(target)
                 chosen = nil
+                query = ""
                 self.role = "viewer"
                 // A notice: the sheet's own line goes with the reload below, and the sheet may be closed.
                 if let unrecorded { store.notify(unrecorded, important: true) }
@@ -736,16 +741,17 @@ struct ShareItemSheet: View {
         }
     }
 
-    /* Someone new by their email (6.3): added as Add someone adds them, and shared with, in one step. */
-    private func shareWithNew(_ email: String, choice: CleanChoice, confirmed: Bool = false) {
+    /* Someone new by their email (6.3): added as Add someone adds them, and shared with, in one step. `account`: whose address it has to be, after Review. */
+    private func shareWithNew(_ email: String, choice: CleanChoice, confirmed: Bool = false, account: String? = nil) {
         guard !busy else { return }
-        if choice == .replace && !confirmed { return askReplace(.new(email: email, role: role)) }
+        if choice == .replace && !confirmed { return askReplace(.new(email: email, role: role, account: account)) }
         sharing = true
         error = ""
         let role = role
         let source = item
         workCleans = choice != .off
         work = Task {
+            var known: ContactPin?
             do {
                 var trustMoved = false
                 var unrecorded: String?
@@ -753,7 +759,7 @@ struct ShareItemSheet: View {
                     // Nobody is added for a share the family's setting doesn't allow.
                     try await store.vault.requireMayShare(source)
                     let pin: ContactPin
-                    switch try await store.vault.addContact(email: email) {
+                    switch try await store.vault.addContact(email: email, account: account) {
                     case .added(let added):
                         pin = added
                         Task { await store.refreshSigners() }
@@ -763,6 +769,7 @@ struct ShareItemSheet: View {
                     case .changed(let change):
                         throw AccountChangedError(change: change)
                     }
+                    known = pin
                     try Task.checkCancellation()
                     return (pin, try await store.vault.checkGrantee(pin, for: source))
                 }) { person, target, version in
@@ -780,7 +787,8 @@ struct ShareItemSheet: View {
                 // This sheet's own share: the person was just checked by it, so nobody is looked up again.
                 await load(people: false)
             } catch let changed as AccountChangedError {
-                interrupted = .new(email: email, role: role, choice: choice)
+                interrupted = known.map { .share($0, role: role, choice: choice) }
+                    ?? .new(email: email, account: changed.change.contactId, role: role, choice: choice)
                 step = .changed(changed.change)
             } catch {
                 say(error)

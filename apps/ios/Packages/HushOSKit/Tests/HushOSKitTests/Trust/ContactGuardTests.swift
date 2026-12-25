@@ -270,6 +270,18 @@ extension OnFakeDrive {
             #expect(server.puts == puts)
         }
 
+        /* After Review the address has to be the account it was about. Fails if whoever has it now is added, and shared with next. */
+        @Test func anAddressThatIsAnotherAccountsAfterReviewAddsNobody() async throws {
+            defer { done() }
+            let server = server(maya: try makeIdentity(maya).envelope)
+            let phone = await phone(server)
+            let puts = server.puts
+            await #expect(throws: ContactError.changed) { _ = try await phone.vault.addContact(email: "maya@example.com", account: UUID().uuidString) }
+            #expect(server.puts == puts)
+            #expect(try await phone.vault.contactGuard.entry(maya) == nil)
+            guard case .added = try await phone.vault.addContact(email: "maya@example.com", account: maya.uppercased()) else { Issue.record("not added"); return }
+        }
+
         @Test func aShareSealsOnlyToThePinnedKeysAndAChangeSharesNothingUntilContinue() async throws {
             defer { done() }
             let identity = try makeIdentity(maya)

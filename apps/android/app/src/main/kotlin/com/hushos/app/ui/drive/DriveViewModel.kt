@@ -3829,7 +3829,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun lookup(email: String): Result<Lookup> = act { it.lookup(email) }.onSuccess { if (it.trustChanged) trustMoved() }
 
     /* Add someone (6.2): no words. `writer`, from a mark: the account that wrote the item. */
-    suspend fun addContact(email: String, writer: String? = null): Result<Added> = act { it.addContact(email, writer) }
+    suspend fun addContact(email: String, writer: String? = null, account: String? = null): Result<Added> = act { it.addContact(email, writer, account = account) }
         .onSuccess { if (it.trustChanged) trustMoved() }
 
     suspend fun continueWith(change: AccountChange): Result<ContactPin> = act { it.continueWith(change) }.onSuccess { trustMoved() }

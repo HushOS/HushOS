@@ -380,9 +380,9 @@ private fun <T> decidedAgain(act: () -> T): T = try {
  * Add someone (6.2): looked up by email and, when the keys statement holds, remembered at once as a first-seen pin of
  * the keys served now. No words. Someone already added is said so; a change from the keys this phone holds for them (a
  * contact removed and added again over other keys included) is the notice instead. `writer`, from a mark: the account
- * that wrote the item, which the address must be.
+ * that wrote the item, which the address must be. `account`, after Review: the one it was about, which it must still be.
  */
-fun Vault.addContact(email: String, writer: String? = null, firstSeen: String = "added"): Added {
+fun Vault.addContact(email: String, writer: String? = null, firstSeen: String = "added", account: String? = null): Added {
     // Every guard write and settings save moves the generation: one during the add is a change in trust, even for
     // someone already there (a legacy pin made first-seen, a succession followed, a first guard entry).
     val generation = memory.generation.get()
@@ -390,6 +390,7 @@ fun Vault.addContact(email: String, writer: String? = null, firstSeen: String = 
     if (writer != null && !contact.userId.equals(writer, ignoreCase = true)) {
         throw ContactProblem("This isn’t the account that wrote it. Check the address, then try again.")
     }
+    if (account != null && !contact.userId.equals(account, ignoreCase = true)) throw ContactProblem.otherAccount()
     if (!contact.upgraded) throw ContactProblem.notUpgraded(contact.displayName)
     val added = GuardTurn.run { decidedAgain { addDecided(contact, firstSeen) } }
     return if (added is Added.Already) added.copy(trustChanged = memory.generation.get() != generation) else added
@@ -545,11 +546,12 @@ fun Vault.trustGrantee(contact: Contact, follow: Boolean, sealUnsaved: Boolean =
  * somebody this phone holds at other keys. The server ends the share of whoever a key change leaves out, so nobody is, for a
  * link it didn't bring. Asked for once a person and key version; that there is none stands for ten seconds, since the link can
  * come a moment after the keys. A server that can't be asked is no answer: that throws, and the key change stops with nothing
- * sent. What this decision was told already (`chain`) isn't asked for again.
+ * sent. What this decision was told already (`chain`) isn't asked for again, and counts before "none" from an earlier one:
+ * its own question left without an answer is no answer.
  */
 private fun Vault.withUpgrade(contact: Contact, chain: Chain): Contact {
     val key = "${contact.userId.lowercase()}/${contact.served.keyVersion}"
-    val (link, _) = memory.upgradesAsked[key]?.takeIf { (link, at) -> link != null || memory.clock() - at in 0 until TrustMemory.NO_UPGRADE_LASTS_MS }
+    val (link, _) = memory.upgradesAsked[key]?.takeIf { (link, at) -> link != null || chain.told == null && memory.clock() - at in 0 until TrustMemory.NO_UPGRADE_LASTS_MS }
         ?: (linksOf(contact, chain).filterIsInstance<IdentityLink.Upgrade>()
             .map { it.v1 }.firstOrNull { it.newKeyVersion == contact.served.keyVersion } to memory.clock())
             .also { answer -> holding { memory.upgradesAsked[key] = answer } }

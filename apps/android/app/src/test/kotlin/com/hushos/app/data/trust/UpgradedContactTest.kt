@@ -170,6 +170,17 @@ class UpgradedContactTest {
         assertEquals(1, synchronized(server.requests) { server.requests.count { it.contains("succession") } })
     }
 
+    /* The same with "none" from a moment ago still kept. Fails if that stands for the answer this decision didn't get. */
+    @Test
+    fun noneFromAnEarlierDecisionIsNoAnswerToThisOne() {
+        known()
+        assertThrows(Exception::class.java) { sealedTo(maya("third")) }
+        assertEquals(1, vault.memory.upgradesAsked.size)
+        server.extraRoutes = { _, segments, _, _ -> if (segments.lastOrNull() == "succession") 503 to JSONObject().put("message", "down") else null }
+        val said = assertThrows(Exception::class.java) { sealedTo(maya("third"), follow = true) }
+        assertFalse("$said", said is AccountChanged)
+    }
+
     @Test
     fun aReplacementAfterItWaitsForThePersonsActAndIsSaid() {
         known()
