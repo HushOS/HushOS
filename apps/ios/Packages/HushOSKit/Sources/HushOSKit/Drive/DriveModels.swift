@@ -274,6 +274,8 @@ public struct VersionListView: Codable, Sendable, Identifiable, Hashable {
     public var keyId: String? = nil
     public var keyEpoch: UInt64? = nil
     public var pastKey: PastKeyView? = nil
+    /* The current version of the list this row came in: what the person saw one made of it take the place of. */
+    public var shownOver: String? = nil
 
     public var deletable: Bool { mayDelete != false }
 }

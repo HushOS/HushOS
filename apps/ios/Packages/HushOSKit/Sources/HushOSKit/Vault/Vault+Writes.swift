@@ -874,7 +874,7 @@ extension Vault {
     /* As `rename(_ ref:)`: exactly the file `ref` names, never the own drive's of the same id. */
     public func restoreVersion(_ version: VersionListView, of ref: NodeRef) async throws -> Opened {
         return try await writing {
-            try await restored(version.id, of: try await exactRow(ref))
+            try await restored(version, of: try await exactRow(ref))
         }
     }
 

@@ -94,14 +94,17 @@ fun Vault.read(versions: List<VersionListView>, item: Opened): List<VersionRead>
 /*
  * An earlier version as a new one on top: the same stored bytes, its record sealed again under the file's present key and signed
  * as what the version's own check allows. After a key change that came between, the file is read again and it goes once more, by
- * the same id, as long as the version it takes the place of is the one the person saw.
+ * the same id. The version it takes the place of is the one the person saw it listed under, or nothing is done.
  */
-internal fun Vault.restored(versionId: String, item: Opened): Opened {
+internal fun Vault.restored(version: VersionListView, item: Opened): Opened {
     val made = IdField.VERSION.mint(item.node.workspaceId)
-    return try { restoreOnce(versionId, item, made) } catch (refused: ApiError) {
-        if (refused.status != 409 || refused.code !in setOf("stale", "rotating")) throw refused
-        val now = readAgain(item)?.takeIf { it.node.currentVersion?.id == item.node.currentVersion?.id } ?: throw changed()
-        restoreOnce(versionId, now, made)
+    val seen = version.shownOver ?: item.node.currentVersion?.id
+    fun again() = readAgain(item)?.takeIf { it.node.currentVersion?.id == seen } ?: throw changed()
+    val row = if (item.node.currentVersion?.id == seen) item else again()
+    return try { restoreOnce(version.id, row, made) } catch (refused: Exception) {
+        // One that can't be told of may be under a key this device hasn't heard of yet: the server serves it as the file is now.
+        if (refused !is TrustUnavailable && (refused !is ApiError || refused.status != 409 || refused.code !in setOf("stale", "rotating"))) throw refused
+        restoreOnce(version.id, again(), made)
     }
 }
 

@@ -335,6 +335,8 @@ data class VersionListView(
     val signerId: String? = null,
     /* The row and the past key it is under, as the server sent them: the core takes both (vault/Versions.kt). */
     val served: String = "{}", val pastKey: String? = null,
+    /* The current version of the list this row came in: what the person saw one made of it take the place of. */
+    val shownOver: String? = null,
 ) {
     companion object {
         fun from(row: JSONObject, pastKey: JSONObject? = null) =
@@ -570,6 +572,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     /* Every version of a file this account is told of, each with the past key it is under, page after page. */
     fun history(nodeId: String, workspaceId: String): FileVersions {
+        fun shown(all: List<VersionListView>) = all.firstOrNull { it.current }?.id.let { current -> all.map { it.copy(shownOver = current) } }
         val listed = ArrayList<VersionListView>()
         var whole = true
         var after: String? = null
@@ -578,7 +581,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
                 certain { answer(open("/nodes/$nodeId/history" + q("workspaceId" to workspaceId, "after" to after), "GET")) }
             } catch (refused: ApiError) {
                 // A server from before it, which tells everybody who may see the file of every version.
-                if (after == null && refused.status == 501) return FileVersions(versions(nodeId, workspaceId), whole = true)
+                if (after == null && refused.status == 501) return FileVersions(shown(versions(nodeId, workspaceId)), whole = true)
                 throw refused
             }
             // Every route answers with JSON: a page in its place (a Wi-Fi sign-in) is no answer.
@@ -587,7 +590,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             val pastKeys = page.getJSONArray("pastKeys").objects().associateBy { it.getString("keyId") }
             for (version in versions) listed.add(VersionListView.from(version, if (version.isNull("keyId")) null else pastKeys[version.getString("keyId")]))
             whole = whole && page.getBoolean("whole")
-            val next = if (page.isNull("nextCursor")) return FileVersions(listed, whole) else page.getString("nextCursor")
+            val next = if (page.isNull("nextCursor")) return FileVersions(shown(listed), whole) else page.getString("nextCursor")
             // It gets no further: never taken for the end of the list.
             if (next == after || versions.isEmpty()) throw Unreachable()
             after = next
@@ -1133,6 +1136,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val result = answer.getJSONArray("results").objects().firstOrNull() ?: throw ApiError(409, "This file changed. Try again.", "stale")
         result.optJSONObject("node")?.let { return NodeView.from(it) }
         val words = result.optString("message").ifEmpty { "Request failed" }
+        if (result.optString("code") == "bad-signature") onBadSignature()
         throw when (val reason = result.optString("reason")) {
             "not-found", "gone" -> NotFound(words, said = true)
             "forbidden", "held" -> ApiError(403, words, reason)

@@ -224,12 +224,14 @@ class PastKeysTest {
         vault.restoreVersion(from, f)
         assertEquals(1, server.restores.map { it.getString("versionId") }.distinct().size)
         assertEquals(2, server.restores.size)
+        // The list as it is now, the restored one on top.
+        val again = vault.versions(vault.file()).single { it.id == old }
         server.restoreRefusals.add("held" to "A group manager has paused changes to this folder.")
-        val refused = assertThrows(ApiError::class.java) { vault.restoreVersion(from, f) }
+        val refused = assertThrows(ApiError::class.java) { vault.restoreVersion(again, f) }
         assertTrue(refused.held)
         assertEquals(3, server.restores.size)
         server.restoreRefusals.add("trashed" to "This item is in the Trash.")
-        assertEquals("trashed", assertThrows(ApiError::class.java) { vault.restoreVersion(from, f) }.code)
+        assertEquals("trashed", assertThrows(ApiError::class.java) { vault.restoreVersion(again, f) }.code)
         assertEquals(4, server.restores.size)
     }
 
@@ -244,6 +246,43 @@ class PastKeysTest {
         val theirs = version(0).id
         assertEquals("stale", assertThrows(ApiError::class.java) { vault.restoreVersion(from, f) }.code)
         assertEquals(theirs, server.node(f).version!!.id)
+        // Nor once this phone has heard of it: the list on the screen is still the one from before.
+        vault = phone()
+        assertEquals("stale", assertThrows(ApiError::class.java) { vault.restoreVersion(from, f) }.code)
+        assertEquals(theirs, server.node(f).version!!.id)
+    }
+
+    /*
+     * Another device changed the file's keys since this phone read it, so what the server serves of the earlier version's key opens
+     * under one this phone doesn't have. Fails if the restore is given up for want of who wrote it.
+     */
+    @Test
+    fun aRestoreGoesOnAfterAKeyChangeThisPhoneHasntHeardOf() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        vault = phone()
+        changeKeys()
+        vault = phone()
+        val from = vault.versions(vault.file()).single { it.id == old }
+        phone().let { it.rotate(it.item(plans)!!) }
+        vault.restoreVersion(from, f)
+        assertArrayEquals(first, bytes(phone(), server.node(f).version!!.id))
+        assertEquals(1, server.restores.size)
+    }
+
+    /* Another device gave the account new signing keys: refused for the signature, the next try reads them. Fails if it signs with the ones from before again. */
+    @Test
+    fun aRestoreRefusedForItsSignatureReadsTheAccountsKeysAgain() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        vault = phone()
+        val from = vault.versions(vault.file()).single { it.id == old }
+        fun asked() = server.requests.count { it.startsWith("GET") && it.contains("/auth/identity") && !it.contains("/auth/identity/") }
+        server.restoreRefusals.add("bad-signature" to "This wasn’t signed by your keys.")
+        assertThrows(ApiError::class.java) { vault.restoreVersion(from, f) }
+        val before = asked()
+        vault.restoreVersion(from, f)
+        assertTrue(asked() > before)
     }
 
     /* A version that isn't listed: gone where this account is told of every one, and otherwise not this person's to restore. */

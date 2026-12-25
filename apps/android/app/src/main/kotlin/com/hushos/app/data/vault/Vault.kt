@@ -4163,10 +4163,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * An earlier version made the current one again, as a new one on top (`restored`, Versions.kt). In a family folder as the
      * family's write (familyTarget at entry, the final gate before it is sent), so a folder that may not be written here takes nothing.
      */
-    fun restoreVersion(version: VersionListView, id: String): Opened = writing { restored(version.id, resolve(id)) }
+    fun restoreVersion(version: VersionListView, id: String): Opened = writing { restored(version, resolve(id)) }
 
     /* As `rename(workspaceId, id, name)`: exactly that file, never the own drive's of the same id. */
-    fun restoreVersion(version: VersionListView, workspaceId: String, id: String): Opened = writing { restored(version.id, exactRow(workspaceId, id)) }
+    fun restoreVersion(version: VersionListView, workspaceId: String, id: String): Opened = writing { restored(version, exactRow(workspaceId, id)) }
 
     /* A JPEG for the lists, the grid and the picker, 512px on the long edge as the web makes one at upload; null when neither an image nor a video, or too big. */
     fun makeThumbnail(file: File, name: String, mime: String?): ByteArray? =

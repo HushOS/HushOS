@@ -38,7 +38,12 @@ public struct FileVersions: Sendable {
     public let whole: Bool
 
     public init(versions: [VersionListView], whole: Bool) {
-        self.versions = versions
+        let current = versions.first(where: \.current)?.id
+        self.versions = versions.map { row in
+            var row = row
+            row.shownOver = current
+            return row
+        }
         self.whole = whole
     }
 }
@@ -190,18 +195,26 @@ extension Vault {
     /*
      * An earlier version as a new one on top: the same stored bytes, its record sealed again under the file's present key and signed
      * as what the version's own check allows. After a key change that came between, the file is read again and it goes once more, by
-     * the same id, as long as the version it takes the place of is the one the person saw.
+     * the same id. The version it takes the place of is the one the person saw it listed under, or nothing is done.
      */
-    func restored(_ versionId: String, of item: Opened) async throws -> Opened {
+    func restored(_ version: VersionListView, of item: Opened) async throws -> Opened {
         let made = try mint(.version, in: item.node.workspaceId)
-        do { return try await restoreOnce(versionId, of: item, as: made) } catch let refused as DriveAPIError {
+        let seen = version.shownOver ?? item.node.currentVersion?.id
+        let row = item.node.currentVersion?.id == seen ? item : try await readAgain(item.ref, showing: seen)
+        do { return try await restoreOnce(version.id, of: row, as: made) } catch let refused as DriveAPIError {
             switch refused {
             case .stale, .rotating: break
+            // It may be under a key this device hasn't heard of yet: the server serves it as the file is now.
+            case .server(503, VersionWords.unsure): break
             default: throw refused
             }
-            guard let now = try await readAgain(item.ref), now.node.currentVersion?.id == item.node.currentVersion?.id else { throw DriveAPIError.stale(VersionWords.changed) }
-            return try await restoreOnce(versionId, of: now, as: made)
+            return try await restoreOnce(version.id, of: try await readAgain(item.ref, showing: seen), as: made)
         }
+    }
+
+    private func readAgain(_ ref: NodeRef, showing version: String?) async throws -> Opened {
+        guard let now = try await readAgain(ref), now.node.currentVersion?.id == version else { throw DriveAPIError.stale(VersionWords.changed) }
+        return now
     }
 
     private func restoreOnce(_ versionId: String, of item: Opened, as made: NewId) async throws -> Opened {

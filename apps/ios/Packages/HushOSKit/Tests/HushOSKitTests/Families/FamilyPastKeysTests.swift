@@ -26,6 +26,8 @@ extension OnFakeDrive {
             let (server, past, route) = (b.server, b.past, b.server.keptRoute)
             try server.lock.withLock {
                 server.rotations.past = past
+                // A restore reads it before it is given up.
+                server.rotations.feedBySequence = true
                 b.under.shelf.past = past
                 past.names[b.family.photo.currentVersion!.id] = PastShelf.Name(keyId: keyId(try #require(server.keyOf(b.family.photo.id))), epoch: b.family.photo.keyEpoch)
             }
@@ -118,7 +120,6 @@ extension OnFakeDrive {
             let (server, family, id) = (b.server, b.family, b.family.photo.id)
             let (phone, file) = try await fresh(b)
             defer { phone.done() }
-            let from = try #require(try await phone.vault.versions(of: b.ref).first { $0.id == old.id })
             let other = try randomBytes(length: 32)
             let (moved, sent) = (Flag(), Flag())
             let route = server.keptRoute
@@ -137,6 +138,7 @@ extension OnFakeDrive {
             _ = try await phone.vault.uploadResult(Data("saved".utf8), name: file.name, mime: nil, in: family.docs.id, replacing: file, startedFrom: file.node.currentVersion?.id,
                                                    signing: (.own, .own))
             #expect(moved.set)
+            let from = try #require(try await phone.vault.versions(of: b.ref).first { $0.id == old.id })
             #expect(await phone.vault.item(b.ref)?.node.keyEnvelope == server.lock.withLock { server.tree[id]?.keyEnvelope })
             do {
                 _ = try await phone.vault.restoreVersion(from, of: b.ref)
@@ -321,10 +323,41 @@ extension OnFakeDrive {
         }
 
         /*
+         * A list that can't be read, said to be by somebody whose keys this phone wasn't told: no word of theirs would make it one.
+         * Fails if a version under it waits for them, as one whose list can be read does.
+         */
+        @Test func aListThatCantBeReadWaitsForNobody() async throws {
+            let b = try await bench()
+            let old = try save(b)
+            let (phone, _) = try await fresh(b)
+            defer { phone.done() }
+            try b.server.replaceKeys(target: 100)
+            let target = try await FamilyWalkTests.dueWalk(phone, b.family)
+            #expect(try await phone.sync.walk(b.family.groupId, target) == .walked())
+            let ada = try await onLargeStack { try FamilyPerson() }
+            try b.server.creatorLetsIn(ada, email: "ada@example.com", name: "Ada Holt")
+            b.server.lock.withLock {
+                b.server.memberRow = { served in if (served["userId"] as? String)?.lowercased() == ada.userId { served["identity"] = nil } }
+                b.past.entries[b.family.photo.id]![0].signer = ada.userId
+            }
+            let (reader, file) = try await fresh(b)
+            defer { reader.done() }
+            let served = try #require(try await reader.vault.versions(of: b.ref).first { $0.id == old.id })
+            let waits = try #require(try await reader.vault.read([served], of: file).first)
+            #expect(waits.listed == .unchecked && waits.restoreAs == nil)
+            var row = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(served)) as? [String: Any])
+            var closed = try #require(row["pastKey"] as? [String: Any])
+            closed["listed"] = "%"
+            row["pastKey"] = closed
+            let garbled = try JSONDecoder().decode(VersionListView.self, from: JSONSerialization.data(withJSONObject: row))
+            let read = try #require(try await reader.vault.read([garbled], of: file).first)
+            #expect(read.listed == .unlisted && read.restoreAs == .resealed)
+        }
+
+        /*
          * A key closed by somebody whose keys this phone wasn't told: the member list names them, and what the server says of who they are
          * has no keys. Nothing is written, restored, or asked for again until they are known; then their list is judged. Fails if they are
-         * taken for nobody, if the look runs again and again meanwhile, or if knowing them doesn't bring it back. Or if a list that
-         * can't be read waits for them too: no word of theirs makes it one.
+         * taken for nobody, if the look runs again and again meanwhile, or if knowing them doesn't bring it back.
          */
         @Test func aKeyClosedBySomebodyNotKnownYetWaitsForThem() async throws {
             let b = try await bench()
@@ -343,13 +376,6 @@ extension OnFakeDrive {
             defer { reader.done() }
             let from = try #require(try await reader.vault.versions(of: b.ref).first { $0.id == old.id })
             #expect(try await reader.vault.read([from], of: file).first?.restoreAs == nil)
-            var row = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(from)) as? [String: Any])
-            var closed = try #require(row["pastKey"] as? [String: Any])
-            closed["listed"] = "%"
-            row["pastKey"] = closed
-            let garbled = try JSONDecoder().decode(VersionView.self, from: JSONSerialization.data(withJSONObject: row))
-            let read = try #require(try await reader.vault.read([garbled], of: file).first)
-            #expect(read.listed == .unlisted && read.restoreAs == .resealed)
             do {
                 _ = try await reader.vault.restoreVersion(from, of: b.ref)
                 Issue.record("restored without knowing who wrote it")

@@ -1,6 +1,5 @@
 package com.hushos.app.data.families
 
-import com.hushos.app.data.ApiError
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.KeptShelf
@@ -9,6 +8,8 @@ import com.hushos.app.data.PastShelf
 import com.hushos.app.data.ReplacedShelf
 import com.hushos.app.data.Wrapped
 import com.hushos.app.data.batchedBy
+import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.VersionListView
 import com.hushos.app.data.movedBy
 import com.hushos.app.data.renamedBy
 import com.hushos.app.data.trust.TrustUnavailable
@@ -275,11 +276,43 @@ class FamilyPastKeysTest {
         assertEquals(Integrity.VERIFIED, read.restoreAs)
     }
 
+    /* What the server says of who `who` is has no keys, until its routes are the ones returned. */
+    private fun keepsKeysOf(who: FakeDrive.Person): (String, List<String>, Map<String, String>, JSONObject) -> Pair<Int, JSONObject>? {
+        val routes = server.extraRoutes!!
+        server.extraRoutes = { method, segments, query, body ->
+            routes(method, segments, query, body).also { answer ->
+                if (method == "GET" && segments.lastOrNull() == "identities" && answer != null) answer.second.getJSONArray("identities").let { rows ->
+                    for (at in 0 until rows.length()) rows.getJSONObject(at).let { if (it.getString("userId").equals(who.id, ignoreCase = true)) it.remove("identity") }
+                }
+            }
+        }
+        return routes
+    }
+
+    /*
+     * A list that can't be read, said to be by somebody whose keys this phone wasn't told: no word of theirs would make it one. Fails
+     * if a version under it waits for them, as one whose list can be read does.
+     */
+    @Test
+    fun aListThatCantBeReadWaitsForNobody() {
+        val old = server.node(deep).version!!.id
+        server.newVersion(deep, "second".toByteArray())
+        phone = open()
+        changeKeys()
+        val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
+        keepsKeysOf(ada)
+        past.entries.getValue(deep).values.single().signer = ada.id
+        phone = open()
+        val served = phone.vault.versions(phone.file()).single { it.id == old }
+        fun read(version: VersionListView) = phone.vault.read(listOf(version), phone.file()).single().let { it.listed to it.restoreAs }
+        assertEquals(Listed.UNCHECKED to null, read(served))
+        assertEquals(Listed.UNLISTED to Integrity.RESEALED, read(served.copy(pastKey = JSONObject(served.pastKey!!).put("listed", "%").toString())))
+    }
+
     /*
      * A key closed by somebody whose keys this phone wasn't told: the member list names them, and what the server says of who they are
      * has no keys. Nothing is written, restored, or asked for again until they are known; then their list is judged. Fails if they are
-     * taken for nobody, if the look runs again and again meanwhile, or if knowing them doesn't bring it back. Or if a list that
-     * can't be read waits for them too: no word of theirs makes it one.
+     * taken for nobody, if the look runs again and again meanwhile, or if knowing them doesn't bring it back.
      */
     @Test
     fun aKeyClosedBySomebodyNotKnownYetWaitsForThem() {
@@ -289,14 +322,7 @@ class FamilyPastKeysTest {
         val ada = server.another("ada@example.org", "Ada Lovelace").also(family::samLetsIn)
         server.batchedBy(ada, deep)
         past.closedUnsigned(server.node(deep), ended, ada.id, base64urlEncode(historyKeyId(server.keyOf(deep))))
-        val routes = server.extraRoutes!!
-        server.extraRoutes = { method, segments, query, body ->
-            routes(method, segments, query, body).also { answer ->
-                if (method == "GET" && segments.lastOrNull() == "identities" && answer != null) answer.second.getJSONArray("identities").let { rows ->
-                    for (at in 0 until rows.length()) rows.getJSONObject(at).let { if (it.getString("userId").equals(ada.id, ignoreCase = true)) it.remove("identity") }
-                }
-            }
-        }
+        val routes = keepsKeysOf(ada)
         phone = open()
         assertEquals(emptyList<RestoredItem>(), look())
         val pages = shelf.asked.count { it == "page" }
@@ -307,8 +333,6 @@ class FamilyPastKeysTest {
         val from = phone.vault.versions(phone.file()).single { it.id == old.id }
         assertThrows(TrustUnavailable::class.java) { phone.vault.restoreVersion(from, family.workspaceId, deep) }
         assertTrue(server.restores.isEmpty())
-        val garbled = from.copy(pastKey = JSONObject(from.pastKey!!).put("listed", "%").toString())
-        assertEquals(Listed.UNLISTED to Integrity.RESEALED, phone.vault.read(listOf(garbled), phone.file()).single().let { it.listed to it.restoreAs })
 
         server.extraRoutes = routes
         assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)

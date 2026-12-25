@@ -158,9 +158,11 @@ extension OnFakeDrive {
         past.refusals = [("rotating", "Keys are being rotated for this folder. Try again in a moment.")]
         let restored = try await vault.restoreVersion(from, of: file.ref)
         #expect(past.restores.count == 2 && Set(past.restores.compactMap { $0["versionId"] as? String }) == [restored.node.currentVersion!.id])
+        // The list as it is now, the restored one on top.
+        let again = try await listed(old, vault, file)
         past.refusals = [("held", "A group manager has paused changes to this folder.")]
         do {
-            _ = try await vault.restoreVersion(from, of: file.ref)
+            _ = try await vault.restoreVersion(again, of: file.ref)
             Issue.record("a held folder took it")
         } catch DriveAPIError.held {}
         #expect(past.restores.count == 3)
@@ -178,6 +180,30 @@ extension OnFakeDrive {
             Issue.record("restored over a version nobody saw")
         } catch DriveAPIError.stale {}
         #expect(current.id == theirs)
+        // Nor once this phone has heard of it: the list on the screen is still the one from before.
+        let (heard, _) = try await phone()
+        do {
+            _ = try await heard.restoreVersion(from, of: file.ref)
+            Issue.record("restored over a version nobody saw")
+        } catch DriveAPIError.stale {}
+        #expect(current.id == theirs)
+    }
+
+    /*
+     * Another device changed the file's keys since this phone read it, so what the server serves of the earlier version's key opens
+     * under one this phone doesn't have. Fails if the restore is given up for want of who wrote it.
+     */
+    @Test func aRestoreGoesOnAfterAKeyChangeThisPhoneHasntHeardOf() async throws {
+        let old = current.id
+        try server.locked { try server.savedElsewhere(server.g) }
+        try await changeKeys()
+        let (vault, file) = try await phone()
+        let from = try await listed(old, vault, file)
+        try await changeKeys()
+        let restored = try await vault.restoreVersion(from, of: file.ref)
+        #expect(past.restores.count == 1)
+        let (fresh, now) = try await phone()
+        #expect(try await fresh.openVersion(now).content.key == first && now.node.currentVersion?.id == restored.node.currentVersion?.id)
     }
 
     /* A version that isn't listed: gone where this account is told of every one, and otherwise not this person's to restore. */
