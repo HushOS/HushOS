@@ -1,0 +1,59 @@
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/PhotoValueTest.kt
+  s_03948e5a1e3ac6::t_cfdbbd691d012d 17,302-338
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/PhotoValue.swift
+  s_0daee7a3105690::t_997d1a459d2fcf 136-145,149-150,152
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Catalogue.swift
+  s_0daee7a3105690::t_a3ec37cdd9eac4 785-789
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_a9bc891174a1b9::t_105fdc4fc21eee 1289,1306,1501-1502,1508,1512,1515,1528-1532,1542-1550
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/PhotoValueTests.swift
+  s_03948e5a1e3ac6::t_98bcb861ad4813 454,459,472-504,509-528
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_9ed304099a1ee9::t_e063470130cf87 255-256,280,282,686-687,690
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+FamilyIndex.swift
+  s_9ed304099a1ee9::t_51fa26f4991f37 397,399-401
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_9ed304099a1ee9::t_22921c2590fac3 461-462
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  s_9ed304099a1ee9::t_20d4ef437d7626 2721
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8e2eb506b8e298d8b7ec9536266bb2629a6cf21f",
+  "prompts": {},
+  "sessions": {
+    "s_03948e5a1e3ac6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2aeff420-53eb-40f9-ad4c-c71c5ad4ba1b",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_0daee7a3105690": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb8da133-2816-4503-8ae0-05532d6e1419",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_9ed304099a1ee9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-af58b8f71d0ee375d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_a9bc891174a1b9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b4487566-65f8-4896-9060-b1517638a20f",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
