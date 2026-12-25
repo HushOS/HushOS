@@ -1,0 +1,53 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_0daee7a3105690::t_7aaf7df42a3658 62-68,167,169,175,265,456-462,491-492,494-496,498,514,521,529,540,543-546,548,551,654-656,671,729-784,794
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_a099693b812421 54,4905-4937
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/VideoPlayer.kt
+  s_0daee7a3105690::t_b174565368971c 1-409
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/SealedVideoTest.kt
+  s_4677cab5ae2f49::t_7ba2643e55cc84 1-194
+DESIGN.md
+  s_4677cab5ae2f49::t_5e56f2f330daa2 853
+apps/android/app/src/test/kotlin/com/hushos/app/ui/viewers/VideoControlsTest.kt
+  s_4677cab5ae2f49::t_3a91992420e62c 1-76
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ArchiveSessions.kt
+  s_4677cab5ae2f49::t_abc01ce8220798 581,616
+apps/android/gradle/libs.versions.toml
+  s_4677cab5ae2f49::t_3a4f1354751a47 24,75
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SealedParts.kt
+  s_4677cab5ae2f49::t_86728db290cae0 1-149
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SealedVideo.kt
+  s_0daee7a3105690::t_13db43162c8110 1-175
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/VideoControls.kt
+  s_4677cab5ae2f49::t_38bfda3c571842 1-52
+apps/android/app/build.gradle.kts
+  s_4677cab5ae2f49::t_cfb004bf626ad6 210-211
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_0cefa28731bc78 112,441,444-447
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/ArchiveWords.kt
+  s_4677cab5ae2f49::t_20682efbf82685 36-37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "45fc9daf2b30687b8865648a4161f2149f64cfb4",
+  "prompts": {},
+  "sessions": {
+    "s_0daee7a3105690": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb8da133-2816-4503-8ae0-05532d6e1419",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
