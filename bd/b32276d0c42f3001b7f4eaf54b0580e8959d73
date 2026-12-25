@@ -1,0 +1,29 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/AppLockTest.kt
+  s_4a25b9d9e0d078::t_ceee390930f537 10
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AppLock.swift
+  s_6d2ca79e9688f0::t_0292c30a28c76d 257-258,262
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bdb32276d0c42f3001b7f4eaf54b0580e8959d73",
+  "prompts": {},
+  "sessions": {
+    "s_4a25b9d9e0d078": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2af8b-02d9-7252-86fe-1fa613bafb04",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_6d2ca79e9688f0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a400d9ad64d5966b3",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
