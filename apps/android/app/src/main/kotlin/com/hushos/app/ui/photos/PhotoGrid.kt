@@ -127,7 +127,7 @@ fun PhotoGrid(
         items(places.lines, contentType = { if (places.photosOf(it).isEmpty()) "month" else "photos" }) { line ->
             val some = places.photosOf(line)
             if (some.isEmpty()) MonthHeading(places.months[places.monthOfLine(line)].name, heading)
-            else Tiles(places) { for (at in some) now.photo(at)?.let { photo -> Tile(photo, photos.pictures.slot(photo)) { photos.opened = photo.id; onOpen(at, now) } } }
+            else Tiles(places) { for (at in some) now.photo(at)?.let { photo -> Tile(photo, photos.pictures.slot(photo)) { onOpen(at, now) } } }
         }
     }
     Pictures(photos, now, places, screen)

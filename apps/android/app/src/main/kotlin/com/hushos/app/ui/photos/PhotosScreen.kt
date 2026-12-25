@@ -91,6 +91,7 @@ fun PhotosScreen(model: DriveViewModel, state: DriveState) {
         val vault = model.currentVault
         if (opening || photo == null || vault == null) return@open
         opening = true
+        photos.opened = photo.id
         scope.launch {
             try {
                 val first = max(0, at - NEIGHBOURS)

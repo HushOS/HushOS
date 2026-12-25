@@ -156,6 +156,7 @@ class PhotosHolder(
         drawn = null
         looked = null
         stood = null
+        opened = null
         list = LazyListState()
         pictures.leave()
     }

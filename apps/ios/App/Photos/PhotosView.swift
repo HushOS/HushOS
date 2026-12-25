@@ -92,14 +92,20 @@ struct PhotosView: View {
             let around = now.timeline.photos(first: UInt32(first), count: UInt32(2 * Self.neighbours + 1))
             guard let session = store.beginSession(),
                   let row = try? await store.inSession(session, { await $0.photo(photo.id, version: photo.versionId) }),
-                  let beside = try? await store.inSession(session, { await $0.photos(around) }) else { return }
+                  var beside = try? await store.inSession(session, { await $0.photos(around) }) else { return }
             switch row {
-            case .there(let item):
-                // Another page fetches it, or keeps it on this phone: it opens once it is here.
+            case .there(var item):
+                // Another page fetches it, or keeps it on this phone: it opens once it is here, as it stands by then.
                 while store.opening[item.ref] != nil {
-                    guard tapped == photo.id, store.current(session) else { return }
                     try? await Task.sleep(for: .milliseconds(100))
+                    guard tapped == photo.id, store.current(session) else { return }
+                    if store.opening[item.ref] != nil { continue }
+                    let version = await store.newest(item).node.currentVersion?.id ?? photo.versionId
+                    guard case .there(let now)? = try? await store.inSession(session, { await $0.photo(photo.id, version: version) }),
+                          let others = try? await store.inSession(session, { await $0.photos(around) }) else { return }
+                    (item, beside) = (now, others)
                 }
+                guard tapped == photo.id, store.current(session) else { return }
                 // An older copy opened offline is shown the newest here, long after this ended.
                 await Opener.open(item, store: store) { shown in
                     guard tapped == photo.id, viewing == nil else { return }

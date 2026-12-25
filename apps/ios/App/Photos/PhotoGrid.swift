@@ -269,8 +269,6 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
     private func goToYear(_ month: Int) {
         opened = nil
         put(places.top(handleIn: month, screen: screen))
-        layoutIfNeeded()
-        UIAccessibility.post(notification: .layoutChanged, argument: handle)
     }
 
     // MARK: UICollectionView

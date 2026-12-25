@@ -54,8 +54,8 @@ final class DateHandle: UIView {
 
     private func borders() { bar.layer.borderColor = UIColor(Alpine.ground).resolvedColor(with: traitCollection).cgColor }
 
-    /* Unseen, it takes no tap from the photo under it. */
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { (seen || held) && super.point(inside: point, with: event) }
+    /* Unseen, it takes no tap from the photo under it. VoiceOver finds it by its place at any time, and leaves it where it can't. */
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { (seen || held || UIAccessibility.isVoiceOverRunning) && super.point(inside: point, with: event) }
 
     private var seen: Bool { bar.alpha > 0 }
 
