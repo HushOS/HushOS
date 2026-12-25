@@ -619,7 +619,8 @@ export function PhotoGrid({
                 onTouchStartCapture={aim}
                 className={cn(
                     'relative block shrink-0 touch-pan-y select-none',
-                    pinching && 'overflow-x-clip',
+                    // Held, they reach past its end, and over nothing beside or above it.
+                    pinching && 'overflow-x-clip [clip-path:inset(0_0_-200vh)]',
                 )}
                 style={{ height: layout?.height }}
             >

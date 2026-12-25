@@ -276,12 +276,14 @@ export function Preview({
             : editing.target
         : current;
     // The row of small pictures: which one is in its middle while it slides, in place of the open photo.
-    const rowed = !version && !editing && current !== null && inRow(current);
-    const pictures = useMemo(() => (rowed ? files.filter(inRow) : []), [rowed, files]);
+    const pictured = !version && !editing && current !== null && inRow(current) !== null;
+    const pictures = useMemo(() => (pictured ? files.filter(inRow) : []), [pictured, files]);
+    const rowed =
+        current !== null && pictures.length > 1 && pictures.some(({ id }) => id === current.id);
     const [passed, setPassed] = useState<{ node: DriveNode; from: string } | null>(null);
     if (
         passed &&
-        (passed.from !== current?.id || !pictures.some(({ id }) => id === passed.node.id))
+        (!rowed || passed.from !== current?.id || !pictures.some(({ id }) => id === passed.node.id))
     )
         setPassed(null);
     const slid = rowed && passed?.from === current.id ? passed.node : null;
@@ -812,38 +814,34 @@ export function Preview({
                                 </div>
                             )
                         )}
-                        {rowed &&
-                            pictures.length > 1 &&
-                            pictures.some(({ id }) => id === current.id) && (
-                                <div
-                                    className={cn(
-                                        'shrink-0 pb-[env(safe-area-inset-bottom)]',
-                                        zoomed && 'invisible',
-                                    )}
-                                >
-                                    <PreviewRow
-                                        files={pictures}
-                                        current={current}
-                                        place={
-                                            place ?? {
-                                                at: pictures.findIndex(
-                                                    ({ id }) => id === current.id,
-                                                ),
-                                                of: pictures.length,
-                                            }
+                        {rowed && (
+                            <div
+                                className={cn(
+                                    'shrink-0 pb-[env(safe-area-inset-bottom)]',
+                                    zoomed && 'invisible',
+                                )}
+                            >
+                                <PreviewRow
+                                    files={pictures}
+                                    current={current}
+                                    place={
+                                        place ?? {
+                                            at: pictures.findIndex(({ id }) => id === current.id),
+                                            of: pictures.length,
                                         }
-                                        small={small}
-                                        // Whoever slides on waits for the open one no more.
-                                        ready={drawn || slid !== null}
-                                        onOver={slideTo}
-                                        onPlace={onPlace}
-                                        onChange={(node) => {
-                                            slideTo(node);
-                                            onChange(node);
-                                        }}
-                                    />
-                                </div>
-                            )}
+                                    }
+                                    small={small}
+                                    // Whoever slides on waits for the open one no more.
+                                    ready={drawn || slid !== null}
+                                    onOver={slideTo}
+                                    onPlace={onPlace}
+                                    onChange={(node) => {
+                                        slideTo(node);
+                                        onChange(node);
+                                    }}
+                                />
+                            </div>
+                        )}
                     </>
                 )}
             </DialogContent>
@@ -1026,6 +1024,7 @@ export function PreviewBody({
     const stage = cardKind ? largeFileStage(cardKind, size) : 'fine';
     const held = stage === 'ceiling' || (stage === 'offer' && !opened);
     useFocusWhenShown(opened || textWhole);
+    useTold(held);
     // An unknown type still gets a look: a small file that reads as text opens as text.
     const sniff = kind === 'none' && size <= PREVIEW_LIMITS.text && Boolean(node.currentVersion);
     // What this device remembers of the version, looked up once, when the body opens. Looked up

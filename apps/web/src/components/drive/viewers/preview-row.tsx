@@ -126,10 +126,8 @@ export function PreviewRow({
         if (!opened && last.width === width && !(moved && led.current)) return;
         const far = Math.abs(element.scrollLeft / ROW_STEP - at) > 30;
         // Taken back from whoever slides it.
-        if (!opened && away.current) {
-            away.current = false;
-            onOver(null);
-        }
+        if (!opened && away.current) onOver(null);
+        away.current = false;
         glide(at, !opened || !last.width || before < 0 || far || stillMotion());
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [files, current, at, width, glide]);

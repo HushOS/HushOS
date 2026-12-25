@@ -31,9 +31,13 @@ test('a press opens the one that is drawn there, also in a gap and past either e
 /* Fails if the slider stands still before one that can't be opened yet, with others behind it. */
 test('one that can’t be opened yet is passed over, on the side it was asked for', () => {
     const there = (at: number) => [null, 'b', null, null, 'e', null][at] ?? null;
-    expect(reached(2, 1, 6, there)).toBe('e');
-    expect(reached(3, 4, 6, there)).toBe('b');
+    expect(reached(2, 1, 6, 9, there)).toBe('e');
+    expect(reached(3, 4, 6, 9, there)).toBe('b');
     // The last, asked for by its key: the nearest before it, and never back past the open one.
-    expect(reached(5, 1, 6, there)).toBe('e');
-    expect(reached(5, 4, 6, there)).toBeNull();
+    expect(reached(5, 1, 6, 9, there)).toBe('e');
+    expect(reached(5, 4, 6, 9, there)).toBeNull();
+    // Of 50,000 not yet there, only those the viewer has beside the open one are looked at.
+    let looked = 0;
+    expect(reached(2, 1, 50_000, 50, () => (looked++, null))).toBeNull();
+    expect(looked).toBe(50);
 });

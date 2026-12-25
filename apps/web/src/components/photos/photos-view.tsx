@@ -259,7 +259,7 @@ function Timeline() {
                 editable={(node) => list.capsOf([node]).edit}
                 small={small}
                 onPlace={(at) => {
-                    const node = reached(at, place?.at ?? at, photos.count, (to) =>
+                    const node = reached(at, place?.at ?? at, photos.count, NEIGHBOURS, (to) =>
                         photos.settled(to),
                     );
                     if (node) show(node, true);
