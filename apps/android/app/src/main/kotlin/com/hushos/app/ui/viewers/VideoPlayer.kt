@@ -3,6 +3,7 @@ package com.hushos.app.ui.viewers
 import android.content.Context
 import android.view.Surface
 import android.view.accessibility.AccessibilityManager
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -13,8 +14,15 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.AndroidExternalSurface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
@@ -44,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -55,18 +65,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.common.AudioAttributes
@@ -135,6 +155,12 @@ class VideoPlaying(context: Context, val key: String, val version: String?, priv
     var speed
         get() = pace
         set(value) { pace = value; player.setPlaybackSpeed(value) }
+    /* Where it is shown, once that is known. */
+    var place by mutableStateOf<VideoPlace?>(null)
+        private set
+    private var zoom by mutableStateOf<VideoZoom?>(null)
+    /* A hair more than its least is a finger that shook. */
+    val zoomed by derivedStateOf { place?.let { it.rect(zoom, controls.shown).width > it.least(controls.shown).width * 1.01f } == true }
     private var over = false
 
     private val patience = object : DefaultLoadErrorHandlingPolicy() {
@@ -185,6 +211,7 @@ class VideoPlaying(context: Context, val key: String, val version: String?, priv
     }
 
     private fun fail(why: Failure) {
+        if (over) return
         if (failure == null) failure = why
         release()
     }
@@ -204,7 +231,25 @@ class VideoPlaying(context: Context, val key: String, val version: String?, priv
         video.ahead(on)
     }
 
-    fun draw(surface: Surface?) { if (!over) player.setVideoSurface(surface) }
+    fun stands(at: VideoPlace) {
+        place = at
+        zoom = zoom?.let { at.settled(it, controls.shown) }
+    }
+
+    fun rect(shown: Boolean): Rect? = place?.rect(zoom, shown)
+    fun pinched(at: Offset, pan: Offset, by: Float) { zoom = place?.pinched(zoom, at, pan, by, controls.shown) }
+    /* Two taps in the middle: in to there, or back. `on`: the page they were on. */
+    fun zoom(tap: Offset) {
+        zoom = if (zoomed) null else place?.let { it.into(it.standing.topLeft + tap, controls.shown) }
+        change { it.pictured(false) }
+    }
+
+    fun draw(surface: Surface?) {
+        if (over) return
+        player.setVideoSurface(surface)
+        // Turned, or back from another app: a video that stands still draws nothing on a new surface by itself.
+        if (surface != null && drawn && !controls.playing) player.seekTo(at)
+    }
 
     fun turn() {
         if (over) return
@@ -276,7 +321,8 @@ class VideoHeld : RetainObserver {
 }
 
 /*
- * The picture itself, under the page and as large as the screen, so that nothing moves it but its controls coming and going.
+ * The picture itself, under the page and as large as the screen, so that nothing moves it but its controls coming and going,
+ * and fingers. The surface keeps the video's own size and the screen draws it larger: nothing is made anew while it grows.
  * `standing`: where a picture is shown between the header and the row. `aside`: how far its page is swiped.
  */
 @Composable
@@ -284,15 +330,19 @@ fun VideoPicture(playing: VideoPlaying, standing: Rect, aside: () -> Float) {
     val size = playing.size
     if (size == Size.Zero || standing.isEmpty) return
     val shown by animateFloatAsState(if (playing.controls.shown) 1f else 0f, if (stillness()) snap() else tween(FADE), label = "video")
-    Box(Modifier.fillMaxSize()) {
+    var screen by remember { mutableStateOf(Size.Zero) }
+    LaunchedEffect(playing, size, standing, screen) { if (!screen.isEmpty()) playing.stands(VideoPlace(size, standing, screen)) }
+    val place = playing.place
+    Box(Modifier.fillMaxSize().onSizeChanged { screen = it.toSize() }.drawWithContent {
+        // Not under what stands around it.
+        val at = place?.let { lerp(it.edges(shown = false), it.edges(shown = true), shown) } ?: return@drawWithContent drawContent()
+        clipRect(at.left + aside(), at.top, at.right + aside(), at.bottom) { this@drawWithContent.drawContent() }
+    }) {
         AndroidExternalSurface(Modifier.layout { video, room ->
-            val screen = Rect(0f, 0f, room.maxWidth.toFloat(), room.maxHeight.toFloat())
-            val stood = VideoPlace.rect(size, standing, screen, shown = true)
-            val alone = VideoPlace.rect(size, standing, screen, shown = false)
-            val at = androidx.compose.ui.geometry.lerp(alone, stood, shown)
+            val at = playing.rect(shown = true)?.let { lerp(playing.rect(shown = false)!!, it, shown) } ?: Rect.Zero
             val placed = video.measure(Constraints.fixed(at.width.roundToInt(), at.height.roundToInt()))
             layout(room.maxWidth, room.maxHeight) { placed.place((at.left + aside()).roundToInt(), at.top.roundToInt()) }
-        }) {
+        }, surfaceSize = IntSize(size.width.roundToInt(), size.height.roundToInt())) {
             onSurface { surface, _, _ ->
                 playing.draw(surface)
                 surface.onDestroyed { playing.draw(null) }
@@ -301,7 +351,35 @@ fun VideoPicture(playing: VideoPlaying, standing: Rect, aside: () -> Float) {
     }
 }
 
-/* Over the picture: a tap puts the controls away or brings them back, two at a side go 10 seconds, and the large button starts it. */
+/*
+ * Fingers on a video, as on a photo: two zoom it about where they are, and one pans it once it is zoomed. On the whole page, since
+ * the picture is as large as the screen once its controls are gone; while they stand, only between them. There with no video
+ * too: one that came or went would end the slide of the row under a finger.
+ */
+fun Modifier.zooms(video: () -> VideoPlaying?): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        // Before what lies on the picture has it.
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val playing = video() ?: return@awaitEachGesture
+        val place = playing.place ?: return@awaitEachGesture
+        if (!place.edges(playing.controls.shown).contains(down.position)) return@awaitEachGesture
+        var (moves, moved) = false to Offset.Zero
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val fingers = event.changes.count { it.pressed }
+            if (fingers == 1 && playing.zoomed && !moves) moved += event.calculatePan()
+            if (fingers >= 2 || moved.getDistance() > viewConfiguration.touchSlop) moves = true
+            if (!moves) continue
+            if (event.changes.any { it.pressed }) playing.change { it.pictured(true) }
+            val at = event.calculateCentroid(useCurrent = true)
+            if (at != Offset.Unspecified && (fingers >= 2 || playing.zoomed)) playing.pinched(at, event.calculatePan(), event.calculateZoom())
+            event.changes.forEach { it.consume() }
+        } while (event.changes.any { it.pressed })
+        if (moves) playing.change { it.pictured(false) }
+    }
+}
+
+/* Over the picture: a tap puts the controls away or brings them back, two at a side go 10 seconds, two in the middle zoom, and the large button starts it. */
 @Composable
 fun VideoStage(playing: VideoPlaying, name: String) {
     val alpine = Alpine.colors
@@ -310,7 +388,7 @@ fun VideoStage(playing: VideoPlaying, name: String) {
         Box(Modifier.fillMaxSize().semantics { contentDescription = name }.pointerInput(playing) {
             detectTapGestures(
                 onTap = { playing.change { it.tapped() } },
-                onDoubleTap = { tap -> if (tap.x < size.width / 3) playing.skip(-TEN) else if (tap.x > size.width * 2 / 3) playing.skip(TEN) },
+                onDoubleTap = { tap -> if (tap.x < size.width / 3) playing.skip(-TEN) else if (tap.x > size.width * 2 / 3) playing.skip(TEN) else playing.zoom(tap) },
             )
         })
         val late by produceState(false, playing.waits) { value = false; if (playing.waits) { delay(700); value = true } }
@@ -327,23 +405,33 @@ fun VideoStage(playing: VideoPlaying, name: String) {
     LaunchedEffect(screenReader) { playing.change { it.copy(stay = screenReader) } }
     if (controls.playing) LaunchedEffect(playing) { while (true) { playing.passed(); delay(50) } }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { playing.onScreen(true) }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { playing.onScreen(false) }
+    // Turning the phone makes the screen anew, and it plays on.
+    val activity = LocalActivity.current
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (activity?.isChangingConfigurations != true) playing.onScreen(false) }
 }
 
 /* Under the picture: play or pause, the time gone, the scrubber, the time left, the sound, and the rest in a menu. */
 @Composable
 fun VideoBar(playing: VideoPlaying, modifier: Modifier = Modifier) {
-    // Larger text has the scrubber on a line of its own.
-    val large = LocalDensity.current.fontScale >= 1.5f
-    Column(modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S2)) {
-        if (large) Scrubber(playing, Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S3))
-        Row(Modifier.fillMaxWidth().heightIn(min = VideoBarHeight), verticalAlignment = Alignment.CenterVertically) {
-            BarIcon(if (playing.goes) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing.goes) "Pause" else "Play") { playing.turn() }
-            Time(playing.at, playing.length)
-            if (large) Spacer(Modifier.weight(1f)) else Scrubber(playing, Modifier.weight(1f).padding(horizontal = AlpineSpace.S2))
-            Time(playing.length - playing.at, playing.length, left = true)
-            BarIcon(if (playing.muted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp, if (playing.muted) "Sound on" else "Sound off") { playing.muted = !playing.muted }
-            More(playing)
+    // Larger text and long videos have the scrubber on a line of its own, and then the times.
+    val time = with(LocalDensity.current) { rememberTextMeasurer().measure(clock(playing.length, playing.length, left = true).replace(Regex("\\d"), "0"), timeStyle()).size.width.toDp() }
+    BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S2)) {
+        val left = maxWidth - 144.dp - time * 2
+        val lines = if (left >= 112.dp) 1 else if (left >= 0.dp) 2 else 3
+        Column {
+            if (lines > 1) Scrubber(playing, Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S3))
+            if (lines > 2) Row(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S3), Arrangement.SpaceBetween) {
+                Time(playing.at, playing.length)
+                Time(playing.length - playing.at, playing.length, left = true)
+            }
+            Row(Modifier.fillMaxWidth().heightIn(min = VideoBarHeight), verticalAlignment = Alignment.CenterVertically) {
+                BarIcon(if (playing.goes) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing.goes) "Pause" else "Play") { playing.turn() }
+                if (lines < 3) Time(playing.at, playing.length, Modifier.widthIn(min = time))
+                if (lines > 1) Spacer(Modifier.weight(1f)) else Scrubber(playing, Modifier.weight(1f).padding(horizontal = AlpineSpace.S2))
+                if (lines < 3) Time(playing.length - playing.at, playing.length, Modifier.widthIn(min = time), left = true)
+                BarIcon(if (playing.muted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp, if (playing.muted) "Sound on" else "Sound off") { playing.muted = !playing.muted }
+                More(playing)
+            }
         }
     }
 }
@@ -379,11 +467,16 @@ private fun More(playing: VideoPlaying) {
 }
 
 @Composable
-private fun Time(millis: Long, of: Long, left: Boolean = false) {
+private fun Time(millis: Long, of: Long, modifier: Modifier = Modifier, left: Boolean = false) =
+    Text(clock(millis, of, left), style = timeStyle(), color = Alpine.colors.inkMuted, maxLines = 1, softWrap = false, textAlign = if (left) TextAlign.End else TextAlign.Start,
+        modifier = modifier.clearAndSetSemantics {})
+
+@Composable
+private fun timeStyle() = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+
+private fun clock(millis: Long, of: Long, left: Boolean): String {
     val whole = (if (left) ceil(millis / 1000.0).toLong() else millis / 1000).coerceAtLeast(0)
-    val text = (if (left) "−" else "") + (if (of >= 3_600_000) "%d:%02d:%02d".format(whole / 3600, whole / 60 % 60, whole % 60) else "%d:%02d".format(whole / 60, whole % 60))
-    Text(text, style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"), color = Alpine.colors.inkMuted, maxLines = 1, softWrap = false,
-        modifier = Modifier.clearAndSetSemantics {})
+    return (if (left) "−" else "") + (if (of >= 3_600_000) "%d:%02d:%02d".format(whole / 3600, whole / 60 % 60, whole % 60) else "%d:%02d".format(whole / 60, whole % 60))
 }
 
 private fun spoken(millis: Long): String {

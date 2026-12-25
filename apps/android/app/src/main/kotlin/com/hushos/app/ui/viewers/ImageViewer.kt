@@ -53,6 +53,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.retain.retain
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -450,19 +451,21 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
         is TimelineFiles -> if (at < now.size) opened[now.key(at)] else null
     }
     val current = row(pager.currentPage.coerceIn(0, files.size - 1))
+    // The video of the page it rests on, and only while it does.
+    val video = retain(viewing.token) { VideoHeld() }
+    val rests = files.key(pager.settledPage.coerceIn(0, files.size - 1))
+    // Slid past it is silent at once, and gone where the row comes to rest on another: slid back to, it stands where it was left.
+    LaunchedEffect(rests, slide.sliding) { if (slide.sliding || video.playing?.key == rests) video.playing?.onScreen(!slide.sliding) else video.drop() }
+    val playing = video.playing?.takeIf { it.key == rests && it.failure == null }
+    val shownVideo by rememberUpdatedState(playing)
     // Whether the page on screen is zoomed in: its finger pans the picture then, and the pages don't move.
     val zoomed = remember { mutableStateMapOf<String, Boolean>() }
-    val zoomedIn = zoomed[files.key(pager.currentPage.coerceIn(0, files.size - 1))] == true
+    val zoomedIn = zoomed[files.key(pager.currentPage.coerceIn(0, files.size - 1))] == true || playing?.zoomed == true
     // The row comes after the first photo, and there is none beside another kind of file or where the photo needs the height.
     var first by retain(viewing.token) { mutableStateOf(false) }
     val previews = files.pictures > 1 && files.pictureAt(pager.settledPage) >= 0 && LocalConfiguration.current.screenHeightDp >= 480
     val rowShown = previews && first && !zoomedIn
     (files as? TimelineFiles)?.takeIf { !rowShown }?.let { TimelinePictures(model, it, pager.currentPage - 1..pager.currentPage + 1, pager.currentPage) }
-    // The video of the page it rests on, and only while it does.
-    val video = retain(viewing.token) { VideoHeld() }
-    val rests = files.key(pager.settledPage.coerceIn(0, files.size - 1))
-    LaunchedEffect(rests, slide.sliding) { if (slide.sliding || video.playing?.key != rests) video.drop() }
-    val playing = video.playing?.takeIf { it.key == rests && it.failure == null }
     val chrome = playing?.controls?.shown != false
     var standing by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     // Kept in memory across a rotation or a fold (never the saved-state bundle: they are decrypted rows).
@@ -493,7 +496,7 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         BackHandler(onBack = close)
-        Box(Modifier.fillMaxSize().background(alpine.ground)) {
+        Box(Modifier.fillMaxSize().background(alpine.ground).zooms { shownVideo }) {
             if (playing != null) VideoPicture(playing, standing) { (files.find(rests) - pager.currentPage - pager.currentPageOffsetFraction) * pager.layoutInfo.pageSize }
             Scaffold(
                 // The video is drawn behind it.
@@ -783,8 +786,14 @@ private fun Modifier.chrome(shown: Boolean, playing: VideoPlaying?): Modifier = 
     alpha(seen).clearAndSetSemantics {}.pointerInput(playing) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).consume()
-            playing.change { it.touched() }
-            do { val event = awaitPointerEvent(PointerEventPass.Initial); event.changes.forEach { it.consume() } } while (event.changes.any { it.pressed })
+            // Not a finger that zooms or pans the picture (`zooms`, which comes first).
+            var tapped = true
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.changes.any { it.isConsumed }) tapped = false
+                event.changes.forEach { it.consume() }
+            } while (event.changes.any { it.pressed })
+            if (tapped) playing.change { it.touched() }
         }
     }
 }

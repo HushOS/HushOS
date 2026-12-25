@@ -32,9 +32,10 @@ class PreviewRowTest {
     }
 
     @Test
-    fun aVideoIsBesideThePhotosButTappedItOpensAsBefore() {
+    fun aVideoOpensBesideThePhotos() {
         assertEquals(listOf("a.jpg", "clip.mp4", "lease.pdf", "b.jpg", "notes.txt", "c.heic"), ViewerPages.of(listed[0], listed)!!.pages.map { it.name })
-        assertNull(ViewerPages.of(listed[1], listed))
+        val tapped = ViewerPages.of(listed[1], listed)!!
+        assertEquals("clip.mp4", tapped.pages[tapped.start].name)
     }
 
     @Test
