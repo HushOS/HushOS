@@ -36,7 +36,7 @@ fn answers(of: &Value) -> ReplacedAnswers {
 #[test]
 fn every_case_has_the_verdicts_the_questions_and_the_keys_stated_for_it() {
     let cases = cases();
-    assert!(cases.len() >= 26, "the cases are the web's, all of them");
+    assert!(cases.len() >= 42, "the cases are the web's, all of them");
     let mut settled = 0;
     for case in &cases {
         let what = case["name"].as_str().expect("a name");
