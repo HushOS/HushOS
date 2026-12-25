@@ -424,8 +424,9 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
             var unrecorded: String? = null
             runCatching {
                 // Checked before anything is cleaned or replaced: a changed account stops it before anything changes.
-                val checked = model.checkGrantee(pin, source).getOrThrow()
-                onTarget(source, choice, replaced) { current, cleaned -> unrecorded = shareTo(current, cleaned, checked, asRole, pin.displayName) }
+                val again = replaced?.let { model.openedToShare(it).getOrThrow() }
+                val checked = model.checkGrantee(pin, again?.item ?: source).getOrThrow()
+                onTarget(source, choice, again) { current, cleaned -> unrecorded = shareTo(current, cleaned, checked, asRole, pin.displayName) }
             }
                 .onSuccess { shared ->
                     model.notify("“${shared.name}” shared with ${pin.displayName}")

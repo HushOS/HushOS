@@ -1008,6 +1008,28 @@ extension OnFakeDrive {
             #expect((m.server.sent("/api/drive/nodes/\(file.id)/shares").map { ($0["keyEpoch"] as? NSNumber)?.intValue }) == [100])
         }
 
+        /*
+         * The same, and the family stops all sharing between this phone's check and the listing that opens the file again.
+         * Fails if the file is handed back to be shared by what the check had found.
+         */
+        @Test func aFileOpenedAgainIsJudgedAgain() async throws {
+            let (m, _) = try await Self.sharing()
+            defer { m.phone.done() }
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            try m.server.replaceKeys()
+            m.server.rekeyedElsewhere(m.family.rootId, m.family.fileId)
+            let other = try await m.family.phone(m.server)
+            defer { other.done() }
+            #expect(try await FamilyManageTests.quickly { try await other.sync.changeSharing(m.summary, to: .off) } == .landed)
+            let after = m.server.lock.withLock { m.server.chain }
+            m.server.lock.withLock {
+                m.server.chain.removeLast()
+                m.server.afterRosters = { m.server.serve(chain: after) }
+            }
+            await #expect { _ = try await m.phone.vault.openedToShareNow(file) } throws: { $0.localizedDescription == familySharingRefused }
+            #expect(m.server.lock.withLock { m.server.afterRosters == nil })
+        }
+
         /* Made, and off the family's list: it says what it found of whom to trust, as one on the list does. Fails if that is lost with the error. */
         @Test(arguments: [true, false]) func aShareOffTheListStillSaysWhetherTrustMoved(_ moved: Bool) async throws {
             let (m, grace) = try await Self.sharing()
@@ -2724,6 +2746,7 @@ extension OnFakeDrive {
                 try transform(ImageCleanTests.quadrants) {}
             }
             func requireMayShare(_ item: Opened) async throws { try await real.requireMayShare(item) }
+            func openedToShare(_ item: Opened) async throws -> Opened { try await real.openedToShare(item) }
             func removeCopy(_ copy: Opened, whileOnly versionId: String, savedInto folder: String) async -> CopyRemoval {
                 await real.removeCopy(copy, whileOnly: versionId, savedInto: folder)
             }

@@ -3,6 +3,7 @@ package com.hushos.app.ui.drive
 import com.hushos.app.data.vault.sentBy
 import com.hushos.app.data.vault.KeysNeedUpdate
 import com.hushos.app.data.families.FAMILY_UNLISTED
+import com.hushos.app.data.families.openedToShareNow
 import com.hushos.app.data.families.rekeyFamilyItem
 import com.hushos.app.data.families.familyItemNamed
 import androidx.compose.runtime.mutableStateOf
@@ -3882,6 +3883,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Add someone (6.2): no words. `writer`, from a mark: the account that wrote the item. */
     suspend fun addContact(email: String, writer: String? = null): Result<Added> = act { it.addContact(email, writer) }
         .onSuccess { if (it.trustChanged) trustMoved() }
+    /* A replaced original once more before it is shared: the family's keys may have changed since (openedToShareNow). */
+    suspend fun openedToShare(replaced: ImageClean.Cleaned): Result<ImageClean.Cleaned> = act { replaced.opened(it.openedToShareNow(replaced.item)) }
     suspend fun addForShare(item: Opened, email: String, account: String?): Result<Pair<Opened, Added>> {
         val sheet = kotlinx.coroutines.currentCoroutineContext()
         return act { it.addForShare(item, email, account) { sheet.ensureActive() } }.onSuccess { if (it.second.trustChanged) trustMoved() }

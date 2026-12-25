@@ -418,6 +418,8 @@ extension Vault {
         guard isFamilyWorkspace(item.node.workspaceId) else { return item }
         do { _ = try await writableKey(of: item) } catch {
             guard let now = try await listedNow(item), now.name == item.name, now.node.currentVersion?.id == item.node.currentVersion?.id else { throw error }
+            // Judged again: the listing takes the family as it stands then.
+            try await requireFamilySharing(item.node.workspaceId)
             return now
         }
         return item

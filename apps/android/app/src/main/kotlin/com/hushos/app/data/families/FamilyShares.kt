@@ -18,6 +18,7 @@ import com.hushos.core.IdentityKeys
 import com.hushos.app.data.vault.familyOf
 import com.hushos.app.data.vault.isFamilyWorkspace
 import com.hushos.app.data.vault.familyTarget
+import com.hushos.app.data.vault.writableKey
 import com.hushos.app.data.vault.writing
 import com.hushos.app.data.vault.ownIdentities
 import com.hushos.core.CoreException
@@ -1220,7 +1221,9 @@ fun Vault.openedToShareNow(item: Opened): Opened {
     requireShareableNow(item)
     if (!isFamilyWorkspace(item.node.workspaceId)) return item
     try { writableKey(item) } catch (moved: Exception) {
-        return listedNow(item)?.takeIf { it.name == item.name && it.node.currentVersion?.id == item.node.currentVersion?.id } ?: throw moved
+        return listedNow(item)?.takeIf { it.name == item.name && it.node.currentVersion?.id == item.node.currentVersion?.id }
+            // Judged again: the listing may have brought another setting as well.
+            ?.also { shareableAsFamily(it) } ?: throw moved
     }
     return item
 }

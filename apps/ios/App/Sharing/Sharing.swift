@@ -782,8 +782,8 @@ struct ShareItemSheet: View {
                 let (kept, (pin, _), unlisted) = try await onTarget(source, choice, before: { () async throws -> (ContactPin, CheckedGrantee) in
                     // Nobody is added for a share the family's setting doesn't allow. A photo cleaned for it has just asked.
                     if choice == .off { opened = try await store.vault.openedToShareNow(source) }
-                    // The sheet closed meanwhile: nobody is added.
-                    try Task.checkCancellation()
+                    // The sheet closed meanwhile: nobody is added, of a share that isn't a cleaning one either.
+                    if closed.now { throw CancellationError() }
                     let pin: ContactPin
                     switch try await store.vault.addContact(email: email, account: account) {
                     case .added(let added):
