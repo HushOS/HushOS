@@ -1,0 +1,41 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Rotation.kt
+  s_4677cab5ae2f49::t_847791cb2f54c2 389-391,395-397,535-536,680-681,711,730-731
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_c7f959b0597bd9 1845,2789-2790,2813,2815-2821
+apps/android/app/src/test/kotlin/com/hushos/app/data/trust/UpgradedContactTest.kt
+  s_8b014262ac91b1::t_e3c985e49042ab 289,295-299,302,542-586,596-601,603
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Shares.swift
+  s_4677cab5ae2f49::t_70d3412d902022 225-226,245,247-249
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Rotation.swift
+  s_4677cab5ae2f49::t_11f795e89145e1 576-582,603,613,670,703-704,806-807,910,921,942,996-997,1009-1010,1048-1049
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/UpgradedContactTests.swift
+  s_4677cab5ae2f49::t_ff2ed5af439a83 294,307,322,539-615,625
+crates/hushos-core/src/groups/roster_calls.rs
+  s_4677cab5ae2f49::t_6d4f6c4b06312a 890-898
+crates/hushos-core/src/groups/roster_calls/tests.rs
+  s_4677cab5ae2f49::t_bdba0c98131bce 812-823
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8427bf4bb2489f9b5c2809b1714b8bcfdd757585",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_8b014262ac91b1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2af95-66a6-7bd3-a883-d3391c8bdddf",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
