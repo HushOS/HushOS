@@ -286,7 +286,7 @@ extension Vault {
      * looks a succession up, only on the person's act, so the server cannot learn whom this phone
      * pins by watching it look people up. In the guard's turn.
      */
-    func stand(_ contact: Contact, act: Bool, follow: Bool, pass: MountPass? = nil, sealUnsaved: Bool = false) async throws -> Standing {
+    func stand(_ contact: Contact, act: Bool, follow: Bool, pass: MountPass? = nil, sealUnsaved: Bool = false, chain: Chain = Chain()) async throws -> Standing {
         // A mounting pass reads the settings once for all its shares, and again only after something saved them.
         let settings: Settings
         if let read = pass?.settings { settings = read } else {
@@ -308,7 +308,7 @@ extension Vault {
             guard let full = contact.served.full, let keys = try? pinOfServed(served: full, verified: false), let served = keyCommitment(pin: keys)
             else { return changed() }
             if served == keyCommitment(pin: entry.keys) { return .new(entry: entry, removed: removed) }
-            return await along(contact, follow: false) { followed(id, entry, keys, contact, $0) } != nil ? .new(entry: entry, removed: removed) : changed()
+            return await along(contact, follow: false, chain) { followed(id, entry, keys, contact, $0) } != nil ? .new(entry: entry, removed: removed) : changed()
         }
         if trust == .legacy || trust == .invalid {
             // A legacy pin over a guard is settings older than this phone has acted on.
@@ -337,7 +337,7 @@ extension Vault {
             // from the guard's keys to the served ones, which must be the pin's.
             guard let held = entry, contact.commitment == current.commitment else { return changed() }
             let keys = current.keys
-            guard await along(contact, follow: follow, { followed(id, held, keys, contact, $0) }) != nil else { return changed() }
+            guard await along(contact, follow: follow, chain, { followed(id, held, keys, contact, $0) }) != nil else { return changed() }
             if act { entry = try rememberKeys(id, held, current, keep: kept) }
         }
         switch current.compare(contact.served) {
@@ -350,7 +350,7 @@ extension Vault {
             return changed()
         }
         let from = current
-        let moved = await along(contact, follow: follow) { links -> (pin: ContactPin, replaced: Bool, links: [IdentityLink])? in
+        let moved = await along(contact, follow: follow, chain) { links -> (pin: ContactPin, replaced: Bool, links: [IdentityLink])? in
             guard case .followed(let next, let replaced) = from.follow(contact.served, links: links) else { return nil }
             return (next, replaced, links)
         }
@@ -380,14 +380,29 @@ extension Vault {
 
     /*
      * What `check` makes of the links that lead to a person's served keys: the one of their own upgrade first, which came with
-     * the keys, on sight; then, on the person's act (`follow`), the whole chain, asked of the server. Nil when none holds,
+     * the keys, on sight; then, on the person's act (`follow`), the whole `chain`, asked of the server. Nil when none holds,
      * and for an identity that isn't of version 2 or 3 with a keys statement that holds: no pin moves on to one.
      */
-    private func along<T>(_ contact: Contact, follow: Bool, _ check: ([IdentityLink]) -> T?) async -> T? {
+    private func along<T>(_ contact: Contact, follow: Bool, _ chain: Chain, _ check: ([IdentityLink]) -> T?) async -> T? {
         guard contact.upgraded else { return nil }
         if let upgrade = contact.upgrade, let held = check([.upgrade(upgrade.core)]) { return held }
-        guard follow, let links = try? await Auth.succession(of: contact.userId, as: session) else { return nil }
+        guard follow, let links = try? await links(of: contact, chain) else { return nil }
         return check(links)
+    }
+
+    /* The links the server keeps between one person's identities, as one decision was told of them: asked for at most once, one that got no answer included. */
+    final class Chain { var told: Result<[IdentityLink], any Error>? }
+
+    private func links(of contact: Contact, _ chain: Chain) async throws -> [IdentityLink] {
+        if let told = chain.told { return try told.get() }
+        do {
+            let links = try await Auth.succession(of: contact.userId, as: session)
+            chain.told = .success(links)
+            return links
+        } catch {
+            chain.told = .failure(error)
+            throw error
+        }
     }
 
     /* Whether `links` lead from the keys this phone's guard holds to the served ones, which `keys` are; nil when not. */
@@ -607,12 +622,13 @@ extension Vault {
      */
     func trustGrantee(_ contact: Contact, follow: Bool, sealUnsaved: Bool = false) async throws -> SealTo {
         try await withGuardTurn {
-            var standing = try await stand(contact, act: true, follow: follow, sealUnsaved: sealUnsaved)
+            let chain = Chain()
+            var standing = try await stand(contact, act: true, follow: follow, sealUnsaved: sealUnsaved, chain: chain)
             switch standing {
             case .ok, .new: break
             default:
                 guard contact.identityVersion == 3, contact.upgrade == nil else { break }
-                standing = try await stand(try await withUpgrade(contact), act: true, follow: follow, sealUnsaved: sealUnsaved)
+                standing = try await stand(try await withUpgrade(contact, chain), act: true, follow: follow, sealUnsaved: sealUnsaved, chain: chain)
             }
             switch standing {
             case .new, .changed(nil, _, _):
@@ -637,16 +653,16 @@ extension Vault {
      * somebody this phone holds at other keys. The server ends the share of whoever a key change leaves out, so nobody is, for
      * a link it didn't bring. Asked for once a person and key version; that there is none stands for ten seconds, since the link
      * can come a moment after the keys. A server that can't be asked is no answer: that throws, and the key change stops with
-     * nothing sent.
+     * nothing sent. What this decision was told already (`chain`) isn't asked for again.
      */
-    private func withUpgrade(_ contact: Contact) async throws -> Contact {
+    private func withUpgrade(_ contact: Contact, _ chain: Chain) async throws -> Contact {
         let asked = "\(contact.userId.lowercased())/\(contact.keyVersion ?? 0)"
         var found = contact
         if let held = upgradesAsked[asked], held.link != nil || (0 ..< Self.noUpgradeLasts).contains(Date().timeIntervalSince(held.at)) {
             found.upgrade = held.link
             return found
         }
-        let links = try await Auth.succession(of: contact.userId, as: session)
+        let links = try await links(of: contact, chain)
         try standing()
         found.upgrade = links.lazy.compactMap { link -> ServedUpgrade? in
             guard case .upgrade(let upgrade) = link, upgrade.newKeyVersion == contact.keyVersion else { return nil }

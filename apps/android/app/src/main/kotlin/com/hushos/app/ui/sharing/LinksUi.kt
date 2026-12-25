@@ -235,9 +235,20 @@ internal fun cleanedFailure(failure: Throwable, otherwise: String): String? = wh
     else -> Problems.say(failure, otherwise)
 }
 
+/*
+ * What a changed account stopped, for Review: the account, and the original already replaced for the share, which another try
+ * goes to as it is. A cleaned photo's share may meet it on the way too (NotShared). Null for any other failure.
+ */
+internal fun changedAccount(failure: Throwable): Pair<com.hushos.app.data.trust.AccountChange, ImageClean.Cleaned?>? = when (failure) {
+    is AccountChanged -> failure.change to null
+    is ImageClean.NotShared -> (failure.why as? AccountChanged)?.let { it.change to failure.replaced }
+    else -> null
+}
+
+/* An act Review holds up. `choice` as it was pressed; `replaced`: its original, already replaced. */
 private sealed interface Interrupted {
-    data class Share(val pin: ContactPin, val role: String, val choice: ImageClean.Choice) : Interrupted
-    data class New(val email: String, val role: String, val choice: ImageClean.Choice) : Interrupted
+    data class Share(val pin: ContactPin, val role: String, val choice: ImageClean.Choice, val replaced: ImageClean.Cleaned? = null) : Interrupted
+    data class New(val email: String, val role: String, val choice: ImageClean.Choice, val replaced: ImageClean.Cleaned? = null) : Interrupted
 }
 
 /* What waits for "Replace and delete the original?": a share, someone new, or a new link. */
@@ -351,16 +362,17 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
      * What a share or a new link goes to: `source` (the item when it was pressed), or as `choice` says its cleaned copy or
      * the original replaced, on top of the version the sheet opened. `grant` runs on it: the item as it is (no cleaned one),
      * or what was cleaned, whose copy goes again when the share or link isn't made (shareCleaned, linkCleaned: the model sees
-     * it through whatever happens to the sheet). Closing the sheet cancels this scope until the request is out.
+     * it through whatever happens to the sheet). Closing the sheet cancels this scope until the request is out. `replaced`:
+     * what an earlier try already replaced the original with, so nothing is cleaned.
      */
-    suspend fun onTarget(source: Opened, choice: ImageClean.Choice, grant: suspend (Opened, ImageClean.Cleaned?) -> Unit): Opened {
+    suspend fun onTarget(source: Opened, choice: ImageClean.Choice, replaced: ImageClean.Cleaned? = null, grant: suspend (Opened, ImageClean.Cleaned?) -> Unit): Opened {
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         val mode = choice.mode ?: run { grant(source, null); return source }
-        val startedFrom = openedVersion ?: throw ImageConvertRefused("This file has no content yet.")
-        cleaning = true
-        val cleaned = try {
-            model.cleanForSharing(source, mode, startedFrom).getOrThrow()
-        } finally { cleaning = false }
+        val cleaned = replaced ?: run {
+            val startedFrom = openedVersion ?: throw ImageConvertRefused("This file has no content yet.")
+            cleaning = true
+            try { model.cleanForSharing(source, mode, startedFrom).getOrThrow() } finally { cleaning = false }
+        }
         grant(cleaned.item, cleaned)
         // Done once: the next share from this sheet is of the item as it is now, unless asked again.
         clean = false; cleanMode = ImageClean.Mode.COPY
@@ -382,10 +394,17 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         // Made, if only its note in the settings failed: what it went to is kept, the failure said after.
         made.message
     }
-    fun share(pin: ContactPin, asRole: String, choice: ImageClean.Choice, confirmed: Boolean = false) {
+    /* A share that met a changed account waits for Review, in the sheet's place; what became of its copy is said apart, since the sheet's line goes. */
+    fun waits(failure: Throwable, act: (ImageClean.Cleaned?) -> Interrupted): Boolean {
+        val (change, replaced) = changedAccount(failure) ?: return false
+        interrupted = act(replaced); step = ContactStep.Changed(change)
+        (failure as? ImageClean.NotShared)?.copy?.let { model.notifyUntilRead(it) }
+        return true
+    }
+    fun share(pin: ContactPin, asRole: String, choice: ImageClean.Choice, confirmed: Boolean = false, replaced: ImageClean.Cleaned? = null) {
         if (busy) return
-        cantClean(choice)?.let { error = it; return }
-        if (choice == ImageClean.Choice.REPLACE && !confirmed) { replacing = ReplaceAct.Share(pin, asRole); return }
+        if (replaced == null) cantClean(choice)?.let { error = it; return }
+        if (choice == ImageClean.Choice.REPLACE && !confirmed && replaced == null) { replacing = ReplaceAct.Share(pin, asRole); return }
         pending = "share"; error = null
         val source = model.item(target.id) ?: target
         scope.launch {
@@ -393,7 +412,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
             runCatching {
                 // Checked before anything is cleaned or replaced: a changed account stops it before anything changes.
                 val checked = model.checkGrantee(pin, source).getOrThrow()
-                onTarget(source, choice) { current, cleaned -> unrecorded = shareTo(current, cleaned, checked, asRole, pin.displayName) }
+                onTarget(source, choice, replaced) { current, cleaned -> unrecorded = shareTo(current, cleaned, checked, asRole, pin.displayName) }
             }
                 .onSuccess { shared ->
                     model.notify("“${shared.name}” shared with ${pin.displayName}")
@@ -404,8 +423,8 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
                     load(people = false); model.refreshAccess()
                 }
                 .onFailure { failure ->
-                    if (failure is AccountChanged) { interrupted = Interrupted.Share(pin, asRole, choice); step = ContactStep.Changed(failure.change) }
-                    else error = cleanedFailure(failure, "Couldn’t share. Check your connection and try again.")
+                    if (!waits(failure) { Interrupted.Share(pin, asRole, choice, it ?: replaced) })
+                        error = cleanedFailure(failure, "Couldn’t share. Check your connection and try again.")
                 }
             pending = null
         }
@@ -448,10 +467,10 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         }
     }
     /* Someone new by their email (6.3): added as Add someone adds them, and shared with, in one step. */
-    fun shareWithNew(email: String, asRole: String, choice: ImageClean.Choice, confirmed: Boolean = false) {
+    fun shareWithNew(email: String, asRole: String, choice: ImageClean.Choice, confirmed: Boolean = false, replaced: ImageClean.Cleaned? = null) {
         if (busy) return
-        cantClean(choice)?.let { error = it; return }
-        if (choice == ImageClean.Choice.REPLACE && !confirmed) { replacing = ReplaceAct.New(email, asRole); return }
+        if (replaced == null) cantClean(choice)?.let { error = it; return }
+        if (choice == ImageClean.Choice.REPLACE && !confirmed && replaced == null) { replacing = ReplaceAct.New(email, asRole); return }
         pending = "share"; error = null
         val source = model.item(target.id) ?: target
         scope.launch {
@@ -461,12 +480,12 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
             val pin = when (added) {
                 is Added.New -> added.pin
                 is Added.Already -> added.pin
-                is Added.Changed -> { interrupted = Interrupted.New(email, asRole, choice); step = ContactStep.Changed(added.change); pending = null; return@launch }
+                is Added.Changed -> { interrupted = Interrupted.New(email, asRole, choice, replaced); step = ContactStep.Changed(added.change); pending = null; return@launch }
             }
             var unrecorded: String? = null
             runCatching {
                 val checked = model.checkGrantee(pin, source).getOrThrow()
-                onTarget(source, choice) { current, cleaned -> unrecorded = shareTo(current, cleaned, checked, asRole, pin.firstName) }
+                onTarget(source, choice, replaced) { current, cleaned -> unrecorded = shareTo(current, cleaned, checked, asRole, pin.firstName) }
             }
                 .onSuccess { shared ->
                     model.notify("Shared with ${pin.firstName}")
@@ -476,8 +495,8 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
                     load(people = false); model.refreshAccess()
                 }
                 .onFailure { failure ->
-                    if (failure is AccountChanged) { interrupted = Interrupted.New(email, asRole, choice); step = ContactStep.Changed(failure.change) }
-                    else error = cleanedFailure(failure, "Couldn’t share. Check your connection and try again.")
+                    if (!waits(failure) { Interrupted.New(email, asRole, choice, it ?: replaced) })
+                        error = cleanedFailure(failure, "Couldn’t share. Check your connection and try again.")
                 }
             pending = null
         }
@@ -489,8 +508,8 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
             step = null; settled = false; interrupted = null
             scope.launch { load() }
             when (act) {
-                is Interrupted.Share -> share(act.pin, act.role, act.choice)
-                is Interrupted.New -> shareWithNew(act.email, act.role, act.choice)
+                is Interrupted.Share -> share(act.pin, act.role, act.choice, replaced = act.replaced)
+                is Interrupted.New -> shareWithNew(act.email, act.role, act.choice, replaced = act.replaced)
                 null -> Unit
             }
         }

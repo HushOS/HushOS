@@ -625,6 +625,19 @@ extension Vault {
         for folder in folders { try await lookAgain(folder, in: workspaceId) }
     }
 
+    /*
+     * `item` as its folder lists it now (one in no folder: as its own listing has it), opened from that, a family's once the
+     * family was checked again; nil when it isn't there, or doesn't open.
+     */
+    func listedNow(_ item: Opened) async throws -> Opened? {
+        let workspaceId = item.node.workspaceId
+        if isFamilyWorkspace(workspaceId) { try await outsideWriteTurn { await familyJudge?.recheck(workspaceId) } }
+        let listing = try await listChildren(of: item.node.parentId ?? item.id, in: workspaceId)
+        let served = item.node.parentId == nil ? listing.folder : listing.children.first { $0.ref == item.ref }
+        guard let served, let held = trustedRow(item.ref), held.node == served else { return nil }
+        return held
+    }
+
     /* A family folder listed afresh, so the ledger sees the envelopes the server serves now (a walk may have re-keyed it). */
     func lookAgain(_ folderId: String, in workspaceId: String) async throws {
         _ = try await listChildren(of: folderId, in: workspaceId)

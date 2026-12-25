@@ -105,4 +105,24 @@ class GrantSeenTest {
         assertEquals(0, server.sharesMade.size)
         assertEquals(0, server.linksMade.size)
     }
+
+    /*
+     * The row this phone held stays when the new listing doesn't bring the item: it was moved elsewhere, or doesn't open any
+     * more (the top folder, by its own listing). Fails if that row stands for the item as it is now: the person would be looked
+     * up again, and it could go once more, over something nobody has seen.
+     */
+    @Test
+    fun anItemTheNewListingDoesNotBringIsRefusedWithNobodyLookedUpAgain() {
+        val folder = server.folder(server.root, "Trips")
+        val damaged = server.file(server.root, "Plan.pdf", ByteArray(40))
+        for ((id, change) in listOf<Pair<String, () -> Unit>>(g to { server.moveAs(g, folder) }, damaged to { server.damage(damaged) }, server.root to { server.damage(server.root) })) {
+            vault.list(server.root, fresh = true)
+            shown = vault.item(id)!!
+            change()
+            val (checks, sent) = lookups() to server.grantsNamed.size
+            assertEquals("stale", assertThrows(ApiError::class.java) { share() }.code)
+            assertEquals("the share's own check, and the one request", checks + 1 to sent + 1, lookups() to server.grantsNamed.size)
+        }
+        assertEquals(0, server.sharesMade.size)
+    }
 }

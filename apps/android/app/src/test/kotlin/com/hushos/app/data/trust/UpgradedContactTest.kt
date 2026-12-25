@@ -147,6 +147,29 @@ class UpgradedContactTest {
         assertThrows(AccountChanged::class.java) { sealedTo(maya("second")) }
     }
 
+    /* The person's own act over keys no link leads to, and over an unanswered question. Fails if one decision asks for the same links again, or takes no answer for none. */
+    @Test
+    fun oneDecisionAsksForTheLinksOnce() {
+        known()
+        fun asked() = synchronized(server.requests) { server.requests.count { it.contains("succession") } }
+        server.succession = JSONArray().put(link("strangerUpgrade"))
+        assertThrows(AccountChanged::class.java) { sealedTo(maya("third"), follow = true) }
+        assertEquals(1, asked())
+        // Her link came since: the next decision asks for itself, and finds it.
+        server.succession = JSONArray().put(link("succession")).put(link("upgrade"))
+        assertEquals(maya("third").encryptionPublicKey, sealedTo(maya("third"), follow = true).first)
+        assertEquals(2, asked())
+    }
+
+    @Test
+    fun aDecisionWithNoAnswerAboutTheLinksIsNoVerdict() {
+        known()
+        server.extraRoutes = { _, segments, _, _ -> if (segments.lastOrNull() == "succession") 503 to JSONObject().put("message", "down") else null }
+        val said = assertThrows(Exception::class.java) { sealedTo(maya("third"), follow = true) }
+        assertFalse("$said", said is AccountChanged)
+        assertEquals(1, synchronized(server.requests) { server.requests.count { it.contains("succession") } })
+    }
+
     @Test
     fun aReplacementAfterItWaitsForThePersonsActAndIsSaid() {
         known()
@@ -499,5 +522,42 @@ class UpgradedContactTest {
         val copy = ImageClean.Cleaned(item, "version") { gone.add(folder); CopyRemoval.REMOVED }
         assertThrows(ImageClean.NotShared::class.java) { ImageClean.grant(copy, { true }) { onSend -> vault.share(item, checked, "viewer", onSend = onSend) } }
         assertEquals(listOf(4565) to listOf(folder), sent to gone)
+    }
+
+    /* A copy's share refused, and she is looked up for another try, the sheet closing meanwhile or not: what was sent, whether the copy went, and what is said. */
+    private fun triedAgain(closes: Boolean): Triple<List<Int>, Boolean, Throwable?> {
+        known()
+        var now = maya("second")
+        var refusedOnce = false
+        val sent = upgradesMeanwhile { now }
+        val refuses = server.beforeShare!!
+        // Her new form is taken by nobody: no definite answer.
+        server.beforeShare = { body -> (refuses(body) ?: (503 to JSONObject().put("message", "down"))).also { refusedOnce = true } }
+        val folder = server.folder(server.root, "Trip")
+        val item = vault.list(server.root, server.workspace).rows.single { it.id == folder }
+        val checked = vault.checkGrantee(stored()!!)
+        now = maya("third", upgrade = "upgrade")
+        var open = true
+        server.beforeAnswer = { _, path -> if (closes && refusedOnce && path.endsWith("contacts/lookup")) open = false }
+        var gone = false
+        val copy = ImageClean.Cleaned(item, "version") { gone = true; CopyRemoval.REMOVED }
+        val said = runCatching { ImageClean.grant(copy, { open }) { onSend -> vault.share(item, checked, "viewer", onSend = onSend) } }.exceptionOrNull()
+        return Triple(sent.toList(), gone, said)
+    }
+
+    /* The second request never went out, so nobody was given the copy: it goes. Fails if the first one, long refused, still counts as one that may have been taken. */
+    @Test
+    fun aSheetClosedBeforeTheNextTryWentOutTakesTheCopyAway() {
+        val (sent, gone, said) = triedAgain(closes = true)
+        assertEquals(listOf(4565) to true, sent to gone)
+        assertTrue("$said", said is ImageClean.NotShared && said.stopped)
+    }
+
+    /* Fails if the first request's refusal answers for the second, which may have been taken. */
+    @Test
+    fun aNextTryWithNoDefiniteAnswerKeepsTheCopyAndSaysSo() {
+        val (sent, gone, said) = triedAgain(closes = false)
+        assertEquals(listOf(4565, 5045) to false, sent to gone)
+        assertEquals("“Trip” may have been shared, so it was kept. Check who can open it.", said?.message)
     }
 }

@@ -1005,6 +1005,28 @@ extension OnFakeDrive {
             }
         }
 
+        /*
+         * Only managers may share, and Sam takes managing from this account while its share sheet is open. The share is refused,
+         * the phone checks the family, and says that. Fails if Grace is looked up again first, which can move whom the phone
+         * trusts, for a share that may not be made.
+         */
+        @Test func aShareTheFamilyNoLongerAllowsLooksNobodyUpAgain() async throws {
+            let (m, grace) = try await Self.sharing()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .managers) } == .landed)
+            _ = try await Self.view(m)
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            let checked = try await m.phone.vault.checkGrantee(grace, for: file)
+            try m.server.creatorSetsRoles([m.me.lowercased(): []])
+            m.server.lock.withLock { m.server.manage.shareAnswer = (409, ["code": "stale", "message": "This changed since you last saw it."]) }
+            let before = m.server.lock.withLock { m.server.manage.lookups.count }
+            do {
+                _ = try await m.phone.vault.share(file, to: checked, role: "viewer")
+                Issue.record("shared")
+            } catch { #expect(error.localizedDescription == familySharingRefused) }
+            #expect(m.server.lock.withLock { m.server.manage.lookups.count } == before)
+        }
+
         /* The top folder is in no folder to list: its own listing brings its number. Fails if the row held stays, and Try again never goes. */
         @Test func aTopFolderSharedByAnotherMemberMeanwhileIsStillShared() async throws {
             let (m, grace) = try await Self.sharing()

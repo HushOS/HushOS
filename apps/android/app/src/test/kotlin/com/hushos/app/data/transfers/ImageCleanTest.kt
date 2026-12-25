@@ -313,6 +313,28 @@ class ImageCleanTest {
         assertEquals(listOf("folder"), drive.removedFrom)
     }
 
+    /*
+     * The person's account turns out changed only while the share of a cleaned photo is on its way: Review opens as for any
+     * share, what became of the copy is still said, and an original already replaced goes to the next try as it is. Fails if the
+     * account's change stays hidden in the failure, or the next try would replace the photo again.
+     */
+    @Test
+    fun aChangedAccountMetOnTheWayStillGoesToReview() = runBlocking {
+        val change = com.hushos.app.data.trust.AccountChange("maya", "Maya Lind", "maya@example.com")
+        fun met(mode: ImageClean.Mode): Pair<ImageClean.Cleaned, Throwable> {
+            val drive = FakeDrive(opened("photo", "quadrants.jpg"), listOf("ver-1", "v-original")).also { it.removal = com.hushos.app.data.vault.CopyRemoval.LEFT }
+            val cleaned = runBlocking { clean(drive, mode) }
+            return cleaned to runCatching { ImageClean.grant(cleaned, { true }) { onSend -> onSend(); throw com.hushos.app.data.trust.AccountChanged(change) } }.exceptionOrNull()!!
+        }
+        val (_, copied) = met(ImageClean.Mode.COPY)
+        assertEquals(change to null, com.hushos.app.ui.sharing.changedAccount(copied))
+        assertEquals("“quadrants (cleaned).jpg” is still in the folder.", (copied as ImageClean.NotShared).copy)
+        val (cleaned, replaced) = met(ImageClean.Mode.REPLACE)
+        assertEquals(change to cleaned, com.hushos.app.ui.sharing.changedAccount(replaced))
+        assertEquals(change to null, com.hushos.app.ui.sharing.changedAccount(com.hushos.app.data.trust.AccountChanged(change)))
+        assertEquals(null, com.hushos.app.ui.sharing.changedAccount(ImageClean.NotShared(api(403), null)))
+    }
+
     /* A replaced original is never removed, and a failure after it is the share's own words. */
     @Test
     fun aReplacedOriginalStaysWhateverBecomesOfItsShare() = runBlocking {
