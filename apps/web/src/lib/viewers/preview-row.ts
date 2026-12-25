@@ -24,3 +24,21 @@ export function smallUnder(x: number, now: number, count: number) {
     }
     return nearest === Infinity ? Math.min(count - 1, Math.max(0, about)) : found;
 }
+/* What is there at `to`, or nearest to it on its side of `from`: the ones further on come first. */
+export function reached<T>(
+    to: number,
+    from: number,
+    count: number,
+    there: (at: number) => T | null,
+): T | null {
+    const way = to < from ? -1 : 1;
+    for (let at = to; at >= 0 && at < count; at += way) {
+        const found = there(at);
+        if (found) return found;
+    }
+    for (let at = to - way; (at - from) * way > 0; at -= way) {
+        const found = there(at);
+        if (found) return found;
+    }
+    return null;
+}

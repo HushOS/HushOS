@@ -40,7 +40,7 @@ const stillMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').
 const kindIn = (node: DriveNode) => kindOf(node.name, node.metadata?.mime ?? '');
 export const inRow = (node: DriveNode) => {
     const kind = kindIn(node);
-    return kind === 'picture' || kind === 'video';
+    return kind === 'picture' || kind === 'video' ? kind : null;
 };
 
 export function PreviewRow({
@@ -95,6 +95,8 @@ export function PreviewRow({
     }, []);
     const down = useRef<{ x: number; from: number; moved: boolean } | null>(null);
     const rests = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    /* It has left the open one, which is opened again only where the row rests. */
+    const away = useRef(false);
     const latest = useRef({ files, current, at });
     /* Where the open one stood before, by its id: the list may be another part of the timeline since. */
     const stood = useRef({ id: current.id, at, width: 0 });
@@ -123,22 +125,33 @@ export function PreviewRow({
         const opened = last.id !== current.id;
         if (!opened && last.width === width && !(moved && led.current)) return;
         const far = Math.abs(element.scrollLeft / ROW_STEP - at) > 30;
+        // Taken back from whoever slides it.
+        if (!opened && away.current) {
+            away.current = false;
+            onOver(null);
+        }
         glide(at, !opened || !last.width || before < 0 || far || stillMotion());
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [files, current, at, width, glide]);
 
+    function open(node: DriveNode, to: number) {
+        clearTimeout(rests.current);
+        away.current = false;
+        glide(to, stillMotion());
+        if (node.id === latest.current.current.id) onOver(null);
+        else onChange(node);
+    }
     /* The one it stopped on opens, and it goes on to that one's middle. */
     function rest() {
         clearTimeout(rests.current);
         rests.current = setTimeout(() => {
             if (led.current || down.current) return;
-            const { files: list, current: open } = latest.current;
+            const { files: list } = latest.current;
             const to = Math.min(
                 list.length - 1,
                 Math.max(0, Math.round(row.current!.scrollLeft / ROW_STEP)),
             );
-            glide(to, stillMotion());
-            if (list[to]!.id === open.id) onOver(null);
-            else onChange(list[to]!);
+            open(list[to]!, to);
         }, RESTS_MS);
     }
     function onScroll() {
@@ -149,9 +162,10 @@ export function PreviewRow({
         const pos = row.current!.scrollLeft / ROW_STEP;
         setNow(pos);
         if (led.current) return;
-        const { files: list, current: open } = latest.current;
+        const { files: list, current: opened } = latest.current;
         const over = list[Math.min(list.length - 1, Math.max(0, Math.round(pos)))]!;
-        onOver(over.id === open.id ? null : over);
+        if (over.id !== opened.id) away.current = true;
+        onOver(away.current ? over : null);
         rest();
     }
     useEffect(
@@ -198,8 +212,8 @@ export function PreviewRow({
     function onClick(event: MouseEvent) {
         if (dragged.current) return;
         const { left } = row.current!.getBoundingClientRect();
-        const to = files[smallUnder(event.clientX - left - width / 2, now, files.length)]!;
-        if (to.id !== current.id) onChange(to);
+        const to = smallUnder(event.clientX - left - width / 2, now, files.length);
+        open(files[to]!, to);
     }
 
     const reach = Math.ceil(width / 2 / ROW_STEP) + 2;
@@ -247,7 +261,8 @@ export function PreviewRow({
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
                 // A finger that scrolls it is the browser's from there on.
-                onPointerCancel={() => {
+                onPointerCancel={({ pointerType }) => {
+                    if (pointerType !== 'touch') onPointerUp();
                     dragged.current = false;
                 }}
                 onTouchEnd={onPointerUp}

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, test } from 'vitest';
-import { smallAt, smallUnder } from './preview-row';
+import { reached, smallAt, smallUnder } from './preview-row';
 
 test('no two overlap as the row slides, and the one in the middle has a wider gap on both sides', () => {
     for (let now = 5; now <= 6; now += 0.1) {
@@ -26,4 +26,14 @@ test('a press opens the one that is drawn there, also in a gap and past either e
     expect(smallUnder(smallAt(1).left - 2, 4, 9)).toBe(5);
     expect(smallUnder(-5_000, 3, 9)).toBe(0);
     expect(smallUnder(5_000, 3, 9)).toBe(8);
+});
+
+/* Fails if the slider stands still before one that can't be opened yet, with others behind it. */
+test('one that can’t be opened yet is passed over, on the side it was asked for', () => {
+    const there = (at: number) => [null, 'b', null, null, 'e', null][at] ?? null;
+    expect(reached(2, 1, 6, there)).toBe('e');
+    expect(reached(3, 4, 6, there)).toBe('b');
+    // The last, asked for by its key: the nearest before it, and never back past the open one.
+    expect(reached(5, 1, 6, there)).toBe('e');
+    expect(reached(5, 4, 6, there)).toBeNull();
 });

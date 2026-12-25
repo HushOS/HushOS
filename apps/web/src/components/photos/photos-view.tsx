@@ -56,6 +56,7 @@ import { groupOf, libraryOf, whoseOf, type Source, type Whose } from '@/lib/phot
 import { usePhotoSelection, type PhotoSelection } from '@/lib/photos/selecting';
 import { pictures, usePhotos } from '@/lib/photos/photos';
 import { usePicture } from '@/lib/photos/pictures';
+import { reached } from '@/lib/viewers/preview-row';
 import type { Photos } from '@/lib/photos/timeline';
 
 /*
@@ -258,7 +259,9 @@ function Timeline() {
                 editable={(node) => list.capsOf([node]).edit}
                 small={small}
                 onPlace={(at) => {
-                    const node = photos.settled(at);
+                    const node = reached(at, place?.at ?? at, photos.count, (to) =>
+                        photos.settled(to),
+                    );
                     if (node) show(node, true);
                 }}
             />

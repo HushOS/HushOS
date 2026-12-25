@@ -38,6 +38,7 @@ function List() {
                 <span>Handle</span>
             </div>
             <a href="#there">Link</a>
+            <input type="checkbox" />
         </div>
     );
 }
@@ -145,4 +146,14 @@ test('a drag ends where two fingers take hold of the list, and none begins under
     pointer('pointerdown', element, 5);
     pointer('pointermove', window, 45);
     expect(said).toHaveLength(3);
+});
+
+/* Fails if the finger that stays after a pinch selects from where it had come down. */
+test('a second finger takes the first one’s press back', () => {
+    render(<List />);
+    const element = screen.getByTestId('list');
+    pointer('pointerdown', screen.getByRole('checkbox'), 5, { pointerType: 'touch' });
+    pointer('pointerdown', element, 45, { pointerType: 'touch', pointerId: 9, isPrimary: false });
+    pointer('pointermove', window, 35, { pointerType: 'touch' });
+    expect(said).toEqual([]);
 });

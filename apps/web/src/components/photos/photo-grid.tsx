@@ -246,7 +246,12 @@ export function PhotoGrid({
         const tile = stillMotion() ? laid.tile : pinch.current.tile;
         const from = list.current!.getBoundingClientRect();
         const { scale, left, top } = heldAt(laid, grip, tile, x - from.left, y - from.top);
+        // How long the page is without what they reach over its end while held.
+        const { style } = inner.current!;
+        const held = style.transform;
+        style.transform = '';
         const { above, below } = roomOf(scrollerOf(list.current!));
+        style.transform = held;
         const lowest = laid.height * (1 - scale) - below;
         return { scale, left, top: Math.min(above, Math.max(lowest, top)) };
     }, []);
@@ -614,7 +619,7 @@ export function PhotoGrid({
                 onTouchStartCapture={aim}
                 className={cn(
                     'relative block shrink-0 touch-pan-y select-none',
-                    pinching && 'overflow-clip',
+                    pinching && 'overflow-x-clip',
                 )}
                 style={{ height: layout?.height }}
             >

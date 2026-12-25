@@ -118,6 +118,7 @@ export function usePinch(root: RefObject<HTMLElement | null>, pinch: Pinch) {
         const pressed = new Set<EventTarget>();
         const heardThere = { touchmove: onTouchMove, touchend: onTouch, touchcancel: onTouch };
         const onDown = (event: TouchEvent) => {
+            if (!element.contains(event.target as Node)) return;
             for (const { target, identifier } of event.changedTouches) {
                 ours.add(identifier);
                 pressed.add(target);
@@ -138,13 +139,16 @@ export function usePinch(root: RefObject<HTMLElement | null>, pinch: Pinch) {
             ['gesturestart', onGestureStart],
             ['gesturechange', onGestureChange],
             ['gestureend', onGestureEnd],
-            ['touchstart', onDown],
         ];
         for (const [name, listener] of heard)
             element.addEventListener(name, listener as EventListener, { passive: false });
+        // Before the grid's own menu, which keeps those between the photos to itself.
+        const first = { passive: false, capture: true };
+        window.addEventListener('touchstart', onDown, first);
         return () => {
             clearTimeout(ends);
             leave();
+            window.removeEventListener('touchstart', onDown, first);
             for (const [name, listener] of heard)
                 element.removeEventListener(name, listener as EventListener);
         };

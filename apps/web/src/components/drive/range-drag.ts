@@ -131,6 +131,8 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
         const onDown = (event: PointerEvent | MouseEvent) => {
             const target = event.target as Element;
             const pointer = 'pointerId' in event ? event : null;
+            // A second finger: the first one's press, if it began nothing yet, was for both.
+            if (pointer?.isPrimary === false && !at) from = null;
             const mouse = !pointer || pointer.pointerType === 'mouse';
             const check = target.closest(checksNow()) !== null;
             const between = !latest.current.checks && mouse && !target.closest(OWN_PRESS);

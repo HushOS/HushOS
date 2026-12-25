@@ -127,8 +127,15 @@ const ImageEditor = lazy(() => loadImageEditor().then((m) => ({ default: m.Image
  */
 /* Told once the open picture is drawn: the row under it asks for its own only then. */
 const Drawn = createContext<(() => void) | null>(null);
-/* A video, a slow picture or one that can't be shown says nothing of it. */
-const DRAWN_MS = 1_500;
+/* What stands where the photo would, because it can't be shown, tells it too. */
+function useTold(shown = true) {
+    const onDrawn = useContext(Drawn);
+    useEffect(() => {
+        if (shown) onDrawn?.();
+    }, [shown, onDrawn]);
+}
+/* A video says nothing of it, and of a picture it is only a last way out. */
+const DRAWN_MS = { video: 1_500, picture: 20_000 };
 const SniffedText = createContext<((versionId: string) => void) | null>(null);
 
 /* An editing session: the file Edit was pressed on, and the one being written now. */
@@ -272,7 +279,11 @@ export function Preview({
     const rowed = !version && !editing && current !== null && inRow(current);
     const pictures = useMemo(() => (rowed ? files.filter(inRow) : []), [rowed, files]);
     const [passed, setPassed] = useState<{ node: DriveNode; from: string } | null>(null);
-    if (passed && (passed.from !== current?.id || !rowed)) setPassed(null);
+    if (
+        passed &&
+        (passed.from !== current?.id || !pictures.some(({ id }) => id === passed.node.id))
+    )
+        setPassed(null);
     const slid = rowed && passed?.from === current.id ? passed.node : null;
     const slideTo = (node: DriveNode | null) =>
         setPassed(node && current ? { node, from: current.id } : null);
@@ -457,14 +468,15 @@ export function Preview({
         });
     };
 
+    const moves = current !== null && inRow(current) === 'video';
     const [drawn, setDrawn] = useState(false);
     if (!open && drawn) setDrawn(false);
     const onDrawn = useCallback(() => setDrawn(true), []);
     useEffect(() => {
         if (!open) return;
-        const timer = setTimeout(onDrawn, DRAWN_MS);
+        const timer = setTimeout(onDrawn, moves ? DRAWN_MS.video : DRAWN_MS.picture);
         return () => clearTimeout(timer);
-    }, [open, onDrawn]);
+    }, [open, moves, onDrawn]);
     const zoomed = useZoomed();
 
     // Formatted | Source, offered by the renderer and kept per file.
@@ -821,7 +833,8 @@ export function Preview({
                                             }
                                         }
                                         small={small}
-                                        ready={drawn}
+                                        // Whoever slides on waits for the open one no more.
+                                        ready={drawn || slid !== null}
                                         onOver={slideTo}
                                         onPlace={onPlace}
                                         onChange={(node) => {
@@ -1201,6 +1214,7 @@ export function PreviewBody({
 
 /* Couldn't be read: the reason the reader gave, and Download to try elsewhere. */
 function Failed({ message, onDownload }: { message: string; onDownload: () => void }) {
+    useTold();
     return (
         <Notice
             icon={
@@ -1218,6 +1232,7 @@ function Failed({ message, onDownload }: { message: string; onDownload: () => vo
 }
 
 function NoPreview({ node, onDownload }: { node: DriveNode; onDownload: () => void }) {
+    useTold();
     return (
         <Notice
             icon={<FileMark node={node} size="large" />}
@@ -1229,6 +1244,7 @@ function NoPreview({ node, onDownload }: { node: DriveNode; onDownload: () => vo
 }
 
 function TooLarge({ node, onDownload }: { node: DriveNode; onDownload: () => void }) {
+    useTold();
     return (
         <Notice
             icon={<FileMark node={node} size="large" />}
@@ -1344,10 +1360,7 @@ function ImageFrame({
     const [broken, setBroken] = useState(false);
     // One remembered from before is most times still at hand: nothing need stand in its place.
     const [drawn, setDrawn] = useState(() => url !== null && atHand(url) !== null);
-    const onDrawn = useContext(Drawn);
-    useEffect(() => {
-        if (drawn) onDrawn?.();
-    }, [drawn, onDrawn]);
+    useTold(drawn || broken);
     if (broken)
         return (
             <Notice
