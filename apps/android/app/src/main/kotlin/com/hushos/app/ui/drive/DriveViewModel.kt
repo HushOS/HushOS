@@ -92,6 +92,8 @@ import com.hushos.app.data.UploadOutput
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.hushos.app.data.drive.recentFromDevice
+import com.hushos.app.data.photos.PhotoRowNow
+import com.hushos.app.data.photos.photo
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.DriveRefused
 import com.hushos.app.data.drive.ofDrive
@@ -257,6 +259,10 @@ data class DriveState(
      * `folders`' own, which every action, picker and name check reads.
      */
     val unread: Map<String, List<com.hushos.app.data.drive.NodeView>> = emptyMap(),
+    /* The drive each of those folders was listed in (`driveOf`). */
+    val drives: Map<String, String> = emptyMap(),
+    /* The drive a folder was last opened or pulled in, by the screen it is on (`openedIn`). */
+    val asked: Map<String, String> = emptyMap(),
     /* New folders sent and not yet answered (PendingRow). */
     val creating: List<PendingRow> = emptyList(),
     /* New files on the transfer queue, until they landed and their folder was drawn again (PendingRow). */
@@ -421,6 +427,7 @@ data class DriveState(
         return copy(
             folders = folders + (folderId to rows),
             unread = if (listed.unread.isEmpty()) unread - folderId else unread + (folderId to listed.unread),
+            drives = if (listed.drive == null) drives - folderId else drives + (folderId to listed.drive),
             listedSince = listedSince + (folderId to since),
             ahead = if (newer.isEmpty()) ahead - folderId else ahead + (folderId to newer),
         )
@@ -472,6 +479,29 @@ data class DriveState(
         if (gone.isEmpty()) return this
         return copy(folders = folders - gone.keys, unread = unread - gone.keys, ahead = ahead - gone.keys, listedSince = listedSince + gone)
     }
+
+    /* The drive `folderId` is drawn from: its rows say, or its listing where it has none. Null while it isn't drawn. */
+    fun driveOf(folderId: String): String? {
+        val rows = folders[folderId] ?: return null
+        return rows.firstOrNull()?.node?.workspaceId ?: unread[folderId]?.firstOrNull()?.workspaceId ?: drives[folderId]
+    }
+
+    /* Whether an answer about `folderId` in `drive` says anything of what is drawn, or was opened: not once that is another drive's. */
+    fun isOf(folderId: String, drive: String?) = (driveOf(folderId) ?: asked[folderId])?.equals(drive, ignoreCase = true) ?: true
+
+    /*
+     * With `folderId` opened in `drive`: what is drawn of it from another goes, and no listing of that one begun before draws
+     * it again.
+     */
+    fun openedIn(folderId: String, drive: String): DriveState {
+        val now = copy(asked = asked + (folderId to drive))
+        if (driveOf(folderId)?.equals(drive, ignoreCase = true) != false) return now
+        return now.without(mapOf(folderId to stamp())).copy(drives = drives - folderId, failedFolders = failedFolders - folderId)
+    }
+
+    /* Whether the folder a screen has open in `drive` is to be fetched: it isn't here (needsLoad), or is another drive's. */
+    fun toLoad(folderId: String?, drive: String?): Boolean =
+        needsLoad(folderId, folders, loading, failedFolders) || (folderId != null && drive != null && !isOf(folderId, drive))
 
     internal fun isOwn(workspaceId: String) = ownWorkspace != null && workspaceId.equals(ownWorkspace, ignoreCase = true)
 
@@ -994,16 +1024,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* These folders listed again (a family's through its family), each drawn as it answers; one that fails keeps its rows. */
-    private suspend fun relistLanded(folders: Collection<String>) {
+    internal suspend fun relistLanded(folders: Collection<String>) {
         val from = vault ?: return
         for (plain in families.relist(folders)) {
+            // In the drive it is drawn from, as in `redraw`.
+            val drive = drawnDrive(plain)
             val since = DriveState.stamp()
             var gone = false
-            val listed = quietly { v -> try { v.list(plain) } catch (error: Exception) { if (!saysGone(error, v, plain)) throw error; gone = true; null } }
+            val listed = quietly { v -> try { v.list(plain, drive) } catch (error: Exception) { if (!saysGone(error, v, plain)) throw error; gone = true; null } }
             if (vault !== from) return
-            if (listed != null) _state.update { it.with(plain, listed, since) }
+            if (listed != null) _state.update { if (it.isOf(plain, listed.drive)) it.with(plain, listed, since) else it }
             // The server or the feed says the folder is gone: its rows go, as in `refresh`, and nothing lists it again for a landed row.
-            else if (gone) _state.update { s -> s.without(mapOf(plain to since)).let { if (plain in it.folders) it else it.copy(failedFolders = it.failedFolders + plain) } }
+            else if (gone) _state.update { s -> if (!s.isOf(plain, drive)) s else s.without(mapOf(plain to since)).let { if (plain in it.folders) it else it.copy(failedFolders = it.failedFolders + plain) } }
         }
     }
 
@@ -1107,7 +1139,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* The drive `folder` is of here: what is drawn in it says, else what this device holds of it. */
     private fun drawnDrive(folder: String): String? =
-        (state.value.folders[folder]?.firstOrNull() ?: item(folder))?.node?.workspaceId ?: vault?.familyNodes?.get(folder)
+        state.value.driveOf(folder) ?: state.value.asked[folder] ?: item(folder)?.node?.workspaceId ?: vault?.familyNodes?.get(folder)
 
     /* Whether a list of `folder` in `drive` may be drawn: not over another drive's folder of the same id. */
     private fun shows(folder: String, drive: String) = drawnDrive(folder)?.equals(drive, ignoreCase = true) ?: true
@@ -2650,31 +2682,35 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (this.vault !== vault) return Unredrawn(folderIds.toSet(), recent = true)
         _state.update { s ->
             // Drawn from another drive since: this says nothing of it.
-            fun stays(id: String) = s.folders[id]?.firstOrNull()?.node?.workspaceId?.equals(plain[id], ignoreCase = true) ?: true
-            fresh.filter { stays(it.first) }.fold(s.without(gone.filterKeys(::stays))) { now, (id, since, listed) -> now.with(id, listed, since) }
+            fresh.filter { s.isOf(it.first, it.third.drive) }.fold(s.without(gone.filterKeys { s.isOf(it, plain[it]) })) { now, (id, since, listed) -> now.with(id, listed, since) }
         }
         loaded?.let { families.showRecents(it, vault) }
         return Unredrawn(failed, recent = loaded == null)
     }
 
-    fun refresh(folderId: String, pulled: Boolean = false) = viewModelScope.launch {
+    /* `opened`: the drive of the folder on the screen that asks. Without it, it is the one `folderId` is drawn from. */
+    fun refresh(folderId: String, pulled: Boolean = false, opened: String? = null) = viewModelScope.launch {
         // A family folder is listed through its family (FamiliesModel), never as a folder of this drive.
-        if (families.isFamilyFolder(folderId)) {
+        if (families.isFamilyFolder(folderId) && (opened == null || !state.value.isOwn(opened))) {
             // One session for the pull and the listing: an account switch between them lists nothing for the next one.
             val session = families.begin() ?: return@launch
             if (pulled) families.refreshFamilies(force = true, session = session)
             families.refreshFolder(folderId, session)
             return@launch
         }
-        _state.update { it.copy(loading = it.loading + folderId, failedFolders = it.failedFolders - folderId) }
+        _state.update { s -> (if (opened == null) s else s.openedIn(folderId, opened)).let { it.copy(loading = it.loading + folderId, failedFolders = it.failedFolders - folderId) } }
         val from = vault
+        // The one it was opened in, or is drawn from. What is gone here is an own folder.
+        val drive = drawnDrive(folderId)
+        val mine = from?.ownWorkspaceId ?: state.value.ownWorkspace
+        fun ownGone() = (drive == null || mine == null || drive.equals(mine, ignoreCase = true)) && goneHere(folderId)
         // What the device holds draws first (docs/fast-open-design.md, rule 1): its chain and children opened from the
         // device's copy if the tree isn't whole yet. The feed is pulled after, and the folder listed again from it. A pull
         // keeps its spinner until then.
         deviceFolders?.await()
         val heldSince = DriveState.stamp()
-        val held = if (goneHere(folderId)) null else quietly { it.listFromDevice(folderId) }
-        if (held != null && vault === from) _state.update { s -> s.with(folderId, held, heldSince).let { if (pulled) it else it.copy(loading = it.loading - folderId) } }
+        val held = if (ownGone()) null else quietly { it.listFromDevice(folderId) }
+        if (held != null && vault === from) _state.update { s -> (if (s.isOf(folderId, held.drive)) s.with(folderId, held, heldSince) else s).let { if (pulled) it else it.copy(loading = it.loading - folderId) } }
         sync()
         // A pull also looks at kept folders now, shared ones included, rather than at the next tick.
         if (pulled) refreshKeptFolders(withShares = true)
@@ -2687,19 +2723,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val since = DriveState.stamp()
         val listed = io({ failed = it }) { v ->
             // In the Trash or deleted, by the rows the feed left here: gone, though the device's tree still lists what it holds.
-            try { if (goneHere(folderId)) throw com.hushos.app.data.drive.NotFound("This folder is gone.") else v.list(folderId) } catch (thrown: Exception) { error = thrown; throw thrown }
+            try { if (ownGone()) throw com.hushos.app.data.drive.NotFound("This folder is gone.") else v.list(folderId, drive) } catch (thrown: Exception) { error = thrown; throw thrown }
         }
         // Signed out meanwhile: nothing of that account's folder is drawn any more.
         if (vault !== from) return@launch
         if (error is DriveRefused && from != null) unloaded(from)
-        if (listed != null) _state.update { it.with(folderId, listed, since) }
+        if (listed != null) _state.update { if (it.isOf(folderId, listed.drive)) it.with(folderId, listed, since) else it }
         // The server or the feed says the folder is gone: what was drawn of it, from the device too, goes. Any other failure
         // keeps it.
         val gone = failed != null && saysGone(error, from, folderId)
-        if (gone) _state.update { it.without(mapOf(folderId to since)) }
+        if (gone) _state.update { if (it.isOf(folderId, drive)) it.without(mapOf(folderId to since)) else it }
         _state.update {
             val shown = it.folders.containsKey(folderId)
-            it.copy(
+            // Opened in another drive since: that listing says how it went.
+            if (it.asked[folderId]?.equals(drive, ignoreCase = true) == false) it else it.copy(
                 loading = it.loading - folderId,
                 // Gone with no network too: otherwise the screen would ask for it again and again.
                 failedFolders = if (failed != null && (gone || !it.unreachable) && !shown) it.failedFolders + folderId else it.failedFolders,
@@ -4608,7 +4645,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // The folders of the account they were changed in: none is asked of the next one.
             if (vault !== from) return
             val since = DriveState.stamp()
-            quietly { it.list(folder) }?.let { listed -> _state.update { it.with(folder, listed, since) } }
+            val drive = drawnDrive(folder)
+            quietly { it.list(folder, drive) }?.let { listed -> _state.update { if (it.isOf(folder, listed.drive)) it.with(folder, listed, since) else it } }
         }
         context.contentResolver.notifyChange(android.provider.DocumentsContract.buildRootsUri("${context.packageName}.documents"), null)
         if (Offline.folders(context).any { it.shareRoot != null }) refreshKeptFolders(withShares = true)
@@ -4680,6 +4718,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val viewing = com.hushos.app.ui.viewers.ViewerPages.of(item, among.map(::newest)) ?: return false
         if (!opensOlder(item) { _state.update { it.copy(viewing = viewing) } }) _state.update { it.copy(viewing = viewing) }
         return true
+    }
+
+    /* The same from the Photos page, through all of the timeline: it gives each by its place, and only what is looked at is opened. */
+    fun showPhoto(tapped: Opened): Boolean {
+        val item = newest(tapped)
+        val viewing = com.hushos.app.ui.viewers.ViewerPages.of(item, listOf(item))?.copy(timeline = true) ?: return false
+        if (!opensOlder(item) { _state.update { it.copy(viewing = viewing) } }) _state.update { it.copy(viewing = viewing) }
+        return true
+    }
+
+    /* A photo as the tree has it now, whichever its version is: never on the index's word. */
+    suspend fun photo(id: String): PhotoRowNow {
+        val from = vault ?: return PhotoRowNow.Unread
+        return withContext(Dispatchers.IO) { from.drawn { it.photo(id, null) } }.takeIf { vault === from } ?: PhotoRowNow.Unread
     }
 
     /*

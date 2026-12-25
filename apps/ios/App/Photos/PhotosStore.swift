@@ -12,6 +12,27 @@ struct PhotosNow: Sendable {
     let count: Int
 }
 
+/* The photos of one drawing by their place, a page of them at a time as they are asked for: about ten screens. */
+@MainActor
+final class PhotoPages {
+    let now: PhotosNow
+    private var pages: [Int: [Photo]] = [:]
+    private static let page = 120
+
+    init(_ now: PhotosNow) { self.now = now }
+
+    func photo(_ at: Int) -> Photo? {
+        guard at >= 0, at < now.count else { return nil }
+        let (page, inPage) = at.quotientAndRemainder(dividingBy: Self.page)
+        if pages[page] == nil {
+            if pages.count > 8 { pages = [:] }
+            pages[page] = now.timeline.photos(first: UInt32(page * Self.page), count: UInt32(Self.page))
+        }
+        guard let some = pages[page], inPage < some.count else { return nil }
+        return some[inPage]
+    }
+}
+
 /*
  * This account's photos as the app holds them: the keeper of their index while the server has Photos switched on, how far it
  * is, and what the page draws. One vault's at a time; a session's end takes them with it.

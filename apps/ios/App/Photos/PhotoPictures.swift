@@ -15,8 +15,11 @@ final class PhotoPictures {
     }
     enum Held { case picture(UIImage), none }
 
-    /* Another came, or it turned out there is none. */
+    /* Another came, or it turned out there is none: for the page, and for the row under an open photo. */
     var came: ((Key) -> Void)?
+    var cameToRow: (() -> Void)?
+    /* Who asked last: the page goes off the screen only after the photo over it has asked for its own. */
+    private weak var asker: AnyObject?
     weak var store: DriveStore?
     private var held: [Key: Held] = [:]
     private var stay = PhotosHeld<Key>()
@@ -36,8 +39,9 @@ final class PhotoPictures {
     subscript(_ photo: Photo) -> Held? { photo.thumbnail ? held[Key(photo)] : Held.none }
 
     /* What is on the screen, and what is just beside it: in place of what was asked for before. */
-    func show(_ photos: [Photo], beside: [Photo], side: CGFloat) {
-        self.side = side
+    func show(_ photos: [Photo], beside: [Photo], side: CGFloat? = nil, for asker: AnyObject) {
+        self.asker = asker
+        if let side { self.side = side }
         let (keys, near) = (photos.filter(\.thumbnail).map(Key.init), beside.filter(\.thumbnail).map(Key.init))
         stay.show(keys, beside: near)
         asks.want(keys + near)
@@ -45,7 +49,8 @@ final class PhotoPictures {
     }
 
     /* The page isn't on the screen: nothing more is fetched for it. */
-    func hide() {
+    func hide(for asker: AnyObject) {
+        guard self.asker === asker else { return }
         stay.hide()
         asks.want([])
         timer?.cancel()
@@ -95,6 +100,7 @@ final class PhotoPictures {
         held[key] = picture
         for gone in stay.came(key) { held[gone] = nil }
         came?(key)
+        cameToRow?()
     }
 
     private enum Answer: Sendable { case came(Held), notYet, failed }

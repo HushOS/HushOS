@@ -130,7 +130,8 @@ fun PhotoGrid(
             else Tiles(places) { for (at in some) now.photo(at)?.let { photo -> Tile(photo, photos.pictures.slot(photo)) { onOpen(at, now) } } }
         }
     }
-    Pictures(photos, now, places, screen)
+    // Not while a photo is open: they are its row's then.
+    if (!covered) Pictures(photos, now, places, screen)
     DateHandle(list, places, screen - with(density) { foot.roundToPx() }, held, { photos.opened = null }) { held = it }
 }
 

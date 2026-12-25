@@ -37,7 +37,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.hushos.app.data.photos.PhotoRowNow
-import com.hushos.app.data.photos.livePhotos
 import com.hushos.app.data.photos.photo
 import com.hushos.app.data.vault.drawn
 import com.hushos.app.ui.Alpine
@@ -58,9 +57,6 @@ import kotlinx.coroutines.withContext
 import java.time.ZoneId
 import kotlin.math.max
 import kotlin.math.roundToInt
-
-/* The viewer goes to the next photos either way; it is given no more of them at a time. */
-private const val NEIGHBOURS = 200
 
 /*
  * Photos (docs/photos-design.md 4.1): every photo and video in My files by the month it was taken in. It draws from the index this
@@ -94,13 +90,10 @@ fun PhotosScreen(model: DriveViewModel, state: DriveState) {
         photos.opened = photo.id
         scope.launch {
             try {
-                val first = max(0, at - NEIGHBOURS)
-                val (row, beside) = withContext(Dispatchers.Default) {
-                    vault.drawn { it.photo(photo.id, photo.versionId) to it.livePhotos(now.photos(first, at - first + NEIGHBOURS + 1)) }
-                } ?: return@launch
+                val row = withContext(Dispatchers.IO) { vault.drawn { it.photo(photo.id, photo.versionId) } } ?: return@launch
                 if (model.currentVault !== vault) return@launch
                 when (row) {
-                    is PhotoRowNow.There -> if (!model.showViewer(row.item, beside)) model.downloadOpened(row.item)?.let { openWith(context, it, model) }
+                    is PhotoRowNow.There -> if (!model.showPhoto(row.item)) model.downloadOpened(row.item)?.let { openWith(context, it, model) }
                     // The index hears of it in a moment: it leaves the page, or has its new picture there.
                     PhotoRowNow.Gone -> Unit
                     PhotoRowNow.Unread -> model.notify("Couldn’t open this. Try again.")

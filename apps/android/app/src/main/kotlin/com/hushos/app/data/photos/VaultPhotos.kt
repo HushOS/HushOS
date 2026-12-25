@@ -150,21 +150,16 @@ sealed interface PhotoRowNow {
     data object Unread : PhotoRowNow
 }
 
-fun Vault.photo(id: String, version: String): PhotoRowNow {
+/* `version`: the one it was drawn with. Null takes whichever it has: an open photo's neighbours are looked at as they are now. */
+fun Vault.photo(id: String, version: String?): PhotoRowNow {
     val space = photoRowsOf() ?: return PhotoRowNow.Unread
     val item = liveItem(id, space)
     return when {
         // It doesn't open, or hasn't yet; what is said of nothing else is that it left.
         item == null -> if (holds(id, space) || removed(space, id)) PhotoRowNow.Gone else PhotoRowNow.Unread
-        item.node.currentVersion?.id != version -> PhotoRowNow.Gone
+        version != null && item.node.currentVersion?.id != version -> PhotoRowNow.Gone
         else -> PhotoRowNow.There(item)
     }
-}
-
-/* Those of them that are there as they were drawn, in their order: the photos on either side of one that is opened. */
-fun Vault.livePhotos(drawn: List<Photo>): List<Opened> {
-    val space = photoRowsOf() ?: return emptyList()
-    return drawn.mapNotNull { photo -> liveItem(photo.id, space)?.takeIf { it.node.currentVersion?.id == photo.versionId } }
 }
 
 /*

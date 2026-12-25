@@ -700,7 +700,8 @@ class PhotoKeeperTest {
 
     /*
      * A photo's row for the page's pictures and for opening it. Fails if one that was replaced opens under its old picture, or if a
-     * drive that Files heard refused is still looked into, for the photo or for those beside it.
+     * drive that Files heard refused is still looked into; or if one beside an open photo isn't found with its newer version, or
+     * is found in the Trash.
      */
     @Test
     fun aPhotoOpensOnlyAsItWasDrawnAndFromADriveThatStands() {
@@ -712,7 +713,6 @@ class PhotoKeeperTest {
         val drawn = photos(keeper)!!
         fun now(photo: com.hushos.core.Photo) = vault.photo(photo.id, photo.versionId)
         assertEquals(all[0], (now(drawn[0]) as PhotoRowNow.There).item.id)
-        assertEquals(all, vault.livePhotos(drawn).map { it.id })
 
         server.newVersion(all[1], "again".toByteArray(), thumbnail = ByteArray(900))
         describe(all[1], "1.jpg", noon - day)
@@ -720,13 +720,14 @@ class PhotoKeeperTest {
         vault.sync()
         assertEquals(PhotoRowNow.Gone, now(drawn[1]))
         assertEquals(PhotoRowNow.Gone, now(drawn[2]))
-        assertEquals(listOf(all[0]), vault.livePhotos(drawn).map { it.id })
+        assertEquals(all[1], (vault.photo(all[1], null) as PhotoRowNow.There).item.id)
+        assertEquals(PhotoRowNow.Gone, vault.photo(all[2], null))
 
         refuse()
         assertNotNull(runCatching { start().buildCatalogue() }.exceptionOrNull())
         assertEquals(CatalogueState.READY, vault.catalogueState)
         assertEquals(PhotoRowNow.Unread, now(drawn[0]))
-        assertEquals(emptyList<String>(), vault.livePhotos(drawn).map { it.id })
+        assertEquals(PhotoRowNow.Unread, vault.photo(all[0], null))
     }
 
     /* The start before the tree is built: what this phone kept opens, and not once the drive was refused elsewhere. */
