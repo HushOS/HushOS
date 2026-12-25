@@ -340,8 +340,11 @@ struct FileViewer: View {
     }
 
     private var standInPicture: UIImage? {
-        if timeline != nil, let picture = small(index).picture { return picture }
-        return store.thumbnailData(for: current).flatMap(UIImage.init(data:))
+        // The timeline may still have the picture of the version before.
+        if let photo = timeline?.photo(index), photo.versionId.lowercased() == current.node.currentVersion?.id.lowercased(), let picture = small(index).picture { return picture }
+        if let data = store.thumbnailData(for: current) { return UIImage(data: data) }
+        if timeline != nil, current.hasPicture { DispatchQueue.main.async { store.thumbnail(for: current) } }
+        return nil
     }
 
     /* What stands in while it waits: a picture's thumbnail where the picture will be, its progress after a moment; else the file's mark. */
@@ -609,7 +612,16 @@ struct FileViewer: View {
         Task {
             let item = await row(of: next, in: timeline)
             guard passing == next else { return }
-            if let item { (current, stands, url, pictured, failed, familyWho) = (item, next, nil, nil, false, nil) }
+            if let item {
+                let same = item.pageKey == current.pageKey
+                if same, item.node.currentVersion?.id == current.node.currentVersion?.id {
+                    // Back on the one that is open: its copy stays, since nothing would fetch it again.
+                    (current, stands) = (item, next)
+                } else {
+                    (current, stands, url, pictured, failed, familyWho) = (item, next, nil, nil, false, nil)
+                    if same { attempt += 1 }
+                }
+            }
             passing = nil
         }
     }

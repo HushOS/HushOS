@@ -153,8 +153,12 @@ final class PreviewRowView: UIScrollView, UIScrollViewDelegate {
 
     func scrollViewDidEndDragging(_: UIScrollView, willDecelerate goesOn: Bool) { if !goesOn { rest() } }
     func scrollViewDidEndDecelerating(_: UIScrollView) { rest() }
-    /* It got to the one that was tapped, which is open by now. */
-    func scrollViewDidEndScrollingAnimation(_: UIScrollView) { held = false }
+    /* It got to the one that was tapped. If that one couldn't be opened, the photo before it still is, and the row goes back to it. */
+    func scrollViewDidEndScrollingAnimation(_: UIScrollView) {
+        guard !isTracking, !isDragging else { return }
+        held = false
+        if let row { stand(row.at) }
+    }
 
     private func rest() {
         let on = middle
