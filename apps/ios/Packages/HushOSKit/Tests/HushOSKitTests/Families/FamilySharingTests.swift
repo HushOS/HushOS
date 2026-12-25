@@ -1003,6 +1003,10 @@ extension OnFakeDrive {
             } catch let partly as FamilySharesUnlisted {
                 #expect(partly.trustChanged == moved)
             }
+            // A new role is made the same way: changed, with what to say of the list.
+            m.server.lock.withLock { m.server.manage.failDocumentPuts = 1 }
+            let changed = try await m.phone.vault.changeRole(of: CheckedGrantee(contact: checked.contact, keys: checked.keys, trustChanged: moved), on: file, to: "editor")
+            #expect(changed.trustChanged == moved && changed.left == "Shared, but it may end by itself later. Share it again to fix that.")
         }
 
         /*

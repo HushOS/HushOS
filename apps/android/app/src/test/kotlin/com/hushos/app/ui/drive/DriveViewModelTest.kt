@@ -1781,6 +1781,31 @@ class DriveViewModelTest {
     }
 
     /*
+     * Grace may edit now, but the note of it in the settings fails: that is what is left to say. Refused outright, nothing
+     * changed. Fails if a role that changed is said not to have.
+     */
+    @Test
+    fun aRoleChangedWhoseNoteFailedIsChanged() {
+        val (item, _) = sharedWithBoth()
+        val grace = model.currentVault!!.contacts().single { it.name == "Grace" }
+        fun changed(refuses: (String, List<String>) -> Boolean): Result<String?> {
+            server.extraRoutes = { method, segments, _, _ -> if (refuses(method, segments)) 500 to JSONObject().put("message", "down") else null }
+            var came: Result<String?>? = null
+            model.viewModelScope.launch { came = model.changeRole(item, grace, "editor") }
+            eventually("answered") { came != null }
+            server.extraRoutes = null
+            return came!!
+        }
+        val made = server.sharesMade.size
+        assertTrue(changed { method, segments -> method == "POST" && segments.last() == "shares" }.isFailure)
+        assertEquals(made, server.sharesMade.size)
+        assertEquals("Shared, but HushOS couldn’t note it. Share it again or it may stop opening.",
+            changed { method, segments -> method == "PUT" && segments.last() == "settings" }.getOrThrow())
+        assertEquals("editor", server.sharesMade.last().getString("role"))
+        assertEquals(null, changed { _, _ -> false }.getOrThrow())
+    }
+
+    /*
      * No answer comes to Grace's stop. Alone, that is what is said. With Henry's landing after it and the keys then changed,
      * hers is over too and the sheet says it is done; with the keys waiting, each is said for who it is true of. Fails if
      * she is said to be stopped, or that nothing happened, while neither is known.

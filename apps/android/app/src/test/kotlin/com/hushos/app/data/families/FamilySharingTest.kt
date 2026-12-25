@@ -4,6 +4,7 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.core.SharingPolicy
 import com.hushos.app.data.trust.addContact
+import com.hushos.app.data.trust.addForShare
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -168,6 +169,21 @@ class FamilySharingTest {
         val before = lookups()
         assertEquals(SHARING_OFF, assertThrows(FamilyFailure::class.java) { phone.vault.share(file, checked, "viewer") }.message)
         assertEquals(before, lookups())
+    }
+
+    /* Fails if somebody new is looked up, or left in Contacts, for a share her family doesn't allow Maya any more. */
+    @Test
+    fun nobodyIsAddedForAShareTheFamilyDoesNotAllow() {
+        val (phone, _) = mayShare()
+        val file = phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
+        server.another("henry@example.org", "Henry")
+        family.samKeepsSharingToManagers()
+        accepted(phone)
+        fun lookups() = synchronized(server.requests) { server.requests.count { it.endsWith("/contacts/lookup") } }
+        val before = lookups()
+        assertEquals(SHARING_OFF, assertThrows(FamilyFailure::class.java) { phone.vault.addForShare(file, "henry@example.org") }.message)
+        assertEquals(before, lookups())
+        assertTrue(phone.vault.contacts().none { it.email == "henry@example.org" })
     }
 
     /* The top folder is in no folder to list: its own listing brings its number. Fails if the row held stays, and Try again never goes. */

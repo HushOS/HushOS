@@ -488,8 +488,8 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         val source = model.item(target.id) ?: target
         val typed = query
         scope.launch {
-            val added = model.addContact(email, account = account).getOrElse { failure ->
-                error = Problems.say(failure, "Check the address and try again."); pending = null; return@launch
+            val added = model.addForShare(source, email, account).getOrElse { failure ->
+                error = cleanedFailure(failure, "Check the address and try again."); pending = null; return@launch
             }
             val pin = when (added) {
                 is Added.New -> added.pin
@@ -832,8 +832,10 @@ private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, 
         val current = pin ?: return
         busy = true
         scope.launch {
-            model.share(item, current, role).onSuccess {
-                model.notify("$first ${if (role == "editor") "can edit" else "can view"} “${item.name}” now"); reload()
+            model.changeRole(item, current, role).onSuccess { left ->
+                model.notify("$first ${if (role == "editor") "can edit" else "can view"} “${item.name}” now")
+                left?.let(model::notifyUntilRead)
+                reload()
             }.onFailure { failure ->
                 if (failure is AccountChanged) { waiting = role; step = ContactStep.Changed(failure.change) }
                 else model.notify("Couldn’t change what they can do. ${Problems.say(failure, "Check your connection and try again.")}")

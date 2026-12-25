@@ -295,6 +295,27 @@ public enum ImageClean {
         public var errorDescription: String? { message }
     }
 
+    /* An original already replaced for a share that then waited for Review: what the next try shares, never replaced again. */
+    public struct Replaced: Sendable, Equatable {
+        public let item: Opened
+        public let versionId: String
+    }
+
+    /* The account turned out changed on the way of a cleaned photo's share. `copy`: what to know of a copy that is still there. */
+    struct AccountMoved: WordedError {
+        let change: AccountChange
+        let copy: String?
+        let replaced: Replaced?
+        var errorDescription: String? { [AccountChangedError(change: change).errorDescription, copy].compactMap { $0 }.joined(separator: " ") }
+    }
+
+    /* What a changed account stopped, for Review, whether it was met before anything was cleaned or after; nil for any other failure. */
+    public static func changedAccount(_ error: any Error) -> (change: AccountChange, copy: String?, replaced: Replaced?)? {
+        if let changed = error as? AccountChangedError { return (changed.change, nil, nil) }
+        if let moved = error as? AccountMoved { return (moved.change, moved.copy, moved.replaced) }
+        return nil
+    }
+
     /*
      * What the sheet shares now. Its run ended as it landed, so nothing deletes a copy by its id any more (a stop, a
      * sign-out, the next launch's recovery): someone else in the folder may have saved to it or shared it since.
@@ -312,6 +333,7 @@ public enum ImageClean {
          * - Made: it stays. A family folder's share that didn't reach its list is made too, and comes back to be said.
          * - Not made (refused, or stopped before it was sent): it goes, unless someone changed or shared it meanwhile; one
          *   that is still there is said.
+         * - The account turned out changed: not made either, and said so that Review can go on from it (AccountMoved).
          * - No definite answer (GrantUnknown): it may have been made, so it stays, and that is said.
          * Runs where it is called from (the sheet's `grant` touches the screen).
          */
@@ -327,6 +349,8 @@ public enum ImageClean {
             } catch let unknown as GrantUnknown {
                 guard remove != nil else { throw unknown.reason }
                 throw MaybeShared(message: ImageClean.unknownWords(item.name))
+            } catch let changed as AccountChangedError {
+                throw AccountMoved(change: changed.change, copy: await leftBehind(), replaced: remove == nil ? Replaced(item: item, versionId: versionId) : nil)
             } catch {
                 throw await withdrawn(error)
             }
@@ -334,13 +358,16 @@ public enum ImageClean {
 
         /* The copy removed while it is still as it was made, and why it wasn't shared, with what to know of one that stays. */
         func withdrawn(_ error: any Error) async -> any Error {
-            let left: String
-            switch await remove?() {
-            case .changed?: left = ImageClean.keptWords(item.name)
-            case .left?: left = ImageClean.leftWords(item.name)
-            case .gone?, nil: return error
-            }
+            guard let left = await leftBehind() else { return error }
             return ImageConvertRefused([ErrorWords.say(error), left].compactMap { $0 }.joined(separator: " "))
+        }
+
+        private func leftBehind() async -> String? {
+            switch await remove?() {
+            case .changed?: ImageClean.keptWords(item.name)
+            case .left?: ImageClean.leftWords(item.name)
+            case .gone?, nil: nil
+            }
         }
     }
 
@@ -381,18 +408,24 @@ public enum ImageClean {
     /*
      * One share or link with the option on, whole: the photo and the family checked (`ready`), who it is for (`before`),
      * the cleaned copy or replacement made, then `grant` on it. Nothing after a refusal or a stop, and never the original.
+     * `replaced`: what an earlier try already replaced the original with, so nothing is cleaned or deleted again.
      */
-    public static nonisolated(nonsending) func act<Checked: Sendable>(vault: Vault, item: Opened, mode: Mode, cleaning: (Bool) -> Void = { _ in },
+    public static nonisolated(nonsending) func act<Checked: Sendable>(vault: Vault, item: Opened, mode: Mode, replaced: Replaced? = nil, cleaning: (Bool) -> Void = { _ in },
                                                             before: () async throws -> Checked,
                                                             grant: (Checked, Opened, String) async throws -> Void) async throws
         -> (item: Opened, checked: Checked, unlisted: FamilySharesUnlisted?) {
-        try await act(VaultCleanDrive(vault: vault), item: item, mode: mode, cleaning: cleaning, before: before, grant: grant)
+        try await act(VaultCleanDrive(vault: vault), item: item, mode: mode, replaced: replaced, cleaning: cleaning, before: before, grant: grant)
     }
 
-    static nonisolated(nonsending) func act<Checked: Sendable>(_ drive: some Drive, item: Opened, mode: Mode, cleaning: (Bool) -> Void = { _ in },
+    static nonisolated(nonsending) func act<Checked: Sendable>(_ drive: some Drive, item: Opened, mode: Mode, replaced: Replaced? = nil, cleaning: (Bool) -> Void = { _ in },
                                                      before: () async throws -> Checked,
                                                      grant: (Checked, Opened, String) async throws -> Void) async throws
         -> (item: Opened, checked: Checked, unlisted: FamilySharesUnlisted?) {
+        if let replaced {
+            let checked = try await before()
+            let unlisted = try await Cleaned(item: replaced.item, versionId: replaced.versionId, remove: nil).granting { try await grant(checked, $0, $1) }
+            return (replaced.item, checked, unlisted)
+        }
         let now = try await ready(drive, item: item)
         guard let startedFrom = now.node.currentVersion?.id else { throw ImageConvertRefused(toolFailedMessage()) }
         let checked = try await before()

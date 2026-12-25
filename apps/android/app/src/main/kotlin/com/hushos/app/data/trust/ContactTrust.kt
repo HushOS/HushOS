@@ -3,6 +3,7 @@ package com.hushos.app.data.trust
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.drive.ShareView
 import com.hushos.app.data.families.pending
+import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.GuardEntry
 import com.hushos.core.GuardState
@@ -394,6 +395,12 @@ fun Vault.addContact(email: String, writer: String? = null, firstSeen: String = 
     if (!contact.upgraded) throw ContactProblem.notUpgraded(contact.displayName)
     val added = GuardTurn.run { decidedAgain { addDecided(contact, firstSeen) } }
     return if (added is Added.Already) added.copy(trustChanged = memory.generation.get() != generation) else added
+}
+
+/* Somebody new added for a share of `item`: nobody is looked up or added for one its family doesn't allow this account. */
+fun Vault.addForShare(item: Opened, email: String, account: String? = null): Added {
+    shareableAsFamily(item)
+    return addContact(email, account = account)
 }
 
 private fun Vault.addDecided(contact: Contact, firstSeen: String): Added = when (val standing = stand(contact, act = true, follow = true)) {

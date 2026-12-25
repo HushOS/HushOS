@@ -116,6 +116,7 @@ import com.hushos.app.data.vault.tryAgain
 import com.hushos.app.data.vault.checkKept
 import com.hushos.app.data.vault.keptToCheck
 import com.hushos.app.data.drive.VersionListView
+import com.hushos.app.data.trust.addForShare
 import com.hushos.app.ui.account.SignupFlow
 import com.hushos.app.ui.NoticeQueue
 import com.hushos.app.ui.account.ApprovalInbox
@@ -3876,7 +3877,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun lookup(email: String): Result<Lookup> = act { it.lookup(email) }.onSuccess { if (it.trustChanged) trustMoved() }
 
     /* Add someone (6.2): no words. `writer`, from a mark: the account that wrote the item. */
-    suspend fun addContact(email: String, writer: String? = null, account: String? = null): Result<Added> = act { it.addContact(email, writer, account = account) }
+    suspend fun addContact(email: String, writer: String? = null): Result<Added> = act { it.addContact(email, writer) }
+        .onSuccess { if (it.trustChanged) trustMoved() }
+    suspend fun addForShare(item: Opened, email: String, account: String?): Result<Added> = act { it.addForShare(item, email, account) }
         .onSuccess { if (it.trustChanged) trustMoved() }
 
     suspend fun continueWith(change: AccountChange): Result<ContactPin> = act { it.continueWith(change) }.onSuccess { trustMoved() }
@@ -3929,6 +3932,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         ?.also { rows -> listed = listingOf(rows.mapNotNull { it.share }, rows.mapNotNull { it.link }) }
     suspend fun share(item: Opened, pin: ContactPin, role: String): Result<OwnedShare> = withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).share(item, pin, role) } }
         .also(::trustMovedBy).onSuccess { if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
+    /* A new role is the share sealed again with it. The server's answer decides: made though its note failed, it is made, and that is what is left to say (null: nothing). */
+    suspend fun changeRole(item: Opened, pin: ContactPin, role: String): Result<String?> =
+        share(item, pin, role).map<String?, OwnedShare> { null }.recoverCatching { if (it is com.hushos.app.data.vault.GrantUnrecorded) it.message else throw it }
     /* A share whose checks moved whom this phone trusts: judged again, also where it was made and only its note failed. */
     private fun trustMovedBy(outcome: Result<*>) {
         val made = outcome.getOrNull() ?: (outcome.exceptionOrNull() as? com.hushos.app.data.vault.GrantUnrecorded)?.granted
