@@ -217,10 +217,10 @@ public final class DriveAPI: Sendable {
         private var gone = false
         var went: Bool { lock.withLock { gone } }
         func go() { lock.withLock { gone = true } }
-        /* It was refused by something other than the server (`isOwnRefusal`), so nobody knows what became of it. */
-        private var doubted = false
-        var inDoubt: Bool { lock.withLock { doubted } }
-        func doubt() { lock.withLock { doubted = true } }
+        /* The server itself said no to it (`isItsOwn`). After any other answer nobody knows what became of it. */
+        private var no = false
+        var refused: Bool { lock.withLock { no } }
+        func refuse() { lock.withLock { no = true } }
     }
 
     /* Sent in the same turn as the last look at the task's cancel, and deaf to it from then on. */
@@ -277,6 +277,11 @@ public final class DriveAPI: Sendable {
         return code == "not-found" || (code == "forbidden" && status != 404)
     }
 
+    /* The same of any status: the server's refusals each come with a code and its words. */
+    private static func isItsOwn(_ status: Int, _ body: [String: Any]?) -> Bool {
+        [403, 404, 410, 501].contains(status) ? isOwnRefusal(status, body) : body?["code"] is String && body?["message"] is String
+    }
+
     /* A 426's body: whether the app is too old for the server altogether (AppUpdate). Over with the session, which then says nothing. */
     func heardTooOld(_ body: Data) async { await AppUpdate.heard(body, session.origin, asking: answer) }
 
@@ -296,7 +301,7 @@ public final class DriveAPI: Sendable {
         guard (200 ..< 300).contains(status) else {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = body?["message"] as? String
-            if let sent, [403, 404, 410].contains(status), !DriveAPI.isOwnRefusal(status, body) { sent.doubt() }
+            if let sent, DriveAPI.isItsOwn(status, body) { sent.refuse() }
             // Only this server says `ended`.
             if status == 404, request.httpMethod == "DELETE", body?["code"] as? String == "ended" { throw GrantEnded() }
             // `certain`: a no takes something away here (the drive's rows, a kept copy), so only the server's own is one.
@@ -734,7 +739,8 @@ public final class DriveAPI: Sendable {
               let (status, data) = try? await send(request) else { return .unknown }
         if certain, status == 403 || status == 404, !Self.isOwnRefusal(status, try? JSONSerialization.jsonObject(with: data) as? [String: Any]) { return .unknown }
         switch status {
-        case 200 ..< 300: return .aborted
+        // Only in the server's own words: a sign-in page in front of it answers 200 too.
+        case 200 ..< 300: return (try? JSONDecoder().decode(UploadAborted.self, from: data))?.aborted == true ? .aborted : .unknown
         case 404: return .gone
         // A session the server no longer knows says nothing of the upload: no answer, asked again.
         case 401: return .unknown

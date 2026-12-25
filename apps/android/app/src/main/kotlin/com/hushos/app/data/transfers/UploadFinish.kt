@@ -41,6 +41,9 @@ object UploadFinish {
     fun definite(error: Throwable): Boolean = error is RefusedHere || error is GuardLate || error is NotFound ||
         (error is ApiError && !error.held && error.status in 400..499 && error.status != 408 && error.status != 429)
 
+    /* A `definite` one known to be the server's own word (its code), or this device's: a page in front of the server answers with the same statuses. */
+    fun refused(error: Throwable): Boolean = definite(error) && !(error is NotFound && !error.said) && !(error is ApiError && error.code == null)
+
     /*
      * `sleep`: how a retry waits (Resumable.pause, which a test failing the network on purpose sets to not wait). `heldFor`: how
      * long a manager's pause is waited out, the parts already up, before it is thrown on; 0 where nobody can be kept waiting.

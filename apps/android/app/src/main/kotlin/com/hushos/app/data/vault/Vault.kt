@@ -4597,22 +4597,23 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // Each send after the first is asked of the run again: one that stopped during a retry's pause sends nothing more (the
         // first send may have landed, so nothing is aborted blind either: UploadFinish throws such a refusal on).
         var sends = 0
-        // One got no answer: it may have landed, whatever a later one is told.
-        var unanswered = false
+        // One wasn't answered by the server itself: it may have landed, whatever a later one is told.
+        var inDoubt = false
         var node = try {
             UploadFinish.complete({
                 if (sends++ > 0) onCompleting(begun.uploadId)
                 try {
                     refusedHere { api.completeUpload(begun.uploadId, ws, etags, landingName?.sent) }
                 } catch (error: Exception) {
-                    if (UploadFinish.unknown(error)) unanswered = true
+                    if (!UploadFinish.refused(error)) inDoubt = true
                     throw error
                 }
             }, {
                 val said = api.abortUpload(begun.uploadId, ws, afterTheEnd = true)
                 Reservations.aborted(context, begun.uploadId, said)
-                // A refusal that isn't the server's own (a page in front of it) may come after it landed, which the abort then says.
-                if (said == Reservations.Abort.RELEASED || !unanswered && said != Reservations.Abort.COMPLETED) neverLands()
+                // Its note goes only where it can't land: the server says that it let go of the upload, or each one was refused by
+                // the server itself, or here, and it has no such upload. One that landed, is finishing or can't be asked about keeps it.
+                if (said == Reservations.Abort.RELEASED || !inDoubt && said == Reservations.Abort.GONE) neverLands()
             },
                 // A queued job and a move have a row that says they are on their way: they wait a manager's pause out.
                 heldFor = if (job.isNotEmpty() || moved) UploadFinish.HELD_WAIT_MS else 0)

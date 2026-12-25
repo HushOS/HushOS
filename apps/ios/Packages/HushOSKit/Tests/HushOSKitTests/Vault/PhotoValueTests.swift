@@ -510,21 +510,24 @@ extension OnFakeDrive {
 
     /*
      * The phone's database didn't open, and a save lands without this phone hearing so: no answer, a page in front of the
-     * server that answers it (or its abort too), or a no while the abort says that it landed. Fails if the note is dropped
-     * then, or later because the row here is still the one from before.
+     * server that answers it and its abort (with a 404, a 400, or a 200 for the abort), or a no while the abort says that it
+     * landed or is finishing. Fails if the note is dropped then, or later because the row here is still the one from before.
      */
-    @Test(arguments: ["no answer", "a page", "only pages", "a no"]) func aSaveThatLandedUnheardIsStillPaid(answer: String) async throws {
+    @Test(arguments: ["no answer", "404 409", "404 404", "404 200", "400 404", "no 409", "no finishing"]) func aSaveThatLandedUnheardIsStillPaid(answer: String) async throws {
         let (server, vault, photo) = try await keeping()
         let url = try #require(await vault.mirrorFile)
         await vault.mirrorDidNotOpen { Mirror(url: url) }
         await vault.forgetSigners()
         let turned = try Data(contentsOf: Self.photo) + Data([0])
         server.intercept = { method, path, body in
-            if path.last == "abort", answer == "only pages" { return (404, [String: Any]()) }
+            if path.last == "abort" {
+                if answer == "no finishing" { return (409, ["code": "conflict", "message": "This upload is finishing.", "data": ["upload": "completing"]]) }
+                return answer.hasSuffix("409") ? nil : (answer.hasSuffix("200") ? 200 : 404, [String: Any]())
+            }
             guard path.last == "complete" else { return nil }
             #expect(try server.answerLater(method, parts: path, body: JSONSerialization.data(withJSONObject: body)).0 == 200)
             if answer == "no answer" { throw URLError(.networkConnectionLost) }
-            return answer == "a no" ? (403, ["code": "forbidden", "message": "You can only view this."]) : (404, [String: Any]())
+            return answer.hasPrefix("no ") ? (403, ["code": "forbidden", "message": "You can only view this."]) : (answer.hasPrefix("400") ? 400 : 404, [String: Any]())
         }
         await #expect(throws: DriveAPIError.self) {
             _ = try await vault.uploadResult(turned, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, startedFrom: photo.node.currentVersion?.id, signing: (.own, .own))
@@ -544,6 +547,32 @@ extension OnFakeDrive {
         _ = try await vault.sync()
         #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(turned))
         #expect(await vault.owedPhotos().isEmpty)
+    }
+
+    /*
+     * A save the server refuses, its note written. Fails if the upload is let go of more than once, or if a save run isn't told
+     * that nobody knows whether it was. The note goes with the server's word, also where this person may no longer ask.
+     */
+    @Test(arguments: [200, 403, 503]) func aRefusedSaveLetsGoOfItsUploadOnce(abort: Int) async throws {
+        let (server, vault, photo) = try await keeping()
+        await vault.forgetSigners()
+        nonisolated(unsafe) var aborts = 0
+        server.intercept = { _, path, _ in
+            if path.last == "abort" {
+                aborts += 1
+                return abort == 200 ? nil : (abort, abort == 403 ? ["code": "forbidden", "message": "You can only view this."] : ["message": "Down."])
+            }
+            return path.last == "complete" ? (409, ["code": "stale", "message": "This item changed. Refresh and try again."]) : nil
+        }
+        let bytes = try Data(contentsOf: Self.photo) + Data([0])
+        do {
+            _ = try await vault.uploadResult(bytes, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, startedFrom: photo.node.currentVersion?.id, signing: (.own, .own))
+            Issue.record("a refused save landed")
+        } catch let rekeyed as SaveRekeyed {
+            #expect((rekeyed.unreleased == nil) == (abort != 503))
+        }
+        #expect(aborts == 1)
+        #expect(await vault.owedPhotos().isEmpty == (abort != 503))
     }
 
     /* Another session has taken this one's place, and the phone's database didn't open. Fails if a sync still asks the server anything. */

@@ -1147,8 +1147,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
      */
     fun abortUpload(uploadId: String, workspaceId: String, afterTheEnd: Boolean = false): Reservations.Abort = try {
         val from = if (afterTheEnd) DriveApi(session) else this
-        againOnce { from.send("/uploads/$uploadId/abort", JSONObject().put("workspaceId", workspaceId)) }
-        Reservations.Abort.RELEASED
+        val answer = againOnce { from.send("/uploads/$uploadId/abort", JSONObject().put("workspaceId", workspaceId)) }
+        // Only in the server's own words: something in front of it answers 200 too.
+        if (answer.optBoolean("aborted")) Reservations.Abort.RELEASED else Reservations.Abort.PENDING
     } catch (_: NotFound) {
         Reservations.Abort.GONE
     } catch (error: ApiError) {

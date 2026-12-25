@@ -1987,7 +1987,7 @@ final class FamilyServer: @unchecked Sendable {
                 return (200, ["status": "complete", "node": json(landed)])
             }
         case ("POST", let rest) where rest.count == 3 && rest[0] == "uploads" && rest[2] == "abort":
-            return (200, ["status": "aborted"])
+            return (200, ["aborted": true])
         case ("GET", ["thumbnails"]):
             // Where each version's object is: its thumbnail trailer is read from the tail of it.
             let ids = (query.first { $0.name == "versions" }?.value ?? "").split(separator: ",").map(String.init)
