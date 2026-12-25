@@ -431,6 +431,8 @@ extension Vault {
     public func share(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws -> SharedWith {
         var to = grantee
         return try await asShown(item, unexplained: {
+            // As the family stands now: nobody is looked up for a share it no longer allows.
+            try await requireMayShare(item)
             let now = try await checked(to.contact.userId, email: to.contact.email)
             let moved = now.keys.kemPublicKey != to.keys.kemPublicKey
             to = CheckedGrantee(contact: now.contact, keys: now.keys, trustChanged: to.trustChanged || now.trustChanged)
@@ -458,10 +460,10 @@ extension Vault {
 
     /*
      * A share or a link of `item` as it was shown. The server refuses one that names a row it has moved past (`changeSeq`).
-     * The item is then listed again, and sent again only while its name and contents are still the ones shown: someone else
-     * sharing it, or a key change, moves the number too. A refusal that listing it again doesn't explain is the answer, unless
-     * `unexplained` (never asked about an item that isn't as it was shown) finds what else to send, which counts as one of the
-     * three.
+     * The item is then listed again, and sent again only while it opens from that listing, never from the row held before (it
+     * may have left the folder since), with its name and contents still the ones shown: someone else sharing it, or a key
+     * change, moves the number too. A refusal that listing it again doesn't explain is the answer, unless `unexplained` (never
+     * asked about an item that isn't as it was shown) finds what else to send, which counts as one of the three.
      */
     func asShown<T>(_ item: Opened, unexplained: () async throws -> Bool = { false }, _ send: (Opened) async throws -> T) async throws -> T {
         var now = item
@@ -470,8 +472,7 @@ extension Vault {
             do { return try await send(now) } catch let refused as DriveAPIError {
                 guard case .stale = refused, again > 0 else { throw refused }
                 again -= 1
-                try await lookAgain([item.node.parentId ?? item.id], changedIn: item.node.workspaceId)
-                guard let found = trustedRow(item.ref), found.name == item.name, found.node.currentVersion?.id == item.node.currentVersion?.id
+                guard let found = try await listedNow(item), found.name == item.name, found.node.currentVersion?.id == item.node.currentVersion?.id
                 else { throw refused }
                 if found.node.changeSeq == now.node.changeSeq, found.node.keyEpoch == now.node.keyEpoch {
                     guard try await unexplained() else { throw refused }
