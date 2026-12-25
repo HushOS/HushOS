@@ -3,7 +3,7 @@ import QuickLook
 import SwiftUI
 
 /*
- * Opening a file (DESIGN.md): images, PDFs, Markdown, text and tables are drawn by the app, and
+ * Opening a file (DESIGN.md): images, videos, PDFs, Markdown, text and tables are drawn by the app, and
  * Apple's QuickLook, which previews more kinds than we could, shows the rest, with HushOS around
  * it. The header has Done, the name, Edit where it applies, Share and More (the same item menu as a
  * long-press); the foot says who can open it, with Send a copy. Swipe across, or tap the left or right edge (not over a zip or a table), for the previous or next file. An earlier version
@@ -31,6 +31,10 @@ struct FileViewer: View {
     /* Why, in words: the server's own reason when it answered. */
     @State private var failure = ""
     @State private var attempt = 0
+    /* The player of the video that came down (VideoPlayer.swift), and where on the window a picture has its place. */
+    @State private var video: VideoPlaying?
+    @State private var videoHere = VideoHere()
+    @State private var between = CGRect.zero
     @State private var action: NodeAction?
     /* The text editor over the file on screen (TextEditorScreen). */
     @State private var editing: Opened?
@@ -101,6 +105,8 @@ struct FileViewer: View {
             page
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { toolbar }
+                .toolbarVisibility(barsShown ? .automatic : .hidden, for: .navigationBar, .bottomBar)
+                .persistentSystemOverlays(barsShown ? .automatic : .hidden)
         }
         // A mark's check started in the viewer is the viewer's to show (the mark leaves once the writer is added).
         .contactHost(.viewer, store: store)
@@ -181,6 +187,7 @@ struct FileViewer: View {
             // Nothing of the file that is open is said of one slid past; what it says keeps its height, or the picture would jump.
             FileVerdict(item: current, version: version, namedBelow: received?.share.granter.id)
                 .opacity(passing == nil ? 1 : 0).accessibilityHidden(passing != nil)
+                .modifier(WithVideo(shown: barsShown, tapped: { playing?.change { $0.tapped() } }))
             ZStack {
                 ZStack {
                     content
@@ -197,10 +204,24 @@ struct FileViewer: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = max(1, $0) }
+            // Not while a video plays alone on the screen: it comes back to where it stood.
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { if barsShown { between = $0 } }
+            // Beside a few words too.
+            .contentShape(Rectangle())
             // A swipe across goes to the previous or next file, as the strips do (ViewerSwipe: a quarter of the width or a flick).
             .gesture(SwipeAcross(rule: swipeRule))
-            previews
-            if version != nil { versionFoot }
+            VStack(spacing: 0) {
+                if let playing, playing.length > 0 { VideoBar(video: playing) } else if hasBar { Color.clear.frame(height: VideoBar.height) }
+                previews
+                if version != nil { versionFoot }
+            }
+            .modifier(WithVideo(shown: barsShown, tapped: { playing?.change { $0.tapped() } }))
+        }
+        .background {
+            if let playing {
+                VideoPicture(video: playing, standing: between, zoomed: { zoomed = $0 }) { if let key = drawnHere?.key, pictured != key { pictured = key } }
+                    .offset(x: dragX).ignoresSafeArea()
+            }
         }
         // Under the keyboard too: an archive's password field shrinks the page while the keyboard is up, and as it goes
         // the space it leaves showed the cover's own white until the page grew back (the band under the password card).
@@ -234,7 +255,8 @@ struct FileViewer: View {
         // Keyed on the session's vault too: a new session (the same account signed in again from Files) cancels a copy
         // under way, and the copy starts again under the new one rather than waiting on a cancelled one.
         .task(id: "\(current.pageKey)-\(attempt)-\(ObjectIdentifier(store.vault).hashValue)") {
-            (url, pictured) = (nil, nil)
+            // What is drawn next is as large as it is, whatever this one was zoomed to.
+            (url, pictured, zoomed) = (nil, nil, false)
             if isArchive { return }
             // Paged past before it came down: the next page's task is the one that counts. A newer version the vault learned
             // comes down instead, and the viewer shows that row.
@@ -244,8 +266,7 @@ struct FileViewer: View {
                 var kind = ViewerDrawing.kind(name: current.name, mime: current.metadata.mime)
                 if kind == .image, await Task.detached(operation: { ViewerDrawing.animated(at: copy) }).value { kind = nil }
                 try Task.checkCancellation()
-                fetched = (sniffKey(current), kind)
-                url = copy
+                (fetched, url) = ((sniffKey(current), kind), copy)
             } catch {
                 guard let words = ErrorWords.say(error, otherwise: "Try again.") else { return }
                 (failure, failed) = (words, true)
@@ -281,15 +302,21 @@ struct FileViewer: View {
         .onChange(of: received == nil ? nil : current.ref, initial: true) { _, shared in store.sharedOnScreen = shared }
         .onAppear {
             store.viewerOpen = true
+            // Covered by a whole screen and back: its player ended with onDisappear.
+            showVideo(videoPage)
             if timeline != nil { store.photos.pictures.cameToRow = { came += 1 } }
         }
         .onDisappear {
             (store.sharedOnScreen, store.viewerOpen) = (nil, false)
+            showVideo(.init(copy: url, video: false, shown: false))
             if timeline != nil {
                 store.photos.pictures.cameToRow = nil
                 store.photos.pictures.hide(for: smalls)
             }
         }
+        // Left, slid past or let go of: its sound ends with it. One this iPhone can't play says so.
+        .onChange(of: videoPage) { _, page in showVideo(page) }
+        .onChange(of: playing?.failed) { _, failed in if failed == true, let key = drawnHere?.key { unreadable = key } }
         // Drawn, not only fetched: the row's pictures never come before it.
         .onChange(of: passing == nil && !waiting && (url != nil || failed || isArchive), initial: true) { _, there in if there { begun = true } }
         .onChange(of: store.photos.now.map { ObjectIdentifier($0.timeline) }, initial: true) { _, _ in follow(store.photos.now) }
@@ -327,7 +354,35 @@ struct FileViewer: View {
     private var waiting: Bool {
         if passing != nil || isArchive || (failed && url == nil) { return false }
         guard let url else { return true }
-        return !asDocument(url) && drawnHere.map { $0.kind == .image && pictured != $0.key } ?? false
+        return !asDocument(url) && drawnHere.map { [.image, .video].contains($0.kind) && pictured != $0.key } ?? false
+    }
+
+    /* The video on screen, once its copy is there. */
+    private var playing: VideoPlaying? {
+        guard passing == nil, let video, !video.stopped, video.url == url, drawnHere?.kind == .video else { return nil }
+        return video
+    }
+
+    /* The header, the row and the foot, which go while a video plays (VideoControls). */
+    private var barsShown: Bool { playing?.controls.shown ?? true }
+
+    /* A video's controls have their place before it is there, or its picture would move as they come. */
+    private var hasBar: Bool {
+        if let passing { return small(passing).video }
+        return ItemKind.of(current) == .video && !failed && unreadable != sniffKey(current)
+    }
+
+    private var videoPage: VideoHere.Page { .init(copy: url, video: drawnHere?.kind == .video, shown: passing == nil) }
+
+    private func showVideo(_ page: VideoHere.Page) {
+        let next = videoHere.next(page, at: video?.at ?? 0)
+        guard next != .stays else { return }
+        video?.stop()
+        zoomed = false
+        guard case .comes(let copy, let at) = next else { return }
+        let made = VideoPlaying(url: copy, mime: current.metadata.mime, at: at, as: video)
+        (video, pictured) = (made, nil)
+        Task { await made.load() }
     }
 
     /*
@@ -340,8 +395,11 @@ struct FileViewer: View {
     }
 
     private var standInPicture: UIImage? {
-        if timeline != nil, let picture = small(index).picture { return picture }
-        return store.thumbnailData(for: current).flatMap(UIImage.init(data:))
+        // The timeline may still have the picture of the version before.
+        if let photo = timeline?.photo(index), photo.versionId.lowercased() == current.node.currentVersion?.id.lowercased(), let picture = small(index).picture { return picture }
+        if let data = store.thumbnailData(for: current) { return UIImage(data: data) }
+        if timeline != nil, current.hasPicture { DispatchQueue.main.async { store.thumbnail(for: current) } }
+        return nil
     }
 
     /* What stands in while it waits: a picture's thumbnail where the picture will be, its progress after a moment; else the file's mark. */
@@ -377,10 +435,17 @@ struct FileViewer: View {
                 // Drawn here, not by QuickLook (in another process, where a swipe never reaches the app): PagedContent.swift.
                 // A failure is held for the file and version this copy is of, never whatever is on screen when it lands.
                 ZoomableImageView(url: url, name: current.name, zoomed: { zoomed = $0 }, drawn: { if pictured != key { pictured = key } }, failed: { unreadable = key })
+            } else if let (key, kind) = drawnHere, kind == .video {
+                if let playing { VideoStage(video: playing, name: current.name, drawn: pictured == key).id(ObjectIdentifier(playing)) }
             } else if let (key, kind) = drawnHere, kind == .pdf {
                 PDFPagesView(url: url, failed: { unreadable = key })
             } else if let (key, kind) = drawnHere, kind == .text {
                 TextReader(url: url, name: current.name, mime: current.metadata.mime, table: { gridOf = key }, failed: { unreadable = key })
+            } else if ItemKind.of(current) == .video, unreadable == sniffKey(current) {
+                EmptyStateView(title: "This video can’t be played") {
+                    // What it hands on is the file as it is now.
+                    if version == nil { Button("Open in another app") { OpenIn.present(current, store: store) }.buttonStyle(PrimaryCapsuleStyle()) }
+                }
             } else {
                 QuickLookView(url: url).ignoresSafeArea(edges: .horizontal)
             }
@@ -572,7 +637,7 @@ struct FileViewer: View {
     }
 
     private var swipeRule: SwipeRule {
-        SwipeRule(files: count, version: version != nil, archive: passing == nil && isArchive, moved: { dragX = $0 }, lifted: swiped, cancelled: settle)
+        SwipeRule(files: zoomed ? 1 : count, version: version != nil, archive: passing == nil && isArchive, moved: { dragX = $0 }, lifted: swiped, cancelled: settle)
     }
 
     /* A swipe lifted: on to the file it went towards, coming in from where the finger left this one, or back in place. */
@@ -609,7 +674,16 @@ struct FileViewer: View {
         Task {
             let item = await row(of: next, in: timeline)
             guard passing == next else { return }
-            if let item { (current, stands, url, pictured, failed, familyWho) = (item, next, nil, nil, false, nil) }
+            if let item {
+                let same = item.pageKey == current.pageKey
+                if same, item.node.currentVersion?.id == current.node.currentVersion?.id {
+                    // Back on the one that is open: its copy stays, since nothing would fetch it again.
+                    (current, stands) = (item, next)
+                } else {
+                    (current, stands, url, pictured, failed, familyWho) = (item, next, nil, nil, false, nil)
+                    if same { attempt += 1 }
+                }
+            }
             passing = nil
         }
     }

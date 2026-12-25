@@ -10,12 +10,13 @@ import Testing
  * one file keeps another from being drawn, or if an animated GIF is drawn as its first frame.
  */
 @Suite struct ViewerDrawingTests {
-    @Test func imagesAndPdfsAreDrawnHereTheRestIsQuickLooks() {
+    @Test func imagesPdfsAndVideosAreDrawnHereTheRestIsQuickLooks() {
         #expect(ViewerDrawing.kind(name: "belem.jpg", mime: nil) == .image)
         #expect(ViewerDrawing.kind(name: "scan", mime: "application/pdf") == .pdf)
         #expect(ViewerDrawing.kind(name: "Report.PDF", mime: nil) == .pdf)
         #expect(ViewerDrawing.kind(name: "memo.docx", mime: nil) == nil)
-        #expect(ViewerDrawing.kind(name: "clip.mov", mime: nil) == nil)
+        #expect(ViewerDrawing.kind(name: "clip.mov", mime: nil) == .video)
+        #expect(ViewerDrawing.kind(name: "memo.m4a", mime: nil) == nil)
     }
 
     @Test func theCopyOfTheFileBeforeIsNeverDrawnForThisOne() {
