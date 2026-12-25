@@ -1,0 +1,19 @@
+crates/hushos-core/src/account/identity_v3.rs
+  s_042001c40194c3::t_58a2a448c4d7a1 94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "74caba1f4f6c040f85d7e357582f5cca27b52073",
+  "prompts": {},
+  "sessions": {
+    "s_042001c40194c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2af7b-1699-71d0-b1d0-2668f0a91d66",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
