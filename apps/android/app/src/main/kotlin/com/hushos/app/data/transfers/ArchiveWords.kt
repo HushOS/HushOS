@@ -33,6 +33,8 @@ object ArchiveWords {
     const val DOWNLOADED = "Downloaded."
     /* A read underneath that failed (the store, the network), the kept copy, and a destination that refused a piece. */
     const val UNREADABLE = "Couldn’t read this archive. Check your connection, then try again."
+    const val VIDEO_UNREADABLE = "Couldn’t read this video. Check your connection, then try again."
+    const val CANT_PLAY = "This video can’t be played"
     const val KEPT_UNREADABLE = "Couldn’t read the copy kept on this phone."
     const val NOT_SAVED = "Couldn’t save it there. Check there’s room, then try again."
 

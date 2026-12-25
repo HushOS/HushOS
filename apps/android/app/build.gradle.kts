@@ -207,6 +207,8 @@ dependencies {
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
+    // Plays a video from the bytes the app opens (VideoPlaying). Its own screen parts are left out: the controls are ours.
+    implementation(libs.androidx.media3.exoplayer)
     // Scan document: Google's scanner, run by Play services on the phone (edges, cleanup, pages), handing back a PDF.
     implementation(libs.mlkit.document.scanner)
     // Phone notifications: FCM data messages only, set up from BuildConfig (PushTokens), no Google Services plugin.

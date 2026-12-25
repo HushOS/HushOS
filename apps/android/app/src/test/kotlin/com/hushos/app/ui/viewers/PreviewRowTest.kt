@@ -32,9 +32,10 @@ class PreviewRowTest {
     }
 
     @Test
-    fun aVideoIsBesideThePhotosButTappedItOpensAsBefore() {
+    fun aVideoOpensBesideThePhotos() {
         assertEquals(listOf("a.jpg", "clip.mp4", "lease.pdf", "b.jpg", "notes.txt", "c.heic"), ViewerPages.of(listed[0], listed)!!.pages.map { it.name })
-        assertNull(ViewerPages.of(listed[1], listed))
+        val tapped = ViewerPages.of(listed[1], listed)!!
+        assertEquals("clip.mp4", tapped.pages[tapped.start].name)
     }
 
     @Test
@@ -54,6 +55,27 @@ class PreviewRowTest {
         assertFalse("not under a finger", now.giveWay(timeline(), moving = true))
         assertTrue(now.giveWay(timeline(), moving = false))
         assertTrue("a list's file that is gone leaves at once", files.giveWay(ListedFiles(listed.drop(1)), moving = true))
+    }
+
+    /* A timeline of these photos, which the index still has. */
+    private fun timelineOf(vararg ids: String): PhotosNow = PhotosNow(true, object : com.hushos.core.PhotoTimeline(com.hushos.core.NoHandle) {
+        override fun count() = ids.size.toUInt()
+        override fun indexOf(id: String) = ids.indexOf(id).takeIf { it >= 0 }?.toUInt()
+        override fun photos(first: UInt, count: UInt) = ids.drop(first.toInt()).take(count.toInt()).map { com.hushos.core.Photo(0u, it, "$it-1", false, null, true, 0, true) }
+    }, emptyList())
+
+    /* Fails if a photo in the Trash stays on the screen until the timeline is drawn without it, or another is shown by a wrong name. */
+    @Test
+    fun aPhotoThatIsGoneLeavesTheTimelineAtOnce() {
+        val all = timelineOf("a", "b", "c", "d", "e")
+        val before = TimelineFiles(all, "WS")
+        val now = TimelineFiles(all, "WS", setOf("d", "b", "elsewhere"))
+        assertEquals(listOf("ws/a", "ws/c", "ws/e"), (0 until now.size).map(now::key))
+        assertEquals(listOf(0, -1, 1, -1, 2), (0 until before.size).map { now.find(before.key(it)) })
+        assertEquals(3, now.pictures)
+        assertNull(now.photo(3))
+        assertEquals("the one after it has its place", "ws/c", now.key(before.follow(now, 1)))
+        assertEquals("ws/e", now.key(before.follow(now, 3)))
     }
 
     /* One that has left the timeline since it was tapped: fails if the newest photo opens in its place. */

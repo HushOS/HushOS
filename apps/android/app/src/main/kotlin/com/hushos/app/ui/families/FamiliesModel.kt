@@ -133,7 +133,9 @@ class FamilyFolders {
         return ids
     }
 
-    fun isFamilyFolder(folderId: String, workspaceOf: (String) -> String?) = groupOf(folderId, workspaceOf) != null
+    /* `opened`: the drive it was opened in, where that is known. A share's folder may have the id of a family's. */
+    fun isFamilyFolder(folderId: String, opened: String? = null, workspaceOf: (String) -> String?) = groupOf(folderId, workspaceOf) != null &&
+        (opened == null || groupOfWorkspace(opened) != null || (workspaceOfFolder(folderId) ?: workspaceOf(folderId))?.equals(opened, ignoreCase = true) != false)
 
     /*
      * Every row of a family whose copies a wipe removes: what is listed now and every node the session opened of the
@@ -1378,7 +1380,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     private fun workspaceOf(id: String): String? = folders.workspaceOfFolder(id) ?: model.currentVault?.familyNodes?.get(id)
 
     fun groupOfFolder(folderId: String): String? = folders.groupOf(folderId, ::workspaceOf)
-    fun isFamilyFolder(folderId: String): Boolean = folders.isFamilyFolder(folderId, ::workspaceOf)
+    fun isFamilyFolder(folderId: String, opened: String? = null): Boolean = folders.isFamilyFolder(folderId, opened, ::workspaceOf)
 
     /* Whether a write's answer (`item`, into `folderId`) may be drawn: never into a family this phone no longer admits (removed, refused). */
     fun drawsAnswer(folderId: String, item: Opened): Boolean {

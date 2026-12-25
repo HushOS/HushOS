@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.hushos.app.data.drive.ItemKind
+import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
@@ -184,15 +185,32 @@ class PreviewSlide(private val pager: PagerState, private val scope: CoroutineSc
 /* A file's small picture, as its list has it. `none`: there is none, so it has its kind's mark. */
 class SmallPicture(val picture: ImageBitmap?, val none: Boolean, val video: Boolean)
 
+/* `row`: the photo as it is opened now, of which the timeline may still have the version before. */
 @Composable
-fun smallPicture(model: DriveViewModel, state: DriveState, files: ViewerFiles, at: Int): SmallPicture? = when (files) {
-    is TimelineFiles -> files.now.photo(at)?.let { photo -> model.photos.pictures.slot(photo).let { SmallPicture(it.picture, it.none, photo.video) } }
-    is ListedFiles -> files.rows.getOrNull(at)?.let { item ->
-        if (item.hasPicture) LaunchedEffect(thumbnailKey(item)) { model.thumbnail(item) }
-        val bytes = state.thumbnails[thumbnailKey(item)]
-        val picture by produceState<ImageBitmap?>(null, bytes) { value = bytes?.let { withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } } }
-        SmallPicture(picture, bytes == null && !item.hasPicture, ItemKind.file(item.name, item.metadata.mime) == ItemKind.VIDEO)
+fun smallPicture(model: DriveViewModel, state: DriveState, files: ViewerFiles, at: Int, row: Opened? = null): SmallPicture? = when (files) {
+    is TimelineFiles -> files.photo(at)?.let { photo ->
+        if (row != null && !photo.versionId.equals(row.node.currentVersion?.id, ignoreCase = true)) rowPicture(model, state, row)
+        else model.photos.pictures.slot(photo).let { SmallPicture(it.picture, it.none, photo.video) }
     }
+    is ListedFiles -> files.rows.getOrNull(at)?.let { rowPicture(model, state, it) }
+}
+
+@Composable
+private fun rowPicture(model: DriveViewModel, state: DriveState, item: Opened): SmallPicture {
+    if (item.hasPicture) LaunchedEffect(thumbnailKey(item)) { model.thumbnail(item) }
+    val bytes = state.thumbnails[thumbnailKey(item)]
+    val picture by produceState<ImageBitmap?>(null, bytes) { value = bytes?.let { withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } } }
+    return SmallPicture(picture, bytes == null && !item.hasPicture, ItemKind.file(item.name, item.metadata.mime) == ItemKind.VIDEO)
+}
+
+/* The timeline's small pictures around `middle` are fetched while this is there: by the row, or by the viewer where the row isn't shown. */
+@Composable
+fun TimelinePictures(model: DriveViewModel, files: TimelineFiles, shown: IntRange, middle: Int) {
+    LaunchedEffect(files, shown) {
+        val beside = (shown.last + 1..shown.last + shown.count() / 2) + (shown.first - shown.count() / 2 until shown.first).reversed()
+        model.photos.pictures.show(shown.sortedBy { abs(it - middle) }.mapNotNull(files::photo), beside.mapNotNull(files::photo))
+    }
+    DisposableEffect(Unit) { onDispose { model.photos.pictures.hide() } }
 }
 
 /*
@@ -207,11 +225,7 @@ fun PreviewRow(model: DriveViewModel, state: DriveState, files: ViewerFiles, sli
     val now by rememberUpdatedState(files)
     val middle by remember { derivedStateOf { slide.at(now).roundToInt() } }
     val shown = places.reach(width).let { max(0, middle - it)..min(files.pictures - 1, middle + it) }
-    if (files is TimelineFiles) LaunchedEffect(files, shown) {
-        val beside = (shown.last + 1..shown.last + shown.count() / 2) + (shown.first - shown.count() / 2 until shown.first).reversed()
-        model.photos.pictures.show(shown.sortedBy { abs(it - middle) }.mapNotNull(files.now::photo), beside.mapNotNull(files.now::photo))
-    }
-    DisposableEffect(Unit) { onDispose { model.photos.pictures.hide() } }
+    if (files is TimelineFiles) TimelinePictures(model, files, shown, middle)
     Layout(
         {
             for (picture in shown) {

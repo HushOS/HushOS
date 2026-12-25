@@ -51,6 +51,7 @@ import com.hushos.app.data.drive.saveFromLink
 import com.hushos.app.data.drive.owedNow
 import com.hushos.app.data.drive.redrawn
 import com.hushos.app.data.transfers.openArchive
+import com.hushos.app.data.transfers.streamed
 import com.hushos.app.data.transfers.toolReader
 import com.hushos.app.data.account.BillingSummary
 import com.hushos.app.data.account.StorageAllowance
@@ -2691,7 +2692,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* `opened`: the drive of the folder on the screen that asks. Without it, it is the one `folderId` is drawn from. */
     fun refresh(folderId: String, pulled: Boolean = false, opened: String? = null) = viewModelScope.launch {
         // A family folder is listed through its family (FamiliesModel), never as a folder of this drive.
-        if (families.isFamilyFolder(folderId) && (opened == null || !state.value.isOwn(opened))) {
+        if (families.isFamilyFolder(folderId, opened) && (opened == null || !state.value.isOwn(opened))) {
             // One session for the pull and the listing: an account switch between them lists nothing for the next one.
             val session = families.begin() ?: return@launch
             if (pulled) families.refreshFamilies(force = true, session = session)
@@ -2710,7 +2711,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         deviceFolders?.await()
         val heldSince = DriveState.stamp()
         val held = if (ownGone()) null else quietly { it.listFromDevice(folderId) }
-        if (held != null && vault === from) _state.update { s -> (if (s.isOf(folderId, held.drive)) s.with(folderId, held, heldSince) else s).let { if (pulled) it else it.copy(loading = it.loading - folderId) } }
+        // It holds the own drive alone: for a folder of another it says nothing, and that one still loads.
+        if (held != null && vault === from) _state.update { s -> if (!s.isOf(folderId, held.drive)) s else s.with(folderId, held, heldSince).let { if (pulled) it else it.copy(loading = it.loading - folderId) } }
         sync()
         // A pull also looks at kept folders now, shared ones included, rather than at the next tick.
         if (pulled) refreshKeptFolders(withShares = true)
@@ -4899,6 +4901,39 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
         viewerMarks.add(viewing.token to mark)
         return bytes
+    }
+
+    /*
+     * A video of the viewer's, read as it is played: from the copy kept here while it is admitted, as a picture's bytes are, or
+     * from the store. The caller closes it.
+     */
+    suspend fun viewerVideo(asked: Opened, viewing: com.hushos.app.ui.viewers.Viewing): com.hushos.app.data.transfers.SealedVideo {
+        val opening = vault ?: throw kotlin.coroutines.cancellation.CancellationException("Signed out.")
+        val ws = asked.node.workspaceId.takeIf { it.isNotEmpty() }
+        val key = com.hushos.app.ui.viewers.ViewerPages.key(asked)
+        val mark = opening.viewerMark(ws, asked.id)
+        val signedIn = opening.api.session
+        val keptOnly = key in viewing.fromKept
+        var made: com.hushos.app.data.transfers.SealedVideo? = null
+        try {
+            withContext(Dispatchers.IO) {
+                val local = if (keptOnly) viewing.kept[key]?.let { Offline.kept(context, it.entry) } else opening.keptCopy(asked)
+                made = if (local != null || keptOnly) {
+                    if (local == null || !opening.keptAdmits(ws, asked.id)) throw com.hushos.app.ui.viewers.ViewerRefused(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+                    com.hushos.app.data.transfers.SealedVideo.of(local)
+                } else opening.streamed(withContext(Dispatchers.Main) { currentOpened(asked) }) { viewModelScope.launch { archiveRefused(signedIn) } }
+            }
+            if (!opening.viewerStands(mark)) {
+                throw com.hushos.app.ui.viewers.ViewerRefused(ws?.let { opening.familyWordsSince(it, mark.epoch) } ?: com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
+            }
+            viewerMarks.add(viewing.token to mark)
+            return made!!.also { made = null }
+        } catch (error: NotAuthenticated) {
+            archiveRefused(signedIn)
+            throw error
+        } finally {
+            made?.close()
+        }
     }
 
     /*
