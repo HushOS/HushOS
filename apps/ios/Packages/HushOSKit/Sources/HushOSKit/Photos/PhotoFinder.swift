@@ -35,7 +35,7 @@ public struct PhotoGoing: Sendable, Equatable {
     public let fingerprint: String
     /* Of the bytes that have it. */
     public let size: UInt64
-    let compared: PhotoCompared
+    var compared: PhotoCompared
     let era: String
     /* The SHA-256 of each part, one after the other, where the look was asked for them and read the photo itself. */
     var parts: Data? = nil
@@ -44,8 +44,8 @@ public struct PhotoGoing: Sendable, Equatable {
 /* What became of a photo that is settled. */
 enum PhotoKept: Equatable, Sendable {
     case thrownAway
-    /* `print`: of the bytes that are there, as the phone's list has it. */
-    case there(pair: String?, print: String)
+    /* `print`: of the bytes that are there, as the phone's list has it. `name`: its name there. `video`: whether one with its number lies beside it. */
+    case there(pair: String?, print: String, copy: PhotoCopy, name: String?, video: Bool)
 }
 
 /*
@@ -100,6 +100,8 @@ public actor PhotoFinder {
 
     /* The names in the very folder photos go to, as the last look at an edited one found it. */
     private(set) var names: [String] = []
+    /* What this account has there that opens here, as the last look found it. */
+    private var files: [Opened] = []
 
     /* What the last month's question (`recheck`) found to be lost of the photos it asked about. */
     private(set) var missed: Set<PhotoRef> = []
@@ -170,6 +172,10 @@ public actor PhotoFinder {
      * `compareAll`: read every photo again though nothing seems to have changed: when the library no longer says what changed,
      * and once a month where its marks prove little. `large`: those that may be too large to be copied, whose parts are hashed as
      * well. With `later` none of them is read: they wait, for reading them all could take longer than the app is given.
+     *
+     * One that is to be read again goes without its mark until it is settled, so that one that can't be read now, or an edit that
+     * can't be sent, stays due for the next look. A large video keeps it until it was read or can't be: read so far it is due where
+     * the month's reading left off, which goes on only while the phone charges.
      */
     public func find(_ photos: [PhotoRef], compareAll: Bool = false, large: [PickedPhoto] = [], later: Bool = false) async throws -> [PhotoFound] {
         let large = Dictionary(large.map { ($0.photo, $0) }) { first, _ in first }
@@ -180,6 +186,13 @@ public actor PhotoFinder {
         unheard = false
         var found: [PhotoRef: PhotoFound] = [:]
         var read: [(PhotoRef, ListedPhoto?, Reading)] = []
+        func due(_ photo: PhotoRef) throws {
+            try mirror.changePhoto(photo, at: place, era: era, gate: list.gate) { row in
+                guard var row else { return nil }
+                row.sent.mark = nil
+                return row
+            }
+        }
         for photo in photos {
             try Task.checkCancellation()
             let listed = try mirror.photo(photo, at: place)
@@ -187,13 +200,8 @@ public actor PhotoFinder {
             case .leave: found[photo] = .settled(photo)
             case .hidden: found[photo] = .hidden(photo)
             default:
-                // Without its mark until it is settled: one that can't be read now, or an edit that can't be sent, stays due for the next look.
                 if compareAll {
-                    try mirror.changePhoto(photo, at: place, era: era, gate: list.gate) { row in
-                        guard var row else { return nil }
-                        row.sent.mark = nil
-                        return row
-                    }
+                    if large[photo] == nil { try due(photo) }
                     begun[photo] = nil
                 }
                 if later, large[photo] != nil {
@@ -201,13 +209,16 @@ public actor PhotoFinder {
                     continue
                 }
                 let reading: Reading
-                do { if !compareAll, let held = await held(photo, whole: whole, era) { reading = held } else { reading = try await self.read(photo, whole: whole, large: large[photo]) } } catch is NoSuchPhoto {
+                do { if let held = await held(photo, whole: whole, era) { reading = held } else { reading = try await self.read(photo, whole: whole, large: large[photo]) } } catch is NoSuchPhoto {
+                    // It may come back under the mark it had, and nobody read it.
+                    if compareAll { try due(photo) }
                     found[photo] = .gone(photo)
                     continue
                 } catch {
                     try Task.checkCancellation()
                     if error is CancellationError || error is PhotosClosed { throw error }
                     // The phone couldn't read it now: that says nothing of what it is.
+                    if compareAll { try due(photo) }
                     found[photo] = .waits(photo)
                     continue
                 }
@@ -215,7 +226,11 @@ public actor PhotoFinder {
                 if reading.read.before != reading.read.after {
                     let look = Look(photo: photo, listed: listed, reading: reading, copies: [])
                     found[photo] = try settle(look, look.compare(false), era)
-                } else { read.append((photo, listed, reading)) }
+                } else {
+                    // Before anything is asked of HushOS: with no answer the next run would take the old mark's word for these bytes.
+                    if compareAll, let listed, listed.sent.fingerprint != reading.read.fingerprint { try due(photo) }
+                    read.append((photo, listed, reading))
+                }
             }
         }
         // The library began again under this look: nothing it said goes with a mark from before.
@@ -243,6 +258,7 @@ public actor PhotoFinder {
         var known: [String: [PhotoCopy]] = [:]
         var silent: [UInt64: [Opened]] = [:]
         var shut = tree.shut
+        files = tree.files
         for file in tree.files {
             try Task.checkCancellation()
             guard let copy = file.photoCopy else { continue }
@@ -399,17 +415,25 @@ public actor PhotoFinder {
         let rows = try photos.compactMap { photo in try mirror.photo(photo, at: place).map { (photo, $0) } }
         let said = try await answers(Set(rows.map(\.1.copy)))
         var kept: [PhotoRef: PhotoKept] = [:]
+        var videos: Set<String>?
         for (photo, row) in rows {
             switch said[row.copy]?.state {
             // Out of a folder others can open somebody else may have taken it. It isn't sent again either.
             case "trashed", "gone": kept[photo] = .thrownAway
-            case "there": kept[photo] = .there(pair: await vault.photoPair(row.copy, in: place), print: row.sent.fingerprint ?? "")
+            case "there":
+                let pair = await vault.photoPair(row.copy, in: place)
+                if pair != nil, videos == nil { videos = await vault.pairedVideos(among: files, in: place) }
+                let name = files.first { $0.photoCopy == row.copy }?.name
+                kept[photo] = .there(pair: pair, print: row.sent.fingerprint ?? "", copy: row.copy, name: name, video: pair.map { videos?.contains($0) == true } ?? false)
             default: break
             }
         }
         _ = try await judge(rows.filter { if case .there = kept[$0.0] { false } else { true } }, said)
         return kept
     }
+
+    /* Whether each of these is in HushOS by the server's plain word. Nothing of one it said nothing of. */
+    func there(_ copies: Set<PhotoCopy>) async throws -> [PhotoCopy: Bool] { try await answers(copies).mapValues { $0.state == "there" } }
 
     /* The next look reads it, whatever the library's mark says. */
     func readAgain(_ photo: PhotoRef) async throws {
@@ -763,6 +787,15 @@ extension Vault {
             above = trustedRow(NodeRef(workspaceId: place.space, nodeId: at))?.node.parentId?.lowercased()
         }
         return PhotoStands(inFolder: inFolder, sameVersion: file.photoCopy?.versionId == copy.versionId, ownVersion: isOwnVersion(file.node))
+    }
+
+    /* The numbers of the Live Photos' videos this account has in that folder itself, but for those in the Trash. */
+    func pairedVideos(among files: [Opened], in place: PhotoTarget) -> Set<String> {
+        Set(files.compactMap { file in
+            guard file.node.trashedAt == nil, file.node.parentId?.lowercased() == place.folder, ItemKind.of(file) == .video,
+                  case .liveVideo(let id) = ownPhoto(of: file)?.pair else { return nil }
+            return id
+        })
     }
 
     /* The number this account gave the file as half of a Live Photo, if it is in that folder itself. */

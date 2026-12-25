@@ -130,6 +130,10 @@ public actor BackupRun {
         let files: [(goes: PhotoGoing, half: PhotoHalf?)]
         /* The fingerprint of its picture in HushOS, as the phone's list has it, where only the video goes. */
         var picture: String? = nil
+        /* That picture: the video becomes a file only while it is there, also one with a number of its own. */
+        var beside: PhotoCopy? = nil
+        /* The name of that picture there, where the video becomes its other half. */
+        var name: String? = nil
         var size: UInt64 { files.reduce(0) { $0 + $1.goes.size } }
         var edited: Bool { files.contains { $0.goes.step == .edited } }
     }
@@ -181,6 +185,12 @@ public actor BackupRun {
     private var named = false
     /* Whether the large videos go now. */
     private var larges = false
+    /* Of this round, what may be too large to be copied. */
+    private var videos: [PickedPhoto] = []
+    /* Those whose very bytes were on their way already, as another photo of the library: once these are there, they are too. */
+    private var twins: Set<PhotoRef> = []
+    /* Videos that wait at the server, and nobody could say whether their picture is still in HushOS. The next run asks again. */
+    private var unsaid: Set<String> = []
 
     /* At once: how many photos in a look and a batch, and how much of the phone those on their way may take; a larger video goes alone. */
     private static let atOnce = 50
@@ -216,7 +226,7 @@ public actor BackupRun {
                     told: @escaping @Sendable ([PhotoRef: BackupStands?]) -> Void = { _ in }) async throws -> BackupRan? {
         guard Self.begins() else { return nil }
         defer { Self.ended() }
-        (silent, failed, made, withoutVideo) = (false, 0, nil, 0)
+        (silent, failed, made, withoutVideo, twins, unsaid) = (false, 0, nil, 0, [], [])
         let ends: BackupEnds
         do {
             try await through(photos, newer, told)
@@ -235,6 +245,11 @@ public actor BackupRun {
         try await settle(all: true)
         let began = now()
         _ = try await finder().recheck(since: began)
+        // Before the first is sent: a first round may take many runs, and what it sent may be edited before its end.
+        if await !library.exact {
+            let list = try await list(), source = await library.source
+            for one in [source, Self.large(source)] where try list.reading(at: target, of: one) == nil { try list.keepReading(at: target, of: one, ended: began, upTo: nil) }
+        }
         while true {
             try Task.checkCancellation()
             // One the library names twice is one photo.
@@ -246,14 +261,21 @@ public actor BackupRun {
             let source = await library.source
             for one in try await waiting() where isHere(one) && one.large.map({ $0.source == source && !listed.contains($0.photo) }) == true { try await drop(one) }
             larges = false
+            videos = all.filter(Self.mayBeLarge)
             if try await !step(all, newer, told) { continue }
-            if try await !readAgain(all, newer, told) { continue }
+            if try await !readAgain(all.filter { !Self.mayBeLarge($0) }, of: source, atOnce: Self.atOnce, newer, told) { continue }
             if try await !arrived(newer, told) { continue }
             // Once more: the second of a photo the library has twice is there by now, and what held the phone's room is gone.
             // The large videos go only now.
             larges = true
             if try await !step(standing([.waits, .noRoom], all), newer, told) { continue }
+            // Each of them read and dealt with before the month's reading moves on: a run may end within a single one.
+            if try await !readAgain(videos, of: Self.large(source), atOnce: 1, newer, told) { continue }
             if try await !arrived(newer, told) { continue }
+            if !twins.isEmpty {
+                if try await !step(all.filter { twins.contains($0.photo) }, newer, told) { continue }
+                if try await !arrived(newer, told) { continue }
+            }
             // A look reads only so much. As long as one gets through a file, there may be another to do.
             var again = false
             while !standing([.compares], all).isEmpty {
@@ -306,8 +328,7 @@ public actor BackupRun {
      */
     private func step(_ some: [PickedPhoto], compareAll: Bool = false, _ newer: @Sendable () -> Bool, _ told: @Sendable ([PhotoRef: BackupStands?]) -> Void) async throws -> Bool {
         let alone = larges ? some.filter(Self.mayBeLarge) : [], others = larges ? some.filter { !Self.mayBeLarge($0) } : some
-        let source = await library.source
-        let partly = Set(alone.isEmpty ? [] : try await waiting().compactMap { $0.large?.source == source ? $0.large?.photo : nil })
+        let partly = Set(alone.isEmpty ? [] : try await waiting().compactMap { $0.large?.photo })
         let turns = stride(from: 0, to: others.count, by: Self.atOnce).map { Array(others[$0 ..< min($0 + Self.atOnce, others.count)]) }
             + (alone.filter { partly.contains($0.photo) } + alone.filter { !partly.contains($0.photo) }).map { [$0] }
         for some in turns {
@@ -321,23 +342,23 @@ public actor BackupRun {
         return true
     }
 
+    /* The series of a library's large videos (`readAgain`). */
+    private static func large(_ source: String) -> String { "\(source) large" }
+
     /*
      * Every photo is read again once a month, while the phone charges, where an edit can keep the mark (a picked folder's size and
-     * date). It goes on where the last run left off. False when new ones came.
+     * date). It goes on where the last run left off, for each series `of` them by itself, so many at once. False when new ones came.
      */
-    private func readAgain(_ all: [PickedPhoto], _ newer: @Sendable () -> Bool, _ told: @Sendable ([PhotoRef: BackupStands?]) -> Void) async throws -> Bool {
+    private func readAgain(_ all: [PickedPhoto], of source: String, atOnce: Int, _ newer: @Sendable () -> Bool, _ told: @Sendable ([PhotoRef: BackupStands?]) -> Void) async throws -> Bool {
         if await library.exact { return true }
-        let list = try await list(), source = await library.source
-        guard let (ended, upTo) = try list.reading(at: target, of: source) else {
-            try list.keepReading(at: target, of: source, ended: now(), upTo: nil)
-            return true
-        }
+        let list = try await list()
+        guard let (ended, upTo) = try list.reading(at: target, of: source) else { return true }
         if upTo == nil, now().timeIntervalSince(ended) < PhotoFinder.month { return true }
         func name(_ one: PickedPhoto) -> String { "\(one.photo.id) \(one.photo.role)" }
         let left = all.filter { name($0) > upTo ?? "" }.sorted { name($0) < name($1) }
-        for from in stride(from: 0, to: left.count, by: Self.atOnce) {
+        for from in stride(from: 0, to: left.count, by: atOnce) {
             guard phone.charging else { return true }
-            let some = Array(left[from ..< min(from + Self.atOnce, left.count)])
+            let some = Array(left[from ..< min(from + atOnce, left.count)])
             let more = try await step(some, compareAll: true, newer, told)
             try list.keepReading(at: target, of: source, ended: ended, upTo: some.last.map(name))
             if !more { return false }
@@ -369,11 +390,10 @@ public actor BackupRun {
         try held()
         (names, named) = ([], false)
         try await settle()
-        let finder = try await finder(), list = try await list()
+        let finder = try await finder(), list = try await list(), source = await library.source
         // On its way already: sent again it would be there twice.
         let rows = try await waiting().filter(isHere), waiting = Set(rows.filter { $0.large == nil }.map(\.print))
-        let source = await library.source
-        let begun = Dictionary(rows.compactMap { row in row.large.flatMap { $0.source == source ? ($0.photo, row) : nil } }) { first, _ in first }
+        let begun = Dictionary(rows.compactMap { row in row.large.map { ($0.photo, row) } }) { first, _ in first }
         let files = some.flatMap(\.files)
         var back: [String: HeldPhoto] = [:]
         for photo in some {
@@ -390,8 +410,22 @@ public actor BackupRun {
         for (photo, row) in begun {
             switch found[photo] {
             case .goes(let one) where list.keyed(one.fingerprint) != row.print: try await drop(row)
-            case .settled, .gone: try await drop(row)
+            case .settled: try await drop(row)
+            // Another picked folder may have it all the same.
+            case .gone: if row.large?.source == source { try await drop(row) }
+            // Read again and undecided, or it couldn't be: what was read as it was begun doesn't speak for it any more.
+            case .waits where compareAll, .compares where compareAll, .mayBeThere where compareAll, .hidden where compareAll:
+                var row = row
+                row.large?.mark = nil
+                try list.wait(row)
             default: break
+            }
+        }
+        // One on its way that isn't what the phone has now, or nobody can tell: it lands without a mark, so the next look reads the photo.
+        if compareAll {
+            for (id, its) in going where files.contains(its.goes.photo) {
+                if case .goes(let now) = found[its.goes.photo], now.fingerprint == its.goes.fingerprint { continue }
+                going[id]?.goes.compared.list?.mark = nil
             }
         }
         // Nobody answers there: the rest of the library would be read for nothing.
@@ -410,8 +444,13 @@ public actor BackupRun {
             }
             stand(photo.photo, now)
             looked[photo.photo] = Set(going.map(\.fingerprint))
+            twins.remove(photo.photo)
             if now == .inHushOS, back[photo.photo.id] != nil { try list.notHeld(photo.photo.id, at: target) }
-            if going.isEmpty || going.contains(where: { on.contains($0.fingerprint) || waiting.contains(list.keyed($0.fingerprint)) }) { continue }
+            if going.isEmpty { continue }
+            if going.contains(where: { on.contains($0.fingerprint) || waiting.contains(list.keyed($0.fingerprint)) }) {
+                twins.insert(photo.photo)
+                continue
+            }
             on.formUnion(going.map(\.fingerprint))
             goes.append((photo, going))
         }
@@ -432,17 +471,18 @@ public actor BackupRun {
 
     /* One large video, from where an earlier run left off, or from its beginning. Whatever stops it, the parts that are there stay, unless the video itself changed. */
     private func sendLarge(_ one: Going, _ newer: @Sendable () -> Bool) async throws {
-        let goes = one.files[0].goes, photo = one.photo.photo, print = try await list().keyed(goes.fingerprint), source = await library.source
+        let goes = one.files[0].goes, photo = one.photo.photo, print = try await list().keyed(goes.fingerprint)
         try held()
         try await stillAgreed()
         func now() async throws -> WaitingBackup? { try await waiting().first { isHere($0) && $0.large != nil && $0.print == print } }
         var first = true
         do {
             if var row = try await now() {
-                // Begun as another of the same bytes, which the library has twice, or another picked folder.
-                if let its = row.large, its.photo != photo || its.source != source {
-                    row.large = await large(its.parts, goes, etags: its.etags, wave: its.wave)
-                    try await list().wait(row)
+                // Begun as another of the same bytes, which the library has twice, or read again since. The very same one stays of the folder it was begun from.
+                if let its = row.large {
+                    let now = await large(its.parts, goes, from: its.photo == photo ? its.source : nil, etags: its.etags, wave: its.wave)
+                    row.large = now
+                    if now != its { try await list().wait(row) }
                 }
             } else if try await !beginLarge(one) { return }
             while let row = try await now(), let its = row.large {
@@ -456,18 +496,21 @@ public actor BackupRun {
                     first = false
                     if try await !wave(row, its) { return }
                 } else {
+                    // Also after one that an earlier run left with the system.
+                    first = false
                     try await settle()
                     if let left = try await now()?.large, left.wave > 0 { try await rest() }
                 }
             }
             // The folder may have been taken out meanwhile, in another vault too: its row isn't among those that wait any more.
             if try await list().choice(of: target) != choice { try await agreed() }
-            // A file before the next is looked at: the library may have the same one twice.
-            try await settle(all: true)
         } catch {
             if error is CancellationError || Task.isCancelled || error is Stop || error is Newer || error is PhotosClosed || Vault.endsPhotoLook(error) || endsSession(error) { throw error }
             guard error is SourceChanged || error is UploadOver || error is NoSuchPhoto else { return try miss() }
-            if let row = try await now() { try await drop(row) }
+            if let row = try await now() {
+                let source = await library.source
+                if !(error is NoSuchPhoto) || row.large?.source == source { try await drop(row) }
+            }
             await made?.finder.forget(photo)
             if error is NoSuchPhoto { stand(photo, nil) }
         }
@@ -504,7 +547,7 @@ public actor BackupRun {
             return false
         case .ready(let begun):
             let list = try await list()
-            var row = self.row(goes, begun, list, nil, photo)
+            var row = self.row(goes, begun, list, nil, photo, nil)
             do {
                 row.large = await large(try vault.largeParts(of: begun, parts), goes)
                 try list.wait(row)
@@ -516,8 +559,9 @@ public actor BackupRun {
         }
     }
 
-    private func large(_ parts: Data, _ goes: PhotoGoing, etags: [String] = [], wave: Int = 0) async -> LargeWaiting {
-        LargeWaiting(parts: parts, id: goes.photo.id, era: goes.era, mark: goes.compared.list?.mark, blanked: goes.compared.list?.blanked ?? false, source: await library.source, etags: etags, wave: wave)
+    private func large(_ parts: Data, _ goes: PhotoGoing, from source: String? = nil, etags: [String] = [], wave: Int = 0) async -> LargeWaiting {
+        let here = await library.source
+        return LargeWaiting(parts: parts, id: goes.photo.id, era: goes.era, mark: goes.compared.list?.mark, blanked: goes.compared.list?.blanked ?? false, source: source ?? here, etags: etags, wave: wave)
     }
 
     /* Seals the next parts of a large video and gives them to the system. False: there is no room for any, and those that are there stay. */
@@ -584,7 +628,8 @@ public actor BackupRun {
     /*
      * Gives both halves of a Live Photo one number. Where only one goes, HushOS had the other: it takes that one's number, and
      * none if it has none there. A half the person threw away isn't sent again: the video then stays behind with its picture,
-     * and a new picture goes by itself.
+     * and a new picture goes by itself. A video whose picture has one already, there or on its way, is an item of its own: an edit
+     * of it alone, as every edit is. With the picture's number it would be hidden behind it, beside the first video.
      */
     private func paired(_ goes: [(photo: PickedPhoto, files: [PhotoGoing])], _ finder: PhotoFinder) async throws -> [Going] {
         func other(_ one: (photo: PickedPhoto, files: [PhotoGoing])) -> PhotoRef? {
@@ -592,6 +637,7 @@ public actor BackupRun {
         }
         let others = goes.compactMap(other)
         let kept = others.isEmpty ? [:] : try await finder.kept(others)
+        let waits = try await others.isEmpty ? [] : waiting().filter { $0.half == .video }
         var some: [Going] = []
         for one in goes {
             let both = PhotoHalf.both()
@@ -602,8 +648,10 @@ public actor BackupRun {
             case nil: break
             case .thrownAway:
                 if isVideo { stand(one.photo.photo, .inHushOS) } else { some.append(Going(photo: one.photo, files: [(one.files[0], nil)])) }
-            case .there(let pair, let print):
-                some.append(Going(photo: one.photo, files: [(one.files[0], PhotoHalf(pair: pair ?? both.video.pair, part: isVideo ? .video : .picture))], picture: isVideo ? print : nil))
+            case .there(let pair, let print, let copy, let name, let video):
+                let alone = isVideo && (video || waits.contains { $0.beside == copy })
+                let half = alone ? both.video : PhotoHalf(pair: pair ?? both.video.pair, part: isVideo ? .video : .picture)
+                some.append(Going(photo: one.photo, files: [(one.files[0], half)], picture: isVideo ? print : nil, beside: isVideo ? copy : nil, name: isVideo && !alone ? name : nil))
             }
         }
         return some
@@ -625,7 +673,7 @@ public actor BackupRun {
         let directory = AppGroup.temporary.appendingPathComponent("copy-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        var copied: [(photo: PickedPhoto, files: [(goes: PhotoGoing, file: BackupFile)])] = []
+        var copied: [(photo: PickedPhoto, files: [(goes: PhotoGoing, file: BackupFile)], beside: PhotoCopy?)] = []
         var taken = 0
         // What those copied and not sealed yet will take besides.
         var unsealed: UInt64 = 0
@@ -647,7 +695,7 @@ public actor BackupRun {
             guard let its = try await copies(of: one, named: name, in: directory, as: "\(taken)", needs: needs) else { continue }
             bytes += one.size
             unsealed += sealed
-            copied.append((one.photo, its))
+            copied.append((one.photo, its, one.beside))
         }
         if copied.isEmpty { return taken }
         try held()
@@ -658,9 +706,11 @@ public actor BackupRun {
 
     /* What it is called in HushOS. An edit's name is taken from then on, for as long as this turn goes on. */
     private func name(of one: Going) async throws -> String {
+        if let name = one.name { return name }
         var name = one.photo.name
         if one.edited {
-            if !named { (names, named) = (try await names + namesThere(), true) }
+            // Those that wait for a turn of their own, too.
+            if !named { (names, named) = (try await names + namesThere() + videos.filter { stands[$0.photo] != .inHushOS }.map(\.name), true) }
             name = editedName(name: name, taken: names)
             names.append(name)
         }
@@ -723,7 +773,7 @@ public actor BackupRun {
         return false
     }
 
-    private func batch(_ photos: [(photo: PickedPhoto, files: [(goes: PhotoGoing, file: BackupFile)])]) async throws {
+    private func batch(_ photos: [(photo: PickedPhoto, files: [(goes: PhotoGoing, file: BackupFile)], beside: PhotoCopy?)]) async throws {
         let list = try await list()
         let most = Int(backupBatch(parts: photos.flatMap { $0.files.map { _ in 1 } }))
         var whys: [BackupStop] = []
@@ -739,11 +789,11 @@ public actor BackupRun {
                 left = left.dropFirst(some.count)
                 var answers = try await vault.beginBackup(in: place, audience: audience, some.flatMap { $0.files.map(\.file) })[...]
                 let before = ready.count
-                for (photo, files) in some {
+                for (photo, files, beside) in some {
                     var its: [Begun] = []
                     for ((goes, file), answer) in zip(files, answers) {
                         switch answer {
-                        case .ready(let begun): its.append(Begun(goes: goes, all: Set(files.map(\.goes.fingerprint)), begun: begun, row: row(goes, begun, list, file.half?.part, photo)))
+                        case .ready(let begun): its.append(Begun(goes: goes, all: Set(files.map(\.goes.fingerprint)), begun: begun, row: row(goes, begun, list, file.half?.part, photo, beside)))
                         case .stopped(let why):
                             whys.append(why)
                             if why == .tooLarge { stand(photo.photo, .tooLarge) }
@@ -774,8 +824,8 @@ public actor BackupRun {
         if let why = Self.ending(whys, of: photos.reduce(0) { $0 + $1.files.count }) { throw Stop(ends: .stopped(why)) }
     }
 
-    private func row(_ goes: PhotoGoing, _ begun: BackupBegun.Ready, _ list: PhotoList, _ half: PhotoHalf.Part?, _ photo: PickedPhoto) -> WaitingBackup {
-        WaitingBackup(upload: begun.upload, print: list.keyed(goes.fingerprint), size: goes.size, half: half, noVideo: photo.video == .missing ? true : nil, choice: choice)
+    private func row(_ goes: PhotoGoing, _ begun: BackupBegun.Ready, _ list: PhotoList, _ half: PhotoHalf.Part?, _ photo: PickedPhoto, _ beside: PhotoCopy?) -> WaitingBackup {
+        WaitingBackup(upload: begun.upload, print: list.keyed(goes.fingerprint), size: goes.size, half: half, beside: beside, noVideo: photo.video == .missing ? true : nil, choice: choice)
     }
 
     /* Seals one photo's bytes and gives them to the system, a Live Photo's both or none. */
@@ -858,7 +908,7 @@ public actor BackupRun {
         }
         // Neither half of a Live Photo without the last byte of the other.
         let sent = Set(whole.map(\.upload.id))
-        whole.removeAll { $0.other.map { !sent.contains($0) } ?? false }
+        whole.removeAll { unsaid.contains($0.upload.id) || $0.other.map { !sent.contains($0) } ?? false }
         if whole.isEmpty { return wholeSince = nil }
         let since = wholeSince ?? now()
         wholeSince = since
@@ -933,7 +983,7 @@ public actor BackupRun {
             }
             // Before the picture's own row goes, or the video would be let go of.
             if var video {
-                video.other = nil
+                (video.other, video.beside) = (nil, copy)
                 try list.wait(video)
             }
             try list.waited(id)
@@ -961,7 +1011,7 @@ public actor BackupRun {
     /* What ends the run, if anything does. `first`: where the folder's keys are others than this phone knows of, it hears of them and asks once more. */
     private func finish(_ whole: [WaitingBackup], among all: [String: WaitingBackup], first: Bool = true) async throws -> BackupStop? {
         let rows = Dictionary(uniqueKeysWithValues: whole.map { ($0.upload.id, $0) })
-        let ends = try await vault.finishBackup(whole.compactMap(\.sent), audience: { [self] in try await agreedAudience() }, ended: { [self] in
+        let ends = try await vault.finishBackup(whole.compactMap(\.sent), audience: { [self] in try await agreedAudience() }, refused: { [self] in try await withoutTheirPictures($0.compactMap { rows[$0.upload.id] }) }, ended: { [self] in
             guard let row = rows[$0.upload.id] else { return }
             try await ended(row, $1, video: row.half == .picture ? row.other.flatMap { all[$0] } : nil)
         }) { [self] now in
@@ -975,6 +1025,26 @@ public actor BackupRun {
             return try await finish(left, among: all, first: false)
         }
         return Self.ending(whys, of: whole.count)
+    }
+
+    /*
+     * The videos among these that can't become files now. Each has its picture in HushOS (`beside`), which may have been thrown
+     * away or lost since: while the video waited here for days, or before this phone heard that it landed. Asked right before
+     * every request that makes files. Where the server says anything but "there" the video is let go of, and the next look decides
+     * about both. Where it says nothing, the video waits for the next run.
+     */
+    private func withoutTheirPictures(_ rows: [WaitingBackup]) async throws -> [String: BackupRefused] {
+        let pictures = Set(rows.compactMap(\.beside))
+        if pictures.isEmpty { return [:] }
+        let there = try await finder().there(pictures)
+        var refused: [String: BackupRefused] = [:]
+        for one in rows {
+            guard let picture = one.beside else { continue }
+            let id = one.upload.id, said = there[picture]
+            if said == nil { unsaid.insert(id) } else { unsaid.remove(id) }
+            if said != true { refused[id] = BackupRefused(why: .again, kept: said == nil) }
+        }
+        return refused
     }
 
     private func keep(_ row: WaitingBackup, as upload: BackupUpload) async throws {

@@ -139,6 +139,10 @@ class PhotoFinder internal constructor(
      * library no longer says what changed. `large`: those that may be too large to be sent in one go, with their length as the
      * library says it, whose parts are hashed as well. With `later` none of them is read: they wait, for reading them all could
      * take longer than the app is given. `check`: throws to stop.
+     *
+     * One that is to be read again goes without its mark until it is settled, so that one that can't be read now, or an edit that
+     * can't be sent, stays due for the next look. A large video keeps it until it was read or can't be: read so far it is due
+     * where the month's reading left off, which goes on only while the phone charges.
      */
     fun find(photos: List<PhotoRef>, compareAll: Boolean = false, large: Map<PhotoRef, Long?> = emptyMap(), later: Boolean = false, check: () -> Unit = {}): List<PhotoFound> {
         // Asked at every look, also of a finder that is kept: marks that began again mean nothing.
@@ -148,6 +152,7 @@ class PhotoFinder internal constructor(
         unheard = false
         val found = LinkedHashMap<PhotoRef, PhotoFound>()
         val read = ArrayList<Triple<PhotoRef, ListedPhoto?, Reading>>()
+        fun due(photo: PhotoRef) = list.change(place, photo, era) { row -> row?.let { it.copy(sent = it.sent.copy(mark = null)) } }
         for (photo in photos) {
             check()
             val listed = list.of(place, photo)
@@ -155,20 +160,26 @@ class PhotoFinder internal constructor(
                 PhotoStep.LEAVE -> found[photo] = PhotoFound.Settled(photo)
                 PhotoStep.HIDDEN -> found[photo] = PhotoFound.Hidden(photo)
                 else -> try {
-                    // Without its mark until it is settled: one that can't be read now, or an edit that can't be sent, stays due for the next look.
                     if (compareAll) {
-                        list.change(place, photo, era) { row -> row?.let { it.copy(sent = it.sent.copy(mark = null)) } }
+                        if (photo !in large) due(photo)
                         forget(photo)
                     }
                     if (later && photo in large) { found[photo] = PhotoFound.Waits(photo); continue }
                     val reading = begun(photo, whole, era) ?: read(photo, whole, photo in large, large[photo], check)
                     // It changed while it was read. Its mark goes now, whatever becomes of this look: the library may come back to it.
                     if (reading.read.before != reading.read.after) found[photo] = settle(photo, listed, reading, photoCompare(listed?.sent, reading.read, false), era)
-                    else read += Triple(photo, listed, reading)
+                    else {
+                        // Before anything is asked of HushOS: with no answer the next run would take the old mark's word for these bytes.
+                        if (compareAll && listed != null && listed.sent.fingerprint != reading.read.fingerprint) due(photo)
+                        read += Triple(photo, listed, reading)
+                    }
                 } catch (_: NoSuchPhoto) {
+                    // It may come back under the mark it had, and nobody read it.
+                    if (compareAll) due(photo)
                     found[photo] = PhotoFound.Gone(photo)
                 } catch (_: IOException) {
                     // The phone couldn't read it now: that says nothing of what it is.
+                    if (compareAll) due(photo)
                     found[photo] = PhotoFound.Waits(photo)
                 }
             }
