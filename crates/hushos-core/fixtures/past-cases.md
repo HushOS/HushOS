@@ -47,4 +47,4 @@ Out: `repair`, what the file's next change puts right, and `wait`, what the file
 
 ## Versions
 
-In: a version served with the past key it is under, and the file's present key, null where it isn't here. Out: null for one under the present key; else the key that opens it, that key's epoch, and whether it is `listed`: on the very list that the key's entry names, signed by somebody who may. `unlisted` where it isn't, `unchecked` where that can't be told.
+In: a version served with the past key it is under, and the file's present key, null where it isn't here. Out: null for one under the present key; else the key that opens it, that key's epoch, and whether it is `listed`: on the very list that the key's entry names, signed by somebody who may. `unlisted` where it isn't, `unchecked` where that can't be told. A list without a signature is one that nobody signed, whatever is known of its signer: `unlisted`.

@@ -35,6 +35,8 @@ class PickedFolderTest {
         class Entry(val folder: String?, val mime: String, var bytes: String, var size: Long?, var modified: Long?, var partial: Boolean = false, var also: String? = null)
         val entries = LinkedHashMap<String, Entry>()
         var granted = true
+        /* How many files it handed over. */
+        var opened = 0
         val extras = Bundle()
         /* A list that can't be had past this many rows. */
         var stops = Int.MAX_VALUE
@@ -72,6 +74,7 @@ class PickedFolderTest {
             val id = DocumentsContract.getDocumentId(uri)
             val bytes = found(id).bytes
             if (id in shut) throw FileNotFoundException("Offline.")
+            opened++
             val file = File.createTempFile("picked", null).apply { writeText(bytes); deleteOnExit() }
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         }

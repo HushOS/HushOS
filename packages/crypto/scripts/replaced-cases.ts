@@ -746,6 +746,21 @@ await add('the same, though a key change marked it as opening with nothing', asy
         change: page(item, await closed(drive, item, mid), [first]),
     };
 });
+// The first of these two, with the folder in a format of a later app and the past key without a name: its past keys
+// aren't looked into. An input that the comparison of the twins found.
+{
+    const later = structuredClone(cases.at(-2)) as Record<'name' | 'expected', unknown> & {
+        page: ReplacedInput['page'];
+    };
+    const item = later.page.items[0]!;
+    later.name = 'the first, its past key without a name, in a folder in a format of a later app';
+    later.page.above[0].node.envelopeSuite = 2;
+    item.past.entries[0].keyId = '';
+    later.expected = [
+        { verdict: { id: item.node.id, changeSeq: item.node.changeSeq, ...wait('format') } },
+    ];
+    cases.push(later);
+}
 await add('another record that opens there, in an earlier version’s place', async (drive) => {
     const { item, first } = await aFile(drive);
     const { key: before } = item;
