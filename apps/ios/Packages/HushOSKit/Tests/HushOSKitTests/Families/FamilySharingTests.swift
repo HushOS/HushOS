@@ -990,6 +990,24 @@ extension OnFakeDrive {
             #expect(m.server.lock.withLock { m.server.manage.grantsNamed.count } == sent.count)
         }
 
+        /*
+         * The same, and somebody new's address is typed: this phone checks the family first, and has the new key by the time it
+         * shares. Fails if the file goes on as it was opened before, or as one with another name than was shown.
+         */
+        @Test func aShareToSomebodyNewAfterAnotherMembersKeyChangeGoesUnderTheNewKey() async throws {
+            let (m, grace) = try await Self.sharing()
+            defer { m.phone.done() }
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            try m.server.replaceKeys()
+            m.server.rekeyedElsewhere(m.family.rootId, m.family.fileId)
+            let shown = file.metadata
+            let renamed = Opened(node: file.node, metadata: NodeMetadata(name: "Other.txt", mime: shown.mime, size: shown.size, modified: shown.modified, attributes: shown.attributes), nodeKey: nil)
+            await #expect(throws: (any Error).self) { _ = try await m.phone.vault.openedToShareNow(renamed) }
+            let now = try await m.phone.vault.openedToShareNow(file)
+            _ = try await m.phone.vault.share(now, with: grace, role: "viewer")
+            #expect((m.server.sent("/api/drive/nodes/\(file.id)/shares").map { ($0["keyEpoch"] as? NSNumber)?.intValue }) == [100])
+        }
+
         /* Made, and off the family's list: it says what it found of whom to trust, as one on the list does. Fails if that is lost with the error. */
         @Test(arguments: [true, false]) func aShareOffTheListStillSaysWhetherTrustMoved(_ moved: Bool) async throws {
             let (m, grace) = try await Self.sharing()

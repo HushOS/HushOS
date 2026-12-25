@@ -710,7 +710,11 @@ struct ShareItemSheet: View {
         // The sheet closed meanwhile: there is no Review to open, so all of it is said.
         guard !closed.now, let (change, copy, replaced) = ImageClean.changedAccount(error) else { return false }
         interrupted = act(change, replaced)
-        if let replaced { becomeCopy(replaced.item) }
+        if let replaced {
+            becomeCopy(replaced.item)
+            // Cleaned already: pressed again without Review, the sheet shares it as it is.
+            (clean, cleanMode) = (false, .copy)
+        }
         step = .changed(change)
         // The sheet's own line goes with the load after Review.
         if let copy { store.notify(copy, important: true) }
@@ -773,9 +777,13 @@ struct ShareItemSheet: View {
             do {
                 var trustMoved = false
                 var unrecorded: String?
-                let (target, (pin, _), unlisted) = try await onTarget(source, choice, before: { () async throws -> (ContactPin, CheckedGrantee) in
+                // The file as the check of the family left it to be shared.
+                var opened: Opened?
+                let (kept, (pin, _), unlisted) = try await onTarget(source, choice, before: { () async throws -> (ContactPin, CheckedGrantee) in
                     // Nobody is added for a share the family's setting doesn't allow. A photo cleaned for it has just asked.
-                    if choice == .off { try await store.vault.requireMayShareNow(source) }
+                    if choice == .off { opened = try await store.vault.openedToShareNow(source) }
+                    // The sheet closed meanwhile: nobody is added.
+                    try Task.checkCancellation()
                     let pin: ContactPin
                     switch try await store.vault.addContact(email: email, account: account) {
                     case .added(let added):
@@ -789,15 +797,15 @@ struct ShareItemSheet: View {
                     }
                     known = pin
                     try Task.checkCancellation()
-                    return (pin, try await store.vault.checkGrantee(pin, for: source))
+                    return (pin, try await store.vault.checkGrantee(pin, for: opened ?? source))
                 }) { person, target, version in
                     let checked = person.1
-                    (trustMoved, unrecorded) = try await store.vault.shareSaying(target, to: checked, role: role, expectedVersionId: version)
+                    (trustMoved, unrecorded) = try await store.vault.shareSaying(opened ?? target, to: checked, role: role, expectedVersionId: version)
                 }
                 // A check moved trust (a legacy pin made first-seen, a succession followed): judged again.
                 if trustMoved || unlisted?.trustChanged == true { Task { await store.refreshSigners(); await store.refreshMounts() } }
                 store.notify(unlisted?.localizedDescription ?? "Shared with \(pin.firstName)", important: unlisted != nil)
-                becomeCopy(target)
+                becomeCopy(opened ?? kept)
                 if query == typed { query = "" }
                 self.role = "viewer"
                 // A notice: the sheet's own line goes with the reload below, and the sheet may be closed.
@@ -1198,7 +1206,7 @@ private struct PersonAccessSheet: View {
                 if shared.trustChanged { Task { await store.refreshSigners(); await store.refreshMounts() } }
                 let now = "\(first) \(value == "editor" ? "can edit" : "can view") “\(item.name)” now"
                 // In one: a second notice would take the first one's place.
-                if let left = shared.left { store.notify("\(now). \(left)", important: true) } else { store.notify(now) }
+                if let left = shared.left { store.notify("\(now). \(left)", untilRead: true) } else { store.notify(now) }
                 await reload()
                 dismiss()
             } catch let change as AccountChangedError {

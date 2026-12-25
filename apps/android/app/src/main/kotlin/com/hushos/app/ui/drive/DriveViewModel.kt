@@ -2,6 +2,7 @@ package com.hushos.app.ui.drive
 
 import com.hushos.app.data.vault.sentBy
 import com.hushos.app.data.vault.KeysNeedUpdate
+import com.hushos.app.data.families.FAMILY_UNLISTED
 import com.hushos.app.data.families.rekeyFamilyItem
 import com.hushos.app.data.families.familyItemNamed
 import androidx.compose.runtime.mutableStateOf
@@ -117,6 +118,7 @@ import com.hushos.app.data.vault.checkKept
 import com.hushos.app.data.vault.keptToCheck
 import com.hushos.app.data.drive.VersionListView
 import com.hushos.app.data.trust.addForShare
+import com.hushos.app.data.trust.changeRole
 import com.hushos.app.ui.account.SignupFlow
 import com.hushos.app.ui.NoticeQueue
 import com.hushos.app.ui.account.ApprovalInbox
@@ -146,6 +148,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
@@ -3879,8 +3882,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Add someone (6.2): no words. `writer`, from a mark: the account that wrote the item. */
     suspend fun addContact(email: String, writer: String? = null): Result<Added> = act { it.addContact(email, writer) }
         .onSuccess { if (it.trustChanged) trustMoved() }
-    suspend fun addForShare(item: Opened, email: String, account: String?): Result<Added> = act { it.addForShare(item, email, account) }
-        .onSuccess { if (it.trustChanged) trustMoved() }
+    suspend fun addForShare(item: Opened, email: String, account: String?): Result<Pair<Opened, Added>> {
+        val sheet = kotlinx.coroutines.currentCoroutineContext()
+        return act { it.addForShare(item, email, account) { sheet.ensureActive() } }.onSuccess { if (it.second.trustChanged) trustMoved() }
+    }
 
     suspend fun continueWith(change: AccountChange): Result<ContactPin> = act { it.continueWith(change) }.onSuccess { trustMoved() }
 
@@ -3932,9 +3937,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         ?.also { rows -> listed = listingOf(rows.mapNotNull { it.share }, rows.mapNotNull { it.link }) }
     suspend fun share(item: Opened, pin: ContactPin, role: String): Result<OwnedShare> = withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).share(item, pin, role) } }
         .also(::trustMovedBy).onSuccess { if (it.unlisted) notifyUntilRead(FAMILY_UNLISTED) }.map { it.share }
-    /* A new role is the share sealed again with it. The server's answer decides: made though its note failed, it is made, and that is what is left to say (null: nothing). */
+    /* What is left to say of a new role made (Vault.changeRole). */
     suspend fun changeRole(item: Opened, pin: ContactPin, role: String): Result<String?> =
-        share(item, pin, role).map<String?, OwnedShare> { null }.recoverCatching { if (it is com.hushos.app.data.vault.GrantUnrecorded) it.message else throw it }
+        withContext(Dispatchers.IO) { runCatching { (vault ?: throw NotAuthenticated()).changeRole(item, pin, role) } }.onSuccess { if (it.trustChanged) trustMoved() }.map { it.left }
     /* A share whose checks moved whom this phone trusts: judged again, also where it was made and only its note failed. */
     private fun trustMovedBy(outcome: Result<*>) {
         val made = outcome.getOrNull() ?: (outcome.exceptionOrNull() as? com.hushos.app.data.vault.GrantUnrecorded)?.granted
@@ -6991,5 +6996,3 @@ fun thumbnailDue(item: Opened, held: Map<String, ByteArray>): Boolean = item.has
 fun freshest(asked: Opened, held: Opened?): Opened =
     if (held == null || held.id != asked.id || !held.node.workspaceId.equals(asked.node.workspaceId, ignoreCase = true) || held.node.olderThan(asked.node)) asked else held
 
-/* A family share or link made whose digest the folder's list of shares didn't take: it stands, but a key change would end it. */
-internal const val FAMILY_UNLISTED = "Shared, but it may end by itself later. Share it again to fix that."

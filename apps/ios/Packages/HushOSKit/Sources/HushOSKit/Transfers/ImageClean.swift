@@ -379,6 +379,8 @@ public enum ImageClean {
         func target(_ item: Opened) async throws -> (folder: Opened, file: Opened?)
         /* Thrown unless this account may share `item` as its family stands now (in My files: always). */
         func requireMayShare(_ item: Opened) async throws
+        /* The same, handing back `item` as it is to be shared (Vault.openedToShareNow). */
+        func openedToShare(_ item: Opened) async throws -> Opened
         /* Removes `copy` while it is still as it was saved into `folder`, `versionId` its one version, and nobody has a share or link on it. */
         func removeCopy(_ copy: Opened, whileOnly versionId: String, savedInto folder: String) async -> CopyRemoval
         /* Reads `item` in a tool run and hands its bytes to `transform` (ImageClean.cleaned). */
@@ -422,10 +424,10 @@ public enum ImageClean {
                                                      grant: (Checked, Opened, String) async throws -> Void) async throws
         -> (item: Opened, checked: Checked, unlisted: FamilySharesUnlisted?) {
         if let replaced {
-            try await drive.requireMayShare(replaced.item)
+            let now = try await drive.openedToShare(replaced.item)
             let checked = try await before()
-            let unlisted = try await Cleaned(item: replaced.item, versionId: replaced.versionId, remove: nil).granting { try await grant(checked, $0, $1) }
-            return (replaced.item, checked, unlisted)
+            let unlisted = try await Cleaned(item: now, versionId: replaced.versionId, remove: nil).granting { try await grant(checked, $0, $1) }
+            return (now, checked, unlisted)
         }
         let now = try await ready(drive, item: item)
         guard let startedFrom = now.node.currentVersion?.id else { throw ImageConvertRefused(toolFailedMessage()) }
@@ -574,6 +576,7 @@ struct VaultCleanDrive: ImageClean.Drive {
 
     func target(_ item: Opened) async throws -> (folder: Opened, file: Opened?) { try await vault.editTarget(item) }
     func requireMayShare(_ item: Opened) async throws { try await vault.requireMayShareNow(item) }
+    func openedToShare(_ item: Opened) async throws -> Opened { try await vault.openedToShareNow(item) }
     func removeCopy(_ copy: Opened, whileOnly versionId: String, savedInto folder: String) async -> CopyRemoval {
         await vault.removeCopy(copy, whileOnly: versionId, savedInto: folder)
     }

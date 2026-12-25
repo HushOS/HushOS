@@ -5,11 +5,13 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.core.SharingPolicy
 import com.hushos.app.data.trust.addContact
 import com.hushos.app.data.trust.addForShare
+import com.hushos.app.data.trust.changeRole
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -184,6 +186,28 @@ class FamilySharingTest {
         assertEquals(SHARING_OFF, assertThrows(FamilyFailure::class.java) { phone.vault.addForShare(file, "henry@example.org") }.message)
         assertEquals(before, lookups())
         assertTrue(phone.vault.contacts().none { it.email == "henry@example.org" })
+    }
+
+    /*
+     * Sam changes the folder's keys, and his phone re-keys the file, while Maya's share sheet is open, and she types a new
+     * address. Her phone checks the family first, and has the new key by the time it shares. Fails if the file goes on as it
+     * was opened before, or as one with another name than she saw, or if somebody is added once she closed the sheet.
+     */
+    @Test
+    fun aShareToSomebodyNewAfterAnotherMembersKeyChangeGoesUnderTheNewKey() {
+        val (phone, _) = mayShare()
+        val file = phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
+        server.another("henry@example.org", "Henry")
+        family.replaceKeys()
+        server.rekeyedElsewhere(family.rootId, family.fileId)
+        assertThrows(kotlin.coroutines.cancellation.CancellationException::class.java) {
+            phone.vault.addForShare(file, "henry@example.org") { throw kotlin.coroutines.cancellation.CancellationException("closed") }
+        }
+        assertThrows(Exception::class.java) { phone.vault.addForShare(file.copy(metadata = file.metadata.copy(name = "Other.txt")), "henry@example.org") }
+        assertTrue(phone.vault.contacts().none { it.email == "henry@example.org" })
+        val (now, added) = phone.vault.addForShare(file, "henry@example.org")
+        phone.vault.share(now, (added as com.hushos.app.data.trust.Added.New).pin, "viewer")
+        assertEquals(100L, server.sharesMade.single().getLong("keyEpoch"))
     }
 
     /* The top folder is in no folder to list: its own listing brings its number. Fails if the row held stays, and Try again never goes. */
@@ -429,6 +453,11 @@ class FamilySharingTest {
         refusals = 5
         assertTrue(phone.vault.share(file, grace, "editor").unlisted)
         assertEquals(2, puts.size)
+        // A new role is said with that, rather than beside it.
+        refusals = 5
+        assertEquals(FAMILY_UNLISTED, phone.vault.changeRole(file, grace, "viewer").left)
+        refusals = 0
+        assertNull(phone.vault.changeRole(file, grace, "editor").left)
     }
 
     /* Maya managing, sharing allowed, the file listed, and Grace in her contacts; list writes kept as the server keeps them. */

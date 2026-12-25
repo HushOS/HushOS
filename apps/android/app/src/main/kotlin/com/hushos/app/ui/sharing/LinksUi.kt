@@ -408,6 +408,8 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     fun waits(failure: Throwable, act: (com.hushos.app.data.trust.AccountChange, ImageClean.Cleaned?) -> Interrupted): Boolean {
         val (change, replaced) = changedAccount(failure) ?: return false
         interrupted = act(change, replaced); step = ContactStep.Changed(change)
+        // Cleaned already: pressed again without Review, the sheet shares it as it is.
+        if (replaced != null) { clean = false; cleanMode = ImageClean.Mode.COPY }
         (failure as? ImageClean.NotShared)?.copy?.let { model.notifyUntilRead(it) }
         return true
     }
@@ -488,7 +490,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         val source = model.item(target.id) ?: target
         val typed = query
         scope.launch {
-            val added = model.addForShare(source, email, account).getOrElse { failure ->
+            val (now, added) = model.addForShare(replaced?.item ?: source, email, account).getOrElse { failure ->
                 error = cleanedFailure(failure, "Check the address and try again."); pending = null; return@launch
             }
             val pin = when (added) {
@@ -498,8 +500,8 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
             }
             var unrecorded: String? = null
             runCatching {
-                val checked = model.checkGrantee(pin, source).getOrThrow()
-                onTarget(source, choice, replaced) { current, cleaned -> unrecorded = shareTo(current, cleaned, checked, asRole, pin.firstName) }
+                val checked = model.checkGrantee(pin, now).getOrThrow()
+                onTarget(now, choice, replaced?.opened(now)) { current, cleaned -> unrecorded = shareTo(current, cleaned, checked, asRole, pin.firstName) }
             }
                 .onSuccess { shared ->
                     model.notify("Shared with ${pin.firstName}")

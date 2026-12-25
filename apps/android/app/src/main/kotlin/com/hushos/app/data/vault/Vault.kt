@@ -1180,7 +1180,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * once every page is in, under the change number it was served with; null when it isn't there, doesn't open, or moved on
      * meanwhile. An Undo puts the same records back under a newer number (`restoredRow`), which nothing listed here vouches for.
      */
-    private fun listedNow(item: Opened): Opened? {
+    internal fun listedNow(item: Opened): Opened? {
         val ws = item.node.workspaceId
         val listed = list(item.node.parentId ?: item.id, ws, fresh = true, served = true)
         val inFolder = item.node.parentId != null
