@@ -71,6 +71,7 @@ import com.hushos.app.ui.families.MemberCheckSheet
 import com.hushos.app.ui.families.outOfReach
 import com.hushos.app.ui.sharing.MarkContactStep
 import com.hushos.app.ui.sharing.OwnWordsSheet
+import com.hushos.app.ui.photos.PhotosScreen
 import com.hushos.app.ui.sharing.SharedScreen
 import com.hushos.app.ui.viewers.ArchiveScreen
 import com.hushos.app.ui.viewers.EditorMarks
@@ -82,6 +83,7 @@ import androidx.compose.foundation.background
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -100,6 +102,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.outlined.Close
@@ -184,10 +187,15 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         Gate.CHECKING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
         Gate.SIGNED_OUT -> Noticed(model, state) { FormColumn { if (state.accountDeleted) AccountDeletedScreen(onDone = model::clearSignedOut) else SignInScreen(model, state) } }
         Gate.SIGNED_IN -> {
+            // This version is no longer served (AppUpdate): asked again whenever the app comes to the front, and nothing else is.
+            val changes by com.hushos.app.data.platform.AppUpdate.changes.collectAsStateWithLifecycle()
+            val origin = model.currentVault?.api?.session?.origin
+            val owed = remember(changes, origin) { origin != null && com.hushos.app.data.platform.AppUpdate.owed(origin) }
             // While the app is on screen the lists follow the server, as the web's feed does; in the background nothing polls.
             val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-            LaunchedEffect(lifecycle) {
+            LaunchedEffect(lifecycle, owed) {
                 lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                    if (owed) { model.askAboutUpdate(); return@repeatOnLifecycle }
                     // What came through links is taken in only while the app is on screen.
                     model.addLinks.takingIn.inFront = true
                     try {
@@ -197,7 +205,21 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
                     } finally { model.addLinks.takingIn.inFront = false }
                 }
             }
-            Main(model, state)
+            // Its screen takes the tabs' place once nothing is open over them: an editor, or a sheet, dialog or menu (each a
+            // window of its own, which has the focus). Known from an earlier start, it comes first.
+            var updating by rememberSaveable(origin) { mutableStateOf(owed) }
+            // Not kept waiting by the refusal's own alert, which has the focus too.
+            val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+            val refused = state.error == com.hushos.app.data.platform.Problems.OUTDATED
+            var front by remember { mutableStateOf(focused) }
+            LaunchedEffect(focused, refused) { if (!refused) front = focused }
+            val alone = front && state.editing == null && state.editingImage == null
+            LaunchedEffect(owed, alone) {
+                if (!owed) updating = false else if (alone) updating = true
+            }
+            // Said by the screen, and not by an alert too. The alert stays while there is no screen: it has the way to the update.
+            LaunchedEffect(updating, refused) { if (updating && refused) model.clearError() }
+            if (updating) Noticed(model, state) { UpdateScreen(model, state) } else Main(model, state)
         }
     }
     // A session that ended on its own gets its own words, not "Something went wrong".
@@ -222,13 +244,13 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         MarkdownViewer(reading, close = model::closeReading, openElsewhere = {
             model.closeReading()
             openElsewhere(context, reading.uri, reading.file, model)
-        })
+        }, updateOwed = model.updateOwed)
     }
     state.olderAsk?.let { copy ->
         AlertDialog(
             onDismissRequest = model::closeOlderAsk,
             title = { Text("Open “${copy.name}”?") },
-            text = { Text(OLDER_COPY) },
+            text = { Text(if (model.updateOwed) OLDER_KEPT else OLDER_COPY) },
             confirmButton = { TextButton(onClick = { model.openOlder(copy) }) { Text("Open") } },
             dismissButton = { TextButton(onClick = model::closeOlderAsk) { Text("Cancel") } },
         )
@@ -303,7 +325,14 @@ private fun WordsWaiting(model: DriveViewModel) {
     FirstKitScreen(model, signingUp = false) { com.hushos.app.data.account.RecoveryWords.settled() }
 }
 
-private enum class Tab(val label: String) { HOME("Home"), FILES("Files"), SHARED("Shared"), SETTINGS("Settings") }
+private enum class Tab(val label: String) {
+    HOME("Home"), FILES("Files"), PHOTOS("Photos"), SHARED("Shared"), SETTINGS("Settings");
+
+    companion object {
+        /* Where the server has Photos switched on it has a tab, and Settings is behind the person's picture on Home. */
+        fun shown(photos: Boolean) = entries.filter { it != if (photos) SETTINGS else PHOTOS }
+    }
+}
 
 @OptIn(ExperimentalMaterial3AdaptiveApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -318,6 +347,14 @@ private fun Main(model: DriveViewModel, state: DriveState) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     // Notifications, asked once per account once this screen settles, never while a sheet or dialog has the focus.
     AskForNotifications(state.user?.id, androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused)
+    val tabs = Tab.shown(photos = model.photos.on)
+    /* Settings: its tab, or its page on Home where Photos has that. */
+    fun showSettings() { if (Tab.SETTINGS in tabs) tab = Tab.SETTINGS else { home = "settings"; tab = Tab.HOME } }
+    // Photos was switched on or off meanwhile: Settings moves, and what was open goes with it.
+    LaunchedEffect(tabs) {
+        if (tab !in tabs) { if (tab == Tab.SETTINGS) showSettings() else tab = Tab.HOME }
+        if (Tab.SETTINGS in tabs && home == "settings") home = "home"
+    }
     LaunchedEffect(state.request) {
         val request = state.request ?: return@LaunchedEffect
         when {
@@ -337,9 +374,9 @@ private fun Main(model: DriveViewModel, state: DriveState) {
             request.startsWith("link:") || request.startsWith("shared:") -> tab = Tab.SHARED
             // A folder or a file, waited for there while it is looked for, or the family's folders (an invitation joined).
             request.startsWith("files:") || request.startsWith("node:") || request.startsWith("family:") -> tab = Tab.FILES
-            request == "trash" || request == "words" || request.startsWith("letin:") || request == "devices" -> tab = Tab.SETTINGS
+            request == "trash" || request == "words" || request.startsWith("letin:") || request == "devices" -> showSettings()
             // A tapped families or two-step notice: Settings, where the families and sign-in settings are.
-            request == "families" || request == "account" -> { tab = Tab.SETTINGS; model.clearRequest() }
+            request == "families" || request == "account" -> { showSettings(); model.clearRequest() }
             else -> model.clearRequest()
         }
     }
@@ -437,8 +474,8 @@ private fun Main(model: DriveViewModel, state: DriveState) {
         navigationSuiteType = suiteType,
         navigationSuite = {
             when (suiteType) {
-                NavigationSuiteType.NavigationBar -> TabBar(tab, select)
-                NavigationSuiteType.WideNavigationRailCollapsed -> TabRail(tab, railState, select)
+                NavigationSuiteType.NavigationBar -> TabBar(tabs, tab, select)
+                NavigationSuiteType.WideNavigationRailCollapsed -> TabRail(tabs, tab, railState, select)
                 else -> {}
             }
         },
@@ -478,10 +515,12 @@ private fun Main(model: DriveViewModel, state: DriveState) {
             mainPane = {
                 AnimatedPane {
                     CompositionLocalProvider(LocalInfo provides infoHost) {
-                        Box(Modifier.fillMaxSize().readableWidth()) {
+                        // Photos take the whole width: more of them, not larger ones.
+                        Box(if (tab == Tab.PHOTOS) Modifier.fillMaxSize() else Modifier.fillMaxSize().readableWidth()) {
                             when (tab) {
                                 Tab.HOME -> HomeScreen(model, state, home, go = { home = it })
                                 Tab.FILES -> FilesScreen(model, state)
+                                Tab.PHOTOS -> PhotosScreen(model, state)
                                 Tab.SHARED -> SharedScreen(model, state)
                                 Tab.SETTINGS -> SettingsScreen(model, state)
                             }
@@ -534,19 +573,20 @@ private val SnackbarMax = 600.dp
 private fun tabIcon(entry: Tab, on: Boolean) = when (entry) {
     Tab.HOME -> if (on) Icons.Filled.Home else Icons.Outlined.Home
     Tab.FILES -> if (on) Icons.Filled.Folder else Icons.Outlined.Folder
+    Tab.PHOTOS -> if (on) Icons.Filled.Photo else Icons.Outlined.Photo
     Tab.SHARED -> if (on) Icons.Filled.Group else Icons.Outlined.Group
     Tab.SETTINGS -> if (on) Icons.Filled.Settings else Icons.Outlined.Settings
 }
 
 /* The bottom bar, on phones and any window too short or too narrow for a rail. */
 @Composable
-private fun TabBar(tab: Tab, select: (Tab) -> Unit) {
+private fun TabBar(tabs: List<Tab>, tab: Tab, select: (Tab) -> Unit) {
     val alpine = Alpine.colors
     Column {
         // High contrast has no shadows or tonal steps, so a rule marks where the list ends.
         if (alpine.high) androidx.compose.material3.HorizontalDivider(color = alpine.divider)
         NavigationBar(containerColor = alpine.surface) {
-            for (entry in Tab.entries) {
+            for (entry in tabs) {
                 val on = tab == entry
                 NavigationBarItem(
                     selected = on,
@@ -571,12 +611,12 @@ private fun TabBar(tab: Tab, select: (Tab) -> Unit) {
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun TabRail(tab: Tab, state: androidx.compose.material3.WideNavigationRailState, select: (Tab) -> Unit) {
+private fun TabRail(tabs: List<Tab>, tab: Tab, state: androidx.compose.material3.WideNavigationRailState, select: (Tab) -> Unit) {
     val alpine = Alpine.colors
     val expanded = state.targetValue == WideNavigationRailValue.Expanded
     Row {
         WideNavigationRail(state = state, colors = WideNavigationRailDefaults.colors(containerColor = alpine.ground, contentColor = alpine.ink)) {
-            for (entry in Tab.entries) {
+            for (entry in tabs) {
                 val on = tab == entry
                 WideNavigationRailItem(
                     selected = on,

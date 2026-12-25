@@ -8,7 +8,7 @@ import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.drive.olderThan
-import com.hushos.app.data.drive.sync
+import com.hushos.app.data.drive.pullForWrite
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyOf
@@ -87,7 +87,12 @@ object FamilyUploads {
             is FamilyState.Accepted -> state.view.areas
             FamilyState.Wiped -> throw FamilyFailure.notInFamily
             // No answer, a timeout, throttling or a server error anywhere in the sync (route 2, 5, 6, 25): the network's.
-            is FamilyState.Failed -> if (state.transient || state.words == FamilyWords.NO_ANSWER) throw Unreachable() else throw FamilyFailure(state.words)
+            is FamilyState.Failed -> throw when {
+                state.transient || state.words == FamilyWords.NO_ANSWER -> Unreachable()
+                // This version is no longer served: the drive's refusal, so the upload waits for the update as any other does.
+                state.words == com.hushos.app.data.platform.Problems.UPDATE -> com.hushos.app.data.drive.ApiError(426, state.words, "unsupported")
+                else -> FamilyFailure(state.words)
+            }
             else -> throw FamilyFailure(FamilySync.checkWordsOf(state))
         }
         if (!vault.isFamilyWorkspace(workspaceId) || vault.familyOf(workspaceId)?.equals(groupId, ignoreCase = true) != true) {
@@ -123,14 +128,16 @@ object FamilyUploads {
 
     /*
      * `nodeId`, a file of this account's own (or a share's), as the server serves it now, never the row held here: in `folderId`,
-     * where it was last, else where the change feed has it since (another device moved it), at the version the feed says. A key
-     * change between two looks re-keys it, and the row held would be refused for good.
+     * where it was last, or in `chosenIn`, else where the change feed has it since (another device moved it), at the version the
+     * feed says. A key change between two looks re-keys it, and the row held would be refused for good.
      */
-    fun served(vault: Vault, workspaceId: String, nodeId: String, folderId: String?): Opened {
+    fun served(vault: Vault, workspaceId: String, nodeId: String, folderId: String?, chosenIn: String? = null): Opened {
         val gone = { NotFound("This item no longer exists.") }
         listedIn(vault, workspaceId, folderId, nodeId)?.let { return it }
+        if (chosenIn != folderId) listedIn(vault, workspaceId, chosenIn, nodeId)?.let { return it }
         if (!workspaceId.equals(vault.ownWorkspaceId, ignoreCase = true)) throw gone()
-        vault.sync()
+        // In the app's vault too: what it files is owed to the screens.
+        vault.pullForWrite()
         val moved = vault.item(workspaceId, nodeId)?.node?.takeIf { it.parentId != folderId } ?: throw gone()
         return listedIn(vault, workspaceId, moved.parentId, nodeId)?.also { found -> moved.currentVersion?.id?.let { notMoved(found, it) } } ?: throw gone()
     }

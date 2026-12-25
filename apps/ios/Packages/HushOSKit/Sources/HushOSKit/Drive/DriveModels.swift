@@ -51,6 +51,8 @@ public struct VersionView: Codable, Sendable, Equatable, Hashable {
     public let plaintextSize: String?
     public let ciphertextSize: String?
     public let readyAt: String?
+    /* When it was sent: the day a photo that tells none of its own stands at (`Vault.photoRow`). Absent from an older server. */
+    public var createdAt: String? = nil
     /* The account that sealed the content-key envelope and its signature (base64url); null before signatures, absent on link routes. */
     public var signer: Signer? = nil
     public var signature: String? = nil
@@ -296,13 +298,15 @@ public struct SharedWithMeView: Codable, Sendable, Identifiable {
         public let name: String
         public let email: String
         public let encryptionPublicKey: String
-        /* The granter's current identity: the Ed25519 and ML-DSA keys a suite 4 share is checked against, and its version for the succession chain. */
+        /* The granter's current identity: the Ed25519 and ML-DSA keys a share is checked against, and its version for the succession chain. */
         public var signingPublicKey: String? = nil
         public var keyVersion: UInt64? = nil
         public var identityVersion: Int? = nil
         public var mlDsaPublicKey: String? = nil
         public var kemPublicKey: String? = nil
         public var keysSignature: String? = nil
+        /* The link of their own upgrade: a share signed with the keys it replaced still opens. */
+        public var upgrade: ServedUpgrade? = nil
     }
     public let id: String
     public let workspaceId: String
@@ -334,16 +338,106 @@ public struct SharedWithMeView: Codable, Sendable, Identifiable {
 
 public struct SharesResponse: Codable, Sendable { public let shares: [SharedWithMeView] }
 
+/* Everybody a list of shares names, once, with their keys and the link of their own upgrade; a row holds the id. */
+struct SharePeople: Sendable {
+    private let byId: [String: SharedWithMeView.Granter]
+
+    init(_ people: [SharedWithMeView.Granter]) {
+        byId = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /* A list that names somebody it doesn't have is no list: nobody's share is left out unsaid. */
+    subscript(id: String) -> SharedWithMeView.Granter {
+        get throws {
+            guard let person = byId[id] else { throw ContactError.message("What’s shared couldn’t be read. Try again.") }
+            return person
+        }
+    }
+}
+
+/* GET /shares/received: what `GET /shares` lists, with its people beside the rows. */
+struct SharesReceived: Decodable, Sendable {
+    struct Row: Decodable, Sendable {
+        struct Family: Decodable, Sendable {
+            let name: String
+            let sharedById: String?
+            let record: SharedWithMeView.Record
+        }
+        let id: String
+        let workspaceId: String
+        let role: String
+        let keyEpoch: Int
+        let shareEnvelope: String
+        let prevShareEnvelope: String?
+        let prevKeyEpoch: Int?
+        let createdAt: String
+        let granterId: String
+        let node: NodeView
+        let family: Family?
+    }
+    let shares: [Row]
+    let people: [SharedWithMeView.Granter]
+
+    func views() throws -> [SharedWithMeView] {
+        let people = SharePeople(people)
+        return try shares.map { row in
+            SharedWithMeView(id: row.id, workspaceId: row.workspaceId, role: row.role, keyEpoch: row.keyEpoch, shareEnvelope: row.shareEnvelope,
+                             prevShareEnvelope: row.prevShareEnvelope, prevKeyEpoch: row.prevKeyEpoch, createdAt: row.createdAt,
+                             granter: try people[row.granterId], node: row.node,
+                             family: try row.family.map { family in
+                                 .init(name: family.name, sharedBy: try family.sharedById.map { try people[$0] }, record: family.record)
+                             })
+        }
+    }
+}
+
 /* The server writes ISO 8601 with fractional seconds; metadata dates may omit them. */
 public func parseDate(_ value: String?) -> Date? {
     guard let value else { return nil }
-    return isoDates.date(value)
+    return serverDate(value) ?? isoDates.date(value)
 }
 
 /*
- * Two formatters, made once. A new one for each date cost a phone minutes of a whole core when Recent sorted
- * a drive of 10,000 items, two dates for every comparison. One parse at a time, whatever the formatter's own
- * rules for threads.
+ * The one form the server writes and the apps seal, "2026-12-24T09:41:07.123Z" or without the fraction, read by its digits:
+ * a formatter takes 0.1 ms, which for Recent in a drive of 50,000 files kept the vault from everything else for seconds, at
+ * every look. Nil for anything else, and for a day or an hour there isn't: what those are is the formatters' to say.
+ */
+private func serverDate(_ value: String) -> Date? {
+    var value = value
+    return value.withUTF8 { text in
+        guard text.count == 20 || text.count == 24, text[text.count - 1] == UInt8(ascii: "Z") else { return nil }
+        func number(_ at: Range<Int>) -> Int? {
+            var read = 0
+            for byte in text[at] {
+                guard byte >= UInt8(ascii: "0"), byte <= UInt8(ascii: "9") else { return nil }
+                read = read * 10 + Int(byte - UInt8(ascii: "0"))
+            }
+            return read
+        }
+        for (at, mark) in [(4, "-"), (7, "-"), (10, "T"), (13, ":"), (16, ":")] as [(Int, Unicode.Scalar)] where text[at] != UInt8(ascii: mark) { return nil }
+        guard let year = number(0 ..< 4), let month = number(5 ..< 7), let day = number(8 ..< 10),
+              let hour = number(11 ..< 13), let minute = number(14 ..< 16), let second = number(17 ..< 19),
+              year >= 1600, (1 ... 12).contains(month), hour < 24, minute < 60, second < 60 else { return nil }
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        guard day >= 1, day <= days[month - 1] else { return nil }
+        var thousandths = 0
+        if text.count == 24 {
+            guard text[19] == UInt8(ascii: "."), let read = number(20 ..< 23) else { return nil }
+            thousandths = read
+        }
+        let before = year - 1
+        let passed = before * 365 + before / 4 - before / 100 + before / 400 + days[..<(month - 1)].reduce(0, +) + day - 1
+        // 719,162 days from the first of January of the year 1 to that of 1970.
+        let seconds = (passed - 719_162) * 86_400 + hour * 3_600 + minute * 60 + second
+        return Date(timeIntervalSince1970: Double(seconds) + Double(thousandths) / 1_000)
+    }
+}
+
+/*
+ * Two formatters, made once, for every other form. A new one for each date cost a phone minutes of a whole core when Recent
+ * sorted a drive of 10,000 items, two dates for every comparison. One parse at a time, whatever the formatter's own rules for
+ * threads.
  */
 private final class ISODates: @unchecked Sendable {
     private let lock = NSLock()

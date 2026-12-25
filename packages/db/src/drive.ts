@@ -9,6 +9,7 @@ import {
     inArray,
     isNotNull,
     isNull,
+    lte,
     lt,
     ne,
     notExists,
@@ -2915,6 +2916,7 @@ async function beginUploadOnce(input: UploadBegin) {
                 expiresAt: input.expiresAt,
                 status: 'open',
                 audience: input.audience ?? null,
+                begunBy: input.audience ? input.userId : null,
                 ...(move && {
                     moveWorkspaceId: move.workspaceId,
                     moveNodeId: move.nodeId,
@@ -2954,6 +2956,7 @@ const uploadColumns = {
     expectedParentId: driveUploads.expectedParentId,
     editSessionId: driveUploads.editSessionId,
     editedBy: driveUploads.editedBy,
+    begunBy: driveUploads.begunBy,
     amendsVersionId: driveUploads.amendsVersionId,
     newNode: driveUploads.newNode,
     multipartId: driveUploads.multipartId,
@@ -3016,6 +3019,51 @@ export async function getUpload(workspaceId: string, uploadId: string): Promise<
 }
 
 /*
+ * More time for an upload begun in a batch, for whoever began it: `hours` from now, never past `most`
+ * hours after it began. How it stands then: null for one that is gone. One that isn't open any more
+ * gets none, and one that ended stays ended, for the sweep may be letting go of it. Nor does anybody
+ * who may not write here now, held or no longer a member: it would keep their room taken all the
+ * longer. What it reserves doesn't change.
+ */
+export async function extendUpload(
+    workspaceId: string,
+    uploadId: string,
+    userId: string,
+    { hours, most }: { hours: number; most: number },
+) {
+    return db.transaction(async (tx) => {
+        const mayWrite = await requireStillWriter(tx, workspaceId, userId).then(
+            () => true,
+            (error: unknown) => {
+                if (error instanceof AccessEndedError) return false;
+                throw error;
+            },
+        );
+        const its = and(eq(driveUploads.id, uploadId), eq(driveUploads.workspaceId, workspaceId));
+        if (mayWrite)
+            await tx
+                .update(driveUploads)
+                .set({
+                    expiresAt: sql`least(now() + make_interval(hours => ${hours}), ${driveUploads.createdAt} + make_interval(hours => ${most}))`,
+                })
+                .where(
+                    and(
+                        its,
+                        // Set only on one begun in a batch.
+                        eq(driveUploads.begunBy, userId),
+                        eq(driveUploads.status, 'open'),
+                        gt(driveUploads.expiresAt, sql`now()`),
+                    ),
+                );
+        const [stands] = await tx
+            .select({ status: driveUploads.status, expiresAt: driveUploads.expiresAt })
+            .from(driveUploads)
+            .where(its);
+        return stands ?? null;
+    });
+}
+
+/*
  * The uploads `userId` began with these versions here, whatever became of them: a batch sent again,
  * its answer lost, is told of what it began and begins nothing twice.
  */
@@ -3051,7 +3099,8 @@ export type CompletedName = {
  * Step one of complete: open -> completing. A repeat while completing is allowed (a retry).
  * With the writer named, a group area re-checks under the area's lock that they may still
  * write there; the area row first, as finishCompleting takes it, then the upload.
- * And what the upload came to is told only to someone who may still write its file.
+ * And what the upload came to is told only to someone who may still write its file, or began it
+ * (hadLanded).
  *
  * `name` is the file's name record sealed again now that all its bytes were read. Only whoever
  * began the upload may send one, and only the first request's counts: a repeat's is ignored, as
@@ -3080,7 +3129,10 @@ export async function startCompleting(
             .for('update', { of: driveUploads });
         if (!upload) return { status: 'not-found' as const };
         const landed = upload.status === 'completed' ? await nodeOf(tx, upload.nodeId) : null;
-        const asks = writer ? await standing(tx, writer, await walk(tx, upload.nodeId)) : null;
+        const chain = writer ? await walk(tx, upload.nodeId) : null;
+        if (hadLanded(upload, chain, writer, audience))
+            return { status: 'completed' as const, node: null, shareId: null };
+        const asks = writer ? await standing(tx, writer, chain) : null;
         if (asks?.refused) return { status: asks.refused };
         if (upload.status === 'completed')
             return {
@@ -3177,6 +3229,23 @@ async function uploaderOf(tx: Tx, versionId: string) {
         .where(eq(fileVersions.id, versionId));
     return version?.signerId ?? null;
 }
+
+/*
+ * An upload that became a file, and the file (or a folder it was in) was deleted for good since. Its
+ * own beginner is told that it had landed, when the answer to its completion was lost: "not found"
+ * would have a phone send again what was deleted on purpose. Only in answer to a request with an
+ * audience, whose upload ends with nobody watching, and to nobody else: `standing` refuses them.
+ */
+const hadLanded = (
+    upload: { status: string; begunBy: string | null },
+    chain: Walk | null,
+    writer: string | undefined,
+    audience: Buffer | undefined,
+) =>
+    audience !== undefined &&
+    upload.status === 'completed' &&
+    chain?.purged === true &&
+    upload.begunBy === writer;
 
 /*
  * Whether `userId` may write this node now, asked in the transaction that publishes on it or
@@ -3863,6 +3932,8 @@ async function attachUploadOnce(
         const row = upload as UploadRow;
         // The version will be the attaching account's, and so is the answer: as completion asks.
         const chain = await walk(tx, row.nodeId);
+        if (hadLanded(row, chain, writer, input.audience))
+            return { status: 'completed' as const, node: null, shareId: null };
         const { refused, shareId } = await standing(tx, input.userId, chain);
         if (refused) return { status: refused };
         // A move's source goes with the copy's publish, in this transaction (finishCompleting).
@@ -4117,12 +4188,13 @@ async function abortRefusal(tx: Tx, row: UploadRow, by: string) {
 
 /*
  * Abort, from the client (`by`, whose right to it is settled here, under the lock) or from
- * expiry. Refuses an upload that is completing.
+ * expiry. Refuses an upload that is completing. `due`: only while it is past its time, as the
+ * sweep listed it: whoever sends it may have been given more since (extendUpload), or finish it now.
  */
 export async function abortUpload(
     workspaceId: string,
     uploadId: string,
-    options: { force?: boolean; by?: string } = {},
+    options: { force?: boolean; by?: string; due?: boolean } = {},
 ) {
     return db.transaction(async (tx) => {
         const read = () =>
@@ -4148,6 +4220,21 @@ export async function abortUpload(
         const row = upload as UploadRow;
         const refused = by ? await abortRefusal(tx, row, by) : null;
         if (refused) return { status: refused };
+        if (options.due) {
+            // Asked only now, with the row locked: what was read before may be out of date.
+            const [over] = await tx
+                .select({ id: driveUploads.id })
+                .from(driveUploads)
+                .where(
+                    and(
+                        eq(driveUploads.id, uploadId),
+                        inArray(driveUploads.status, ['open', 'conflicted']),
+                        lte(driveUploads.expiresAt, sql`now()`),
+                    ),
+                );
+            // There is none that is due.
+            if (!over) return { status: 'not-found' as const };
+        }
         // Only the expiry sweep, which has asked the store what happened, may abort
         // an upload that is completing.
         if (row.status === 'completing' && !options.force) return { status: 'completing' as const };

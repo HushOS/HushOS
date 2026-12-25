@@ -971,6 +971,10 @@ struct FamilyPerson {
         keys = try identityOpen(userId: userId, accountKey: root, envelope: envelope)
     }
 
+    init(userId: String, root: Data, keys: IdentityKeys, envelope: IdentityEnvelope) {
+        (self.userId, self.root, self.keys, self.envelope) = (userId, root, keys, envelope)
+    }
+
     var served: ServedKeys {
         ServedKeys(keyVersion: keys.keyVersion, encryptionPublicKey: keys.encryptionPublicKey, signingPublicKey: keys.signingPublicKey,
                    mlDsaPublicKey: keys.mlDsaPublicKey!, kemPublicKey: keys.kemPublicKey!)
@@ -1366,6 +1370,8 @@ final class FamilyServer: @unchecked Sendable {
     var areaGrant: (rosterVersion: UInt64, rosterDigest: String, envelope: Data)
     /* Every node either drive holds, by id: listings, route 25's top folder and every write go through it. */
     var tree: [String: NodeView] = [:]
+    /* At most this many children a page of a listing (nil: all at once); the cursor is where the next page starts. */
+    var childrenPage: Int?
     /* Each file's earlier versions, newest first, by node id: what its versions list serves beside the current one. */
     var earlier: [String: [VersionView]] = [:]
     /* Runs once, as a version's address is asked for: another device at work while this phone reads the file. */
@@ -1608,7 +1614,7 @@ final class FamilyServer: @unchecked Sendable {
      * A folder's listing from the tree: its ancestors top first, and its children not in the trash.
      * Asked in another workspace than the folder's, none, as the server answers (no such node there).
      */
-    func listing(_ id: String, in workspaceId: String) -> (Int, Any) {
+    func listing(_ id: String, in workspaceId: String, after: String? = nil) -> (Int, Any) {
         lock.withLock {
             guard let folder = tree[id], workspaceId.isEmpty || folder.workspaceId.lowercased() == workspaceId.lowercased() else {
                 return (404, ["message": "This item no longer exists."])
@@ -1619,7 +1625,10 @@ final class FamilyServer: @unchecked Sendable {
             var cursor = folder.parentId
             while let parent = cursor, let node = tree[parent] { ancestors.insert(node, at: 0); cursor = node.parentId }
             let children = tree.values.filter { $0.parentId == id && $0.trashedAt == nil }.sorted { $0.id < $1.id }
-            return (200, ["folder": json(folder), "ancestors": ancestors.map(json), "children": children.map(json), "nextCursor": NSNull()])
+            let from = after.flatMap(Int.init) ?? 0
+            let page = Array(children.dropFirst(from).prefix(childrenPage ?? .max))
+            return (200, ["folder": json(folder), "ancestors": ancestors.map(json), "children": page.map(json),
+                          "nextCursor": from + page.count < children.count ? String(from + page.count) as Any : NSNull()])
         }
     }
 
@@ -1779,7 +1788,7 @@ final class FamilyServer: @unchecked Sendable {
         let workspaceId = sent["workspaceId"] as? String ?? query.first { $0.name == "workspaceId" }?.value ?? ""
         switch (method, parts.count >= 3 ? Array(parts.dropFirst(2)) : []) {
         case ("GET", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "children":
-            return listing(rest[1], in: workspaceId)
+            return listing(rest[1], in: workspaceId, after: query.first { $0.name == "after" }?.value)
         case ("GET", let rest) where rest.count == 3 && rest[0] == "workspaces" && rest[2] == "trash":
             // Every node with its own trashed_at, a page of two at a time, newest first, with the folders above it, top first.
             return lock.withLock {

@@ -194,6 +194,38 @@ class ProviderFamiliesTest {
     }
 
     /*
+     * The app's session ends while Files has a family's folder open. Fails if Files' vault, with the family's keys and names, stays
+     * in memory until Files asks for something, or if Files then gets an empty folder rather than being told to sign in.
+     */
+    @Test
+    fun theSessionsEndLetsGoOfFilesVault() {
+        val provider = provider()
+        fun held(field: String) = HushOSDocumentsProvider::class.java.getDeclaredField(field).apply { isAccessible = true }.get(provider)
+        // On a thread of its own, as Files loads the families: one that stays when the session doesn't.
+        val keeps = ArrayList<Any?>()
+        provider.runFamilyLoad = { load -> Thread { load.run(); keeps += (held("served") as ThreadLocal<*>).get() }.apply { start(); join() } }
+        familyRoots(provider)
+        assertEquals("the loading thread keeps the vault", listOf<Any?>(null), keeps.distinct())
+        fun shown() = rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+        assertEquals(listOf(file), shown())
+        val first = held("vault") as Vault
+        Vault.fromShared(app)!!.close()
+        assertTrue("one session, whoever made the vault", first.closed)
+        val until = System.currentTimeMillis() + 5_000
+        while (held("vault") != null && System.currentTimeMillis() < until) Thread.sleep(10)
+        assertEquals(null to null, held("vault") to held("families"))
+        // The same session still stored: opened afresh.
+        assertEquals(listOf(file), shown())
+        // A request of the ended session's that comes back only now, refused: the vault in use since stays, with what it loaded.
+        val second = held("vault")
+        HushOSDocumentsProvider::class.java.getDeclaredMethod("dropVault", Vault::class.java).apply { isAccessible = true }.invoke(provider, first)
+        assertTrue("the next session's vault went with the ended one's", second != null && held("vault") === second)
+        (second as Vault).close()
+        Shared.clearSession(app)
+        assertThrows(android.app.AuthenticationRequiredException::class.java) { shown() }
+    }
+
+    /*
      * A family not let in yet (accepted the invitation, waiting) and one whose member list was shown differently have no
      * root, and nothing of them opens through the provider. Fails if a family route 2 lists but the ledger didn't accept
      * is shown.

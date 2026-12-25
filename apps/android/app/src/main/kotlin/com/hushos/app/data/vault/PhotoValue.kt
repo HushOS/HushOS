@@ -14,6 +14,7 @@ import com.hushos.core.PhotoSpot
 import com.hushos.core.PhotoTaken
 import com.hushos.core.RunControl
 import com.hushos.core.base64urlEncode
+import com.hushos.core.WaitingPhoto
 import com.hushos.core.photoAttribute
 import com.hushos.core.photoCopied
 import com.hushos.core.photoOpen
@@ -71,26 +72,39 @@ private class HeldBytes(private val bytes: ByteArray) : LocalSource {
     }
 }
 
+/* Bytes that lie elsewhere, a few of them at a time: what says when and where a video was taken is a small part of it. */
+private class ReadBytes(private val plain: Plain) : LocalSource, java.io.Closeable {
+    private val reader = plain.open()
+    override fun size(): ULong = plain.size.toULong()
+    override fun readAt(offset: ULong, length: ULong): ByteArray {
+        val from = offset.coerceAtMost(size())
+        return ByteArray(length.coerceAtMost(size() - from).toInt()).also { if (it.isNotEmpty()) synchronized(reader) { reader.read(from.toLong(), it) } }
+    }
+    override fun close() = reader.close()
+}
+
 /*
  * What `plain`'s own bytes say, their hash included, read once before anything is sealed: the record goes out at begin, before
  * a byte is encrypted. As they are sent they are hashed again, and an upload whose hash differs is begun afresh (SourceChanged).
  * A stream comes once, so only its kind is known; so of a file that can't be read, whose upload says why.
- * `copied`: what this account's own value said of the original, for a copy of the same bytes in another drive.
+ * `copied`: what this account's own value said of the original, for a copy of the same bytes in another drive. `hash`: of its
+ * bytes where the caller has it, for a long video isn't read for that twice.
  */
-internal fun photoRead(plain: Plain, name: String, mime: String?, copied: PhotoDetails? = null): PhotoDetails {
+internal fun photoRead(plain: Plain, name: String, mime: String?, copied: PhotoDetails? = null, hash: String? = null): PhotoDetails {
     val given = wellFormed(name)
     val type = mime?.let(::wellFormed)
-    val read = readWhole(plain, given, type, photoUnread(given, type))
+    val read = readWhole(plain, given, type, photoUnread(given, type), hash)
     return if (copied != null) photoCopied(read, copied) else read
 }
 
-private fun readWhole(plain: Plain, name: String, mime: String?, unread: PhotoDetails): PhotoDetails {
+private fun readWhole(plain: Plain, name: String, mime: String?, unread: PhotoDetails, known: String?): PhotoDetails {
     val bytes: LocalSource = when (plain) {
         is Plain.OnDisk -> FileLocalSource(plain.file)
         is Plain.InMemory -> HeldBytes(plain.bytes)
         is Plain.Streamed -> return unread
+        is Plain.Elsewhere -> ReadBytes(plain)
     }
-    val hash = try {
+    val hash = known ?: try {
         HashingReader(plain.open()).use { it.readThrough(plain.size); it.fingerprint() }
     } catch (error: Exception) {
         error.rethrowIfCancelled()
@@ -100,6 +114,7 @@ private fun readWhole(plain: Plain, name: String, mime: String?, unread: PhotoDe
     val control = RunControl(toolWatchdogMillis(), null)
     return try { com.hushos.core.photoRead(name, mime, bytes, control) } catch (error: Exception) { error.rethrowIfCancelled(); unread } finally {
         control.finish()
+        (bytes as? ReadBytes)?.close()
     }.copy(fingerprint = hash)
 }
 
@@ -109,6 +124,11 @@ private fun readWhole(plain: Plain, name: String, mime: String?, unread: PhotoDe
  */
 internal fun Vault.photoValue(details: PhotoDetails, contentKey: ByteArray, workspaceId: String, objectId: String): String =
     photoSeal(details, contentKey, PhotoContext(workspaceId, objectId), photoOwner())
+
+/* What the record of a photo on its way says of it, of this account's own (`waitingPhotoOpen`). */
+internal fun Vault.saidOf(photo: WaitingPhoto): PhotoDetails? = photo.metadata.attributes[photoAttribute()]?.let { value ->
+    (photoOpen(value, photo.content.key, PhotoContext(photo.content.workspaceId, photo.content.objectId), photoOwner() ?: return null) as? OpenedPhoto.Open)?.takeIf { it.own }?.details
+}
 
 private fun Vault.photoOwner(): PhotoOwner? =
     try { PhotoOwner(api.session.userId, unlockAccount()) } catch (error: Exception) { error.rethrowIfCancelled(); null }
@@ -137,7 +157,7 @@ internal fun Vault.ownPhoto(item: Opened): PhotoDetails? {
  */
 internal fun Vault.takesOut(said: PhotoDetails, item: Opened): Boolean {
     val kept = item.metadata.attributes[photoAttribute()] ?: return false
-    val owed = owedPhotos.all().firstOrNull { it.nodeId == item.node.id && it.versionId == item.node.currentVersion?.id }?.value
+    val owed = owedPhotos.to(item.node.workspaceId, item.id).firstOrNull { it.versionId == item.node.currentVersion?.id }?.value
     val old = try {
         val content = openVersion(item).content
         listOfNotNull(kept, owed).firstNotNullOfOrNull {
@@ -158,7 +178,11 @@ private val PhotoDetails.hasTime get() = taken != PhotoTaken.Unknown && taken !=
  * signatures count, or the server leaves it: the value, sealed for that version. Until then the record has that of the bytes before.
  */
 internal data class OwedPhoto(val workspaceId: String, val nodeId: String, val versionId: String, val value: String, val at: Long) {
+    fun of(workspaceId: String, nodeId: String) = this.workspaceId.equals(workspaceId, ignoreCase = true) && this.nodeId.equals(nodeId, ignoreCase = true)
+
     companion object {
+        /* The most files noted at once. */
+        const val FILES = 100
         /* Noted before its version lands, so another version found this soon may only be the one before. */
         const val LANDS_WITHIN_MS = 10 * 60_000L
         /* What can't be sealed for this long, whatever the reason, isn't tried any more: its file is gone, say, or its family. */
@@ -174,11 +198,28 @@ internal class OwedPhotos(private val vault: Vault) {
 
     fun all(): List<OwedPhoto> = read(vault.mirror.document(key))
 
-    fun add(photo: OwedPhoto) = change { owed -> owed.filter { it.nodeId != photo.nodeId }.takeLast(99) + photo }
+    /* What is owed to the versions of one file. */
+    fun to(workspaceId: String, nodeId: String): List<OwedPhoto> = all().filter { it.of(workspaceId, nodeId) }
+
+    /*
+     * What is owed to the version before stays: this one may never land. Refused while as many other files as are noted wait for
+     * theirs: each note may be the only word on its file's photo, so none makes room.
+     */
+    fun add(photo: OwedPhoto) = change { owed ->
+        val others = owed.filterNot { it.of(photo.workspaceId, photo.nodeId) }
+        check(others.distinctBy { it.workspaceId.lowercase() to it.nodeId.lowercase() }.size < OwedPhoto.FILES) { "The notes are full." }
+        owed.filterNot { it.of(photo.workspaceId, photo.nodeId) && it.versionId == photo.versionId } + photo
+    }
     fun drop(photo: OwedPhoto) = change { it - photo }
-    /* Its record says what its newest version is: nothing is owed for that one or one before. */
-    fun settled(nodeId: String) { if (owes(nodeId)) change { owed -> owed.filter { it.nodeId != nodeId } } }
-    fun owes(nodeId: String) = all().any { it.nodeId == nodeId }
+    /* These notes are over: their save never landed, or another took its place. One that can't be dropped goes with a later sync. */
+    fun forget(workspaceId: String, nodeId: String, versions: Set<String>) {
+        fun over(one: OwedPhoto) = one.of(workspaceId, nodeId) && one.versionId in versions
+        try {
+            if (all().any(::over)) change { owed -> owed.filterNot(::over) }
+        } catch (error: Exception) {
+            error.rethrowIfCancelled()
+        }
+    }
 
     private fun read(json: String?): List<OwedPhoto> = json?.let {
         val rows = JSONArray(it)

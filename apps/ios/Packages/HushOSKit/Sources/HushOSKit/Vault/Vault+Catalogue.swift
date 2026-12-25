@@ -127,7 +127,7 @@ extension Vault {
 
     /* The crate's feed when its tree can answer for the own workspace: built, and for this account. */
     var catalogueFeed: HushOSClient.Feed? {
-        guard catalogueState == .ready, feedHasTree, let feed = feedClient,
+        guard !isOver, catalogueState == .ready, feedHasTree, let feed = feedClient,
               feedClientWorkspace?.lowercased() == shownWorkspace?.workspaceId.lowercased() else { return nil }
         return feed
     }
@@ -137,8 +137,11 @@ extension Vault {
      * opening this device's copy. A folder answers once the folders above it and what it holds are open (`catalogueChildren`),
      * before the rest is; search, Recent's whole list and the Trash wait for all of it (`catalogueFeed`).
      */
-    private var listingFeed: HushOSClient.Feed? {
-        guard catalogueState == .ready || catalogueState == .building, feedHasTree, catalogueWhole, let feed = feedClient,
+    private var listingFeed: HushOSClient.Feed? { catalogueWhole ? openingFeed : nil }
+
+    /* The same, also of a tree that lacks some: for one row that is there, not for what isn't. */
+    var openingFeed: HushOSClient.Feed? {
+        guard !isOver, catalogueState == .ready || catalogueState == .building, feedHasTree, let feed = feedClient,
               feedClientWorkspace?.lowercased() == shownWorkspace?.workspaceId.lowercased() else { return nil }
         return feed
     }
@@ -154,7 +157,7 @@ extension Vault {
      * What `check` answers, as soon as it does: asked again after every batch of rows the build opens from this device, until
      * it is done with them (ready) or stopped. Nil when it never answers by then.
      */
-    private func whileOpening<T>(_ check: () -> T?) async -> T? {
+    func whileOpening<T>(_ check: () -> T?) async -> T? {
         while true {
             if let found = check() { return found }
             guard catalogueState == .building, catalogueBuilding != nil else { return nil }
@@ -297,8 +300,9 @@ extension Vault {
     }
 
     /* Signed out here, or a 401 anywhere: nothing of this device's copy may be taken in or shown under it. */
-    func sessionEnded() -> DriveAPIError? {
-        copySession.stands && !SessionVerdicts.isOut(session) ? nil : .notAuthenticated(session: session.tag)
+    func sessionEnded() -> (any Error)? {
+        if isOver { return SessionOver() }
+        return copySession.stands && !SessionVerdicts.isOut(session) ? nil : DriveAPIError.notAuthenticated(session: session.tag)
     }
 
     /*
@@ -310,6 +314,7 @@ extension Vault {
      * verdict, it is the session's end. The first refusal withdraws what was drawn.
      */
     func refuseEndedSession() throws {
+        try standing()
         guard sessionEnded() != nil else { return }
         _ = catalogueStands()
         if !copySession.stands { throw CancellationError() }
@@ -327,7 +332,7 @@ extension Vault {
      * another process heard the server refuse the drive. The first read after it withdraws what was drawn
      * (`withdrawCatalogue`), so the screens let go of it (docs/fast-open-design.md, rule 9).
      */
-    private func catalogueStands() -> Bool {
+    func catalogueStands() -> Bool {
         guard let ended = sessionEnded() else {
             return !((catalogueState == .ready || catalogueState == .building) && refusedElsewhere())
         }
@@ -344,7 +349,7 @@ extension Vault {
      */
     static func failure(_ error: Error) -> HushOSClient.Failure {
         switch error {
-        case DriveAPIError.notAuthenticated: .signedOut
+        case DriveAPIError.notAuthenticated, is SessionOver: .signedOut
         case DriveAPIError.notFound, DriveAPIError.server(404, _): .refused
         case DriveAPIError.server(401, _): .signedOut
         // Said by the server before it reads anything: trying again won't mend it.
@@ -535,12 +540,19 @@ extension Vault {
             let ref = NodeRef(workspaceId: workspaceId, nodeId: change.id)
             guard let now = change.now, now.standing.isShown else {
                 opened[ref] = nil
+                photoNews.gone(ref.nodeId)
                 catalogueClosed[ref] = nil
                 // Deleted, or under a folder deleted for good: Info closes on it (`removedRows`). One only waiting may come back.
                 if change.now?.standing != .waiting { removedRows.insert(ref) }
                 // No longer held: deleted, or left out by a refill. Only says the id was this drive's (`Offline`), never that it is gone.
                 if change.now == nil { feedDeleted.insert(ref.nodeId) }
                 continue
+            }
+            // A folder's own row may have come before, with a listing: only now does the tree have it where it is, with what is inside.
+            if let was = change.was, was.parent != now.parent || was.standing != now.standing, opened[ref]?.isFolder != false {
+                photoNews.everything()
+            } else {
+                photoNews.file(ref.nodeId)
             }
             if !now.opened, let have = opened[ref]?.node.changeSeq, have < 0 || UInt64(have) <= now.changeSeq { opened[ref] = nil }
         }
@@ -564,6 +576,7 @@ extension Vault {
         for id in refused {
             let ref = NodeRef(workspaceId: node.workspaceId, nodeId: id)
             opened[ref] = nil
+            photoNews.gone(id.lowercased())
             removedRows.insert(ref)
         }
     }
@@ -574,6 +587,7 @@ extension Vault {
      */
     func hideWrite(_ ref: NodeRef, as hiding: Hiding) {
         guard let feed = feedClient, ref.workspaceId == feedClientWorkspace?.lowercased() else { return }
+        defer { photoMoved(ref) }
         switch hiding {
         case .trashed: feed.trash(ids: [ref.nodeId])
         case .gone: feed.hide(ids: [ref.nodeId])
@@ -585,6 +599,7 @@ extension Vault {
     func unhideWrite(_ ref: NodeRef) {
         guard let feed = feedClient, ref.workspaceId == feedClientWorkspace?.lowercased() else { return }
         feed.unhide(ids: [ref.nodeId])
+        photoMoved(ref)
     }
 
     /*
@@ -755,6 +770,7 @@ extension Vault {
         // Withdrawn meanwhile (the workspace's read refused): not caught up with anything.
         guard catalogueWithdrawals == withdrawals else { return false }
         catalogueCaughtUp = true
+        photoNews.wake?()
         return true
     }
 
@@ -765,10 +781,15 @@ extension Vault {
      */
     @discardableResult
     public func sync() async throws -> Set<String>? {
-        guard mirror != nil else { return nil }
+        try standing()
         // Superseded here: given up, as cancelled, before anything is asked or built, what was drawn withdrawn first
         // (`refuseEndedSession`).
         if !copySession.stands { try refuseEndedSession() }
+        guard mirror != nil else {
+            // Nobody else pays then: a sync that wasn't answered is followed by nothing.
+            await payOwedPhotos()
+            return nil
+        }
         // Only this device's workspace copy has answered so far: asked again, in the background (a reconnect brings this here).
         _ = confirmWorkspace()
         if let running = catalogueBuilding ?? (catalogueState == .ready ? nil : startBuild()) {
@@ -798,6 +819,8 @@ extension Vault {
             throw failed
         }
         if feedClient === feed { catalogueCaughtUp = true }
+        // The feed says nothing of the backup record, which the photos' keeper asks for again in its own time.
+        photoNews.wake?()
         // Given up meanwhile: its answer is dropped, so what changed stays owed to the next.
         if Task.isCancelled {
             catalogueOwed.formUnion(touched)

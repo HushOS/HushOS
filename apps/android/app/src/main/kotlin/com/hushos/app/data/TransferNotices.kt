@@ -218,9 +218,12 @@ object TransferNotices {
         runCatching { manager.notify(id, builder.build()) }
     }
 
-    /* Not for a file that's gone, an account out of room, or a session that ended: Retry can't fix those. Nor one without a folder: the app knows yours. */
+    /*
+     * Not for a file that's gone, an account out of room, or a session that ended: Retry can't fix those. Nor one without a folder:
+     * the app knows yours; nor one for somebody else's, which the app sends itself.
+     */
     fun canRetry(failed: FailedTransfer): Boolean =
-        !failed.sourceGone() && !failed.cancelled && !TransferQueue.savesInFiles(failed.reason) && !TransferQueue.isNoRoom(failed.reason) && !failed.reason.contains("Sign in", ignoreCase = true)
+        !failed.intoShare && !failed.sourceGone() && !failed.cancelled && !TransferQueue.savesInFiles(failed.reason) && !TransferQueue.isNoRoom(failed.reason) && !failed.reason.contains("Sign in", ignoreCase = true)
 
     /* Sign-out and account wipe: the gathered names, and any summary still showing them. */
     fun clear(context: Context) {

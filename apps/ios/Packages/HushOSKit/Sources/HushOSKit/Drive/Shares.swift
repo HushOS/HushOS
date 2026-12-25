@@ -77,9 +77,10 @@ public struct FamilyShareFrom: Sendable, Equatable {
                   let kem = identity.kemPublicKey.flatMap({ try? base64urlDecode(value: $0) }) else { return nil }
             return GranteeKeys(encryptionPublicKey: x25519, kemPublicKey: kem)
         }
-        return shareRecordCheckAsGrantee(record: record, sharerUserId: sharerUserId.lowercased(),
-                                         sharer: HybridPublicKey(signingPublicKey: sharer.signingPublicKey, mlDsaPublicKey: sharer.mlDsaPublicKey),
-                                         workspaceId: workspaceId, nodeId: nodeId, granteeUserId: granteeUserId.lowercased(), granteeKeys: keys)
+        return sharer.keys.contains { signer in
+            shareRecordCheckAsGrantee(record: record, sharerUserId: sharerUserId.lowercased(), sharer: signer.keys,
+                                      workspaceId: workspaceId, nodeId: nodeId, granteeUserId: granteeUserId.lowercased(), granteeKeys: keys)
+        }
     }
 }
 
@@ -113,51 +114,54 @@ public enum GranterTrust: Error, LocalizedError, Sendable, Equatable {
 
 /* The granter's keys a received share is opened with: vouched for by the pin, never by the server alone. */
 public struct PinnedGranter: Sendable, Equatable {
-    /* Ed25519, the pin's current key: a share must be signed by it. Keys the granter replaced open nothing. */
-    public let signingPublicKey: Data
-    /* ML-DSA-65, as served, and only because its digest is the pin's: the other half of the share's signature. */
-    public let mlDsaPublicKey: Data
+    /*
+     * What a share may be signed with: the pin's current keys (Ed25519, and the served ML-DSA key only because its digest is
+     * the pin's), then the ones their own upgrade replaced, which that upgrade's link vouches for. Keys the granter replaced
+     * for others open nothing.
+     */
+    public let keys: [GranterKeys]
     /* The pin followed a succession: a share that fails under the current key likely awaits the granter's re-seal. */
     public let replacedKeys: Bool
     public let name: String
 }
 
 /*
- * Opens a share envelope (suite 4 only) once both halves of its signature verify under the
- * granter's pinned keys, checked before anything else, with each identity this account holds,
+ * Opens a share envelope (suite 4 or 5) once both halves of its signature verify under the
+ * granter's keys, checked before anything else, with each identity this account holds,
  * the current one first, since a share sealed before this account's own succession opens only
  * with the identity it was sealed to.
  */
 public enum ShareOpener {
     public static func open(_ envelope: Data, ctx: ShareContext, granter: PinnedGranter, identities: [IdentityKeys]) throws -> Data {
-        var first: Error?
-        let keys = HybridPublicKey(signingPublicKey: granter.signingPublicKey, mlDsaPublicKey: granter.mlDsaPublicKey)
-        for identity in identities {
-            do {
-                return try shareOpen(envelope: envelope, granter: keys, grantee: identity, ctx: ctx)
-            } catch {
-                first = first ?? error
-            }
+        do {
+            return try shareOpenWithAny(envelope: envelope, granters: granter.keys, identities: identities, ctx: ctx)
+        } catch let refused as CoreError {
+            // Signed, but not by the key the granter holds now, after they replaced theirs: it waits for their re-seal.
+            if granter.replacedKeys, case .Sealed(_) = refused { throw GranterTrust.reseal(name: granter.name) }
+            throw refused
         }
-        // Signed, but not by the key the granter holds now, after they replaced theirs: it waits for their re-seal.
-        if granter.replacedKeys, let core = first as? CoreError, case .Sealed(_) = core { throw GranterTrust.reseal(name: granter.name) }
-        throw first ?? ContactError.message("This share couldn’t be opened.")
     }
 }
 
 extension Auth {
-    /* `call` for what is only read: the server's for now (throttled, a timeout, an outage) keeps its status, so whoever waits on it can wait on. */
+    /*
+     * `call` for what is only read on the way to something of the drive's: no answer is the drive's own (`DriveAPIError.transport`), and
+     * the server's for now (throttled, a timeout, an outage) keeps its status, so whoever waits on it can wait on.
+     */
     static func read(_ path: String, as owner: SharedKeychain.Session? = nil) async throws -> [String: Any] {
-        let reply = try await request(path, as: owner)
+        let reply: SessionReply
+        do { reply = try await request(path, as: owner) } catch AuthError.message(AuthError.unreachable) { throw noAnswer }
         guard let refused = refusal(reply, whole: false, lost: StepWords.lostChange) else { return reply.body }
         guard [408, 429].contains(reply.status) || reply.status >= 500 else { throw refused }
         throw DriveAPIError.server(reply.status, (refused as? AuthError)?.errorDescription ?? ErrorWords.generic)
     }
 
+    static var noAnswer: DriveAPIError { .transport(AuthError.unreachable) }
+
     /* The identity envelope the server keeps for this account. A 200 without it (a Wi-Fi sign-in page's) isn't the server's answer. */
     public static func identity(as owner: SharedKeychain.Session? = nil) async throws -> IdentityEnvelope {
         let reply = try await read("/api/auth/identity", as: owner)
-        guard let json = reply["identity"] as? [String: Any] else { throw AuthError.message(AuthError.unreachable) }
+        guard let json = reply["identity"] as? [String: Any] else { throw noAnswer }
         return identityEnvelope(from: json)
     }
 }
@@ -199,6 +203,8 @@ extension Vault {
             let list = await taken.list.result
             if sharesTaken?.number == taken.number { return ShareList(number: taken.number, mounts: try list.get()) }
         }
+        // Let go of with the session.
+        try standing()
         throw CancellationError()
     }
 

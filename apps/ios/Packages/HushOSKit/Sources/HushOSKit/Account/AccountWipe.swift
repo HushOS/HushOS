@@ -14,6 +14,10 @@ public struct OwedWipe: Codable, Sendable, Equatable {
         owner = AccountOwner(session)
         self.session = session.tag
     }
+
+    /* Keys without a session, of an account nobody can name any more (`NewInstallation`): any session stored is somebody else's. */
+    static let nobodys = OwedWipe(owner: AccountOwner(userId: "", origin: ""), session: "")
+    private init(owner: AccountOwner, session: String) { (self.owner, self.session) = (owner, session) }
 }
 
 /*

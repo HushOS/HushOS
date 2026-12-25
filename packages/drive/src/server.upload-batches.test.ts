@@ -155,6 +155,49 @@ const sent = async (audience = yes(), into: Node = year, drive = owner) =>
 const complete = async (id: string, audience = yes(), drive = owner, by = owner) =>
     (await server.completeUploads(by.userId, drive.workspaceId, [{ id, audience, parts: PARTS }]))
         .results[0]! as UploadLandedView | UploadRefusedView;
+/* What gives a waiting upload new keys, as a new file in `into`. */
+async function newKeys(id: string, into: Node, drive = owner) {
+    const upload = (await driveRepository.getUpload(drive.workspaceId, id))!;
+    const node = minted('node', drive.workspaceId);
+    const { sign } = signerFor(owner.userId);
+    const at = { workspaceId: drive.workspaceId, nodeId: node.id };
+    const metadata = randomBytes(24 + 256 + 16);
+    const content = randomBytes(84);
+    return {
+        mode: 'sibling' as const,
+        node: {
+            id: node.id,
+            idSeed: node.seed,
+            parentId: into.id,
+            keyEpoch: await epoch(drive.workspaceId),
+            parentKeyEpoch: into.keyEpoch,
+            keyEnvelope: b64(randomBytes(72)),
+            metadataEnvelope: b64(metadata),
+            metadataSignature: b64(
+                sign(
+                    metadataStatement({
+                        ...at,
+                        kind: 'file',
+                        metadataVersion: 1,
+                        metadataEnvelope: metadata,
+                    }),
+                ),
+            ),
+        },
+        contentKeyEnvelope: b64(content),
+        versionSignature: b64(
+            sign(
+                versionStatement({
+                    ...at,
+                    versionId: upload.versionId,
+                    objectId: upload.objectId!,
+                    contentSuite: 3,
+                    contentKeyEnvelope: content,
+                }),
+            ),
+        ),
+    };
+}
 const shown = async (into: Node = year, drive = owner) =>
     (await server.listChildren(owner.userId, drive.workspaceId, into.id)).children.length;
 async function storage(drive = owner) {
@@ -299,6 +342,172 @@ describe('beginning', () => {
         );
         expect(hours(alone.upload.expiresAt)).toBe(24);
         expect([...store.ttls]).toEqual([3600]);
+    });
+
+    describe('a large file sent in lots', () => {
+        /* `id` as if it had been begun `ago` hours before now, with `left` hours to go. */
+        const age = (id: string, ago: number, left: number) =>
+            db.$client.query(
+                `update drive_uploads set created_at = now() - make_interval(mins => $2),
+                                          expires_at = now() + make_interval(mins => $3) where id = $1`,
+                [id, ago * 60, left * 60],
+            );
+        const row = async (id: string) => (await driveRepository.getUpload(owner.workspaceId, id))!;
+        const left = async (id: string) =>
+            Math.round(((await row(id)).expiresAt.getTime() - Date.now()) / HOUR);
+        const more = (id: string, by = owner) =>
+            server.uploadPartUrls(by.userId, owner.workspaceId, id, 1, 1);
+
+        test('has sixty hours again with each, and keeps its place', async () => {
+            const id = await sent();
+            await age(id, 50, 10);
+            const before = await storage();
+            const answer = await more(id);
+            expect(await left(id)).toBe(60);
+            expect(answer.uploadExpiresAt).toBe((await row(id)).expiresAt.toISOString());
+            expect(await storage()).toEqual(before);
+        });
+
+        test('ends seven days after it began, whatever is asked for', async () => {
+            const id = await sent();
+            await age(id, 6 * 24, 5);
+            await more(id);
+            await more(id);
+            expect(await left(id)).toBe(24);
+            await age(id, 7 * 24, 0);
+            await expect(more(id)).rejects.toMatchObject({ code: 'expired' });
+            await run();
+            expect(await driveRepository.getUpload(owner.workspaceId, id)).toBeNull();
+            expect((await storage()).reserved).toBe(0n);
+        });
+
+        test('nobody else keeps it open, though they may add to the folder', async () => {
+            const id = await sent();
+            await age(id, 50, 10);
+            await share(owner, year, sam, 'editor');
+            const { uploadExpiresAt } = await more(id, sam);
+            expect(await left(id)).toBe(10);
+            expect(uploadExpiresAt).toBe((await row(id)).expiresAt.toISOString());
+        });
+
+        test('one begun alone keeps its day', async () => {
+            const { upload } = await server.beginUpload(
+                owner.userId,
+                owner.workspaceId,
+                await uploadInput(owner, owner, year),
+            );
+            await age(upload.id, 20, 4);
+            await more(upload.id);
+            expect(await left(upload.id)).toBe(4);
+        });
+
+        test('one that ended meanwhile stays ended', async () => {
+            const longer = (id: string) =>
+                driveRepository.extendUpload(owner.workspaceId, id, owner.userId, {
+                    hours: 60,
+                    most: 168,
+                });
+            // The sweep may have it in hand as it is asked for.
+            const over = await sent();
+            await age(over, 61, -1);
+            await longer(over);
+            expect(await left(over)).toBe(-1);
+            // Kept for its uploader's yes: three days from the refusal, and no longer.
+            const kept = await sent();
+            await share(owner, year, sam, 'viewer');
+            await complete(kept);
+            const until = (await row(kept)).expiresAt;
+            await longer(kept);
+            await expect(more(kept)).rejects.toMatchObject({ code: 'conflict' });
+            expect((await row(kept)).expiresAt).toEqual(until);
+        });
+
+        test.each(['aborted', 'completing', 'completed'])(
+            '%s while more is asked for: no addresses, and the sender hears which',
+            async (status) => {
+                const id = await sent();
+                const held = lockObserver();
+                try {
+                    await held.query('begin');
+                    await held.query(
+                        `update drive_uploads set status = $2,
+                            completing_at = case when $2 = 'completing' then now() end where id = $1`,
+                        [id, status],
+                    );
+                    const asked = more(id);
+                    asked.catch(() => {});
+                    await vi.waitFor(async () => {
+                        expect(await held.waitingOn('drive_uploads')).toBe(true);
+                    });
+                    await held.query('commit');
+                    await expect(asked).rejects.toMatchObject({
+                        code: 'conflict',
+                        data: { status },
+                    });
+                } finally {
+                    await held.end();
+                }
+            },
+        );
+
+        test.each(['given more time', 'being finished'])(
+            'the sweep leaves one alone that is %s as it comes to it',
+            async (what) => {
+                const id = await sent();
+                await age(id, 61, -1);
+                const held = lockObserver();
+                try {
+                    await held.query('begin');
+                    // Asked for in time, and not written yet as the sweep makes its list.
+                    await held.query(
+                        what === 'being finished'
+                            ? `update drive_uploads set status = 'completing', completing_at = now() where id = $1`
+                            : `update drive_uploads set expires_at = now() + interval '60 hours' where id = $1`,
+                        [id],
+                    );
+                    const swept = run();
+                    await vi.waitFor(async () => {
+                        expect(await held.waitingOn('drive_uploads')).toBe(true);
+                    });
+                    await held.query('commit');
+                    expect(await swept).toMatchObject({ examined: 1, aborted: 0 });
+                } finally {
+                    await held.end();
+                }
+                expect((await row(id)).status).not.toBe('aborted');
+                expect((await storage()).reserved).toBeGreaterThan(0n);
+            },
+        );
+
+        test('no more time during a pause, nor for someone who left; the addresses still come', async () => {
+            const { area, groupId, summer, family } = await summerFolder();
+            const id = await sent(yes(family), summer, area);
+            const its = async () =>
+                (await driveRepository.getUpload(area.workspaceId, id))!.expiresAt.toISOString();
+            const ask = () => server.uploadPartUrls(area.userId, area.workspaceId, id, 1, 1);
+            await age(id, 50, 10);
+            const end = await its();
+            await db.$client.query(
+                `insert into group_holds (group_id, user_id, expires_at) values ($1, $2, now() + interval '1 day')`,
+                [groupId, area.userId],
+            );
+            const paused = await ask();
+            expect(paused.uploadExpiresAt).toBe(end);
+            expect(paused.parts).toHaveLength(1);
+            expect(await its()).toBe(end);
+            await db.$client.query('delete from group_holds');
+            await ask();
+            expect(await its()).not.toBe(end);
+            // Gone between the look at their access and the time they'd be given.
+            await age(id, 50, 10);
+            const then = await its();
+            await setTestMember({ groupId, userId: area.userId, state: 'left' });
+            await driveRepository.extendUpload(area.workspaceId, id, area.userId, {
+                hours: 60,
+                most: 168,
+            });
+            expect(await its()).toBe(then);
+        });
     });
 
     test('a file named twice, or more than fifty: nothing begins', async () => {
@@ -497,6 +706,90 @@ describe('finishing', () => {
             { status: 'completed', published: false },
         ]);
         expect(await shown()).toBe(3);
+    });
+});
+
+/*
+ * A photo landed, the phone never heard of it, and somebody deleted it for good before the phone
+ * asked again. "Not found" would have it sent a second time: back in the folder it was deleted from.
+ */
+describe('deleted for good before the phone heard that it landed', () => {
+    const deleted = async (id: string, drive = owner, node?: string) => {
+        const gone = node ?? (await row(id, drive)).nodeId;
+        await server.trashNode(owner.userId, drive.workspaceId, gone);
+        await server.purgeNode(owner.userId, drive.workspaceId, gone);
+    };
+    const LANDED = { status: 'completed', published: false, node: null };
+    const everything = async () =>
+        Promise.all(
+            [
+                'drive_uploads',
+                'drive_nodes',
+                'file_versions',
+                'workspaces',
+                'drive_object_deletions',
+            ].map(async (table) => (await db.$client.query(`select * from ${table}`)).rows),
+        );
+
+    test('the one who sent it is told that it had, and nothing changes by that', async () => {
+        const id = await sent();
+        await complete(id);
+        await deleted(id);
+        const before = await everything();
+        expect(await complete(id)).toMatchObject({ id, ...LANDED });
+        // Asked without an audience, as a single upload is: as before.
+        expect(await driveRepository.startCompleting(owner.workspaceId, id, owner.userId)).toEqual({
+            status: 'not-found',
+        });
+        expect(await everything()).toEqual(before);
+        expect(await storage()).toEqual(NOTHING);
+    });
+
+    test('with the folder it was in as well, before the job got to what is in there', async () => {
+        const id = await sent();
+        await complete(id);
+        await deleted(id, owner, photos.id);
+        expect(await complete(id)).toMatchObject(LANDED);
+    });
+
+    test('in the Trash it is still the file it became', async () => {
+        const id = await sent();
+        const landed = (await complete(id)) as UploadLandedView;
+        await server.trashNode(owner.userId, owner.workspaceId, landed.node!.id);
+        expect(await complete(id)).toMatchObject({
+            status: 'completed',
+            published: false,
+            node: { id: landed.node!.id },
+        });
+    });
+
+    test('one that never landed is not found, and goes again', async () => {
+        const [cancelled, inside] = [await sent(), await sent()];
+        await server.abortUpload(owner.userId, owner.workspaceId, cancelled);
+        await deleted(inside, owner, year.id);
+        for (const id of [cancelled, inside])
+            expect(await complete(id)).toMatchObject({ status: 'refused', code: 'not-found' });
+    });
+
+    test('in a family’s folder: to nobody but the one who sent it, and only while they are in it', async () => {
+        const { area, groupId, summer, family } = await summerFolder();
+        const id = await sent(yes(family), summer, area);
+        const keys = { id, audience: yes(family), attach: await newKeys(id, summer, area) };
+        await complete(id, yes(family), area);
+        await deleted(id, area);
+        const erik = await member();
+        const nobody = { status: 'refused', code: 'not-found' };
+        expect(await complete(id, yes(family), area, sam)).toMatchObject(nobody);
+        await expect(complete(id, yes(family), area, erik)).rejects.toMatchObject({
+            code: 'not-found',
+        });
+        expect(await complete(id, yes(family), area)).toMatchObject(LANDED);
+        const attach = async (by: Account) =>
+            (await server.attachUploads(by.userId, area.workspaceId, [keys])).results[0];
+        expect(await attach(owner)).toMatchObject(LANDED);
+        expect(await attach(sam)).toMatchObject(nobody);
+        await setTestMember({ groupId, userId: owner.userId, state: 'left' });
+        await expect(complete(id, yes(family), area)).rejects.toMatchObject({ code: 'not-found' });
     });
 });
 
@@ -859,48 +1152,6 @@ describe('new keys for a waiting upload', () => {
         ]);
         return { id: node.id, keyEpoch: node.keyEpoch + 1 };
     };
-    async function newKeys(id: string, into: Node, drive = owner) {
-        const upload = (await driveRepository.getUpload(drive.workspaceId, id))!;
-        const node = minted('node', drive.workspaceId);
-        const { sign } = signerFor(owner.userId);
-        const at = { workspaceId: drive.workspaceId, nodeId: node.id };
-        const metadata = randomBytes(24 + 256 + 16);
-        const content = randomBytes(84);
-        return {
-            mode: 'sibling' as const,
-            node: {
-                id: node.id,
-                idSeed: node.seed,
-                parentId: into.id,
-                keyEpoch: await epoch(drive.workspaceId),
-                parentKeyEpoch: into.keyEpoch,
-                keyEnvelope: b64(randomBytes(72)),
-                metadataEnvelope: b64(metadata),
-                metadataSignature: b64(
-                    sign(
-                        metadataStatement({
-                            ...at,
-                            kind: 'file',
-                            metadataVersion: 1,
-                            metadataEnvelope: metadata,
-                        }),
-                    ),
-                ),
-            },
-            contentKeyEnvelope: b64(content),
-            versionSignature: b64(
-                sign(
-                    versionStatement({
-                        ...at,
-                        versionId: upload.versionId,
-                        objectId: upload.objectId!,
-                        contentSuite: 3,
-                        contentKeyEnvelope: content,
-                    }),
-                ),
-            ),
-        };
-    }
     type Attach = Parameters<typeof server.attachUploads>[2][number];
     const attach = async (...uploads: Attach[]) =>
         (await server.attachUploads(owner.userId, owner.workspaceId, uploads)).results;

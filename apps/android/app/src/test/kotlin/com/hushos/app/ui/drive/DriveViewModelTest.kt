@@ -14,6 +14,7 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.signOutEnded
 import com.hushos.app.data.account.SessionUser
+import com.hushos.app.data.photos.photoKeeper
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.saveTags
@@ -28,8 +29,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -109,6 +112,28 @@ class DriveViewModelTest {
         repeat(20) { main(); Thread.sleep(20) }
         val after = model.state.value
         assertEquals(emptyList<String>(), (after.recents + after.latest + after.folders.values.flatten()).map { it.name })
+    }
+
+    /*
+     * A start on a slow line, where the server had Photos switched on. Fails if the photos this phone kept wait for its answer
+     * about the drive.
+     */
+    @Test
+    fun aStartOpensTheKeptPhotosBeforeTheServerAnswers() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        com.hushos.app.data.drive.Mirror.shared(app).putPhotos(true, "photos-on:${server.userId}")
+        val let = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, asks -> if (!asks.startsWith("auth")) let.await(30, java.util.concurrent.TimeUnit.SECONDS) }
+        try {
+            model = DriveViewModel(app)
+            eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
+            model.loadRoot()
+            eventually("the photos are open") { model.currentVault?.photoKeeper?.index != null }
+        } finally {
+            let.countDown()
+            server.beforeAnswer = null
+        }
     }
 
     /*
@@ -421,6 +446,197 @@ class DriveViewModelTest {
         assertEquals("a folder of the account before", false to false, model.state.value.let { (trips in it.folders) to (trips in it.failedFolders) })
     }
 
+    /*
+     * Another screen still holds the vault as its person signs out. Fails if it goes on answering, or if the next session's is closed
+     * with it.
+     */
+    @Test
+    fun aSignOutClosesTheVaultWhoeverHoldsIt() {
+        val app = RuntimeEnvironment.getApplication()
+        val (held, first) = model.currentVault!! to Shared.session(app)!!
+        model.signOut()
+        eventually("signed out") { signOutEnded() && model.state.value.gate == Gate.SIGNED_OUT }
+        assertThrows(com.hushos.app.data.vault.SessionEnded::class.java) { held.list(server.root) }
+        assertEquals("nothing is said of it", null to false, model.state.value.let { it.error to it.signedOutNotice })
+        Shared.writeDevice(app, com.hushos.core.deviceRemember(server.userId, server.accountKey, 1uL, 1uL, java.util.UUID.randomUUID().toString()))
+        signedInAgain(first)
+        model.resumed()
+        eventually("the next session opens") { model.state.value.gate == Gate.SIGNED_IN && model.currentVault != null }
+        assertEquals(true to false, held.closed to model.currentVault!!.closed)
+        assertTrue(model.currentVault!!.list(server.root).rows.isNotEmpty())
+    }
+
+    private fun <T> own(field: String): T = DriveViewModel::class.java.getDeclaredField(field).apply { isAccessible = true }.get(model).let { @Suppress("UNCHECKED_CAST") (it as T) }
+
+    /*
+     * The session's vault is closed from elsewhere with each kind of work under way, begun, answered or halfway drawn. Fails if any
+     * of it brings the app down, says that something went wrong, stays marked as under way (it would never be asked for again), or
+     * if the app stays on a vault that answers nothing, though its session is still the one stored.
+     */
+    @Test
+    fun whateverIsUnderWayAsTheVaultClosesEndsQuietly() {
+        val pictured = server.file(trips, "Beach.txt", "sand".toByteArray(), thumbnail = "a picture".toByteArray())
+        model.refresh(trips)
+        eventually("listed") { model.state.value.folders[trips]?.size == 2 }
+        val lost = java.util.Collections.synchronizedList(ArrayList<Throwable>())
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, error -> lost.add(error) }
+        try {
+            model.setKeptDownloaded(model.item(photo)!!, true)
+            model.currentVault!!.keepDownloaded(model.item(photo)!!)
+            val kept = com.hushos.app.data.drive.Offline.entries(RuntimeEnvironment.getApplication())
+            assertEquals(listOf(photo), kept.map { it.id })
+            server.newVersion(photo, "newer".toByteArray())
+            val loose = DriveViewModel::class.java.getDeclaredMethod("refreshLoose", List::class.java).apply { isAccessible = true }
+            val kinds = mapOf<String, () -> Unit>(
+                "a picture" to { model.itemIn(server.workspace, pictured)?.let(model::thumbnail) }, "kept files" to { loose.invoke(model, kept) },
+                "a folder" to { model.refresh(trips) }, "Recent" to { model.refreshRecents() }, "what others share" to { model.refreshShares() },
+                "tags" to { model.refreshTags() }, "a new folder" to { model.createFolder("Later", trips) }, "a keep" to { model.setKeptDownloaded(model.item(pictured)!!, true) },
+                "the figures" to { model.refreshAccount() }, "the front" to { model.onForeground() }, "the Trash" to { model.refreshTrash(pulled = true) },
+            )
+            for ((what, ask) in kinds) for (turns in 0..2) {
+                ask()
+                repeat(turns) { Thread.sleep(40); main() }
+                Thread.sleep(60)
+                val closed = model.currentVault!!
+                closed.close()
+                // What is on screen is drawn again before the model hears of it.
+                assertEquals("$what, $turns: drawn as nothing", listOf(null, null, false), listOf(model.item(photo), model.itemIn(server.workspace, photo), model.holds(photo)))
+                eventually("$what, $turns: the drive opens again") { model.state.value.gate == Gate.SIGNED_IN && model.currentVault.let { it != null && it !== closed } }
+                model.loadRoot()
+                model.refresh(trips)
+                eventually("$what, $turns: and lists") { model.state.value.folders[trips].orEmpty().isNotEmpty() }
+                assertEquals("$what, $turns", emptyList<Throwable>(), lost)
+                assertEquals("$what, $turns", Triple(null, false, false), model.state.value.let { Triple(it.error?.title, it.unreachable, it.signedOutNotice) })
+            }
+            settle()
+            assertEquals("still under way", emptySet<String>() to emptySet<String>(), own<Set<String>>("thumbnailTasks").toSet() to own<Collection<String>>("refreshingKept").toSet())
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(before)
+        }
+    }
+
+    /*
+     * Another window of the app (a file picker's sign-in) hears that the session is over, and says so to the stored session alone.
+     * Fails if this one stays on its drive, which answers nothing any more, or opens anything but the session stored since.
+     */
+    @Test
+    fun aSessionAnotherWindowEndedEndsHereToo() {
+        val app = RuntimeEnvironment.getApplication()
+        val first = Shared.session(app)!!
+        val other = DriveViewModel(app)
+        try {
+            eventually("both are open") { other.state.value.gate == Gate.SIGNED_IN && other.currentVault != null }
+            Shared.clearSession(app)
+            other.currentVault!!.close()
+            eventually("signed out here") { model.state.value.gate == Gate.SIGNED_OUT && other.state.value.gate == Gate.SIGNED_OUT }
+            assertEquals("and says why", true to null, model.state.value.signedOutNotice to model.currentVault)
+            model.clearSignedOut()
+            signedInAgain(first)
+            model.resumed()
+            eventually("the next one opens") { model.state.value.gate == Gate.SIGNED_IN && model.currentVault != null }
+            val now = model.currentVault!!
+            val next = signedInAgain(Shared.session(app)!!)
+            now.close()
+            eventually("the one stored since") { model.state.value.gate == Gate.SIGNED_IN && model.currentVault?.api?.session?.token == next.token }
+            assertEquals("nobody was signed out", false, model.state.value.signedOutNotice)
+        } finally {
+            other.viewModelScope.cancel()
+        }
+    }
+
+    /*
+     * The account is deleted, and the screen that asked is gone before the answer. Fails if the deleted account's vaults, which others
+     * hold too (Files, a job), stay open.
+     */
+    @Test
+    fun aDeletionHeardByNobodyStillClosesTheVault() {
+        val held = model.currentVault!!
+        val real = com.hushos.app.data.account.TypedPassword.finishLogin
+        val answered = java.util.concurrent.CountDownLatch(1)
+        // Stands in for the core's own check, which needs a real server's reply.
+        com.hushos.app.data.account.TypedPassword.finishLogin = { _, _, _ -> com.hushos.core.LoginFinish("finish", ByteArray(0), ByteArray(64), "") }
+        server.extraRoutes = { _, parts, _, _ ->
+            when (parts.takeLast(2)) {
+                listOf("delete", "start") -> 200 to org.json.JSONObject().put("attemptToken", "one").put("loginResponse", "one")
+                listOf("delete", "finish") -> (200 to org.json.JSONObject().put("success", true)).also { model.viewModelScope.cancel(); answered.countDown() }
+                else -> null
+            }
+        }
+        try {
+            model.deleteAccount("a password here") {}
+            assertTrue("deleted", answered.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            eventually("closed") { held.closed && Shared.session(RuntimeEnvironment.getApplication()) == null }
+        } finally {
+            com.hushos.app.data.account.TypedPassword.finishLogin = real
+        }
+    }
+
+    /*
+     * Somebody else signs in from a file picker while the server deletes this account. Fails if what they opened, or changed and
+     * didn't send yet, goes with it, or if the deleted account's vault stays open.
+     */
+    @Test
+    fun aDeletionLeavesWhatTheNextAccountHasHere() {
+        val app = RuntimeEnvironment.getApplication()
+        val held = model.currentVault!!
+        val next = Shared.session(app)!!.copy(token = "next", userId = java.util.UUID.randomUUID().toString())
+        val theirs = listOf("opened/one/Letter.pdf", "edits/two/Notes.txt").map { java.io.File(app.cacheDir, it) }
+        val real = com.hushos.app.data.account.TypedPassword.finishLogin
+        com.hushos.app.data.account.TypedPassword.finishLogin = { _, _, _ -> com.hushos.core.LoginFinish("finish", ByteArray(0), ByteArray(64), "") }
+        server.extraRoutes = { _, parts, _, _ ->
+            when (parts.takeLast(2)) {
+                listOf("delete", "start") -> 200 to org.json.JSONObject().put("attemptToken", "one").put("loginResponse", "one")
+                listOf("delete", "finish") -> {
+                    server.renewed.add(next.token)
+                    com.hushos.app.data.account.AccountStore.of(app).claim(next.userId)
+                    Shared.writeSession(app, next)
+                    for (file in theirs) { file.parentFile!!.mkdirs(); file.writeText("theirs") }
+                    200 to org.json.JSONObject().put("success", true)
+                }
+                else -> null
+            }
+        }
+        try {
+            var ended = false
+            model.deleteAccount("a password here") { ended = true }
+            eventually("deleted") { ended }
+            assertTrue(held.closed)
+            assertEquals("next", Shared.session(app)?.token)
+            assertEquals(listOf("theirs", "theirs"), theirs.map { it.takeIf(java.io.File::exists)?.readText() })
+            // With nobody signed in, what a download wrote after the wipe goes.
+            com.hushos.app.data.account.Auth.signOut(app, Shared.session(app)!!)
+            val late = theirs[0].apply { parentFile!!.mkdirs(); writeText("late") }
+            com.hushos.app.data.account.Auth.wipeLateCopies(app)
+            assertFalse(late.exists())
+        } finally {
+            com.hushos.app.data.account.TypedPassword.finishLogin = real
+        }
+    }
+
+    /*
+     * Another window closes the session's vault while this one changes the password, and the change then fails. Fails if this one
+     * stays signed in on a drive that answers nothing any more.
+     */
+    @Test
+    fun aVaultClosedDuringAFailedChangeIsOpenedAgain() {
+        val app = RuntimeEnvironment.getApplication()
+        val closed = model.currentVault!!
+        val asked = java.util.concurrent.CountDownLatch(1)
+        val answer = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.endsWith("security/start")) { asked.countDown(); answer.await(20, java.util.concurrent.TimeUnit.SECONDS); throw java.io.IOException("dropped") } }
+        var failure: Throwable? = null
+        try {
+            model.changePassword("the old password", "a new password here") { failure = it }
+            eventually("asked") { asked.count == 0L }
+            Vault.fromShared(app)!!.close()
+            settle()
+            assertEquals("not said while the change is out", closed to Gate.SIGNED_IN, model.currentVault to model.state.value.gate)
+        } finally { answer.countDown() }
+        eventually("the change failed") { failure != null }
+        eventually("open again") { model.state.value.gate == Gate.SIGNED_IN && model.currentVault?.closed == false }
+    }
+
     private fun figuresAsked() = synchronized(server.requests) { server.requests.count { "/storage" in it } }
 
     /*
@@ -579,6 +795,7 @@ class DriveViewModelTest {
             eventually("$what: the session stored since opens") { model.state.value.gate == Gate.SIGNED_IN && model.currentVault != null && model.currentVault !== before }
             settle()
             assertNotEquals(what, asked.token, Shared.session(app)?.token)
+            assertEquals("$what: the vault it takes over from is closed, its own is not", true to false, before!!.closed to model.currentVault!!.closed)
             assertEquals("$what: the app signed in over it", emptyList<String>(), signInsAsked())
         }
         model.rotated(rotated(), first, stillOpen = true, user, model.foreground.stay)
@@ -1035,12 +1252,12 @@ class DriveViewModelTest {
 
     /* The look at what is shared, as the app makes it every half a minute, waited for until the server was asked and answered. */
     private fun look() {
-        val before = synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares") } }
+        val before = synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares/received") } }
         repeat(3) {
             val round = model.viewModelScope.launch { model.liveSync() }
             eventually("a round is over") { round.isCompleted }
         }
-        eventually("the shares were asked for") { synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares") } } > before }
+        eventually("the shares were asked for") { synchronized(server.requests) { server.requests.count { it.endsWith("drive/shares/received") } } > before }
         repeat(20) { main(); Thread.sleep(10) }
     }
 
@@ -1061,10 +1278,10 @@ class DriveViewModelTest {
         eventually("the share is listed") { model.state.value.folders[s]?.size == 1 }
         val screen = opened(inner)
         fun shares(answer: Pair<Int, org.json.JSONObject>?) {
-            server.extraRoutes = { method, segments, _, _ -> answer.takeIf { method == "GET" && segments == listOf("drive", "shares") } }
+            server.extraRoutes = { method, segments, _, _ -> answer.takeIf { method == "GET" && segments == listOf("drive", "shares", "received") } }
         }
 
-        server.dropReply = { _, path -> path.endsWith("drive/shares") }
+        server.dropReply = { _, path -> path.endsWith("drive/shares/received") }
         look()
         assertEquals("a lost connection", 0, screen.closed)
         server.dropReply = null
@@ -1078,7 +1295,7 @@ class DriveViewModelTest {
         look()
         assertEquals("a folder not held here", 0, screen.closed)
 
-        shares(200 to org.json.JSONObject().put("shares", org.json.JSONArray()))
+        shares(200 to org.json.JSONObject().put("people", org.json.JSONArray()).put("shares", org.json.JSONArray()))
         look()
         eventually("the folder closed") { screen.closed == 1 }
     }
@@ -2026,8 +2243,8 @@ class DriveViewModelTest {
         assertEquals(listOf(server.workspace to trips), owed.all())
         model.dismissNotice()
         val before = asked.get()
-        finishOwed()
-        assertTrue("it is tried again", asked.get() > before)
+        // One the app began by itself may still be running, and only one does at a time: this one then returns without asking.
+        eventually("it is tried again") { finishOwed(); asked.get() > before }
         assertEquals(null, model.state.value.notice)
         server.extraRoutes = null
     }

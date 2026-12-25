@@ -10,6 +10,7 @@ import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.familyOf
 import com.hushos.core.PhotoLoss
+import com.hushos.core.PhotoStep
 import java.io.ByteArrayInputStream
 import org.json.JSONArray
 import org.json.JSONObject
@@ -41,6 +42,7 @@ class PhotoFamilyTest {
 
     private object Phone : PhotoLibrary {
         override val era = "library-1"
+        override var source = "the phone"
         override val exact = true
         override fun whole() = true
         override fun mark(photo: PhotoRef) = "7"
@@ -75,7 +77,7 @@ class PhotoFamilyTest {
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
     }
 
-    private fun finder() = PhotoFinder(vault, Phone, PhotoTarget(family.workspaceId, family.rootId, open = true), { true }) { clock }
+    private fun finder() = PhotoFinder(vault, Phone, PhotoTarget(family.workspaceId, family.rootId, open = true), { true }, { true }) { clock }
     private fun look(photo: PhotoRef = one) = finder().find(listOf(photo)).single()
     private fun month(): Int { clock += 31L * 24 * 60 * 60_000; return finder().recheck() }
 
@@ -91,6 +93,18 @@ class PhotoFamilyTest {
         assertEquals("nobody knows what is there", PhotoFound.Waits(one), look())
         server.changePagesLeft = null
         assertEquals(PhotoFound.Settled(one), look())
+    }
+
+    /* A photo of hers is edited, and somebody else in the family has files in the folder. Fails if the edit could get the name of one of theirs. */
+    @Test
+    fun anothersFileHoldsItsName() {
+        server.fileAs(server.me, family.rootId, "IMG_1.jpg", "a photo".toByteArray())
+        assertEquals(PhotoFound.Settled(one), look())
+        server.file(family.rootId, "IMG_1 (edited).jpg", "Sam's".toByteArray())
+        Phone.text = "an edit"
+        val finder = finder()
+        assertEquals(PhotoStep.EDITED, (finder.find(listOf(one), compareAll = true).single() as PhotoFound.Goes).step)
+        assertTrue("IMG_1 (edited).jpg" in finder.names)
     }
 
     /*

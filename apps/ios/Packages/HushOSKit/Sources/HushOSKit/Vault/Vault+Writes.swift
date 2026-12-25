@@ -23,9 +23,10 @@ extension Vault {
      * `attributes` are a copied folder's source's, carried whole (keys this app doesn't know included); none for a new one.
      */
     /* `onMinted` hears the new folder's id before its creation is sent (a save run records it first); a throw sends nothing. */
-    public func createFolder(in parentId: String, name: String, signing: Signing = .own, attributes: [String: String] = [:],
+    /* `drive`: the one `parentId` is in, where the caller knows it: never another's folder of the same id. */
+    public func createFolder(in parentId: String, of drive: String? = nil, name: String, signing: Signing = .own, attributes: [String: String] = [:],
                              onMinted: @Sendable (String) throws -> Void = { _ in }) async throws -> Opened {
-        try await createFolder(name: name, signing: signing, attributes: attributes, onMinted: onMinted) { try await self.resolve(parentId) }
+        try await createFolder(name: name, signing: signing, attributes: attributes, onMinted: onMinted) { try await self.resolve(parentId, in: drive) }
     }
 
     /*
@@ -103,7 +104,7 @@ extension Vault {
                 return (made.key, made.keyEnvelope)
             }
         }
-        guard let parentKey = nodeKey(of: parent) else { throw DriveAPIError.server(500, "Open the containing folder first.") }
+        guard let parentKey = nodeKey(of: parent) else { throw notOpened("Open the containing folder first.") }
         let key = try randomBytes(length: 32)
         let ctx = NodeKeyContext(workspaceId: workspaceId, nodeId: id, parentId: parent.id, parentKeyEpoch: parent.node.keyEpoch, keyEpoch: keyEpoch)
         return (key, try nodeWrap(ctx: ctx, parentKey: parentKey, nodeKey: key))
@@ -131,7 +132,7 @@ extension Vault {
     func exactRow(_ ref: NodeRef) async throws -> Opened {
         if let item = trustedRow(ref) { return item }
         let found = try await resolve(ref.nodeId)
-        guard found.ref == ref else { throw DriveAPIError.notFound("Open this item again, then try again.") }
+        guard found.ref == ref else { throw notThere("Open this item again, then try again.") }
         return found
     }
 
@@ -225,7 +226,7 @@ extension Vault {
         if family {
             key = try await writableKey(of: item)
         } else {
-            guard let opened = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+            guard let opened = nodeKey(of: item) else { throw notOpened() }
             key = opened
         }
         let name = try await sealedName(of: item, as: metadata, key: key, family: family, named: named)
@@ -276,7 +277,7 @@ extension Vault {
                                                          parentKeyEpoch: parent.node.keyEpoch, keyEpoch: item.node.keyEpoch))
             }
         }
-        guard let key = nodeKey(of: item), let parentKey = nodeKey(of: parent) else { throw DriveAPIError.server(500, "Node not opened") }
+        guard let key = nodeKey(of: item), let parentKey = nodeKey(of: parent) else { throw notOpened() }
         // The epochs sent are the rows', so each key has to be its row's: an older one named as the current one would pass the
         // server's check and replace the envelope of the key the item has now.
         guard item.node.opens(under: key), parent.node.opens(under: parentKey) else { throw DriveAPIError.stale(Self.changedSinceOpened) }
@@ -521,7 +522,7 @@ extension Vault {
         // Within one family folder through the ledger (see `rewrap`); across spaces `relocate` moves through uploads instead.
         _ = try await familyTarget(item.node.workspaceId)
         _ = try await familyTarget(parent.node.workspaceId)
-        guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+        guard let key = nodeKey(of: item) else { throw notOpened() }
         try await sendingIntoFamily(item.node.workspaceId)
         try await sendingIntoFamily(parent.node.workspaceId)
         let node = try await api.move(
@@ -791,7 +792,7 @@ extension Vault {
                 if parentTrashed, top == nil { throw FamilyWriteError.unavailable }
                 _ = try await familyTarget(item.node.workspaceId)
             }
-            guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+            guard let key = nodeKey(of: item) else { throw notOpened() }
             var toRoot: DriveAPI.Rewrapped? = nil
             if parentTrashed {
                 let root = family ? try await familyTop(top ?? "", in: item.node.workspaceId) : try await resolve(try rootId())
@@ -1065,7 +1066,7 @@ extension Vault {
     private func begin(source: PlainSource, photo: PhotoSaid, name: String, mime: String?, parentId: String, replacing given: Opened?, thumbnailBytes: UInt32,
                        signing: (metadata: Signing, version: Signing), attributes: [String: String] = [:], waited: Bool = false,
                        moveOf: MoveSource? = nil, expected: String?? = nil, keepName: Bool = false, held: NodeRef? = nil,
-                       editSession: EditSessionSave? = nil) async throws -> Begun {
+                       drive: String? = nil, editSession: EditSessionSave? = nil) async throws -> Begun {
         _ = try await loadWorkspace()
         var replacing = given
         // The folder the replaced file was written into, as the caller named it: taken before a family's look again
@@ -1073,9 +1074,9 @@ extension Vault {
         // the folder it went to, and the version land there).
         let expectedParent = held?.nodeId ?? given?.node.parentId ?? parentId
         // The folder written into: `held`, a save run's checked destination, as the very row it names (workspace and all),
-        // never looked up again by id (which answers with the own Drive's row first); else the folder its id resolves to.
+        // never looked up again by id (which answers with the own Drive's row first); else the folder its id resolves to, in `drive` when given.
         func destination() async throws -> Opened {
-            guard let held else { return try await resolve(parentId) }
+            guard let held else { return try await resolve(parentId, in: drive) }
             guard let row = opened[held] else { throw IdCollision() }
             return row
         }
@@ -1089,7 +1090,7 @@ extension Vault {
             // person's own drive, after waiting out a key change, which re-keyed them. A file replaced, in the folder it is in.
             try await lookAgain(given?.node.parentId ?? parentId, in: workspace.workspaceId)
             if let given {
-                guard let fresh = opened[given.ref] else { throw DriveAPIError.notFound("This item no longer exists.") }
+                guard let fresh = opened[given.ref] else { throw notThere("This item no longer exists.") }
                 // Looked up again, it is still the version the caller meant to replace, on the first try too: a newer one someone
                 // saved since is never overwritten. Where the caller names the version itself, the server compares that one.
                 if expected == nil, fresh.node.currentVersion?.id != given.node.currentVersion?.id { throw DriveAPIError.server(409, KeyChangeWait.versionMoved) }
@@ -1126,7 +1127,7 @@ extension Vault {
             if family {
                 nodeKey = try await writableKey(of: replacing)
             } else {
-                guard let key = self.nodeKey(of: replacing) else { throw DriveAPIError.server(500, "Node not opened") }
+                guard let key = self.nodeKey(of: replacing) else { throw notOpened() }
                 nodeKey = key
             }
             let expectedVersion = expected ?? replacing.node.currentVersion?.id
@@ -1152,7 +1153,7 @@ extension Vault {
                 // each time. A picture's or a video's says a new one at each save, and one the save before is still owed goes with
                 // this one. None where it isn't this person's to say.
                 if await saysPhoto(replacing.node) != false, editSession?.amends == nil || photo.kind == .picture || photo.kind == .video
-                    || owedPhotos().contains(where: { $0.nodeId == nodeId }) {
+                    || !owedPhotos(to: replacing.node.ref).isEmpty {
                     let now = NodeMetadata(name: old.name, mime: old.mime, size: old.size, modified: old.modified, attributes: attributes)
                     let removed = takesOut(photo, of: replacing)
                     do {
@@ -1237,21 +1238,48 @@ extension Vault {
     }
 
     /* One part's sealed bytes: the chunk's ciphertext, and on the last the thumbnail trailer. */
-    private func sealPart(_ begun: Begun, index: UInt64, from reader: PlainReader, thumbnail: Data?) async throws -> Data {
-        let length = chunkLength(plaintextSize: begun.plaintextSize, index: index)
-        let plaintext = try await reader.read(at: index * begun.chunkBytes, length: length)
+    private func sealPart(_ content: Content, of chunks: (count: UInt64, bytes: UInt64), index: UInt64, from reader: PlainReader, thumbnail: Data?) async throws -> Data {
+        let length = chunkLength(plaintextSize: content.plaintextSize, index: index)
+        let plaintext = try await reader.read(at: index * chunks.bytes, length: length)
         if UInt64(plaintext.count) != length { throw DriveAPIError.server(500, "The file changed while uploading.") }
-        var sealed = try chunkEncrypt(content: begun.content, index: index, plaintext: plaintext)
-        if index == begun.chunkCount - 1, let thumbnail, begun.content.thumbnailBytes > 0 {
-            sealed.append(try thumbnailEncrypt(content: begun.content, thumbnail: thumbnail))
+        var sealed = try chunkEncrypt(content: content, index: index, plaintext: plaintext)
+        if index == chunks.count - 1, let thumbnail, content.thumbnailBytes > 0 {
+            sealed.append(try thumbnailEncrypt(content: content, thumbnail: thumbnail))
         }
         return sealed
+    }
+
+    /*
+     * Seals the file at `url` into `directory`, a `part-N` each, and answers the address of every one. `fingerprint`: the hash of
+     * the bytes its record speaks of; others are SourceChanged. Outside the write's turn, for it is long.
+     */
+    func sealParts(of url: URL, fingerprint: String?, as content: Content, chunks: (count: UInt64, bytes: UInt64), thumbnail: Data?, into directory: URL,
+                   uploadId: String, urls begun: [Int: String]) async throws -> [Int: String] {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let handle = try PlainReader(.file(url))
+        defer { handle.close() }
+        var urls = begun
+        try await outsideWriteTurn {
+            for index in 0 ..< chunks.count {
+                try Task.checkCancellation()
+                let sealed = try await sealPart(content, of: chunks, index: index, from: handle, thumbnail: thumbnail)
+                try sealed.write(to: directory.appendingPathComponent("part-\(index + 1)"), options: .atomic)
+            }
+            if let fingerprint, handle.fingerprint != fingerprint { throw SourceChanged() }
+            var from = urls.count + 1
+            while from <= Int(chunks.count) {
+                let more = try await api.partUrls(uploadId: uploadId, workspaceId: content.workspaceId, from: from, count: 64)
+                for part in more.parts { urls[part.partNumber] = part.url }
+                from += max(more.parts.count, 1)
+            }
+        }
+        return urls
     }
 
     /* Completes on the server with every part's ETag; a replacement's metadata is sealed again with its new size and date. */
     private func complete(uploadId: String, workspaceId: String, nodeId: String, parentId: String, replacing given: Bool,
                           final: NodeMetadata, nodeKey known: (key: Data, epoch: UInt64)?, etags: [Int: String], landing: Landing?, keepName: Bool = false,
-                          name: LandingName? = nil) async throws -> Opened {
+                          name: LandingName? = nil, owedBefore: Set<String> = [], sent: DriveAPI.Dispatch? = nil) async throws -> Opened {
         // A tool's new version brings its name record along, or keeps the one there is: completed as a new file is, nothing to sign after.
         let replacing = given && !keepName
         // Built here, not passed in: a dictionary of Any made in this call can be handed to the API; a parameter could not.
@@ -1268,7 +1296,7 @@ extension Vault {
             familyName = (key, try await priorMetadata(of: item.node, family: true))
         }
         try await sendingIntoFamily(workspaceId)
-        let completed = try await api.completeUpload(uploadId: uploadId, workspaceId: workspaceId, parts: parts, name: name?.sent)
+        let completed = try await api.completeUpload(uploadId: uploadId, workspaceId: workspaceId, parts: parts, name: name?.sent, sent: sent)
         guard let node = completed.node else { throw DriveAPIError.server(500, "Upload completed without a node") }
         // The reply must name the item written, in its workspace (Android's checkWritten): another is never adopted under
         // this upload's key and name.
@@ -1291,7 +1319,7 @@ extension Vault {
                     if opened[ref] == nil { _ = try await resolve(nodeId) }
                     if let row = opened[ref], let key = familyName?.key ?? nodeKeys[ref] { held = (key, row.node.keyEpoch) }
                 }
-                guard let held else { throw DriveAPIError.server(500, "Node not opened") }
+                guard let held else { throw notOpened() }
                 // The name kept from the record as the server holds it now: vouched for again only if that verified.
                 let prior: Integrity
                 if let familyName { prior = familyName.prior } else { prior = try await priorMetadata(of: node, family: false) }
@@ -1304,12 +1332,12 @@ extension Vault {
         // The file is on the server from here: a row this process won't keep now (its family let go of meanwhile) is an upload
         // that landed, never one that failed (for a move, its source is already deleted).
         if let known {
+            // Another vault may have noted a newer version by now: only what this one took the place of is over, and its own note where it brought its record.
+            if given, let landing { forget(name?.holds(node) == true ? owedBefore.union([landing.versionId]) : owedBefore, of: NodeRef(workspaceId: workspaceId, nodeId: nodeId)) }
             // A tool's new version under the record it brought. Otherwise the server left the one there: as this upload found it,
             // or changed by another device meanwhile, which is opened as it is served (its signature checked), never kept with
             // the name this upload began from.
             if let name, name.holds(node) {
-                // Nothing is owed any more, for this version or one before.
-                if owedPhotos().contains(where: { $0.nodeId == nodeId }) { change { $0.filter { $0.nodeId != nodeId } } }
                 do { return try adopt(node, nodeKey: known.key, metadata: name.metadata, in: workspaceId) } catch {
                     throw UploadLanded(landed: Opened(node: node, metadata: name.metadata, nodeKey: nil))
                 }
@@ -1419,7 +1447,7 @@ extension Vault {
                 guard let part = urls[partNumber], let url = URL(string: part.url) else {
                     throw DriveAPIError.server(500, "No URL for part \(partNumber)")
                 }
-                let sealed = try await sealPart(begun, index: index, from: handle, thumbnail: thumbnail)
+                let sealed = try await sealPart(begun.content, of: (begun.chunkCount, begun.chunkBytes), index: index, from: handle, thumbnail: thumbnail)
                 // A part the network dropped is sent again; an expired address is fetched fresh first.
                 var partURL = url
                 let etag = try await Resumable.run(onExpired: {
@@ -1447,27 +1475,37 @@ extension Vault {
             await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
             throw error
         }
+        let file = NodeRef(workspaceId: begun.workspaceId, nodeId: begun.nodeId)
+        // What this version takes the place of once it lands, taken before it can.
+        let owedBefore = begun.keepName ? Set(owedPhotos(to: file).map(\.versionId)) : []
+        func neverLands() { if let owed = begun.owedPhoto { forget([owed.versionId], of: file) } }
         // Its completion goes out from here: what a save run's clean-up may then find landed. A run that stopped
-        // meanwhile refuses it: nothing is completed, and the reservation goes.
+        // meanwhile refuses it: nothing is completed, and the reservation and the note go.
         do {
+            // On record before it can land, so an app that ends right after still pays it. Where the disk refuses the note,
+            // nothing lands: the record would go on speaking of the bytes before, and nobody would know.
+            if let owed = begun.owedPhoto { try owe(owed) }
             try onCompleting(begun.uploadId)
         } catch {
+            neverLands()
             await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
             throw error
         }
+        // Whether the last completion went out, and whether one before it got no answer: that one may have landed.
+        var sent = DriveAPI.Dispatch(), unanswered = false
         do {
             // A move's completion is asked again when no answer came: the server may have deleted the source already, and a
             // repeated completion is answered with the node as it landed. Taken for a failure, the move would say it failed.
             var attempt = 0
-            // On record before it can land, so an app that ends right after still pays it.
-            if let owed = begun.owedPhoto { owe(owed) }
             while true {
+                sent = DriveAPI.Dispatch()
                 do {
                     return try await complete(uploadId: begun.uploadId, workspaceId: begun.workspaceId, nodeId: begun.nodeId, parentId: begun.parentId,
                                               replacing: begun.replacing, final: begun.final, nodeKey: (begun.nodeKey, begun.keyEpoch), etags: etags, landing: begun.landing,
-                                              keepName: begun.keepName, name: begun.name)
+                                              keepName: begun.keepName, name: begun.name, owedBefore: owedBefore, sent: sent)
                 } catch DriveAPIError.transport(let why) {
                     attempt += 1
+                    if sent.went { unanswered = true }
                     guard moveOf != nil || settles, attempt < 4 else { throw DriveAPIError.transport(why) }
                     try await Task.sleep(for: .seconds(attempt))
                 }
@@ -1480,11 +1518,27 @@ extension Vault {
         } catch {
             // Refused because this person may no longer write there: what it reserved is the folder owner's room, let go now
             // rather than when it expires. Not a family manager's pause (`held`): nothing ended.
+            // Its note goes where it can't land: refused here before anything went out, or by the server, unless the abort says
+            // that it landed. Past one without an answer, or with one that isn't the server's, only where the server says that
+            // it let go of the upload: what is refused then may be here already.
+            if begun.owedPhoto != nil, !sent.went || Self.refusesUpload(error) {
+                let fate = await api.abortUploadFate(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
+                if fate == .aborted || (!unanswered && !sent.inDoubt && fate != .finished) { neverLands() }
+            }
             switch error {
             case DriveAPIError.forbidden, DriveAPIError.notFound: await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
             default: break
             }
             throw error
+        }
+    }
+
+    /* The server's own no to a completion, which made no version of it. Never a family manager's pause: nothing ended, and it may land after. */
+    private static func refusesUpload(_ error: any Error) -> Bool {
+        switch error {
+        case DriveAPIError.forbidden, DriveAPIError.notFound, DriveAPIError.trashed, DriveAPIError.rotating, DriveAPIError.stale, DriveAPIError.conflicted: true
+        case DriveAPIError.server(let status, _): (400 ..< 500).contains(status) && ![403, 408, 429].contains(status)
+        default: error is AmendRefused
         }
     }
 
@@ -1620,12 +1674,13 @@ extension Vault {
      * person's own drive: the folder looked up again and the upload sealed afresh after each pause,
      * a family checked again between, until it goes or half an hour from `since` has passed. Nothing refused is sent
      * again: its envelopes were under keys the change replaces. Without it, the wait is an error.
+     * `drive`: the one the folder is in, where the caller knows it.
      */
-    public func sealUpload(fileURL: URL, name: String, mime: String?, in parentId: String, replacing: Opened?,
+    public func sealUpload(fileURL: URL, name: String, mime: String?, in parentId: String, of drive: String? = nil, replacing: Opened?,
                            thumbnail: Data?, half: PhotoHalf? = nil, into directory: URL, waiting: KeyChangeWait.Policy? = nil) async throws -> SealedUpload {
         return try await writing {
             let target: String
-            if let replacing { target = replacing.node.workspaceId } else { target = try await resolve(parentId).node.workspaceId }
+            if let replacing { target = replacing.node.workspaceId } else { target = try await resolve(parentId, in: drive).node.workspaceId }
             var since = waiting?.since
             var attempt = 0
             // Kept from one look to the next: a file waiting for a key change isn't read again at each pass.
@@ -1634,7 +1689,7 @@ extension Vault {
             photosRead[fileURL] = photo
             while true {
                 do {
-                    let sealed = try await sealUploadOnce(fileURL: fileURL, photo: photo.as(half), name: name, mime: mime, in: parentId, replacing: replacing,
+                    let sealed = try await sealUploadOnce(fileURL: fileURL, photo: photo.as(half), name: name, mime: mime, in: parentId, of: drive, replacing: replacing,
                                                           thumbnail: thumbnail, into: directory, waited: since != nil)
                     photosRead[fileURL] = nil
                     return sealed
@@ -1672,7 +1727,8 @@ extension Vault {
     }
 
     /*
-     * One look at a queued upload into this person's own drive. A key change that hasn't reached the folder or the file yet is
+     * One look at a queued upload into this person's own drive, and no other: somebody's share may have a folder or a file of
+     * the same id (what goes into a share is never queued). A key change that hasn't reached the folder or the file yet is
      * never waited out here: `waits` comes back at once, so the queue's other files go on, with nothing sealed and the
      * plaintext copy where it was. The queue keeps `since` and looks again at a later pass, which seals afresh under the keys
      * the folder has then; one still held half an hour after `since` is thrown as given up.
@@ -1685,23 +1741,19 @@ extension Vault {
                            goesOver: @Sendable (String) async throws -> Void, thumbnail: Data?, half: PhotoHalf? = nil, into directory: URL, since: Date?,
                            now: @escaping @Sendable () -> Date = { Date() }) async throws -> QueuedSeal {
         struct NextPass: Error {}
+        let mine = try await workspaceId()
         var replacing: Opened?
         if let replacingId {
             let found: Opened
             // As the server has it now: after a wait, when it goes over no version yet (this look's is kept for good), or when the
             // row held here is at another version than that one (this phone may be the one behind). No row held: one look too,
             // never two, or a version saved between them would be taken for the one to replace.
-            let held = opened[replacingId]
+            let ref = NodeRef(workspaceId: mine, nodeId: replacingId), held = opened[ref]
             if let held, since == nil, let version, held.node.currentVersion?.id == version {
                 found = held
             } else {
-                // Where it was last; the drive is that folder's (a share's is its owner's).
-                let ref: NodeRef, folder: String?
-                if let held { (ref, folder) = (held.ref, held.node.parentId) } else {
-                    let last = lastSeen(replacingId) ?? parentId
-                    (ref, folder) = (NodeRef(workspaceId: try await workspaceId(of: last), nodeId: replacingId), last)
-                }
-                do { found = try await servedNow(ref, in: folder) } catch let shut as RowShut {
+                // Where it was last, and where it was chosen: where an id was last seen says no drive.
+                do { found = try await servedNow(ref, in: held.map(\.node.parentId) ?? lastSeen(replacingId), or: parentId) } catch let shut as RowShut {
                     // It doesn't open as it is served, while a key change is on its way through: looked at again as long as that is.
                     guard let since else { throw shut.reason }
                     guard now().timeIntervalSince(since) < KeyChangeWait.giveUp else { throw DriveAPIError.server(409, KeyChangeWait.gaveUpOwn) }
@@ -1717,7 +1769,7 @@ extension Vault {
         }
         let began = KeyChangeWait.Began(since)
         do {
-            return .sealed(try await sealUpload(fileURL: fileURL, name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail, half: half, into: directory,
+            return .sealed(try await sealUpload(fileURL: fileURL, name: name, mime: mime, in: parentId, of: mine, replacing: replacing, thumbnail: thumbnail, half: half, into: directory,
                                                 waiting: .init(since: since, pause: { _ in throw NextPass() }, waiting: { began.set($0) }, now: now)))
         } catch is NextPass {
             return .waits(since: began.value ?? now())
@@ -1728,11 +1780,11 @@ extension Vault {
     private struct RowShut: Error { let reason: any Error }
 
     /*
-     * `item`, of this person's own drive, as the server serves it now, never the row held here: in `folder`, where it was last,
-     * else where the change feed has it since (another device moved it), at the version the feed says. Outside a write's turn,
-     * which the feed waits for. `RowShut` when it is listed and doesn't open, whatever older row of it is held.
+     * `item`, of this person's own drive, as the server serves it now, never the row held here: in `last`, or in the folder it
+     * was `chosen` in, else where the change feed has it since (another device moved it), at the version the feed says. Outside a
+     * write's turn, which the feed waits for. `RowShut` when it is listed and doesn't open, whatever older row of it is held.
      */
-    private func servedNow(_ item: NodeRef, in last: String?) async throws -> Opened {
+    private func servedNow(_ item: NodeRef, in last: String?, or chosen: String) async throws -> Opened {
         func listed(in folder: String?) async throws -> Opened? {
             guard let folder else { return nil }
             let found: OpenedListing
@@ -1744,47 +1796,30 @@ extension Vault {
             throw RowShut(reason: DriveAPIError.stale(Self.changedSinceOpened))
         }
         if let here = try await listed(in: last) { return here }
+        if last != chosen, let here = try await listed(in: chosen) { return here }
         // What the feed changed is still a screen's to be told: owed to the next sync, whose answer is shown.
         if let changed = try await sync() { catalogueOwed.formUnion(changed) }
         if let moved = opened[item]?.node, moved.parentId != last, let there = try await listed(in: moved.parentId) {
             if there.node.currentVersion?.id != moved.currentVersion?.id { throw DriveAPIError.server(409, KeyChangeWait.versionMoved) }
             return there
         }
-        throw DriveAPIError.notFound("This item no longer exists.")
+        throw notThere("This item no longer exists.")
     }
 
-    private func sealUploadOnce(fileURL: URL, photo: PhotoSaid, name: String, mime: String?, in parentId: String, replacing: Opened?,
+    private func sealUploadOnce(fileURL: URL, photo: PhotoSaid, name: String, mime: String?, in parentId: String, of drive: String?, replacing: Opened?,
                                 thumbnail: Data?, into directory: URL, waited: Bool) async throws -> SealedUpload {
         let begun = try await begin(source: .file(fileURL), photo: photo, name: name, mime: mime, parentId: parentId, replacing: replacing,
-                                    thumbnailBytes: UInt32(thumbnail?.count ?? 0), signing: (.own, .own), waited: waited)
+                                    thumbnailBytes: UInt32(thumbnail?.count ?? 0), signing: (.own, .own), waited: waited, drive: drive)
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let handle = try PlainReader(.file(fileURL))
-            defer { handle.close() }
-            // Sealed to disk under the upload's own content key, with the parts' addresses, outside the write's turn.
-            var urls = begun.urls
-            try await outsideWriteTurn {
-                for index in 0 ..< begun.chunkCount {
-                    try Task.checkCancellation()
-                    let sealed = try await sealPart(begun, index: index, from: handle, thumbnail: thumbnail)
-                    try sealed.write(to: directory.appendingPathComponent("part-\(index + 1)"), options: .atomic)
-                }
-                if let read = photo.fingerprint, handle.fingerprint != read { throw SourceChanged() }
-                if urls.count < Int(begun.chunkCount) {
-                    var from = urls.count + 1
-                    while from <= Int(begun.chunkCount) {
-                        let more = try await api.partUrls(uploadId: begun.uploadId, workspaceId: begun.workspaceId, from: from, count: 64)
-                        for part in more.parts { urls[part.partNumber] = part }
-                        from += max(more.parts.count, 1)
-                    }
-                }
-            }
+            // Sealed to disk under the upload's own content key, with the parts' addresses.
+            let urls = try await sealParts(of: fileURL, fingerprint: photo.fingerprint, as: begun.content, chunks: (begun.chunkCount, begun.chunkBytes),
+                                           thumbnail: thumbnail, into: directory, uploadId: begun.uploadId, urls: begun.urls.mapValues(\.url))
             return SealedUpload(
                 uploadId: begun.uploadId, workspaceId: begun.workspaceId, nodeId: begun.nodeId, parentId: begun.parentId,
                 partCount: Int(begun.chunkCount), replacing: begun.replacing,
                 name: begun.final.name, mime: begun.final.mime, size: begun.final.size, modified: begun.final.modified,
                 attributes: begun.final.attributes.isEmpty ? nil : begun.final.attributes,
-                urls: urls.mapValues(\.url), landing: begun.landing, family: WriteIntent.decision(begun.workspaceId),
+                urls: urls, landing: begun.landing, family: WriteIntent.decision(begun.workspaceId),
                 expiresAt: begun.expiresAt
             )
         } catch {
@@ -1859,7 +1894,7 @@ extension Vault {
         guard item.node.metadataVersion == published.metadataVersion, item.node.currentVersion?.id == published.versionId else { return false }
         let family = try await familyTarget(workspaceId)
         let ref = NodeRef(workspaceId: workspaceId, nodeId: nodeId)
-        guard let nodeKey = family ? try await writableKey(of: item) : nodeKeys[ref] else { throw DriveAPIError.server(500, "Node not opened") }
+        guard let nodeKey = family ? try await writableKey(of: item) : nodeKeys[ref] else { throw notOpened() }
         let prior = try await priorMetadata(of: item.node, family: family)
         _ = try await resignLanded(item.node, nodeKey: nodeKey, epoch: item.node.keyEpoch, prior: prior, final: final)
         return true

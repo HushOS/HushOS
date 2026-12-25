@@ -1836,6 +1836,20 @@ extension OnFakeDrive {
         }
 
         /*
+         * The session's vault closes in a read's last await. Fails if what it could still say is handed on: a folder without the rows
+         * that were let go of, which Files would show as empty.
+         */
+        @Test func noReadIsAnsweredOnceItsVaultClosed() async throws {
+            let s = try await Self.source()
+            defer { s.phone.done() }
+            let folder = NodeRef(workspaceId: s.family.workspaceId, nodeId: s.family.rootId)
+            #expect(try await !s.source.children(of: folder).isEmpty)
+            let vault = s.phone.vault
+            await s.source.setLastAwait { vault.close() }
+            await #expect(throws: SessionOver.self) { _ = try await s.source.children(of: folder) }
+        }
+
+        /*
          * The session ended on the server (401) while the extension checks the family again: that is
          * passed on, never answered with the folders held from before. Fails if anything but no answer
          * falls back to the cache, hiding the sign-in sheet.

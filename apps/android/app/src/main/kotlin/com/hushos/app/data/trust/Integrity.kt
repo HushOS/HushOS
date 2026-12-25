@@ -136,10 +136,12 @@ private fun signatureBytes(value: String?): ByteArray? = value?.let { runCatchin
 fun metadataVerdict(node: NodeView, trust: Trust?): Integrity {
     trust ?: return Integrity.UNCHECKED
     return try {
+        // Its envelope and signature read back first, or nothing was checked (RowUnread).
+        val sealed = node.sealed.parts
         metadataIntegrity(
             trust.keysFor(node.metadataSigner?.id),
             MetadataStatement(node.workspaceId, node.id, if (node.isFolder) NodeKind.FOLDER else NodeKind.FILE, node.metadataVersion),
-            base64urlDecode(node.metadataEnvelope), signatureBytes(node.metadataSignature),
+            base64urlDecode(sealed.metadataEnvelope), signatureBytes(sealed.metadataSignature),
         )
     } catch (error: Exception) {
         Integrity.UNCHECKED
@@ -163,7 +165,10 @@ fun versionVerdict(
 }
 
 fun versionVerdict(node: NodeView, trust: Trust?): Integrity? = node.currentVersion?.takeIf { !node.isFolder }?.let { version ->
-    versionVerdict(node.workspaceId, node.id, version.id, version.objectId, version.contentSuite, version.contentKeyEnvelope, version.signer?.id, version.signature, trust)
+    trust ?: return Integrity.UNCHECKED
+    // Its envelope and signature can't be read back just now: nothing was checked.
+    val sealed = runCatching { version.sealed.parts }.getOrNull() ?: return Integrity.UNCHECKED
+    versionVerdict(node.workspaceId, node.id, version.id, version.objectId, version.contentSuite, sealed.contentKeyEnvelope, version.signer?.id, sealed.contentSignature, trust)
 }
 
 /*

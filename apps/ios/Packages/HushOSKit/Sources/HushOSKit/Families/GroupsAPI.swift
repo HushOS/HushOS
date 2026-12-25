@@ -142,6 +142,12 @@ public struct GroupDetail: Codable, Sendable, Equatable {
     public let seats: Seats?
     public let due: Due?
     public let head: Head?
+
+    /* What is due, as a manager is told it; anything less is no answer. */
+    func managersDue() throws -> Due {
+        guard let due, due.whole else { throw GroupsAPIError(status: 0, code: nil, message: GroupsAPIError.noAnswer) }
+        return due
+    }
 }
 
 /* A signed roster or succession as route 5 serves it, base64url throughout. */
@@ -347,7 +353,10 @@ public final class GroupsAPI: Sendable {
         }
         if status == 401 { throw DriveAPIError.notAuthenticated(session: drive.session.tag) }
         // A read is refused so only below the server's minimum for the app; a write's own 426 names what that write needs.
-        if status == 426 { throw DriveAPIError.server(426, AppUpdate.words) }
+        if status == 426 {
+            await drive.heardTooOld(data)
+            throw DriveAPIError.server(426, AppUpdate.words)
+        }
         guard (200 ..< 300).contains(status) else { throw GroupsAPIError.refusal(status: status, body: data) }
         return try JSONDecoder().decode(type, from: data)
     }
@@ -420,8 +429,7 @@ public final class GroupsAPI: Sendable {
      * manager both, so an answer without them is none, never "nobody".
      */
     func managersDue(_ groupId: String) async throws -> GroupDetail.Due {
-        guard let due = try await group(groupId).due, due.whole else { throw GroupsAPIError(status: 0, code: nil, message: GroupsAPIError.noAnswer) }
-        return due
+        try await group(groupId).managersDue()
     }
 
     /* GET /groups/:id/shares: every share and link made from the family's folders (docs/family-sharing-design.md 5, managers only). */

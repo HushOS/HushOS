@@ -10,7 +10,7 @@ import {
     signHistoryList,
     type ListSigner,
 } from './history';
-import { rekeyRing, type ServedHistory } from './ring';
+import { MOST_WITH_A_FILE, rekeyRing, type ServedHistory } from './ring';
 
 /*
  * The device's part of a file's past keys (ring.ts) on a server that doesn't say what it has. What the file's next
@@ -84,6 +84,7 @@ async function rekeyed(
 ) {
     const ring = await rekeyRing({
         ...at,
+        kind: 'file',
         history: { entries: [], open: [], unnamed: [], ...served },
         keys: [{ key: of.own, epoch: 2 }],
         keyEpoch: 2,
@@ -193,6 +194,49 @@ test('an entry opens with a key the file had at two epochs, at either of them', 
     }
 });
 
+test('no more goes with one file than the server takes, and it is counted before any of it is opened or signed', async () => {
+    const of = await file();
+    const id = (n: number) => encode(Uint8Array.of(n >> 8, n, ...new Uint8Array(14)));
+    const version = {
+        id: OTHER,
+        objectId: OWNER,
+        contentSuite: 2,
+        contentKeyEnvelope: encode(new Uint8Array(84)),
+        plaintextSize: null,
+        signer: null,
+        signature: null,
+    };
+    // Refused for itself, were it read.
+    const unread = { ...version, contentKeyEnvelope: '*' };
+    const closed = { ...of.entry, keyEnvelope: null };
+    const open = { count: 1, digest: encode(new Uint8Array(32)), listed: null };
+    const many = <T>(n: number, one: (n: number) => T) =>
+        Array.from({ length: n }, (_, at) => one(at));
+    const served: Record<string, (n: number) => Partial<ServedHistory>> = {
+        entries: (n) => ({ entries: many(n, (at) => ({ ...closed, keyId: id(at) })) }),
+        open: (n) => ({ open: many(n, (at) => ({ ...open, keyId: id(at) })) }),
+        unnamed: (n) => ({ unnamed: many(n, () => (n > MOST_WITH_A_FILE ? unread : version)) }),
+    };
+    for (const [field, history] of Object.entries(served)) {
+        await expect(rekeyed(of, history(MOST_WITH_A_FILE)), field).resolves.toBeDefined();
+        const over = rekeyed(of, history(MOST_WITH_A_FILE + 1), {
+            // Nothing can be signed with this one.
+            signer: { userId: OWNER, keyVersion: 1, signingKey: new Uint8Array(1) },
+        });
+        await expect(over, field).rejects.toThrow('Invalid list.');
+    }
+    // With what a comparison adds: one more list to sign.
+    const sign = new Map([[id(MOST_WITH_A_FILE), { count: 1, digest: new Uint8Array(32) }]]);
+    const back = { keys: new Map(), entries: new Map(), sign, names: new Map() };
+    const [all, one] = [served.open!(MOST_WITH_A_FILE), served.open!(MOST_WITH_A_FILE - 1)];
+    await expect(rekeyed(of, one, { back })).resolves.toBeDefined();
+    await expect(rekeyed(of, all, { back })).rejects.toThrow('Invalid list.');
+    // One that the change seals under the new key gets no name in it.
+    const leave = [{ ...version, id: OWNER }];
+    const unnamed = [...served.unnamed!(MOST_WITH_A_FILE).unnamed!, ...leave];
+    await expect(rekeyed(of, { unnamed }, { leave })).resolves.toBeDefined();
+});
+
 /*
  * A dead key was given in the change, which closed the file's own. A look finds what the file had before; a
  * comparison puts back the key it had, and says nothing of the past where it can't tell who signed a list.
@@ -204,17 +248,18 @@ test.each([
     const of = await file();
     const dead = generateKey();
     const own = await idOf(of.own);
-    const later: Entry = { ...(await of.sealed(dead, 3)), keyId: own, ofEpoch: 2 };
+    const first = await of.sealed(dead, 3);
+    const later: Entry = { ...first, keyId: own, ofEpoch: 2 };
     const version = { id: OTHER, objectId: OWNER, contentSuite: 2, plaintextSize: null };
     const unopened = { ...version, contentKeyEnvelope: encode(new Uint8Array(84)) };
     const wrong = { ...unopened, signer: null, signature: null };
-    const { ring } = await rekeyNode({
+    const change = (kind: 'folder' | 'file'): Parameters<typeof rekeyNode>[0] => ({
         workspaceId: at.workspaceId,
         targetEpoch: 4,
         granterUserId: OWNER,
         node: {
             id: at.nodeId,
-            kind: 'file',
+            kind,
             parentId: OTHER,
             parentKeyEpoch: 3,
             keyEpoch: look ? 2 : 3,
@@ -231,7 +276,7 @@ test.each([
             againAt: 4,
             ...(look ? { fromBefore: true } : {}),
             history: {
-                entries: [await of.sealed(dead, 3), later],
+                entries: [first, later],
                 open: [],
                 unnamed: [],
                 before: { entries: [of.entry], open: [], keyEpoch: 2 },
@@ -265,6 +310,9 @@ test.each([
             },
         }),
     });
+    // The same said of a folder, which has no past keys.
+    await expect(rekeyNode(change('folder'))).rejects.toThrow('Invalid list.');
+    const { ring } = await rekeyNode(change('file'));
     expect(ring).toMatchObject({ fromBefore: true, named: [] });
     expect(ring!.entries.map(({ keyId }) => keyId)).toEqual([of.keyId]);
     const context = { ...at, keyId: decode(of.keyId), keyEpoch: 4 };

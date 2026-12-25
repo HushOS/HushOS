@@ -400,6 +400,8 @@ extension OnFakeDrive {
         let again = try unread.change(changes: [.start(id: Self.tablet), .device(name: "Tablet", to: [phone.place(phone.drive.b)])])
         try phone.served.store(try #require(again.document))
 
+        // Photos looked at its folders first: that says nothing to anybody, and leaves it to be said.
+        #expect(try await phone.vault.foldersBackedUpTo() == [phone.drive.b])
         let check = try await phone.vault.backupCheck([BackupSpot(place: phone.summer)])
         #expect(check.restartedBy == "Tablet" && check.decisions.values.first == .ask)
         #expect(try phone.served.reading().devices().first { $0.id == Self.phone }?.to == [phone.summer])
@@ -407,6 +409,39 @@ extension OnFakeDrive {
         let puts = phone.served.puts
         #expect(try await phone.vault.startBackupAgain(name: "Maya’s iPhone") == .saved)
         #expect(try phone.served.puts == puts && phone.served.reading().asked().record == Self.tablet)
+    }
+
+    /*
+     * Another device took this phone's entry out, and then the person turned backup off here: there is nothing to write any more.
+     * Fails if the phone doesn't remember, for at its next look it would put itself back.
+     */
+    @Test func turnedOffWithoutAnEntryStaysOff() async throws {
+        defer { done() }
+        let phone = try await phone()
+        try phone.served.elsewhere { _ in [.dropDevice(id: Self.phone)] }
+        #expect(try await phone.vault.chooseBackup(name: "Phone") { $0 = [] } == .saved)
+        #expect(try await phone.vault.backupCheck([]).chosen.isEmpty)
+        #expect(try phone.served.reading().devices().isEmpty)
+    }
+
+    /*
+     * The person turns backup off on a phone whose disk is full. Fails if that is called saved, or sent to the server: the folder
+     * still stands on the disk, and the next look would put it back into the record.
+     */
+    @Test func aChoiceTheDiskRefusesIsNotSaved() async throws {
+        defer { done() }
+        let phone = try await phone()
+        let store = try #require(try await phone.vault.photoStore())
+        let mirror = try #require(Mirror(url: store.url))
+        #expect(mirror.exec("CREATE TRIGGER full BEFORE INSERT ON documents WHEN NEW.key LIKE 'backup:%' BEGIN SELECT RAISE(ABORT, 'full'); END"))
+        let puts = phone.served.puts
+        await #expect(throws: Mirror.PhotosUnkept.self) { try await phone.vault.chooseBackup(name: "Phone") { $0 = [] } }
+        #expect(phone.served.puts == puts)
+        #expect(try phone.served.reading().devices().count == 1)
+        #expect(mirror.exec("DROP TRIGGER full"))
+        #expect(try await phone.vault.chooseBackup(name: "Phone") { $0 = [] } == .saved)
+        #expect(try await phone.vault.backupCheck([]).chosen.isEmpty)
+        #expect(try phone.served.reading().devices().isEmpty)
     }
 
     /* Who can open it couldn't be asked: not "nobody", whichever of the two lists is missing. */
@@ -457,6 +492,9 @@ extension OnFakeDrive {
         let list = try await FamilySharingTests.elsewhere(m, after: nil, [entry], version: 1)
         m.server.storeDocument(workspace, "family-shares", version: 1, envelope: list.envelope)
 
+        let file = AppGroup.temporary.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: file) }
+        await vault.useMirror(try #require(Mirror(url: file)), page: 100)
         await vault.backUp(as: Self.phone)
         let place = BackupPlace(space: workspace, folder: root)
         let question = try #require(try await vault.backupQuestion(adding: place))

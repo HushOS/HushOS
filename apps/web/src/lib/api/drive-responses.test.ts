@@ -1523,7 +1523,13 @@ const cases: Record<string, Case> = {
     },
     'GET /drive/uploads/:id/parts': {
         schema: partUrlsResponse,
-        samples: { parts: partUrls satisfies Reply<typeof drive.uploadPartUrls> },
+        samples: {
+            parts: { ...partUrls, uploadExpiresAt: iso(60) } satisfies Reply<
+                typeof drive.uploadPartUrls
+            >,
+            // A visitor's, through a link others add files with.
+            visitor: partUrls,
+        },
         stray: (v) => v.parts,
         required: ['parts', (v) => delete v.urlExpiresAt],
     },

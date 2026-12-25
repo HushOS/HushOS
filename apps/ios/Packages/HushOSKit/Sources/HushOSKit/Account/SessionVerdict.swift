@@ -74,13 +74,16 @@ extension SessionVerdicts {
 extension SharedKeychain {
     /*
      * The stored session while it is neither over nor suspended, nor one that signed out and whose wipe is still owed (the
-     * keychain may have kept it), nor one that hasn't claimed the phone (`AccountStore.adopt`): what opens the drive, in the app
+     * keychain may have kept it), nor one a deleted HushOS may have left (`NewInstallation`), nor one that hasn't claimed the phone (`AccountStore.adopt`): what opens the drive, in the app
      * and in its extensions.
      */
     public static var sessionInUse: Session? { session.flatMap { inUse($0) } }
     static func inUse(_ session: Session, store: AccountStore = .shared) -> Session? {
-        SessionVerdicts.isOut(session) || store.owed()?.session == session.tag || !store.admits(AccountOwner(session)) ? nil : session
+        SessionVerdicts.isOut(session) || isLeaving(session, store: store) || !store.admits(AccountOwner(session)) ? nil : session
     }
+
+    /* Still stored, but its wipe is owed, or it isn't settled yet that it isn't. */
+    public static func isLeaving(_ session: Session, store: AccountStore = .shared) -> Bool { store.owed()?.session == session.tag || store.isNew }
 }
 
 /*
@@ -143,7 +146,7 @@ public enum SessionLaunch: Equatable, Sendable {
     @MainActor static func claim(_ session: SharedKeychain.Session, stored: () -> SharedKeychain.Session?, store: AccountStore, patience: Duration) async -> Claim {
         func look() -> Claim? {
             guard stored() == session, !SessionVerdicts.isOut(session) else { return .changed }
-            return store.owed()?.session == session.tag ? .refused : nil
+            return SharedKeychain.isLeaving(session, store: store) ? .refused : nil
         }
         if let said = look() { return said }
         if store.owner() != AccountOwner(session) {

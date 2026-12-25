@@ -2,9 +2,12 @@
 
 pub(crate) mod add_files;
 pub(crate) mod add_links;
+pub(crate) mod backup_large;
 pub(crate) mod backup_photo;
 pub(crate) mod backup_record;
 pub(crate) mod backup_run;
+pub(crate) mod backup_send;
+pub(crate) mod backup_waiting;
 pub(crate) mod batch;
 pub(crate) mod colour;
 pub(crate) mod content_root;
@@ -30,6 +33,7 @@ pub(crate) mod replaced;
 pub(crate) mod reports;
 pub(crate) mod reports_v3;
 pub(crate) mod ring;
+pub(crate) mod share_form;
 pub(crate) mod shares;
 pub(crate) mod shares_v3;
 pub(crate) mod short_text;

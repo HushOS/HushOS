@@ -52,10 +52,9 @@ final class ManageStub: @unchecked Sendable {
     var renewed: FamilyPerson?
     /* Those it had between its first ones and `renewed`. */
     var between: [FamilyPerson] = []
-    /* Route 9: the seals of the family's key each call carried. */
-    var keySealPuts: [[[String: Any]]] = []
-    /* What it answers instead. */
-    var keySealAnswer: (Int, Any)?
+    /* The addresses the contact lookup was asked for, and what it answers for some of them instead. */
+    var lookups: [String] = []
+    var lookupAnswers: [String: Int] = [:]
     /* Links made (POST /nodes/:id/links), their bodies. */
     var linkPosts: [[String: Any]] = []
     /* Shares and links ended: "DELETE <path>" and the workspace the body named. */
@@ -345,6 +344,8 @@ extension FamilyServer {
             return (503, ["message": "HushOS is temporarily unavailable."])
         }
         if method == "POST", path == "/api/auth/contacts/lookup" {
+            let asked = sent["email"] as? String ?? ""
+            if let status = lock.withLock({ manage.lookups.append(asked); return manage.lookupAnswers[asked] }) { return (status, ["message": "No."]) }
             guard let email = sent["email"] as? String, let (person, name) = lock.withLock({ manage.people[email] }) else {
                 return (404, ["message": "No HushOS account uses that email."])
             }
@@ -364,11 +365,6 @@ extension FamilyServer {
             && !(parts.first == "areas" && parts.last != "grants")
         if handled, notMember { return (404, ["code": "not-member", "message": "You are not in this group."]) }
         switch (method, parts) {
-        case ("PUT", ["key-seals"]):
-            return lock.withLock {
-                manage.keySealPuts.append(sent["seals"] as? [[String: Any]] ?? [])
-                return manage.keySealAnswer ?? (200, ["ok": true])
-            }
         case ("POST", ["rosters"]):
             let scripted = lock.withLock { () -> (@Sendable () -> (Int, Any)?)? in
                 manage.rosterCalls.append(body ?? Data())

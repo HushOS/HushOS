@@ -5,8 +5,14 @@ import Foundation
  * about them is one thing and Apple's library another.
  */
 
-/* One file of a photo, by the library's id: `role` tells its files apart where it has several (a Live Photo's video beside its picture). */
+/*
+ * One file of a photo, by the library's id: `role` tells its files apart where it has several (a Live Photo's video beside its
+ * picture). In every library with one `era` the id stands for the same file, for what the phone knows of a photo is kept by it
+ * alone: that one was sent, and at which mark. A library that numbers its files within a folder has that in the id.
+ */
 public struct PhotoRef: Hashable, Sendable {
+    /* The role of a Live Photo's video; its picture has none, as any photo. */
+    public static let video = "video"
     public let id: String
     public let role: String
     public init(id: String, role: String = "") {
@@ -18,14 +24,57 @@ public struct PhotoRef: Hashable, Sendable {
 public protocol PhotoLibrary: Sendable {
     /* Which library this is, and since when its marks count: another value and no mark kept from before means anything. */
     var era: String { get async }
+    /* Which of the libraries with that `era` it is, where there may be several. No name of anything. */
+    var source: String { get async }
     /* Every change moves the mark. */
     var exact: Bool { get async }
     /* Whether the phone shows photos with their place now. */
     func whole() async -> Bool
-    /* The library's change mark of the photo as it is now; nil where it gives none. */
+    /* The library's change mark of the photo as it is now; nil where it gives none, and another once its id stands for another file. */
     func mark(of photo: PhotoRef) async -> String?
-    /* The photo's bytes as the phone has them, handed over piece by piece; NoSuchPhoto for one the library doesn't hold any more. */
+    /* The photo's bytes as the phone has them, handed over piece by piece; NoSuchPhoto for one the library doesn't hold any more. What `take` throws ends it. */
     func read(_ photo: PhotoRef, into take: @escaping @Sendable (Data) throws -> Void) async throws
+    /* A file with just those bytes, to be read at any place in it; nil where the library has none that the app may open. */
+    func file(of photo: PhotoRef) async throws -> PhotoFile?
+}
+
+/* `keeps`: what has to be there for as long as the file is read. */
+public struct PhotoFile: @unchecked Sendable {
+    public let url: URL
+    private let keeps: AnyObject?
+    public init(url: URL, keeps: AnyObject? = nil) { (self.url, self.keeps) = (url, keeps) }
+}
+
+/* The video of a Live Photo, as the library has it. `missing`: Photos says it is one and holds no video of it. */
+public enum PickedVideo: Equatable, Sendable {
+    /* Read as the same photo in the role `PhotoRef.video`. */
+    case beside(mime: String?)
+    case missing
+}
+
+/*
+ * A photo as the library lists it, a Live Photo as one of them. `modified`: what its file is dated in HushOS, and the newest
+ * goes up first. `video`: nil for a photo that is no Live Photo.
+ */
+public struct PickedPhoto: Sendable {
+    public let photo: PhotoRef
+    public let name: String
+    public let mime: String?
+    public let size: UInt64?
+    public let modified: Date?
+    public let video: PickedVideo?
+    public init(photo: PhotoRef, name: String, mime: String?, size: UInt64?, modified: Date?, video: PickedVideo? = nil) {
+        (self.photo, self.name, self.mime, self.size, self.modified, self.video) = (photo, name, mime, size, modified, video)
+    }
+    /* Its files: one, or both halves of a Live Photo, the picture first. */
+    var files: [PhotoRef] {
+        if case .beside = video { [photo, PhotoRef(id: photo.id, role: PhotoRef.video)] } else { [photo] }
+    }
+}
+
+/* The phone's photos can't be read at all. */
+public struct PhotosClosed: Error {
+    public init() {}
 }
 
 /* Gone from the phone, or not the app's to see any more. Never a reason to change anything in HushOS. */

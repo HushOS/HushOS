@@ -270,6 +270,18 @@ extension OnFakeDrive {
             #expect(server.puts == puts)
         }
 
+        /* After Review the address has to be the account it was about. Fails if whoever has it now is added, and shared with next. */
+        @Test func anAddressThatIsAnotherAccountsAfterReviewAddsNobody() async throws {
+            defer { done() }
+            let server = server(maya: try makeIdentity(maya).envelope)
+            let phone = await phone(server)
+            let puts = server.puts
+            await #expect(throws: ContactError.changed) { _ = try await phone.vault.addContact(email: "maya@example.com", account: UUID().uuidString) }
+            #expect(server.puts == puts)
+            #expect(try await phone.vault.contactGuard.entry(maya) == nil)
+            guard case .added = try await phone.vault.addContact(email: "maya@example.com", account: maya.uppercased()) else { Issue.record("not added"); return }
+        }
+
         @Test func aShareSealsOnlyToThePinnedKeysAndAChangeSharesNothingUntilContinue() async throws {
             defer { done() }
             let identity = try makeIdentity(maya)
@@ -277,8 +289,8 @@ extension OnFakeDrive {
             let phone = await phone(server)
             _ = try await phone.vault.addContact(email: "maya@example.com")
             let sealing = try await phone.vault.trustGrantee(try contact(server), follow: true)
-            #expect(sealing.publicKey == (try base64urlDecode(value: identity.envelope.encryptionPublicKey)))
-            #expect(sealing.kem == (try base64urlDecode(value: identity.envelope.kem!.publicKey)))
+            #expect(sealing.encryptionPublicKey == (try base64urlDecode(value: identity.envelope.encryptionPublicKey)))
+            #expect(sealing.kemPublicKey == (try base64urlDecode(value: identity.envelope.kem!.publicKey)))
             // Keys her old ones never signed: paused, as the one notice, and nothing sealed to them.
             let fresh = try startOver(server)
             await #expect(throws: AccountChangedError.self) { _ = try await phone.vault.trustGrantee(try contact(server), follow: true) }
@@ -291,7 +303,7 @@ extension OnFakeDrive {
             #expect(ResealTo.contains(maya))
             #expect(await phone.vault.accountChanges()[maya] == nil)
             let after = try await phone.vault.trustGrantee(try contact(server), follow: true)
-            #expect(after.publicKey == (try base64urlDecode(value: fresh.encryptionPublicKey)))
+            #expect(after.encryptionPublicKey == (try base64urlDecode(value: fresh.encryptionPublicKey)))
             #expect(try await phone.vault.contactGuard.entry(maya)?.signingPublicKey == fresh.signingPublicKey)
             ResealTo.remove([maya])
         }
@@ -440,7 +452,7 @@ extension OnFakeDrive {
             // Without the pending record, the same settings would be a change: here it finishes silently.
             let restarted = await self.phone(server, folder: folder)
             let sealing = try await restarted.vault.trustGrantee(try contact(server), follow: true)
-            #expect(sealing.publicKey == (try base64urlDecode(value: fresh.encryptionPublicKey)))
+            #expect(sealing.encryptionPublicKey == (try base64urlDecode(value: fresh.encryptionPublicKey)))
             let finished = await restarted.vault.contactGuard
             #expect(try finished.entry(maya)?.revision == 2 && (try finished.pending(maya)) == nil)
             ResealTo.remove([maya])
@@ -504,13 +516,28 @@ extension OnFakeDrive {
         }
 
         /*
+         * The session ends while the earlier keys are on their way. Fails if one of them that doesn't open is said to be a part of
+         * this account that is broken, or stays with the vault.
+         */
+        @Test func earlierKeysThatComeAfterTheEndAreNobodys() async throws {
+            defer { done() }
+            let server = ContactServer(me: me, identity: own)
+            let vault = await phone(server).vault
+            server.history = [try identityCreate(userId: me, accountKey: randomBytes(length: 32), keyVersion: 1)]
+            server.onHistory = { vault.close() }
+            await #expect(throws: SessionOver.self) { _ = try await vault.allIdentities() }
+            #expect(await vault.unopenedIdentities.isEmpty)
+        }
+
+        /*
          * The keys are replaced, and then an earlier one comes back damaged, or nothing more is answered: that is done, what was
          * shared sealed again at once or left for the next opening. Fails if it is said as a failure, after which the person
          * replaces them again.
          */
         @Test(arguments: [false, true]) func aReplacementThatLandedIsDoneWhateverCanBeReadAfter(unanswered: Bool) async throws {
             defer { done(); ResealPending.clear() }
-            let server = server(maya: try makeIdentity(maya).envelope)
+            let fresh = try makeIdentity(maya).envelope
+            let server = server(maya: fresh)
             let phone = await phone(server)
             _ = try await phone.vault.addContact(email: "maya@example.com")
             let (workspace, nodeId) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
@@ -526,7 +553,13 @@ extension OnFakeDrive {
             await phone.vault.adopt(workspace: WorkspaceView(workspaceId: workspace, changeSeq: nil, grant: nil, root: nil), key: try randomBytes(length: 32))
             server.sharesMine = [[
                 "id": "share-1", "role": "viewer", "keyEpoch": 3, "createdAt": "2026-10-30T00:00:00Z", "suite": 4,
-                "grantee": ["id": maya, "name": "Maya Lind", "email": "maya@example.com"], "node": try JSONSerialization.jsonObject(with: JSONEncoder().encode(node)),
+                "grantee": ["id": maya, "name": "Maya Lind", "email": "maya@example.com"],
+                "node": try JSONSerialization.jsonObject(with: JSONEncoder().encode(node)),
+                "granteeIdentity": [
+                    "keyVersion": fresh.keyVersion, "identityVersion": Int(fresh.version), "encryptionPublicKey": fresh.encryptionPublicKey,
+                    "signingPublicKey": fresh.signingPublicKey, "mlDsaPublicKey": fresh.mlDsa!.publicKey, "kemPublicKey": fresh.kem!.publicKey,
+                    "keysSignature": fresh.keysSignature!,
+                ],
             ]]
             let damaged = try identityCreate(userId: me, accountKey: randomBytes(length: 32), keyVersion: 1)
             var landed = 0
@@ -698,7 +731,7 @@ extension OnFakeDrive {
             // Three shares from Maya, under the keys she was added with: one settings read, one verdict.
             for _ in 0..<3 {
                 let opened = try await phone.vault.trustGranter(try granter(server), explicit: false, pass: pass)
-                #expect(opened.signingPublicKey == (try base64urlDecode(value: identity.envelope.signingPublicKey)))
+                #expect(opened.keys.first?.keys.signingPublicKey == (try base64urlDecode(value: identity.envelope.signingPublicKey)))
             }
             #expect(server.settingsReads == reads + 1)
             // A fourth share "from" her under other keys, in the same pass: judged on its own, and it is the change.
@@ -727,6 +760,8 @@ extension OnFakeDrive {
                  "signingPublicKey": envelope.signingPublicKey, "mlDsaPublicKey": envelope.mlDsa!.publicKey, "kemPublicKey": envelope.kem!.publicKey,
                  "keysSignature": envelope.keysSignature!]
             }
+            // A server from before the lists by person, which names her keys on every row.
+            server.listsPeople = false
             // Two shares to Maya, both owed a re-seal (an older suite): the first lists her keys, the second other keys under her name.
             let planted = try makeIdentity(maya).envelope
             server.sharesMine = []
@@ -757,10 +792,10 @@ extension OnFakeDrive {
         final class Sent: @unchecked Sendable { var nodes: [[String: Any]] = [] }
 
         /*
-         * A file shared with Maya in the owner's own drive (its ledger holds the share), and a server that rotates it and
+         * A file shared with Maya (or `person`, at her address) in the owner's own drive (its ledger holds the share), and a server that rotates it and
          * records each batch. Whom to trust is loaded already, so the rotation starts whatever the guard says.
          */
-        func sharedFile(_ phone: Phone, _ server: ContactServer) async throws -> (item: Opened, sent: Sent) {
+        func sharedFile(_ phone: Phone, _ server: ContactServer, with person: String? = nil) async throws -> (item: Opened, sent: Sent) {
             let workspace = UUID().uuidString.lowercased()
             let nodeId = UUID().uuidString.lowercased()
             await phone.vault.adopt(workspace: WorkspaceView(workspaceId: workspace, changeSeq: nil, grant: nil, root: nil), key: try randomBytes(length: 32))
@@ -773,6 +808,7 @@ extension OnFakeDrive {
                                                    nodeKey: nodeKey, metadata: metadata, in: workspace)
             var document = try server.document(root: root)
             var sharing = document["sharing"] as? [String: Any] ?? [:]
+            let maya = person ?? self.maya
             sharing["shares"] = [nodeId: [maya]]
             sharing["links"] = sharing["links"] ?? [String: Any]()
             document["sharing"] = sharing
@@ -781,7 +817,6 @@ extension OnFakeDrive {
             try server.replace(document, root: root)
             let served = try #require(server.people["maya@example.com"]).identity
             let sent = Sent()
-            let maya = self.maya
             server.routes = { method, path, body in
                 switch (method, path) {
                 case ("POST", "/api/drive/nodes/\(nodeId)/rotation"):
@@ -1481,7 +1516,7 @@ extension OnFakeDrive {
             let server = server(maya: identity.envelope)
             let phone = await phone(server)
             let opened = try await phone.vault.trustGranter(try granter(server), explicit: false)
-            #expect(opened.signingPublicKey == (try base64urlDecode(value: identity.envelope.signingPublicKey)))
+            #expect(opened.keys.first?.keys.signingPublicKey == (try base64urlDecode(value: identity.envelope.signingPublicKey)))
             let stored = try #require(try storedPin(server))
             #expect(stored["firstSeen"] as? String == "shared-with-me" && stored["fingerprint"] as? String == "")
             // A second share "from" Maya under keys of the server's: the notice, never a second first use.
@@ -1682,6 +1717,20 @@ func reread(_ settings: Settings) throws -> [String: Any] {
     try JSONSerialization.jsonObject(with: Data(try settings.json().utf8)) as? [String: Any] ?? [:]
 }
 
+/* A `/shares/mine` reply as `/shares/given` puts it: each person once, with their keys, and their id in the rows. */
+func byPerson(_ mine: [String: Any]) -> [String: Any] {
+    var people: [String: [String: Any]] = [:]
+    let rows = (mine["shares"] as? [[String: Any]] ?? []).map { row in
+        var row = row
+        let grantee = row.removeValue(forKey: "grantee") as? [String: Any] ?? [:]
+        let id = grantee["id"] as? String ?? ""
+        people[id] = grantee.merging(row.removeValue(forKey: "granteeIdentity") as? [String: Any] ?? [:]) { own, _ in own }
+        row["granteeId"] = id
+        return row
+    }
+    return ["shares": rows, "links": mine["links"] ?? [Any](), "people": Array(people.values)]
+}
+
 /*
  * The server's account routes a contact act uses: the own identity and its history, the settings
  * (compare-and-set on the stored sequence) and their key, contact lookup and succession links.
@@ -1702,14 +1751,17 @@ final class ContactServer: @unchecked Sendable {
     /* The next settings save is stored and its answer lost. */
     var loseNextSettingsAnswer = false
     var onSettingsPut: (() -> Void)?
-    /* What `/shares/mine` lists, and the envelopes put back by share id. */
+    /* What this account shares, a row each with its person inside (`/shares/mine`; `/shares/given` names them once beside), and the envelopes put back by share id. */
     var sharesMine: [[String: Any]] = []
     var sharesFail = false
+    /* False: a server from before the lists by person, with the old ones alone. */
+    var listsPeople = true
     /* The identities before the current one, and what happens once that answer is made, before it leaves. */
     var history: [IdentityEnvelope] = []
     var onHistory: (() -> Void)?
-    /* Requests for somebody's links. */
+    /* Requests for somebody's links, and what they are answered with instead. */
     var linksAsked = 0
+    var linksAnswer: (Int, [String: Any])?
     /* Requests counted: contact lookups and settings reads. */
     var lookups = 0
     var settingsReads = 0
@@ -1788,6 +1840,8 @@ final class ContactServer: @unchecked Sendable {
                 return (500, ["message": "No answer."])
             }
             return (200, ["settingsVersion": settingsVersion])
+        case ("GET", "/api/drive/shares/given") where listsPeople:
+            return sharesFail ? (503, ["message": "Unavailable."]) : (200, byPerson(["shares": sharesMine, "links": [Any]()]))
         case ("GET", "/api/drive/shares/mine"):
             return sharesFail ? (503, ["message": "Unavailable."]) : (200, ["shares": sharesMine, "links": []])
         case ("POST", "/api/auth/contacts/lookup"):
@@ -1808,13 +1862,31 @@ final class ContactServer: @unchecked Sendable {
             if path.hasPrefix("/api/auth/contacts/"), path.hasSuffix("/succession") {
                 let id = path.split(separator: "/")[3]
                 linksAsked += 1
+                if let linksAnswer { return linksAnswer }
                 return (200, ["links": links[String(id)] ?? []])
             }
             if let answered = routes?(request.httpMethod ?? "GET", path, json) { return answered }
+            if ["/api/drive/shares/received", "/api/drive/shares/given"].contains(path) { return noSuchList }
             return (404, ["message": "Not here."])
         }
     }
 }
+
+/* Shares as `SharedWithMeView` writes them, as `/shares/received` puts them: each granter once beside the rows, and their id in each. */
+func receivedByPerson(_ shares: [Any]) -> [String: Any] {
+    var people: [String: Any] = [:]
+    let rows = shares.compactMap { $0 as? [String: Any] }.map { share in
+        var row = share
+        guard let granter = row.removeValue(forKey: "granter") as? [String: Any], let id = granter["id"] as? String else { return row }
+        people[id] = granter
+        row["granterId"] = id
+        return row
+    }
+    return ["people": Array(people.values), "shares": rows]
+}
+
+/* What a server from before the lists by person (v1.0 to v1.16) answers when asked for one: as for any Drive route it doesn't have. */
+var noSuchList: (Int, [String: Any]) { (501, ["message": "This server needs an update first.", "code": "unsupported"]) }
 
 final class ContactServerProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }

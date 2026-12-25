@@ -41,14 +41,15 @@ extension Vault {
      * What `source`'s own bytes say, their hash included, read once before anything is sealed: the record goes out at begin,
      * before a byte is encrypted. As they are sent they are hashed again, and an upload whose hash differs is begun afresh
      * (SourceChanged). A stream comes once, so only its kind is known; so of a file that can't be read, whose upload says why.
-     * `copied`: what this account's own value said of the original, for a copy of the same bytes in another drive.
+     * `copied`: what this account's own value said of the original, for a copy of the same bytes in another drive. `hash`: of its
+     * bytes where the caller has it, for a long video isn't read for that twice.
      */
-    func photoRead(of source: PlainSource, name: String, mime: String?, copied: PhotoSaid? = nil) async throws -> PhotoSaid {
-        let read = try await photoRead(source, unread: photoUnread(name: name, mime: mime), name: name, mime: mime)
+    func photoRead(of source: PlainSource, name: String, mime: String?, copied: PhotoSaid? = nil, hash: String? = nil) async throws -> PhotoSaid {
+        let read = try await photoRead(source, unread: photoUnread(name: name, mime: mime), name: name, mime: mime, hash)
         return copied.map { photoCopied(read: read, original: $0) } ?? read
     }
 
-    private func photoRead(_ source: PlainSource, unread: PhotoSaid, name: String, mime: String?) async throws -> PhotoSaid {
+    private func photoRead(_ source: PlainSource, unread: PhotoSaid, name: String, mime: String?, _ known: String?) async throws -> PhotoSaid {
         if case .stream = source { return unread }
         let control = RunControl(watchdogMillis: toolWatchdogMillis(), clock: nil)
         defer { control.finish() }
@@ -58,7 +59,7 @@ extension Vault {
                 try await Self.reading(control) {
                     let whole = try PlainReader(source)
                     defer { whole.close() }
-                    try whole.readThrough { try control.check() }
+                    if known == nil { try whole.readThrough { try control.check() } }
                     let bytes: LocalSource
                     switch source {
                     case .file(let url): bytes = try KeptCopy(url: url)
@@ -68,7 +69,7 @@ extension Vault {
                     // A picture or video that can’t be read has its hash all the same.
                     var said = (try? HushOSCore.photoRead(name: name, mime: mime, source: bytes, control: control)) ?? unread
                     try control.check()
-                    said.fingerprint = whole.fingerprint
+                    said.fingerprint = known ?? whole.fingerprint
                     return said
                 }
             }
@@ -87,6 +88,15 @@ extension Vault {
     }
 
     private func photoOwner() throws -> PhotoOwner { PhotoOwner(userId: session.userId, accountKey: try unlockAccount()) }
+
+    /* What the record of a photo on its way says of it, of this account's own (`waitingPhotoOpen`). */
+    func ownPhoto(of photo: WaitingPhoto) -> PhotoSaid? {
+        guard let value = photo.metadata.attributes[photoAttribute()], let owner = try? photoOwner(),
+              case .open(let details, own: true) = try? photoOpen(value: value, contentKey: photo.content.key,
+                                                                  ctx: PhotoContext(workspaceId: photo.content.workspaceId, objectId: photo.content.objectId), owner: owner)
+        else { return nil }
+        return details
+    }
 
     /*
      * What `item`'s value says of its current version, when this account sealed exactly that itself; nil for anything else:
@@ -108,7 +118,7 @@ extension Vault {
      */
     func takesOut(_ said: PhotoSaid, of item: Opened) -> Bool {
         guard let kept = item.metadata.attributes[photoAttribute()] else { return false }
-        let owed = owedPhotos().first { $0.nodeId == item.node.id && $0.versionId == item.node.currentVersion?.id }?.value
+        let owed = owedPhotos(to: item.node.ref).first { $0.versionId == item.node.currentVersion?.id }?.value
         if let content = try? openVersion(item).content {
             for value in [kept, owed].compactMap({ $0 }) {
                 guard case .open(let old, _) = try? photoOpen(value: value, contentKey: content.key,
@@ -123,16 +133,46 @@ extension Vault {
     // MARK: Owed
 
     private var owedPhotosKey: String { "photo-owed:\(session.userId)" }
-    func owedPhotos() -> [OwedPhoto] { OwedPhoto.read(mirror?.document(owedPhotosKey)) }
-    /* Read and written in one step: the app and its extensions each note here. */
-    func change(owedPhotos change: ([OwedPhoto]) -> [OwedPhoto]) {
-        try? mirror?.changeDocument(owedPhotosKey, gate: copyGate(familyWorkspace: nil)) { kept in
+    /*
+     * Where the notes are: the mirror. One that didn't open as this vault was made is opened again for them alone, at each use
+     * until it does: the drive's tree and the families' folders go on without it until the next launch.
+     */
+    private func owedMirror() -> Mirror? {
+        if let mirror { return mirror }
+        if owedNotes == nil { owedNotes = mirrorOnDisk?() }
+        return owedNotes
+    }
+    func owedPhotos() -> [OwedPhoto] { OwedPhoto.read(owedMirror()?.document(owedPhotosKey)) }
+    func owedPhotos(to file: NodeRef) -> [OwedPhoto] { owedPhotos().filter { $0.ref == file } }
+    /*
+     * Read and written in one step: the app and its extensions each note here. Throws where the disk
+     * didn't take it: without the note nobody would hear of what is owed.
+     */
+    func change(owedPhotos change: ([OwedPhoto]) -> [OwedPhoto]) throws {
+        guard let mirror = owedMirror() else { throw Mirror.PhotosUnkept() }
+        try mirror.changeDocument(owedPhotosKey, gate: copyGate(familyWorkspace: nil)) { kept in
             let old = OwedPhoto.read(kept)
             let new = change(old)
             return new == old ? kept : try? JSONEncoder().encode(new)
         }
     }
-    func owe(_ photo: OwedPhoto) { change { $0.filter { $0.nodeId != photo.nodeId }.suffix(99) + [photo] } }
+    /*
+     * What is owed to the version before stays: this one may never land. Refused while as many other files as are noted wait for
+     * theirs: each note may be the only word on its file's photo, so none makes room.
+     */
+    func owe(_ photo: OwedPhoto) throws {
+        var full = false
+        try change { owed in
+            full = Set(owed.map(\.ref)).subtracting([photo.ref]).count >= OwedPhoto.files
+            return full ? owed : owed.filter { $0.ref != photo.ref || $0.versionId != photo.versionId } + [photo]
+        }
+        if full { throw Mirror.PhotosUnkept() }
+    }
+    /* These notes are over: their save never landed, or another took its place. One that can't be dropped goes with a later sync. */
+    func forget(_ versions: Set<String>, of file: NodeRef) {
+        func over(_ one: OwedPhoto) -> Bool { one.ref == file && versions.contains(one.versionId) }
+        if owedPhotos().contains(where: over) { try? change { $0.filter { !over($0) } } }
+    }
 
     /*
      * Whether this account's word on a file's photo goes into its record, as the server takes one that comes with a new version
@@ -156,17 +196,19 @@ extension Vault {
 
     /*
      * The records owed, sealed now: after each sync, of the files this vault holds (a family's only while it is open here). One
-     * that is settled, or isn't this person's to write any more, is forgotten. The rest wait, for as long as `OwedPhoto` says.
+     * that is settled, or isn't this person's to write any more, is forgotten. The rest wait, for as long as `OwedPhoto` says,
+     * and so does one whose note couldn't be dropped.
      */
     public func payOwedPhotos() async {
         for owed in owedPhotos() {
-            let ref = NodeRef(workspaceId: owed.workspaceId, nodeId: owed.nodeId)
+            let ref = owed.ref
             var limit = OwedPhoto.givenUp
             if trustedRow(ref) != nil {
                 limit = (try? await writing {
                     let item = try await exactRow(ref)
                     let old = item.metadata
-                    guard item.node.currentVersion?.id == owed.versionId else { return OwedPhoto.landsWithin }
+                    // Without a mirror no feed told of what landed, so the row may be from before the version that is owed.
+                    guard item.node.currentVersion?.id == owed.versionId else { return mirror == nil ? OwedPhoto.givenUp : OwedPhoto.landsWithin }
                     guard let says = await saysPhoto(item.node) else { return OwedPhoto.givenUp }
                     guard says, !looksOnly(item) else { return 0 }
                     if old.attributes[photoAttribute()] != owed.value {
@@ -175,7 +217,7 @@ extension Vault {
                     return 0
                 }) ?? OwedPhoto.givenUp
             }
-            if photoNow().timeIntervalSince(owed.at) >= limit { change { $0.filter { $0 != owed } } }
+            if photoNow().timeIntervalSince(owed.at) >= limit { try? change { $0.filter { $0 != owed } } }
         }
     }
 }
@@ -190,7 +232,10 @@ struct OwedPhoto: Codable, Equatable {
     let versionId: String
     let value: String
     let at: Date
+    var ref: NodeRef { NodeRef(workspaceId: workspaceId, nodeId: nodeId) }
 
+    /* The most files noted at once. */
+    static let files = 100
     /* Noted before its version lands, so another version found this soon may only be the one before. */
     static let landsWithin: TimeInterval = 10 * 60
     /* What can't be sealed for this long, whatever the reason, isn't tried any more: its file is gone, say, or its family. */

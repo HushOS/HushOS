@@ -189,6 +189,7 @@ type Repair = {
 };
 const nothing: Repair = { keys: {}, entries: {}, sign: {}, names: {} };
 type RingInput = {
+    kind: 'folder' | 'file';
     history: { entries: RingEntry[]; open: Open[]; unnamed: Version[] } | null;
     keys: Key[];
     keyEpoch: number;
@@ -216,6 +217,7 @@ function ring(
     rings.push({
         name,
         ...at,
+        kind: 'file',
         history: history === null ? null : { entries: [], open: [], unnamed: [], ...history },
         keys: keys.map(held),
         keyEpoch: own.epoch,
@@ -664,6 +666,12 @@ ring(
             entries: [{ ...past(older, entry(older, own)), keyId: b64(noise('a name', 15)) }],
         },
     },
+    REFUSED,
+);
+ring('a folder, which has no past keys', { kind: 'folder', history: null }, REFUSED);
+ring(
+    'a folder said to have a key that ends',
+    { kind: 'folder', history: { open: [ends(own, [v1])] } },
     REFUSED,
 );
 
@@ -1357,12 +1365,30 @@ read(
 );
 read('whose entry names no list', { pastKey: pastKey(firstList, {}) }, 'unlisted');
 read('whose list’s signer can’t be told now', { signers: [unchecked(carol)] }, 'unchecked');
+const signed = pastKey(firstList);
 read(
     'whose list’s signer may have had another key',
     {
+        pastKey: signed,
         signers: [signer(carol, { keys: [eve.publicKey], linksLoaded: false })],
     },
     'unchecked',
+);
+// Whatever is known of the signer: nobody signed this one, and no key of theirs changes that. The first is an input
+// that the comparison of the twins found.
+const unsigned = { ...signed, signature: '' };
+read(
+    'whose list has no signature, while its signer may have had another key',
+    {
+        pastKey: unsigned,
+        signers: [signer(carol, { keys: [eve.publicKey], linksLoaded: false })],
+    },
+    'unlisted',
+);
+read(
+    'whose list has no signature, while its signer can’t be told',
+    { pastKey: unsigned, signers: [unchecked(carol)] },
+    'unlisted',
 );
 read('without the file’s key here', { presentKey: null }, 'closed');
 read('without the past key', { pastKey: pastKey(firstList, null) }, 'closed');

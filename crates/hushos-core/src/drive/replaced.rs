@@ -252,7 +252,8 @@ pub enum ReplacedWait {
     /// Who signed a past key's list can't be told now.
     List,
     /// No key here opens an earlier version whose key a batch named, or
-    /// couldn't.
+    /// couldn't. Or the file has more past keys, or versions to compare, than
+    /// one key change takes.
     Unnamed,
 }
 
@@ -423,6 +424,9 @@ impl<'a> Comparing<'a> {
         if chain.last().is_some_and(|top| top.parent_id.is_some()) {
             return wait(ReplacedWait::Folder);
         }
+        if beside.past.as_ref().is_some_and(PastPage::is_too_much) {
+            return wait(ReplacedWait::Unnamed);
+        }
         let keys_at = |epoch: u64| -> Vec<Secret> { self.kept.had(&node.id, epoch).cloned().collect() };
         let opens_now = self.present.contains(&node.id);
         let present = keys_at(node.key_epoch);
@@ -492,7 +496,7 @@ impl<'a> Comparing<'a> {
         }
 
         // The page names the file's earlier versions, and has each beside it.
-        let row_of = |id: &str| beside.versions.iter().find(|each| each.id == id).map(|each| &each.row);
+        let row_of = |_, id: &str| beside.versions.iter().find(|each| each.id == id).map(|each| &each.row);
         let past = beside.past.as_ref().map(|past| past.read(row_of)).transpose()?;
         let mut epochs: Vec<u64> = vec![];
         for key in replaced {

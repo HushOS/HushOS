@@ -2,6 +2,7 @@ package com.hushos.app.data.families
 
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.vault.Vault
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.update
 
@@ -57,7 +58,29 @@ class FamilySessionState internal constructor(val userId: String) {
     val archivePurged: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /* The session ended (a sign-out, a lost session, another sign-in): nothing of it is written again, by any of its vaults. */
     @Volatile var closed = false
-        internal set
+        private set
+    /* The vaults of the session in this process, each told of its end (`Vault.letGo`); one nobody holds any more goes by itself. */
+    private val vaults = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Vault, Boolean>())
+    /* A vault of the session, made now. One made just as it ended is told at once. */
+    internal fun joined(vault: Vault) {
+        synchronized(vaults) { vaults.add(vault) }
+        if (closed) vault.letGo()
+    }
+    /* The other vaults of the session, for a row one of them holds already (`Vault.oneCopy`). */
+    internal fun others(vault: Vault): List<Vault> = synchronized(vaults) { vaults.filter { it !== vault } }
+    /*
+     * Held through a build of a whole tree, so the vaults of the session build one after the other: two at once would each
+     * have read every row before either holds one for the other to share. Taken after a vault's `syncLock`, before any other.
+     */
+    internal val buildTurn = Any()
+    /* What the session's rows say alike, one copy for all its vaults. */
+    internal val alike = com.hushos.app.data.drive.Alike()
+    /* The end, under FamilyCopies.LOCK: every vault refuses first, then lets go of what it opened. One that fails keeps no other from it. */
+    internal fun close() {
+        closed = true
+        val told = synchronized(vaults) { vaults.stillHeld() }
+        eachStep(listOf({ alike.shut() }) + told.map { { it.letGo() } } + told.map { { it.onEnded?.invoke() } })
+    }
     /*
      * Moves with every revocation any vault of the session records (a proof, a forget, the session's end), after it is
      * recorded: what shows decrypted content without a vault call of its own to fail (the in-app viewer) listens.
@@ -88,4 +111,20 @@ object FamilySessions {
         if (held != null && !held.closed) return held
         FamilySessionState(session.userId.lowercase()).also { current[key(session)] = it }
     }
+}
+
+/*
+ * What a set that holds its members weakly has now. Never `toList`: that counts first and takes after, and throws when the
+ * last member was freed in between.
+ */
+internal fun <T : Any> Set<T>.stillHeld(): List<T> = filter { true }
+
+/* Every step of an end, whatever one of them throws: the first error is thrown once all had their turn, the others with it. */
+internal fun eachStep(steps: List<() -> Unit>) {
+    var first: Throwable? = null
+    for (step in steps) try { step() } catch (error: Throwable) {
+        val earlier = first
+        if (earlier == null) first = error else if (error !== earlier) earlier.addSuppressed(error)
+    }
+    first?.let { throw it }
 }

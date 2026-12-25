@@ -12,6 +12,7 @@ import com.hushos.app.data.vault.RotationWorkNode
 import com.hushos.core.ByteRange
 import com.hushos.core.CopySaid
 import com.hushos.core.ItemAt
+import com.hushos.app.data.families.stillHeld
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -79,6 +80,42 @@ class HeldDeleteUnsupported : Exception("This server needs updating before it ca
 class Unreachable : Exception("Couldn’t reach HushOS. Check your connection and try again.")
 
 /*
+ * The requests of a session under way. At its end (`end`) each is cut off, so none holds what the next session waits for,
+ * and no other begins. A write that was sent may have landed: its caller hears what it hears when the network drops, no answer.
+ */
+class SessionCalls {
+    /* Asked between two reads of an answer that comes in pieces: a store that trickles its own holds the connection's lock (RangeCall). */
+    @Volatile var over = false
+        private set
+    private val open = java.util.Collections.newSetFromMap(java.util.WeakHashMap<HttpURLConnection, Boolean>())
+
+    fun <T : HttpURLConnection> begun(connection: T): T {
+        synchronized(open) { if (!over) open.add(connection) }
+        if (over) throw com.hushos.app.data.vault.SessionEnded()
+        return connection
+    }
+
+    /* What a request that got no answer ends with: the network's doing, or the session's end, which cut it off. */
+    fun noAnswer(): Exception = if (over) com.hushos.app.data.vault.SessionEnded() else Unreachable()
+
+    /*
+     * A request as it is sent and read (`body`). Cut off from another thread (`end`, or `call` by itself), a connection may answer
+     * with a RuntimeException where it would otherwise have an IOException: it is the request cut off all the same, and said as one.
+     * With nothing cut off it is a fault, and stays one.
+     */
+    internal inline fun <T> sent(call: RangeCall? = null, body: () -> T): T = try {
+        body()
+    } catch (error: RuntimeException) {
+        throw if (over || call?.isCut == true) java.io.IOException("Cut off.", error) else error
+    }
+
+    fun end() {
+        over = true
+        for (connection in synchronized(open) { open.stillHeld().also { open.clear() } }) RangeCall(connection).cut()
+    }
+}
+
+/*
  * A range request in flight, which another thread may cut off without waiting on it. The JDK's
  * disconnect() takes the lock a read in progress holds (and a reader looping on a trickling body
  * takes it straight back), so it can block for as long as the body lasts: the read loop stops at
@@ -131,21 +168,37 @@ internal fun JSONObject.rowId(key: String): String = getString(key).also { if (!
 
 /* The Drive API's views, as the server returns them (packages/drive/src/api.ts). */
 data class VersionView(
-    val id: String, val objectId: String, val contentKeyEnvelope: String, val status: String,
-    val contentSuite: UInt, val chunkCount: Int, val contentNonce: String, val plaintextSize: String?,
-    /* The account that sealed the content-key envelope and its signature; null before signatures (and the signer on link routes). */
-    val signer: Signer? = null, val signature: String? = null,
+    val id: String, val objectId: String, val status: String,
+    val contentSuite: UInt, val chunkCount: Int, val plaintextSize: String?,
+    /* The account that sealed the content-key envelope; null before signatures, and on link routes. */
+    val signer: Signer?,
     /* Whether the store holds the version's bytes: `missing` when the server found them gone. */
-    val objectStatus: String? = null,
+    val objectStatus: String?,
+    /* When it was begun, and when it was whole; absent from an older server. */
+    val createdMillis: Long?, val readyMillis: Long?,
     /* What it holds came through a link that lets people add files, and is still that. */
-    val byLink: Boolean = false,
+    val byLink: Boolean,
+    /* Its envelope, nonce and signature (null before signatures): its row's, when it came with one. */
+    val sealed: Sealed,
 ) {
+    constructor(
+        id: String, objectId: String, contentKeyEnvelope: String, status: String, contentSuite: UInt, chunkCount: Int, contentNonce: String, plaintextSize: String?,
+        signer: Signer? = null, signature: String? = null, objectStatus: String? = null, createdAt: String? = null, readyAt: String? = null, byLink: Boolean = false,
+    ) : this(id, objectId, status, contentSuite, chunkCount, plaintextSize, signer, objectStatus, createdAt?.let(::millisOf), readyAt?.let(::millisOf), byLink,
+        Sealed(SealedParts(contentKeyEnvelope = contentKeyEnvelope, contentNonce = contentNonce, contentSignature = signature)))
+
+    /* Each throws RowUnread where the row is only kept and can't be read back. */
+    val contentKeyEnvelope: String get() = sealed.parts.contentKeyEnvelope
+    val contentNonce: String get() = sealed.parts.contentNonce
+    val signature: String? get() = sealed.parts.contentSignature
+
     companion object {
         fun from(json: JSONObject) = VersionView(
             json.rowId("id"), json.getString("objectId"), json.getString("contentKeyEnvelope"), json.getString("status"),
             json.getInt("contentSuite").toUInt(), json.getInt("chunkCount"), json.getString("contentNonce"),
             json.optString("plaintextSize").takeIf { !json.isNull("plaintextSize") },
-            Signer.from(json.optJSONObject("signer")), json.nullableString("signature"), json.nullableString("objectStatus"), json.optBoolean("byLink"),
+            Signer.from(json.optJSONObject("signer")), json.nullableString("signature"), json.nullableString("objectStatus"),
+            json.nullableString("createdAt"), json.nullableString("readyAt"), json.optBoolean("byLink"),
         )
     }
 }
@@ -178,23 +231,37 @@ data class PreviousKey(val envelope: String, val epoch: ULong, val parentEpoch: 
 }
 data class NodeView(
     val id: String, val workspaceId: String, val parentId: String?, val kind: String,
-    val keyEpoch: ULong, val parentKeyEpoch: ULong, val keyEnvelope: String,
-    val metadataVersion: ULong, val metadataEnvelope: String, val currentVersion: VersionView?,
-    val trashedAt: String?, val createdAt: String?, val updatedAt: String?, val changeSeq: Int? = null,
-    /* The row as the server sent it, for the mirror to keep byte for byte. */
-    val rawJson: String = "",
+    val keyEpoch: ULong, val parentKeyEpoch: ULong, val metadataVersion: ULong, val currentVersion: VersionView?,
+    val trashedAt: String?, val createdMillis: Long?, val updatedMillis: Long?, val changeSeq: Int?,
     /* How its key and metadata are sealed; rows from before servers said so are suite 1. */
-    val envelopeSuite: Int = ENVELOPE_SUITE,
-    /* Who wrote the metadata envelope and their signature; null before signatures (and the signer on link routes). */
-    val metadataSigner: Signer? = null, val metadataSignature: String? = null,
-    val previousKey: PreviousKey? = null,
+    val envelopeSuite: Int,
+    /* Who wrote the metadata envelope; null before signatures, and on link routes. */
+    val metadataSigner: Signer?,
     /*
      * A key change took the name along as it was, since nothing opened it; and one went by the item, since nothing opened its
      * key (docs/drive-design.md, "Items that don't open in a key change").
      */
-    val metadataUnopened: Boolean = false, val frozen: Boolean = false,
+    val metadataUnopened: Boolean, val frozen: Boolean,
+    /* Its JSON, envelopes and signatures, its version's too: here, or read back from the mirror when they are asked for. */
+    val sealed: Sealed,
 ) {
+    constructor(
+        id: String, workspaceId: String, parentId: String?, kind: String, keyEpoch: ULong, parentKeyEpoch: ULong, keyEnvelope: String,
+        metadataVersion: ULong, metadataEnvelope: String, currentVersion: VersionView?, trashedAt: String?, createdAt: String?, updatedAt: String?, changeSeq: Int? = null,
+        rawJson: String = "", envelopeSuite: Int = ENVELOPE_SUITE, metadataSigner: Signer? = null, metadataSignature: String? = null, previousKey: PreviousKey? = null,
+        metadataUnopened: Boolean = false, frozen: Boolean = false,
+    ) : this(id, workspaceId, parentId, kind, keyEpoch, parentKeyEpoch, metadataVersion, currentVersion, trashedAt, createdAt?.let(::millisOf), updatedAt?.let(::millisOf), changeSeq, envelopeSuite, metadataSigner,
+        metadataUnopened, frozen,
+        Sealed(SealedParts(rawJson, keyEnvelope, metadataEnvelope, metadataSignature, previousKey, currentVersion?.contentKeyEnvelope.orEmpty(), currentVersion?.contentNonce.orEmpty(), currentVersion?.signature)))
+
     val isFolder get() = kind == "folder"
+    /* Each throws RowUnread where the row is only kept and can't be read back. What asks for several rows' reads them first (`whole`). */
+    val rawJson: String get() = sealed.parts.json
+    val keyEnvelope: String get() = sealed.parts.keyEnvelope
+    val metadataEnvelope: String get() = sealed.parts.metadataEnvelope
+    val metadataSignature: String? get() = sealed.parts.metadataSignature
+    /* Its key from before a key change that reached it, while that change runs. */
+    val previousKey: PreviousKey? get() = sealed.parts.previousKey
 
     companion object {
         fun from(json: JSONObject) = NodeView(
@@ -210,7 +277,7 @@ data class NodeView(
             if (json.isNull("envelopeSuite")) ENVELOPE_SUITE else json.getInt("envelopeSuite"),
             Signer.from(json.optJSONObject("metadataSigner")), json.nullableString("metadataSignature"), PreviousKey.from(json),
             json.optBoolean("metadataUnopened"), json.optBoolean("frozen"),
-        )
+        ).let { row -> row.copy(currentVersion = row.currentVersion?.copy(sealed = row.sealed)) }
     }
 }
 
@@ -248,7 +315,14 @@ data class ChangeFeed(
 }
 data class PartUrl(val partNumber: Int, val url: String)
 /* `expiresAt`: when the server lets the reservation go (epoch ms), as begin's answer says, if it does. */
-data class UploadBegun(val uploadId: String, val parts: List<PartUrl>, val expiresAt: Long? = null)
+data class UploadBegun(val uploadId: String, val parts: List<PartUrl>, val expiresAt: Long? = null) {
+    companion object {
+        fun from(json: JSONObject): UploadBegun = json.getJSONObject("upload").let { upload ->
+            UploadBegun(upload.getString("id"), json.getJSONArray("parts").objects().map { PartUrl(it.getInt("partNumber"), it.getString("url")) },
+                upload.optString("expiresAt").takeIf { it.isNotEmpty() }?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() })
+        }
+    }
+}
 data class VersionListView(
     val id: String, val objectId: String, val contentKeyEnvelope: String, val status: String, val contentSuite: UInt,
     val contentNonce: String, val plaintextSize: String?, val current: Boolean, val createdAt: String,
@@ -278,7 +352,7 @@ data class WorkspaceGrants(val shares: List<GrantedTo>, val links: List<Pair<Str
 data class ShareView(
     val id: String, val workspaceId: String, val role: String, val createdAt: String, val keyEpoch: ULong, val shareEnvelope: String,
     val granterId: String, val granterName: String, val granterEmail: String, val node: NodeView,
-    /* The granter's identity as served now: the Ed25519 and ML-DSA keys a suite 4 share is checked against (by the pin), and where a succession chain starts. */
+    /* The granter's identity as served now: the Ed25519 and ML-DSA keys a share is checked against (by the pin), and where a succession chain starts. */
     val granter: ServedIdentity,
     /* A share made from a family folder (docs/family-sharing-design.md 5): the family, who made it, and their record. */
     val family: ShareFamily? = null,
@@ -314,6 +388,19 @@ data class ShareFamily(
 
 internal fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 
+/* An answer's body, up to `most` bytes; `stopped`, asked at each piece, is what ends it early. */
+internal fun java.io.InputStream.text(status: Int, most: Int?, stopped: () -> Exception?): String {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8 * 1024)
+    while (true) {
+        val read = read(buffer)
+        stopped()?.let { throw it }
+        if (read < 0) return out.toString(Charsets.UTF_8.name())
+        if (most != null && out.size() + read > most) throw ApiError(status, "The answer was too long.")
+        out.write(buffer, 0, read)
+    }
+}
+
 /* The Drive API over HttpURLConnection with the stored session cookie; every method is one route. */
 class DriveApi(val session: Shared.Session) : RootApi {
     companion object {
@@ -326,6 +413,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
     }
 
     private val origin = session.origin
+    val calls = SessionCalls()
     /*
      * Called when the server could not verify a write's signature against this account's current keys: the
      * identity this device holds is stale (replaced on another device), so it is opened afresh before the next try.
@@ -346,11 +434,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
         connection.setRequestProperty("Origin", origin)
         connection.connectTimeout = 30_000
         connection.readTimeout = 60_000
-        return connection
+        return calls.begun(connection)
     }
 
     /*
-     * With a `call`, the body is read in pieces, stopping at the first read after a cut and past
+     * The body is read in pieces, stopping at the first read after a cut or the session's end, and with a `call` past
      * `CUT_BODY_MAX` bytes, so a server that trickles its answer can't hold the caller.
      */
     private fun finish(connection: HttpURLConnection, call: RangeCall? = null): JSONObject =
@@ -362,27 +450,14 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val status: Int
         val text: String
         try {
-            if (call?.isCut == true) throw Unreachable()
-            status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            text = when {
-                stream == null -> ""
-                call == null -> stream.bufferedReader().use { it.readText() }
-                else -> stream.use { input ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buffer = ByteArray(8 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (call.isCut) throw Unreachable()
-                        if (read < 0) break
-                        if (out.size() + read > CUT_BODY_MAX) throw ApiError(status, "The answer was too long.")
-                        out.write(buffer, 0, read)
-                    }
-                    out.toString(Charsets.UTF_8.name())
-                }
+            if (call?.isCut == true || calls.over) throw calls.noAnswer()
+            status = calls.sent(call) { connection.responseCode }
+            text = calls.sent(call) {
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                stream?.use { it.text(status, if (call == null) null else CUT_BODY_MAX) { if (call?.isCut == true || calls.over) calls.noAnswer() else null } } ?: ""
             }
         } catch (error: java.io.IOException) {
-            throw Unreachable()
+            throw calls.noAnswer()
         }
         if (status == 401) throw NotAuthenticated()
         if (status !in 200..299) {
@@ -395,6 +470,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
             if (status == 404 && code == "ended") throw AlreadyEnded(message.orEmpty())
             if (status == 404) throw NotFound(if (message.isNullOrEmpty()) "This item no longer exists." else message, said = code == "not-found" && body?.opt("message") is String)
             if (code == "bad-signature") onBadSignature()
+            // A guarded request's is asked about after it, under a guard of its own (versionUrl).
+            if (status == 426 && call == null) com.hushos.app.data.platform.AppUpdate.heard(origin, code, calls)
             throw ApiError(status, if (message.isNullOrEmpty()) "Request failed" else message, code, body?.optJSONObject("data"))
         }
         return text
@@ -408,7 +485,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         sentOnce(connection, bytes.size)
         // Writing the body is the first thing to touch the network: no network there is Unreachable too, not
         // a raw "unable to resolve host" for the error dialog.
-        try { connection.outputStream.use { it.write(bytes) } } catch (error: java.io.IOException) { throw Unreachable() }
+        try { calls.sent { connection.outputStream.use { it.write(bytes) } } } catch (error: java.io.IOException) { throw calls.noAnswer() }
         return finish(connection)
     }
 
@@ -476,11 +553,16 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun versionUrl(
         versionId: String,
         workspaceId: String,
-        guard: (RangeCall, () -> JSONObject) -> JSONObject = { _, request -> request() },
+        guard: com.hushos.app.data.platform.Guard = { _, request -> request() },
     ): String {
         val connection = open("/versions/$versionId/url" + q("workspaceId" to workspaceId), "GET")
         val call = RangeCall(connection)
-        return guard(call) { finish(connection, call) }.getString("url")
+        return try {
+            guard(call) { finish(connection, call) }.getString("url")
+        } catch (error: ApiError) {
+            if (error.status == 426) com.hushos.app.data.platform.AppUpdate.heard(origin, error.code, calls, guard)
+            throw error
+        }
     }
 
     fun versions(nodeId: String, workspaceId: String): List<VersionListView> =
@@ -522,6 +604,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun storage(workspaceId: String): StorageBreakdown = get("/workspaces/$workspaceId/storage").let {
         StorageBreakdown(it.getString("trashBytes").toLong(), it.getInt("trashItems"), it.getString("supersededBytes").toLong(), it.getInt("supersededVersions"))
     }
+
+    /* Whether the server has Photos switched on. */
+    internal fun photosOn(): Boolean = get("/capabilities").optBoolean("photos")
 
     fun changes(workspaceId: String, since: Int, limit: Int = 500): ChangeFeed =
         ChangeFeed.from(JSONObject(changesBody(workspaceId, since.toLong(), limit)))
@@ -612,7 +697,27 @@ class DriveApi(val session: Shared.Session) : RootApi {
         )
     }
 
-    fun sharedWithMe(): List<ShareView> = get("/shares").getJSONArray("shares").objects().map {
+    /*
+     * What is shared, received or given: everybody a list names once beside its rows, with their keys and the link of their
+     * own upgrade, and an id in each row. Here every row gets its people back. A list that names somebody it doesn't have is
+     * no list: nobody's share is left out unsaid. A server from before these lists, where nobody has upgraded their keys, says
+     * 501 `unsupported` for them, and is asked for the ones it has; any other failure is one.
+     */
+    private fun shareList(path: String, before: String, fill: (row: JSONObject, person: (String) -> JSONObject) -> Unit): JSONObject {
+        val json = try { get(path) } catch (refused: ApiError) {
+            if (refused.status != 501 || refused.code != "unsupported") throw refused
+            return get(before)
+        }
+        val people = json.getJSONArray("people").objects().associateBy { it.getString("id") }
+        val person = { id: String -> people[id] ?: throw ApiError(502, "What’s shared couldn’t be read. Try again.") }
+        json.getJSONArray("shares").objects().forEach { fill(it, person) }
+        return json
+    }
+
+    fun sharedWithMe(): List<ShareView> = shareList("/shares/received", "/shares") { row, person ->
+        row.put("granter", person(row.getString("granterId")))
+        row.optJSONObject("family")?.let { family -> family.nullableString("sharedById")?.let { family.put("sharedBy", person(it)) } }
+    }.getJSONArray("shares").objects().map {
         val granter = it.getJSONObject("granter")
         ShareView(it.getString("id"), it.getString("workspaceId"), it.getString("role"), it.getString("createdAt"), it.getLong("keyEpoch").toULong(),
             it.getString("shareEnvelope"), granter.getString("id"), granter.optString("name"), granter.optString("email"),
@@ -659,7 +764,9 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun fileReport(body: JSONObject): Boolean = send("/reports", body).optBoolean("duplicate")
 
     /* Everything this account shared out, with the nodes still sealed. */
-    fun sharedByMe(): Pair<List<Pair<OwnedShare, NodeView>>, List<Pair<LinkView, NodeView>>> = get("/shares/mine").let { json ->
+    fun sharedByMe(): Pair<List<Pair<OwnedShare, NodeView>>, List<Pair<LinkView, NodeView>>> = shareList("/shares/given", "/shares/mine") { row, person ->
+        row.put("grantee", person(row.getString("granteeId")))
+    }.let { json ->
         val shares = json.getJSONArray("shares").objects().map { OwnedShare.from(it) to NodeView.from(it.getJSONObject("node")) }
         val links = json.getJSONArray("links").objects().map { LinkView.from(it) to NodeView.from(it.getJSONObject("node")) }
         shares to links
@@ -749,7 +856,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             JSONObject().put("workspaceId", workspaceId).put("parentId", parentId).put("metadataVersion", metadataVersion), "DELETE")
     }
 
-    /* Replaces a live share's envelope at the node's current epoch with a suite 3 one (after this account's keys were replaced). */
+    /* Replaces a live share's envelope at the node's current epoch with a new one (after this account's keys were replaced). */
     fun resealShare(shareId: String, workspaceId: String, keyEpoch: ULong, envelope: String) {
         write(workspaceId, "/shares/$shareId/envelope", JSONObject().put("workspaceId", workspaceId).put("keyEpoch", keyEpoch.toLong()).put("shareEnvelope", envelope), "PUT")
     }
@@ -778,15 +885,15 @@ class DriveApi(val session: Shared.Session) : RootApi {
         range: ByteRange,
         guard: (RangeCall, () -> ByteArray) -> ByteArray = { _, request -> request() },
     ): ByteArray {
-        val connection = URL(url).openConnection() as HttpURLConnection
+        val connection = calls.begun(URL(url).openConnection() as HttpURLConnection)
         connection.setRequestProperty("Range", "bytes=${range.start}-${range.end}")
         connection.connectTimeout = 30_000
         connection.readTimeout = 120_000
         val wanted = (range.end - range.start + 1uL).toLong()
         val call = RangeCall(connection)
         return guard(call) {
-            if (call.isCut) throw Unreachable()
-            val status = try { connection.responseCode } catch (error: java.io.IOException) { throw Unreachable() }
+            if (call.isCut || calls.over) throw calls.noAnswer()
+            val status = try { calls.sent(call) { connection.responseCode } } catch (error: java.io.IOException) { throw calls.noAnswer() }
             if (status != 206 && status != 200) throw ApiError(status, "Range request failed")
             // Streamed and counted: a store that ignores the Range and sends the whole object is cut off as soon
             // as it says so or passes the length asked for, never read whole.
@@ -795,38 +902,40 @@ class DriveApi(val session: Shared.Session) : RootApi {
                 throw ApiError(status, "The store sent more than was asked for")
             }
             try {
-                connection.inputStream.use { input ->
-                    val out = java.io.ByteArrayOutputStream(minOf(wanted, 16L shl 20).toInt())
-                    val buffer = ByteArray(64 * 1024)
-                    var total = 0L
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (call.isCut) throw Unreachable()
-                        if (read < 0) break
-                        total += read
-                        if (total > wanted) {
-                            connection.disconnect()
-                            throw ApiError(status, "The store sent more than was asked for")
+                calls.sent(call) {
+                    connection.inputStream.use { input ->
+                        val out = java.io.ByteArrayOutputStream(minOf(wanted, 16L shl 20).toInt())
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (call.isCut || calls.over) throw calls.noAnswer()
+                            if (read < 0) break
+                            total += read
+                            if (total > wanted) {
+                                connection.disconnect()
+                                throw ApiError(status, "The store sent more than was asked for")
+                            }
+                            out.write(buffer, 0, read)
                         }
-                        out.write(buffer, 0, read)
+                        out.toByteArray()
                     }
-                    out.toByteArray()
                 }
             } catch (error: java.io.IOException) {
-                throw Unreachable()
+                throw calls.noAnswer()
             }
         }
     }
 
     fun putPart(url: String, data: ByteArray): String {
-        val connection = URL(url).openConnection() as HttpURLConnection
+        val connection = calls.begun(URL(url).openConnection() as HttpURLConnection)
         connection.requestMethod = "PUT"
         connection.doOutput = true
         connection.setFixedLengthStreamingMode(data.size)
         connection.connectTimeout = 30_000
         connection.readTimeout = 300_000
         // A connection that drops mid-part is the network's doing: say so, so the part is sent again.
-        val status = try { connection.outputStream.use { it.write(data) }; connection.responseCode } catch (error: java.io.IOException) { throw Unreachable() }
+        val status = try { calls.sent { connection.outputStream.use { it.write(data) }; connection.responseCode } } catch (error: java.io.IOException) { throw calls.noAnswer() }
         if (status !in 200..299) throw ApiError(status, "Part upload failed")
         return connection.getHeaderField("ETag") ?: throw ApiError(500, "The store returned no ETag")
     }
@@ -969,16 +1078,15 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val connection = open(path, "POST")
         val body = sent.toString().toByteArray()
         sentOnce(connection, body.size)
-        try { connection.outputStream.use { it.write(body) } } catch (error: java.io.IOException) { throw Unreachable() }
+        try { calls.sent { connection.outputStream.use { it.write(body) } } } catch (error: java.io.IOException) { throw calls.noAnswer() }
         val status: Int
         val text: String
         try {
-            status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            status = calls.sent { connection.responseCode }
+            text = calls.sent { (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: "" }
         } catch (error: java.io.IOException) {
             // Sent and no answer: what moved isn't known, as for any lost response.
-            throw Unreachable()
+            throw calls.noAnswer()
         }
         return batchAnswers(status, text)
     }
@@ -1033,11 +1141,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         }
     }
 
-    fun beginUpload(workspaceId: String, body: JSONObject): UploadBegun = write(workspaceId, "/uploads", body.put("workspaceId", workspaceId)).let {
-        val upload = it.getJSONObject("upload")
-        UploadBegun(upload.getString("id"), it.getJSONArray("parts").objects().map { p -> PartUrl(p.getInt("partNumber"), p.getString("url")) },
-            upload.optString("expiresAt").takeIf { at -> at.isNotEmpty() }?.let { at -> runCatching { java.time.Instant.parse(at).toEpochMilli() }.getOrNull() })
-    }
+    fun beginUpload(workspaceId: String, body: JSONObject): UploadBegun = UploadBegun.from(write(workspaceId, "/uploads", body.put("workspaceId", workspaceId)))
 
     fun partUrls(uploadId: String, workspaceId: String, from: Int): List<PartUrl> =
         get("/uploads/$uploadId/parts" + q("workspaceId" to workspaceId, "from" to from.toString(), "count" to "64"))
@@ -1090,8 +1194,14 @@ class DriveApi(val session: Shared.Session) : RootApi {
         SaveAbortFate.UNKNOWN
     }
 
-    fun abortUpload(uploadId: String, workspaceId: String): Reservations.Abort = try {
-        againOnce { send("/uploads/$uploadId/abort", JSONObject().put("workspaceId", workspaceId)) }
+    /*
+     * `afterTheEnd`: an upload's own reservation, given up as it stops. On calls of its own, which the session's end doesn't cut:
+     * a sign-out stops an upload, and nobody comes back for what it reserved. Where the server ended the session it answers 401,
+     * and the next run of the same person's asks again. A sweep over what others left ends with the session.
+     */
+    fun abortUpload(uploadId: String, workspaceId: String, afterTheEnd: Boolean = false): Reservations.Abort = try {
+        val from = if (afterTheEnd) DriveApi(session) else this
+        againOnce { from.send("/uploads/$uploadId/abort", JSONObject().put("workspaceId", workspaceId)) }
         Reservations.Abort.RELEASED
     } catch (_: NotFound) {
         Reservations.Abort.GONE

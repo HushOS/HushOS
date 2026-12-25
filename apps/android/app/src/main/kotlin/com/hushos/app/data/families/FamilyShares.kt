@@ -1,5 +1,6 @@
 package com.hushos.app.data.families
 
+import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.FamilyCopies
 import com.hushos.app.data.drive.NewerFormat
@@ -498,7 +499,7 @@ internal fun Vault.repairFamilyList(workspaceId: String, document: String, versi
         val kept = repaired.kept.toSet()
         live.filter { (grant, digest) -> (digest == null || digest !in kept) && owed.none { it.key == grant.key } }.map { (grant, digest) -> LeftOff(grant.nodeId, digest) }
     } catch (error: Exception) {
-        if (error is NotAuthenticated || error is kotlinx.coroutines.CancellationException || keysMoved(error)) throw error
+        if (error is NotAuthenticated || error is SessionEnded || error is kotlinx.coroutines.CancellationException || keysMoved(error)) throw error
         null
     }
 }
@@ -551,7 +552,7 @@ internal fun Vault.settleFamilyList(workspaceId: String, groupId: String) {
         val read = readToldList(ws, familySharesDoc(ws) { families.servedRosters(groupId) }) { familyShares.read(user, ws).mark }
         familyShares.keepMark(user, ws, read.checked.mark)
     } catch (error: Exception) {
-        if (error is NotAuthenticated || error is kotlinx.coroutines.CancellationException) throw error
+        if (error is NotAuthenticated || error is SessionEnded || error is kotlinx.coroutines.CancellationException) throw error
     }
 }
 
@@ -680,7 +681,7 @@ internal fun keepLists(lists: Map<String, SeenList>, keep: (workspaceId: String,
 
 /* `read`, or null when it fails; a session that ended, or a cancel, is thrown on. */
 private fun <T> quietly(read: () -> T): T? = try { read() } catch (error: Exception) {
-    if (error is NotAuthenticated || error is kotlinx.coroutines.CancellationException) throw error
+    if (error is NotAuthenticated || error is SessionEnded || error is kotlinx.coroutines.CancellationException) throw error
     null
 }
 
@@ -821,7 +822,7 @@ internal fun Vault.familyCarryFor(workspaceId: String, groupId: String, start: F
     val ws = workspaceId.lowercase()
     val served = api.document(ws, FAMILY_SHARES_KIND)?.let { (envelope, version) -> com.hushos.core.FamilyDocumentServed(version.toULong(), base64urlDecode(envelope)) }
     val document = served?.let { runCatching { areaLedger.openDocument(ws, FAMILY_SHARES_KIND, it.version, it.envelope) }.getOrElse { error ->
-        if (error is NotAuthenticated || error is Unreachable) throw error
+        if (error is NotAuthenticated || error is SessionEnded || error is Unreachable) throw error
         ""
     } }
     val rosters = families.servedRosters(groupId)
@@ -1158,7 +1159,7 @@ fun Vault.familyItemNamed(workspaceId: String, nodeId: String): Opened? {
         val parent = parents[nodeId] ?: parentInFeed(workspaceId, nodeId) ?: return null
         listChildren(parent, workspaceId)
     } catch (error: Exception) {
-        if (error is NotAuthenticated || error is Unreachable) throw error
+        if (error is NotAuthenticated || error is SessionEnded || error is Unreachable) throw error
         return null
     }
     return item(workspaceId, nodeId)
@@ -1220,7 +1221,7 @@ internal fun familyShareRefused(error: CoreException): Exception = FamilyFailure
 /*
  * Whether a share made from a family folder carries a record its maker signed for this item and this account (the web's
  * familyRecordHolds): the maker trusted as a granter is (their pin, or pinned on first sight; the granter's own verdict
- * when they sealed it too), then the core's check against their pinned keys and this account's identities, never the
+ * when they sealed it too), then the core's check against their keys and this account's identities, never the
  * ML-DSA key the record carries.
  */
 internal fun Vault.familyRecordHolds(share: ShareView, family: ShareFamily, granter: GranterKey, pass: MountPass?, identities: List<IdentityKeys>): Boolean {
@@ -1235,13 +1236,13 @@ internal fun Vault.familyRecordHolds(share: ShareView, family: ShareFamily, gran
 }
 
 /* The core's check of a family share's record as its grantee: this account's identities' X25519 and ML-KEM keys. */
-fun recordHoldsFor(record: SignedShareRecord, sharerId: String, sharer: com.hushos.core.HybridPublicKey, workspaceId: String, nodeId: String,
+fun recordHoldsFor(record: SignedShareRecord, sharerId: String, sharer: List<com.hushos.core.GranterKeys>, workspaceId: String, nodeId: String,
     me: String, identities: List<IdentityKeys>): Boolean {
     val mine = identities.mapNotNull { keys ->
         val kem = keys.kemPublicKey ?: return@mapNotNull null
         runCatching { com.hushos.core.GranteeKeys(base64urlDecode(keys.encryptionPublicKey), base64urlDecode(kem)) }.getOrNull()
     }
-    return com.hushos.core.shareRecordCheckAsGrantee(record, sharerId.lowercase(), sharer, workspaceId.lowercase(), nodeId.lowercase(), me.lowercase(), mine)
+    return sharer.any { com.hushos.core.shareRecordCheckAsGrantee(record, sharerId.lowercase(), it.keys, workspaceId.lowercase(), nodeId.lowercase(), me.lowercase(), mine) }
 }
 
 /* Who a received share came from, on its row: "From Maya in Lindqvist family" for a family's, else "From Maya". */

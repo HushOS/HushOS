@@ -76,6 +76,15 @@ extension OnFakeDrive {
             #expect(granted.made.count == 2)
         }
 
+        /* Made, and only its note failed: said, with what the share found of whom to trust. Fails if either is lost with the error. */
+        @Test(arguments: [true, false]) func aShareWhoseNoteFailedStillSaysWhetherTrustMoved(_ moved: Bool) async throws {
+            let server = try FakeDrive()
+            let (vault, shown, sam, granted) = try await sheet(server)
+            let said = try await vault.shareSaying(shown, to: CheckedGrantee(contact: sam.contact, keys: sam.keys, trustChanged: moved), role: "viewer")
+            #expect(said.trustChanged == moved && said.unrecorded != nil)
+            #expect(granted.made.count == 1)
+        }
+
         /* Someone else shares it at the same moment, again and again: theirs moves the number too. Fails if one refusal is the end, or there is none. */
         @Test(arguments: [(others: 3, goes: true), (others: 4, goes: false)]) func othersSharingItAtOnceNeverReadsAsAChange(_ race: (others: Int, goes: Bool)) async throws {
             let server = try FakeDrive()
@@ -84,6 +93,31 @@ extension OnFakeDrive {
             if race.goes { try await link(vault, shown) } else { await #expect(throws: DriveAPIError.self) { try await link(vault, shown) } }
             #expect(granted.named.count == 4)
             #expect(granted.made.count == (race.goes ? 1 : 0))
+        }
+
+        /*
+         * Others share the item at the same moment, and then it is the person's keys that moved: the look at those is one of the
+         * item's own tries. Fails if it is made while the item still explains the refusal, or if it starts the tries over.
+         */
+        @Test(arguments: [(others: 3, helps: true, looks: 0), (others: 2, helps: true, looks: 1), (others: 2, helps: false, looks: 1)])
+        func aLookAtTheirKeysIsOneOfTheItemsTriesAndNotANewStart(_ race: (others: Int, helps: Bool, looks: Int)) async throws {
+            let server = try FakeDrive()
+            let (vault, shown, _, _) = try await sheet(server)
+            let sends = HookLog<Int?>(), looks = HookLog<Bool>()
+            @Sendable func send(_ now: Opened) throws {
+                sends.add(now.node.changeSeq)
+                guard sends.all.count < 10 else { throw CancellationError() }
+                if sends.all.count <= race.others { server.locked { server.nodes[server.g] = server.nodes[server.g]?.with() } }
+                if looks.all.isEmpty || !race.helps { throw DriveAPIError.stale("This item changed.") }
+            }
+            let goes = race.helps && race.looks > 0
+            do {
+                try await vault.asShown(shown, unexplained: { looks.add(true); return true }) { try send($0) }
+                #expect(goes)
+            } catch is DriveAPIError {
+                #expect(!goes)
+            }
+            #expect(sends.all.count == 4 && looks.all.count == race.looks)
         }
 
         /* Re-keyed on another device, its name and contents as shown: sealed under the key it has now. */
@@ -96,7 +130,10 @@ extension OnFakeDrive {
             #expect(granted.made == [2, 2])
         }
 
-        /* Fails if a file someone renamed, or replaced, under the same key while the sheet was open is shared all the same. */
+        /*
+         * Fails if a file someone renamed, or replaced, under the same key while the sheet was open is shared all the same, or if the
+         * refusal over it sends the phone looking at the person (whom this server doesn't know) instead.
+         */
         @Test(arguments: ["renamed", "replaced"]) func anItemRenamedOrReplacedSinceIsNotShared(_ how: String) async throws {
             let server = try FakeDrive()
             let (vault, shown, sam, granted) = try await sheet(server)
@@ -109,6 +146,26 @@ extension OnFakeDrive {
             await #expect(throws: DriveAPIError.self) { try await share(vault, shown, sam) }
             await #expect(throws: DriveAPIError.self) { try await link(vault, shown) }
             #expect(granted.named.count == 2 && granted.made.isEmpty)
+        }
+
+        /*
+         * The row this phone held stays when the new listing doesn't bring the item: it was moved elsewhere, or doesn't open any
+         * more (the top folder, by its own listing). Fails if that row stands for the item as it is now: the person would be
+         * looked up again, and it would go once more, over something nobody has seen.
+         */
+        @Test(arguments: ["moved", "damaged", "top"]) func anItemTheNewListingDoesntBringIsRefusedWithNobodyLookedUpAgain(_ how: String) async throws {
+            let server = try FakeDrive()
+            let (vault, file, _, _) = try await sheet(server)
+            let shown = how == "top" ? try #require(await vault.item(server.root)) : file
+            try server.locked { if how == "moved" { try server.movedElsewhere(server.g, to: server.a) } else { server.damage(shown.id) } }
+            let sends = HookLog<Bool>(), looks = HookLog<Bool>()
+            await #expect(throws: DriveAPIError.self) {
+                try await vault.asShown(shown, unexplained: { looks.add(true); return true }) { _ in
+                    sends.add(true)
+                    if sends.all.count == 1 { throw DriveAPIError.stale("This item changed.") }
+                }
+            }
+            #expect(sends.all.count == 1 && looks.all.isEmpty)
         }
     }
 }

@@ -2214,6 +2214,21 @@ extension OnFakeDrive {
     }
 
     /*
+     * The server refuses the drive, and the session ends before the vault acts on it. Fails if it counts as a refusal still: the
+     * copy the same person's next session starts from would go.
+     */
+    @Test func aRefusalHeardAsItEndsTakesNothing() async throws {
+        let drive = try await openable()
+        answers(drive, refusedBy: nil)
+        let vault = try await launched(drive)
+        #expect(await vault.buildCatalogue())
+        let (disk, key) = (try #require(Mirror(url: drive.file)), "workspace:\(drive.feed.drive.session.userId)")
+        vault.close()
+        await vault.letGoOfRefused(nil, because: DriveAPIError.notFound(DriveAPIError.unloaded))
+        #expect(disk.document(key) != nil && disk.driveRefusals == 0)
+    }
+
+    /*
      * The same, and the app syncs before it lists anything again: before that sync, or with a page of it out, so that it reads
      * where this device's copy stands a second time. The feed is out of reach by then. Fails if the sync takes the count of
      * refusals for its own without letting go, and the app goes on showing the drive; or if it takes the copy away once more,
@@ -2707,6 +2722,11 @@ extension Vault {
         feedPage = page
     }
 
+    /* For a test that saves over a file: what its record is owed is noted in the mirror, and nothing lands without. */
+    func useMirrorOfItsOwn() throws {
+        mirror = try #require(Mirror(url: AppGroup.temporary.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")))
+    }
+
     func mirroredIds(_ workspaceId: String) -> Set<String> {
         Set(mirror?.shapes(workspaceId)?.rows.filter { $0.kind != .gone }.map(\.id) ?? [])
     }
@@ -2953,4 +2973,8 @@ class FeedServerProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+extension Mirror {
+    func putDocument(_ key: String, _ json: Data, gate: FamilyCopyGate) throws { try changeDocument(key, gate: gate) { _ in json } }
 }

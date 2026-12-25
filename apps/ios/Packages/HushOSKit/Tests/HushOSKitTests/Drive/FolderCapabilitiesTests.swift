@@ -56,6 +56,29 @@ import Testing
         }
     }
 
+    /*
+     * The server serves this version no more: only what is on the phone works, wherever it is from. Fails if a menu offers what
+     * can only be refused, or takes away opening a kept file, sending it or removing it from the phone.
+     */
+    @Test func onlyWhatIsOnThePhoneIsOfferedWhileAnUpdateIsOwed() {
+        for place in Self.places {
+            let can = FolderCapabilities(place, updateOwed: true)
+            #expect(Self.table.filter { $0.read(can) }.map(\.action) == ["open", "keepOffline"], "\(place)")
+        }
+    }
+
+    /* What came by a link is reported from the menu wherever it lies; not while the server would refuse the report. */
+    @Test func aFileThatCameByALinkIsReportedOnlyWhileTheServerServesThisVersion() {
+        let node = NodeView(id: "f", workspaceId: "w", parentId: "p", kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "", metadataVersion: 1, metadataEnvelope: "",
+                            currentVersion: VersionView(id: "v", objectId: "o", contentKeyEnvelope: "", status: "ready", contentSuite: 1, chunkCount: 1, contentNonce: "",
+                                                        plaintextSize: "3", ciphertextSize: "3", readyAt: nil, byLink: true), trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+        let sent = Opened(node: node, metadata: NodeMetadata(name: "a", mime: nil, size: 3, modified: nil, attributes: [:]), nodeKey: nil)
+        for place in Self.places {
+            #expect(FolderCapabilities(place).reports(sent), "\(place)")
+            #expect(!FolderCapabilities(place, updateOwed: true).reports(sent), "\(place)")
+        }
+    }
+
     // MARK: What changed for family folders
 
     /* Versions: hidden in every family folder before; now listed whether or not this device may write there. */

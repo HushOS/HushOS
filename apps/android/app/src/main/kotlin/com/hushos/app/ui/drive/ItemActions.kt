@@ -335,7 +335,7 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
             SheetDivider()
             if (can.versions && !item.isFolder) SheetRow("Versions", Icons.Outlined.History) { sheet = ItemSheet.VERSIONS }
             if (can.info) SheetRow("Info", Icons.Outlined.Info) { sheet = ItemSheet.INFO }
-            if (can.report || item.mayReportSent) {
+            if (can.reports(item)) {
                 SheetDivider()
                 SheetRow("Report", Icons.Outlined.Flag) { sheet = ItemSheet.REPORT }
             }
@@ -837,7 +837,7 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
     val familyName = model.families.familyOf(item)?.let { model.families.name(it) }
     LaunchedEffect(item.node) { if (familyName != null) model.families.judge(listOf(item)) }
     val familyVerdict = model.families.verdict(item)
-    val created = item.node.createdAt?.let { runCatching { whenText(Instant.parse(it).toEpochMilli()) }.getOrNull() }
+    val created = whenText(item.node.createdMillis)
     val folder = item.node.parentId?.let { parent -> if (parent == state.rootId) "Files" else model.itemIn(item.node.workspaceId, parent)?.name }
     // Its photo's details, in Info's place once their row is pressed: nothing of the file is read before that.
     var photo by remember(item.node.workspaceId, item.id, item.node.currentVersion?.id) { mutableStateOf(false) }
@@ -848,7 +848,8 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
                 Text(item.name, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S3))
                 UnverifiedMark(model, state, item)
                 // A copy saved from a link: no mark, only who saved it and what that can't say, in plain muted words.
-                val saved = remember(item.node, state.trust) { savedLineOf(item.node, state.trust) }
+                val whole = model.inFull(item)
+                val saved = remember(whole, state.trust) { whole?.let { savedLineOf(it, state.trust) } }
                 model.restoredLine(item, state)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = AlpineSpace.S6)) }
                 saved?.takeIf { item.sentBy == null }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = AlpineSpace.S6)) }
                 // A family folder's item as its family's member list reads it (the web's Info): "Verified by Lindqvist family" when every record verified on its word.
@@ -862,7 +863,8 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
             // Who sent it through a link, as they typed it.
             val sent = item.sentBy
             if (sent?.made == true) {
-                val maker = remember(item.node, state.trust) { com.hushos.app.data.trust.makerOf(item.node, state.trust) }
+                val whole = model.inFull(item)
+                val maker = remember(whole, state.trust) { whole?.let { com.hushos.app.data.trust.makerOf(it, state.trust) } }
                 (if (familyName == null) maker else familyVerdict?.maker)?.let { Fact("Added by", it) }
                 Fact("From", sent.words)
             } else sent?.let { Fact("Added by", it.words) }
@@ -883,7 +885,7 @@ private fun InfoBody(model: DriveViewModel, state: DriveState, item: Opened, onS
                     groupId?.let { model.families.memberCheck(it, familySeen.userId, me) }?.let { model.families.checking = it }
                         ?: familySeen.email?.let { model.contactStep = ContactStep.Check(it, familySeen.name) }
                 }
-            } else if (familyName == null) remember(item.node, state.trust) { model.seenBy(item, state) }?.let { seen -> AddedBy(model, seen, title = writtenAs(item)) }
+            } else if (familyName == null) remember(model.inFull(item), state.trust) { model.seenBy(item, state) }?.let { seen -> AddedBy(model, seen, title = writtenAs(item)) }
             SheetDivider()
             // Who can open it, in words (never "Same as folder"), once it is known; it opens the share sheet.
             // Who can open it, as a whole sentence with you first; it opens the share sheet.

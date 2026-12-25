@@ -25,7 +25,7 @@ internal fun SQLiteDatabase.leaveNothing() {
  * Each says whose workspace it is, so a family's go with it. A session's handle is made with the account generation it began
  * in, as the mirror's (`Mirror.write`): a write either commits before a wipe's clear or is refused with NotAuthenticated.
  */
-class ThumbnailStore private constructor(private val store: Store, private val accountGeneration: Long?) {
+class ThumbnailStore private constructor(private val store: Store, private val accountGeneration: Long?, private val over: () -> Boolean = { false }) {
     private class Store(private val context: Context, val limit: Long) : SQLiteOpenHelper(context, NAME, null, 1) {
         override fun onConfigure(db: SQLiteDatabase) { db.enableWriteAheadLogging() }
 
@@ -60,8 +60,8 @@ class ThumbnailStore private constructor(private val store: Store, private val a
         /* Unfenced: the wipe that clears it, and reads that belong to no session. */
         fun shared(context: Context) = ThumbnailStore(store(context), null)
 
-        /* A session's handle: its writes land only while no wipe has happened since `generation` (Reservations.generation). */
-        fun forAccount(context: Context, generation: Long) = ThumbnailStore(store(context), generation)
+        /* A session's handle: its writes land only while no wipe has happened since `generation` (Reservations.generation), and until it is `over`. */
+        fun forAccount(context: Context, generation: Long, over: () -> Boolean = { false }) = ThumbnailStore(store(context), generation, over)
 
         /*
          * Tests: the store let go of, to be opened again, with a limit of the test's own. Not closed: what an earlier test left
@@ -85,7 +85,10 @@ class ThumbnailStore private constructor(private val store: Store, private val a
         }
     }
 
-    private fun checkAccount() { if (accountGeneration != null && accountGeneration != Reservations.generation) throw NotAuthenticated() }
+    private fun checkAccount() {
+        if (accountGeneration != null && accountGeneration != Reservations.generation) throw NotAuthenticated()
+        if (over()) throw com.hushos.app.data.vault.SessionEnded()
+    }
 
     private fun drop(db: SQLiteDatabase, ids: String, vararg args: Any) {
         db.execSQL("DELETE FROM sealed WHERE id IN ($ids)", args)

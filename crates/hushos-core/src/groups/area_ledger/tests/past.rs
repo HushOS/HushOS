@@ -677,3 +677,32 @@ fn who_may_close_a_key_goes_with_the_folder_and_what_is_known_of_them_changes_th
     gone[2].gone = true;
     assert_ne!(reach(gone), all);
 }
+
+#[test]
+fn a_folder_has_no_past_keys() {
+    let f = family();
+    // Each by itself: a key made and not committed stands in the way of the next.
+    let rotated = |node: RotatingNode| ready(&f, 1).rotate_node(AREA.into(), node, 3, f.seed(1));
+    let work = RotatingNode { history: Some(FileHistory::default()), ..file(&f) };
+    assert!(rotated(work).unwrap().ring.is_some());
+    let folder = |history| RotatingNode { history, ..file_node(&f, &NOW, 2, 2, Some(2)) };
+    let folder = |history| RotatingNode { kind: NodeKind::Folder, metadata_signer: None, ..folder(history) };
+    assert!(rotated(folder(None)).unwrap().ring.is_none());
+    assert!(rotated(folder(Some(FileHistory::default()))).is_err());
+}
+
+#[test]
+fn who_may_close_a_key_is_said_again_once_the_account_has_other_keys() {
+    let f = family();
+    let work = RotatingNode { history: Some(FileHistory::default()), ..file(&f) };
+    let ledger = ready(&f, 1);
+    let mut renewed = f.reader(1);
+    let before = std::mem::replace(&mut renewed.keys.current, f.keys(2).current);
+    renewed.keys.retired.push(before);
+    ledger.open_account(f.id(1), renewed.keys.current.clone(), vec![9; 32]).unwrap();
+    // It would sign with the new key, and say the version of the one before.
+    assert!(ledger.rotate_node(AREA.into(), work.clone(), 3, f.seed(2)).is_err());
+    ledger.use_past_signers(GROUP.into(), AREA.into(), renewed, f.writers(), 2, None).unwrap();
+    let made = ledger.rotate_node(AREA.into(), work, 3, f.seed(2)).unwrap();
+    assert!(made.ring.is_some());
+}

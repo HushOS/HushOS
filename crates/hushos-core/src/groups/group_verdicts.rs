@@ -361,11 +361,13 @@ pub(crate) fn is_active(chain: &AcceptedRosters, user_id: &str) -> bool {
 
 /*
  * Who may close a past key of a file in a family folder, as a walk's start found it (AreaLedger::use_past_signers),
- * and the version of this account's keys, which sign the lists of the keys that end in it.
+ * and the version of this account's keys, which sign the lists of the keys that end in it: `signing_public_key`, and
+ * with another one nothing said here counts any more.
  */
 #[derive(Debug)]
 pub(crate) struct PastSigners {
     pub(crate) key_version: u64,
+    pub(crate) signing_public_key: Vec<u8>,
     pub(crate) signers: HashMap<String, ListSigner>,
 }
 

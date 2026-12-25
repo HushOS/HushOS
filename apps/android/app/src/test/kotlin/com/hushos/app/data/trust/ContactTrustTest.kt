@@ -134,7 +134,16 @@ class ContactTrustTest {
         assertFalse(onDisk.contains(server.grace.id) || onDisk.contains(grace().encryptionPublicKey))
         assertTrue(vault.addContact(email) is Added.Already)
         // Sealed to at once, to the keys the pin holds.
-        assertEquals(grace().encryptionPublicKey, com.hushos.core.base64urlEncode(vault.trustGrantee(grace(), follow = true).first))
+        assertEquals(grace().encryptionPublicKey, com.hushos.core.base64urlEncode(vault.trustGrantee(grace(), follow = true).encryptionPublicKey))
+    }
+
+    /* After Review the address has to be the account it was about. Fails if whoever has it now is added, and shared with next. */
+    @Test
+    fun anAddressThatIsAnotherAccountsAfterReviewAddsNobody() {
+        val said = assertThrows(ContactProblem::class.java) { vault.addContact(email, account = java.util.UUID.randomUUID().toString()) }
+        assertEquals(ContactProblem.otherAccount().message, said.message)
+        assertNull(guardEntry())
+        assertTrue(vault.addContact(email, account = server.grace.id.uppercase()) is Added.New)
     }
 
     /*
@@ -255,7 +264,8 @@ class ContactTrustTest {
         val c = server.folder(server.graceRoot, "C")
         server.shareWithMe(a)
         server.shareWithMe(b)
-        // The same person, listed in the middle of the list with keys of the server's own.
+        // The same person, listed in the middle of the list with keys of the server's own, as the lists from before one entry a person allow.
+        server.listsPeople = false
         server.shareWithMe(c, servedAs = server.impostorOfGrace())
         val reads = server.requests.count { it == "GET /api/auth/settings" }
         val mounts = vault.mountShares().associateBy { it.share.node.id }
@@ -352,7 +362,7 @@ class ContactTrustTest {
         server.editSettings { it.pin(legacy); it.json.put("padding", "x".repeat(Settings.MAX_BYTES - it.bytes() - 40)) }
         val sealTo = vault.granteeSealer(vault.loadSettings())
         // Left out, the server would revoke her; stopped, the rotation would never finish: sealed to the keys she has.
-        val (publicKey, _) = sealTo(server.grace.id, server.grace.served)
+        val publicKey = sealTo(server.grace.id, server.grace.served).encryptionPublicKey
         assertEquals(grace().encryptionPublicKey, com.hushos.core.base64urlEncode(publicKey))
         // Nothing saved and nothing remembered: no new trust.
         assertEquals(PinTrust.LEGACY, stored()!!.trust)
@@ -439,10 +449,11 @@ class ContactTrustTest {
         vault.identityKeys()
         val served = server.extraRoutes
         var landed = 0
+        var unanswered = true
         server.extraRoutes = { method, segments, query, body ->
             when {
                 method == "POST" && segments == listOf("auth", "identity", "succession") -> { landed++; 200 to JSONObject() }
-                landed > 0 && method == "GET" && segments == listOf("auth", "identity") -> 503 to JSONObject().put("message", "Unavailable.")
+                unanswered && landed > 0 && method == "GET" && segments == listOf("auth", "identity") -> 503 to JSONObject().put("message", "Unavailable.")
                 else -> served?.invoke(method, segments, query, body)
             }
         }
@@ -450,6 +461,9 @@ class ContactTrustTest {
         assertEquals(listOf("Some shares aren’t updated yet. HushOS tries again the next time you open it."), done.skipped)
         assertEquals(1, landed)
         assertEquals(server.me.keys.keyVersion + 1uL, ShareSeals.of(context).pending)
+        // The keys from before are what the server gives back.
+        unanswered = false
+        assertEquals(done.skipped, vault.replaceSharingKeys().skipped)
     }
 
     @Test

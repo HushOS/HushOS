@@ -9,6 +9,11 @@ import com.hushos.core.deviceRemember
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertNotEquals
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.json.JSONArray
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -48,6 +53,7 @@ class GrantSeenTest {
     fun close() = server.close()
 
     private fun share() { vault.share(shown, vault.contacts().single(), "viewer") }
+    private fun lookups() = synchronized(server.requests) { server.requests.count { it.endsWith("/contacts/lookup") } }
     private fun link() { vault.createLink(shown, null, null) }
 
     /* Fails if the number is left out of either, or a second one from the same sheet is refused first over this phone's own share. */
@@ -88,15 +94,113 @@ class GrantSeenTest {
         assertEquals(epoch, server.linksMade.single().getLong("keyEpoch"))
     }
 
-    /* Fails if a file someone renamed, or replaced, under the same key while the sheet was open is shared all the same. */
+    /*
+     * Fails if a file someone renamed, or replaced, under the same key while the sheet was open is shared all the same, or if the
+     * refusal over it sends the phone looking at the person instead.
+     */
     @Test
     fun anItemRenamedOrReplacedSinceIsNotShared() {
         for (change in listOf({ server.renameAs(g, "Everything.zip") }, { server.newVersion(g, ByteArray(60)) })) {
             shown = vault.list(server.root, fresh = true).rows.single()
             change()
+            val checks = lookups()
             for (grant in listOf(::share, ::link)) assertEquals("stale", assertThrows(ApiError::class.java) { grant() }.code)
+            assertEquals("the share's own check, before it was sent", checks + 1, lookups())
         }
         assertEquals(0, server.sharesMade.size)
+        assertEquals(0, server.linksMade.size)
+    }
+
+    /*
+     * The row this phone held stays when the new listing doesn't bring the item: it was moved elsewhere, or doesn't open any
+     * more (the top folder, by its own listing). Fails if that row stands for the item as it is now: the person would be looked
+     * up again, and it could go once more, over something nobody has seen.
+     */
+    @Test
+    fun anItemTheNewListingDoesNotBringIsRefusedWithNobodyLookedUpAgain() {
+        val folder = server.folder(server.root, "Trips")
+        val damaged = server.file(server.root, "Plan.pdf", ByteArray(40))
+        for ((id, change) in listOf<Pair<String, () -> Unit>>(g to { server.moveAs(g, folder) }, damaged to { server.damage(damaged) }, server.root to { server.damage(server.root) })) {
+            vault.list(server.root, fresh = true)
+            shown = vault.item(id)!!
+            change()
+            val (checks, sent) = lookups() to server.grantsNamed.size
+            assertEquals("stale", assertThrows(ApiError::class.java) { share() }.code)
+            assertEquals("the share's own check, and the one request", checks + 1 to sent + 1, lookups() to server.grantsNamed.size)
+        }
+        assertEquals(0, server.sharesMade.size)
+    }
+
+    /*
+     * Renamed, and read anew here, while the folder's later pages were still coming: the first page's row isn't what is held
+     * any more. Fails if that row goes out again.
+     */
+    @Test
+    fun anItemReadAnewWhileItsFolderWasListedIsNotSentAgain() {
+        server.file(server.root, "Plan.pdf", ByteArray(40))
+        server.childrenPage = 1
+        val first = vault.list(server.root, fresh = true).rows.map { it.id }
+        server.childrenPage = null
+        val onFirstPage = server.children(server.root).first().id
+        assertTrue(onFirstPage in first)
+        shown = vault.item(onFirstPage)!!
+        server.touch(onFirstPage)
+        server.childrenPage = 1
+        var pages = 0
+        server.beforeAnswer = { method, path ->
+            if (method == "GET" && path.endsWith("/children") && ++pages == 2) {
+                server.childrenPage = null
+                server.renameAs(onFirstPage, "Everything.zip")
+                vault.list(server.root, fresh = true)
+                server.childrenPage = 1
+            }
+        }
+        val sent = server.grantsNamed.size
+        assertEquals("stale", assertThrows(ApiError::class.java) { link() }.code)
+        server.beforeAnswer = null
+        assertTrue("$pages pages", pages > 2)
+        assertEquals("Everything.zip", vault.item(onFirstPage)!!.name)
+        assertEquals("the one request", sent + 1, server.grantsNamed.size)
+    }
+
+    /*
+     * Moved to the Trash and put back here while its folder was listed: Undo keeps the records held and takes the server's
+     * newer number. Another member may have replaced the contents before that, so a number the listing didn't give isn't
+     * sent, whether the Undo came before the page or after it. Fails if the records alone are compared, or the row held as
+     * the page came stands for what it said.
+     */
+    @Test
+    fun anItemPutBackWhileItsFolderWasListedIsNotSentAgain() {
+        server.file(server.root, "Plan.pdf", ByteArray(40))
+        val id = server.children(server.root).first().id
+        fun trashedAndBack() = runBlocking {
+            val item = vault.item(id)!!
+            vault.trashMany(listOf(id)).single().getOrThrow()
+            vault.restoreMany(listOf(item)).single().getOrThrow()
+        }
+        for (after in listOf(false, true)) {
+            server.touch(id)
+            vault.list(server.root, fresh = true)
+            shown = vault.item(id)!!
+            if (after) {
+                server.touch(id)
+                vault.list(server.root, fresh = true)
+                var pages = 0
+                server.childrenPage = 1
+                server.beforeAnswer = { method, path -> if (method == "GET" && path.endsWith("/children") && ++pages == 2) trashedAndBack() }
+            } else {
+                // Answered before the Undo, and here after it.
+                var late: JSONObject? = JSONObject().put("folder", server.node(server.root).json()).put("ancestors", JSONArray())
+                    .put("children", JSONArray(server.children(server.root).map { it.json() })).put("nextCursor", JSONObject.NULL)
+                trashedAndBack()
+                server.extraRoutes = { method, segments, _, _ -> if (method == "GET" && segments.last() == "children") late?.let { late = null; 200 to it } else null }
+            }
+            val held = vault.item(id)!!.node.changeSeq
+            val sent = server.grantsNamed.size
+            assertEquals("stale", assertThrows(ApiError::class.java) { link() }.code)
+            assertEquals("the one request, put back after the page: $after", sent + 1, server.grantsNamed.size)
+            if (after) assertNotEquals("nothing was put back", held, vault.item(id)!!.node.changeSeq)
+        }
         assertEquals(0, server.linksMade.size)
     }
 }

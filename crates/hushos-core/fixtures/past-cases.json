@@ -5,6 +5,7 @@
             "name": "a file with its present version alone",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": null,
             "keys": [
                 {
@@ -51,6 +52,7 @@
             "name": "the first key to end: its versions are signed for, and it gets an entry",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [],
                 "open": [
@@ -123,6 +125,7 @@
             "name": "past keys go along with all they hold",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -228,6 +231,7 @@
             "name": "one whose list is still to come goes along without",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -296,6 +300,7 @@
             "name": "a list served beside an entry says nothing",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -369,6 +374,7 @@
             "name": "an entry that nothing opens goes along as missing, and the rest is carried",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -448,6 +454,7 @@
             "name": "an entry of another length, or in no letters of ours",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -511,6 +518,7 @@
             "name": "an entry that says another key than it is served for",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -574,6 +582,7 @@
             "name": "an entry that stayed under a key from before opens with that one",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -646,6 +655,7 @@
             "name": "and not where that key is said to be of another epoch",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -713,6 +723,7 @@
             "name": "a key the file had at two epochs opens an entry at either",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -789,6 +800,7 @@
             "name": "a key the file had before and has again is named at the epoch it has now",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [],
                 "open": [],
@@ -875,6 +887,7 @@
             "name": "versions nobody named get their key’s name, and are signed for with the rest",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [],
                 "open": [
@@ -997,6 +1010,7 @@
             "name": "one that nobody signed has a name and is on no list",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [],
                 "open": [],
@@ -1094,6 +1108,7 @@
             "name": "one that no key here opens is said to have none",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [],
                 "open": [],
@@ -1158,6 +1173,7 @@
             "name": "one under a key kept of a move makes that a past key as well",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [],
                 "open": [
@@ -1264,6 +1280,7 @@
             "name": "one under a key closed before is named and never put on its list",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -1349,6 +1366,7 @@
             "name": "and at the file’s own epoch where no version says the key’s",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -1434,6 +1452,7 @@
             "name": "a key that ends and isn’t here is signed for, and its entry is left out",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [],
                 "open": [
@@ -1501,6 +1520,7 @@
             "name": "a key closed by a device without it is put in once it is here, with the list of then",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -1578,6 +1598,7 @@
             "name": "by any key its signer has had",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -1648,6 +1669,7 @@
             "name": "without a list where nobody who may has signed that one",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -1725,6 +1747,7 @@
             "name": "nor where the list was altered since",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -1802,6 +1825,7 @@
             "name": "and left as it is while whose signature it is can’t be told",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -1863,6 +1887,7 @@
             "name": "or one of their keys may be missing here",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -1925,6 +1950,7 @@
             "name": "or the key is still missing",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -1993,6 +2019,7 @@
             "name": "a past key served twice",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -2060,6 +2087,7 @@
             "name": "one served as closed and as still to be",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -2122,6 +2150,7 @@
             "name": "one served as still to be closed twice",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [],
                 "open": [
@@ -2182,6 +2211,7 @@
             "name": "the key that ends served as one that is closed",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -2242,6 +2272,7 @@
             "name": "but one that takes the place of a later key may have been",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -2315,6 +2346,7 @@
             "name": "a list that isn’t given, though a version is found for it",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [],
                 "open": [
@@ -2378,6 +2410,7 @@
             "name": "a list of a length no list has",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [],
                 "open": [
@@ -2441,6 +2474,7 @@
             "name": "a digest of a length no digest has",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [],
                 "open": [
@@ -2495,6 +2529,7 @@
             "name": "a name of a length no name has",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -2547,9 +2582,109 @@
             }
         },
         {
+            "name": "a folder, which has no past keys",
+            "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
+            "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "folder",
+            "history": null,
+            "keys": [
+                {
+                    "key": "UWytSriwkddwHMg4aAaAcKVQ1JwSRazQlBOr6-wBgdI",
+                    "epoch": 3
+                }
+            ],
+            "keyEpoch": 3,
+            "fresh": "QuAMogZAPF-QxcuSXhthBvB0-y0NWJKoxn-0fCtmvUM",
+            "targetEpoch": 4,
+            "back": null,
+            "leave": [],
+            "signer": {
+                "userId": "ef8c200c-fef5-4184-8919-ff9c845d6af5",
+                "keyVersion": 1,
+                "signingSeed": "f_7DeMNy7qYEeyzG09FoYHs_c8_9AYwS97h0G1PN6co"
+            },
+            "signers": [
+                {
+                    "userId": "ef8c200c-fef5-4184-8919-ff9c845d6af5",
+                    "keys": ["aea46fB8Gi1tXGkHDsLvCHCVtgCYYwR2PnH1Gb663jw"],
+                    "linksLoaded": true
+                },
+                {
+                    "userId": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                    "keys": ["9CzOCHPFgHQX5SUVj6Tv76Li0hPPT9AJ_uZuLzKMq-8"],
+                    "linksLoaded": true
+                },
+                {
+                    "userId": "0665d1a5-3470-45e9-8b7b-59a957106845",
+                    "keys": ["7uuW03OyIyjg0e8u5JpLPo4seubifDHk7C-K5IQHxkA"],
+                    "linksLoaded": true
+                }
+            ],
+            "goesBack": false,
+            "expected": {
+                "refused": true
+            }
+        },
+        {
+            "name": "a folder said to have a key that ends",
+            "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
+            "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "folder",
+            "history": {
+                "entries": [],
+                "open": [
+                    {
+                        "keyId": "eqvsdzDd0hH5ntJBxGgHPw",
+                        "count": 1,
+                        "digest": "SWwP2U_L6KxcsVWagW3NFaFQJf-8Uj_vfPoE71AIL6E",
+                        "listed": null
+                    }
+                ],
+                "unnamed": []
+            },
+            "keys": [
+                {
+                    "key": "UWytSriwkddwHMg4aAaAcKVQ1JwSRazQlBOr6-wBgdI",
+                    "epoch": 3
+                }
+            ],
+            "keyEpoch": 3,
+            "fresh": "QuAMogZAPF-QxcuSXhthBvB0-y0NWJKoxn-0fCtmvUM",
+            "targetEpoch": 4,
+            "back": null,
+            "leave": [],
+            "signer": {
+                "userId": "ef8c200c-fef5-4184-8919-ff9c845d6af5",
+                "keyVersion": 1,
+                "signingSeed": "f_7DeMNy7qYEeyzG09FoYHs_c8_9AYwS97h0G1PN6co"
+            },
+            "signers": [
+                {
+                    "userId": "ef8c200c-fef5-4184-8919-ff9c845d6af5",
+                    "keys": ["aea46fB8Gi1tXGkHDsLvCHCVtgCYYwR2PnH1Gb663jw"],
+                    "linksLoaded": true
+                },
+                {
+                    "userId": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                    "keys": ["9CzOCHPFgHQX5SUVj6Tv76Li0hPPT9AJ_uZuLzKMq-8"],
+                    "linksLoaded": true
+                },
+                {
+                    "userId": "0665d1a5-3470-45e9-8b7b-59a957106845",
+                    "keys": ["7uuW03OyIyjg0e8u5JpLPo4seubifDHk7C-K5IQHxkA"],
+                    "linksLoaded": true
+                }
+            ],
+            "goesBack": false,
+            "expected": {
+                "refused": true
+            }
+        },
+        {
             "name": "an entry that goes back holds what it held, whatever the one there does",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -2636,6 +2771,7 @@
             "name": "the same for one that came without its entry: not the list served with it",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -2727,6 +2863,7 @@
             "name": "a list that is made again is signed for this device, and its entry names it",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [
                     {
@@ -2818,6 +2955,7 @@
             "name": "a version named for another key than it is under is taken off that one’s list",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [],
                 "open": [
@@ -2936,6 +3074,7 @@
             "name": "one the comparison found no key for may be under one that this device has",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [],
                 "open": [],
@@ -3039,6 +3178,7 @@
             "name": "a version this change seals under the new key is on the list of none that ends",
             "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
             "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "kind": "file",
             "history": {
                 "entries": [],
                 "open": [
@@ -8467,6 +8607,77 @@
                 "key": "nL5luBZ-CU4KQLJUK0Xb0C7tEkCtYnKwduANk5IkFZQ",
                 "epoch": 1,
                 "listed": "unchecked"
+            }
+        },
+        {
+            "name": "whose list has no signature, while its signer may have had another key",
+            "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
+            "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "presentKey": "4GyAfwWf9tI0QvLG4pk413WHES8UIxPHH5XcvWSkQ1g",
+            "version": {
+                "id": "62c9d472-2eb9-4dc7-8c00-cca94b67a7f4",
+                "objectId": "dfa917cb-9c91-418b-8544-ae1ebe8c3edd",
+                "contentSuite": 3,
+                "contentKeyEnvelope": "QU8qkfwAwRpTo-sNcwjCTnykdLnl-eHz-CLL8zBxWqal4i42EGVvDOA4n22L1c4Cmq2bxbcHzqo2og4PwCjYx7YWGWN_yi923Gmh_HSq-IKE7Vkh",
+                "signer": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                "signature": "HvB9vvYse4j9bMBUUKsUg6ogDasNeVSeR-6PMDC55pbcGl1lUlXkXp8TcT1lB-vU5j76OZamdrE_DXVENGdUog",
+                "pastKey": {
+                    "keyId": "SsGJemMd90QomikCDGd1ZQ",
+                    "keyEnvelope": "8qdXvexKE9gWwqj_h4eUaxHh8is6_yyq7PHO0u-zN_QvZYHOxX0eCYP65qQL8BIlcTw0Am3IbxLuzreJBpFvYsaZNUaAaF_81KcQnQPaZrMbXJXucrrXZBH5K4PuJkhGHvx_ebhs3ps4orb7h4zTd0KIOMLJbwFZO1UD_IguZw4l3DsXw4cAAKevLwTNCZeMsDdqQll1qOUvEYcn9FiLhmHsgW8lxXRn",
+                    "keyEpoch": 3,
+                    "ofEpoch": 1,
+                    "listed": "8pL4dEGMdi9g7xTfudViPYkN_KBMjjorbNx61ruHKHA",
+                    "signerId": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                    "signerKeyVersion": 1,
+                    "signature": ""
+                }
+            },
+            "signers": [
+                {
+                    "userId": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                    "keys": ["cO7tpF20ufN9I6esaWWzZ0Fi9i2MtsL3AK2wnzVimrM"],
+                    "linksLoaded": false
+                }
+            ],
+            "expected": {
+                "key": "nL5luBZ-CU4KQLJUK0Xb0C7tEkCtYnKwduANk5IkFZQ",
+                "epoch": 1,
+                "listed": "unlisted"
+            }
+        },
+        {
+            "name": "whose list has no signature, while its signer can’t be told",
+            "workspaceId": "179a9253-5ab3-4d7b-8066-75375a8cedd3",
+            "nodeId": "6c1440d7-2646-4a08-85d7-0c8608777528",
+            "presentKey": "4GyAfwWf9tI0QvLG4pk413WHES8UIxPHH5XcvWSkQ1g",
+            "version": {
+                "id": "62c9d472-2eb9-4dc7-8c00-cca94b67a7f4",
+                "objectId": "dfa917cb-9c91-418b-8544-ae1ebe8c3edd",
+                "contentSuite": 3,
+                "contentKeyEnvelope": "QU8qkfwAwRpTo-sNcwjCTnykdLnl-eHz-CLL8zBxWqal4i42EGVvDOA4n22L1c4Cmq2bxbcHzqo2og4PwCjYx7YWGWN_yi923Gmh_HSq-IKE7Vkh",
+                "signer": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                "signature": "HvB9vvYse4j9bMBUUKsUg6ogDasNeVSeR-6PMDC55pbcGl1lUlXkXp8TcT1lB-vU5j76OZamdrE_DXVENGdUog",
+                "pastKey": {
+                    "keyId": "SsGJemMd90QomikCDGd1ZQ",
+                    "keyEnvelope": "8qdXvexKE9gWwqj_h4eUaxHh8is6_yyq7PHO0u-zN_QvZYHOxX0eCYP65qQL8BIlcTw0Am3IbxLuzreJBpFvYsaZNUaAaF_81KcQnQPaZrMbXJXucrrXZBH5K4PuJkhGHvx_ebhs3ps4orb7h4zTd0KIOMLJbwFZO1UD_IguZw4l3DsXw4cAAKevLwTNCZeMsDdqQll1qOUvEYcn9FiLhmHsgW8lxXRn",
+                    "keyEpoch": 3,
+                    "ofEpoch": 1,
+                    "listed": "8pL4dEGMdi9g7xTfudViPYkN_KBMjjorbNx61ruHKHA",
+                    "signerId": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                    "signerKeyVersion": 1,
+                    "signature": ""
+                }
+            },
+            "signers": [
+                {
+                    "userId": "e2ef51a7-1ad4-46c8-8924-cf20af110c8c",
+                    "unchecked": true
+                }
+            ],
+            "expected": {
+                "key": "nL5luBZ-CU4KQLJUK0Xb0C7tEkCtYnKwduANk5IkFZQ",
+                "epoch": 1,
+                "listed": "unlisted"
             }
         },
         {

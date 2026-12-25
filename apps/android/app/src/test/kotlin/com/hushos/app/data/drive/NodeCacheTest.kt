@@ -53,6 +53,27 @@ class NodeCacheTest {
         assertEquals(own, cache.row(other, nodeId)?.node?.workspaceId)
     }
 
+    /*
+     * Shut while another thread files what it opened, some hundred times over. Fails if a key or a row that comes just then
+     * stays in the cache of a session that is over.
+     */
+    @Test
+    fun whatIsFiledAsItIsShutGoesToo() {
+        repeat(400) { round ->
+            val cache = NodeCache { own }
+            val filing = java.util.concurrent.CountDownLatch(1)
+            val opened = kotlin.concurrent.thread {
+                try { for (n in 0 until 100_000) { cache.put(row(own, "node-$n"), ownKey); if (n == 20) filing.countDown() } }
+                catch (_: com.hushos.app.data.vault.SessionEnded) {}
+            }
+            filing.await()
+            cache.shut()
+            opened.join()
+            val held = NodeCache::class.java.declaredFields.map { it.isAccessible = true; it.get(cache) }.filterIsInstance<Map<*, *>>().filter { it.isNotEmpty() }
+            assertEquals("round $round", emptyList<Map<*, *>>(), held)
+        }
+    }
+
     @Test
     fun aShareWhoseNodeIsInAnotherWorkspaceIsRefused() {
         val cache = cacheWithOwnNode()
@@ -71,6 +92,21 @@ class NodeCacheTest {
         // What the UI asks by id alone is the account's own node.
         assertEquals(own, cache.find(nodeId)?.node?.workspaceId)
         assertArrayEquals(ownKey, cache.key(cache.find(nodeId)!!))
+    }
+
+    /*
+     * Every row is forgotten (a key change) while one is looked for by its id. Fails if a share's node by the same id answers
+     * then for this account's own, and what the person does to the file is done to the other one.
+     */
+    @Test
+    fun rowsForgottenAsOneIsLookedForLeaveNoShareInItsPlace() {
+        lateinit var cache: NodeCache
+        var forgets = false
+        cache = NodeCache { if (forgets) cache.forgetRows(); own }
+        cache.put(row(own), ownKey)
+        cache.adoptShare(share(theirs), own, row(theirs), serverKey)
+        forgets = true
+        assertEquals(own, cache.find(nodeId)?.node?.workspaceId)
     }
 
     @Test

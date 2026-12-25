@@ -21,7 +21,9 @@ struct ShareItemSheet: View {
     @State private var links: [LinkView] = []
     @State private var urls: [String: URL] = [:]
     @State private var loaded = false
+    /* What an act said, until the next one; and what the last load said, until one goes through. A load never wipes an act's answer. */
     @State private var error = ""
+    @State private var loadError = ""
     @State private var query = ""
     @State private var chosen: ContactPin?
     @State private var role = "viewer"
@@ -73,10 +75,15 @@ struct ShareItemSheet: View {
     @MainActor final class Closed { var now = false }
 
     private static let said = "said"
+    private var said: String { error.isEmpty ? loadError : error }
 
+    /*
+     * It goes on with the account Review was about, whoever the address belongs to by then: by the pin, or with nobody
+     * pinned, only while it is `account`'s.
+     */
     enum Interrupted: Equatable {
         case share(ContactPin, role: String, choice: CleanChoice)
-        case new(email: String, role: String, choice: CleanChoice)
+        case new(email: String, account: String, role: String, choice: CleanChoice)
     }
 
     /* Remove location and camera details as it stood when Share or New link was pressed: frozen then. */
@@ -90,12 +97,12 @@ struct ShareItemSheet: View {
 
     enum ReplaceAct: Equatable, Identifiable {
         case share(ContactPin, role: String)
-        case new(email: String, role: String)
+        case new(email: String, role: String, account: String?)
         case link
         var id: String {
             switch self {
             case .share(let pin, _): "share-\(pin.userId)"
-            case .new(let email, _): "new-\(email)"
+            case .new(let email, _, _): "new-\(email)"
             case .link: "link"
             }
         }
@@ -169,8 +176,8 @@ struct ShareItemSheet: View {
         NavigationStack {
             // What a share or link came to is said at the top, and New link is at the bottom.
             ScrollViewReader { top in List {
-                if !error.isEmpty {
-                    Text(error).font(Theme.Text.callout).foregroundStyle(Alpine.danger).alpineRow().id(Self.said)
+                if !said.isEmpty {
+                    Text(said).font(Theme.Text.callout).foregroundStyle(Alpine.danger).alpineRow().id(Self.said)
                 }
                 // In a family folder: the family sees who shares what (docs/family-sharing-design.md 5).
                 if store.isFamily(item) {
@@ -318,7 +325,7 @@ struct ShareItemSheet: View {
                     }
                 }
             }
-            .onChange(of: error) { _, now in
+            .onChange(of: said) { _, now in
                 if !now.isEmpty { Task { withAnimation { top.scrollTo(Self.said, anchor: .top) } } }
             }
             .listStyle(.insetGrouped)
@@ -328,7 +335,7 @@ struct ShareItemSheet: View {
             .navigationSubtitle(Text(item.name))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .contactSteps($step) { settled = true }
+            .contactSteps($step, store: store) { settled = true }
             .onChange(of: step) { _, now in if now == nil { flowDone() } }
             .task { await load() }
             .task(id: "\(clean) \(version ?? "")") { await checkVersions() }
@@ -339,7 +346,7 @@ struct ShareItemSheet: View {
                     replacing = nil
                     switch act {
                     case .share(let pin, let role): self.role = role; share(with: pin, choice: .replace, confirmed: true)
-                    case .new(let email, let role): self.role = role; shareWithNew(email, choice: .replace, confirmed: true)
+                    case .new(let email, let role, let account): self.role = role; shareWithNew(email, choice: .replace, confirmed: true, account: account)
                     case .link: newLink(choice: .replace, confirmed: true)
                     }
                 }
@@ -605,7 +612,7 @@ struct ShareItemSheet: View {
         Task { await load() }
         switch act {
         case .share(let pin, let role, let choice)?: self.role = role; share(with: pin, choice: choice)
-        case .new(let email, let role, let choice)?: self.role = role; shareWithNew(email, choice: choice)
+        case .new(let email, let account, let role, let choice)?: self.role = role; shareWithNew(email, choice: choice, account: account)
         case nil: break
         }
     }
@@ -619,6 +626,7 @@ struct ShareItemSheet: View {
         urls = [:]
         loaded = false
         chosen = nil
+        (error, loadError) = ("", "")
         // The photo's option, not the folder's.
         clean = false
         cleanMode = .copy
@@ -650,9 +658,9 @@ struct ShareItemSheet: View {
                 if let url = try? await store.vault.addLinkURL(entry.link, in: item.node.workspaceId) { found[entry.id] = url }
             }
             urls = found
-            error = ""
+            loadError = ""
         } catch {
-            if let words = ErrorWords.say(error) { self.error = words }
+            if let words = ErrorWords.say(error) { loadError = words }
         }
         loaded = true
         await store.refreshSharing()
@@ -700,21 +708,19 @@ struct ShareItemSheet: View {
         error = ""
         let role = role
         let source = item
+        let typed = query
         workCleans = choice != .off
         work = Task {
             do {
+                var trustMoved = false
                 var unrecorded: String?
                 // Who it is for is checked before anything is cleaned or replaced: a changed account stops it before anything changes.
-                let (target, checked, unlisted) = try await onTarget(source, choice, before: { try await store.vault.checkGrantee(pin, for: source) }) { checked, target, version in
-                    do {
-                        _ = try await store.vault.share(target, to: checked, role: role, expectedVersionId: version)
-                    } catch let made as GrantUnrecorded<SharedWith> {
-                        // Shared: what it went to is kept, and the failure is said after.
-                        unrecorded = made.errorDescription
-                    }
+                let (target, _, unlisted) = try await onTarget(source, choice, before: { try await store.vault.checkGrantee(pin, for: source) }) { checked, target, version in
+                    // Shared though its note failed: what it went to is kept, and the failure is said after.
+                    (trustMoved, unrecorded) = try await store.vault.shareSaying(target, to: checked, role: role, expectedVersionId: version)
                 }
-                // The check moved trust (a legacy pin made first-seen, a succession followed): judged again.
-                if checked.trustChanged { Task { await store.refreshSigners(); await store.refreshMounts() } }
+                // A check moved trust (a legacy pin made first-seen, a succession followed): judged again.
+                if trustMoved || unlisted?.trustChanged == true { Task { await store.refreshSigners(); await store.refreshMounts() } }
                 if let unlisted {
                     // Shared, but not on the family's list: said, and the sheet shows the share.
                     store.notify(unlisted.localizedDescription, important: true)
@@ -723,6 +729,7 @@ struct ShareItemSheet: View {
                 }
                 becomeCopy(target)
                 chosen = nil
+                if query == typed { query = "" }
                 self.role = "viewer"
                 // A notice: the sheet's own line goes with the reload below, and the sheet may be closed.
                 if let unrecorded { store.notify(unrecorded, important: true) }
@@ -739,23 +746,26 @@ struct ShareItemSheet: View {
         }
     }
 
-    /* Someone new by their email (6.3): added as Add someone adds them, and shared with, in one step. */
-    private func shareWithNew(_ email: String, choice: CleanChoice, confirmed: Bool = false) {
+    /* Someone new by their email (6.3): added as Add someone adds them, and shared with, in one step. `account`: whose address it has to be, after Review. */
+    private func shareWithNew(_ email: String, choice: CleanChoice, confirmed: Bool = false, account: String? = nil) {
         guard !busy else { return }
-        if choice == .replace && !confirmed { return askReplace(.new(email: email, role: role)) }
+        if choice == .replace && !confirmed { return askReplace(.new(email: email, role: role, account: account)) }
         sharing = true
         error = ""
         let role = role
         let source = item
+        let typed = query
         workCleans = choice != .off
         work = Task {
+            var known: ContactPin?
             do {
+                var trustMoved = false
                 var unrecorded: String?
-                let (target, (pin, checked), unlisted) = try await onTarget(source, choice, before: { () async throws -> (ContactPin, CheckedGrantee) in
+                let (target, (pin, _), unlisted) = try await onTarget(source, choice, before: { () async throws -> (ContactPin, CheckedGrantee) in
                     // Nobody is added for a share the family's setting doesn't allow.
                     try await store.vault.requireMayShare(source)
                     let pin: ContactPin
-                    switch try await store.vault.addContact(email: email) {
+                    switch try await store.vault.addContact(email: email, account: account) {
                     case .added(let added):
                         pin = added
                         Task { await store.refreshSigners() }
@@ -765,28 +775,26 @@ struct ShareItemSheet: View {
                     case .changed(let change):
                         throw AccountChangedError(change: change)
                     }
+                    known = pin
                     try Task.checkCancellation()
                     return (pin, try await store.vault.checkGrantee(pin, for: source))
                 }) { person, target, version in
                     let checked = person.1
-                    do {
-                        _ = try await store.vault.share(target, to: checked, role: role, expectedVersionId: version)
-                    } catch let made as GrantUnrecorded<SharedWith> {
-                        unrecorded = made.errorDescription
-                    }
+                    (trustMoved, unrecorded) = try await store.vault.shareSaying(target, to: checked, role: role, expectedVersionId: version)
                 }
-                // The check moved trust (a legacy pin made first-seen, a succession followed): judged again.
-                if checked.trustChanged { Task { await store.refreshSigners(); await store.refreshMounts() } }
+                // A check moved trust (a legacy pin made first-seen, a succession followed): judged again.
+                if trustMoved || unlisted?.trustChanged == true { Task { await store.refreshSigners(); await store.refreshMounts() } }
                 store.notify(unlisted?.localizedDescription ?? "Shared with \(pin.firstName)", important: unlisted != nil)
                 becomeCopy(target)
-                query = ""
+                if query == typed { query = "" }
                 self.role = "viewer"
                 // A notice: the sheet's own line goes with the reload below, and the sheet may be closed.
                 if let unrecorded { store.notify(unrecorded, important: true) }
                 // This sheet's own share: the person was just checked by it, so nobody is looked up again.
                 await load(people: false)
             } catch let changed as AccountChangedError {
-                interrupted = .new(email: email, role: role, choice: choice)
+                interrupted = known.map { .share($0, role: role, choice: choice) }
+                    ?? .new(email: email, account: changed.change.contactId, role: role, choice: choice)
                 step = .changed(changed.change)
             } catch {
                 say(error)
@@ -1127,7 +1135,7 @@ private struct PersonAccessSheet: View {
             .navigationSubtitle(Text(share.grantee.email))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Back") { dismiss() } } }
-            .contactSteps($step) { settled = true }
+            .contactSteps($step, store: store) { settled = true }
             .onChange(of: step) { _, now in
                 guard now == nil else { return }
                 // The role a changed account stopped belongs to this Review only: dismissed unsettled, it is dropped,
@@ -1352,7 +1360,7 @@ struct PeopleView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .sheet(isPresented: $showingWords) { OwnWordsSheet().environment(store) }
-            .contactSteps($step)
+            .contactSteps($step, store: store)
             .onChange(of: step) { _, now in if now == nil { Task { await load() } } }
             .alert(removing.map { "Remove \($0.firstName)?" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
                 Button("Cancel", role: .cancel) { removing = nil }

@@ -4,7 +4,7 @@ import SwiftUI
 /*
  * Home: the title with Add (into the top folder), what is on this phone (once something is), then
  * Recent with, once a tag exists, the tags row. A folder in Recent opens on top
- * of Home. Search (which finds things by kind: "photos") and Settings have their own tabs.
+ * of Home. Search (which finds things by kind: "photos") has a tab of its own, and Settings too while there is no Photos.
  */
 /* A tag in one place's list: the same id or name in two places is two tags. */
 struct TagKey: Hashable {
@@ -17,6 +17,13 @@ struct HomeView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     /* The tabs have finished appearing (MainView): a notice's tap that opened the app pushes its page only then. */
     let appeared: Bool
+    /* Settings is asked for (MainView), where it stands on Home. */
+    @Binding var settingsAsked: Bool
+    @Environment(AppModel.self) private var model
+    /* This stack's pages, Settings' among them where the server has Photos switched on: Photos has the tab then. */
+    @State private var stack = SettingsStack(onHome: true)
+    /* Home is the tab on screen, and has finished appearing. */
+    @State private var inFront = false
     @State private var loaded = false
     /* The tag Recent is narrowed to, with the place whose list it is in (nil workspace: My files). */
     @State private var tagFilter: TagKey?
@@ -100,7 +107,7 @@ struct HomeView: View {
 
     var body: some View {
         let kept = keptNow
-        NavigationStack {
+        NavigationStack(path: $stack.path) {
             List {
                 // Another device is asking this one to confirm it's you: said first, with the way to answer.
                 if let asked = ApprovalInbox.shared.prompts.first {
@@ -125,7 +132,7 @@ struct HomeView: View {
                 } else {
                     if !kept.isEmpty {
                         Section {
-                            NavigationLink { OnThisPhoneView() } label: { onThisPhone(kept) }.itemRow()
+                            NavigationLink { OnThisPhoneView().environment(store) } label: { onThisPhone(kept) }.itemRow()
                         } header: {
                             // Only with something in it: an empty header would push the first card down past the
                             // list's own first-section margin, which Files, Shared and Settings start at.
@@ -152,11 +159,13 @@ struct HomeView: View {
             .environment(\.defaultMinListRowHeight, 1) // Item rows set their own 56pt; furniture rows keep their own height.
             .listSectionSpacing(Alpine.Space.s4)
             .screenChrome(title: "Home", root: true) { addMenu }
+            .toolbar { if store.photos.on { settingsButton } }
+            .navigationDestination(for: HomePage.self) { _ in SettingsPage(stack: stack) }
             .navigationDestination(for: Opened.self) { folder in
-                FolderView(folderId: folder.id, title: folder.name, opened: folder)
+                FolderView(folderId: folder.id, title: folder.name, opened: folder).environment(store)
             }
             // A tap on "“Lisbon” is on this phone".
-            .navigationDestination(isPresented: $showingPhone) { OnThisPhoneView() }
+            .navigationDestination(isPresented: $showingPhone) { OnThisPhoneView().environment(store) }
             .onChange(of: appeared ? TransferNotices.shared.opening : nil, initial: true) { _, target in
                 // Never under an open editor: the shell holds it until the editor answers (MainView, DriveStore.whenEditorAllows).
                 guard target == .phone, !store.editorOpen else { return }
@@ -173,7 +182,7 @@ struct HomeView: View {
             .nodeActionSheets(action: $action, store: store)
             .fileViewer($viewing, among: rows, store: store)
             .uploadFlow(into: store.rootId, importer: $showingImporter, folder: $showingFolder, photos: $showingPhotos, camera: $showingCamera, scan: $showingScanner)
-            .navigationDestination(isPresented: $managingTags) { TagsView() }
+            .navigationDestination(isPresented: $managingTags) { TagsView().environment(store) }
             // The filter's place gone (its family cleared, or the session over): the filter and what it found go too.
             .onChange(of: store.tagPlaces.map(\.workspace)) {
                 if let key = tagFilter, !tagPlaceOpen(key) { tagFilter = nil; tagged = [] }
@@ -191,6 +200,16 @@ struct HomeView: View {
                 for place in store.tagPlaces where place.workspace != nil { await store.refreshTags(in: place.workspace) }
             }
         }
+        .modifier(SettingsAtWork(stack: stack))
+        .onFinishedAppearing { inFront = true }
+        .onDisappear { inFront = false }
+        .onChange(of: inFront && settingsAsked, initial: true) { _, asked in
+            guard asked else { return }
+            settingsAsked = false
+            // The pages that aren't on the path would stay above it.
+            (showingPhone, managingTags) = (false, false)
+            stack.begin()
+        }
         // Recent's rows on screen: the drive's first rows, if Home is where it opened (DriveStore's FirstRows).
         .onChange(of: rows.isEmpty, initial: true) { _, empty in
             if !empty { FirstRows.shown("Recent") }
@@ -204,6 +223,19 @@ struct HomeView: View {
         }
         .textCase(nil)
         .listRowInsets(EdgeInsets(top: Alpine.Space.s2, leading: 0, bottom: Alpine.Space.s3, trailing: 0))
+    }
+
+    /* The person's own picture, beside Add. */
+    @ToolbarContentBuilder private var settingsButton: some ToolbarContent {
+        ToolbarSpacer(.fixed, placement: .topBarTrailing)
+        ToolbarItem(placement: .topBarTrailing) {
+            Button { stack.begin() } label: {
+                PersonAvatar(name: model.user.map { $0.name.isEmpty ? $0.email : $0.name } ?? "", seed: model.user?.id ?? "", size: Theme.control)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Settings")
+        }
+        .sharedBackgroundVisibility(.hidden)
     }
 
     /* Files' + menu, adding into the top folder; what is added leads Recent once the list catches up. */
@@ -718,7 +750,8 @@ struct OnThisPhoneView: View {
     /* Files kept on their own; those kept with a folder are counted on the folder's row, and reached through it while it opens. One that can't be opened here is always listed. */
     private var entries: [Offline.Entry] {
         _ = store.offlineVersion
-        let folders = Offline.keptFolders().map(\.keptID).filter { !closed.contains($0) }
+        // While the app waits for an update no folder opens (UpdateView): its files are listed here themselves.
+        let folders = store.updateOwed ? [] : Offline.keptFolders().map(\.keptID).filter { !closed.contains($0) }
         return Offline.entries().filter { entry in
             guard store.unopened.isNewer(entry.keptID) == nil, let folder = entry.folderId.map({ Offline.KeptID(id: $0, workspaceId: entry.workspaceId, family: entry.groupId) }) else { return true }
             return !folders.contains { $0.isSame(folder) }
@@ -757,6 +790,7 @@ struct OnThisPhoneView: View {
                     Section {
                         ForEach(keptFolders, id: \.keptID) { folder in
                             Button {
+                                guard !store.updateOwed else { return }
                                 Task { if let opened = await store.vault.row(of: folder.keptID) ?? store.known(folder.id, in: folder.workspaceId) { showing = opened } }
                             } label: {
                                 HStack(spacing: Alpine.Space.s3) {
@@ -768,7 +802,7 @@ struct OnThisPhoneView: View {
                                     }
                                     Spacer(minLength: 0)
                                     if case .fetching = store.keptState(folder.keptID) { ProgressView().controlSize(.small) }
-                                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted)
+                                    if !store.updateOwed { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Alpine.inkMuted) }
                                 }
                                 .frame(minHeight: Theme.row).contentShape(Rectangle())
                             }
@@ -805,19 +839,19 @@ struct OnThisPhoneView: View {
                             .contextMenu {
                                 Group {
                                     // A kept file is still a file: the whole item menu, plus the way to its folder.
-                                    if let item = items[entry.keptID] {
-                                        if let parent = item.node.parentId, let folder = store.known(parent, in: item.node.workspaceId) ?? store.known(parent) {
+                                    if let item = items[entry.keptID], !store.updateOwed || item.node.currentVersion?.id == entry.versionId {
+                                        if !store.updateOwed, let parent = item.node.parentId, let folder = store.known(parent, in: item.node.workspaceId) ?? store.known(parent) {
                                             Button("Show in folder", systemImage: "folder") { showing = folder }
                                             Divider()
                                         }
                                         NodeMenu(item: item, action: $action)
-                                    } else {
+                                    } else if goesAlone(entry) {
                                         // Kept from a share or a family folder this session hasn't opened: dropping the copy is all it can do.
                                         Button("Remove from this phone", systemImage: "iphone.slash", role: .destructive) { remove(entry) }
                                     }
                                 }.menuItems()
                             }
-                            .swipeActions { SwipeAction("Remove from this phone", symbol: "iphone.slash", role: .destructive, fill: Alpine.dangerFill) { remove(entry) } }
+                            .swipeActions { if goesAlone(entry) { SwipeAction("Remove from this phone", symbol: "iphone.slash", role: .destructive, fill: Alpine.dangerFill) { remove(entry) } } }
                             .itemRow()
                     }
                 } header: {
@@ -835,7 +869,7 @@ struct OnThisPhoneView: View {
         .navigationTitle("On this phone")
         .screenChrome(title: "On this phone")
         .navigationDestination(item: $showing) { folder in
-            FolderView(folderId: folder.id, title: folder.id == store.rootId ? "Files" : folder.name, isRoot: folder.id == store.rootId, opened: folder)
+            FolderView(folderId: folder.id, title: folder.id == store.rootId ? "Files" : folder.name, isRoot: folder.id == store.rootId, opened: folder).environment(store)
         }
         .nodeActionSheets(action: $action, store: store)
         .fileViewer($viewing, among: entries.compactMap { items[$0.keptID] }, store: store)
@@ -871,7 +905,14 @@ struct OnThisPhoneView: View {
     @ViewBuilder private func row(_ entry: Offline.Entry) -> some View {
         // In the size's place: what matters of a file that doesn't open.
         let line = store.unopened.isNewer(entry.keptID).map(Self.shut) ?? entry.size.map { formatBytes(Int64($0)) }
+        // Replaced since: only the copy here opens then, so the row is of that one, and it says so once open.
+        let older = store.updateOwed && items[entry.keptID].map { $0.node.currentVersion?.id != entry.versionId } == true
         Button {
+            // Nothing but the copy here opens then.
+            guard !store.updateOwed else {
+                KeptOpener.open(entry, store: store, older: older)
+                return
+            }
             Task {
                 // Looked up again: a share's file its owner replaced changes neither version the rows are read by, and would
                 // open here as if the copy kept were the newest.
@@ -881,7 +922,7 @@ struct OnThisPhoneView: View {
                 else { KeptOpener.open(entry, store: store) }
             }
         } label: {
-            if let item = items[entry.keptID] {
+            if let item = items[entry.keptID], !older {
                 NodeRow(item: item, note: line)
             } else {
                 // Kept from a share or a family folder this session hasn't opened: the name and size are all the phone knows.
@@ -904,6 +945,9 @@ struct OnThisPhoneView: View {
     private func removeFolder(_ folder: Offline.KeptFolder) {
         store.removeKeptFolder(folder.keptID, name: folder.name)
     }
+
+    /* Whether a kept file goes from this phone by itself. One kept with a folder goes only with that, or it would come down again, unless it can't be opened here. */
+    private func goesAlone(_ entry: Offline.Entry) -> Bool { store.unopened.isNewer(entry.keptID) != nil || Offline.keptBy(entry.keptID) == nil }
 
     private func remove(_ entry: Offline.Entry) {
         Task { await store.removeKept(entry.keptID, in: items[entry.keptID]?.node.parentId) }

@@ -1,6 +1,7 @@
 package com.hushos.app.data.vault
 
 import android.graphics.Bitmap
+import android.media.MediaDataSource
 import android.media.MediaMetadataRetriever
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import java.io.File
@@ -23,10 +24,27 @@ internal object VideoFrame {
      * thread of its own, and lets go of the file there. Until then it holds one of `readers`,
      * which the next video waits for within the same time.
      */
-    fun of(file: File): Bitmap? {
+    fun of(file: File): Bitmap? = of { it.setDataSource(file.path) }
+
+    /* Of one that lies elsewhere (`Plain.Elsewhere`): only what the system's reader asks for is read. */
+    fun of(video: Plain): Bitmap? = of { it.setDataSource(Read(video)) }
+
+    private class Read(private val video: Plain) : MediaDataSource() {
+        private val reader = video.open()
+        override fun getSize() = video.size
+        @Synchronized override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+            val some = minOf(size.toLong(), video.size - position).toInt()
+            if (some <= 0) return if (size == 0) 0 else -1
+            ByteArray(some).also { reader.read(position, it) }.copyInto(buffer, offset)
+            return some
+        }
+        @Synchronized override fun close() = reader.close()
+    }
+
+    private fun of(open: (MediaMetadataRetriever) -> Unit): Bitmap? {
         val frame = FutureTask {
             MediaMetadataRetriever().use { video ->
-                video.setDataSource(file.path)
+                open(video)
                 val length = video.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                 video.getScaledFrameAtTime(minOf(1_000L, length / 2) * 1_000, MediaMetadataRetriever.OPTION_CLOSEST, EDGE, EDGE)
                     // Cut off before that: the first one it has.

@@ -17,7 +17,7 @@ import org.json.JSONObject
  * Each folder has a count that every let-go moves in the transaction that empties it, and that stays when the rows go. A
  * write says the count from before it asked the server, so what was asked for before a let-go is never kept after it.
  */
-class FamilyMirror(private val mirror: Mirror) {
+class FamilyMirror(private val mirror: Mirror) : KeptRows {
     companion object {
         internal val TABLES = listOf("feed_rows", "feed_states", "let_goes")
 
@@ -101,6 +101,14 @@ class FamilyMirror(private val mirror: Mirror) {
             RowShape(it.getString(0), it.getString(1), KINDS[it.getInt(2)], it.getLong(3).toULong(), it.getInt(4) != 0, it.getLong(5).toULong())
         }
     }
+
+    private val unbound by lazy { FamilyMirror(mirror.unbound) }
+
+    override fun kept(workspaceId: String, ids: Collection<String>): Map<String, NodeView> =
+        bodies(workspaceId, ids).mapNotNull { (id, kept) -> runCatching { row(kept.second) }.getOrNull()?.let { id to it } }.toMap()
+
+    /* A row from its body here, which it can be read back from. */
+    fun row(body: String): NodeView = NodeView.from(JSONObject(body)).keptBy(unbound)
 
     /* The rows named, each with the change it stands at and its body; one not held, or with no body, is left out. */
     fun bodies(workspaceId: String, ids: Collection<String>): Map<String, Pair<ULong, String>> = mirror.write {

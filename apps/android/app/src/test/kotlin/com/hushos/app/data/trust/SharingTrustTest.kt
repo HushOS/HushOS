@@ -102,7 +102,7 @@ class SharingTrustTest {
     private fun link(id: String) = JSONObject().put("id", id).put("hasPassword", false).put("secretEnvelope", JSONObject.NULL)
 
     /* As Vault.granteeSealer seals to someone whose served keys are the ones their pin holds. */
-    private val sealTo = { _: String, identity: ServedIdentity -> base64urlDecode(identity.encryptionPublicKey) to base64urlDecode(identity.kemPublicKey!!) }
+    private val sealTo = { _: String, identity: ServedIdentity -> com.hushos.core.SealTo(identity.keyVersion!!, base64urlDecode(identity.encryptionPublicKey), base64urlDecode(identity.kemPublicKey!!)) }
 
     @Test
     fun aRotationResealsOnlyWhatTheLedgerHoldsInSuiteFour() {
@@ -124,9 +124,9 @@ class SharingTrustTest {
         val root = randomBytes(32u)
         val granter = identityOpen(granterId, root, identityCreate(granterId, root, 1uL))
         val share = plan.shares.single()
-        val sealed = shareSeal(ctx, randomBytes(32u), granter, share.publicKey, share.kemPublicKey)
+        val sealed = com.hushos.core.shareSealTo(ctx, randomBytes(32u), granter, share.to)
         assertEquals(4565, sealed.size)
-        assertTrue(runCatching { shareSeal(ctx, randomBytes(32u), granter, share.publicKey, ByteArray(0)) }.isFailure)
+        assertTrue(runCatching { com.hushos.core.shareSealTo(ctx, randomBytes(32u), granter, share.to.copy(kemPublicKey = ByteArray(0))) }.isFailure)
     }
 
     @Test

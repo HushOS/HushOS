@@ -17,6 +17,7 @@ extension OnFakeDrive {
 
     private func ready(_ server: FakeDrive) async throws -> Vault {
         let vault = try await fixtures.readyVault(server)
+        try await vault.useMirrorOfItsOwn()
         await vault.adopt(accountKey: try randomBytes(length: 32))
         return vault
     }
@@ -221,7 +222,8 @@ extension OnFakeDrive {
         // All else as it was, attributes this app doesn't know included.
         #expect(record.name == photo.metadata.name && record.mime == photo.metadata.mime && record.size == photo.metadata.size && record.modified == photo.metadata.modified)
         #expect(record.attributes.filter { $0.key != photoAttribute() } == photo.metadata.attributes.filter { $0.key != photoAttribute() })
-
+        // Noted before it could land, and nothing is owed now that the record came along.
+        #expect(await vault.owedPhotos().isEmpty)
     }
 
     @Test func aSessionsLaterSaveTakesAPicturesRecordAlongAndADocumentsNot() async throws {
@@ -270,7 +272,7 @@ extension OnFakeDrive {
         await vault.adopt(identity: server.identity)
         await vault.adopt(signers: try server.ownerTrusts())
         await vault.adopt(accountKey: try randomBytes(length: 32))
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
+        let file = AppGroup.temporary.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
         await vault.useMirror(try #require(Mirror(url: file)), page: 100)
         #expect(await vault.buildCatalogue())
         let g = try #require(try await vault.children(of: server.b).first { $0.id == server.g })
@@ -340,7 +342,7 @@ extension OnFakeDrive {
         await vault.forgetSigners()
         let saved = try await vault.uploadResult(try Data(contentsOf: Self.photo) + Data([0]), name: photo.name, mime: "image/jpeg", in: server.b,
                                                  replacing: photo, startedFrom: photo.node.currentVersion?.id, signing: (.own, .own))
-        await vault.change { _ in [] }
+        try await vault.change { _ in [] }
         await #expect(throws: SaveUnchecked.self) {
             _ = try await vault.uploadResult(Data("the place is gone".utf8), name: photo.name, mime: "image/jpeg", in: server.b, replacing: saved,
                                              startedFrom: saved.node.currentVersion?.id, signing: (.own, .own))
@@ -411,16 +413,269 @@ extension OnFakeDrive {
         #expect(await vault.owedPhotos().isEmpty)
         // The app ended after the record landed and before its note was dropped: the same one isn't sealed a second time.
         let version = server.nodes[server.g]?.metadataVersion
-        await vault.owe(owed)
+        try await vault.owe(owed)
         await vault.payOwedPhotos()
         #expect(server.nodes[server.g]?.metadataVersion == version)
         #expect(await vault.owedPhotos().isEmpty)
     }
 
+    /*
+     * The disk is full as a version goes out that would leave its record owed. Fails if the version lands and nobody notes what
+     * its record still needs, or if its upload goes on holding room.
+     */
+    @Test func aVersionWhoseNoteCantBeKeptDoesNotLand() async throws {
+        let (server, vault, photo) = try await keeping()
+        let before = try #require(server.nodes[server.g]?.currentVersion?.id)
+        nonisolated(unsafe) var letGo = 0
+        server.intercept = { _, path, _ in
+            if path.last == "abort" { letGo += 1 }
+            return nil
+        }
+        await vault.forgetSigners()
+        try await vault.refuseNotes(true)
+        let turned = try Data(contentsOf: Self.photo) + Data([0])
+        nonisolated(unsafe) var completing = false
+        await #expect(throws: Mirror.PhotosUnkept.self) {
+            _ = try await vault.uploadResult(turned, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo,
+                                             startedFrom: before, signing: (.own, .own), onCompleting: { _ in completing = true })
+        }
+        #expect(server.nodes[server.g]?.currentVersion?.id == before && letGo == 1)
+        #expect(!completing, "said to be on its way, so a run would take it for one that may land yet")
+
+        try await vault.refuseNotes(false)
+        _ = try await vault.uploadResult(turned, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, startedFrom: before, signing: (.own, .own))
+        await vault.adopt(signers: try server.ownerTrusts())
+        await vault.payOwedPhotos()
+        #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(turned))
+    }
+
+    /*
+     * The phone's database didn't open. Fails if a version that needs a note lands without one, if it isn't opened once more for
+     * it, if the syncs until the next launch pay nothing, or if the note of the version before it is left behind.
+     */
+    @Test func aVersionWithoutAPlaceForItsNoteDoesNotLand() async throws {
+        let (server, vault, photo) = try await keeping()
+        let url = try #require(await vault.mirrorFile), before = photo.node.currentVersion?.id
+        try await vault.owe(OwedPhoto(photo))
+        await vault.forgetSigners()
+        let turned = try Data(contentsOf: Self.photo) + Data([0])
+        func save() async throws {
+            _ = try await vault.uploadResult(turned, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, startedFrom: before, signing: (.own, .own))
+        }
+        await vault.mirrorDidNotOpen { nil }
+        await #expect(throws: Mirror.PhotosUnkept.self) { try await save() }
+        #expect(server.nodes[server.g]?.currentVersion?.id == before)
+        await vault.mirrorDidNotOpen { Mirror(url: url) }
+        try await save()
+        #expect(OwedPhoto.read(Mirror(url: url)?.document("photo-owed:\(server.session.userId)")).map(\.versionId) == [server.nodes[server.g]?.currentVersion?.id])
+        await vault.adopt(signers: try server.ownerTrusts())
+        _ = try await vault.sync()
+        #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(turned))
+        #expect(await vault.owedPhotos().isEmpty)
+    }
+
+    /*
+     * A completion without an answer, and the next one is refused. `landed`: the first made the version, whose record is still
+     * to come. Fails if its note is taken for one of a save that never lands, or is left behind where the upload was let go of.
+     */
+    @Test(arguments: [false, true]) func aRefusalAfterAnAnswerThatNeverCameDropsNoNoteThatCounts(landed: Bool) async throws {
+        let (server, vault, photo) = try await keeping()
+        await vault.forgetSigners()
+        let turned = try Data(contentsOf: Self.photo) + Data([0]), url = try file("g.jpg", turned)
+        nonisolated(unsafe) var sent = 0
+        server.intercept = { _, path, _ in
+            // Nor does the abort say that it landed.
+            if path.last == "abort", landed { throw URLError(.networkConnectionLost) }
+            guard path.last == "complete" else { return nil }
+            sent += 1
+            if sent == 1 { if landed { return nil } else { throw URLError(.networkConnectionLost) } }
+            return (403, ["code": "forbidden", "message": "You can only view this."])
+        }
+        server.afterAnswer = { _, path in if path.last == "complete" { throw URLError(.networkConnectionLost) } }
+        await #expect(throws: DriveAPIError.self) {
+            _ = try await vault.upload(source: .file(url), name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, thumbnail: nil, signing: (.own, .own),
+                                       attributes: [:], moveOf: nil, expected: .some(photo.node.currentVersion?.id), keepName: true, progress: { _ in }, settles: true)
+        }
+        #expect(sent == 2)
+        (server.intercept, server.afterAnswer) = (nil, nil)
+        #expect(await vault.owedPhotos().count == (landed ? 1 : 0))
+        guard landed else { return }
+        // The feed says that it landed.
+        FeedServer.current?.show(server.g, at: 50)
+        await vault.adopt(signers: try server.ownerTrusts())
+        _ = try await vault.sync()
+        await vault.payOwedPhotos()
+        #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(turned))
+    }
+
+    /*
+     * The phone's database didn't open, and a save lands without this phone hearing so: no answer, a page in front of the
+     * server that answers it (or its abort too), or a no while the abort says that it landed. Fails if the note is dropped
+     * then, or later because the row here is still the one from before.
+     */
+    @Test(arguments: ["no answer", "a page", "only pages", "a no"]) func aSaveThatLandedUnheardIsStillPaid(answer: String) async throws {
+        let (server, vault, photo) = try await keeping()
+        let url = try #require(await vault.mirrorFile)
+        await vault.mirrorDidNotOpen { Mirror(url: url) }
+        await vault.forgetSigners()
+        let turned = try Data(contentsOf: Self.photo) + Data([0])
+        server.intercept = { method, path, body in
+            if path.last == "abort", answer == "only pages" { return (404, [String: Any]()) }
+            guard path.last == "complete" else { return nil }
+            #expect(try server.answerLater(method, parts: path, body: JSONSerialization.data(withJSONObject: body)).0 == 200)
+            if answer == "no answer" { throw URLError(.networkConnectionLost) }
+            return answer == "a no" ? (403, ["code": "forbidden", "message": "You can only view this."]) : (404, [String: Any]())
+        }
+        await #expect(throws: DriveAPIError.self) {
+            _ = try await vault.uploadResult(turned, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, startedFrom: photo.node.currentVersion?.id, signing: (.own, .own))
+        }
+        server.intercept = nil
+        let landed = try #require(server.nodes[server.g]?.currentVersion?.id)
+        #expect(landed != photo.node.currentVersion?.id)
+        #expect(await vault.owedPhotos().map(\.versionId) == [landed])
+
+        await vault.adopt(signers: try server.ownerTrusts())
+        await vault.later(OwedPhoto.landsWithin + 1)
+        #expect(await vault.trustedRow(photo.ref)?.node.currentVersion?.id == photo.node.currentVersion?.id)
+        _ = try await vault.sync()
+        #expect(await vault.owedPhotos().map(\.versionId) == [landed])
+        // Its folder read again: what landed is here now.
+        _ = try await vault.openListing(of: server.b)
+        _ = try await vault.sync()
+        #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(turned))
+        #expect(await vault.owedPhotos().isEmpty)
+    }
+
+    /* Another session has taken this one's place, and the phone's database didn't open. Fails if a sync still asks the server anything. */
+    @Test func aSessionThatIsOverPaysNothing() async throws {
+        let (server, vault, photo) = try await keeping()
+        let url = try #require(await vault.mirrorFile)
+        await vault.mirrorDidNotOpen { Mirror(url: url) }
+        try await vault.owe(OwedPhoto(photo))
+        vault.signOutHere()
+        nonisolated(unsafe) var asked = 0
+        server.onRequest = { _ in asked += 1 }
+        await #expect(throws: CancellationError.self) { _ = try await vault.sync() }
+        #expect(asked == 0)
+    }
+
+    /* The last look on this phone refuses the save, its note already written, and nothing goes out. Fails if the note stays. */
+    @Test func aSaveRefusedOnThePhoneLeavesNoNote() async throws {
+        let (server, vault, photo) = try await keeping()
+        await vault.forgetSigners()
+        nonisolated(unsafe) var completing = false
+        nonisolated(unsafe) var asked = false
+        vault.api.writeGate.set { _ in if completing { throw GuardError.unsaved } }
+        server.intercept = { _, path, _ in
+            if path.last == "complete" { asked = true }
+            return nil
+        }
+        let bytes = try Data(contentsOf: Self.photo) + Data([0])
+        await #expect(throws: GuardError.unsaved) {
+            _ = try await vault.uploadResult(bytes, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, startedFrom: photo.node.currentVersion?.id,
+                                             signing: (.own, .own), onCompleting: { _ in completing = true })
+        }
+        #expect(!asked)
+        #expect(await vault.owedPhotos().isEmpty)
+    }
+
+    /*
+     * While the answer to one save is on its way another vault notes what the next version is owed, and the same id stands for a
+     * file of another drive. Fails if the answer takes either for a note of the versions before it, or leaves one of those.
+     */
+    @Test(arguments: [false, true]) func anAnswerDropsOnlyWhatItsSaveReplaced(withRecord: Bool) async throws {
+        let (server, vault, photo) = try await keeping()
+        let url = try #require(await vault.mirrorFile), before = OwedPhoto(photo)
+        let elsewhere = OwedPhoto(workspaceId: "elsewhere", nodeId: photo.id, versionId: before.versionId, value: "sealed", at: Date())
+        for one in [before, elsewhere] { try await vault.owe(one) }
+        if !withRecord { await vault.forgetSigners() }
+        let next = OwedPhoto(photo, version: "the next one"), key = "photo-owed:\(server.session.userId)"
+        server.intercept = { _, path, _ in
+            guard path.last == "complete" else { return nil }
+            #expect(throws: Never.self) {
+                let other = try #require(Mirror(url: url))
+                try other.putDocument(key, JSONEncoder().encode(OwedPhoto.read(other.document(key)) + [next]), gate: TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch()))
+            }
+            return nil
+        }
+        let bytes = withRecord ? Data("the place is gone".utf8) : try Data(contentsOf: Self.photo) + Data([0])
+        let saved = try await vault.uploadResult(bytes, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, startedFrom: before.versionId, signing: (.own, .own))
+        let own = withRecord ? [] : [try #require(saved.node.currentVersion?.id)]
+        #expect(await vault.owedPhotos().map(\.versionId) == [elsewhere.versionId] + own + [next.versionId])
+    }
+
+    /*
+     * A hundred files wait for their records. Fails if one more save takes the place of one of them, or if a file that has a
+     * note already can't be saved again.
+     */
+    @Test func aFullListLosesNoFilesNote() async throws {
+        let (server, vault, photo) = try await keeping()
+        let others = (0 ..< OwedPhoto.files).map { OwedPhoto(workspaceId: server.workspace, nodeId: "file \($0)", versionId: "v", value: "sealed", at: Date()) }
+        try await vault.change(owedPhotos: { _ in others })
+        await vault.forgetSigners()
+        let bytes = try Data(contentsOf: Self.photo) + Data([0]), before = photo.node.currentVersion?.id
+        func save() async throws -> Opened {
+            try await vault.uploadResult(bytes, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, startedFrom: before, signing: (.own, .own))
+        }
+        await #expect(throws: Mirror.PhotosUnkept.self) { _ = try await save() }
+        #expect(server.nodes[server.g]?.currentVersion?.id == before)
+        #expect(await vault.owedPhotos() == others)
+
+        try await vault.change(owedPhotos: { _ in others.dropLast() + [OwedPhoto(photo)] })
+        let saved = try await save()
+        #expect(await vault.owedPhotos().map(\.versionId) == others.dropLast().map(\.versionId) + [try #require(saved.node.currentVersion?.id)])
+    }
+
+    /*
+     * A version landed without its record, and the next save is stopped as it is about to land. Fails if that one has wiped the
+     * note of the first, whose record then never comes; or if the first one's note stays once another has landed.
+     */
+    @Test func aSaveThatIsStoppedLeavesTheNoteOfTheVersionBefore() async throws {
+        let (server, vault, photo) = try await keeping()
+        await vault.forgetSigners()
+        func save(_ bytes: Data, over file: Opened, completing: @escaping @Sendable (String) throws -> Void = { _ in }) async throws -> Opened {
+            try await vault.uploadResult(bytes, name: photo.name, mime: "image/jpeg", in: server.b, replacing: file, startedFrom: file.node.currentVersion?.id,
+                                         signing: (.own, .own), onCompleting: completing)
+        }
+        let photoBytes = try Data(contentsOf: Self.photo), first = photoBytes + Data([0]), second = first + Data([0])
+        let saved = try await save(first, over: photo)
+        await #expect(throws: CancellationError.self) { _ = try await save(second, over: saved) { _ in throw CancellationError() } }
+        #expect(await vault.owedPhotos().map(\.versionId) == [saved.node.currentVersion?.id], "a save that never lands is still noted")
+        // And one the server refuses as it is about to land.
+        server.intercept = { _, path, _ in path.last == "complete" ? (403, ["code": "forbidden", "message": "You can only view this."]) : nil }
+        await #expect(throws: DriveAPIError.self) { _ = try await save(second, over: saved) }
+        server.intercept = nil
+        #expect(await vault.owedPhotos().map(\.versionId) == [saved.node.currentVersion?.id], "a save the server refused is still noted")
+        let trusts = try server.ownerTrusts()
+        await vault.adopt(signers: trusts)
+        await vault.payOwedPhotos()
+        #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(first))
+
+        await vault.forgetSigners()
+        let next = try await save(second, over: try #require(await vault.item(server.g)))
+        let last = try await save(second + Data([0]), over: next)
+        #expect(await vault.owedPhotos().filter { $0.versionId == next.node.currentVersion?.id }.isEmpty)
+        #expect(await vault.owedPhotos().contains { $0.versionId == last.node.currentVersion?.id })
+    }
+
+    /* The version landed with its record, and only its note can't be dropped. Fails if that is said to have failed, or if the note stays for good. */
+    @Test func aNoteThatCantBeDroppedFailsNothingThatLanded() async throws {
+        let (server, vault, photo) = try await keeping()
+        try await vault.refuseNotes(true, dropsOnly: true)
+        let clean = Data("the place is gone".utf8)
+        _ = try await vault.uploadResult(clean, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo,
+                                         startedFrom: photo.node.currentVersion?.id, signing: (.own, .own))
+        #expect(await vault.owedPhotos().count == 1)
+        try await vault.refuseNotes(false)
+        await vault.payOwedPhotos()
+        #expect(await vault.owedPhotos().isEmpty)
+        #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(clean))
+    }
+
     /* A sync between the note and its version's landing finds the version before: the note is still there when it has landed. */
     @Test func aRecordOwedToAVersionStillOnItsWayOutlivesASync() async throws {
         let (server, vault, photo) = try await keeping()
-        await vault.owe(OwedPhoto(photo, version: "on its way"))
+        try await vault.owe(OwedPhoto(photo, version: "on its way"))
         await vault.later(OwedPhoto.landsWithin - 60)
         await vault.payOwedPhotos()
         #expect(await vault.owedPhotos().count == 1)
@@ -433,7 +688,7 @@ extension OnFakeDrive {
     /* Its file is gone, or in a family folder that isn't open here: kept for that, but not for good. */
     @Test func aRecordOwedToAFileThatNeverComesIsGivenUpInTheEnd() async throws {
         let (_, vault, _) = try await keeping()
-        await vault.owe(OwedPhoto(workspaceId: "elsewhere", nodeId: "gone", versionId: "v", value: "sealed", at: Date()))
+        try await vault.owe(OwedPhoto(workspaceId: "elsewhere", nodeId: "gone", versionId: "v", value: "sealed", at: Date()))
         await vault.later(OwedPhoto.givenUp - 60)
         await vault.payOwedPhotos()
         #expect(await vault.owedPhotos().count == 1)
@@ -447,9 +702,10 @@ extension OnFakeDrive {
         let (server, vault, photo) = try await keeping()
         let folder = try JSONSerialization.jsonObject(with: JSONEncoder().encode(try #require(server.nodes[server.b])))
         for role in ["editor", "viewer"] {
-            await vault.owe(OwedPhoto(photo))
+            try await vault.owe(OwedPhoto(photo))
             server.intercept = { method, path, _ in
                 if path.last == "metadata" { return (403, ["code": "forbidden", "message": "You can only view this."]) }
+                if path.last == "received" { return noSuchList }
                 guard method == "GET", path.last == "shares" else { return nil }
                 return (200, ["shares": [["id": "s", "workspaceId": server.workspace, "role": role, "keyEpoch": 1, "shareEnvelope": "", "createdAt": "", "node": folder,
                                           "granter": ["id": "sam", "name": "Sam", "email": "sam@example.org", "encryptionPublicKey": ""]] as [String: Any]]])
@@ -465,7 +721,7 @@ extension OnFakeDrive {
      * list: what it noted in between would be lost.
      */
     @Test func noOtherProcessWritesWhileTheNotesChange() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
+        let file = AppGroup.temporary.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
         let mirror = try #require(Mirror(url: file))
         var other: OpaquePointer?
         #expect(sqlite3_open_v2(file.path, &other, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
@@ -507,6 +763,14 @@ extension OnFakeDrive {
 }
 
 extension Vault {
+    var mirrorFile: URL? { mirror.map { URL(fileURLWithPath: $0.path) } }
+    /* The disk refuses the notes of what is owed, or only that the last one goes, as a full one does. */
+    func refuseNotes(_ refused: Bool, dropsOnly: Bool = false) throws {
+        let mirror = try #require(mirror)
+        try #require(mirror.exec(refused
+            ? "CREATE TRIGGER refuses BEFORE INSERT ON documents WHEN NEW.key GLOB 'photo-owed:*'\(dropsOnly ? " AND CAST(NEW.json AS TEXT) = '[]'" : "") BEGIN SELECT RAISE(FAIL, 'full'); END"
+            : "DROP TRIGGER refuses"))
+    }
     func judged(by judge: (any FamilyJudge)?) { familyJudge = judge }
     func later(_ seconds: TimeInterval) { photoNow = { Date().addingTimeInterval(seconds) } }
 }

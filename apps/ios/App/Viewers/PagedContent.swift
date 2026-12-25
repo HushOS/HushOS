@@ -15,6 +15,8 @@ import HushOSKit
 struct ZoomableImageView: UIViewRepresentable {
     let url: URL
     let name: String
+    /* Whether it is larger than the page now. */
+    var zoomed: (Bool) -> Void = { _ in }
     /* Said when the picture is on screen, and again when the same copy is shown anew. */
     var drawn: () -> Void
     var failed: () -> Void
@@ -22,6 +24,7 @@ struct ZoomableImageView: UIViewRepresentable {
     func makeUIView(context: Context) -> ZoomingImage { ZoomingImage() }
 
     func updateUIView(_ view: ZoomingImage, context: Context) {
+        view.zoomed = zoomed
         view.show(url, name: name, drawn: drawn, failed: failed)
     }
 
@@ -35,6 +38,8 @@ final class ZoomingImage: UIScrollView, UIScrollViewDelegate {
     private let picture = UIImageView()
     private var shown: URL?
     private var loading: Task<Void, Never>?
+    var zoomed: (Bool) -> Void = { _ in }
+    private var isLarger = false
 
     init() {
         super.init(frame: .zero)
@@ -78,7 +83,14 @@ final class ZoomingImage: UIScrollView, UIScrollViewDelegate {
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
 
-    func scrollViewDidZoom(_ scrollView: UIScrollView) { centre() }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        centre()
+        let larger = zoomScale > minimumZoomScale + 0.01
+        guard larger != isLarger else { return }
+        isLarger = larger
+        // Its page is being drawn when a new picture sets the zoom back.
+        DispatchQueue.main.async { self.zoomed(larger) }
+    }
 
     @objc private func doubleTapped(_ tap: UITapGestureRecognizer) {
         if zoomScale > minimumZoomScale {

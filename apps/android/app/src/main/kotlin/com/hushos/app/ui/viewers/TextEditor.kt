@@ -83,6 +83,7 @@ import com.hushos.app.data.editor.TextSave
 import com.hushos.app.data.editor.TextLines
 import com.hushos.app.data.editor.TextSaved
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.whole
 import com.hushos.app.data.transfers.VaultSaveWriter
 import com.hushos.app.data.editor.readDraft
 import com.hushos.app.data.editor.removeDraft
@@ -211,7 +212,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
 
     sealed interface Phase {
         data object Loading : Phase
-        data object Failed : Phase
+        data class Failed(val words: String) : Phase
         data class ReadOnly(val reason: TextReadOnly, val text: String?) : Phase
         data object Editing : Phase
     }
@@ -632,7 +633,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
             if (!session.live(token)) return@launch
             val loaded = opened.getOrNull()
             if (loaded == null) {
-                phase = Phase.Failed
+                phase = Phase.Failed(if (com.hushos.app.data.platform.Problems.refusedAsOld(opened.exceptionOrNull())) com.hushos.app.data.platform.Problems.UPDATE else EditorWords.FAILED)
                 return@launch
             }
             val (file, text, bytes, tabled) = loaded
@@ -778,7 +779,8 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                     into = folder
                     gone = folder == null
                     if (folder == null) null else bytes to TextSave.copy(bytes, file, folder, writer.copySources(from, named = file, contentKnown = sourceKnown), TextSave.runs(writer, SaveRunJournal.of(context)),
-                        stillOn = { session.live(token) })
+                        // In full, as the row opened is: the next copy may be signed as this one.
+                        stillOn = { session.live(token) }).let { made -> made.copy(file = listOf(made.file).whole().single()) }
                 }
             }
             if (sessionRefused(result.exceptionOrNull())) {
@@ -1116,7 +1118,7 @@ fun TextEditorScreen(edit: TextEdit, close: () -> Unit, marks: @Composable (Open
                     TextEdit.Phase.Loading -> Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator(color = alpine.primary)
                     }
-                    TextEdit.Phase.Failed -> EmptyState(EditorWords.FAILED, modifier = Modifier.padding(top = 96.dp)) {
+                    is TextEdit.Phase.Failed -> EmptyState(phase.words, modifier = Modifier.padding(top = 96.dp)) {
                         com.hushos.app.ui.Button(onClick = { edit.load() }) { Text(EditorWords.TRY_AGAIN) }
                     }
                     is TextEdit.Phase.ReadOnly -> {
@@ -1213,7 +1215,8 @@ fun EditorMarks(model: DriveViewModel, state: DriveState, row: Opened, contentUn
     }
     val unjudged = family && model.families.verdict(row) == null
     LaunchedEffect(row.node, unjudged) { if (unjudged) model.families.judge(listOf(row)) }
-    val saved = remember(row.node, state.trust) { com.hushos.app.data.trust.savedLineOf(row.node, state.trust) }
+    val whole = model.inFull(row)
+    val saved = remember(whole, state.trust) { whole?.let { com.hushos.app.data.trust.savedLineOf(it, state.trust) } }
     // Who sent it through a link, as they typed it, says that already.
     val line = row.sentBy?.line ?: saved
     if (!model.marked(row, state) && line == null && !contentUnknown) return

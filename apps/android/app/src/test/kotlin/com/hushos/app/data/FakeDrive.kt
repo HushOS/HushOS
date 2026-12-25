@@ -154,6 +154,12 @@ class FakeDrive : AutoCloseable {
         return person(UUID.randomUUID().toString(), key).also { others[email.lowercase()] = it to name; otherKeys[it.id] = key }
     }
     private val otherKeys = HashMap<String, ByteArray>()
+    /* `another`'s account started over: new keys the old ones never signed. */
+    fun startOver(email: String): Person = synchronized(lock) {
+        val (before, name) = others.getValue(email.lowercase())
+        val key = randomBytes(32u)
+        person(before.id, key).also { others[email.lowercase()] = it to name; otherKeys[it.id] = key }
+    }
     /* `another`'s, on their own device. */
     fun replaceKeysOf(email: String): Person = synchronized(lock) {
         val (before, name) = others.getValue(email.lowercase())
@@ -326,6 +332,8 @@ class FakeDrive : AutoCloseable {
     @Volatile var storeSends: ((ByteArray) -> ByteArray)? = null
     /* Runs after a request was handled, before its reply: true drops the reply (the work is done, the answer lost). */
     @Volatile var dropReply: ((method: String, path: String) -> Boolean)? = null
+    /* As `dropReply`, but the app gets this answer in place of the server's. */
+    @Volatile var falseReply: ((method: String, path: String) -> Pair<Int, JSONObject>?)? = null
     private val workers = java.util.concurrent.Executors.newCachedThreadPool()
 
     val origin: String get() = "http://127.0.0.1:${server.address.port}"
@@ -403,7 +411,7 @@ class FakeDrive : AutoCloseable {
             .apply { thrown.drop(1).forEach(::addSuppressed) }
     }
 
-    /* The account's own items a link opens, as another of its devices made one: `shares/mine` lists them. */
+    /* The account's own items a link opens, as another of its devices made one: `shares/given` lists them. */
     val linked: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     // Seeding: records another client wrote, signed by the workspace's owner.
@@ -411,6 +419,9 @@ class FakeDrive : AutoCloseable {
     fun folder(parentId: String, name: String, attributes: Map<String, String> = emptyMap()): String = synchronized(lock) {
         seedNode(node(parentId).workspaceId, parentId, "folder", NodeMetadata(name, null, null, null, attributes))
     }
+
+    /* One of this account's own at its top, in the place of `id`. */
+    fun ownFolder(id: String, name: String) = synchronized(lock) { seedNode(workspace, root, "folder", NodeMetadata(name, null, null, null, emptyMap()), chosenId = id) }
 
     fun file(parentId: String, name: String, bytes: ByteArray, attributes: Map<String, String> = emptyMap(), mime: String = "text/plain",
              thumbnail: ByteArray? = null): String = synchronized(lock) {
@@ -421,11 +432,12 @@ class FakeDrive : AutoCloseable {
     }
 
     /* Its workspace's owner renames `id`, as another member's device would: the name sealed one metadata version up and signed. */
-    fun renameAs(id: String, name: String, attributes: Map<String, String> = emptyMap()) = synchronized(lock) {
+    fun renameAs(id: String, name: String, attributes: Map<String, String> = emptyMap(), mime: String? = "text/plain",
+                 modified: String? = "2026-10-31T12:00:00Z") = synchronized(lock) {
         val node = node(id)
         val ws = node.workspaceId
         val version = node.metadataVersion + 1
-        val sealed = metadataSeal(MetadataContext(ws, id, version.toULong()), keyOf(id), NodeMetadata(name, "text/plain", null, "2026-10-31T12:00:00Z", attributes))
+        val sealed = metadataSeal(MetadataContext(ws, id, version.toULong()), keyOf(id), NodeMetadata(name, mime, null, modified, attributes))
         node.metadataEnvelope = base64urlEncode(sealed)
         node.signature = base64urlEncode(metadataSign(owners.getValue(ws).keys.signingSeed, MetadataStatement(ws, id, NodeKind.FILE, version.toULong()), sealed))
         node.signer = owners.getValue(ws).id
@@ -517,6 +529,9 @@ class FakeDrive : AutoCloseable {
     fun seedNodeWith(ws: String, parentId: String?, kind: String, metadata: NodeMetadata, id: String, key: ByteArray, parentEpoch: Long, epoch: Long): String =
         synchronized(lock) { seedNode(ws, parentId, kind, metadata, parentEpoch, id, key, epoch) }
 
+    /* The server serves this version of the app no more. */
+    @Volatile var tooOld = false
+
     /* Routes another fake answers first (the group routes, FamilyServer): null lets these answer. */
     var extraRoutes: ((method: String, segments: List<String>, query: Map<String, String>, body: JSONObject) -> Pair<Int, JSONObject>?)? = null
 
@@ -575,6 +590,10 @@ class FakeDrive : AutoCloseable {
     private data class Share(val id: String, val node: String, val envelope: String, val keyEpoch: Long, val granter: Person? = null,
         val before: Pair<String, Long>? = null)
     private val shares = ArrayList<Share>()
+    /* The lists of what is shared name each person once beside the rows; false: a server from before those, with the old lists alone. */
+    @Volatile var listsPeople = true
+    /* Runs before a share is made, with what was sent: an answer of its own in place of the server's. */
+    @Volatile var beforeShare: ((JSONObject) -> Pair<Int, JSONObject>?)? = null
     /* The role every share with the account is listed with. */
     @Volatile var shareRole = "editor"
     /* Grace shares `nodeId` (in her drive) with the account, sealed to its identity in suite 4. */
@@ -601,6 +620,14 @@ class FakeDrive : AutoCloseable {
         val at = shares.indexOfFirst { it.node == nodeId }
         shares[at] = shares[at].copy(envelope = sealed(node(nodeId).keyEpoch, keyOf(nodeId)), keyEpoch = node(nodeId).keyEpoch,
             before = from?.let { (bad?.let(::base64urlEncode) ?: sealed(it, keyAt(nodeId, it))) to it })
+    }
+
+    private fun received(): List<JSONObject> = shares.map { share ->
+        JSONObject().put("id", share.id).put("workspaceId", node(share.node).workspaceId).put("role", shareRole).put("createdAt", "2026-10-01T00:00:00Z")
+            .put("keyEpoch", share.keyEpoch).put("shareEnvelope", share.envelope)
+            .put("prevShareEnvelope", share.before?.first ?: JSONObject.NULL).put("prevKeyEpoch", share.before?.second ?: JSONObject.NULL)
+            .put("granter", (share.granter ?: grace).served.toJson().put("id", grace.id).put("name", "Grace").put("email", "grace@example.org"))
+            .put("node", node(share.node).json())
     }
 
     /* Another account the server can name: an identity of its own under Grace's id, as a server swapping her keys would serve. */
@@ -825,9 +852,13 @@ class FakeDrive : AutoCloseable {
             val body = if (raw.isEmpty()) JSONObject() else runCatching { JSONObject(String(raw)) }.getOrDefault(JSONObject())
             val public = path.startsWith("/api/drive/links/")
             val cookie = exchange.requestHeaders.getFirst("Cookie")
-            if (!public && cookie != "hushos-session=$token" && renewed.none { cookie == "hushos-session=$it" }) return send(exchange, 401, JSONObject().put("message", "Sign in"))
+            // The version is looked at before the session, as the server does (`client` in shared.server.ts).
+            val drive = path.startsWith("/api/drive/")
+            if (drive && tooOld) return send(exchange, 426, JSONObject().put("message", "Update HushOS to keep using it. On Android 10, use HushOS in your browser instead.").put("code", "unsupported"))
+            if (!public && cookie != "hushos-session=$token" && renewed.none { cookie == "hushos-session=$it" }) return send(exchange, 401, if (drive) JSONObject().put("message", "Sign in to open Drive.").put("code", "forbidden") else JSONObject().put("message", "Sign in"))
             val reply = route(method, path.removePrefix("/api"), query, body, exchange.requestHeaders.getFirst(LINK_TOKEN_HEADER))
             if (dropReply?.invoke(method, path.removePrefix("/api/")) == true) { exchange.close(); return }
+            falseReply?.invoke(method, path.removePrefix("/api/"))?.let { return send(exchange, it.first, it.second) }
             if (reply == null) {
                 unknown.add("$method $path")
                 send(exchange, 404, JSONObject().put("message", "No such route here: $method $path"))
@@ -854,7 +885,9 @@ class FakeDrive : AutoCloseable {
         val parts = path.removePrefix("/store/").split("/")
         when {
             method == "PUT" && parts[0] == "parts" -> {
-                uploads.getValue(parts[1]).parts[parts[2].toInt()] = raw
+                // A part on its way as its upload was given up comes to a store that no longer has it.
+                val upload = uploads[parts[1]] ?: run { exchange.sendResponseHeaders(404, -1); exchange.close(); return }
+                upload.parts[parts[2].toInt()] = raw
                 exchange.responseHeaders.add("ETag", "\"part-${parts[2]}\"")
                 exchange.sendResponseHeaders(200, -1)
                 exchange.close()
@@ -979,6 +1012,106 @@ class FakeDrive : AutoCloseable {
     /* A create-folders request the server takes up later (its answer already lost): the folders appear now. */
     fun createFoldersLate(body: JSONObject) { synchronized(lock) { makeFolders(body) } }
 
+    /* Who may open a folder, as this server has it, for uploads in batches; a server from before them answers 501. */
+    val audiences = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+    @Volatile var batches = true
+    /* What it says of one file of a batch instead, by its version's id as it begins and its upload's as it is completed. */
+    @Volatile var refusesInBatch: (id: String) -> String? = { null }
+    /* The uploads begun in a batch: only a batch completes them. */
+    private val batched = HashSet<String>()
+    /* Those it still has, begun and not finished or let go of. */
+    /* What the files hold: a few large videos would not fit in the tests' memory. */
+    fun forgetBytes() = synchronized(lock) { objects.clear() }
+    val uploadsHeld: Set<String> get() = synchronized(lock) { uploads.keys.toSet() }
+
+    /* As packages/drive/src/server.ts (beginUploads, completeUploads): each file as if it came alone, held to who it names. */
+    private fun uploadBatch(step: String, body: JSONObject, linkToken: String?): Pair<Int, JSONObject> {
+        if (!batches) return 501 to JSONObject().put("code", "unsupported").put("message", "This server can’t do that yet.")
+        val begins = step == "begin-batch"
+        val asked = body.getJSONArray(if (begins) "files" else "uploads").let { all -> (0 until all.length()).map { all.getJSONObject(it) } }
+        if (asked.isEmpty() || asked.size > 50) return 400 to JSONObject().put("code", "invalid").put("message", "Send between 1 and 50 files at a time.")
+        fun opens(folder: String, audience: String) = com.hushos.core.uploadAudienceDigest(audiences[folder].orEmpty()) == audience
+        val results = asked.map { file ->
+            val id = file.getString(if (begins) "versionId" else "id")
+            fun refused(code: String, data: JSONObject = JSONObject()) = JSONObject().put("id", id).put("status", "refused").put("code", code).put("message", "No.").put("data", data)
+            refusesInBatch(id)?.let { return@map refused(it) }
+            val folder = nodes[if (begins) body.getString("parentId") else uploads[id]?.body?.getJSONObject("node")?.getString("parentId").orEmpty()]
+            val trashed = folder?.let { listOf(it) + above(it) }.orEmpty().any { it.trashedAt != null }
+            var again = false
+            val (status, answer) = if (begins) {
+                if (folder == null) return 404 to JSONObject().put("code", "not-found").put("message", "This item no longer exists.")
+                if (trashed) return@map refused("trashed")
+                if (!opens(folder.id, body.getString("audience"))) return@map refused("audience-changed", JSONObject().put("audience", JSONArray(audiences[folder.id].orEmpty())))
+                val before = uploads.entries.firstOrNull { it.value.body.getString("versionId") == id }?.key
+                if (before != null) ok(JSONObject().put("upload", JSONObject().put("id", before)).put("parts", JSONArray()))
+                else route("POST", "drive/uploads", emptyMap(), JSONObject(file.toString()).put("workspaceId", body.getString("workspaceId"))
+                    .put("node", JSONObject(file.getJSONObject("node").toString()).put("parentId", folder.id)), linkToken)!!
+                    .also { (status, begun) -> if (status == 200) batched += begun.getJSONObject("upload").getString("id") }
+            } else {
+                val upload = uploads[id]
+                if (upload != null) {
+                    val kept = JSONObject().put("keptUntil", "2099-01-01T00:00:00Z")
+                    if (folder == null) { uploads.remove(id); return@map refused("not-found") }
+                    if (upload.parts.size != file.getJSONArray("parts").length()) return@map refused("invalid")
+                    if (trashed) return@map refused("parent-trashed", kept)
+                    if (folder.keyEpoch != upload.body.getJSONObject("node").getLong("parentKeyEpoch")) {
+                        forNewKeys += id
+                        return@map refused("conflict", kept.put("conflicted", true))
+                    }
+                    if (!opens(folder.id, file.getString("audience"))) return@map refused("audience-changed", kept.put("audience", JSONArray(audiences[folder.id].orEmpty())))
+                }
+                batched -= id
+                again = id in completedUploads
+                route("POST", "drive/uploads/$id/complete", emptyMap(), file, linkToken)!!
+            }
+            if (status != 200) return@map refused(answer.optString("code").ifEmpty { "not-found" })
+            if (begins) answer.getJSONObject("upload").put("status", "open").put("versionId", id).put("nodeId", file.getJSONObject("node").getString("id")).put("chunkCount", file.getLong("chunkCount"))
+            answer.put("id", id).put("status", if (begins) "begun" else "completed").also { if (!begins) it.put("published", !again) }
+        }
+        return ok(JSONObject().put("results", JSONArray(results)))
+    }
+
+    /* The uploads whose folder changed its keys since they were begun: they take new ones, and nothing else. */
+    private val forNewKeys = HashSet<String>()
+
+    /* As packages/db attachUpload has it for a new file: the same version and object under a node of a new id, signed over that. */
+    private fun attachBatch(body: JSONObject): Pair<Int, JSONObject> {
+        val asked = body.getJSONArray("uploads").let { all -> (0 until all.length()).map(all::getJSONObject) }
+        if (asked.isEmpty() || asked.size > 50) return 400 to JSONObject().put("code", "invalid").put("message", "Send between 1 and 50 files at a time.")
+        return ok(JSONObject().put("results", JSONArray(asked.map { one ->
+            val id = one.getString("id")
+            fun refused(code: String) = JSONObject().put("id", id).put("status", "refused").put("code", code).put("message", "No.").put("data", JSONObject())
+            val again = id in completedUploads
+            fun completed(node: Node) = JSONObject().put("id", id).put("status", "completed").put("published", !again).put("node", node.json())
+            refusesInBatch(id)?.let { return@map refused(it) }
+            completedUploads[id]?.let { return@map completed(node(it)) }
+            val upload = uploads[id] ?: return@map refused("not-found")
+            if (id !in forNewKeys) return@map refused("conflict")
+            val attach = one.getJSONObject("attach")
+            val wire = attach.getJSONObject("node")
+            val folder = nodes[wire.getString("parentId")] ?: return@map refused("not-found")
+            if ((listOf(folder) + above(folder)).any { it.trashedAt != null }) return@map refused("parent-trashed")
+            if (folder.keyEpoch != wire.getLong("parentKeyEpoch")) return@map refused("stale")
+            if (com.hushos.core.uploadAudienceDigest(audiences[folder.id].orEmpty()) != one.getString("audience")) return@map refused("audience-changed")
+            val nodeId = wire.getString("id")
+            if (attach.getString("mode") != "sibling" || nodeId in nodes || nodeId == upload.body.getJSONObject("node").getString("id")) return@map refused("conflict")
+            val signer = com.hushos.core.signingPublicKey(me.keys.signingSeed)
+            val version = com.hushos.core.VersionStatement(upload.ws, nodeId, upload.body.getString("versionId"), upload.body.getString("objectId"), upload.body.getInt("contentSuite").toUInt())
+            if (!com.hushos.core.versionVerify(signer, version, base64urlDecode(attach.getString("contentKeyEnvelope")), base64urlDecode(attach.getString("versionSignature"))) ||
+                !com.hushos.core.metadataVerify(signer, MetadataStatement(upload.ws, nodeId, NodeKind.FILE, 1uL), base64urlDecode(wire.getString("metadataEnvelope")), base64urlDecode(wire.getString("metadataSignature"))))
+                return@map refused("bad-signature")
+            for (field in listOf("contentKeyEnvelope", "versionSignature")) upload.body.put(field, attach.getString(field))
+            // One that names no key leaves none on the version, whatever its begin said.
+            upload.body.remove("keyId")
+            if (attach.has("keyId")) upload.body.put("keyId", attach.getString("keyId"))
+            upload.body.put("node", JSONObject(wire.toString()).put("existing", false))
+            batched -= id
+            val parts = JSONArray((1..upload.parts.size).map { JSONObject().put("partNumber", it) })
+            val (status, answer) = route("POST", "drive/uploads/$id/complete", emptyMap(), JSONObject().put("parts", parts), null)!!
+            if (status == 200) completed(node(completedUploads.getValue(id))) else refused(answer.optString("code").ifEmpty { "not-found" })
+        })))
+    }
+
     private fun route(method: String, path: String, query: Map<String, String>, body: JSONObject, linkToken: String?): Pair<Int, JSONObject>? {
         val segments = path.trim('/').split("/")
         extraRoutes?.invoke(method, segments, query, body)?.let { return it }
@@ -988,6 +1121,8 @@ class FakeDrive : AutoCloseable {
         return when {
             // An account in no family (route 2), as the Files app's provider asks on every poll; FamilyFixture serves its own.
             get && at("groups") -> ok(JSONObject().put("groups", JSONArray()))
+            // A server with Photos switched off.
+            get && at("capabilities") -> ok(JSONObject())
             // The account's own routes (Auth.call).
             get && at("auth", "identity") -> ok(JSONObject().put("identity", Auth.json(me.envelope)))
             get && at("auth", "identity", "history") -> ok(JSONObject().put("identities", JSONArray(myEarlier.map { Auth.json(it) })))
@@ -1027,6 +1162,7 @@ class FakeDrive : AutoCloseable {
             get && at("auth", "contacts", "*", "succession") -> ok(JSONObject().put("links", succession))
             // The plain route, or a cleaned photo's, held to the version in its path: refused once another is current.
             post && (at("drive", "nodes", "*", "shares") || at("drive", "nodes", "*", "versions", "*", "shares")) -> {
+                beforeShare?.invoke(body)?.let { return it }
                 if (segments.size == 6 && node(segments[2]).version?.id != segments[4])
                     return 409 to JSONObject().put("code", "stale").put("message", "This file changed.").put("data", JSONObject().put("versionMoved", true))
                 if (!seen(node(segments[2]), body)) return 409 to JSONObject().put("code", "stale").put("message", "This item changed since you last saw it.")
@@ -1285,9 +1421,12 @@ class FakeDrive : AutoCloseable {
                 ok(JSONObject().put("upload", JSONObject().put("id", id).put("expiresAt", uploadExpiresAt().toString()))
                     .put("parts", JSONArray((1..count).map { JSONObject().put("partNumber", it).put("url", "$origin/store/parts/$id/$it") })))
             }
+            post && (at("drive", "uploads", "begin-batch") || at("drive", "uploads", "complete-batch")) -> uploadBatch(segments.last(), body, linkToken)
+            post && at("drive", "uploads", "attach-batch") -> attachBatch(body)
             get && at("drive", "uploads", "*", "parts") -> {
                 val from = query.getValue("from").toInt()
-                val last = minOf(uploads.getValue(segments[2]).body.getLong("chunkCount").toInt(), from + 63)
+                val upload = uploads[segments[2]] ?: return 404 to JSONObject().put("code", "not-found").put("message", "This upload no longer exists.")
+                val last = minOf(upload.body.getLong("chunkCount").toInt(), from + 63)
                 ok(JSONObject().put("parts", JSONArray((from..last).map { JSONObject().put("partNumber", it).put("url", "$origin/store/parts/${segments[2]}/$it") })))
             }
             // As packages/db/src/drive.ts abortUpload answers: open or aborted → 200, completed → 409, no row → 404.
@@ -1298,6 +1437,7 @@ class FakeDrive : AutoCloseable {
                 else -> 404 to JSONObject().put("message", "This upload no longer exists.")
             }
             post && at("drive", "uploads", "*", "complete") -> {
+                if (segments[2] in batched) return 409 to JSONObject().put("code", "invalid").put("message", "This upload can’t be finished this way.")
                 // A repeated complete is answered with the finished node, as the server does.
                 completedUploads[segments[2]]?.let { return ok(JSONObject().put("node", node(it).json())) }
                 val upload = uploads.remove(segments[2]) ?: return 404 to JSONObject().put("message", "This upload no longer exists.")
@@ -1312,12 +1452,14 @@ class FakeDrive : AutoCloseable {
                             .put("data", JSONObject().put("move", true))
                 }
                 val listed = body.getJSONArray("parts")
-                val bytes = ByteArrayOutputStream()
-                for (i in 0 until listed.length()) bytes.write(upload.parts.getValue(listed.getJSONObject(i).getInt("partNumber")))
+                val parts = (0 until listed.length()).map { upload.parts.getValue(listed.getJSONObject(it).getInt("partNumber")) }
+                // In one piece at once: a large video's would not fit in the tests' memory twice.
+                val bytes = ByteArray(parts.sumOf { it.size })
+                parts.fold(0) { at, part -> part.copyInto(bytes, at); at + part.size }
                 val objectId = b.getString("objectId")
-                objects[objectId] = bytes.toByteArray()
+                objects[objectId] = bytes
                 val version = Version(b.getString("versionId"), objectId, b.getString("contentKeyEnvelope"), b.getInt("contentSuite").toUInt(), b.getLong("chunkCount"),
-                    b.getString("contentNonce"), userId, b.getString("versionSignature")).also { it.stored = bytes.size() }
+                    b.getString("contentNonce"), userId, b.getString("versionSignature")).also { it.stored = bytes.size }
                 past?.let { if (b.has("keyId")) it.names[version.id] = b.getString("keyId") to n.getLong("keyEpoch") }
                 val node = if (n.getBoolean("existing")) {
                     val existing = node(n.getString("id"))
@@ -1514,17 +1656,23 @@ class FakeDrive : AutoCloseable {
                 if (send in loseRotationAnswers) return 500 to JSONObject().put("message", "The connection dropped")
                 ok(JSONObject().put("results", results))
             }
-            get && at("drive", "shares", "mine") -> ok(JSONObject().put("shares", JSONArray()).put("links", JSONArray(linked.map { id ->
+            get && ((listsPeople && at("drive", "shares", "given")) || at("drive", "shares", "mine")) -> ok(JSONObject().put("people", JSONArray()).put("shares", JSONArray()).put("links", JSONArray(linked.map { id ->
                 JSONObject().put("id", "link-$id").put("keyEpoch", 1).put("secretEnvelope", JSONObject.NULL).put("hasPassword", false).put("expiresAt", JSONObject.NULL)
                     .put("useCount", 0).put("lastUsedAt", JSONObject.NULL).put("createdAt", "2026-10-01T00:00:00Z").put("node", node(id).json())
             })))
-            get && at("drive", "shares") -> ok(JSONObject().put("shares", JSONArray(shares.map { share ->
-                JSONObject().put("id", share.id).put("workspaceId", node(share.node).workspaceId).put("role", shareRole).put("createdAt", "2026-10-01T00:00:00Z")
-                    .put("keyEpoch", share.keyEpoch).put("shareEnvelope", share.envelope)
-                    .put("prevShareEnvelope", share.before?.first ?: JSONObject.NULL).put("prevKeyEpoch", share.before?.second ?: JSONObject.NULL)
-                    .put("granter", (share.granter ?: grace).served.toJson().put("id", grace.id).put("name", "Grace").put("email", "grace@example.org"))
-                    .put("node", node(share.node).json())
-            })))
+            get && at("drive", "shares", "received") && listsPeople -> {
+                val people = LinkedHashMap<String, JSONObject>()
+                val rows = received().map { row ->
+                    val granter = row.remove("granter") as JSONObject
+                    people[granter.getString("id")] = granter
+                    row.put("granterId", granter.getString("id"))
+                }
+                ok(JSONObject().put("people", JSONArray(people.values.toList())).put("shares", JSONArray(rows)))
+            }
+            // A server from before those lists, as v1.0 to v1.16 answer a Drive route they don't have.
+            get && (at("drive", "shares", "given") || at("drive", "shares", "received")) ->
+                501 to JSONObject().put("message", "This server needs an update first.").put("code", "unsupported")
+            get && at("drive", "shares") -> ok(JSONObject().put("shares", JSONArray(received())))
 
             // A visitor's link routes (PublicApi): no session, the token in its header.
             get && at("drive", "links", "open") -> {

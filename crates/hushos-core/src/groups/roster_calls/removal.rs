@@ -680,14 +680,20 @@ impl AreaLedger {
     /// marked left, and every folder rotated with `rotations`, as
     /// [`AreaLedger::mark_left_body`] does when nobody's keys are new, so
     /// whoever stays gets the folders' new keys under the keys they have.
-    /// `rotations` is empty when `left` is.
+    ///
+    /// `continued` are those of `members` a manager let back in with Continue
+    /// (docs/optional-verification.md 3.3): one no signed link reaches gets an
+    /// entry made from this account's own contact pin of the served keys,
+    /// checked or first-seen, and every folder new keys. Managing the family
+    /// stays theirs only over a checked pin. `rotations` may be empty when
+    /// nobody is continued or left.
     ///
     /// This account's own new keys are signed for with the identity its entry
     /// names, opened from `history` (its envelopes before `identity`).
     /// [`RosterCall::NeedsCheck`] names whoever no link reaches, when nothing
     /// can be signed without them. [`crate::KEYS_UNCHANGED`] when there is
-    /// nothing to do. Afterwards each folded-in manager needs the family's key
-    /// again, unless the call carried a succession: [`AreaLedger::key_seals_body`].
+    /// nothing to do. The call carries the family's key for each manager whose
+    /// new keys it takes.
     /// Refused as [`AreaLedger::removal_body`].
     ///
     /// ```
@@ -697,7 +703,7 @@ impl AreaLedger {
     /// let me = OwnIdentities { user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(), identities: vec![] };
     /// let identity = identity_create(me.user_id.clone(), vec![7u8; 32], 1)?;
     /// let refused = ledger
-    ///     .new_keys_body(me, identity, vec![], "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), 5, vec![], vec![], vec![], 1, HashMap::new())
+    ///     .new_keys_body(me, identity, vec![], "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), 5, vec![], vec![], vec![], vec![], 1, HashMap::new())
     ///     .unwrap_err();
     /// assert_eq!(refused.to_string(), "Unlock your account first.");
     /// # Ok::<(), hushos_core::CoreError>(())
@@ -711,13 +717,15 @@ impl AreaLedger {
         group_id: String,
         expected_revision: u64,
         members: Vec<MemberKeys>,
+        continued: Vec<String>,
         left: Vec<String>,
         rotations: Vec<AreaRotation>,
         account_key_version: u64,
         kems: HashMap<String, String>,
     ) -> CoreResult<RosterCall> {
-        let left: Vec<String> = left.into_iter().map(|id| id.to_lowercase()).collect();
-        for id in left.iter().chain(members.iter().map(|member| &member.user_id)) {
+        let lower = |ids: Vec<String>| ids.into_iter().map(|id| id.to_lowercase()).collect::<Vec<_>>();
+        let (left, continued) = (lower(left), lower(continued));
+        for id in left.iter().chain(&continued).chain(members.iter().map(|member| &member.user_id)) {
             uuid(&id.to_lowercase(), "user id")?;
         }
         let account_key_version = account_key(account_key_version)?;
@@ -729,61 +737,9 @@ impl AreaLedger {
             caller,
             &group_id,
             expected_revision,
-            Change::NewKeys { members, history, left, rotations, account_key_version },
+            Change::NewKeys { members, history, continued, left, rotations, account_key_version },
             kems,
         )
-    }
-
-    /// The family's current key sealed again to managers under the keys the
-    /// committed list names for them (route 9's JSON body, the worker's
-    /// `groupReseal`), after [`AreaLedger::new_keys_body`] landed. `kems` are
-    /// their ML-KEM keys as served, each checked against its entry: whoever's
-    /// entry names other ones is left out, since the call that landed didn't
-    /// take theirs. None when nobody of `user_ids` is left to seal it to; this
-    /// account is left out too: its own device holds the key.
-    ///
-    /// ```
-    /// use hushos_core::*;
-    /// use std::collections::HashMap;
-    /// let ledger = AreaLedger::new();
-    /// let me = OwnIdentities { user_id: "00000001-abcd-4abc-8abc-abcdefabcdef".into(), identities: vec![] };
-    /// let identity = identity_create(me.user_id.clone(), vec![7u8; 32], 1)?;
-    /// let refused = ledger
-    ///     .key_seals_body(me, identity, "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a".into(), vec![], HashMap::new())
-    ///     .unwrap_err();
-    /// assert_eq!(refused.to_string(), "Unlock your account first.");
-    /// # Ok::<(), hushos_core::CoreError>(())
-    /// ```
-    pub fn key_seals_body(
-        &self,
-        me: OwnIdentities,
-        identity: IdentityEnvelope,
-        group_id: String,
-        user_ids: Vec<String>,
-        kems: HashMap<String, String>,
-    ) -> CoreResult<Option<String>> {
-        let Caller { me, keys, chain, seed, .. } = match self.caller(me, identity, &group_id, true)? {
-            Ok(caller) => caller,
-            Err(RosterCall::OpenKeyFirst) => return Err(input(NO_SEED)),
-            Err(_) => return Err(input(NO_CHAIN)),
-        };
-        let seed = seed.ok_or_else(|| input(NO_SEED))?;
-        let me_id = me.user_id.to_lowercase();
-        let ids: Vec<String> = user_ids.into_iter().map(|id| id.to_lowercase()).collect();
-        let mut seals = vec![];
-        for holder in chain.roster.members.iter().filter(|entry| {
-            entry.active_with(Some(GroupRole::Members))
-                && entry.user_id != me_id
-                && ids.contains(&entry.user_id)
-        }) {
-            let kem =
-                decode("kemPublicKey", kems.get(&holder.user_id).ok_or_else(|| input(KEYS_MISSING))?, None)?;
-            if member_recipient(holder, &kem).is_err() {
-                continue;
-            }
-            seals.push(key_seal_wire(&chain, &seed, holder, kem, &me_id, &keys)?);
-        }
-        Ok((!seals.is_empty()).then(|| json!({ "seals": seals }).to_string()))
     }
 
     /// One family folder's key replacement (route 24, Replace keys), the

@@ -359,6 +359,15 @@ pub fn identity_create_v3(
 
 /// The private keys of a version 3 identity, each proven to be the served
 /// public key's, once the keys statement holds.
+///
+/// ```
+/// use hushos_core::{identity_create_v3, identity_open_v3, random_bytes};
+/// let root = random_bytes(32)?;
+/// let keys = identity_open_v3("user-1".into(), root.clone(), identity_create_v3("user-1".into(), root, 1)?)?;
+/// assert_eq!((keys.identity_version, keys.ml_dsa_seed.len(), keys.kem_seed.len()), (3, 32, 64));
+/// # Ok::<(), hushos_core::CoreError>(())
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn identity_open_v3(
     user_id: String,
     account_key: Vec<u8>,

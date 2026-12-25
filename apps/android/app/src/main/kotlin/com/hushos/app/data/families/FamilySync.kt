@@ -1,5 +1,7 @@
 package com.hushos.app.data.families
 
+import com.hushos.app.data.drive.readInParts
+import com.hushos.app.data.drive.whole
 import com.hushos.app.data.account.AuthUnreachable
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.FamilyRootsSignal
@@ -203,7 +205,7 @@ sealed interface FamilyState {
 
 class FamilySync(
     internal val vault: Vault,
-    internal val api: GroupsApi = GroupsApi(vault.api.session),
+    internal val api: GroupsApi = GroupsApi(vault.api.session, vault.api.calls),
     records: FamilyRecords = FamilyRecords.of(vault.context),
     internal val now: () -> Instant = { Instant.now() },
     /*
@@ -1047,12 +1049,12 @@ class FamilySync(
         val writers = groupWriters(served, trust, pins, groupId)
         val lineNames = familyNames(groupId, pins)
         val checked = familyChecked(groupId)
-        return nodes.map { node ->
+        return nodes.readInParts { node ->
             var judged = listOf(judge(metadataRecord(node), FamilyRecordKind.METADATA, groupId, reader, writers))
             node.currentVersion?.takeIf { !node.isFolder }?.let { judged = judged + judge(versionRecord(node), FamilyRecordKind.VERSION, groupId, reader, writers) }
             if (!checked) judged = judged.map { FamilyLines.asFirstUse(it, groupId) }
             FamilyLines.verdict(judged, lineNames, groupId)
-        }
+        }.map { it ?: FamilyVerdict.unchecked }
     }
 
     /*
@@ -1256,7 +1258,9 @@ class FamilySync(
                 signature(origin.opt("signature")), bytes("keyEnvelope")), signature(raw.opt("signature")) ?: ByteArray(0))
         }
 
-        internal fun metadataRecord(node: NodeView): ServedRecord {
+        internal fun metadataRecord(served: NodeView): ServedRecord {
+            // Read back first, or refused (RowUnread): never judged as a record without an envelope or a signature.
+            val node = served.whole()
             val raw = runCatching { JSONObject(node.rawJson) }.getOrNull()
             return ServedRecord(
                 RecordStatement.Metadata(MetadataStatement(node.workspaceId, node.id, if (node.isFolder) NodeKind.FOLDER else NodeKind.FILE, node.metadataVersion)),
@@ -1265,7 +1269,8 @@ class FamilySync(
             )
         }
 
-        internal fun versionRecord(node: NodeView): ServedRecord {
+        internal fun versionRecord(served: NodeView): ServedRecord {
+            val node = served.whole()
             val version = node.currentVersion!!
             val raw = runCatching { JSONObject(node.rawJson).optJSONObject("currentVersion") }.getOrNull()
             return ServedRecord(

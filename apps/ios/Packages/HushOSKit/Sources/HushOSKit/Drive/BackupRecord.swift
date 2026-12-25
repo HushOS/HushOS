@@ -71,6 +71,8 @@ public struct BackupCheck: Sendable {
     public let question: BackupQuestion?
     /* Another device started the record again, once: its name, empty where the record has none. */
     public let restartedBy: String?
+    /* The folders this phone backs up to, as the same look saw them (`Vault.backupPlaces`). */
+    public let chosen: [BackupPlace]
 }
 
 public enum BackupSaved: Equatable, Sendable {
@@ -84,6 +86,12 @@ public enum BackupSaved: Equatable, Sendable {
 
 /* This phone can't say who can open a folder. Never taken for "nobody". */
 public struct BackupUntold: Error {}
+
+/* The server itself says that the backup folder isn't there (`folderGone`), or that it is in the Trash. */
+public struct BackupFolderAway: Error {
+    public let place: BackupPlace
+    public let why: BackupStop
+}
 
 /* A folder's sharing as it is now: the folder, everything above it, and who each of those is shared with. */
 struct FolderSharing: Sendable {

@@ -591,7 +591,7 @@ extension Vault {
     func writableKey(of item: Opened) async throws -> Data {
         try await requireGuardKept(item.node.workspaceId)
         guard let held = try areaLedger.writableNodeKey(workspaceId: item.node.workspaceId, nodeId: item.id) else {
-            throw DriveAPIError.server(500, "Open the containing folder first.")
+            throw notOpened("Open the containing folder first.")
         }
         guard held.epoch == item.node.keyEpoch else { throw DriveAPIError.stale(Self.changedSinceOpened) }
         return held.key
@@ -623,6 +623,19 @@ extension Vault {
     func lookAgain(_ folders: Set<String>, changedIn workspaceId: String) async throws {
         if isFamilyWorkspace(workspaceId) { try await outsideWriteTurn { await familyJudge?.recheck(workspaceId) } }
         for folder in folders { try await lookAgain(folder, in: workspaceId) }
+    }
+
+    /*
+     * `item` as its folder lists it now (one in no folder: as its own listing has it), opened from that, a family's once the
+     * family was checked again; nil when it isn't there, or doesn't open.
+     */
+    func listedNow(_ item: Opened) async throws -> Opened? {
+        let workspaceId = item.node.workspaceId
+        if isFamilyWorkspace(workspaceId) { try await outsideWriteTurn { await familyJudge?.recheck(workspaceId) } }
+        let found = try await openListing(of: item.node.parentId ?? item.id, in: workspaceId)
+        let served = item.node.parentId == nil ? found.folder : found.listing.children.first { $0.ref == item.ref }
+        guard let served, let held = trustedRow(item.ref), held.node == served else { return nil }
+        return held
     }
 
     /* A family folder listed afresh, so the ledger sees the envelopes the server serves now (a walk may have re-keyed it). */

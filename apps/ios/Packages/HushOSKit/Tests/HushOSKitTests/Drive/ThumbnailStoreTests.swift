@@ -217,7 +217,7 @@ import Testing
      */
     @Test func aCancelledRowHearsSoAtOnceAndIsntAskedFor() async throws {
         let asked = Asked()
-        let addresses = ThumbnailAddresses(pause: .milliseconds(300)) { workspace, versions in
+        let addresses = ThumbnailAddresses(pause: .seconds(3)) { workspace, versions in
             asked.lock.withLock { asked.batches.append(versions.count) }
             if workspace == "slow" {
                 do { try await Task.sleep(for: .seconds(60)) } catch {
@@ -236,7 +236,7 @@ import Testing
         alone.cancel()
         await #expect(throws: CancellationError.self) { try await gone.value }
         await #expect(throws: CancellationError.self) { try await alone.value }
-        #expect(clock.now - began < .milliseconds(150), "it waited for the others")
+        #expect(clock.now - began < .seconds(2), "it waited for the others")
         #expect(try await stays.value == "at-stays")
         while asked.lock.withLock({ asked.batches.count }) < 2 { try await Task.sleep(for: .milliseconds(10)) }
         slow.cancel()

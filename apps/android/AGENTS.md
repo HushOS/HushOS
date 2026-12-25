@@ -76,7 +76,7 @@ Toolchain on this Mac:
 
 Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folders.
 
-- `data/` by feature: `account` (sign-in, two-step, identity, settings marks), `vault`, `trust` (contacts, pins, the guard), `families`, `drive` (API, mirror, catalogue, links, offline), `transfers` (uploads, saves, file tools, archives), `photos` (which of the phone's photos still have to go up), `editor`, `platform` (app links, notifications, problems).
+- `data/` by feature: `account` (sign-in, two-step, identity, settings marks), `vault`, `trust` (contacts, pins, the guard), `families`, `drive` (API, mirror, catalogue, links, offline), `transfers` (uploads, saves, file tools, archives), `photos` (the photos' index, and which of the phone's photos still have to go up), `editor`, `platform` (app links, notifications, problems).
 - `ui/` by surface: `account`, `drive`, `sharing`, `viewers`, `families`; shared pieces (`Components`, `Theme`, `Adaptive`, `Screens`, `HushOSApp`) stay in `ui/`.
 - `TransferQueue.kt`, `FamilyWalkWork.kt`, `PushTokens.kt` and `TransferNotices.kt` stay in `data/` (package `com.hushos.app.data`): the manifest names `RetryReceiver` and `PushService` by class, and WorkManager stores its workers' class names on the phone, so moving them would drop queued work on update.
 - Tests mirror the packages under `app/src/test/kotlin/com/hushos/app/`.
@@ -90,6 +90,8 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 | `data/drive/KeptStore.kt`                                  | Kept files sealed on the disk                                                                         |
 | `data/drive/KeptReadable.kt`                               | What an earlier HushOS kept readable: opening it by its entry, and sealing it                         |
 | `data/photos/PhotoFinder.kt`, `data/photos/PhotoList.kt`   | Which photos still have to go up, and this phone's list of what it sent; nothing calls it yet         |
+| `data/vault/BackupUploads.kt`                              | Photos sent in batches, held to who may open the folder; nothing calls it yet                         |
+| `data/photos/BackupRun.kt`                                 | One run of photo backup to one folder, from the first look to the last photo; nothing starts it yet   |
 | `data/photos/PickedFolder.kt`                              | The photos in a folder picked with Android’s own picker, without a permission; nothing calls it yet   |
 | `data/drive/FamilyKeeps.kt`                                | Keep on this phone for family folders: the job, and what a folder's feed says of a kept copy          |
 | `data/drive/KeptRemovals.kt`                               | What must leave the phone of a family's kept copies, on disk until it has                             |
@@ -107,7 +109,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 | `ui/sharing/ContactsUi.kt`                                 | `ContactStepSheet`                                                                                    |
 | `ui/Adaptive.kt`                                           | Window-size frame decisions                                                                           |
 | `ui/viewers/MarkdownViewer.kt`                             | The in-app Markdown viewer                                                                            |
-| `ui/viewers/ImageViewer.kt`                                | The in-app viewer (images, PDFs, text, tables), paged with a swipe                                    |
+| `ui/viewers/ImageViewer.kt`                                | The in-app viewer (images, videos, PDFs, text, tables), paged with a swipe                            |
 | `ui/viewers/ReaderPage.kt`                                 | Text and tables to read: which files, and how their bytes show                                        |
 | `ui/families/Families.kt`, `ui/families/FamiliesModel.kt`  | Family screens and their model                                                                        |
 | `ui/account/SignupScreen.kt`                               | Creating an account in the app                                                                        |
@@ -231,7 +233,15 @@ The same four tabs as iOS: Home, Files, Shared and Settings.
 ### A version no longer served
 
 - A 426 (this version is below the server's minimum) is `Problems.OUTDATED`, from the drive, a family's read or what a write asked for first: Update and a button to Google Play, or to the releases on GitHub for a copy Play didn't install (`updatePage`; the keys differ). Never the session's end.
-- An upload that stopped for it keeps its file and its Retry.
+- Once the server itself says it serves this version no more (`AppUpdate`: asked without a session, kept with the session's encrypted preferences), `UpdateScreen` takes the tabs' place. Every menu then offers only what works on the phone (`FolderCapabilities.of(…, updateOwed)`).
+- An upload that stopped for it keeps its file and waits (`FailedTransfer.waits`): `TransferQueue.goOn` sends it once the version is served. By that mark, never by the row's words. One refused alone keeps its Retry.
+    - A job sent on from a row names it (`after:<row>`), and a queued copy has one row (`FailedTransfers.record`): however that job ends, its end is the copy's, and only the person sends it again (`passedOn`). One that broke off says nothing: where it was going is in the note beside its copy (`WaitingCopies.note`), or, for one 1.16.0 left without a note, said by the job it was sent on from. One cancelled whose copy is still here has a row to be removed (`cancelledHere`), never a sweep's new job.
+- A file for a folder in somebody else's drive, which no job can open, is kept in the queue the same way (`TransferQueue.hold`: its note names the drive, told when the pick is made) before the first of a pick is sent, whichever of its folders that is for, and the open app sends it (`sendHeld`). Whatever stops it, the app's end included, leaves it a row with Retry (`FailedTransfer.intoShare`): never a job, and only the person sends it again. Who holds one and goes says so (`leaveHeld`), for the screen that is open by then.
+    - It goes into the very folder noted, by drive and id, and over the file it replaces only while the folder still lists that at the noted version (`Vault.uploadKept`). Its reservations are under its own key, so a Retry asks what became of the last try before it sends anything.
+    - Whose folder files are added to is told once, as the picker, camera or scanner opens, by what its screen shows (`UploadPlace`, kept in `AddMenu` over the app's stop, one for each launcher, without the folder's name). `Pick.place` takes it through copying, the same-name questions and a picked folder's own folders, never looked up again by an id another drive may have too. The names a pick is compared with are that drive's folder's as well (`uploadPicked`). An answer with nothing noted goes nowhere: that is said, and a photo or a scan gets a row.
+    - The names of files still on their way are kept by the folder's id alone (`namesInto`): one waiting for another drive's folder of that id gets a new file a "(2)" it didn't need.
+    - What the queue holds for the own drive, and an edit's upload, name their drive as well (`TransferQueue.runUpload`'s `drive`).
+- The sign-out question counts what is nowhere else (`TransferQueue.unsent`), by what is on the disk. Sign out waits for the count; one that can't be read, a save's slot included, says files will be lost.
 - A key change refused for it stays owed, and is said until read at the stop and at the next start (`StopWords`, `KeysNeedUpdate`): `UPDATE_TO_FINISH`, since the app goes on otherwise. By the refusal, never by the item's name, which may not open here. Every other change owed is still asked.
 
 ### Items that don't open
@@ -428,9 +438,14 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 - Your twelve words is one `OwnWordsSheet`, drawn by `Main` while `DriveViewModel.showingOwnWords`.
     - It checks the served identity first (`Vault.currentOwnFingerprint`).
 
-### Image, PDF, text and table viewer
+### Image, video, PDF, text and table viewer
 
 - Images (`ImagesPdf.takes`: what ImageDecoder reads) and PDFs open in `ImageViewer` (`ui/viewers/ImageViewer.kt`), drawn by the app's root while `DriveState.viewing` is set (`DriveViewModel.showViewer`, asked at each place a file opens after `showArchive`). Anything else opens in another app.
+- A video is a page too, played by `VideoPlaying` (`ui/viewers/VideoPlayer.kt`): ExoPlayer without its own screen parts, over `SealedVideo` (`data/transfers`), which opens the sealed file a piece at a time in memory. Nothing opened is written.
+    - From the store it reads through `SealedParts`: each part fetched once and kept as it came, sealed, in a file that loses its name as it is made, so the system takes the room back with the page or the process. What the player asks for goes before what is fetched ahead, and the rest is fetched only while the page is on the screen. The core opens the parts over that file (`VersionReader.overFile`), so a changed byte ends the video. A 401 ends the session at once, also under a part nobody waits for yet (`refused`). Without the room a kept file leaves (`KeptReadable.SPARE_ROOM`) it isn't begun. Tests: `SealedVideoTest`.
+    - ExoPlayer reports no error where only the picture can't be decoded, and plays the sound over nothing: the tracks are looked at (`onTracksChanged`) and the page says it can't be played.
+    - When the controls stand and go is `VideoControls`, and where the picture is `VideoPlace` (`VideoControlsTest`). The picture lies behind the `Scaffold`, as large as the screen, so that a bar coming or going never moves it. `VideoHeld` keeps the player over a turn or an unfold, where it plays on, and ends it with the viewer. While the row is slid it is paused, and ends only where the row rests on another file (`VideoHere`): by its version and kind too, since a listing may say something else of the file on the screen. A video without an index can't be sought in: the scrubber and the 10 seconds are off, and a new surface gets the small picture until it plays on.
+    - Fingers zoom and pan it as a photo (`Modifier.zooms`), on the whole page and before what lies on it; `VideoZoom` is what they asked for, kept apart from the least it may be, which grows as the controls go. The surface keeps the video's own size and the system draws it larger. That modifier is there with no video too: a pointer node that comes or goes above a finger ends its gesture.
 - Text, code and tables (`Reader.takes`: what the editor opens, the web's text kinds, up to 8 MiB, less Markdown and SVG) are pages too: a CSV or TSV as `TableGrid` with editing off, where a tap on a cell shows its whole value.
     - A tapped file whose bytes aren't text, or a table past what the grid draws, goes to another app by itself, with no error first; one only swiped to says it can't be shown and offers Open in another app.
     - An earlier version, or a file behind a link, comes as a copy: `openWith` gives it to `MarkdownViewer`, which draws the same `ReaderShown`.
@@ -606,6 +621,25 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - a family's clear takes its rows out of `recents` and `latest` in the same update, and every Recent read publishes through `stillShown`, so a read begun before the clear never puts them back.
     - Tests: `AreaIndexTest`, `FamilyMirrorTest` (the store), `FamiliesModelRacesTest` (marks, removal), `FamiliesModelSessionTest` (ended session's 401).
 
+### The photos' index
+
+- `PhotoKeeper` (`data/photos/`) keeps this account's photos in step with the tree for Photos to draw from: the core's `PhotoIndex`, one for a space (docs/photos-design.md 4.2). The iPhone's twin is HushOSKit's `Photos/PhotoKeeper.swift`, the web's `packages/drive/src/photos.ts`. What a photo is, its order and its sections are the core's; never decide them here.
+- `PhotosHolder` (`ui/photos/`, held by `DriveViewModel`) starts it with a vault and stops it with it, and only where the server has Photos switched on (`/capabilities`, remembered in the mirror's documents for a start without a network). Switched off, nothing of it is kept.
+- The catalogue's rows tell it what changed (`NodeCache.onOwnRow`, `PhotoNews`), and it asks a few hundred at a time (`VaultPhotos.kt`). A folder that moved, was trashed or went is news of the whole tree, since no row below it changes; a folder read anew where it was is none.
+- A walk of the whole tree ends (`walkEnds`, which drops what it didn't name) only if the catalogue was whole and could answer all through it, asked again right before (`photoSpace`), and no row of it was away to be read again (`PhotoRows.away`). Otherwise it is walked again after a while, later each time. News is gone from the vault once it is taken: what fails on the way comes back as news of everything.
+- The catalogue says something of the photos only while it was built under the refusals there are now (`catalogueUnder`): another vault may hear the refusal while this one's stays ready. The index is of the drive the vault has open, never of the one its keeper began with.
+- It is kept sealed in the mirror's database (`photo_index`, in parts of 1 MB, since a cursor's window holds no larger row), at most every ten seconds and as the app leaves the screen: what was read before a walk ended counts too, since every start walks the whole tree again. One that can't be read just now is tried again, never replaced: only a missing one begins an empty index.
+- While a row the feed brought couldn't be read back (`rowsMissed`), the photos stand still (`photoSpace`): what that row was would count as gone. The sync that brings the last of them says "look through all of it". A value's envelopes are read back many at a time (`whole`), and one that can't be is asked for again, never handed over without its key: the core would hold it for damaged. It is passed over until then, since `due` names the newest first and the rest would wait behind it.
+- It goes with the rest of the drive's copy, and the folders it goes by (`photo-folders:`) with it: a wipe (`clear`), a refused drive (`forgetDrive`) and Photos switched off (`putPhotos`) delete them in the transaction that says so, and `keepPhotoIndex` and `keepPhotoFolders` write only while the drive wasn't refused since it was opened and Photos is on. Never keep any of it in a file beside: everything the mirror does would have to be done a second time.
+- Its look at the backup record (`Backup.folders`) notes nothing: that another device started the record again is said once, to whoever checks it.
+- Nothing is done with a photo on the index's word: an action asks the vault for the row (`Vault.photo`, by its id and the version drawn). It answers only for the vault's own workspace and while the drive stands, asked anew each time, those beside it (`Vault.livePhotos`) too. A photo that has another version by the tap is left alone: the page draws the newest in a moment. One that lands between the tap and the opening opens as the newest.
+- The page (`ui/photos/`) has its tab only where Photos is switched on (`PhotosHolder.on`, remembered with its server's address, past a sign-out); Settings moves behind the picture on Home then, so there are never six tabs.
+    - `PhotoGrid` is a `LazyColumn` of lines, not a grid: every line's height comes from the months alone (`PhotoPlaces`, tested), so the date's handle jumps ten years without laying out what lies between.
+    - Put the page back by the photos that were looked at (`stay`), never by its offset: photos come in above them. What comes in while a finger is down, the page moves or a photo is open over it waits.
+    - One drawing at a time: one under way is finished, then the newest is drawn. "No photos yet" waits until nothing is left to be read, except what can't be read just now.
+    - `PhotoAsks` (tested) decides which picture is fetched, how many at once and when one that failed is due again. `PhotoPictures` holds them decoded, about three screens of them, and never lets go of one on the screen or right beside it. It hears of low memory from `DriveViewModel`, never by a callback of its own.
+    - `DateHandle` stands at the edge from two screens on. TalkBack has it as a slider that goes a year.
+
 ### Feed cursors
 
 - The app, the provider and the transfer jobs share one mirror, but each `Vault` pulls the feed from its own `catalogueCursor`.
@@ -684,7 +718,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 ### What a share or link is of
 
 - A share or link names the item's change number (`changeSeq`) as the sheet showed it, in one's own files and in a family folder, and the server refuses another (409 `stale`).
-- `Vault.asShown` then lists the item again (a family checked first) and sends again, up to three times, only while its name and contents are still the ones shown; otherwise it is said.
+- `Vault.asShown` then lists the item again (a family checked first) and sends again, up to three times, only while it opens from that listing (`listedNow`), never from the row held before or one read anew since, with its name and contents still the ones shown; otherwise it is said. A share refused though nothing about the item moved looks the person up again and goes once more if their keys did, as one of those three tries (`unexplained`), never over an item that isn't as it was shown, or that the family no longer lets this account share.
 - The answer gives the number the grant left, which the next from the same sheet names (`OwnGrants`).
 - Test: `GrantSeenTest`.
 
@@ -820,7 +854,7 @@ Design: `docs/identity-pq-design.md`.
 - `commitment` is the core's `key_commitment`. Never use `fingerprint`, which every first-seen pin holds as `""`.
 - `granterKeysOf` opens suite 4 with the pinned Ed25519 key and the served ML-DSA key whose digest the pin holds.
 - A pin is written only over a contact whose keys statement holds (`Contact.upgraded`).
-- Shares are suite 4 (`SHARE_SUITE`).
+- Shares are suite 4 (`SHARE_SUITE`) between version 2 identities and suite 5 once either is version 3; the core picks the form (`shareSealTo`, `shareOpenWithAny`).
     - The re-seal pass seals anything older. It runs after this device's upgrade and after every words check.
 - The web test fixtures (`crates/hushos-core/fixtures/web.json`) are parsed with `Auth.identityEnvelope`, as the app parses served ones.
 
@@ -921,6 +955,9 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
     - A 409 "finishing", a 5xx or no answer leave the record.
 - Only `Reservations.settled` removes a record.
     - A failure, a key-change look, `endFamily`, a job's own removal, a cancel, a sweep and a process dying all leave it.
+- A backup photo whose bytes are all sent goes from the ledger to the photos' own list (`PhotoList.wait`, `photos_waiting`), written first. `settleAll` asks that list before it lets go of anything, and lets go of nothing where it can't be read. One that is let go of after all is first marked `left` on its row, so nothing finishes it from then on (`keptBackups`; what still has to be asked about is `leftBackups`), and is back in the ledger before it leaves that list (`dropBackup`).
+- Where this phone backs up to stands in its kept `backup:<user>` document alone, and `Backup.kept()` reads it from the disk each time: the app has several vaults, and one that remembered an old choice would write it back into the record. `choose` writes it in the same turn as the record (`WRITING`), and in the same write marks what waits for a folder that was taken out as `left` (`PhotoList.leave`). Each time a folder is taken out counts (`PhotoList.choice`): a run and its rows carry the number they began with, so nothing of theirs becomes a file once the folder is chosen again, also a row written only then.
+    - A row holds the photo's own key and name, sealed for this account (`waitingPhotoSeal`). One whose folder's keys changed is given new ones from that (`attach-batch`), as a new file of the same version and bytes, whose id is on the list before the server is asked.
 - AccountStore wipes the ledger only with the account (`Reservations.wipe`, under the ledger's lock).
     - The wipe moves the ledger's generation: a vault made before it adds nothing after.
     - So an upload still on its way at sign-out writes no record or landed row back.
@@ -1002,7 +1039,7 @@ Design: `docs/optional-verification.md` sections 2 and 6. Twin of iOS's `Vault+T
 - Remove location and camera details (docs/editing-design.md, "As built: cleaned share copies"): `ShareSheet` (`ui/sharing/LinksUi.kt`, `CleanOption`) offers it for what `ImageClean.plan` takes (JPEG, PNG, WebP; HEIC as JPEG, never replaced). A share or New link with it on runs `DriveViewModel.cleanForSharing` over `data/transfers/ImageClean.kt` (`VaultCleanDrive`: Convert's `ImageConvert.produce` with `ImageClean.cleaned`, then `SaveRun.file` for "<name> (cleaned).<ext>" or, after the dialog, `SaveRun.version` and every earlier version discarded).
     - Only the option switched off shares the photo as it is (`ImageClean.choice`, judged by the item as it is when pressed): one that can't be cleaned any more stops Share and New link with `cantWords`, and the option stays on to be switched off.
     - The copy's save run is retired as soon as its version is published and known (`Run.retire`: finished, never cancelled, which deletes by node id; one whose record stays is never shared). From then on only `Vault.removeCopy` takes it away: `DELETE /nodes/:id/while-only/:versionId`, refused once someone saved into it, has it, moved it or renamed it (it names the folder it was saved into and metadata version 1). Never the plain trash or delete, an older server included.
-    - `ImageClean.grant` decides by when the request goes out (`onSend`, past every gate in `DriveApi.write`): before it, a stop or a failure takes the copy away; after it, only the outcome counts (made, refused outright, or no definite answer: kept and said, `unsureWords`). `seeThrough` runs it in the view model's scope, so closing the sheet never loses the outcome of a request already out; `DriveViewModel.granting` says it as a notice then.
+    - `ImageClean.grant` decides by when the request goes out (`onSend`, past every gate in `DriveApi.write`): before it, a stop or a failure takes the copy away; after it, only the outcome counts (made, refused outright, or no definite answer: kept and said, `unsureWords`). Whatever stops or fails between a refusal and the next request carries the refusal as suppressed (`Vault.asShown`), so it stays refused. An account that turns out changed on the way goes to Review as before any share (`changedAccount`), and on from there with the account Review was about: by its pin, or with nobody pinned yet by the address only while it is still that account's (`Interrupted`, `addContact`); an original already replaced is what the next try shares, never replaced again. `seeThrough` runs it in the view model's scope, so closing the sheet never loses the outcome of a request already out; `DriveViewModel.granting` says it as a notice then.
     - Closing the sheet cancels the clean and the run while nothing is published.
     - Whether this person may still share is asked of the family afresh before anything is read, made, replaced or deleted (`Vault.requireShareableNow`, first in `ImageClean.make`), and again before a replacement's earlier versions are deleted: refused then, the cleaned version stays and nothing is deleted or shared.
     - Replace's question reads the item's place and every share and link on the way up when it is asked (`pathNow` through `whoHasNow`, then `alreadyOpenedBy`), in My files and family folders alike; each lookup stands on its own, and Replace and delete waits for the answer.

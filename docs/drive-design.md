@@ -571,6 +571,7 @@ drive_uploads
   expires_at      timestamptz
   status          'open' | 'completing' | 'conflicted' | 'completed' | 'aborted'
   audience        bytea null        32 bytes: who may open the folder, as its uploader agreed (batches)
+  begun_by        uuid null         who began it (batches), also once it ended, until their account is deleted; not a FK
   refused_for     text null         'audience' | 'parent-trashed' | 'held' | 'changed': why it is kept
   refused_at      timestamptz null  its first refusal: kept 72 hours from then
   completing_at   timestamptz null
@@ -1201,6 +1202,7 @@ A phone's backup finishes with nobody watching, so it sends its uploads through 
 - **Each names who the person agreed may open the folder** (`audienceDigest` in `packages/db/src/drive.ts`): a SHA-256 over the ids of the people it is shared with, its links and its family, for the folder and every one above it. Shares and links that ended, and links past their end date, don't count. A key change changes none of it.
 - The server works out the same as the upload begins and **again in the transaction that would publish it,** under the workspace's lock. Making a share or a link, moving a folder and moving a link's end date take that lock too, so none slips in between. When the two differ it answers `audience-changed` with who can open the folder now, and publishes nothing. Attach asks too, of the folder the file goes to.
 - A new version is also asked about its file's own shares and links.
+- **A file that landed and was deleted for good since** is `completed` with no node, to whoever began its upload and may still write in that drive (`hadLanded`). The phone may never have heard that it landed; told `not-found`, it would send again what somebody deleted on purpose. Anybody else is told `not-found`. The upload's row goes with the deleted item after 90 days, and it is `not-found` from then on.
 - Single uploads name nobody and are asked nothing. An upload begun with an audience is held to it on the single routes as well, and can't be attached there.
 
 **A refused one is kept, not released,** as `conflicted` with the reason, for whoever began it:
@@ -1218,7 +1220,7 @@ A phone's backup finishes with nobody watching, so it sends its uploads through 
 - What waits counts against whoever owns the folder's space, for all that time. So a person a manager has paused still takes up to 10 GiB of a family's storage (or one larger upload) until their time is up.
 - The expiry job leaves one alone until its time is up, also when the job itself was the one that found it refused.
 
-An upload begun in a batch may take 60 hours instead of 24. The store drops unfinished ones after 3 days, and ours must be over before that. One that is never finished holds its reservation for those 60 hours, two and a half times as long as a single one. A server from before these routes answers them with 501.
+An upload begun in a batch may take 60 hours instead of 24. A large file goes in several lots, so whenever whoever began it asks for more part addresses (`GET /uploads/:id/parts`), it has 60 hours again, but never past 7 days after it began. During a pause, or once they left, they get no more time. The answer says until when (`uploadExpiresAt`; an older server leaves it out and gives no more time). The store drops unfinished ones after 8 days, and ours must be over before that. One that is never finished holds its reservation until then: 60 hours, or up to 7 days if its sender keeps asking. A server from before these routes answers them with 501.
 
 #### Retries and purge
 
@@ -2084,11 +2086,11 @@ The store is the only copy of every file, and the ciphertext cannot be regenerat
 
 The worker is the first:
 
-- `drive.expire-uploads` aborts multipart uploads past their expiry, 24 hours or 60 for a batch's;
+- `drive.expire-uploads` aborts multipart uploads past their expiry, 24 hours, or 60 for a batch's, up to 7 days for one sent in lots;
 - `drive.purge` removes trash and superseded versions past 30 days;
 - `drive.delete-objects` drains the deletion queue with retries.
 
-The bucket's own lifecycle configuration is the second, for the cases where the worker is down or the database and the store disagree: abort incomplete multipart uploads after 3 days, and nothing else.
+The bucket's own lifecycle configuration is the second, for the cases where the worker is down or the database and the store disagree: abort incomplete multipart uploads after 8 days, and nothing else.
 
 No expiration rule ever deletes a completed object. Only the application does, through the queue, because the store cannot know what a row still references.
 

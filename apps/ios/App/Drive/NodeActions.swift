@@ -235,7 +235,7 @@ struct NodeMenu: View {
             if !item.isFolder && can.versions { Button("Versions", systemImage: "clock.arrow.circlepath") { action = .versions(item) } }
             if can.info { Button("Info", systemImage: "info.circle") { action = .info(item) } }
         }
-        if can.report || item.mayReportSent {
+        if can.reports(item) {
             Section { Button("Report", systemImage: "flag") { action = .report(item) } }
         }
         if list.trash {

@@ -28,6 +28,7 @@ import com.hushos.app.data.drive.sync
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.trust.SharedLoad
 import com.hushos.app.data.trust.TrustState
+import com.hushos.app.data.drive.whole
 import com.hushos.app.data.trust.providerSummary
 import java.io.File
 import java.io.FileNotFoundException
@@ -68,7 +69,9 @@ class HushOSDocumentsProvider : DocumentsProvider() {
      * new session after a password change or a key reset drops the one held here, so the
      * Files app never answers from an account (or a token) that is gone.
      */
-    private fun requireVault(): Vault {
+    private fun requireVault(): Vault = openVault().also(served::set)
+
+    private fun openVault(): Vault {
         val ctx = context ?: throw FileNotFoundException("no context")
         val session = Shared.session(ctx)
         // One whose session ended (the app's vault closed it: a sign-out, another sign-in) is replaced, never answered from.
@@ -86,6 +89,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             // The tree on the phone first: listings answer from it, and without a network they still answer.
             runCatching { created.buildCatalogue() }
             trustLoad.reset(created)
+            // Whoever ends its session: the vault and its families, with their names, don't stay until Files asks for something.
+            created.whenEnded { background.execute { dropVault(created) } }
             // Its own area ledger, filled by its own family sync: one per session, never the app's.
             families = ProviderFamilies(created)
             vault = created
@@ -93,12 +98,16 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         }
     }
 
-    /* The session is gone: the vault goes, and nothing loaded for it lands. */
-    private fun dropVault() = synchronized(vaultLock) {
+    /* The session of `from` is gone: it goes, and nothing loaded for it lands. By now the next session's may be here, which stays. */
+    private fun dropVault(from: Vault?) = synchronized(vaultLock) {
+        if (from == null || vault !== from) return@synchronized
         vault = null
         families = null
         trustLoad.reset(null) { trust = TrustState.Loading }
     }
+
+    /* The vault the request on this thread asked last, whose session it is that a refusal speaks of. */
+    private val served = ThreadLocal<Vault?>()
 
     /*
      * The picker starts this for a result, in its own task, so no FLAG_ACTIVITY_NEW_TASK (a new task answers
@@ -116,8 +125,12 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     private fun <T> guarded(block: () -> T): T = try {
         block()
     } catch (e: NotAuthenticated) {
-        dropVault()
+        dropVault(served.get())
         throw authenticationRequired()
+    } catch (e: com.hushos.app.data.vault.SessionEnded) {
+        // It ended under this request: never an answer, and the next one opens the session signed in then.
+        dropVault(served.get())
+        throw if (Shared.session(context!!) == null) authenticationRequired() else FileNotFoundException(e.message)
     } catch (e: AuthenticationRequiredException) {
         throw e
     } catch (e: FileNotFoundException) {
@@ -126,6 +139,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         // The message can carry a decrypted name or path: only the exception's type goes to the log.
         android.util.Log.w("HushOSFiles", "provider request failed: ${e.javaClass.name}")
         throw FileNotFoundException(e.message ?: e.toString())
+    } finally {
+        served.remove()
     }
 
     /* Whom this account trusts, for the rows' Unverified label, and when it was last asked. */
@@ -154,7 +169,10 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         return current.after(result)
     }
 
-    private fun summaryOf(item: Opened, trust: TrustState): String? = providerSummary(item.node, trust)
+    /* Each row's label, their envelopes read back in one go; one that couldn't be says that it couldn't be checked. */
+    private fun addRows(cursor: MatrixCursor, items: List<Opened>, vault: Vault, trust: TrustState = trustFor(vault)) = items.chunked(500).forEach { part ->
+        part.zip(part.map { it.node }.whole()) { item, whole -> addRow(cursor, item, vault, providerSummary(whole ?: item.node, trust)) }
+    }
 
     private val rootColumns = arrayOf(Root.COLUMN_ROOT_ID, Root.COLUMN_FLAGS, Root.COLUMN_ICON, Root.COLUMN_TITLE, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_SUMMARY)
     private val documentColumns = arrayOf(
@@ -204,7 +222,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         if (!familyLoadQueued.compareAndSet(false, true)) return
         val load = Runnable {
             try {
-                runCatching { requireVault(); families?.load() }
+                runCatching { openVault(); families?.load() }
             } finally {
                 familyLoadQueued.set(false)
             }
@@ -237,7 +255,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.lowercase()) ?: "application/octet-stream"
     }
 
-    private fun addRow(cursor: MatrixCursor, item: Opened, vault: Vault, trust: TrustState = trustFor(vault)) {
+    private fun addRow(cursor: MatrixCursor, item: Opened, vault: Vault, summary: String?) {
         var flags = Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME or Document.FLAG_SUPPORTS_MOVE
         if (item.isFolder) flags = flags or Document.FLAG_DIR_SUPPORTS_CREATE
         else {
@@ -254,7 +272,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             .add(Document.COLUMN_FLAGS, flags)
             .add(Document.COLUMN_SIZE, pending?.first ?: item.size)
             // The same verdict the app's rows show, so a planted file is not passed off as clean in a picker.
-            .add(Document.COLUMN_SUMMARY, if (item.id == vault.rootId) null else summaryOf(item, trust))
+            .add(Document.COLUMN_SUMMARY, if (item.id == vault.rootId) null else summary)
     }
 
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor = guarded {
@@ -272,7 +290,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         }
         val id = nodeId(documentId, vault)
         val item = if (id == vault.rootId) { vault.listChildren(id); vault.item(id)!! } else vault.resolve(id)
-        addRow(cursor, item, vault)
+        addRows(cursor, listOf(item), vault)
         cursor
     }
 
@@ -289,7 +307,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             return@guarded cursor
         }
         val trust = trustFor(vault)
-        for (child in vault.listChildren(nodeId(parentDocumentId, vault))) addRow(cursor, child, vault, trust)
+        addRows(cursor, vault.listChildren(nodeId(parentDocumentId, vault)), vault, trust)
         cursor.setNotificationUri(context!!.contentResolver, DocumentsContract.buildChildDocumentsUri(authority, parentDocumentId))
         listedAt = android.os.SystemClock.elapsedRealtime()
         pulls.request(parentDocumentId)
@@ -382,7 +400,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         val trust = trustFor(vault)
         // Files only: DocumentsUI's Recent drops folders from what a provider returns (its RecentsLoader
         // rejects the directory type), so a folder standing in for what it holds would hide its files.
-        for (item in vault.recents(64) { !it.isFolder }.rows) addRow(cursor, item, vault, trust)
+        addRows(cursor, vault.recents(64) { !it.isFolder }.rows, vault, trust)
         cursor
     }
 

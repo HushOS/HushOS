@@ -146,8 +146,7 @@ public struct GrantUnknown: WordedError {
 
 public struct CheckedGrantee: Sendable {
     let contact: Contact
-    let publicKey: Data
-    let kem: Data
+    let keys: SealTo
     public let trustChanged: Bool
 }
 struct ShareCreated: Codable, Sendable {
@@ -382,7 +381,7 @@ extension Vault {
     /*
      * Shares an item with a contact: the served keys must be the ones the pin (verified or
      * first-seen) holds and agree with this phone's guard (`trustGrantee`), then the node key is
-     * sealed to them in suite 4, signed with both of this identity's signing keys, and the share
+     * sealed to them, signed with both of this identity's signing keys, and the share
      * joins the ledger. A changed account throws `AccountChangedError`: nothing is shared.
      */
     @discardableResult
@@ -406,13 +405,17 @@ extension Vault {
      */
     public func checkGrantee(_ pin: ContactPin, for item: Opened) async throws -> CheckedGrantee {
         try await requireMayShare(item)
-        let contact = try await Auth.lookupContact(email: pin.email, as: session)
-        guard contact.userId.lowercased() == pin.userId.lowercased() else { throw ContactError.changed }
+        return try await checked(pin.userId, email: pin.email)
+    }
+
+    private func checked(_ userId: String, email: String) async throws -> CheckedGrantee {
+        let contact = try await Auth.lookupContact(email: email, as: session)
+        guard contact.userId.lowercased() == userId.lowercased() else { throw ContactError.changed }
         // Every guard write and settings save forgets the signers (moves this generation): one during the check (a legacy
         // pin made first-seen, a succession followed, a first guard entry) is a change in trust the caller refreshes for.
         let generation = signersGeneration
         let sealing = try await trustGrantee(contact, follow: true)
-        return CheckedGrantee(contact: contact, publicKey: sealing.publicKey, kem: sealing.kem, trustChanged: signersGeneration != generation)
+        return CheckedGrantee(contact: contact, keys: sealing, trustChanged: signersGeneration != generation)
     }
 
     /*
@@ -421,10 +424,21 @@ extension Vault {
      * before refuses it outright. A share the server made whose note in the ledger then failed throws GrantUnrecorded
      * with the share: it was made. In a family folder the share carries a record its maker signs, as the family's setting
      * allows them, and joins the folder's list of shares, never this account's ledger (docs/family-sharing-design.md 2, 3).
+     * Refused as out of date over an item that is as it was shown, it may be the person's keys that moved, by an upgrade just
+     * now: they are looked up and checked again, and it goes again if they did (`asShown`).
      */
     @discardableResult
     public func share(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws -> SharedWith {
-        try await asShown(item) { item in
+        var to = grantee
+        return try await asShown(item, unexplained: {
+            // As the family stands now: nobody is looked up for a share it no longer allows.
+            try await requireMayShare(item)
+            let now = try await checked(to.contact.userId, email: to.contact.email)
+            let moved = now.keys.kemPublicKey != to.keys.kemPublicKey
+            to = CheckedGrantee(contact: now.contact, keys: now.keys, trustChanged: to.trustChanged || now.trustChanged)
+            return moved
+        }) { item in
+            let grantee = to
             if isFamilyWorkspace(item.node.workspaceId) { return try await shareInFamily(item, to: grantee, role: role, expectedVersionId: expectedVersionId) }
             // The own drive's key, taken in the write's turn: never from rows half opened, or from this device's copy alone.
             return try await inWriteTurn { try await shareOwn(item, to: grantee, role: role, expectedVersionId: expectedVersionId) }
@@ -432,20 +446,37 @@ extension Vault {
     }
 
     /*
-     * A share or a link of `item` as it was shown. The server refuses one that names a row it has moved past (`changeSeq`).
-     * The item is then listed again, and sent again only while its name and contents are still the ones shown: someone else
-     * sharing it, or a key change, moves the number too. A refusal that listing it again doesn't explain is the answer.
+     * A share as a sheet makes it: one made whose note in the ledger failed comes back too, with what to say of it. `trustChanged`
+     * is the share's own answer, never the check's before it: a look at the person's keys on the way may have moved trust.
      */
-    func asShown<T>(_ item: Opened, _ send: (Opened) async throws -> T) async throws -> T {
+    public func shareSaying(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws
+        -> (trustChanged: Bool, unrecorded: String?) {
+        do {
+            return (try await share(item, to: grantee, role: role, expectedVersionId: expectedVersionId).trustChanged, nil)
+        } catch let made as GrantUnrecorded<SharedWith> {
+            return (made.granted.trustChanged, made.errorDescription)
+        }
+    }
+
+    /*
+     * A share or a link of `item` as it was shown. The server refuses one that names a row it has moved past (`changeSeq`).
+     * The item is then listed again, and sent again only while it opens from that listing, never from the row held before (it
+     * may have left the folder since), with its name and contents still the ones shown: someone else sharing it, or a key
+     * change, moves the number too. A refusal that listing it again doesn't explain is the answer, unless `unexplained` (never
+     * asked about an item that isn't as it was shown) finds what else to send, which counts as one of the three.
+     */
+    func asShown<T>(_ item: Opened, unexplained: () async throws -> Bool = { false }, _ send: (Opened) async throws -> T) async throws -> T {
         var now = item
         var again = 3
         while true {
             do { return try await send(now) } catch let refused as DriveAPIError {
                 guard case .stale = refused, again > 0 else { throw refused }
                 again -= 1
-                try await lookAgain([item.node.parentId ?? item.id], changedIn: item.node.workspaceId)
-                guard let found = trustedRow(item.ref), found.name == item.name, found.node.currentVersion?.id == item.node.currentVersion?.id,
-                      found.node.changeSeq != now.node.changeSeq || found.node.keyEpoch != now.node.keyEpoch else { throw refused }
+                guard let found = try await listedNow(item), found.name == item.name, found.node.currentVersion?.id == item.node.currentVersion?.id
+                else { throw refused }
+                if found.node.changeSeq == now.node.changeSeq, found.node.keyEpoch == now.node.keyEpoch {
+                    guard try await unexplained() else { throw refused }
+                }
                 now = found
             }
         }
@@ -468,11 +499,11 @@ extension Vault {
 
     private func shareOwn(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws -> SharedWith {
         try refuseFamilyWrite(item.node.workspaceId)
-        guard let nodeKey = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
+        guard let nodeKey = nodeKey(of: item) else { throw notOpened() }
         let contact = grantee.contact
         let keys = try await identityKeys()
         let ctx = ShareContext(workspaceId: item.node.workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, granteeUserId: contact.userId, granterUserId: session.userId)
-        let envelope = try shareSeal(ctx: ctx, nodeKey: nodeKey, granter: keys, granteePublicKey: grantee.publicKey, granteeKemPublicKey: grantee.kem)
+        let envelope = try shareSealTo(ctx: ctx, nodeKey: nodeKey, granter: keys, grantee: grantee.keys)
         let body: [String: Any] = [
             "workspaceId": item.node.workspaceId, "granteeUserId": contact.userId, "role": role, "keyEpoch": item.node.keyEpoch,
             "shareEnvelope": base64urlEncode(bytes: envelope),
@@ -512,11 +543,11 @@ extension Vault {
             let nodeKey = try await writableKey(of: item)
             let record = try areaLedger.familyShareRecord(
                 workspaceId: workspaceId, nodeId: item.id,
-                grantee: .user(userId: contact.userId.lowercased(), encryptionPublicKey: grantee.publicKey, kemPublicKey: grantee.kem),
+                grantee: .user(userId: contact.userId.lowercased(), encryptionPublicKey: grantee.keys.encryptionPublicKey, kemPublicKey: grantee.keys.kemPublicKey),
                 role: role == "editor" ? .editor : .viewer, granter: keys
             )
             let ctx = ShareContext(workspaceId: workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, granteeUserId: contact.userId, granterUserId: session.userId)
-            let envelope = try shareSeal(ctx: ctx, nodeKey: nodeKey, granter: keys, granteePublicKey: grantee.publicKey, granteeKemPublicKey: grantee.kem)
+            let envelope = try shareSealTo(ctx: ctx, nodeKey: nodeKey, granter: keys, grantee: grantee.keys)
             try await sendingIntoFamily(workspaceId)
             // The last moment a stop can still mean nothing was granted, as in My files.
             try Task.checkCancellation()
@@ -534,7 +565,12 @@ extension Vault {
             return (share, record)
         }
         // A role change replaces the pair's entry on the list in the same edit (FamilySharesList.granting).
-        try await listMade(record, in: workspaceId, nodeId: item.id, grantee: contact.userId)
+        do {
+            try await listMade(record, in: workspaceId, nodeId: item.id, grantee: contact.userId)
+        } catch var unlisted as FamilySharesUnlisted {
+            unlisted.trustChanged = grantee.trustChanged
+            throw unlisted
+        }
         return SharedWith(share: share, trustChanged: grantee.trustChanged)
     }
 
@@ -614,6 +650,8 @@ struct SharedByMeResponse: Codable, Sendable {
         let node: NodeView
         /* The grantee's identity as served now: what a re-seal is checked against the pin with. */
         var granteeIdentity: ServedIdentity? = nil
+        /* Of a suite that opens for nobody any more (1 to 3): sealed again on sight. */
+        var retired: Bool { suite.map { $0 < 4 } ?? true }
     }
     struct Link: Codable, Sendable {
         let id: String
@@ -631,6 +669,46 @@ struct SharedByMeResponse: Codable, Sendable {
     let links: [Link]
 }
 
+/* GET /shares/given: what `GET /shares/mine` lists, with its people beside the rows. */
+struct SharesGiven: Decodable, Sendable {
+    struct Row: Decodable, Sendable {
+        let id: String
+        let role: String
+        let keyEpoch: UInt64
+        let createdAt: String
+        let suite: Int?
+        let granteeId: String
+        let node: NodeView
+    }
+    let shares: [Row]
+    let links: [SharedByMeResponse.Link]
+    let people: [SharedWithMeView.Granter]
+
+    func response() throws -> SharedByMeResponse {
+        let people = SharePeople(people)
+        return SharedByMeResponse(shares: try shares.map { row in
+            let person = try people[row.granteeId]
+            return .init(id: row.id, role: row.role, keyEpoch: row.keyEpoch, createdAt: row.createdAt, suite: row.suite,
+                         grantee: .init(id: person.id, name: person.name, email: person.email), node: row.node,
+                         granteeIdentity: ServedIdentity(keyVersion: person.keyVersion, identityVersion: person.identityVersion,
+                                                         encryptionPublicKey: person.encryptionPublicKey, signingPublicKey: person.signingPublicKey ?? "",
+                                                         mlDsaPublicKey: person.mlDsaPublicKey, kemPublicKey: person.kemPublicKey,
+                                                         keysSignature: person.keysSignature, upgrade: person.upgrade))
+        }, links: links)
+    }
+}
+
+extension DriveAPI {
+    func sharedByMe() async throws -> SharedByMeResponse {
+        do {
+            return try await performPublic(try requestPublic("/shares/given"), as: SharesGiven.self, certain: true).response()
+        } catch DriveAPIError.server(501, _) {
+            // Its own `unsupported`: a server from before that list, where nobody has upgraded their keys.
+            return try await performPublic(try requestPublic("/shares/mine"), as: SharedByMeResponse.self)
+        }
+    }
+}
+
 extension Vault {
     /* Opens a node of this workspace by listing the folder it sits in, which opens the whole chain above. */
     func openAnywhere(_ node: NodeView) async -> Opened? {
@@ -646,7 +724,7 @@ extension Vault {
 
     /* Everything this account shared out: to people, and by link. */
     public func sharedByMe() async throws -> [SharedByMe] {
-        let reply = try await api.performPublic(try api.requestPublic("/shares/mine"), as: SharedByMeResponse.self)
+        let reply = try await api.sharedByMe()
         var rows: [SharedByMe] = []
         for share in reply.shares {
             let item = await openAnywhere(share.node)
@@ -677,12 +755,12 @@ public struct SharingIndex: Sendable {
 
 extension Vault {
     /*
-     * GET /shares/mine. The sharing listing always asks afresh (it is asked again right after a change and must show it), and By me (`sharedByMe`) does too;
+     * GET /shares/given. The sharing listing always asks afresh (it is asked again right after a change and must show it), and By me (`sharedByMe`) does too;
      * the upgrade pass `join`s a request already on its way instead of sending its own.
      */
     func sharedByMeAnswer(join: Bool = false) async throws -> SharedByMeResponse {
         if join, let sharedByMeRequest { return try await sharedByMeRequest.value }
-        let task = Task { [api] in try await api.performPublic(try api.requestPublic("/shares/mine"), as: SharedByMeResponse.self) }
+        let task = Task { [api] in try await api.sharedByMe() }
         sharedByMeRequest = task
         defer { if sharedByMeRequest == task { sharedByMeRequest = nil } }
         return try await task.value

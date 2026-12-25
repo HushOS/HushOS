@@ -10,6 +10,7 @@ import com.hushos.core.FileHistory
 import com.hushos.core.FileHistoryBefore
 import com.hushos.core.IdentityKeys
 import com.hushos.core.KeptKeys
+import com.hushos.core.NodeKind
 import com.hushos.core.PastKeyClosed
 import com.hushos.core.PastKeyEntry
 import com.hushos.core.PastKeyRing
@@ -85,7 +86,7 @@ internal class OwnPast(private val workspaceId: String, private val target: ULon
      */
     fun ring(entry: RotationWorkNode, history: FileHistory, old: ByteArray?, fresh: ByteArray, kept: List<KeptKeys>): PastKeyRing? {
         val keys = trust.keysFor(trust.userId) ?: return null
-        val change = PastKeysChange(workspaceId, entry.node.id, entry.node.keyEpoch, target, history, old, fresh, kept)
+        val change = PastKeysChange(workspaceId, entry.node.id, if (entry.node.isFolder) NodeKind.FOLDER else NodeKind.FILE, entry.node.keyEpoch, target, history, old, fresh, kept)
         return try { rotatePastKeys(change, RecordReader(trust.userId.lowercase(), keys), walker) } catch (_: CoreException) { null }
     }
 }

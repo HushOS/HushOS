@@ -31,10 +31,10 @@ struct SignInView: View {
             form
                 // No bar here: the gear is all it would hold, and it stands beside the mark. The pages pushed from here have theirs.
                 .toolbarVisibility(.hidden, for: .navigationBar)
-                .navigationDestination(isPresented: $showingServer) { SelfHostingView() }
+                .navigationDestination(isPresented: $showingServer) { SelfHostingView().environment(model) }
                 // The account's second step, after the password: on this stack, so Back is "start again".
                 .navigationDestination(isPresented: Binding(get: { model.pendingStep != nil }, set: { if !$0 { model.cancelStep(model.stepNotice) } })) {
-                    if let pending = model.pendingStep { SignInStepView(pending: pending).id(pending.challenge.token) }
+                    if let pending = model.pendingStep { SignInStepView(pending: pending).environment(model).id(pending.challenge.token) }
                 }
         }
         // Back from a step: the password is asked for again (nothing of the old one is kept), with why if the step ended.
@@ -94,12 +94,18 @@ struct SignInView: View {
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Image(systemName: "exclamationmark.circle").font(Theme.Text.callout.weight(.semibold))
                             Text(formError).font(Theme.Text.callout).frame(maxWidth: .infinity, alignment: .leading)
+                            // The server's words to a version it no longer serves are the app's own (AppUpdate).
+                            if formError == AppUpdate.words {
+                                Button("Update") { openURL(AppUpdate.page) }
+                                    .font(.body.weight(.semibold)).foregroundStyle(Alpine.primary).buttonStyle(.plain)
+                                    .frame(minHeight: Theme.control).padding(.vertical, -Alpine.Space.s3)
+                            }
                         }
                         .foregroundStyle(Alpine.danger)
                         .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s3)
                         .background(Alpine.dangerSoft, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                         .highContrastEdge(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .accessibilityElement(children: .combine)
+                        .accessibilityElement(children: .contain)
                     }
 
                     VStack(alignment: .leading, spacing: Alpine.Space.s2) {

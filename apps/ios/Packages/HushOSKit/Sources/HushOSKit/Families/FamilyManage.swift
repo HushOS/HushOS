@@ -68,9 +68,9 @@ struct StageRefused: Error { let words: String }
 public enum ManageWords {
     public static let keptOnDevice = "Kept on this device."
     public static let keysUnread = "HushOS couldn’t load everyone’s keys. Try again."
-    /* Someone whose keys were made anew: only a manager's Continue, on the web, takes them back in. */
+    /* Someone whose keys were made anew: only a manager's Continue takes them back in, before anything that needs their keys. */
     static func accountChanged(_ first: String?) -> String {
-        "\(first.map { "\($0)’s" } ?? "Someone’s") account changed. Open the family on the web to let them back in."
+        "\(first.map { "\($0)’s" } ?? "Someone’s") account changed. Press Continue first, then try again."
     }
     public static let noSeal = "Another manager needs to open the family first. Try again later."
     public static let grantsDue = "A folder isn’t ready for everyone yet. Try again in a moment."
@@ -97,6 +97,8 @@ public enum ManageWords {
     static let unchanged = "That doesn’t change their roles."
     /* The same for members' new keys: the list names everyone's already. */
     static let keysUnchanged = "Everyone’s keys are up to date."
+    /* A member whose pin is missing, or isn't of the keys HushOS serves (NOT_CHECKED, NOT_THE_PINNED_KEYS). */
+    static let pinRefused = ["Check their words first.", "These are not the keys whose words were checked."]
     static let organizerFirst = "Make someone else the organizer first."
     /* The roles the admission would give aren't what Let them in showed: nothing was sent. */
     public static func invitationChanged(_ first: String?) -> String {
@@ -964,6 +966,13 @@ extension FamilySync {
         identities.compactMapValues { $0.identity?.kemPublicKey }
     }
 
+    /* A 401 the sync met is the lost session, thrown: never a refusal said on the page. */
+    func lostSession(_ state: FamilyState?) throws {
+        guard case .failed? = state, let ended = endedBy else { return }
+        if case DriveAPIError.notAuthenticated = ended { throw ended }
+        if case AuthError.sessionEnded = ended { throw ended }
+    }
+
     /* `stageCall` for a build that needs more of the members than those keys: the one answer of route 6 this call is made from. */
     func stageOver(_ summary: GroupSummary, operation: RoleOperation? = nil, check: ((StagedCall) throws -> Void)? = nil,
                    kept: (() throws -> Void)? = nil,
@@ -985,11 +994,7 @@ extension FamilySync {
         var openedKey = false
         for _ in 0 ..< 4 {
             let state = await syncInTurn(groupId)
-            // A 401 the sync met is the lost session, never a refusal said on the row.
-            if case .failed? = state, let ended = endedBy {
-                if case DriveAPIError.notAuthenticated = ended { throw ended }
-                if case AuthError.sessionEnded = ended { throw ended }
-            }
+            try lostSession(state)
             guard case .accepted(let view)? = state else {
                 switch state {
                 case .wiped?: return .wiped

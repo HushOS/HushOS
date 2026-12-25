@@ -14,20 +14,25 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,19 +44,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.retain.retain
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.background
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
@@ -61,6 +75,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -70,9 +85,11 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.hushos.app.data.drive.ItemKind
 import com.hushos.app.data.vault.sentBy
 import com.hushos.app.data.transfers.ArchiveWords
 import com.hushos.app.data.transfers.ImagesPdf
+import com.hushos.app.data.photos.PhotoRowNow
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
@@ -81,24 +98,26 @@ import com.hushos.app.ui.OfflineCapsule
 import com.hushos.app.ui.drive.DriveState
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.ItemActions
+import com.hushos.app.ui.drive.OPEN_ELSEWHERE
 import com.hushos.app.ui.drive.SendCopy
 import com.hushos.app.ui.drive.capabilitiesOf
-import com.hushos.app.ui.drive.OPEN_ELSEWHERE
 import com.hushos.app.ui.drive.editsAsImage
 import com.hushos.app.ui.drive.editsAsText
 import com.hushos.app.ui.drive.mimeOf
 import com.hushos.app.ui.drive.receivedVia
 import com.hushos.app.ui.drive.sheetLine
+import com.hushos.app.ui.openElsewhere
 import com.hushos.app.ui.sharing.FamilyWho
 import com.hushos.app.ui.sharing.WHO_INCOMPLETE
 import com.hushos.app.ui.sharing.familyWho
 import com.hushos.app.ui.sharing.whoCanOpen
 import com.hushos.app.ui.SecondButton
 import com.hushos.tokens.AlpineSpace
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.cancellation.CancellationException
 
 /*
  * Images, PDFs, text and tables to read open in the app, a page each, swiped between in the order the list they
@@ -120,6 +139,8 @@ data class Viewing(
     val kept: Map<String, KeptCopy> = emptyMap(),
     /* A kept copy older than the file is now, shown while the server can't be reached. */
     val older: Boolean = false,
+    /* Opened from the Photos page: it goes through all of the timeline (TimelineFiles), and `pages` is only the photo it opened on. */
+    val timeline: Boolean = false,
     val token: Long = tokens.incrementAndGet(),
 ) {
     companion object {
@@ -143,16 +164,20 @@ class ViewerTooLarge(val size: Long) : Exception("Too large to show here.")
 class ViewerRefused(message: String) : Exception(message)
 
 object ViewerPages {
-    enum class Kind { IMAGE, PDF, TEXT }
+    enum class Kind { IMAGE, VIDEO, PDF, TEXT }
 
-    /* What the viewer shows `item` as: an image ImageDecoder takes (One PDF's list), a PDF, text or a table to read (Reader), or nothing (it opens elsewhere). */
+    /* What the viewer shows `item` as: an image ImageDecoder takes (One PDF's list), a video, a PDF, text or a table to read (Reader), or nothing (it opens elsewhere). */
     fun kindOf(item: Opened): Kind? {
         if (item.isFolder) return null
         if (ImagesPdf.takes(item)) return Kind.IMAGE
         val pdf = item.metadata.mime?.lowercase() == "application/pdf" || item.name.substringAfterLast('.', "").equals("pdf", ignoreCase = true)
         if (pdf) return Kind.PDF
+        if (ItemKind.file(item.name, item.metadata.mime) == ItemKind.VIDEO) return Kind.VIDEO
         return if (Reader.takes(item.name, item.metadata.mime, item.size)) Kind.TEXT else null
     }
+
+    /* A picture or a video, one the row of small pictures has. */
+    fun pictured(item: Opened): Boolean = kindOf(item) == Kind.IMAGE || ItemKind.file(item.name, item.metadata.mime).let { it == ItemKind.IMAGE || it == ItemKind.VIDEO }
 
     /* The same row: one node of one workspace (a share's ids are the sharer's, so an id alone could be another's). */
     fun same(a: Opened, b: Opened) = a.id == b.id && a.node.workspaceId.equals(b.node.workspaceId, ignoreCase = true)
@@ -237,12 +262,12 @@ object ViewerPages {
 
     /*
      * What opening `opened` from a list of `among` shows: the files of it the viewer can show, in its order, starting at
-     * `opened`. Null when `opened` itself isn't one (it opens in another app, as before). A list that doesn't hold it (a
+     * `opened`. Between them a picture it can't read is there by its small picture. Null when `opened` itself isn't one (it opens in another app, as before). A list that doesn't hold it (a
      * link straight to the file) pages nowhere.
      */
     fun of(opened: Opened, among: List<Opened>): Viewing? {
         if (kindOf(opened) == null) return null
-        val pages = among.filter { kindOf(it) != null }
+        val pages = among.filter { !it.isFolder && (kindOf(it) != null || pictured(it)) }
         val start = pages.indexOfFirst { same(it, opened) }
         return if (start < 0) Viewing(listOf(opened), 0) else Viewing(pages, start)
     }
@@ -384,27 +409,68 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
         ViewerPages.reconcile(viewing.pages, state.folders, seen, viewing.fromKept) { it.node.currentVersion != null && model.isGone(it) }
     }
     LaunchedEffect(seenNow) { if (seenNow != seen) seen = seenNow }
-    if (pages.isEmpty()) {
-        LaunchedEffect(Unit) { close() }
-        return
-    }
+    val photos = model.photos.now
+    val own = model.currentVault?.ownWorkspaceId
+    // The timeline's photos that aren't there any more, by id, until it is drawn without them.
+    val gone = retain(viewing.token) { mutableStateMapOf<String, Unit>() }
+    val left = gone.keys.toSet()
+    val timeline = remember(photos, own, viewing.timeline, left) { if (viewing.timeline && photos != null && own != null) TimelineFiles(photos, own, left) else null }
+    val listed = remember(pages) { ListedFiles(pages) }
     // The file on screen by workspace and node: when pages leave, the pager stays on it, never on whatever slid into its place.
     // Retained (in memory, never the saved state), so a rotation or an unfold after a swipe stays on the file swiped to.
     var anchor by retain(viewing.token) { mutableStateOf(viewing.pages.getOrNull(viewing.start)?.let(ViewerPages::key)) }
     // Any vault of the session recording a proof or a forget (the Files app's, a job's): what was read is judged again.
     val revocations = model.familyRevocations()?.collectAsState()
     LaunchedEffect(revocations?.value) { model.recheckViewer() }
-    val pager = rememberPagerState(initialPage = ViewerPages.indexOf(pages, anchor, viewing.start)) { pages.size }
-    LaunchedEffect(pages) {
-        val want = ViewerPages.indexOf(pages, anchor, pager.currentPage)
-        if (want != pager.currentPage) pager.scrollToPage(want)
+    var files by remember(viewing.token) { mutableStateOf(filesNow(timeline, listed, null, anchor)) }
+    val newest = remember(timeline, listed, files, anchor) { filesNow(timeline, listed, files, anchor) }
+    // By the photo each time it is made anew, never by a number from before: what is above it may have changed.
+    val pager = remember(viewing.token) { PagerState(files.find(anchor).takeIf { it >= 0 } ?: viewing.start) { files.size } }
+    val slide = remember(pager) { PreviewSlide(pager, scope) }
+    slide.files = files
+    // The one on screen stays there, wherever it stands among the newer.
+    LaunchedEffect(newest, slide.held, pager.isScrollInProgress) {
+        if (!files.giveWay(newest, moving = slide.held || pager.isScrollInProgress)) return@LaunchedEffect
+        // By the files that go: `anchor` may still be the one that was left.
+        val at = files.follow(newest, pager.currentPage)
+        slide.stop()
+        files = newest
+        if (at >= 0 && at != pager.currentPage) pager.requestScrollToPage(at)
     }
-    LaunchedEffect(pager.settledPage) {
-        pages.getOrNull(pager.settledPage)?.let { val key = ViewerPages.key(it); anchor = key; model.viewerShows(viewing.token, key) }
+    if (files.size == 0) {
+        LaunchedEffect(Unit) { close() }
+        return
     }
-    val current = pages[pager.currentPage.coerceIn(0, pages.lastIndex)]
+    LaunchedEffect(pager.settledPage, files) {
+        if (pager.settledPage < files.size) files.key(pager.settledPage).let { anchor = it; model.viewerShows(viewing.token, it) }
+    }
+    val unread = remember(viewing.token) { mutableStateMapOf<String, Unit>() }
+    val opened = rememberOpened(model, state, files, pager, viewing, unread, gone)
+    fun row(at: Int): Opened? = when (val now = files) {
+        is ListedFiles -> now.rows.getOrNull(at)
+        is TimelineFiles -> if (at < now.size) opened[now.key(at)] else null
+    }
+    val current = row(pager.currentPage.coerceIn(0, files.size - 1))
+    // The video of the page it rests on, and only while it does.
+    val video = retain(viewing.token) { VideoHeld() }
+    val settled = pager.settledPage.coerceIn(0, files.size - 1)
+    val rests = files.key(settled)
+    val here = row(settled).let { row -> remember(rests, row) { VideoHere(rests, row?.let { VideoHere.Row(it.node.currentVersion?.id, ViewerPages.kindOf(it) == ViewerPages.Kind.VIDEO) }) } }
+    // Slid past it is silent at once, and gone where the row comes to rest on another: slid back to, it stands where it was left.
+    // Gone too once the file has another version, or is no video any more.
+    LaunchedEffect(here, slide.sliding) { video.playing?.let { if (here.keeps(it.key, it.version, slide.sliding)) it.onScreen(!slide.sliding) else video.drop() } }
+    val playing = video.playing?.takeIf { here.shows(it.key, it.version) && it.failure == null }
+    val shownVideo by rememberUpdatedState(playing)
     // Whether the page on screen is zoomed in: its finger pans the picture then, and the pages don't move.
     val zoomed = remember { mutableStateMapOf<String, Boolean>() }
+    val zoomedIn = zoomed[files.key(pager.currentPage.coerceIn(0, files.size - 1))] == true || playing?.zoomed == true
+    // The row comes after the first photo, and there is none beside another kind of file or where the photo needs the height.
+    var first by retain(viewing.token) { mutableStateOf(false) }
+    val previews = files.pictures > 1 && files.pictureAt(pager.settledPage) >= 0 && LocalConfiguration.current.screenHeightDp >= 480
+    val rowShown = previews && first && !zoomedIn
+    (files as? TimelineFiles)?.takeIf { !rowShown }?.let { TimelinePictures(model, it, pager.currentPage - 1..pager.currentPage + 1, pager.currentPage) }
+    val chrome = playing?.controls?.shown != false
+    var standing by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     // Kept in memory across a rotation or a fold (never the saved-state bundle: they are decrypted rows).
     var sheet by retain { mutableStateOf<Opened?>(null) }
     var sending by retain { mutableStateOf<Opened?>(null) }
@@ -433,11 +499,15 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         BackHandler(onBack = close)
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().background(alpine.ground).zooms { shownVideo }) {
+            if (playing != null) VideoPicture(playing, standing) { (settled - pager.currentPage - pager.currentPageOffsetFraction) * pager.layoutInfo.pageSize }
             Scaffold(
-                containerColor = alpine.ground,
+                // The video is drawn behind it.
+                containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                contentColor = alpine.ink,
                 topBar = {
-                    DestinationBar(current.name, onBack = close) {
+                    Box(Modifier.chrome(chrome, playing)) { DestinationBar(current?.name.orEmpty(), onBack = close) {
+                        if (current == null) return@DestinationBar
                         // A row of the tree has its item sheet; a kept page with no row (or an older version than the tree's) only its copy.
                         val can = if (current.node.currentVersion == null || (fromKept(current) &&
                                 model.itemIn(current.node.workspaceId, current.id)?.node?.currentVersion?.id != current.node.currentVersion.id)) null
@@ -452,38 +522,45 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
                         // Kept copies without a row have no menu to hold it.
                         if (handsOn && can == null) IconButton(onClick = { openInAnotherApp(current) }) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, OPEN_ELSEWHERE) }
                         if (can != null) IconButton(onClick = { sheet = current }) { Icon(Icons.Outlined.MoreVert, "More") }
-                    }
+                    } }
                 },
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding)) {
-                    if (viewing.older) OfflineCapsule(older = true)
+                    if (viewing.older) OfflineCapsule(older = true, updateOwed = model.updateOwed)
                     // The version on screen's verdict (docs/integrity-design.md, "Reading"): Unverified or Couldn't check,
                     // a family's mark, Saved from a link, as the editor and the rows show it. Paging changes it with the file.
-                    if (current.node.currentVersion != null) key(ViewerPages.key(current)) { ViewerMarks(model, state, current) }
+                    if (current?.node?.currentVersion != null) key(ViewerPages.key(current)) { Box(Modifier.chrome(chrome, playing)) { ViewerMarks(model, state, current) } }
                     HorizontalPager(
                         state = pager,
-                        key = { ViewerPages.key(pages[it]) },
+                        key = { files.key(it) },
                         // Not while the picture on screen is zoomed in: the finger pans it.
-                        userScrollEnabled = zoomed[ViewerPages.key(current)] != true,
+                        userScrollEnabled = !zoomedIn,
                         // The web's and iOS's rule: a quarter of the width, or a flick (the pager's own 400 dp a second).
                         flingBehavior = PagerDefaults.flingBehavior(pager, snapPositionalThreshold = 0.25f),
-                        modifier = Modifier.weight(1f).semantics {
+                        modifier = Modifier.weight(1f).onGloballyPositioned { standing = it.boundsInRoot() }.semantics {
                             // The pages by TalkBack, as iOS's side strips and the web's buttons offer them.
                             customActions = listOfNotNull(
                                 CustomAccessibilityAction("Previous file") { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) }; true }
                                     .takeIf { pager.currentPage > 0 },
                                 CustomAccessibilityAction("Next file") { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) }; true }
-                                    .takeIf { pager.currentPage < pages.lastIndex },
+                                    .takeIf { pager.currentPage < files.size - 1 },
                             )
                         },
                     ) { index ->
-                        val page = pages[index]
-                        val key = ViewerPages.key(page)
-                        ViewerPage(model, page, viewing, state.thumbnails[com.hushos.app.ui.drive.thumbnailKey(page)], onZoomed = { zoomed[key] = it }, openWith = { openInAnotherApp(page) },
-                            unreadable = { if (key == tapped && !handed) { handed = true; handOver(page) } })
+                        val key = files.key(index)
+                        ViewerPage(model, row(index), smallPicture(model, state, files, index, row(index)), viewing, reading = key in unread, resting = !slide.sliding, settled = key == rests, video = video, onZoomed = { zoomed[key] = it }, onShown = { first = true },
+                            openWith = { openInAnotherApp(it) }, unreadable = { if (key == tapped && !handed) { handed = true; handOver(it) } })
+                    }
+                    // Its height is there before the video is, or the picture would move as it comes.
+                    if (current != null && ViewerPages.kindOf(current) == ViewerPages.Kind.VIDEO) {
+                        if (playing != null) VideoBar(playing, Modifier.chrome(chrome, playing)) else Spacer(Modifier.height(VideoBarHeight))
+                    }
+                    if (previews) {
+                        if (rowShown) PreviewRow(model, state, files, slide, Modifier.chrome(chrome, playing)) else Spacer(Modifier.height(PreviewRowHeight))
                     }
                     // Who can open it, as iOS's foot says; its size and date are in Info.
-                    key(ViewerPages.key(current)) { ViewerWho(model, state, current, Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = AlpineSpace.S4)) }
+                    val foot = Modifier.chrome(chrome, playing).fillMaxWidth().navigationBarsPadding().padding(horizontal = AlpineSpace.S4)
+                    if (current == null) Spacer(foot.height(48.dp)) else key(ViewerPages.key(current)) { ViewerWho(model, state, current, foot) }
                 }
             }
             // The app's notices over the viewer, not under it: no app for a file, Undo after Move to Trash.
@@ -499,6 +576,39 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
             }
         }
         sending?.let { item -> SendCopy(model, state, listOf(item), dismiss = { sending = null }) }
+    }
+}
+
+/*
+ * The rows of the timeline's photos the viewer comes to, as the tree has them now, by key: the one on the screen and those
+ * beside it, and never the rest of it.
+ */
+@Composable
+private fun rememberOpened(model: DriveViewModel, state: DriveState, files: ViewerFiles, pager: PagerState, viewing: Viewing, unread: MutableMap<String, Unit>, gone: MutableMap<String, Unit>): Map<String, Opened> {
+    val opened = remember(viewing.token) { mutableStateMapOf<String, Opened>().apply { for (page in viewing.pages) put(ViewerPages.key(page), page) } }
+    // A listing or Recent that changed: one of them may have another name by now, or a newer version.
+    if (files is TimelineFiles) LaunchedEffect(files, state.folders, state.recents, state.trashing) {
+        // Back from the Trash.
+        for (id in gone.keys.toList()) if (model.photo(id) is PhotoRowNow.There) gone.remove(id)
+        snapshotFlow { pager.currentPage }.collectLatest { at ->
+            val near = listOf(at, at + 1, at - 1).filter { it in 0 until files.size }
+            opened.keys.retainAll(near.map(files::key).toSet())
+            // The tree doesn't have it yet: asked again as long as it is on the screen.
+            photosNear(near.mapNotNull { next -> files.photo(next)?.let { files.key(next) to it.id } }, model::photo) { key, now ->
+                if (now is PhotoRowNow.There) opened[key] = now.item else if (now == PhotoRowNow.Gone) gone[key.substringAfterLast('/')] = Unit
+                if (now == PhotoRowNow.Unread) unread[key] = Unit else unread.remove(key)
+            }
+        }
+    }
+    return opened
+}
+
+/* The rows of these photos (key, id), each `said` as it is read; those the tree doesn't have yet are read again until it does, or this is ended. */
+internal suspend fun photosNear(near: List<Pair<String, String>>, read: suspend (String) -> PhotoRowNow, said: (String, PhotoRowNow) -> Unit) {
+    var left = near
+    while (left.isNotEmpty()) {
+        left = left.filter { (key, id) -> read(id).also { said(key, it) } == PhotoRowNow.Unread }
+        if (left.isNotEmpty()) kotlinx.coroutines.delay(1000)
     }
 }
 
@@ -537,7 +647,8 @@ private fun ViewerMarks(model: DriveViewModel, state: DriveState, row: Opened) {
     val alpine = Alpine.colors
     val unjudged = model.families.familyOf(row) != null && model.families.verdict(row) == null
     LaunchedEffect(row.node, unjudged) { if (unjudged) model.families.judge(listOf(row)) }
-    val saved = remember(row.node, state.trust) { com.hushos.app.data.trust.savedLineOf(row.node, state.trust) }
+    val whole = model.inFull(row)
+    val saved = remember(whole, state.trust) { whole?.let { com.hushos.app.data.trust.savedLineOf(it, state.trust) } }
     // Who sent it through a link, as they typed it, says that already.
     val line = row.sentBy?.line ?: saved
     if (!model.marked(row, state) && line == null) return
@@ -548,11 +659,29 @@ private fun ViewerMarks(model: DriveViewModel, state: DriveState, row: Opened) {
 }
 
 @Composable
-private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, thumbnail: ByteArray?, onZoomed: (Boolean) -> Unit, openWith: () -> Unit,
+private fun ViewerPage(model: DriveViewModel, page: Opened?, small: SmallPicture?, viewing: Viewing,
+                       /* Its row isn't here yet, and is asked for again. */
+                       reading: Boolean,
+                       /* The row under it isn't being slid along: only then is the file itself fetched. */
+                       resting: Boolean,
+                       /* The viewer rests on this page: only then is a video opened. */
+                       settled: Boolean,
+                       video: VideoHeld,
+                       onZoomed: (Boolean) -> Unit,
+                       /* What there is to see of it is on the screen. */
+                       onShown: () -> Unit,
+                       openWith: (Opened) -> Unit,
                        /* The bytes aren't what the name says: called once read, before the page says so. */
-                       unreadable: suspend () -> Unit) {
+                       unreadable: suspend (Opened) -> Unit) {
     val alpine = Alpine.colors
+    if (page == null) return Waiting(small, null, spins = reading && resting)
+    val item: Opened = page
+    if (ViewerPages.kindOf(item) == null) {
+        LaunchedEffect(Unit) { onShown() }
+        return Elsewhere(small, item, openWith = { openWith(item) })
+    }
     val kind = ViewerPages.kindOf(item)
+    if (kind == ViewerPages.Kind.VIDEO) return VideoPage(model, item, small, viewing, settled && resting, video, onShown, openWith)
     val version = item.node.currentVersion?.id
     var attempt by remember(item.id) { mutableIntStateOf(0) }
     var shown by remember(item.id, version, attempt) { mutableStateOf<PageShown>(if (kind == ViewerPages.Kind.IMAGE) model.lastPicture(item, viewing)?.let { PageShown.Picture(it) } ?: PageShown.Loading else PageShown.Loading) }
@@ -563,8 +692,9 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, th
             (shown as? PageShown.Animated)?.drawable?.stop()
         }
     }
-    LaunchedEffect(item.id, version, attempt) {
-        if (shown is PageShown.Picture) return@LaunchedEffect
+    LaunchedEffect(shown == PageShown.Loading) { if (shown != PageShown.Loading) onShown() }
+    LaunchedEffect(item.id, version, attempt, resting) {
+        if (!resting || shown != PageShown.Loading) return@LaunchedEffect
         val reading = if (kind == ViewerPages.Kind.IMAGE) model.readingPicture(item, viewing) else null
         shown = try {
             val bytes = model.viewerBytes(item, viewing)
@@ -577,7 +707,7 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, th
                         else -> (if (ViewerPages.mayAnimate(bytes)) animation(bytes) else null) ?: picture(bytes)?.let { PageShown.Picture(it) }
                     } ?: PageShown.Undecodable
                 }
-                if (made == PageShown.Undecodable && kind == ViewerPages.Kind.TEXT) unreadable()
+                if (made == PageShown.Undecodable && kind == ViewerPages.Kind.TEXT) unreadable(item)
                 (made as? PageShown.Picture)?.let { picture -> reading?.let { model.keepPicture(it, picture.image) } }
                 made!!.also { made = null }
             } finally {
@@ -593,7 +723,7 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, th
         }
     }
     when (val now = shown) {
-        PageShown.Loading -> PageComing(item, thumbnail.takeIf { kind == ViewerPages.Kind.IMAGE })
+        PageShown.Loading -> Waiting(small, item.name, spins = resting)
         is PageShown.Picture -> ZoomableImage(now.image, item.name, onZoomed)
         // An animated GIF or WebP plays, fitted; it doesn't zoom (the pager keeps the finger).
         is PageShown.Animated -> androidx.compose.ui.viewinterop.AndroidView(
@@ -601,23 +731,93 @@ private fun ViewerPage(model: DriveViewModel, item: Opened, viewing: Viewing, th
             update = { view -> view.setImageDrawable(now.drawable); now.drawable.start() },
             modifier = Modifier.fillMaxSize(),
         )
-        is PageShown.Pdf -> PdfView(now.document, onDownload = openWith)
+        is PageShown.Pdf -> PdfView(now.document, onDownload = { openWith(item) })
         is PageShown.Read -> ReaderShown(now.shown)
-        is PageShown.TooLarge -> Notice(ArchiveWords.tooLarge(now.size)) { Button(onClick = openWith) { Text(OPEN_ELSEWHERE) } }
-        PageShown.Undecodable -> Notice(ArchiveWords.CANT_SHOW) { Button(onClick = openWith) { Text(OPEN_ELSEWHERE) } }
+        is PageShown.TooLarge -> Notice(ArchiveWords.tooLarge(now.size)) { Button(onClick = { openWith(item) }) { Text(OPEN_ELSEWHERE) } }
+        PageShown.Undecodable -> Notice(ArchiveWords.CANT_SHOW) { Button(onClick = { openWith(item) }) { Text(OPEN_ELSEWHERE) } }
         is PageShown.Failed -> Notice(ArchiveWords.CANT_SHOW, now.message) { SecondButton(onClick = { attempt++ }) { Text(ArchiveWords.TRY_AGAIN) } }
     }
 }
 
-/* A page on its way: a picture's thumbnail where the picture will be, with a spinner once it takes a moment; else the spinner. */
+/* A video, on its first frame with its controls (VideoPlaying); until then its small picture. */
 @Composable
-private fun PageComing(item: Opened, thumbnail: ByteArray?) {
-    val small = remember(thumbnail) { thumbnail?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
-    val late by androidx.compose.runtime.produceState(small == null) { kotlinx.coroutines.delay(700); value = true }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        small?.let { Image(it, contentDescription = item.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
-        if (late || small == null) CircularProgressIndicator(color = Alpine.colors.primary)
+private fun VideoPage(model: DriveViewModel, item: Opened, small: SmallPicture?, viewing: Viewing, here: Boolean, video: VideoHeld, onShown: () -> Unit, openWith: (Opened) -> Unit) {
+    val context = LocalContext.current
+    val key = ViewerPages.key(item)
+    val version = item.node.currentVersion?.id
+    var attempt by remember(key, version) { mutableIntStateOf(0) }
+    var failed by remember(key, version, attempt) { mutableStateOf<Throwable?>(null) }
+    LaunchedEffect(key, version, attempt, here) {
+        if (!here || failed != null || video.playing?.let { it.key == key && it.version == version } == true) return@LaunchedEffect
+        video.drop()
+        try {
+            video.take(VideoPlaying(context, key, version, model.viewerVideo(item, viewing)))
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            model.askSharesNow(refused = item)
+            failed = error
+        }
     }
+    val playing = video.playing?.takeIf { it.key == key && it.version == version }
+    val failure = playing?.failure
+    LaunchedEffect(failure) {
+        if (failure is VideoPlaying.Failure.Unread) model.askSharesNow(refused = item)
+    }
+    LaunchedEffect(playing?.drawn, failure, failed) { if (playing?.drawn == true || failure != null || failed != null) onShown() }
+    fun again() { video.drop(); attempt++ }
+    val error = failed
+    when {
+        failure == VideoPlaying.Failure.Unplayable -> Notice(ArchiveWords.CANT_PLAY) { Button(onClick = { openWith(item) }) { Text(OPEN_ELSEWHERE) } }
+        failure is VideoPlaying.Failure.Unread -> Notice(ArchiveWords.CANT_SHOW, failure.message) { SecondButton(onClick = ::again) { Text(ArchiveWords.TRY_AGAIN) } }
+        // Less is needed for a copy another app opens, which leaves nothing for the rest.
+        error is com.hushos.app.data.drive.PhoneFull && item.size?.let { context.filesDir.usableSpace > it } == true ->
+            Notice(ArchiveWords.CANT_PLAY, error.message) { Button(onClick = { openWith(item) }) { Text(OPEN_ELSEWHERE) } }
+        error != null -> Notice(ArchiveWords.CANT_SHOW, (error as? com.hushos.app.data.drive.PhoneFull)?.message ?: model.viewerFailure(error)) { SecondButton(onClick = ::again) { Text(ArchiveWords.TRY_AGAIN) } }
+        else -> {
+            if (playing?.drawn != true || playing.blank) Waiting(small, item.name, spins = here && playing?.drawn != true)
+            if (playing != null) VideoStage(playing, item.name)
+        }
+    }
+}
+
+/* What stands around a video: gone, a tap where it was brings it back. */
+private fun Modifier.chrome(shown: Boolean, playing: VideoPlaying?): Modifier = composed {
+    val seen by androidx.compose.animation.core.animateFloatAsState(if (shown) 1f else 0f, androidx.compose.animation.core.tween(FADE), label = "chrome")
+    if (shown || playing == null) return@composed alpha(seen)
+    alpha(seen).clearAndSetSemantics {}.pointerInput(playing) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).consume()
+            // Not a finger that zooms or pans the picture (`zooms`, which comes first).
+            var tapped = true
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.changes.any { it.isConsumed }) tapped = false
+                event.changes.forEach { it.consume() }
+            } while (event.changes.any { it.pressed })
+            if (tapped) playing.change { it.touched() }
+        }
+    }
+}
+
+/* Until the file itself is here: its small picture, as large as the file will be, with a spinner once it takes a moment; else the spinner. */
+@Composable
+private fun Waiting(small: SmallPicture?, name: String?, spins: Boolean = false) = Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    val picture = small?.picture
+    val late by androidx.compose.runtime.produceState(false, spins) { value = false; if (spins) { kotlinx.coroutines.delay(700); value = true } }
+    if (picture != null) Image(picture, name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+    if (spins && (late || picture == null)) CircularProgressIndicator(color = Alpine.colors.primary)
+}
+
+/* A picture of a kind this viewer doesn't read: what it looks like, and another app for the rest. */
+@Composable
+private fun Elsewhere(small: SmallPicture?, item: Opened, openWith: () -> Unit) = Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val picture = small?.picture
+        if (picture != null) Image(picture, item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        else Icon(if (small?.video == true) Icons.Outlined.Videocam else Icons.Outlined.Image, item.name, Modifier.size(72.dp), tint = Alpine.colors.inkMuted)
+    }
+    Button(onClick = openWith, modifier = Modifier.padding(vertical = AlpineSpace.S3)) { Text(OPEN_ELSEWHERE) }
 }
 
 /*

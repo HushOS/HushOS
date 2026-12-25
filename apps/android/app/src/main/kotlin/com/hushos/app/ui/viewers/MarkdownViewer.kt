@@ -96,7 +96,7 @@ data class Reading(val uri: Uri, val file: Leaving, val workspace: String? = nul
  * be selected; Open in another app hands the file on as before. iOS's MarkdownView draws the same.
  */
 @Composable
-fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Unit) {
+fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Unit, updateOwed: Boolean = false) {
     val alpine = Alpine.colors
     val context = LocalContext.current
     var blocks by remember(reading.uri) { mutableStateOf<List<MdBlock>?>(null) }
@@ -127,7 +127,7 @@ fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Uni
             } else {
                 // Filling the readable width, not shrinking to its widest block: a file of short lines stays at the left.
                 Column(Modifier.fillMaxSize().padding(padding)) {
-                    if (reading.older) OfflineCapsule(older = true)
+                    if (reading.older) OfflineCapsule(older = true, updateOwed = updateOwed)
                     LazyColumn(
                         modifier = Modifier.fillMaxSize().readableWidth(720.dp).fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 24.dp),

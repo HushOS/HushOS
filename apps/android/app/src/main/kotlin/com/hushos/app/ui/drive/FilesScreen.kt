@@ -195,7 +195,7 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val add = addInto(model, state, folderId, folderName)
+    val add = addInto(model, state, folderId, folderName, current)
 
     LaunchedEffect(Unit) { model.loadRoot(); model.refreshTags(); model.refreshAccess(); model.refreshOffline() }
 
@@ -207,19 +207,14 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
         model.clearRequest()
     }
     val following = state.following?.takeIf { takesLinks }
+    val showing = rememberShowing(stack, add)
     LaunchedEffect(following?.request, following?.asked) {
         val place = model.linkedPlace(following ?: return@LaunchedEffect) ?: return@LaunchedEffect
-        stack.show(place.folders)
+        showing(place.folders, model.takeShortcut())
         // In the screen's scope: this effect ends with the link it followed.
         scope.launch {
             place.file?.let { file ->
                 if (!model.showArchive(file) && !model.showViewer(file, emptyList())) model.open(context, file)
-            }
-            // A launcher shortcut's action, in the folder just opened: the + menu's own.
-            when (model.takeShortcut()) {
-                "UPLOAD_FILES" -> add.pickFiles()
-                "UPLOAD_PHOTOS" -> add.pickPhotos()
-                "NEW_FOLDER" -> add.newFolder()
             }
         }
     }
@@ -235,8 +230,9 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
     LaunchedEffect(state.unreachable) { if (!state.unreachable) model.refreshAccess() }
     // Whenever the folder on screen has no rows and nobody is fetching them (opened, or dropped by
     // something else), fetch them: a list must never wait on a reload nobody started.
-    val missing = needsLoad(folderId, state.folders, state.loading, state.failedFolders)
-    LaunchedEffect(folderId, missing, familyProblem) { if (missing && familyProblem == null && folderId != null) model.refresh(folderId) }
+    val drive = current?.node?.workspaceId ?: state.ownWorkspace
+    val missing = state.toLoad(folderId, drive)
+    LaunchedEffect(folderId, drive, missing, familyProblem) { if (missing && familyProblem == null && folderId != null) model.refresh(folderId, opened = drive) }
     // A family folder checks its family again while browsing when the last check is a few minutes old; its rows are judged
     // by the family's member list.
     LaunchedEffect(folderId, family) { if (family && folderId != null) model.families.refreshIfStale(folderId, 180_000) }
@@ -297,8 +293,9 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
     LaunchedEffect(sortKey, sortAscending) {
         if (sortSeen != (sortKey to sortAscending)) { sortSeen = sortKey to sortAscending; listState.scrollToItem(0) }
     }
-    val here = folderId?.let { state.folders[it] } ?: emptyList()
-    val loaded = folderId != null && state.folders.containsKey(folderId)
+    // Another drive's folder of the same id is none of this one's.
+    val loaded = folderId != null && state.folders.containsKey(folderId) && (drive == null || state.isOf(folderId, drive))
+    val here = folderId?.takeIf { loaded }?.let { state.folders[it] } ?: emptyList()
     // What is in the folder and doesn't open here: shown after the rest, and never among what can be picked or opened.
     val unread = folderId?.takeIf { loaded }?.let { state.unread[it] }.orEmpty()
     // What is on its way into the folder (a new folder, a queued upload): drawn after its rows, and never picked or opened.
@@ -430,7 +427,7 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
             // The spinner follows the refresh, not every write: an upload waiting out a dead network must not look like a stuck pull.
             PullToRefreshBox(
                 isRefreshing = loaded && folderId in state.loading,
-                onRefresh = { folderId?.let { model.refresh(it, pulled = true) }; model.refreshAccess(); if (isTop) { model.refreshStorage(); if (openFamily != null) scope.launch { model.families.refreshFamilies(force = true); managed.forEach { model.families.countWaiting(it) } } } },
+                onRefresh = { folderId?.let { model.refresh(it, pulled = true, opened = drive) }; model.refreshAccess(); if (isTop) { model.refreshStorage(); if (openFamily != null) scope.launch { model.families.refreshFamilies(force = true); managed.forEach { model.families.countWaiting(it) } } } },
                 modifier = Modifier.fillMaxSize(),
             ) {
                 BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -521,7 +518,7 @@ private fun BrowsedFolder(model: DriveViewModel, state: DriveState, stack: Folde
                             }
                             folderId != null && folderId in state.failedFolders && !loaded -> item(key = "failed") {
                                 EmptyState("This folder couldn’t be opened", modifier = Modifier.padding(top = 96.dp)) {
-                                    Button(onClick = { model.refresh(folderId) }) { Text("Try again") }
+                                    Button(onClick = { model.refresh(folderId, opened = drive) }) { Text("Try again") }
                                 }
                             }
                             !loaded && state.unreachable && (folderId == null || folderId !in state.loading) -> item(key = "offline") {

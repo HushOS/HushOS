@@ -26,7 +26,7 @@ extension OnFakeDrive {
         }
 
         /* A new one, whose sizes hold. */
-        private func sent(in workspaceId: String) throws -> WaitingFile {
+        func sent(in workspaceId: String) throws -> WaitingFile {
             let json: [String: Any] = ["id": UUID().uuidString.lowercased(), "linkId": UUID().uuidString.lowercased(), "objectId": UUID().uuidString.lowercased(), "keyEnvelope": "",
                                        "body": "", "contentSuite": 2, "chunkCount": 1, "contentNonce": "", "ciphertextSize": "17", "url": "https://store.test/x"]
             let said = WaitingFile.Said(details: DropDetails(name: "Lease.pdf", mime: nil, modified: nil, from: "Erik"),
@@ -35,7 +35,7 @@ extension OnFakeDrive {
                                workspaceId: workspaceId.lowercased(), opened: .said(said))
         }
 
-        private func folder(_ name: String, _ family: FamilyFixture) throws -> NodeView {
+        func folder(_ name: String, _ family: FamilyFixture) throws -> NodeView {
             try FamilyFixture.node(id: try newId(kind: .node, scopeId: family.personal).id, in: family.personal, parent: family.personalRoot.id,
                                    parentKey: family.personalRootKey, key: try randomBytes(length: 32), kind: .folder, name: name, writer: family.member)
         }

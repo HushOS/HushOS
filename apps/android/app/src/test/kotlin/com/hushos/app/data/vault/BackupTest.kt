@@ -400,6 +400,8 @@ class BackupTest {
         // As the tablet's core writes it over one it couldn't use twice.
         val unread = backupRecordRead(BackupRow.Served(at, null, null), BackupMark(at, reading().asked().record, true, emptyList(), at), tablet)
         store(unread.change(listOf(BackupChange.Start(tablet), BackupChange.Device("Tablet", listOf(BackupPlace(server.workspace, b))))).document!!)
+        // Photos looked at its folders first: that says nothing to anybody, and leaves it to be said.
+        assertEquals(setOf(b), vault.backup.folders())
         val check = vault.backup.check(listOf(BackupSpot(summer)))
         assertEquals("Tablet" to listOf<BackupDecision>(BackupDecision.Ask), check.restartedBy to check.decisions.values.toList())
         assertEquals(listOf(summer), reading().devices().single { it.id == phone }.to)
@@ -407,6 +409,32 @@ class BackupTest {
         val before = puts
         assertEquals(BackupSaved.Saved, vault.backup.startAgain("Maya’s Pixel"))
         assertEquals(before to tablet, puts to reading().asked().record)
+    }
+
+    /*
+     * The person turns backup off through another vault, as the app's two screens have. Fails if the first one, which knew the
+     * old choice, puts this phone back into the record at its next look.
+     */
+    @Test
+    fun turnedOffThroughAnotherVaultStaysOff() {
+        chosen()
+        assertEquals(BackupSaved.Saved, launched().backup.choose("Phone") { emptyList() })
+        assertEquals(emptyList<BackupPlace>(), vault.backup.check(emptyList()).chosen)
+        assertEquals(emptyList<BackupPlace>(), vault.backup.places())
+        assertEquals(0, reading().devices().size)
+    }
+
+    /*
+     * Another device took this phone's entry out, and then the person turned backup off here: there is nothing to write any more.
+     * Fails if the phone doesn't remember, for at its next look it would put itself back.
+     */
+    @Test
+    fun turnedOffWithoutAnEntryStaysOff() {
+        chosen()
+        elsewhere { listOf(BackupChange.DropDevice(phone)) }
+        assertEquals(BackupSaved.Saved, vault.backup.choose("Phone") { emptyList() })
+        assertEquals(emptyList<BackupPlace>(), vault.backup.check(emptyList()).chosen)
+        assertEquals(0, reading().devices().size)
     }
 
     /* Who can open it couldn't be asked: not "nobody", whichever of the two lists is missing. */

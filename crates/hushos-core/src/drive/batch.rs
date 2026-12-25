@@ -169,6 +169,8 @@ pub enum BatchOutcome {
         /// The current version's size from its envelope; none when it had no
         /// version to open, or that didn't open.
         content_size: Option<u64>,
+        /// Whether that version carries a small picture.
+        thumbnail: bool,
         previous: PreviousAfter,
     },
     /// Why it didn't: the key, the metadata or an envelope's encoding. The
@@ -364,7 +366,7 @@ fn open_row(batch: &OpenBatch, row: &BatchRow, parent: &Keys) -> CoreResult<(Bat
         key.to_vec(),
         decode("value", &row.metadata_envelope, None)?,
     )?;
-    let content_size = row.version.as_ref().and_then(|version| {
+    let version = row.version.as_ref().and_then(|version| {
         let envelope = decode("value", &version.envelope, None).ok()?;
         let ctx = VersionContext {
             workspace_id: row.workspace_id.clone(),
@@ -372,10 +374,10 @@ fn open_row(batch: &OpenBatch, row: &BatchRow, parent: &Keys) -> CoreResult<(Bat
             version_id: version.version_id.clone(),
             object_id: version.object_id.clone(),
         };
-        version_open(ctx, version.suite, key.to_vec(), envelope, version.row_size)
-            .ok()
-            .map(|opened| opened.plaintext_size)
+        version_open(ctx, version.suite, key.to_vec(), envelope, version.row_size).ok()
     });
+    let content_size = version.as_ref().map(|opened| opened.plaintext_size);
+    let thumbnail = version.is_some_and(|opened| opened.thumbnail_bytes > 0);
     // The key from before a key change, when it opens: under the parent's key at its own parent epoch.
     let before = |previous: &BatchPrevious| -> Option<SecretBytes> {
         let under = parent_key(batch, parent, row, previous.parent_key_epoch).ok()?;
@@ -433,7 +435,7 @@ fn open_row(batch: &OpenBatch, row: &BatchRow, parent: &Keys) -> CoreResult<(Bat
             keys.previous = Some(HeldPrevious { epoch: *previous_epoch, key: key.clone() })
         }
     }
-    Ok((BatchOutcome::Opened { key, metadata, content_size, previous }, keys))
+    Ok((BatchOutcome::Opened { key, metadata, content_size, thumbnail, previous }, keys))
 }
 
 impl std::fmt::Debug for BatchOutcome {
@@ -568,7 +570,7 @@ mod tests {
             object_id: id(n + 2_000_000),
         };
         let envelope = match suite {
-            3 => version_seal(ctx.clone(), node_key.to_vec(), random(32), size, 0).unwrap().envelope,
+            3 => version_seal(ctx.clone(), node_key.to_vec(), random(32), size, n as u32 % 2 * 700).unwrap().envelope,
             _ => version_reseal(
                 ctx.clone(),
                 1,
@@ -672,7 +674,7 @@ mod tests {
                     continue;
                 }
             };
-            let content_size = row.version.as_ref().and_then(|v| {
+            let version = row.version.as_ref().and_then(|v| {
                 let envelope = base64url_decode(v.envelope.clone()).ok()?;
                 let ctx = VersionContext {
                     workspace_id: row.workspace_id.clone(),
@@ -680,8 +682,10 @@ mod tests {
                     version_id: v.version_id.clone(),
                     object_id: v.object_id.clone(),
                 };
-                version_open(ctx, v.suite, key.clone(), envelope, v.row_size).ok().map(|c| c.plaintext_size)
+                version_open(ctx, v.suite, key.clone(), envelope, v.row_size).ok()
             });
+            let content_size = version.as_ref().map(|c| c.plaintext_size);
+            let thumbnail = version.is_some_and(|c| c.thumbnail_bytes > 0);
             let before = |p: &BatchPrevious| -> Option<Vec<u8>> {
                 node_open(
                     ctx(p.parent_key_epoch, p.key_epoch),
@@ -742,7 +746,7 @@ mod tests {
                 }
             };
             filed[i] = Some(entry);
-            out.push(BatchOutcome::Opened { key: key.into(), metadata, content_size, previous });
+            out.push(BatchOutcome::Opened { key: key.into(), metadata, content_size, thumbnail, previous });
         }
         out
     }
@@ -750,12 +754,13 @@ mod tests {
     fn same(a: &BatchOutcome, b: &BatchOutcome) -> bool {
         match (a, b) {
             (
-                BatchOutcome::Opened { key: k1, metadata: m1, content_size: c1, previous: p1 },
-                BatchOutcome::Opened { key: k2, metadata: m2, content_size: c2, previous: p2 },
+                BatchOutcome::Opened { key: k1, metadata: m1, content_size: c1, thumbnail: t1, previous: p1 },
+                BatchOutcome::Opened { key: k2, metadata: m2, content_size: c2, thumbnail: t2, previous: p2 },
             ) => {
                 k1[..] == k2[..]
                     && m1 == m2
                     && c1 == c2
+                    && t1 == t2
                     && match (p1, p2) {
                         (PreviousAfter::Unchanged, PreviousAfter::Unchanged) => true,
                         (PreviousAfter::Cleared, PreviousAfter::Cleared) => true,

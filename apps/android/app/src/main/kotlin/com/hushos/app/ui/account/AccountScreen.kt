@@ -70,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
@@ -143,11 +144,12 @@ private enum class Page(val parent: Page?) {
  * Settings (DESIGN.md), a tab of its own: who is signed in, Plan and storage with Trash, the family and
  * Contacts, then Sign-in and security, Devices, Notifications, Appearance and Advanced as pages of their own
  * (SettingsPages.kt), Help and About, and Sign out last, away from Delete account, which is in Profile.
- * Every row is what it is, what it is now, and an arrow.
+ * Every row is what it is, what it is now, and an arrow. `onBack`: the way back to Home, where it stands on that (Photos
+ * has the tab then).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(model: DriveViewModel, state: DriveState) {
+fun SettingsScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? = null) {
     val alpine = Alpine.colors
     val context = LocalContext.current
     var page by rememberSaveable { mutableStateOf(Page.MAIN) }
@@ -201,6 +203,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
         }
     }
     val back = { page = page.parent ?: Page.MAIN }
+    if (onBack != null) BackHandler { onBack() }
     BackHandler(enabled = page != Page.MAIN) { back() }
     when (page) {
         Page.PROFILE -> { ProfileScreen(model, state, back); return }
@@ -238,8 +241,8 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
     Scaffold(
         contentWindowInsets = WindowInsets(0), containerColor = alpine.ground,
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
-        // A top-level destination: the same header as the other tabs, and no way "back" from a tab.
-        topBar = { DestinationBar("Settings", scrollBehavior = scroll) },
+        // As a tab, the same header as the other tabs, and no way "back" from one.
+        topBar = { DestinationBar("Settings", onBack, scrollBehavior = scroll) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(listScroll).padding(bottom = AlpineSpace.S8)) {
             if (state.unreachable) OfflineCapsule()
@@ -287,15 +290,40 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
         }
     }
     if (showingPeople) PeopleSheet(model, state) { showingPeople = false }
-    // Signing out removes everything of the account from the phone (AccountStore); kept files are the part people would miss, said also when it can't be told whether there are any.
-    val keptHere = signingOut && remember(signingOut) { !com.hushos.app.data.drive.Offline.isKnown(context) || com.hushos.app.data.drive.Offline.entries(context).isNotEmpty() || state.unopened.unnamed.isNotEmpty() || com.hushos.app.data.drive.Offline.folders(context).isNotEmpty() }
-    if (signingOut) AlertDialog(
-        onDismissRequest = { signingOut = false },
+    if (signingOut) SignOutQuestion(model) { signingOut = false }
+}
+
+/* Signing out removes everything of the account from the phone (AccountStore): said of kept files, also when it can't be told whether there are any, and of those that are nowhere else yet. */
+@Composable
+fun SignOutQuestion(model: DriveViewModel, close: () -> Unit) {
+    val context = LocalContext.current
+    val keptHere = remember { !com.hushos.app.data.drive.Offline.isKnown(context) || com.hushos.app.data.drive.Offline.entries(context).isNotEmpty() || model.state.value.unopened.unnamed.isNotEmpty() || com.hushos.app.data.drive.Offline.folders(context).isNotEmpty() }
+    // Not said yet: nobody signs out before it is, and a count that can't be told isn't none.
+    val unsent by androidx.compose.runtime.produceState<UnsentFiles?>(null) { value = UnsentFiles(model.unsentFiles()) }
+    AlertDialog(
+        onDismissRequest = close,
         title = { Text("Sign out of HushOS?") },
-        text = { Text(if (keptHere) "You’ll need your email and password to get back in. Files kept on this phone are removed." else "You’ll need your email and password to get back in.") },
-        confirmButton = { TextButton(onClick = { signingOut = false; model.signOut() }) { Text("Sign out", color = alpine.danger) } },
-        dismissButton = { TextButton(onClick = { signingOut = false }) { Text("Cancel") } },
+        text = {
+            Text(listOfNotNull(
+                if (keptHere) "You’ll need your email and password to get back in. Files kept on this phone are removed." else "You’ll need your email and password to get back in.",
+                unsent?.words,
+            ).joinToString("\n"))
+        },
+        confirmButton = {
+            TextButton(enabled = unsent != null, onClick = { close(); model.signOut() }) { Text("Sign out", color = if (unsent != null) Alpine.colors.danger else Color.Unspecified) }
+        },
+        dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
     )
+}
+
+/* What the question says of files that aren't uploaded: `count` of them, null when it can't be told. */
+internal class UnsentFiles(private val count: Int?) {
+    val words: String? get() = when (count) {
+        null -> "Files that haven’t been uploaded will be lost."
+        0 -> null
+        1 -> "1 file that hasn’t been uploaded will be lost."
+        else -> "$count files that haven’t been uploaded will be lost."
+    }
 }
 
 @Composable

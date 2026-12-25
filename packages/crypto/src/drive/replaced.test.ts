@@ -11,7 +11,8 @@ import {
     type ReplacedInput,
     type ReplacedVerdict,
 } from './replaced';
-import { listedBytes } from './ring';
+import { withRows } from './past-testkit';
+import { listedBytes, MOST_WITH_A_FILE } from './ring';
 
 type Case = {
     name: string;
@@ -70,6 +71,13 @@ const { cases } = JSON.parse(
 const judge = ({ workspaceKeys, family, signers, here, ...input }: Omit<Case, 'expected'>) =>
     judgeReplaced({
         ...input,
+        page: {
+            ...input.page,
+            items: input.page.items.map((item) => ({
+                ...item,
+                past: item.past && withRows(item.past, item.versions),
+            })),
+        },
         checked: (nodeId, { keyId, listed, signature, signerId, signerKeyVersion }) => {
             const signer = signers!.find(({ userId }) => userId === signerId) ?? null;
             const list = {
@@ -114,6 +122,37 @@ test.each(cases)('$name', async ({ expected, ...input }) => {
         }).toEqual(keys);
         for (const { answers, verdict } of settles)
             expect(settleReplaced(ask, answers)).toEqual(verdict);
+    }
+});
+
+test('a file with more past keys or versions than a key change takes waits, and nothing is compared', async () => {
+    const { expected: _, ...input } = structuredClone(
+        cases.find(
+            ({ name }) => name === 'a past key’s entry that names no list, and all else as it was',
+        )!,
+    );
+    const [item] = input.page.items;
+    const past = item!.past!;
+    const [entry] = past.entries;
+    const keyId = (n: number) => encode(Uint8Array.of(n >> 8, n, ...new Uint8Array(14)));
+    const row = { keyEnvelope: null, waits: false } as const;
+    const rows = {
+        entries: (n: number) => ({ ...entry!, ...row, keyId: keyId(n) }),
+        kept: (n: number) => ({ keyId: keyId(n), keyEnvelope: garbage('kept', 168), keyEpoch: 1 }),
+        versions: () => ({ id: item!.versions[0]!.id, keyId: null }),
+    };
+    const before = await judge(input);
+    expect(before.asks).toHaveLength(1);
+    for (const field of ['entries', 'kept', 'versions'] as const) {
+        const list = past[field] as unknown[];
+        const had = [...list];
+        for (let n = had.length; n < MOST_WITH_A_FILE; n++) list.push(rows[field](n));
+        expect((await judge(input)).asks, field).toEqual(before.asks);
+        list.push(rows[field](MOST_WITH_A_FILE));
+        const { asks, verdicts } = await judge(input);
+        expect(asks, field).toEqual([]);
+        expect(verdicts, field).toEqual([expect.objectContaining({ do: 'wait', for: 'unnamed' })]);
+        list.splice(0, list.length, ...had);
     }
 });
 

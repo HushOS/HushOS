@@ -109,7 +109,7 @@ struct OwnPast {
      */
     func ring(of entry: RotationWorkNode, _ past: PastWork, old: Data?, fresh: Data, kept: [KeptKeys]) -> PastKeyRing? {
         guard let keys = trusted.trusted(Signer(id: userId)), let history = try? past.history(unnamed: entry.unnamed) else { return nil }
-        let change = PastKeysChange(workspaceId: workspaceId, nodeId: entry.node.id, keyEpoch: entry.node.keyEpoch, targetEpoch: target, history: history,
+        let change = PastKeysChange(workspaceId: workspaceId, nodeId: entry.node.id, kind: entry.node.isFolder ? .folder : .file, keyEpoch: entry.node.keyEpoch, targetEpoch: target, history: history,
                                     oldKey: old, freshKey: fresh, kept: kept)
         return try? rotatePastKeys(change: change, owner: RecordReader(userId: userId.lowercased(), keys: keys), walker: walker)
     }

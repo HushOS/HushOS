@@ -35,6 +35,31 @@ class FolderCapabilitiesTest {
         expect(FolderPlace.Mine(), "open", "info", "versions", "copy", "keepOffline", "change", "add", "newFolder", "editTools", "tags", "share", "restore", "whoCanOpen")
     }
 
+    /*
+     * The server serves this version no more: only what is on the phone works, wherever it is from. Fails if a menu offers what
+     * can only be refused, or takes away opening a kept file, sending it or removing it from the phone.
+     */
+    @Test
+    fun onlyWhatIsOnThePhoneIsOfferedWhileAnUpdateIsOwed() {
+        for (place in listOf(FolderPlace.Mine(), FolderPlace.Mine(known = false), FolderPlace.Family(writable = true, waiting = false, mayShare = true),
+            FolderPlace.Family(writable = false, waiting = false), FolderPlace.Shared(editor = true)))
+            assertEquals("$place", listOf("open", "keepOffline"), rows.zip(cells(FolderCapabilities.of(place, updateOwed = true))).filter { it.second }.map { it.first })
+    }
+
+    /* Report on a file that came by a link, which any place's menu has. Fails if it is offered where the server can only refuse it, or gone where it works. */
+    @Test
+    fun aFileThatCameByALinkIsReportedOnlyWhileTheServerServesThisVersion() {
+        fun file(byLink: Boolean) = com.hushos.app.data.vault.Opened(
+            com.hushos.app.data.drive.NodeView("f", "ws", "p", "file", 1uL, 1uL, "", 1uL, "",
+                com.hushos.app.data.drive.VersionView("v", "o", "", "ready", 3u, 1, "n", null, byLink = byLink), null, null, null),
+            com.hushos.core.NodeMetadata("Notes.txt", null, 3uL, null, emptyMap()))
+        for (place in listOf(FolderPlace.Mine(), FolderPlace.Family(writable = false, waiting = false))) {
+            assertEquals("$place", listOf(true, false), listOf(true, false).map { FolderCapabilities.of(place).reports(file(it)) })
+            assertFalse("$place", FolderCapabilities.of(place, updateOwed = true).reports(file(byLink = true)))
+        }
+        assertFalse(FolderCapabilities.of(FolderPlace.Shared(editor = true), updateOwed = true).reports(file(byLink = true)))
+    }
+
     /* Before this account's own workspace is loaded, nothing is written beside an item taken for its own. */
     @Test
     fun myFilesBeforeTheOwnDriveIsKnownTakeNoTools() {

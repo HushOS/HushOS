@@ -2644,7 +2644,7 @@ class SaveResultTest {
         val alone = SaveRuns.signing(writer.copySources(doc))!!
         assertEquals(Integrity.VERIFIED, alone.metadata)
         // The same file, renamed under a signature this phone can't check.
-        val renamed = Opened(doc.node.copy(metadataSigner = Signer(java.util.UUID.randomUUID().toString()), metadataSignature = "AAAA"),
+        val renamed = Opened(doc.node.copy(metadataSigner = Signer(java.util.UUID.randomUUID().toString()), sealed = com.hushos.app.data.drive.Sealed(doc.node.sealed.parts.copy(metadataSignature = "AAAA"))),
             doc.metadata.copy(name = "renamed.txt"))
         val both = SaveRuns.signing(writer.copySources(doc, named = renamed))!!
         assertTrue("the renamed row's name was signed as verified", both.metadata != Integrity.VERIFIED)

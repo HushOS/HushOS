@@ -13,6 +13,20 @@ func makeIdentity(_ userId: String, root: Data? = nil, version: UInt64 = 1) thro
     return (envelope, try identityOpen(userId: userId, accountKey: root, envelope: envelope), root)
 }
 
+/* A granter who signs with one pair of keys, and somebody to share with, as tests hold them. */
+extension PinnedGranter {
+    init(signingPublicKey: Data, mlDsaPublicKey: Data, replacedKeys: Bool, name: String) {
+        self.init(keys: [GranterKeys(keyVersion: 1, keys: HybridPublicKey(signingPublicKey: signingPublicKey, mlDsaPublicKey: mlDsaPublicKey))],
+                  replacedKeys: replacedKeys, name: name)
+    }
+}
+
+extension CheckedGrantee {
+    init(contact: Contact, publicKey: Data, kem: Data, trustChanged: Bool) {
+        self.init(contact: contact, keys: SealTo(keyVersion: 1, encryptionPublicKey: publicKey, kemPublicKey: kem), trustChanged: trustChanged)
+    }
+}
+
 /* The keys the server serves for an identity: its four public keys and version. */
 func servedOf(_ envelope: IdentityEnvelope, mlDsa: Bool = true, kem: Bool = true) -> HushOSKit.ServedContactKeys {
     HushOSKit.ServedContactKeys(keyVersion: envelope.keyVersion, encryptionPublicKey: envelope.encryptionPublicKey, signingPublicKey: envelope.signingPublicKey,

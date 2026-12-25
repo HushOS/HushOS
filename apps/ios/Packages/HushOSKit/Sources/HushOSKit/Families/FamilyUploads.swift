@@ -94,6 +94,8 @@ public enum FamilyUploadStep: Sendable {
     /* No answer or a busy server: nothing changed. */
     case retry(Error)
     case failed(Error)
+    /* The session ended under it (UploadSetback.left): its record stays as it was. */
+    case left
 
     /* Completed on the server, whether its row opens here or not. */
     public var isLanded: Bool {
@@ -181,9 +183,11 @@ public struct FamilyUploads: Sendable {
             upload.keyChangeSince = nil
             return .send
         } catch {
+            if vault.isOver { return .left }
             // A wait for a connection keeps the key change's half hour where it was: a blip doesn't restart it.
             upload.keyChangeSince = began.value
             let stopped = await intoFolder(error, upload)
+            if vault.isOver { return .left }
             if Resumable.retryable(stopped) { return .retry(stopped) }
             if Self.notInFamily(stopped) { remove(directory) }
             return .failed(stopped)
@@ -212,6 +216,7 @@ public struct FamilyUploads: Sendable {
             upload.keyChangeSince = upload.keyChangeSince ?? now()
             return .retry(landed)
         } catch {
+            if vault.isOver { return .left }
             if Self.notInFamily(error) {
                 await discard(upload, in: directory)
                 return .failed(error)
@@ -227,7 +232,10 @@ public struct FamilyUploads: Sendable {
             case .wait: return .retry(error)
             case .landed: return .retry(UploadLanded())
             case .unsure: return .failed(UploadSetback.unsureWords)
-            case .fail: return .failed(await intoFolder(error, upload))
+            case .fail:
+                let stopped = await intoFolder(error, upload)
+                return vault.isOver ? .left : .failed(stopped)
+            case .left: return .left
             }
         }
     }
@@ -266,6 +274,7 @@ public struct FamilyUploads: Sendable {
             try await vault.repairLanded(sealed, published: published)
             return .landed
         } catch {
+            if vault.isOver { return .left }
             if Resumable.retryable(error) { return .retry(error) }
             // The app is no longer served: its record is signed again once updated.
             if AppUpdate.needed(error) { return .failed(error) }

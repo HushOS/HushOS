@@ -58,14 +58,12 @@ struct KeptRow {
     since: bool,
 }
 
-/* The server names the version, whose row is with the item; the shared cases have it here. */
+/* The server names the version, whose row is with the item. */
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VersionRow {
     id: String,
     key_id: Option<String>,
-    #[serde(flatten)]
-    row: Option<EarlierRow>,
 }
 
 /* A version as its line on a list is made of it. */
@@ -160,17 +158,16 @@ pub(crate) struct ServedPast {
 }
 
 impl PastPage {
-    #[cfg(feature = "fixtures")]
-    pub(crate) fn has_rows(&self) -> bool {
-        self.versions.iter().all(|version| version.row.is_some())
+    /* More than a key change takes with one file: nothing of it could go back, so nothing is compared. */
+    pub(crate) fn is_too_much(&self) -> bool {
+        self.entries.len() > MOST || self.kept.len() > MOST || self.versions.len() > MOST
     }
 
-    /* `of` has a version the server only names. One that isn't there is left out, as the web leaves it. */
-    pub(crate) fn read<'a>(&self, of: impl Fn(&str) -> Option<&'a EarlierRow>) -> CoreResult<ServedPast> {
-        // As many as a key change may carry.
-        if self.entries.len() > MOST || self.kept.len() > MOST {
-            return Err(input("Invalid list."));
-        }
+    /* `of` has each version named here, by its place and its id. One that isn't there is left out, as the web leaves it. */
+    pub(crate) fn read<'a>(
+        &self,
+        of: impl Fn(usize, &str) -> Option<&'a EarlierRow>,
+    ) -> CoreResult<ServedPast> {
         let key_id = |text: &str| decode("keyId", text, Some(KEY_ID_BYTES));
         // A list may be of none, and then it has no bytes at all.
         let listed = |text: &str| decode("listed", text, None);
@@ -204,8 +201,8 @@ impl PastPage {
                 since: row.since,
             })
         });
-        let versions = self.versions.iter().filter_map(|row| {
-            let there = row.row.as_ref().or_else(|| of(&row.id))?;
+        let versions = self.versions.iter().enumerate().filter_map(|(at, row)| {
+            let there = of(at, &row.id)?;
             let named = || row.key_id.as_deref().map(key_id).transpose();
             Some(there.version(&row.id).and_then(|version| Ok((version, named()?))))
         });
@@ -506,6 +503,10 @@ pub(crate) fn under_past_key(
     let on_it = || {
         // An entry that names no list: whoever sealed it could say nothing of its versions.
         let Some(named) = &named else { return Listed::Unlisted };
+        // Without a signature nobody signed it, and no key of its signer's that is still to come changes that.
+        if past.signature.is_empty() {
+            return Listed::Unlisted;
+        }
         let list = at.list(&past.key_id, &past.signer_id, past.signer_key_version);
         match list_by(&list, &past.listed, &past.signature, &signer_of(&past.signer_id)) {
             ListHeld::Unchecked => Listed::Unchecked,
@@ -749,30 +750,4 @@ pub fn version_restore(
     let statement = VersionStatement { version_id, ..version.statement() };
     let signature = version_reseal_sign(signing_seed.to_vec(), restore_as, statement, envelope.clone())?;
     Ok(RestoredVersion { envelope, signature, key_id: key_id_of(&node_key)? })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::primitives::bytes::encode;
-    use serde_json::json;
-
-    #[test]
-    fn a_page_with_more_past_keys_than_a_change_may_carry_is_refused() {
-        let read = |many: usize| {
-            let entry = |n: usize| {
-                let mut id = [0; KEY_ID_BYTES];
-                id[..8].copy_from_slice(&n.to_be_bytes());
-                json!({
-                    "keyId": encode(&id), "keyEnvelope": null, "keyEpoch": 1, "ofEpoch": null, "waits": true,
-                    "listed": "", "signerId": "", "signerKeyVersion": 1, "signature": encode(&[0; 64]), "rest": "",
-                })
-            };
-            let entries: Vec<_> = (0..many).map(entry).collect();
-            let page = json!({ "entries": entries, "kept": [], "versions": [] });
-            serde_json::from_value::<PastPage>(page).unwrap().read(|_| None).map(|past| past.entries.len())
-        };
-        assert_eq!(read(MOST).unwrap(), MOST);
-        assert!(read(MOST + 1).is_err());
-    }
 }

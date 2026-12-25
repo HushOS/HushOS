@@ -109,6 +109,22 @@ async function add(
             items: input.page.items.map((item) => ({
                 ...item,
                 keys: item.keys.map(wrapped),
+                // As the server has them: the past names its versions, and their records are the item's.
+                versions: item.versions.map((version) => {
+                    const { signer, signature, rekey } =
+                        item.past?.versions.find(({ id }) => id === version.id) ?? {};
+                    return signer === undefined
+                        ? version
+                        : { ...version, signer, signature, ...(rekey ? { rekey } : {}) };
+                }),
+                ...(item.past
+                    ? {
+                          past: {
+                              ...item.past,
+                              versions: item.past.versions.map(({ id, keyId }) => ({ id, keyId })),
+                          },
+                      }
+                    : {}),
                 replaced: { ...item.replaced, keys: item.replaced.keys.map(wrapped) },
             })),
         },
@@ -730,6 +746,21 @@ await add('the same, though a key change marked it as opening with nothing', asy
         change: page(item, await closed(drive, item, mid), [first]),
     };
 });
+// The first of these two, with the folder in a format of a later app and the past key without a name: its past keys
+// aren't looked into. An input that the comparison of the twins found.
+{
+    const later = structuredClone(cases.at(-2)) as Record<'name' | 'expected', unknown> & {
+        page: ReplacedInput['page'];
+    };
+    const item = later.page.items[0]!;
+    later.name = 'the first, its past key without a name, in a folder in a format of a later app';
+    later.page.above[0].node.envelopeSuite = 2;
+    item.past.entries[0].keyId = '';
+    later.expected = [
+        { verdict: { id: item.node.id, changeSeq: item.node.changeSeq, ...wait('format') } },
+    ];
+    cases.push(later);
+}
 await add('another record that opens there, in an earlier version’s place', async (drive) => {
     const { item, first } = await aFile(drive);
     const { key: before } = item;

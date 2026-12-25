@@ -8,6 +8,7 @@ import com.hushos.core.GuardEntry
 import com.hushos.core.GuardState
 import com.hushos.core.GuardVerdict
 import com.hushos.core.IdentityLink
+import com.hushos.core.SealTo
 import com.hushos.core.PinComparison
 import com.hushos.core.PinKeys
 import com.hushos.core.PinTrust
@@ -86,14 +87,21 @@ class TrustMemory {
      * shared with them would read them and fail to save them again.
      */
     val upgradesWithoutRoom = ConcurrentHashMap<String, ULong>()
+    /* The upgrade links asked for on their own (`withUpgrade`), by contact and served key version, and when: null for none yet. */
+    val upgradesAsked = ConcurrentHashMap<String, Pair<com.hushos.core.UpgradeLink?, Long>>()
     /* Tests: runs right after each guard commit (a stop there, as a crash would); the clock; a guard of their own. */
     @Volatile var afterGuardCommit: (() -> Unit)? = null
     @Volatile var clock: () -> Long = System::currentTimeMillis
     @Volatile var guard: ContactGuard? = null
 
+    /* The session ended: no name or address of anybody stays. */
+    internal fun letGo() { lookedUp.clear(); changes.clear(); upgradesWithoutRoom.clear(); upgradesAsked.clear() }
+
     companion object {
         /* A lookup for display is kept this long: the server allows an account sixty lookups a minute. */
         const val LOOKUP_KEPT_MS = 60_000L
+        /* That somebody has no link to the keys served stands this long, as on the web. */
+        const val NO_UPGRADE_LASTS_MS = 10_000L
     }
 }
 
@@ -152,7 +160,7 @@ private fun firstSeenOfLegacy(pin: ContactPin, contact: Contact): ContactPin? {
 /* The people this phone found changed this session, so every screen that shows them says so until Continue or a check. */
 fun Vault.accountChanges(): Map<String, AccountChange> = memory.changes.toMap()
 
-private fun Vault.note(change: AccountChange): AccountChange = change.also { memory.changes[it.id] = it }
+private fun Vault.note(change: AccountChange): AccountChange = change.also { holding { memory.changes[it.id] = it } }
 
 internal fun Vault.clearChange(contactId: String) { memory.changes.remove(contactId.lowercase()) }
 
@@ -247,7 +255,7 @@ internal fun Vault.commitTrust(contactId: String, entry: GuardEntry?, target: Co
  * entry, a legacy pin made first-seen, a followed succession); `follow` looks a succession up, only on the person's act,
  * so the server cannot learn whom this phone pins by watching it look people up. In the guard's turn.
  */
-internal fun Vault.stand(contact: Contact, act: Boolean, follow: Boolean, pass: MountPass? = null, sealUnsaved: Boolean = false): Standing {
+internal fun Vault.stand(contact: Contact, act: Boolean, follow: Boolean, pass: MountPass? = null, sealUnsaved: Boolean = false, chain: Chain = Chain()): Standing {
     // A mounting pass reads the settings once for all its shares, and again only after something saved them.
     val settings = pass?.settings ?: loadSettings().also { pass?.settings = it }
     val id = contact.userId
@@ -263,7 +271,7 @@ internal fun Vault.stand(contact: Contact, act: Boolean, follow: Boolean, pass: 
         // new again. Over others a change.
         val keys = contact.served.full?.let { runCatching { pinOfServed(it, false) }.getOrNull() } ?: return changed()
         val same = keyCommitment(keys).let { it != null && it == keyCommitment(held.keys) }
-        return if (same || along(contact, follow = false) { followed(held, keys, contact, it) } != null) Standing.New(held, removed) else changed()
+        return if (same || along(contact, follow = false, chain) { followed(held, keys, contact, it) } != null) Standing.New(held, removed) else changed()
     }
     if (trust == PinTrust.LEGACY || trust == PinTrust.INVALID) {
         // A legacy pin over a guard is settings older than this phone has acted on.
@@ -295,7 +303,7 @@ internal fun Vault.stand(contact: Contact, act: Boolean, follow: Boolean, pass: 
         // guard's keys to the served ones, which must be the pin's.
         val held = entry
         if (held == null || contact.commitment != current.commitment) return changed()
-        along(contact, follow) { followed(held, current.keys, contact, it) } ?: return changed()
+        along(contact, follow, chain) { followed(held, current.keys, contact, it) } ?: return changed()
         if (act) entry = rememberKeys(id, held, current, kept)
     }
     when (current.compare(contact.served)) {
@@ -307,7 +315,7 @@ internal fun Vault.stand(contact: Contact, act: Boolean, follow: Boolean, pass: 
         PinComparison.RECHECK, PinComparison.CHANGED -> return changed()
     }
     val from = current
-    val (moved, links) = along(contact, follow) { served -> followSuccession(from, contact.served, served, now())?.let { it to served } }
+    val (moved, links) = along(contact, follow, chain) { served -> followSuccession(from, contact.served, served, now())?.let { it to served } }
         ?: return if (follow) changed() else Standing.Succession(current)
     val next = moved.pin
     val noRoom = !moved.replaced && memory.upgradesWithoutRoom[id.lowercase()] == settings.version
@@ -337,15 +345,21 @@ internal fun Vault.stand(contact: Contact, act: Boolean, follow: Boolean, pass: 
 
 /*
  * What `check` makes of the links that lead to a person's served keys: the one of their own upgrade first, which came with
- * the keys, on sight; then, on the person's act (`follow`), the whole chain, asked of the server. Null when none holds,
+ * the keys, on sight; then, on the person's act (`follow`), the whole `chain`, asked of the server. Null when none holds,
  * and for an identity that isn't of version 2 or 3 with a keys statement that holds: no pin moves on to one.
  */
-private fun <T : Any> Vault.along(contact: Contact, follow: Boolean, check: (List<IdentityLink>) -> T?): T? {
+private fun <T : Any> Vault.along(contact: Contact, follow: Boolean, chain: Chain, check: (List<IdentityLink>) -> T?): T? {
     if (!contact.upgraded) return null
     contact.served.upgrade?.let { link -> check(listOf(IdentityLink.Upgrade(link)))?.let { return it } }
     if (!follow) return null
-    return check(runCatching { Auth.succession(context, contact.userId, api.session) }.getOrNull() ?: return null)
+    return check(runCatching { linksOf(contact, chain) }.getOrNull() ?: return null)
 }
+
+/* The links the server keeps between one person's identities, as one decision was told of them: asked for at most once, one that got no answer included. */
+internal class Chain { var told: Result<List<IdentityLink>>? = null }
+
+private fun Vault.linksOf(contact: Contact, chain: Chain): List<IdentityLink> =
+    (chain.told ?: runCatching { Auth.succession(context, contact.userId, api.session) }.also { chain.told = it }).getOrThrow()
 
 /* Whether `links` lead from the keys this phone's guard holds to the served ones, which `keys` are; null when not. */
 private fun followed(held: GuardEntry, keys: PinKeys, contact: Contact, links: List<IdentityLink>): Boolean? =
@@ -366,9 +380,9 @@ private fun <T> decidedAgain(act: () -> T): T = try {
  * Add someone (6.2): looked up by email and, when the keys statement holds, remembered at once as a first-seen pin of
  * the keys served now. No words. Someone already added is said so; a change from the keys this phone holds for them (a
  * contact removed and added again over other keys included) is the notice instead. `writer`, from a mark: the account
- * that wrote the item, which the address must be.
+ * that wrote the item, which the address must be. `account`, after Review: the one it was about, which it must still be.
  */
-fun Vault.addContact(email: String, writer: String? = null, firstSeen: String = "added"): Added {
+fun Vault.addContact(email: String, writer: String? = null, firstSeen: String = "added", account: String? = null): Added {
     // Every guard write and settings save moves the generation: one during the add is a change in trust, even for
     // someone already there (a legacy pin made first-seen, a succession followed, a first guard entry).
     val generation = memory.generation.get()
@@ -376,6 +390,7 @@ fun Vault.addContact(email: String, writer: String? = null, firstSeen: String = 
     if (writer != null && !contact.userId.equals(writer, ignoreCase = true)) {
         throw ContactProblem("This isn’t the account that wrote it. Check the address, then try again.")
     }
+    if (account != null && !contact.userId.equals(account, ignoreCase = true)) throw ContactProblem.otherAccount()
     if (!contact.upgraded) throw ContactProblem.notUpgraded(contact.displayName)
     val added = GuardTurn.run { decidedAgain { addDecided(contact, firstSeen) } }
     return if (added is Added.Already) added.copy(trustChanged = memory.generation.get() != generation) else added
@@ -397,8 +412,10 @@ private fun Vault.addDecided(contact: Contact, firstSeen: String): Added = when 
  * Looks a person up and says where this phone stands with them: for Check it's Maya and the changed-account notice. A
  * followed succession is saved; nobody is added here.
  */
-fun Vault.lookup(email: String): Lookup {
-    val contact = Auth.lookupContact(context, email, api.session)
+fun Vault.lookup(email: String): Lookup = standingWith(Auth.lookupContact(context, email, api.session))
+
+/* The rest of `lookup`, for keys looked up already: this account's pin and this phone's guard may move. */
+internal fun Vault.standingWith(contact: Contact): Lookup {
     // Every guard write and settings save moves the generation: one here is a change in trust.
     val generation = memory.generation.get()
     val standing = GuardTurn.run { stand(contact, act = true, follow = true) }
@@ -504,8 +521,11 @@ fun Vault.remove(contactId: String) {
  * agree with this phone's guard, and a legacy pin becomes first-seen first. Anything else shares nothing; a changed
  * account throws AccountChanged.
  */
-fun Vault.trustGrantee(contact: Contact, follow: Boolean, sealUnsaved: Boolean = false): Pair<ByteArray, ByteArray> = GuardTurn.run {
-    when (val standing = stand(contact, act = true, follow = follow, sealUnsaved = sealUnsaved)) {
+fun Vault.trustGrantee(contact: Contact, follow: Boolean, sealUnsaved: Boolean = false): SealTo = GuardTurn.run {
+    val chain = Chain()
+    val first = stand(contact, act = true, follow = follow, sealUnsaved = sealUnsaved, chain = chain)
+    val bare = first !is Standing.Ok && first !is Standing.New && contact.served.identityVersion == 3 && contact.served.upgrade == null
+    when (val standing = if (bare) stand(withUpgrade(contact, chain), act = true, follow = follow, sealUnsaved = sealUnsaved, chain = chain) else first) {
         is Standing.New -> throw ContactProblem.unpinned()
         is Standing.Changed -> {
             val pin = standing.pin ?: throw ContactProblem.unpinned()
@@ -516,9 +536,26 @@ fun Vault.trustGrantee(contact: Contact, follow: Boolean, sealUnsaved: Boolean =
         is Standing.Ok -> {
             // Same (or followed to them): the served ML-KEM key is the one the pin's digest names.
             val kem = contact.served.kemPublicKey?.let { runCatching { base64urlDecode(it) }.getOrNull() } ?: throw ContactProblem.notUpgraded(standing.pin.displayName)
-            base64urlDecode(standing.pin.encryptionPublicKey) to kem
+            SealTo(standing.pin.keyVersion ?: contact.served.keyVersion ?: 0uL, base64urlDecode(standing.pin.encryptionPublicKey), kem)
         }
     }
+}
+
+/*
+ * Keys as a key change's work names them, which is without the link of the person's own upgrade: with that link, for
+ * somebody this phone holds at other keys. The server ends the share of whoever a key change leaves out, so nobody is, for a
+ * link it didn't bring. Asked for once a person and key version; that there is none stands for ten seconds, since the link can
+ * come a moment after the keys. A server that can't be asked is no answer: that throws, and the key change stops with nothing
+ * sent. What this decision was told already (`chain`) isn't asked for again, and counts before "none" from an earlier one:
+ * its own question left without an answer is no answer.
+ */
+private fun Vault.withUpgrade(contact: Contact, chain: Chain): Contact {
+    val key = "${contact.userId.lowercase()}/${contact.served.keyVersion}"
+    val (link, _) = memory.upgradesAsked[key]?.takeIf { (link, at) -> link != null || chain.told == null && memory.clock() - at in 0 until TrustMemory.NO_UPGRADE_LASTS_MS }
+        ?: (linksOf(contact, chain).filterIsInstance<IdentityLink.Upgrade>()
+            .map { it.v1 }.firstOrNull { it.newKeyVersion == contact.served.keyVersion } to memory.clock())
+            .also { answer -> holding { memory.upgradesAsked[key] = answer } }
+    return link?.let { contact.copy(served = contact.served.copy(upgrade = it)) } ?: contact
 }
 
 /* The changed-account check behind a share sheet's row: looks them up (kept a minute); nothing is written. */
@@ -541,7 +578,7 @@ fun Vault.cachedLookup(email: String): Contact {
     val now = memory.clock()
     memory.lookedUp[key]?.let { (contact, at) -> if (now - at < TrustMemory.LOOKUP_KEPT_MS) return contact }
     val contact = Auth.lookupContact(context, email, api.session)
-    memory.lookedUp[key] = contact to now
+    holding { memory.lookedUp[key] = contact to now }
     return contact
 }
 

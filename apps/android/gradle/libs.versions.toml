@@ -21,6 +21,7 @@ kotlinxCoroutines = "1.11.0"
 documentfile = "1.1.0"
 zxing = "3.5.4"
 camerax = "1.7.0"
+media3 = "1.11.2"
 mlkitDocumentScanner = "16.0.0"
 firebaseMessaging = "26.0.2"
 playServicesTasks = "18.4.1"
@@ -71,6 +72,7 @@ zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" 
 androidx-browser = { group = "androidx.browser", name = "browser", version.ref = "browser" }
 androidx-credentials = { group = "androidx.credentials", name = "credentials", version.ref = "credentials" }
 androidx-credentials-play-services-auth = { group = "androidx.credentials", name = "credentials-play-services-auth", version.ref = "credentials" }
+androidx-media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
 androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
 androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
 androidx-camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
