@@ -513,6 +513,106 @@ extension OnFakeDrive {
     }
 
     /*
+     * A photo's row for the page's pictures and for opening it. Fails if one that was replaced opens under its old picture, or if a
+     * drive that Files heard refused is still looked into, for the photo or for those beside it.
+     */
+    @Test func aPhotoOpensOnlyAsItWasDrawnAndFromADriveThatStands() async throws {
+        let phone = try Phone()
+        var all: [String] = []
+        for n in 0 ..< 3 { all.append(try phone.picture("\(n).jpg", in: phone.drive.a, taken: Self.noon - Int64(n) * Self.day)) }
+        let vault = try await phone.start()
+        let keeper = await keeper(vault, phone)
+        #expect(await vault.buildCatalogue())
+        #expect(await settles(keeper, on: all) == all)
+        let index = try #require(await keeper.index)
+        let drawn = photoTimeline(spaces: [PhotoSpace(index: index, ownOnly: false)], zone: []).photos(first: 0, count: 9)
+        #expect(await vault.now(drawn[0]) == "there")
+        #expect(await vault.photos(drawn).map(\.id) == all)
+
+        var replaced = drawn[1]
+        replaced.versionId = UUID().uuidString.lowercased()
+        #expect(await vault.now(replaced) == "gone")
+        #expect(await vault.photos([drawn[0], replaced, drawn[2]]).map(\.id) == [all[0], all[2]])
+        phone.change(all[2], trashedAt: "2026-01-01T00:00:00.000Z")
+        _ = try await vault.sync()
+        #expect(await vault.now(drawn[2]) == "gone")
+
+        #expect(try #require(Mirror(url: phone.mirror)).forgetDrive(phone.drive.workspace, document: "workspace:"))
+        #expect(await vault.photos(drawn).isEmpty)
+        #expect(await vault.now(drawn[0]) == "unread")
+    }
+
+    /* The same where it is the opening of one photo that finds the refusal out. */
+    @Test func aPhotoOfARefusedDriveDoesntOpen() async throws {
+        let phone = try Phone()
+        let one = try phone.picture("one.jpg", in: phone.drive.a, taken: Self.noon)
+        let vault = try await phone.start()
+        let keeper = await keeper(vault, phone)
+        #expect(await vault.buildCatalogue())
+        #expect(await settles(keeper, on: [one]) == [one])
+        let index = try #require(await keeper.index)
+        let drawn = photoTimeline(spaces: [PhotoSpace(index: index, ownOnly: false)], zone: []).photos(first: 0, count: 9)
+        #expect(try #require(Mirror(url: phone.mirror)).forgetDrive(phone.drive.workspace, document: "workspace:"))
+        #expect(await vault.now(drawn[0]) == "unread")
+    }
+
+    /*
+     * "No photos yet" waits for what the keeper says of this. Fails if it says all was read while some still waits its turn, or
+     * never, because of one that can't be read just now. The others come all the same, though it is asked for before them.
+     */
+    @Test(arguments: [(oneIsAway: false, first: false), (true, false), (true, true)]) func itIsWholeOnceEverythingThatCanBeWasRead(oneIsAway: Bool, first: Bool) async throws {
+        let phone = try Phone()
+        // The one its value is asked for last, or first.
+        let last = try phone.drive.picture("last.jpg", in: phone.drive.a, taken: Self.noon + Self.day, modified: first ? "2021-05-01T00:00:00.000Z" : "2019-05-01T00:00:00.000Z")
+        phone.feed.show(last, at: phone.next())
+        var all = [last]
+        for n in 0 ..< 3 { all.append(try phone.picture("\(n).jpg", in: phone.drive.a, taken: Self.noon - Int64(n) * Self.day)) }
+        let vault = try await phone.start()
+        #expect(await vault.buildCatalogue())
+        let said = Said()
+        let pace = Self.quick { pace in
+            pace.rows = 500
+            // Handed over, and let go of to be read again before its value was.
+            if oneIsAway { pace.between = { [space = phone.drive.workspace] in _ = await vault.takeAway(last, of: space) } }
+        }
+        let keeper = PhotoKeeper(space: phone.drive.workspace, vault: vault, pace: pace) { said.add($0) }
+        await vault.begin(keeper)
+        await keeper.start()
+        for _ in 0 ..< 1_000 where said.whole == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let whole = try #require(said.whole)
+        let wanted = oneIsAway ? Array(all.dropFirst()) : all
+        #expect(await settles(keeper, on: wanted) == wanted)
+        // Each value that is read is another revision.
+        #expect(await keeper.index?.progress().revision == whole.revision)
+        await keeper.stop()
+    }
+
+    /* The row its value couldn't be read of is back. Fails if the photo is passed over from then on, until the next start. */
+    @Test func whatCouldntBeReadIsReadOnceItIsBack() async throws {
+        let phone = try Phone()
+        let one = try phone.picture("one.jpg", in: phone.drive.a, taken: Self.noon)
+        let vault = try await phone.start()
+        #expect(await vault.buildCatalogue())
+        let row = try #require(await vault.takeAway(one, of: phone.drive.workspace))
+        await vault.putBack(row)
+        let said = Said()
+        let pace = Self.quick { pace in
+            // All at once, so that it is let go of after it was handed over.
+            pace.rows = 500
+            pace.between = { [space = phone.drive.workspace] in if phone.isFirst() { _ = await vault.takeAway(one, of: space) } }
+        }
+        let keeper = PhotoKeeper(space: phone.drive.workspace, vault: vault, pace: pace) { said.add($0) }
+        await vault.begin(keeper)
+        await keeper.start()
+        for _ in 0 ..< 1_000 where said.whole == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(said.whole != nil)
+        #expect(await ids(keeper) == [])
+        await vault.putBack(row)
+        #expect(await settles(keeper, on: [one]) == [one])
+        await keeper.stop()
+    }
+
+    /*
      * Another process is writing as the drive is refused, so its copy stays for now. Fails if the photos are drawn again from
      * the index that is still there, or if it isn't gone once the disk lets go.
      */
@@ -609,6 +709,21 @@ extension OnFakeDrive {
         #expect(await vault.isAllPhotoNews())
     }
 
+    /*
+     * Photos switched off and on again: the first keeper may still be about to ask what changed. Fails if it takes the news the
+     * second one needs, whose page then stays empty until the next start.
+     */
+    @Test func aStoppedKeeperTakesNoNewsFromTheNext() async throws {
+        let phone = try Phone()
+        let vault = try await phone.start()
+        #expect(await vault.buildCatalogue())
+        let keepers = (0 ..< 2).map { _ in PhotoKeeper(space: phone.drive.workspace, vault: vault) { _ in } }
+        for keeper in keepers { await vault.begin(keeper) }
+        let life = await vault.photoLife
+        #expect(await vault.takePhotoNews(keepers[0], life: life) == nil)
+        #expect(await vault.takePhotoNews(keepers[1], life: life)?.all == true)
+    }
+
     @Test func photosAreKeptOnlyWhereTheServerHasThemSwitchedOn() async throws {
         let phone = try Phone()
         let one = try phone.picture("one.jpg", in: phone.drive.a, taken: Self.noon)
@@ -688,7 +803,22 @@ extension OnFakeDrive {
 }
 }
 
+/* What a keeper said. */
+private final class Said: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [PhotoProgress] = []
+    func add(_ progress: PhotoProgress?) { lock.withLock { if let progress { all.append(progress) } } }
+    var whole: PhotoProgress? { lock.withLock { all.first(where: \.isWhole) } }
+}
+
 extension Vault {
+    func now(_ photo: Photo) async -> String {
+        switch await self.photo(photo.id, version: photo.versionId) {
+        case .there: "there"
+        case .gone: "gone"
+        case .unread: "unread"
+        }
+    }
     /* As a start finds it where the server had them switched on. */
     func photosAreOn() throws { try mirror?.putPhotos(true, as: "photos-on:\(session.userId)", gate: copyGate(familyWorkspace: nil)) }
     func openedPhotos() throws -> PhotoBook { try openPhotoIndex("") }

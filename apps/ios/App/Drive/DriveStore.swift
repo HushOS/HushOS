@@ -422,7 +422,7 @@ final class DriveStore {
     @ObservationIgnored private var verdicts = VerdictCache()
     /* The key changes still owed for stopped shares and links, and when each is tried again (HushOSKit). */
     let keyChanges = OwedKeyChanges()
-    let photos = PhotosStore()
+    let photos: PhotosStore
     /* What came through this person's links, taken into their folders (Arrivals.swift), and what they agreed to of files that can run. */
     let takingIn = TakingIn()
     var runAgreed = RunAgreed()
@@ -948,7 +948,7 @@ final class DriveStore {
         pendingFolders.reset()
         keyChanges.reset()
         shareQuestions.reset()
-        photos.leave()
+        photos.leave(for: next.api.session.origin)
         incomingFiles.account = AccountOwner(next.api.session)
         queueSession = BackgroundTransfers.shared.queueSession(of: AccountOwner(next.api.session))
         // An open editor's text belonged to the last session: emptied, not handed to this one.
@@ -988,6 +988,7 @@ final class DriveStore {
 
     init(vault: Vault) {
         self.vault = vault
+        photos = PhotosStore(server: vault.api.session.origin)
         queueSession = BackgroundTransfers.shared.queueSession(of: AccountOwner(vault.api.session))
         restoredMarks = RestoredMarks(vault)
         sessionGate.session = { [weak self] in self?.vault }
@@ -1178,6 +1179,8 @@ final class DriveStore {
         // a new folder drawn before its answer.
         await settleIncoming()
         await settlePendingFolders()
+        // Given up because its screen went away: the server didn't fail to answer.
+        if current(session), !Task.isCancelled { photos.unanswered = touched == nil }
         guard touched != nil, current(session) else { return false }
         Task { await finishOwed() }
         // A tool's new version that landed without its record gets it now. On its own: nothing of the sync waits for it.
@@ -1246,8 +1249,9 @@ final class DriveStore {
                 if case .gone = found, folders[id] == nil { folderProblems[id] = .failed }
                 continue
             }
-            // A family clear that landed meanwhile stands, and a listing begun since that showed first is never covered.
-            guard familyListings.admits(mark, states: familyStates), listingOrder.admits(ticket, of: id) else { continue }
+            // A family clear that landed meanwhile stands, and a listing begun since that showed first is never covered. Nor is a
+            // folder drawn from another drive since.
+            guard familyListings.admits(mark, states: familyStates), shows(id, of: folder.drive), listingOrder.admits(ticket, of: id) else { continue }
             show(listed, in: id)
             folderProblems[id] = nil
         }
@@ -1941,7 +1945,7 @@ final class DriveStore {
             let within = workspace(ofFolder: id)
             let holding = createdFolders.awaiting
             guard let listed = try await inSession(session, { try await $0.contents(of: id, in: within, holding: holding) }) else { return }
-            if removed() || cleared() || !listingOrder.admits(ticket, of: id) { return }
+            if removed() || cleared() || !shows(id, of: within) || !listingOrder.admits(ticket, of: id) { return }
             let children = listed.items
             show(listed, in: id)
             folderProblems[id] = nil

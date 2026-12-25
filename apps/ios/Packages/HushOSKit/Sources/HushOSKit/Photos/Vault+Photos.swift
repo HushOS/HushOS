@@ -121,9 +121,12 @@ extension Vault {
     /* Whether a walk under way named all there is. */
     func photosStand(_ life: UInt64) -> Bool { photoFeed(life) != nil }
 
-    /* What changed since it was last asked; nil while the catalogue can't say it all. It says so once it can, as news of everything. */
-    func takePhotoNews(life: UInt64) -> (all: Bool, ids: Set<String>)? {
-        guard photosStand(life) else { return nil }
+    /*
+     * What changed since it was last asked; nil while the catalogue can't say it all. It says so once it can, as news of everything.
+     * For the keeper there is now alone: one that was stopped while it waited to ask would take the next one's news with it.
+     */
+    func takePhotoNews(_ keeper: PhotoKeeper, life: UInt64) -> (all: Bool, ids: Set<String>)? {
+        guard photoKeeper === keeper, photosStand(life) else { return nil }
         let news = photoNews.take()
         if news.all { photoBackedUp = [:] }
         return (news.all, news.files)
@@ -131,6 +134,47 @@ extension Vault {
 
     /* Everything the tree has: walked a few hundred at a time (`photoRows`). Nil while it can't be told. */
     func photoFiles(life: UInt64) -> [String]? { photoFeed(life)?.all(standing: .live) }
+
+    /* The photos on the screen, by id: their rows are opened before the rest, while this phone's copy is still opening. */
+    public func wantPhotos(_ ids: [String]) {
+        guard catalogueState != .ready else { return }
+        feedClient?.wantRows(ids: ids)
+        openWanted = true
+    }
+
+    /*
+     * A photo's own row, for whatever is done with it: its picture, opening it. The index is only a copy, so it is the tree that
+     * says whether it is still there, and the tree only while it stands (`catalogueStands`), asked at every look. `gone`: not
+     * there as it was drawn, in the Trash or replaced by another version. `unread`: its row isn't open yet, and it may be asked for again.
+     */
+    public enum PhotoRowNow: Sendable { case there(Opened), gone, unread }
+
+    public func photo(_ id: String, version: String) async -> PhotoRowNow {
+        let look = { () -> PhotoRowNow in
+            guard self.catalogueStands(), let feed = self.openingFeed else { return .unread }
+            return self.photo(id, version: version, in: feed)
+        }
+        let found = await whileOpening { () -> PhotoRowNow? in
+            let now = look()
+            if case .unread = now { return nil }
+            return now
+        }
+        return found ?? look()
+    }
+
+    /* Those of them that are there as they were drawn, in their order: the photos on either side of one that is opened. */
+    public func photos(_ drawn: [Photo]) -> [Opened] {
+        guard catalogueStands(), let feed = openingFeed else { return [] }
+        return drawn.compactMap { if case .there(let item) = photo($0.id, version: $0.versionId, in: feed) { item } else { nil } }
+    }
+
+    private func photo(_ id: String, version: String, in feed: HushOSClient.Feed) -> PhotoRowNow {
+        switch standing(id, in: feed) {
+        case .there(let item): item.node.trashedAt == nil && item.node.currentVersion?.id == version ? .there(item) : .gone
+        case .gone: .gone
+        case .unread: .unread
+        }
+    }
 
     /* As `ids` stand now: the files among them, and what isn't there to be seen any more. A row that waits to be opened is neither, and `away` says there was one. */
     func photoRows(_ ids: [String], life: UInt64) -> (rows: [PhotoRow], gone: [String], away: Bool)? {
@@ -148,22 +192,26 @@ extension Vault {
         return (rows, gone, away)
     }
 
-    /* What the index asked for next, with the keys of their contents. */
-    func photoValues(_ due: [PhotoDue], life: UInt64) -> (values: [PhotoValue], gone: [String])? {
+    /* What the index asked for next, with the keys of their contents. `left`: nothing can be said of these just now. */
+    func photoValues(_ due: [PhotoDue], life: UInt64) -> (values: [PhotoValue], gone: [String], left: [String])? {
         guard let feed = photoFeed(life) else { return nil }
         var values: [PhotoValue] = []
         var gone: [String] = []
+        var left: [String] = []
         for ask in due {
             switch standing(ask.id, in: feed) {
             case .there(let item):
                 // Without a value now: it changed, and its row is on its way.
-                guard let value = item.metadata.attributes[photoName], let version = item.node.currentVersion, let row = photoRow(item, in: feed) else { continue }
+                guard let value = item.metadata.attributes[photoName], let version = item.node.currentVersion, let row = photoRow(item, in: feed) else {
+                    left.append(ask.id)
+                    continue
+                }
                 values.append(PhotoValue(turn: ask.turn, row: row, objectId: version.objectId, value: value, contentKey: try? openVersion(item).content.key))
             case .gone: gone.append(ask.id)
-            case .unread: break
+            case .unread: left.append(ask.id)
             }
         }
-        return (values, gone)
+        return (values, gone, left)
     }
 
     private enum Standing { case there(Opened), gone, unread }

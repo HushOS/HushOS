@@ -12,7 +12,7 @@ import {
     namePastedImages,
 } from '@/lib/drive/transfers/dropped-files';
 import { driveError } from '@/lib/drive/drive';
-import { enqueueDropped } from '@/lib/drive/transfers/uploads';
+import { enqueueDropped, type QueuedFile } from '@/lib/drive/transfers/uploads';
 
 export type UploadPicker = { pickFiles: () => void; pickFolder: () => void };
 
@@ -25,10 +25,13 @@ export function UploadInputs({
     folder,
     known,
     handle,
+    onQueued,
 }: {
     folder: DriveNode;
     known: DriveNode[];
     handle?: Ref<UploadPicker>;
+    /* The files of one choice that are on their way, once each name that was taken is settled. */
+    onQueued?: (files: QueuedFile[]) => void;
 }) {
     const queryClient = useQueryClient();
     const files = useRef<HTMLInputElement>(null);
@@ -42,7 +45,8 @@ export function UploadInputs({
         input.value = '';
         if (!list.length) return;
         try {
-            await enqueueDropped(queryClient, folder, filesFromInput(list), known);
+            const queued = await enqueueDropped(queryClient, folder, filesFromInput(list), known);
+            onQueued?.(queued);
         } catch (error) {
             toast.add({
                 type: 'error',

@@ -4,6 +4,49 @@ import SwiftUI
 import UIKit
 
 /*
+ * What stands on Settings, and what goes on while any page of it is open. The tab has one; where the server has Photos switched
+ * on, Settings is a page on Home instead, behind the person's own picture, and Home's stack is this one.
+ */
+@MainActor @Observable
+final class SettingsStack {
+    /*
+     * All of it values: its own pages (SettingsRoute) and a family's (FamilyRoute, so a folder pushed from a family stacks above
+     * it and Back returns to it). A view-based destination beside value links popped the family page when a folder was pushed.
+     */
+    var path = NavigationPath() { didSet { if onHome, path.isEmpty { (open, onScreen) = (false, false) } } }
+    /* Settings has finished appearing: a link may push onto its stack. */
+    var onScreen = false
+    /* Settings, or a page of it, is open. */
+    private(set) var open = true
+    let onHome: Bool
+    let notifications = NotificationSettings()
+    let twoStep = TwoStepSettings()
+
+    init(onHome: Bool = false) {
+        self.onHome = onHome
+        open = !onHome
+    }
+
+    /* Settings itself, whatever was open there. */
+    func root() { path = onHome ? NavigationPath([HomePage.settings]) : NavigationPath() }
+
+    func begin() {
+        guard onHome, !open else { return }
+        open = true
+        root()
+    }
+
+    /* What opened the app names a page: it stands on Settings itself, so Back leads there. */
+    func show(_ route: some Hashable) {
+        root()
+        path.append(route)
+    }
+}
+
+/* Pages of Home's that are values on its stack. */
+enum HomePage: Hashable { case settings }
+
+/*
  * Settings (DESIGN.md), a tab of its own: who is signed in, Plan and storage with Trash, the family and
  * Contacts, then Sign-in and security, Devices, Notifications and Advanced as pages of their own
  * (SettingsPages.swift), Help and About, and Sign out last, away from Delete account, which is in Profile.
@@ -13,146 +56,155 @@ import UIKit
  * the family's plan and the pool's figures (PlanDisplay, docs/families-shared-pool.md 9).
  */
 struct SettingsView: View {
+    @State private var stack = SettingsStack()
+
+    var body: some View {
+        NavigationStack(path: $stack.path) { SettingsPage(stack: stack) }
+            .modifier(SettingsAtWork(stack: stack))
+    }
+}
+
+/* On the stack Settings stands on and not on its first page, so it goes on while any page in it is open. */
+struct SettingsAtWork: ViewModifier {
     @Environment(AppModel.self) private var model
     @Environment(DriveStore.self) private var store
-    @State private var showingPeople = false
-    @State private var signingOut = false
-    @State private var notifications = NotificationSettings()
-    @State private var twoStep = TwoStepSettings()
-    @State private var appearance = Appearance.current
     @Environment(\.scenePhase) private var scenePhase
-    /* Settings has finished appearing: a link may push onto its stack. */
-    @State private var onScreen = false
+    let stack: SettingsStack
 
-    /*
-     * Settings' stack, all of it values: its own pages (SettingsRoute) and a family's (FamilyRoute, so a folder
-     * pushed from a family stacks above it and Back returns to it). A view-based destination beside value links
-     * popped the family page when a folder was pushed.
-     */
-    @State private var path = NavigationPath()
+    private struct Watch: Equatable { let phase: ScenePhase, open: Bool }
+    private var watch: Watch { Watch(phase: scenePhase, open: stack.open) }
 
-    /* What opened the app names a page: it stands on Settings itself, whatever was open there, so Back leads to Settings. */
-    private func open(_ route: some Hashable) { path = NavigationPath([route]) }
+    func body(content: Self.Content) -> some View {
+        content
+            .twoStepSheets(stack.twoStep, email: model.user?.email ?? "", store: store)
+            .onChange(of: store.route, initial: true) { _, link in openTrash(link) }
+            .onChange(of: stack.onScreen) { _, _ in openTrash(store.route); openFamily(store.familyToOpen); openDevices(PhonePush.shared.opening) }
+            .onChange(of: PhonePush.shared.opening, initial: true) { _, target in openDevices(target) }
+            .onChange(of: store.familyToOpen, initial: true) { _, route in openFamily(route) }
+            // Notifications: read on appearing and whenever HushOS comes back (from the phone's settings, the switch follows what iOS allows).
+            .task(id: watch) { if scenePhase == .active, stack.open { await stack.notifications.load() } }
+            // Requests from another device to confirm it's you: looked for every five seconds while Settings (any page of it)
+            // is on screen and the app is in front. Nothing looks in the background.
+            .task(id: watch) {
+                while scenePhase == .active, stack.open, !Task.isCancelled {
+                    await ApprovalInbox.shared.load()
+                    try? await Task.sleep(for: .seconds(5))
+                }
+            }
+            // The app's own ask turned notifications on: the switch reads again.
+            .onChange(of: PhonePush.shared.changed) { _, _ in if stack.open { Task { await stack.notifications.load() } } }
+            // The session replaced under the pages (a sign-in from the Files app).
+            .onChange(of: store.sessionKey) { stack.twoStep.replaced(store) }
+            // Left a family: its pool and plan stop showing here.
+            .onChange(of: store.accountGeneration) { _, _ in if stack.open { Task { await store.loadAccount() } } }
+    }
 
     /* A family opened by the app (a join just finished), as its own row pushes it. */
     private func openFamily(_ route: FamilyRoute?) {
-        guard onScreen, case .people? = route, let route else { return }
+        guard stack.onScreen, case .people? = route, let route else { return }
         store.familyToOpen = nil
-        open(route)
+        stack.show(route)
     }
 
     /* A tapped security notice: Devices, once Settings is on screen. */
     private func openDevices(_ target: PushOpening?) {
-        guard onScreen, target == .devices else { return }
+        guard stack.onScreen, target == .devices else { return }
         PhonePush.shared.opening = nil
-        open(SettingsRoute.devices)
+        stack.show(SettingsRoute.devices)
     }
 
     private func openTrash(_ link: AppLink?) {
-        guard onScreen, link == .trash else { return }
+        guard stack.onScreen, link == .trash else { return }
         store.route = nil
-        open(SettingsRoute.trash)
+        stack.show(SettingsRoute.trash)
     }
+}
+
+struct SettingsPage: View {
+    @Environment(AppModel.self) private var model
+    @Environment(DriveStore.self) private var store
+    let stack: SettingsStack
+    @State private var showingPeople = false
+    @State private var signingOut = false
+    @State private var appearance = Appearance.current
+    private var notifications: NotificationSettings { stack.notifications }
+    private var twoStep: TwoStepSettings { stack.twoStep }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            List {
-                Section {
-                    NavigationLink(value: SettingsRoute.profile) { profile }.alpineRow()
-                } header: {
-                    if store.offline { OfflineCapsule().textCase(nil).listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: Alpine.Space.s3, trailing: 0)) }
-                }
-                Section {
-                    NavigationLink(value: SettingsRoute.plan) {
-                        SettingsRow(symbol: "externaldrive", title: "Plan and storage", value: storage, note: planNote, noteColour: plan.lineColour)
-                    }
-                    .alpineRow()
-                    NavigationLink(value: SettingsRoute.trash) { SettingsRow(symbol: "trash", title: "Trash", value: trash) }.alpineRow()
-                }
-                Section {
-                    FamilySettingsRows()
-                    Button { showingPeople = true } label: {
-                        SettingsRow(symbol: "person.text.rectangle", title: "Contacts", value: count(store.accountContacts), end: .opens)
-                    }
-                    .alpineRow()
-                }
-                Section {
-                    NavigationLink(value: SettingsRoute.security) { SettingsRow(symbol: "lock.shield", title: "Sign-in and security") }.alpineRow()
-                    NavigationLink(value: SettingsRoute.devices) {
-                        SettingsRow(symbol: "laptopcomputer.and.iphone", title: "Devices", value: count(store.accountDevices))
-                    }
-                    .alpineRow()
-                    // Hidden on a server with notifications off, or with no relay this app can use.
-                    if notifications.available {
-                        NavigationLink(value: SettingsRoute.notifications) {
-                            SettingsRow(symbol: "bell", title: "Notifications", value: notifications.phone ? "On" : "Off")
-                        }
-                        .alpineRow()
-                    }
-                    NavigationLink(value: SettingsRoute.appearance) { SettingsRow(symbol: "sun.max", title: "Appearance", value: appearance.words) }.alpineRow()
-                    NavigationLink(value: SettingsRoute.advanced) { SettingsRow(symbol: "slider.horizontal.3", title: "Advanced") }.alpineRow()
-                }
-                Section {
-                    // Not on a server from before the page.
-                    if store.accountInvite != InviteAnswer.none { NavigationLink(value: SettingsRoute.invite) { SettingsRow(symbol: "gift", title: "Invite friends") }.alpineRow() }
-                    // The signed-in server's own help page, as its policies are.
-                    Button { PolicyLinks.open(Auth.supportURL(origin: model.origin)) } label: { SettingsRow(symbol: "questionmark.circle", title: "Help", end: .web) }.alpineRow()
-                    NavigationLink(value: SettingsRoute.about) { SettingsRow(symbol: "info.circle", title: "About HushOS", value: AboutView.version) }.alpineRow()
-                }
-                Section {
-                    Button { signingOut = true } label: { SettingsRow(symbol: "rectangle.portrait.and.arrow.right", title: "Sign out", danger: true) }.alpineRow()
-                }
+        List {
+            Section {
+                NavigationLink(value: SettingsRoute.profile) { profile }.alpineRow()
+            } header: {
+                if store.offline { OfflineCapsule().textCase(nil).listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: Alpine.Space.s3, trailing: 0)) }
             }
-            .listStyle(.insetGrouped)
-            .alpineGrouped()
-            .listSectionSpacing(Alpine.Space.s4)
-            .navigationTitle("Settings")
-            .screenChrome(title: "Settings", root: true)
-            .navigationDestination(for: SettingsRoute.self) { page($0).environment(store).environment(model) }
-            // A family's page, pushed by value and declared at the stack's root (FamilyRoute).
-            .familyDestinations(store: store) { path = NavigationPath() }
-            .sheet(isPresented: $showingPeople) { PeopleView().environment(store) }
-            #if DEBUG
-            // Evidence runs: -HushOSPeople YES opens Contacts (DebugStart).
-            .task { if DebugStart.people { showingPeople = true } }
-            #endif
-            .signOutQuestion($signingOut, model: model, store: store)
-            // A link to the Trash pushes it once Settings has finished appearing, as a tap would (Appeared.swift).
-            .onFinishedAppearing { onScreen = true }
-            .refreshable {
-                await load()
-                await store.refreshFamilies()
+            Section {
+                NavigationLink(value: SettingsRoute.plan) {
+                    SettingsRow(symbol: "externaldrive", title: "Plan and storage", value: storage, note: planNote, noteColour: plan.lineColour)
+                }
+                .alpineRow()
+                NavigationLink(value: SettingsRoute.trash) { SettingsRow(symbol: "trash", title: "Trash", value: trash) }.alpineRow()
             }
-            .task {
-                // Side by side: the plan and storage don't wait for the Trash.
-                async let trash: Void = store.refreshTrash()
-                async let figures: Void = load()
-                _ = await (trash, figures)
-                await store.refreshFamilies()
+            Section {
+                FamilySettingsRows()
+                Button { showingPeople = true } label: {
+                    SettingsRow(symbol: "person.text.rectangle", title: "Contacts", value: count(store.accountContacts), end: .opens)
+                }
+                .alpineRow()
+            }
+            Section {
+                NavigationLink(value: SettingsRoute.security) { SettingsRow(symbol: "lock.shield", title: "Sign-in and security") }.alpineRow()
+                NavigationLink(value: SettingsRoute.devices) {
+                    SettingsRow(symbol: "laptopcomputer.and.iphone", title: "Devices", value: count(store.accountDevices))
+                }
+                .alpineRow()
+                // Hidden on a server with notifications off, or with no relay this app can use.
+                if notifications.available {
+                    NavigationLink(value: SettingsRoute.notifications) {
+                        SettingsRow(symbol: "bell", title: "Notifications", value: notifications.phone ? "On" : "Off")
+                    }
+                    .alpineRow()
+                }
+                NavigationLink(value: SettingsRoute.appearance) { SettingsRow(symbol: "sun.max", title: "Appearance", value: appearance.words) }.alpineRow()
+                NavigationLink(value: SettingsRoute.advanced) { SettingsRow(symbol: "slider.horizontal.3", title: "Advanced") }.alpineRow()
+            }
+            Section {
+                // Not on a server from before the page.
+                if store.accountInvite != InviteAnswer.none { NavigationLink(value: SettingsRoute.invite) { SettingsRow(symbol: "gift", title: "Invite friends") }.alpineRow() }
+                // The signed-in server's own help page, as its policies are.
+                Button { PolicyLinks.open(Auth.supportURL(origin: model.origin)) } label: { SettingsRow(symbol: "questionmark.circle", title: "Help", end: .web) }.alpineRow()
+                NavigationLink(value: SettingsRoute.about) { SettingsRow(symbol: "info.circle", title: "About HushOS", value: AboutView.version) }.alpineRow()
+            }
+            Section {
+                Button { signingOut = true } label: { SettingsRow(symbol: "rectangle.portrait.and.arrow.right", title: "Sign out", danger: true) }.alpineRow()
             }
         }
-        .twoStepSheets(twoStep, email: model.user?.email ?? "", store: store)
-        // On the stack and not on its first page, so they go on while any page in it is open.
-        .onChange(of: store.route, initial: true) { _, link in openTrash(link) }
-        .onChange(of: onScreen) { _, _ in openTrash(store.route); openFamily(store.familyToOpen); openDevices(PhonePush.shared.opening) }
-        .onChange(of: PhonePush.shared.opening, initial: true) { _, target in openDevices(target) }
-        .onChange(of: store.familyToOpen, initial: true) { _, route in openFamily(route) }
-        // Notifications: read on appearing and whenever HushOS comes back (from the phone's settings, the switch follows what iOS allows).
-        .task(id: scenePhase) { if scenePhase == .active { await notifications.load() } }
-        // Requests from another device to confirm it's you: looked for every five seconds while Settings (any page of it)
-        // is on screen and the app is in front. Nothing looks in the background.
-        .task(id: scenePhase) {
-            while scenePhase == .active, !Task.isCancelled {
-                await ApprovalInbox.shared.load()
-                try? await Task.sleep(for: .seconds(5))
-            }
+        .listStyle(.insetGrouped)
+        .alpineGrouped()
+        .listSectionSpacing(Alpine.Space.s4)
+        .navigationTitle("Settings")
+        .screenChrome(title: "Settings", root: !stack.onHome)
+        .navigationDestination(for: SettingsRoute.self) { page($0).environment(store).environment(model) }
+        // A family's page, pushed by value and declared at the stack's root (FamilyRoute).
+        .familyDestinations(store: store) { stack.root() }
+        .sheet(isPresented: $showingPeople) { PeopleView().environment(store) }
+        #if DEBUG
+        // Evidence runs: -HushOSPeople YES opens Contacts (DebugStart).
+        .task { if DebugStart.people { showingPeople = true } }
+        #endif
+        .signOutQuestion($signingOut, model: model, store: store)
+        // A link to the Trash pushes it once Settings has finished appearing, as a tap would (Appeared.swift).
+        .onFinishedAppearing { stack.onScreen = true }
+        .refreshable {
+            await load()
+            await store.refreshFamilies()
         }
-        // The app's own ask turned notifications on: the switch reads again.
-        .onChange(of: PhonePush.shared.changed) { _, _ in Task { await notifications.load() } }
-        // The session replaced under the pages (a sign-in from the Files app).
-        .onChange(of: store.sessionKey) { twoStep.replaced(store) }
-        // Left a family: its pool and plan stop showing here.
-        .onChange(of: store.accountGeneration) { _, _ in Task { await load() } }
+        .task {
+            // Side by side: the plan and storage don't wait for the Trash.
+            async let trash: Void = store.refreshTrash()
+            async let figures: Void = load()
+            _ = await (trash, figures)
+            await store.refreshFamilies()
+        }
     }
 
     @ViewBuilder private func page(_ route: SettingsRoute) -> some View {

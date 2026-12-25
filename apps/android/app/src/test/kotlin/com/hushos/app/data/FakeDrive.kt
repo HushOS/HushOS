@@ -418,6 +418,9 @@ class FakeDrive : AutoCloseable {
         seedNode(node(parentId).workspaceId, parentId, "folder", NodeMetadata(name, null, null, null, attributes))
     }
 
+    /* One of this account's own at its top, in the place of `id`. */
+    fun ownFolder(id: String, name: String) = synchronized(lock) { seedNode(workspace, root, "folder", NodeMetadata(name, null, null, null, emptyMap()), chosenId = id) }
+
     fun file(parentId: String, name: String, bytes: ByteArray, attributes: Map<String, String> = emptyMap(), mime: String = "text/plain",
              thumbnail: ByteArray? = null): String = synchronized(lock) {
         val ws = node(parentId).workspaceId

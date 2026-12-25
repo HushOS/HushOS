@@ -48,6 +48,10 @@ public actor PhotoKeeper {
     /* The whole tree is looked through again after this: what was asked wasn't answered to its end. */
     private var again: Task<Void, Never>?
     private var broken = 0
+    /* Asked for, and nothing could be said of these just now: passed over until there is news of them. */
+    private var waiting: Set<String> = []
+    /* Those are all the index still asks for. */
+    private var stuck = false
 
     init(space: String, vault: Vault, pace: Pace = Pace(), told: @escaping @Sendable (PhotoProgress?) -> Void) {
         (self.space, self.vault, self.pace, self.told) = (space, vault, pace, told)
@@ -111,8 +115,10 @@ public actor PhotoKeeper {
         guard let vault else { throw CancellationError() }
         let book = try await opened(vault)
         // The tree isn't whole and open: it is heard of once it is.
-        while let news = await vault.takePhotoNews(life: book.life) {
+        while let news = await vault.takePhotoNews(self, life: book.life) {
             try Task.checkCancellation()
+            stuck = false
+            if news.all { waiting = [] } else { waiting.subtract(news.ids) }
             // A row on its way back in is heard of when it is there; a walk would drop its photo.
             let taken = if news.all { await walk(book, vault) } else { await handOver(Array(news.ids), to: book, vault) != nil }
             if !taken { walkAgain() }
@@ -131,7 +137,7 @@ public actor PhotoKeeper {
     private func opened(_ vault: Vault) async throws -> PhotoBook {
         if let book, await vault.photoLife == book.life { return book }
         if book != nil { told(nil) }
-        (book, walked, kept, askedBackup) = (nil, false, nil, nil)
+        (book, walked, kept, askedBackup, waiting, stuck) = (nil, false, nil, nil, [], false)
         let begun = try await vault.openPhotoIndex(space)
         // Stopped meanwhile.
         try Task.checkCancellation()
@@ -183,12 +189,17 @@ public actor PhotoKeeper {
 
     /* The next few values; whether there are more. */
     private func read(_ book: PhotoBook, _ vault: Vault) async -> Bool {
-        let due = book.index.due(limit: pace.values)
-        guard !due.isEmpty, let (values, gone) = await vault.photoValues(due, life: book.life) else { return false }
+        let due = book.index.due(limit: pace.values + UInt32(waiting.count)).filter { !waiting.contains($0.id) }.prefix(Int(pace.values))
+        guard !due.isEmpty else {
+            stuck = !waiting.isEmpty
+            return false
+        }
+        guard let (values, gone, left) = await vault.photoValues(Array(due), life: book.life) else { return false }
         each(values) { try book.index.opened(values: $0) }
         each(gone) { try book.index.gone(ids: $0) }
-        // Rows on their way back in (a key change) are neither: heard of when they are.
-        return !(values.isEmpty && gone.isEmpty)
+        // Rows on their way back in (a key change): heard of when they are.
+        waiting.formUnion(left)
+        return true
     }
 
     /* All of them, or one by one where the core refuses one (an id that is none): the rest never go without for it. */
@@ -200,7 +211,10 @@ public actor PhotoKeeper {
     private func tell(_ index: PhotoIndex, ifDue: Bool) {
         if ifDue, let toldAt, clock.now - toldAt < pace.tell { return }
         toldAt = clock.now
-        told(index.progress())
+        var progress = index.progress()
+        // Nobody waits for what can't be read just now.
+        if stuck { progress.toRead = 0 }
+        told(progress)
     }
 
     private func keep(_ book: PhotoBook, _ vault: Vault, ended: Bool) async throws {
@@ -222,4 +236,9 @@ public actor PhotoKeeper {
         guard let book, let vault, let sealed = try? book.index.seal(), sealed.revision != kept?.revision, await vault.keepPhotoIndex(book, sealed.bytes) else { return }
         kept = (sealed.revision, clock.now)
     }
+}
+
+extension PhotoProgress {
+    /* All of the drive was looked at, and every value that can be read was: what isn't drawn now isn't there. */
+    public var isWhole: Bool { settled && toRead == 0 }
 }

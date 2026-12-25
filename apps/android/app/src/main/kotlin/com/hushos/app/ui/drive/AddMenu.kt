@@ -120,7 +120,7 @@ fun rememberShowing(stack: FolderStack, add: Adder): (List<Opened>, String?) -> 
  * opened by, which says whose it is.
  */
 @Composable
-fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderName: String, opened: Opened? = null): Adder {
+fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderName: String, opened: Opened? = null, fromPhotos: Boolean = false): Adder {
     val alpine = Alpine.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -156,7 +156,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
     fun nameOf(to: AddingTo) = to.name ?: folderName.takeIf { to.folder == folderId } ?: model.folderName(to.folder, to.place)
     fun startUpload(uris: List<Uri>, to: AddingTo?) {
         if (uris.isEmpty()) return
-        if (to == null) model.notify(NOTHING_ADDED) else model.intoFolder(to.folder) { into -> model.uploadPicked(uris, into, nameOf(to), to.place, ::ask) }
+        if (to == null) model.notify(NOTHING_ADDED) else model.intoFolder(to.folder) { into -> model.uploadPicked(uris, into, nameOf(to), to.place, fromPhotos, ::ask) }
     }
     val filesInto = rememberAddingTo()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { startUpload(it, filesInto.take()) }

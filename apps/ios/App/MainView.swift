@@ -4,11 +4,12 @@ import UIKit
 
 /*
  * Home, Files, Shared and Settings, then search as its own tab (the iOS 26 search
- * role, drawn apart at the end of the bar as the board has it). Settings is a tab
- * (the user's call over the board's avatar) and keeps Trash. Links that open the app
+ * role, drawn apart at the end of the bar as the board has it). Where the server has Photos
+ * switched on, Photos has a tab and Settings is behind the person's picture on Home; else
+ * Settings is a tab. It keeps Trash. Links that open the app
  * land here: the right tab, then the folder, file, share or page they name.
  */
-enum MainTab: Hashable { case home, files, shared, settings, search }
+enum MainTab: Hashable { case home, files, photos, shared, settings, search }
 
 struct MainView: View {
     @Environment(AppModel.self) private var model
@@ -17,6 +18,8 @@ struct MainView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var store: DriveStore?
     @State private var tab: MainTab = .home
+    /* Settings is wanted on Home, once Home is on screen. */
+    @State private var settingsAsked = false
     @State private var showingTransfers = false
     @State private var makingRoom = false
     @State private var searchQuery = ""
@@ -82,16 +85,23 @@ struct MainView: View {
             } else if let store {
                 withTransfersAccessory(store, TabView(selection: $tab) {
                     Tab("Home", systemImage: "house", value: MainTab.home) {
-                        HomeView(appeared: appeared).environment(store)
+                        HomeView(appeared: appeared, settingsAsked: $settingsAsked).environment(store)
                     }
                     Tab("Files", systemImage: "folder", value: MainTab.files) {
                         BrowseView().environment(store)
                     }
+                    if store.photos.on {
+                        Tab("Photos", systemImage: "photo.on.rectangle", value: MainTab.photos) {
+                            PhotosView().environment(store)
+                        }
+                    }
                     Tab("Shared", systemImage: "person.2", value: MainTab.shared) {
                         SharedView(visible: tab == .shared).environment(store)
                     }
-                    Tab("Settings", systemImage: "gearshape", value: MainTab.settings) {
-                        SettingsView().environment(store)
+                    if !store.photos.on {
+                        Tab("Settings", systemImage: "gearshape", value: MainTab.settings) {
+                            SettingsView().environment(store)
+                        }
                     }
                     Tab(value: MainTab.search, role: .search) {
                         SearchView(query: $searchQuery).environment(store)
@@ -150,11 +160,15 @@ struct MainView: View {
                     if scenePhase == .active { await store.liveSync() }
                     if scenePhase == .background { await store.photos.keepNow() }
                 }
+                // Photos was switched on or off meanwhile: Settings moves, and what was open goes with it.
+                .onChange(of: store.photos.on) { _, on in
+                    if on, tab == .settings { showSettings() } else if !on, tab == .photos { tab = .home }
+                }
                 // A family's folders open in Files (the invitation sheet's), its settings in Settings.
                 .onChange(of: store.familyToOpen) { _, route in
                     guard let route else { return }
                     store.whenEditorAllows {
-                        if case .folders = route { tab = .files } else { tab = .settings }
+                        if case .folders = route { tab = .files } else { showSettings() }
                     }
                 }
                 // Anything that routes (a link, Info's Folder row) brings its tab forward.
@@ -163,7 +177,7 @@ struct MainView: View {
                     case .home: tab = .home; store.route = nil
                     case .files, .node: tab = .files
                     case .shared, .share, .incompleteShare: tab = .shared
-                    case .trash: tab = .settings
+                    case .trash: showSettings()
                     // The reset and sign-up links never route here: AppModel.open sends each to its screen; an invitation opens its sheet.
                     case .recover, .register, .join, .incompleteInvite, nil: break
                     }
@@ -192,12 +206,12 @@ struct MainView: View {
                     switch target {
                     case .shared: PhonePush.shared.opening = nil; store.route = .shared(byMe: false)
                     // Settings clears it once Devices is pushed; kept editing, it goes without being opened.
-                    case .devices: store.whenEditorAllows({ tab = .settings }, dropped: { PhonePush.shared.opening = nil })
-                    case .families, .account: PhonePush.shared.opening = nil; store.whenEditorAllows { tab = .settings }
+                    case .devices: store.whenEditorAllows({ showSettings() }, dropped: { PhonePush.shared.opening = nil })
+                    case .families, .account: PhonePush.shared.opening = nil; store.whenEditorAllows { showSettings() }
                     // The family's page is pushed in Settings (familyToOpen), and their Let them in opens once its list is read.
                     case let .letIn(groupId, waiting):
                         PhonePush.shared.opening = nil
-                        store.whenEditorAllows { tab = .settings; store.openLetIn(groupId, waiting: waiting) }
+                        store.whenEditorAllows { showSettings(); store.openLetIn(groupId, waiting: waiting) }
                     case let .folder(id): PhonePush.shared.opening = nil; store.route = .node(id: id)
                     case .app: PhonePush.shared.opening = nil
                     case nil: break
@@ -300,6 +314,11 @@ struct MainView: View {
             // The session's ends (sign-out, deletion, a lost session) reset its families from the model, never from a view's lifecycle.
             model.driveStore = store
         }
+    }
+
+    /* Settings: its tab, or its page on Home where Photos has that. */
+    private func showSettings() {
+        if store?.photos.on == true { (settingsAsked, tab) = (true, .home) } else { tab = .settings }
     }
 
     /* A link, once signed in: the tab it belongs to, then the place inside it. */

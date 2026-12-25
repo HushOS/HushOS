@@ -196,6 +196,26 @@ describe('a name already taken by a file this person may only view', () => {
     });
 });
 
+/* Photos tells the person which of them it won't have. */
+test('what comes back is on its way, each under the name it goes by, and nothing skipped', async () => {
+    const known = [fileNode('map.png'), fileNode('sign.png')];
+    world.now.A = known;
+    world.answers = [
+        { action: 'skip', all: false },
+        { action: 'keep', all: false, name: 'street.png' },
+    ];
+    const queued = await enqueueDropped(
+        new QueryClient(),
+        folderNode('A'),
+        dropped('map.png', 'sign.png', 'plan.png'),
+        known,
+    );
+    expect(queued.map(({ file, name }) => [file.name, name])).toEqual([
+        ['plan.png', 'plan.png'],
+        ['sign.png', 'street.png'],
+    ]);
+});
+
 /* A Mac writes "é" as two letters, and what is in a folder may have it as one. */
 test('a name in another spelling is the same name, there already or dropped twice', async () => {
     const [composed, apart] = ['caf\u00e9.txt', 'cafe\u0301.txt'];

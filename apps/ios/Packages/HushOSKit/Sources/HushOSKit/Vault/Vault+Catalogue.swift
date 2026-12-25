@@ -137,8 +137,11 @@ extension Vault {
      * opening this device's copy. A folder answers once the folders above it and what it holds are open (`catalogueChildren`),
      * before the rest is; search, Recent's whole list and the Trash wait for all of it (`catalogueFeed`).
      */
-    private var listingFeed: HushOSClient.Feed? {
-        guard !isOver, catalogueState == .ready || catalogueState == .building, feedHasTree, catalogueWhole, let feed = feedClient,
+    private var listingFeed: HushOSClient.Feed? { catalogueWhole ? openingFeed : nil }
+
+    /* The same, also of a tree that lacks some: for one row that is there, not for what isn't. */
+    var openingFeed: HushOSClient.Feed? {
+        guard !isOver, catalogueState == .ready || catalogueState == .building, feedHasTree, let feed = feedClient,
               feedClientWorkspace?.lowercased() == shownWorkspace?.workspaceId.lowercased() else { return nil }
         return feed
     }
@@ -154,7 +157,7 @@ extension Vault {
      * What `check` answers, as soon as it does: asked again after every batch of rows the build opens from this device, until
      * it is done with them (ready) or stopped. Nil when it never answers by then.
      */
-    private func whileOpening<T>(_ check: () -> T?) async -> T? {
+    func whileOpening<T>(_ check: () -> T?) async -> T? {
         while true {
             if let found = check() { return found }
             guard catalogueState == .building, catalogueBuilding != nil else { return nil }

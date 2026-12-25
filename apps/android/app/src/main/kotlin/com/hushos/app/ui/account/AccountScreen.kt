@@ -144,11 +144,12 @@ private enum class Page(val parent: Page?) {
  * Settings (DESIGN.md), a tab of its own: who is signed in, Plan and storage with Trash, the family and
  * Contacts, then Sign-in and security, Devices, Notifications, Appearance and Advanced as pages of their own
  * (SettingsPages.kt), Help and About, and Sign out last, away from Delete account, which is in Profile.
- * Every row is what it is, what it is now, and an arrow.
+ * Every row is what it is, what it is now, and an arrow. `onBack`: the way back to Home, where it stands on that (Photos
+ * has the tab then).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(model: DriveViewModel, state: DriveState) {
+fun SettingsScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit)? = null) {
     val alpine = Alpine.colors
     val context = LocalContext.current
     var page by rememberSaveable { mutableStateOf(Page.MAIN) }
@@ -202,6 +203,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
         }
     }
     val back = { page = page.parent ?: Page.MAIN }
+    if (onBack != null) BackHandler { onBack() }
     BackHandler(enabled = page != Page.MAIN) { back() }
     when (page) {
         Page.PROFILE -> { ProfileScreen(model, state, back); return }
@@ -239,8 +241,8 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState) {
     Scaffold(
         contentWindowInsets = WindowInsets(0), containerColor = alpine.ground,
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
-        // A top-level destination: the same header as the other tabs, and no way "back" from a tab.
-        topBar = { DestinationBar("Settings", scrollBehavior = scroll) },
+        // As a tab, the same header as the other tabs, and no way "back" from one.
+        topBar = { DestinationBar("Settings", onBack, scrollBehavior = scroll) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(listScroll).padding(bottom = AlpineSpace.S8)) {
             if (state.unreachable) OfflineCapsule()
