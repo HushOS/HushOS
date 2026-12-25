@@ -975,6 +975,109 @@ class PickedNamesTest {
     @Test
     fun aSyncThatEndsLateDrawsNothingOfAnotherDrive() = aSyncRedraws(late = true)
 
+    private val hersAsked = AtomicInteger()
+
+    /* Grace's folder, drawn empty from her drive, and then this person's own of the same id, which has a file. Hers isn't answered for. */
+    private fun emptyOfHers(): String {
+        val shared = graces()
+        assertEquals(emptyList<String>(), inside(shared))
+        server.extraRoutes = { method, path, query, _ ->
+            if (method == "GET" && path == listOf("drive", "nodes", shared, "children") && query["workspaceId"] == server.graceWorkspace) {
+                hersAsked.incrementAndGet()
+                500 to org.json.JSONObject().put("message", "No.")
+            } else null
+        }
+        server.ownFolder(shared, "Mine")
+        server.file(shared, "Mine.txt", "mine".toByteArray())
+        return shared
+    }
+
+    private fun inside(folder: String) = model.state.value.folders[folder]?.map { it.name }
+
+    /* This phone has the own one by now, and still asked for hers, and draws it. */
+    private fun stillHers(shared: String) {
+        assertNotNull("this phone has the own one too", model.currentVault!!.nodes.row(server.workspace, shared))
+        assertTrue("hers was asked for", hersAsked.getAndSet(0) > 0)
+        assertEquals(emptyList<String>(), inside(shared))
+    }
+
+    /* Fails if an empty folder no longer says whose it is, and the own one's file is drawn in it. */
+    @Test
+    fun aSyncListsAnEmptyFolderInTheDriveItIsDrawnFrom() {
+        val shared = emptyOfHers()
+        val sync = model.viewModelScope.launch { model.liveSync() }
+        eventually("synced") { sync.isCompleted }
+        stillHers(shared)
+    }
+
+    /* The same for a pull. */
+    @Test
+    fun aPullListsAFolderInTheDriveItIsDrawnFrom() {
+        val shared = emptyOfHers()
+        pull(shared)
+        stillHers(shared)
+        // The device holds the own one now.
+        pull(shared)
+        stillHers(shared)
+        // Nor is hers gone once the own one is in the Trash.
+        server.trash(shared)
+        pull(shared)
+        stillHers(shared)
+    }
+
+    /* The same for what an upload landed in. */
+    @Test
+    fun aLandingListsAFolderInTheDriveItIsDrawnFrom() {
+        val shared = emptyOfHers()
+        val sync = model.viewModelScope.launch { model.liveSync() }
+        eventually("synced") { sync.isCompleted }
+        hersAsked.set(0)
+        landed(shared)
+        stillHers(shared)
+    }
+
+    /* As afterLanding has it: the folders uploads landed in, listed again. */
+    private fun landed(folder: String) {
+        val listing = model.viewModelScope.launch { model.relistLanded(listOf(folder)) }
+        eventually("listed again") { listing.isCompleted }
+    }
+
+    /*
+     * Hers is asked for, and by the time the server answers the own one is drawn there, empty. Fails if hers is drawn over it,
+     * or an answer that hers is gone takes it off.
+     */
+    private fun anAnswerThatComesLate(gone: Boolean, ask: (String) -> Unit) {
+        val shared = graces()
+        server.folder(shared, "Lisbon")
+        val listing = model.refresh(shared)
+        eventually("hers") { listing.isCompleted && model.state.value.folders[shared]?.size == 1 }
+        val swapped = java.util.concurrent.atomic.AtomicBoolean()
+        server.extraRoutes = { method, path, query, _ ->
+            if (method != "GET" || path != listOf("drive", "nodes", shared, "children") || query["workspaceId"] != server.graceWorkspace) null
+            else {
+                if (swapped.compareAndSet(false, true)) drawn { it.copy(folders = it.folders + (shared to emptyList()), unread = it.unread - shared, drives = it.drives + (shared to server.workspace)) }
+                if (gone) 404 to org.json.JSONObject().put("code", "not-found").put("message", "This item no longer exists.") else null
+            }
+        }
+        ask(shared)
+        assertTrue("hers was asked for", swapped.get())
+        assertEquals(emptyList<String>(), inside(shared))
+    }
+
+    private fun pull(folder: String) { val pull = model.refresh(folder); eventually("pulled") { pull.isCompleted } }
+
+    @Test
+    fun aPullThatEndsLateDrawsNothingOfAnotherDrive() = anAnswerThatComesLate(gone = false, ::pull)
+
+    @Test
+    fun aPullThatEndsLateTakesNothingOfAnotherDriveOff() = anAnswerThatComesLate(gone = true, ::pull)
+
+    @Test
+    fun aLandingThatEndsLateDrawsNothingOfAnotherDrive() = anAnswerThatComesLate(gone = false, ::landed)
+
+    @Test
+    fun aLandingThatEndsLateTakesNothingOfAnotherDriveOff() = anAnswerThatComesLate(gone = true, ::landed)
+
     /* The shortcut for uploading opens Trips over Files' top and then the picker. Fails if the file goes to the folder shown before. */
     @Test
     fun aShortcutAddsToTheFolderItOpened() {

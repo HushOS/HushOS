@@ -394,7 +394,7 @@ fun Vault.notReplaceableIn(folderId: String, chosen: List<Opened>): Set<String> 
 /* A folder as this device holds it, its chain and children opened first while the tree isn't whole; null when the catalogue can't answer for it. */
 fun Vault.listFromDevice(folderId: String): Listed? {
     if (catalogueState != CatalogueState.READY) wantFolder(folderId)
-    return catalogueChildren(folderId)?.let { Listed(it, catalogueUnread(folderId)) }
+    return catalogueChildren(folderId)?.let { Listed(it, catalogueUnread(folderId), workspaceId) }
 }
 
 /* Whether Recent answers from what this device holds, without the server: the whole catalogue, or Recent's rows opened early. */

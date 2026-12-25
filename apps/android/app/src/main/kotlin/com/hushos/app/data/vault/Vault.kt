@@ -229,9 +229,10 @@ const val UNREADABLE_NAME = "Unreadable item"
 
 /*
  * A folder as it lists here: the rows that opened, and the ones that didn't as they were served (Vault.list), which a screen
- * shows are there and nothing acts on: without a key or a name, their ids say only that.
+ * shows are there and nothing acts on: without a key or a name, their ids say only that. `drive`: the one it was listed in,
+ * which an empty folder has no row to say.
  */
-data class Listed(val rows: List<Opened>, val unread: List<NodeView> = emptyList())
+data class Listed(val rows: List<Opened>, val unread: List<NodeView> = emptyList(), val drive: String? = null)
 
 /* With their envelopes read back in one go; one that couldn't be stays as it is. */
 internal fun List<Opened>.whole(): List<Opened> = map { it.node }.whole().zip(this) { node, item -> if (node == null || node === item.node) item else item.copy(node = node) }
@@ -2030,7 +2031,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * each opened by itself, with the ones that didn't said beside them, whatever older row of one is held here (`served`).
      */
     private fun listedNow(folderId: String, workspaceId: String): Listed =
-        list(folderId, workspaceId, fresh = true, served = true).let { listed -> Listed(listed.rows.filter { it.node.trashedAt == null }, listed.unread) }
+        list(folderId, workspaceId, fresh = true, served = true).let { listed -> listed.copy(rows = listed.rows.filter { it.node.trashedAt == null }) }
 
     /* `item` as its folder serves it now, opened: what a move may take and have the server delete, never the row held here. */
     private fun servedNow(item: Opened): Opened {
@@ -3061,7 +3062,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     fun list(folderId: String, workspaceId: String? = null, fresh: Boolean = false, strict: Boolean = false, served: Boolean = false, onPage: ((List<Opened>) -> Unit)? = null): Listed {
         // The catalogue answers first when it can, so a folder draws before the server is asked: only this account's own.
         if (!strict && !fresh && (workspaceId == null || workspaceId.equals(this.workspaceId, ignoreCase = true))) {
-            catalogueChildren(folderId)?.let { return Listed(it, catalogueUnread(folderId)) }
+            catalogueChildren(folderId)?.let { return Listed(it, catalogueUnread(folderId), this.workspaceId) }
         }
         // The workspace asked for (a family folder's), never one guessed by id alone.
         val ws = workspaceId ?: workspaceOf(folderId)
@@ -3116,7 +3117,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             after = page.nextCursor
         } while (after != null)
         saveIndex()
-        return Listed(children.sortedWith(com.hushos.app.data.drive.NameOrder.rows), unread.values.toList())
+        return Listed(children.sortedWith(com.hushos.app.data.drive.NameOrder.rows), unread.values.toList(), ws)
     }
 
     /* `list`'s rows that opened: for what acts on them or only needs the names there are. */
