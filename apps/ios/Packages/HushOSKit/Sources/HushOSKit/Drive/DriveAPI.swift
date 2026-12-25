@@ -755,6 +755,7 @@ public final class DriveAPI: Sendable {
         if aborted.has(uploadId) { return .aborted }
         guard let request = try? mutation("/uploads/\(uploadId)/abort", body: ["workspaceId": workspaceId]),
               let (status, data) = try? await send(request) else { return .unknown }
+        if status == 426 { await heardTooOld(data) }
         if status == 403 || status == 404, !Self.isOwnRefusal(status, try? JSONSerialization.jsonObject(with: data) as? [String: Any]) { return .unknown }
         switch status {
         case 200 ..< 300:

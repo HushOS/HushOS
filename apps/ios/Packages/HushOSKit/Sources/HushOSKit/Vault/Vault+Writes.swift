@@ -1617,6 +1617,8 @@ extension Vault {
             if let ids = begun.ids {
                 let fate = await api.abortUploadFate(uploadId: ids.uploadId, workspaceId: ids.workspaceId)
                 if fate.unsettled { unreleased = ids.uploadId }
+                // The first time nobody answered (`uploadOnce`), so its note is still here.
+                if fate == .aborted, let version = ids.versionId { forget([version], of: NodeRef(workspaceId: ids.workspaceId, nodeId: ids.nodeId)) }
             }
             // A new file refused only because a key change reached its folder while it went up: sealed afresh.
             guard let replacing else { throw SaveRekeyed(unreleased: unreleased) }

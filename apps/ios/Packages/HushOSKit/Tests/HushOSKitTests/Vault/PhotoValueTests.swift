@@ -484,8 +484,8 @@ extension OnFakeDrive {
         let turned = try Data(contentsOf: Self.photo) + Data([0]), url = try file("g.jpg", turned)
         nonisolated(unsafe) var sent = 0
         server.intercept = { _, path, _ in
-            // Nor does the abort say that it landed.
-            if path.last == "abort", landed { throw URLError(.networkConnectionLost) }
+            // Nor does the abort say that it landed: this person may no longer ask.
+            if path.last == "abort", landed { return (403, ["code": "forbidden", "message": "You can only view this."]) }
             guard path.last == "complete" else { return nil }
             sent += 1
             if sent == 1 { if landed { return nil } else { throw URLError(.networkConnectionLost) } }
@@ -513,7 +513,7 @@ extension OnFakeDrive {
      * server that answers it and its abort (with a 404, a 400, or a 200 for the abort), or a no while the abort says that it
      * landed or is finishing. Fails if the note is dropped then, or later because the row here is still the one from before.
      */
-    @Test(arguments: ["no answer", "404 409", "404 404", "404 200", "400 404", "400 no", "no 409", "no 404", "no finishing"]) func aSaveThatLandedUnheardIsStillPaid(answer: String) async throws {
+    @Test(arguments: ["no answer", "404 409", "404 404", "404 200", "400 404", "400 no", "404 no", "no 409", "no 404", "no finishing"]) func aSaveThatLandedUnheardIsStillPaid(answer: String) async throws {
         let (server, vault, photo) = try await keeping()
         let url = try #require(await vault.mirrorFile)
         await vault.mirrorDidNotOpen { Mirror(url: url) }
@@ -554,12 +554,13 @@ extension OnFakeDrive {
      * A save the server refuses, its note written. Fails if the server is asked again after it let go of the upload, or if a save
      * run isn't told that nobody knows whether it did. The note goes with the server's word, also where this person may no longer ask.
      */
-    @Test(arguments: [200, 403, 503]) func aRefusedSaveLetsGoOfItsUpload(abort: Int) async throws {
+    @Test(arguments: [[200], [403, 403], [503, 503], [503, 200]]) func aRefusedSaveLetsGoOfItsUpload(answers: [Int]) async throws {
         let (server, vault, photo) = try await keeping()
         await vault.forgetSigners()
         nonisolated(unsafe) var aborts = 0
         server.intercept = { _, path, _ in
             if path.last == "abort" {
+                let abort = answers[min(aborts, answers.count - 1)]
                 aborts += 1
                 return abort == 200 ? nil : (abort, abort == 403 ? ["code": "forbidden", "message": "You can only view this."] : ["message": "Down."])
             }
@@ -570,10 +571,10 @@ extension OnFakeDrive {
             _ = try await vault.uploadResult(bytes, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, startedFrom: photo.node.currentVersion?.id, signing: (.own, .own))
             Issue.record("a refused save landed")
         } catch let rekeyed as SaveRekeyed {
-            #expect((rekeyed.unreleased == nil) == (abort != 503))
+            #expect((rekeyed.unreleased == nil) == (answers.last != 503))
         }
-        #expect(aborts == (abort == 200 ? 1 : 2))
-        #expect(await vault.owedPhotos().isEmpty == (abort != 503))
+        #expect(aborts == answers.count)
+        #expect(await vault.owedPhotos().isEmpty == (answers.last != 503))
     }
 
     /* Another session has taken this one's place, and the phone's database didn't open. Fails if a sync still asks the server anything. */
@@ -589,7 +590,7 @@ extension OnFakeDrive {
         #expect(asked == 0)
     }
 
-    /* The last look on this phone refuses the save, its note already written, and nothing goes out. Fails if the note stays. */
+    /* The last look on this phone refuses the save, its note already written, and nothing goes out. Fails if the note stays, whatever becomes of the upload. */
     @Test func aSaveRefusedOnThePhoneLeavesNoNote() async throws {
         let (server, vault, photo) = try await keeping()
         await vault.forgetSigners()
@@ -598,7 +599,7 @@ extension OnFakeDrive {
         vault.api.writeGate.set { _ in if completing { throw GuardError.unsaved } }
         server.intercept = { _, path, _ in
             if path.last == "complete" { asked = true }
-            return nil
+            return path.last == "abort" ? (503, ["message": "Down."]) : nil
         }
         let bytes = try Data(contentsOf: Self.photo) + Data([0])
         await #expect(throws: GuardError.unsaved) {

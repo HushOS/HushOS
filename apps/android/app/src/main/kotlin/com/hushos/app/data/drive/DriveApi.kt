@@ -1133,7 +1133,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             // A family manager paused changes: nothing ended, the abort is asked again after the hold.
             error.held -> SaveAbortFate.HELD
             // A 401 (thrown as NotAuthenticated, UNKNOWN below) says nothing of the upload: asked again.
-            error.notServed -> SaveAbortFate.DENIED
+            error.status == 403 && error.notServed -> SaveAbortFate.DENIED
             else -> SaveAbortFate.UNKNOWN
         }
     } catch (_: Exception) {
@@ -1159,7 +1159,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             error.status == 409 && error.data?.has("upload") != true && error.message == ALREADY_FINISHED -> Reservations.Abort.COMPLETED
             // A family manager's pause refused it: nothing ended, and the reservation stays (asked again later).
             error.held -> Reservations.Abort.PENDING
-            error.notServed -> Reservations.Abort.GONE
+            error.status == 403 && error.notServed -> Reservations.Abort.GONE
             else -> Reservations.Abort.PENDING
         }
     } catch (_: Exception) {

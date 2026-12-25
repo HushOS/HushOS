@@ -15,6 +15,7 @@ import com.hushos.app.data.transfers.SaveUnchecked
 import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.transfers.Resumable
+import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.app.data.vault.OwedPhoto
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.ownPhoto
@@ -314,8 +315,8 @@ class PhotoValueTest {
             for (landed in listOf(false, true)) {
                 var sent = 0
                 server.extraRoutes = { _, segments, _, _ ->
-                    // Nor does the abort say that it landed.
-                    if (segments.last() == "abort" && landed) 503 to JSONObject().put("message", "Down.")
+                    // Nor does the abort say that it landed: this person may no longer ask.
+                    if (segments.last() == "abort" && landed) 403 to JSONObject().put("code", "forbidden").put("message", "You can only view this.")
                     else if (segments.last() != "complete" || ++sent == 1 && landed) null
                     else if (sent == 1) 503 to JSONObject().put("message", "Down.")
                     else 403 to JSONObject().put("code", "forbidden").put("message", "You can only view this.")
@@ -352,7 +353,7 @@ class PhotoValueTest {
         val no = 403 to JSONObject().put("code", "forbidden").put("message", "You can only view this.")
         for ((name, complete, abort) in listOf(Triple("landed", page, null), Triple("pages", page, page), Triple("a 200", page, 200 to JSONObject()),
             Triple("a 400", 400 to JSONObject().put("code", "BadRequest").put("message", "Bad request."), no),
-            Triple("a no", no, null), Triple("a no and a page", no, page), Triple("a no and a bare 403", no, 403 to JSONObject()), Triple("finishing", no, finishing))) {
+            Triple("a page and a no", page, no), Triple("a no", no, null), Triple("a no and a page", no, page), Triple("a no and a bare 403", no, 403 to JSONObject()), Triple("finishing", no, finishing))) {
             val before = server.node(g).version!!.id
             server.falseReply = { _, path -> if (path.endsWith("/complete")) complete else if (path.endsWith("/abort")) abort else null }
             assertTrue(name, runCatching { save(vault.resolve(g), turned) }.isFailure)
@@ -378,6 +379,19 @@ class PhotoValueTest {
             if (segments.last() in listOf("complete", "abort")) 403 to JSONObject().put("code", "forbidden").put("message", "You can only view this.") else null
         }
         assertTrue(runCatching { save(vault.resolve(g), photo.readBytes() + ByteArray(1)) }.isFailure)
+        assertEquals(emptyList<String>(), versions())
+    }
+
+    /* The last look on this phone refuses the save, its note already written, and nothing goes out. Fails if the note stays, whatever becomes of the upload. */
+    @Test
+    fun aSaveRefusedOnThePhoneLeavesNoNote() {
+        vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
+        vault = withoutTrust()
+        server.extraRoutes = { _, segments, _, _ -> if (segments.last() == "abort") 503 to JSONObject().put("message", "Down.") else null }
+        val saved = runCatching { save(vault.resolve(g), photo.readBytes() + ByteArray(1)) { vault.beforeWriteGate = { throw GuardUnsaved() } } }
+        vault.beforeWriteGate = null
+        assertTrue("${saved.exceptionOrNull()}", saved.exceptionOrNull() is GuardUnsaved)
+        assertTrue(server.requests.none { it.endsWith("/complete") })
         assertEquals(emptyList<String>(), versions())
     }
 
