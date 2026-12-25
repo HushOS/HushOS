@@ -10,6 +10,12 @@ public struct PhotoAsks<Key: Hashable & Sendable>: Sendable {
     private var wanted: [Key] = []
     private var running: Set<Key> = []
     private var later: [Key: (tries: Int, at: ContinuousClock.Instant)] = [:]
+    /*
+     * Whether what isn't on this phone is fetched. Not while hundreds of small ones fly by: what is here is drawn then, and the
+     * rest is asked for once the page rests.
+     */
+    public var fetching = true { didSet { if fetching { away = [] } } }
+    private var away: Set<Key> = []
     static var first: Duration { .seconds(10) }
     static var longest: Duration { .seconds(120) }
     /* The file's own row isn't open yet: a moment, and no failure. */
@@ -29,7 +35,7 @@ public struct PhotoAsks<Key: Hashable & Sendable>: Sendable {
         var begun: [Key] = []
         for key in wanted {
             guard running.count < atOnce else { break }
-            guard !running.contains(key), !held(key), later[key].map({ $0.at <= now }) ?? true else { continue }
+            guard !running.contains(key), !away.contains(key), !held(key), later[key].map({ $0.at <= now }) ?? true else { continue }
             running.insert(key)
             begun.append(key)
         }
@@ -57,11 +63,17 @@ public struct PhotoAsks<Key: Hashable & Sendable>: Sendable {
         later[key] = (later[key]?.tries ?? 0, now + Self.unopened)
     }
 
+    /* It isn't on this phone. */
+    public mutating func isAway(_ key: Key) {
+        running.remove(key)
+        if !fetching { away.insert(key) }
+    }
+
     /* The network is back: whatever waits is due. */
     public mutating func again() { later = [:] }
 
     /* Another session's: what is on its way is nobody's any more. */
-    public mutating func forget() { (wanted, running, later) = ([], [], [:]) }
+    public mutating func forget() { (wanted, running, later, away) = ([], [], [:], []) }
 }
 
 /*
@@ -69,16 +81,19 @@ public struct PhotoAsks<Key: Hashable & Sendable>: Sendable {
  * screen and just beside it. Let go of, those would be fetched at once again, in the place of others, without end.
  */
 public struct PhotosHeld<Key: Hashable & Sendable>: Sendable {
-    private var turns: LastAsked<Key>
+    private var turns = LastAsked<Key>(limit: 60)
     private var shown: Set<Key> = []
     private var near: Set<Key> = []
 
-    public init(limit: Int = 60) { turns = LastAsked(limit: limit) }
+    public init() {}
 
-    /* In place of what was on the screen, and beside it, before. */
-    public mutating func show(_ keys: [Key], beside: [Key]) {
+    /*
+     * In place of what was on the screen, and beside it, before. Three screens of what is there now, at least `fewest`: of
+     * hundreds of small ones that many large ones would be too much.
+     */
+    public mutating func show(_ keys: [Key], beside: [Key], fewest: Int) {
         (shown, near) = (Set(keys), Set(beside))
-        turns.limit = max(turns.limit, 3 * keys.count)
+        turns.limit = max(fewest, 3 * keys.count)
         for key in keys where turns.counts(key) { turns.ask(key) }
     }
 

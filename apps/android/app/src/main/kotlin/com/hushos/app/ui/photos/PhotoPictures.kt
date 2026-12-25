@@ -38,9 +38,11 @@ class PhotoPictures(private val scope: CoroutineScope) {
             internal set
         var none by mutableStateOf(false)
             internal set
-        internal val held get() = picture != null || none
+        /* The tile's side its picture was made for: a much larger one needs another, and shows this one until it comes. */
+        internal var side = 0
+        internal fun fits(now: Int) = none || (picture != null && side * 1.3f >= now)
     }
-    private enum class Answer { NOT_YET, FAILED, NONE }
+    private enum class Answer { NOT_YET, FAILED, NONE, AWAY }
 
     var vault: () -> Vault? = { null }
     /* In the order they were last asked for. */
@@ -58,14 +60,17 @@ class PhotoPictures(private val scope: CoroutineScope) {
     fun slot(photo: Photo): Slot = slots.getOrPut(Key(photo)) { Slot().also { it.none = !photo.thumbnail } }
 
     /* What is on the screen, and what is just beside it: in place of what was asked for before. */
-    fun show(photos: List<Photo>, beside: List<Photo>, side: Int = this.side) {
-        this.side = side
-        limit = max(limit, 3 * photos.size)
+    fun show(photos: List<Photo>, beside: List<Photo>, side: Int? = null, fetching: Boolean = true) {
+        // The row's stand in for the open photo until it is there: never the smallest tiles' own.
+        this.side = side ?: max(this.side, 360)
+        // The row is short, and the page is looked at again after it: its own stay.
+        limit = max(if (side == null) 60 else 24, 3 * photos.size)
         for (photo in beside) slot(photo)
         for (photo in photos) slot(photo)
         shown = photos.mapTo(HashSet(), ::Key)
         near = beside.mapTo(HashSet(), ::Key)
         drop()
+        asks.fetching = fetching
         asks.want((photos.asSequence() + beside.asSequence()).filter { it.thumbnail }.map(::Key).toList())
         begin()
     }
@@ -104,14 +109,16 @@ class PhotoPictures(private val scope: CoroutineScope) {
     private fun begin() {
         val vault = vault() ?: return
         val now = SystemClock.elapsedRealtime()
-        for (key in asks.begin(now) { slots[it]?.held == true }) {
+        for (key in asks.begin(now) { slots[it]?.fits(side) == true }) {
             val began = life
             val (side, slot) = side to slots.getOrPut(key, ::Slot)
+            val here = !asks.fetching
             scope.launch {
-                val answer = withContext(Dispatchers.IO) { fetch(vault, key, side) }
+                val answer = withContext(Dispatchers.IO) { fetch(vault, key, side, here) }
                 if (life != began || vault() !== vault) return@launch
                 when (answer) {
-                    is ImageBitmap -> { slot.picture = answer; asks.came(key) }
+                    is ImageBitmap -> { slot.picture = answer; slot.side = side; asks.came(key) }
+                    Answer.AWAY -> asks.isAway(key)
                     Answer.NONE -> { slot.none = true; asks.came(key) }
                     Answer.NOT_YET -> asks.notYet(key, SystemClock.elapsedRealtime())
                     else -> asks.failed(key, SystemClock.elapsedRealtime())
@@ -127,10 +134,13 @@ class PhotoPictures(private val scope: CoroutineScope) {
         }
     }
 
-    private fun fetch(vault: Vault, key: Key, side: Int): Any = try {
-        when (val now = vault.photo(key.id, key.version)) {
-            is PhotoRowNow.There -> vault.thumbnail(now.item)?.let { decoded(it, side) } ?: Answer.NONE
-            else -> Answer.NOT_YET
+    /* `here`: only what is kept on this phone. */
+    private fun fetch(vault: Vault, key: Key, side: Int, here: Boolean): Any = try {
+        val row = vault.photo(key.id, key.version)
+        when {
+            row !is PhotoRowNow.There -> Answer.NOT_YET
+            here -> vault.keptThumbnail(row.item)?.let { decoded(it, side) } ?: Answer.AWAY
+            else -> vault.thumbnail(row.item)?.let { decoded(it, side) } ?: Answer.NONE
         }
     } catch (error: Exception) {
         error.rethrowIfCancelled()

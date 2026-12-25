@@ -1,12 +1,17 @@
 package com.hushos.app.ui.photos
 
+import android.animation.ValueAnimator
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,20 +40,28 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -73,15 +86,19 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hushos.app.data.photos.PhotoPlaces
+import com.hushos.app.data.photos.PhotoSize
 import com.hushos.app.data.photos.PhotoWords
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.LocalFootBars
 import com.hushos.core.Photo
 import com.hushos.tokens.AlpineSpace
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /* What stands above the first month is the list's first item, so the photos' lines begin after it. */
@@ -104,12 +121,13 @@ fun PhotoGrid(
     val list = photos.list
     var held by remember { mutableStateOf(false) }
     var pressed by remember { mutableStateOf(false) }
+    var pinch by remember { mutableStateOf<Pinch?>(null) }
     val newest = photos.now
     if (photos.drawn == null) photos.drawn = newest
     // Nothing that is looked at moves: newer photos come in once no finger is down, the page is still, and nothing is open over it.
-    LaunchedEffect(newest, covered, held, pressed, list.isScrollInProgress) {
-        if (held || list.isScrollInProgress) photos.opened = null
-        if (newest != null && newest !== photos.drawn && !covered && !held && !pressed && !list.isScrollInProgress) photos.drawn = newest
+    LaunchedEffect(newest, covered, held, pressed, pinch == null, list.isScrollInProgress) {
+        if (held || pinch != null || list.isScrollInProgress) photos.opened = null
+        if (newest != null && newest !== photos.drawn && !covered && !held && !pressed && pinch == null && !list.isScrollInProgress) photos.drawn = newest
     }
     val now = photos.drawn ?: return@BoxWithConstraints
     val width = constraints.maxWidth
@@ -117,21 +135,33 @@ fun PhotoGrid(
     val title = MaterialTheme.typography.titleLarge
     // One line at any text size, with 18 above it and 8 below.
     val heading = with(density) { title.lineHeight.roundToPx() + 26.dp.roundToPx() }
-    val places = remember(now, width, heading) { PhotoPlaces(now.months, width, heading, with(density) { 2.dp.roundToPx() }, with(density) { 128.dp.roundToPx() }) }
-    // For other photos, another width or another text size, before they are first measured: the page is put back where it was.
-    remember(places) { Snapshot.withoutReadObservation { stay(photos, now, places, screen) } }
+    val places = remember(now, width, heading, density.density, photos.size, pinch) {
+        pinch?.let { PhotoPlaces.pinched(now.months, width, heading, density.density, it.tile) } ?: PhotoPlaces(now.months, width, heading, density.density, photos.size)
+    }
+    // For other photos, another width, size or text size, before they are first measured: the page is put back where it was.
+    remember(places) {
+        Snapshot.withoutReadObservation {
+            pinch?.let { list.goTo(places, places.hold(it.grip, it.x, it.y)); photos.stood = now to places } ?: stay(photos, now, places, screen)
+        }
+    }
+    val fade = remember(list) { RowsFade() }
+    // What the page draws is kept while it is pinched: other rows in place of these come in over them.
+    val marked = places.tile >= with(density) { MARKED.roundToPx() }
 
     val foot = 16.dp + LocalFootBars.current
-    LazyColumn(Modifier.fillMaxSize().watchFingers { pressed = it }, state = list, contentPadding = PaddingValues(bottom = foot)) {
+    LazyColumn(
+        Modifier.fillMaxSize().watchFingers { pressed = it }.pinched(photos, list, places) { pinch = it }.fading(fade, places.columns, pinch != null),
+        state = list, contentPadding = PaddingValues(bottom = foot),
+    ) {
         item(contentType = "above") { above() }
         items(places.lines, contentType = { if (places.photosOf(it).isEmpty()) "month" else "photos" }) { line ->
             val some = places.photosOf(line)
             if (some.isEmpty()) MonthHeading(places.months[places.monthOfLine(line)].name, heading)
-            else Tiles(places) { for (at in some) now.photo(at)?.let { photo -> Tile(photo, photos.pictures.slot(photo)) { onOpen(at, now) } } }
+            else Tiles(places) { for (at in some) now.photo(at)?.let { photo -> Tile(photo, photos.pictures.slot(photo), marked) { onOpen(at, now) } } }
         }
     }
     // Not while a photo is open: they are its row's then.
-    if (!covered) Pictures(photos, now, places, screen)
+    if (!covered) Pictures(photos, now, places, screen, fast = pinch != null || (!marked && (held || list.isScrollInProgress)))
     DateHandle(list, places, screen - with(density) { foot.roundToPx() }, held, { photos.opened = null }) { held = it }
 }
 
@@ -154,6 +184,12 @@ private fun stay(photos: PhotosHolder, now: PhotosNow, places: PhotoPlaces, scre
     val line = list.firstVisibleItemIndex - ABOVE
     if (before === places || places.lines == 0 || before.lines == 0) return
     val top = if (line < 0) 0 else before.topOf(min(line, before.lines - 1)) + list.firstVisibleItemScrollOffset
+    // Another size of the same photos: what is in the middle stays there, or the top if it is at its top.
+    if (of === now && before.width == places.width && before.columns != places.columns) {
+        if (top <= 0) return
+        val (x, y) = places.width / 2f to list.layoutInfo.viewportSize.height / 2f
+        return list.goTo(places, places.hold(before.gripAt(x, top + y), x, y))
+    }
     // The first that is still there; how far it stood from the top, it stands again.
     for ((photo, below) in before.looked(top, screen, opened = if (of === now) null else photos.opened?.let(of::indexOf))) {
         val found = (if (of === now) photo else of.photo(photo)?.let { now.indexOf(it.id) }) ?: continue
@@ -174,11 +210,104 @@ private fun LazyListState.top(places: PhotoPlaces): Int {
     return if (line < 0 || line >= places.lines) 0 else places.topOf(line) + firstVisibleItemScrollOffset
 }
 
-/* Asks for the pictures of what is on the screen, and then of a screen below and half a one above. */
+/* What two fingers hold, how large a tile is under them, and where on the page they are. */
+private class Pinch(val grip: PhotoPlaces.Grip, val tile: Float, val x: Float, val y: Float)
+
+/* Smaller than this, what is written on a photo would cover it. */
+private val MARKED = 64.dp
+
+/*
+ * Two fingers make the photos larger or smaller, and what they hold stays under them; let go of, the photos go on to the nearest
+ * size. Neither finger opens a photo or scrolls once both are down. With animations off, one size gives way to the next.
+ */
 @Composable
-private fun Pictures(photos: PhotosHolder, now: PhotosNow, places: PhotoPlaces, screen: Int) {
+private fun Modifier.pinched(photos: PhotosHolder, list: LazyListState, places: PhotoPlaces, pinch: (Pinch?) -> Unit): Modifier {
+    val density = LocalDensity.current.density
+    val now by rememberUpdatedState(places)
+    val scope = rememberCoroutineScope()
+    val say by rememberUpdatedState(pinch)
+    return pointerInput(photos, list, density) {
+        var going: Job? = null
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val still = !ValueAnimator.areAnimatorsEnabled()
+            var held: Pinch? = null
+            var tile = 0f
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.changes.count { it.pressed } > 1 && now.count > 0) {
+                    val at = event.calculateCentroid()
+                    if (held == null) {
+                        going?.cancel()
+                        tile = now.tile.toFloat()
+                        held = Pinch(now.gripAt(at.x, list.top(now) + at.y), tile, at.x, at.y)
+                    } else {
+                        tile *= event.calculateZoom()
+                        val shown = if (still) PhotoSize.nearest(tile, now.width, density).tile(now.width, density).toFloat() else tile
+                        held = Pinch(held.grip, shown, at.x, at.y)
+                    }
+                    say(held)
+                }
+                if (held != null) event.changes.forEach { it.consume() }
+            } while (event.changes.any { it.pressed })
+            val last = held ?: return@awaitEachGesture
+            going = scope.launch {
+                val to = PhotoSize.nearest(tile, now.width, density)
+                val (from, end) = now.tile.toFloat() to to.tile(now.width, density).toFloat()
+                animate(0f, 1f, animationSpec = tween(220)) { part, _ -> say(Pinch(last.grip, from * (end / from).pow(part), last.x, last.y)) }
+                // Drawn once at its own places before nothing holds it any more.
+                withFrameNanos {}
+                photos.show(to)
+                say(null)
+            }
+        }
+    }
+}
+
+/* While the page is pinched, the rows it had before others took their place, going. */
+private class RowsFade {
+    var columns = 0
+    var old: GraphicsLayer? = null
+    var gone by mutableFloatStateOf(1f)
+    var going: Job? = null
+}
+
+@Composable
+private fun Modifier.fading(fade: RowsFade, columns: Int, pinched: Boolean): Modifier {
+    val (one, other) = rememberGraphicsLayer() to rememberGraphicsLayer()
+    val scope = rememberCoroutineScope()
+    val live = if (fade.old === one) other else one
+    if (fade.columns != columns) {
+        val was = fade.columns
+        fade.columns = columns
+        if (pinched && was != 0) SideEffect {
+            fade.old = live
+            fade.gone = 0f
+            fade.going?.cancel()
+            fade.going = scope.launch { animate(0f, 1f, animationSpec = tween(180)) { part, _ -> fade.gone = part } }
+        }
+    }
+    return drawWithContent {
+        val gone = fade.gone
+        val old = fade.old
+        if (!pinched && gone == 1f) return@drawWithContent drawContent()
+        val into = if (old === one) other else one
+        into.alpha = 1f
+        into.record { this@drawWithContent.drawContent() }
+        drawLayer(into)
+        if (old != null && gone < 1f) { old.alpha = 1 - gone; drawLayer(old) }
+    }
+}
+
+/*
+ * Asks for the pictures of what is on the screen, and then of a screen below and half a one above. `fast`: hundreds of small ones
+ * fly by, or they are between two sizes. Those on this phone then; the rest once the page rests.
+ */
+@Composable
+private fun Pictures(photos: PhotosHolder, now: PhotosNow, places: PhotoPlaces, screen: Int, fast: Boolean) {
+    val density = LocalDensity.current.density
     val list = photos.list
-    LaunchedEffect(list, now, places, screen) {
+    LaunchedEffect(list, now, places, screen, fast) {
         fun between(from: Int, to: Int): IntRange {
             if (places.lines == 0) return IntRange.EMPTY
             val month = places.months[places.monthOfLine(places.lineAt(from))]
@@ -187,6 +316,7 @@ private fun Pictures(photos: PhotosHolder, now: PhotosNow, places: PhotoPlaces, 
             return first..last
         }
         snapshotFlow { list.top(places).let { between(it, it + screen) } }.collect { seen ->
+            if (fast) return@collect photos.pictures.show(seen.mapNotNull(now::photo), emptyList(), min(places.tile, photos.size.tile(places.width, density)), fetching = false)
             val top = list.top(places)
             val wide = between(max(0, top - screen / 2), top + 2 * screen)
             val beside = (seen.last + 1..wide.last) + (wide.first until seen.first).reversed()
@@ -207,13 +337,13 @@ private fun MonthHeading(name: String, height: Int) {
 @Composable
 private fun Tiles(places: PhotoPlaces, tiles: @Composable () -> Unit) = Layout(tiles) { all, _ ->
     val step = places.tile + places.gap
-    val some = all.mapIndexed { at, tile -> tile.measure(Constraints.fixed(if (at == places.columns - 1) places.width - at * step else places.tile, places.tile)) }
-    layout(places.width, step) { some.forEachIndexed { at, tile -> tile.placeRelative(at * step, 0) } }
+    val some = all.mapIndexed { at, tile -> tile.measure(Constraints.fixed(places.widthOf(at), places.tile)) }
+    layout(places.width, step) { some.forEachIndexed { at, tile -> tile.placeRelative(places.leftOf(at), 0) } }
 }
 
 /* A photo or a video's frame, filling its square; its kind's mark where there is no picture of it. */
 @Composable
-private fun Tile(photo: Photo, slot: PhotoPictures.Slot, onClick: () -> Unit) {
+private fun Tile(photo: Photo, slot: PhotoPictures.Slot, marked: Boolean, onClick: () -> Unit) {
     val alpine = Alpine.colors
     val length = PhotoWords.length(photo.lengthMs)
     val name = PhotoWords.name(photo.video, photo.clock)
@@ -225,7 +355,7 @@ private fun Tile(photo: Photo, slot: PhotoPictures.Slot, onClick: () -> Unit) {
         if (picture != null) Image(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         // Said to have none: its mark, never a square that looks as if it were loading.
         else if (slot.none) Icon(if (photo.video) Icons.Outlined.Videocam else Icons.Outlined.Image, null, Modifier.align(Alignment.Center), tint = alpine.inkMuted)
-        if (photo.video) {
+        if (photo.video && marked) {
             // On its mark's grey, white can't be read.
             val ink = if (slot.none) alpine.inkMuted else Color.White
             Box(Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 5.dp).clearAndSetSemantics {}) {

@@ -1838,6 +1838,12 @@ public actor Vault {
         return try await thumbnail(of: item, opened: opened)
     }
 
+    /* A row's small picture if it is kept on this phone; nil where it would have to be fetched. */
+    public func keptThumbnail(of item: Opened) throws -> Data? {
+        guard item.hasThumbnail, let current = item.node.currentVersion, let kept = mirror?.thumbnails?.sealed(current.id) else { return nil }
+        return try? thumbnailDecrypt(content: openVersion(item).content, fetched: kept)
+    }
+
     /* Every page of the trash, opened; items whose parent is also trashed are marked. */
     public func trash() async throws -> [(item: Opened, parentTrashed: Bool)] { try await trashRead().rows }
 

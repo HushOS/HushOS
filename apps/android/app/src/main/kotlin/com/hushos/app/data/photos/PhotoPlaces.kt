@@ -2,30 +2,72 @@ package com.hushos.app.data.photos
 
 import com.hushos.core.PhotoMonth
 import com.hushos.core.PhotoZone
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sign
+
+/* How large the photos are: at least `fewest` stand in a row, and more where there is room for them at about `side` dp. */
+enum class PhotoSize(val fewest: Int, private val side: Int) {
+    TWO(2, 194), THREE(3, 128), FIVE(5, 80), EIGHT(8, 51);
+
+    val larger get() = entries.getOrNull(ordinal - 1)
+    val smaller get() = entries.getOrNull(ordinal + 1)
+
+    /* `width` and the tile in pixels, of which `density` are one dp. */
+    fun columns(width: Int, density: Float): Int = gap(density).let { max(fewest, ((width + it) / (side * density + it)).roundToInt()) }
+    fun tile(width: Int, density: Float): Int = columns(width, density).let { max(1, (width - gap(density) * (it - 1)) / it) }
+
+    companion object {
+        const val FILE = "photo-size"
+
+        /* The one chosen on this phone, until the account leaves it. */
+        fun kept(files: File): PhotoSize = runCatching { valueOf(File(files, FILE).readText()) }.getOrDefault(THREE)
+
+        fun gap(density: Float): Int = (2 * density).roundToInt()
+
+        /* The one that photos of this size are nearest to: as many times larger as the other is smaller. */
+        fun nearest(tile: Float, width: Int, density: Float): PhotoSize = entries.minBy { abs(ln(it.tile(width, density) / tile)) }
+    }
+}
 
 /*
  * Where every photo of the timeline stands on the page, worked out from the months alone: tiles are squares and headings one
  * height, so nothing has to be drawn to know where 2014 is. In whole pixels, and in lines: a month's heading is one, a row of
  * photos another. The iPhone's twin is PhotoPlaces.swift, the web's apps/web/src/lib/photos/layout.ts.
  */
-class PhotoPlaces(counted: List<PhotoMonth>, val width: Int, val heading: Int, val gap: Int, wide: Int) {
+class PhotoPlaces private constructor(counted: List<PhotoMonth>, val width: Int, val heading: Int, val gap: Int, val columns: Int, val tile: Int) {
+    constructor(counted: List<PhotoMonth>, width: Int, heading: Int, density: Float, size: PhotoSize) :
+        this(counted, width, heading, PhotoSize.gap(density), size.columns(width, density), size.tile(width, density))
+
+    companion object {
+        /*
+         * While two fingers hold them at a size between two others: in the rows of the smaller, which reach across the page and
+         * beyond it. At a size's own tile they are exactly that size's, so one becomes the other without a jump.
+         */
+        fun pinched(counted: List<PhotoMonth>, width: Int, heading: Int, density: Float, tile: Float): PhotoPlaces {
+            val held = tile.roundToInt().coerceIn(PhotoSize.EIGHT.tile(width, density), PhotoSize.TWO.tile(width, density))
+            val size = PhotoSize.entries.first { it.tile(width, density) <= held }
+            return PhotoPlaces(counted, width, heading, PhotoSize.gap(density), size.columns(width, density), held)
+        }
+    }
+
     /* `first`: its first photo's place in the timeline. `line`: its heading's among the lines. */
     class Month(val year: Int, val month: Int, val first: Int, val count: Int, val top: Int, val bottom: Int, val rows: Int, val line: Int) {
         val name get() = PhotoWords.month(year, month)
     }
 
-    /* As many as fit at about `wide`, three at least. */
-    val columns = max(3, ((width + gap).toFloat() / (wide + gap)).roundToInt())
-    /* A row's last one takes what doesn't divide. */
-    val tile = max(1, (width - gap * (columns - 1)) / columns)
     private val step = tile + gap
+    /* How far the photos are moved aside: nothing, or less while fingers hold them larger than the page is wide for. */
+    var left = 0
+        private set
     val months: List<Month>
     val lines: Int
     val height: Int get() = months.lastOrNull()?.bottom ?: 0
@@ -130,6 +172,34 @@ class PhotoPlaces(counted: List<PhotoMonth>, val width: Int, val heading: Int, v
         val first = opened?.takeIf { it in seen }
         if (top <= 0 && first == null) return emptyList()
         return (listOfNotNull(first) + seen.filter { it != first }.take(40)).map { it to topOf(lineOf(it)) - top }
+    }
+
+    /* Of a row, what a tile takes: the last of one that ends with the page, whatever doesn't divide as well. */
+    fun widthOf(column: Int): Int = if (column == columns - 1) max(tile, width - column * step) else tile
+    fun leftOf(column: Int): Int = left + column * step
+
+    /* A photo and where in it, in parts of its side: what fingers hold. */
+    class Grip(val photo: Int, internal val x: Float, internal val y: Float)
+
+    /* The photo at a point, or the nearest to it. There must be one. */
+    fun gripAt(x: Float, y: Float): Grip {
+        val month = months[monthAt(floor(y).toInt())]
+        val row = floor((y - month.top - heading) / step).toInt().coerceIn(0, month.rows - 1)
+        val column = floor((x - left) / step).toInt().coerceIn(0, columns - 1)
+        val at = min(month.count - 1, row * columns + column)
+        val top = month.top + heading + at / columns * step
+        return Grip(month.first + at, ((x - leftOf(at % columns)) / tile).coerceIn(0f, 1f), ((y - top) / tile).coerceIn(0f, 1f))
+    }
+
+    /*
+     * Puts what is held under a point of the screen: how high the page's top is then. Sideways only as far as the rows reach
+     * over the page's edges, so there is never a gap beside them.
+     */
+    fun hold(grip: Grip, x: Float, y: Float): Int {
+        val month = months[monthOf(grip.photo)]
+        val over = columns * step - gap - width
+        left = (x - (grip.photo - month.first) % columns * step - grip.x * tile).roundToInt().coerceIn(-max(0, over), 0)
+        return (topOf(lineOf(grip.photo)) + grip.y * tile - y).roundToInt()
     }
 
     /* The date's handle: there from two screens of photos until they are down to one and a half, so that it doesn't come and go with one photo. */

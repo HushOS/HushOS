@@ -49,6 +49,10 @@ final class PhotosStore {
         get { UserDefaults.standard.string(forKey: "photosServer") }
         set { UserDefaults.standard.set(newValue, forKey: "photosServer") }
     }
+    /* How many stand in a row, everybody's alike; it goes with the account. */
+    var size = PhotoSize.kept { didSet { if size != oldValue { PhotoSize.kept = size } } }
+    /* All of them stand on the screen at once, where nothing scrolls. */
+    var whole = false
     private(set) var keeper: PhotoKeeper?
     private(set) var progress: PhotoProgress?
     private(set) var now: PhotosNow?
@@ -89,6 +93,7 @@ final class PhotosStore {
         asking?.cancel()
         let left = keeper
         (keeper, progress, now, asking, owed, unanswered) = (nil, nil, nil, nil, true, false)
+        whole = false
         pictures.leave()
         Task { await left?.stop() }
     }

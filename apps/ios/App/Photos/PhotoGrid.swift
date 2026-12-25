@@ -11,13 +11,15 @@ import UIKit
 struct PhotoGrid<Above: View>: UIViewRepresentable {
     let now: PhotosNow
     let pictures: PhotoPictures
+    @Binding var size: PhotoSize
     /* A photo is open over it: what comes in meanwhile waits. */
     let covered: Bool
     let onOpen: (Int, PhotosNow) -> Void
+    let onWhole: (Bool) -> Void
     @ViewBuilder let above: () -> Above
 
     func makeUIView(context: Context) -> PhotoGridView {
-        let view = PhotoGridView(pictures: pictures, above: configuration)
+        let view = PhotoGridView(pictures: pictures, size: size, above: configuration)
         update(view)
         return view
     }
@@ -28,6 +30,9 @@ struct PhotoGrid<Above: View>: UIViewRepresentable {
 
     private func update(_ view: PhotoGridView) {
         view.onOpen = onOpen
+        view.onWhole = onWhole
+        view.onSize = { size = $0 }
+        view.change(to: size)
         view.covered = covered
         view.above = configuration
         view.take(now)
@@ -45,7 +50,9 @@ private final class PhotoLayout: UICollectionViewLayout {
     override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
         places.months(from: rect.minY, to: rect.maxY).flatMap { month in
             let first = places.months[month].first
-            return places.photos(of: month, from: rect.minY, to: rect.maxY).map { tile(IndexPath(item: $0 - first, section: month), photo: $0) } + [heading(month)]
+            let tiles = places.photos(of: month, from: rect.minY, to: rect.maxY).map { tile(IndexPath(item: $0 - first, section: month), photo: $0) }
+            // Held larger than the page is wide for, a row reaches over its edges.
+            return tiles.filter { $0.frame.maxX > 0 && $0.frame.minX < places.width } + [heading(month)]
         }
     }
 
@@ -73,6 +80,10 @@ private final class PhotoLayout: UICollectionViewLayout {
 
 final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UICollectionViewDelegate {
     var onOpen: (Int, PhotosNow) -> Void = { _, _ in }
+    var onSize: (PhotoSize) -> Void = { _ in }
+    var onWhole: (Bool) -> Void = { _ in }
+    /* All of them stand on the screen: nothing to scroll. */
+    private var whole = false
     var covered = false { didSet { if oldValue, !covered { settle() } } }
     /* Of one type from the start: its view traps on any other. */
     var above: any UIContentConfiguration { didSet { aboveView.configuration = above; setNeedsLayout() } }
@@ -88,9 +99,19 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
     private var pages: PhotoPages?
     private var shown = 0 ..< 0
     private var places: PhotoPlaces { photoLayout.places }
+    private var size: PhotoSize
+    private lazy var pinch = PhotoPinch(target: self, action: #selector(pinched))
+    /* What two fingers hold, and how large a tile was as they took it; `settling`: they let go of it at `from`, on its way to a size. */
+    private struct Held { let grip: PhotoPlaces.Grip, tile: CGFloat; var point: CGPoint, now: CGFloat }
+    private var held: Held?
+    private var settling: (link: CADisplayLink, from: CGFloat, to: PhotoSize, begun: CFTimeInterval)?
+    /* The rows as they were before others took their place, going. */
+    private var before: UIView?
+    /* On its way to the top by a tap on the clock. */
+    private var toTop = false
 
-    init(pictures: PhotoPictures, above: any UIContentConfiguration) {
-        self.pictures = pictures
+    init(pictures: PhotoPictures, size: PhotoSize, above: any UIContentConfiguration) {
+        (self.pictures, self.size) = (pictures, size)
         self.above = above
         super.init(frame: .zero, collectionViewLayout: photoLayout)
         backgroundColor = UIColor(Alpine.ground)
@@ -104,9 +125,11 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
         addSubview(aboveView)
         addSubview(handle)
         handle.onReach = { [weak self] in self?.reach($0) }
-        handle.onEnd = { [weak self] in self?.settle() }
+        handle.onEnd = { [weak self] in self?.rested() }
         handle.onYear = { [weak self] in self?.goToYear($0) }
         panGestureRecognizer.require(toFail: handle.press)
+        pinch.delegate = self
+        addGestureRecognizer(pinch)
         pictures.came = { [weak self] in self?.came($0) }
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: Self, _) in view.lay(anew: true, at: view.lookedAt()) }
     }
@@ -116,6 +139,7 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
     func end() {
         pictures.came = nil
         pictures.hide(for: self)
+        settling?.link.invalidate()
     }
 
     override func didMoveToWindow() {
@@ -132,7 +156,7 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
         settle()
     }
 
-    private var moving: Bool { isTracking || isDragging || isDecelerating || handle.held }
+    private var moving: Bool { isTracking || isDragging || isDecelerating || handle.held || held != nil || toTop }
 
     private func settle() {
         guard let next = waiting, !covered else { return }
@@ -173,9 +197,10 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
     private func lay(anew: Bool, at spot: Spot? = nil) {
         let width = bounds.width - adjustedContentInset.left - adjustedContentInset.right
         guard width > 0, let now else { return }
+        letGo()
         let spot = spot ?? (anew || width == places.width ? nil : lookedAt())
         let wasAtTop = atTop
-        photoLayout.places = PhotoPlaces(now.months, width: width, heading: MonthHeading.height(compatibleWith: traitCollection))
+        photoLayout.places = PhotoPlaces(now.months, width: width, heading: MonthHeading.height(compatibleWith: traitCollection), size: size)
         photoLayout.invalidateLayout()
         if anew { reloadData() }
         handle.places = places
@@ -204,11 +229,24 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
         if now != nil, width > 0, width != places.width { lay(anew: false) }
         super.layoutSubviews()
         standAbove(width)
+        if let before {
+            before.frame.origin = contentOffset
+            bringSubviewToFront(before)
+        }
         bringSubviewToFront(handle)
         handle.stand(places: places, top: topSeen, screen: screen, edge: contentOffset.y + adjustedContentInset.top, right: contentOffset.x + bounds.width - safeAreaInsets.right)
         // One or the other: which is known once everything stands.
         if showsVerticalScrollIndicator == handle.wanted { showsVerticalScrollIndicator = !handle.wanted }
         ask()
+        tellWhole()
+    }
+
+    private func tellWhole() {
+        let now = held == nil && places.height + adjustedContentInset.top + adjustedContentInset.bottom <= bounds.height
+        guard now != whole else { return }
+        whole = now
+        // Not in the middle of a layout, which it changes.
+        DispatchQueue.main.async { [weak self] in self.map { $0.onWhole($0.whole) } }
     }
 
     /* What stands above the first month makes its own room, and none while it is empty. */
@@ -234,6 +272,10 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
         let seen = places.photos(from: topSeen, to: contentOffset.y + bounds.height)
         guard anew || seen != shown else { return }
         shown = seen
+        // Of hundreds of small ones flying by, those on this phone; the rest once it rests. The same between two sizes.
+        if held != nil || (places.tile < PhotoCell.marked && moving) {
+            return pictures.show(seen.compactMap(photo), beside: [], side: min(places.tile, size.tile(width: places.width)) * traitCollection.displayScale, fetching: false, for: self)
+        }
         let ahead = places.photos(from: topSeen - bounds.height / 2, to: contentOffset.y + 2 * bounds.height)
         let beside = Array(seen.upperBound ..< max(seen.upperBound, ahead.upperBound)) + (ahead.lowerBound ..< max(ahead.lowerBound, seen.lowerBound)).reversed()
         pictures.show(seen.compactMap(photo), beside: beside.compactMap(photo), side: places.tile * traitCollection.displayScale, for: self)
@@ -241,6 +283,104 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
 
     private func came(_ key: PhotoPictures.Key) {
         for case let cell as PhotoCell in visibleCells where cell.key == key { cell.show(pictures) }
+    }
+
+    // MARK: How large they are
+
+    /* Chosen in the page's menu: what is in the middle stays there, or the top if it is at its top. */
+    func change(to next: PhotoSize) {
+        guard next != size, held == nil else { return }
+        let top = atTop
+        let middle = CGPoint(x: places.width / 2, y: bounds.height / 2)
+        let grip = places.months.isEmpty ? nil : places.grip(at: CGPoint(x: middle.x, y: contentOffset.y + middle.y))
+        size = next
+        guard let now, let grip else { return }
+        stand(PhotoPlaces(now.months, width: places.width, heading: places.heading, size: next), holding: top ? nil : grip, at: middle)
+        if top { put(0) }
+    }
+
+    @objc private func pinched() {
+        guard let now, places.width > 0 else { return }
+        switch pinch.state {
+        case .began:
+            letGo()
+            guard places.count > 0 else { return }
+            opened = nil
+            // Whatever one finger had begun to scroll ends here.
+            panGestureRecognizer.isEnabled = false
+            panGestureRecognizer.isEnabled = true
+            let at = pinch.location(in: self)
+            held = Held(grip: places.grip(at: at), tile: places.tile, point: CGPoint(x: at.x, y: at.y - contentOffset.y), now: places.tile)
+        case .changed:
+            guard var held, settling == nil, pinch.numberOfTouches > 1 else { return }
+            let at = pinch.location(in: self)
+            held.point = CGPoint(x: at.x, y: at.y - contentOffset.y)
+            held.now = held.tile * pinch.scale
+            self.held = held
+            if UIAccessibility.isReduceMotionEnabled {
+                let next = PhotoSize.nearest(to: held.now, width: places.width)
+                if next != size { take(next) }
+            } else {
+                stand(PhotoPlaces(now.months, width: places.width, heading: places.heading, pinchedTo: held.now), holding: held.grip, at: held.point)
+            }
+        case .ended, .cancelled, .failed:
+            guard let held, settling == nil else { return }
+            if UIAccessibility.isReduceMotionEnabled { return letGo() }
+            let link = CADisplayLink(target: self, selector: #selector(settles))
+            settling = (link, places.tile, PhotoSize.nearest(to: held.now, width: places.width), CACurrentMediaTime())
+            link.add(to: .main, forMode: .common)
+        default: break
+        }
+    }
+
+    /* Let go of between two sizes, they go on to the nearer. */
+    @objc private func settles() {
+        guard let settling, let held, let now else { return letGo() }
+        let part = min(1, (CACurrentMediaTime() - settling.begun) / 0.22)
+        guard part < 1 else { return letGo() }
+        let to = settling.to.tile(width: places.width)
+        let tile = settling.from * pow(to / settling.from, 1 - pow(1 - part, 3))
+        stand(PhotoPlaces(now.months, width: places.width, heading: places.heading, pinchedTo: tile), holding: held.grip, at: held.point)
+    }
+
+    /* Nothing is held any more: they stand at a size's own places. */
+    private func letGo() {
+        guard held != nil else { return }
+        take(settling?.to ?? size)
+        settling?.link.invalidate()
+        (held, settling) = (nil, nil)
+        shown = 0 ..< 0
+        setNeedsLayout()
+        DispatchQueue.main.async { self.settle() }
+    }
+
+    private func take(_ next: PhotoSize) {
+        guard let now, let held else { return }
+        size = next
+        stand(PhotoPlaces(now.months, width: places.width, heading: places.heading, size: next), holding: held.grip, at: held.point)
+        onSize(next)
+    }
+
+    /* Everything's place anew, with what is held under its point. Other rows in place of these come in over them. */
+    private func stand(_ next: PhotoPlaces, holding grip: PhotoPlaces.Grip?, at point: CGPoint) {
+        var next = next
+        let top = grip.map { next.hold($0, at: point) }
+        guard next != places else { return }
+        if next.columns != places.columns, !UIAccessibility.isReduceMotionEnabled, let picture = snapshotView(afterScreenUpdates: false) {
+            before?.removeFromSuperview()
+            before = picture
+            picture.isUserInteractionEnabled = false
+            addSubview(picture)
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { picture.alpha = 0 } completion: { _ in
+                picture.removeFromSuperview()
+                if self.before === picture { self.before = nil }
+            }
+        }
+        photoLayout.places = next
+        photoLayout.invalidateLayout()
+        handle.places = next
+        if let top { put(top + adjustedContentInset.top) }
+        setNeedsLayout()
     }
 
     // MARK: The date's handle
@@ -281,7 +421,7 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
 
     func collectionView(_ view: UICollectionView, didSelectItemAt path: IndexPath) {
         view.deselectItem(at: path, animated: false)
-        guard let now else { return }
+        guard let now, !pinch.twoFingers else { return }
         let at = places.months[path.section].first + path.item
         opened = photo(at)?.id
         onOpen(at, now)
@@ -290,13 +430,50 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
     func scrollViewWillBeginDragging(_: UIScrollView) { opened = nil }
 
     func scrollViewDidScroll(_: UIScrollView) { if isDragging || isDecelerating { handle.moved() } }
-    func scrollViewDidEndDragging(_: UIScrollView, willDecelerate goesOn: Bool) { if !goesOn { DispatchQueue.main.async { self.settle() } } }
-    func scrollViewDidEndDecelerating(_: UIScrollView) { DispatchQueue.main.async { self.settle() } }
-    func scrollViewDidScrollToTop(_: UIScrollView) { opened = nil; settle() }
+    func scrollViewDidEndDragging(_: UIScrollView, willDecelerate goesOn: Bool) { if !goesOn { rested() } }
+    func scrollViewDidEndDecelerating(_: UIScrollView) { rested() }
+    func scrollViewShouldScrollToTop(_: UIScrollView) -> Bool {
+        toTop = !atTop
+        return true
+    }
+    func scrollViewDidScrollToTop(_: UIScrollView) {
+        toTop = false
+        opened = nil
+        rested()
+    }
+
+    private func rested() {
+        DispatchQueue.main.async {
+            self.settle()
+            if !self.moving { self.ask(anew: true) }
+        }
+    }
+}
+
+extension PhotoGridView: UIGestureRecognizerDelegate {
+    /* One finger scrolls until the second comes down. */
+    func gestureRecognizer(_ one: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { one === pinch && other === panGestureRecognizer }
+}
+
+/* It knows that a second finger was down until all are up again: two never open a photo. */
+private final class PhotoPinch: UIPinchGestureRecognizer {
+    private(set) var twoFingers = false
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        twoFingers = twoFingers || numberOfTouches > 1
+    }
+
+    override func reset() {
+        super.reset()
+        twoFingers = false
+    }
 }
 
 /* A photo or a video's frame, filling its square; its kind's mark where there is no picture of it. */
 private final class PhotoCell: UICollectionViewCell {
+    /* Smaller than this, what is written on a photo would cover it. */
+    static let marked: CGFloat = 64
     private let picture = UIImageView()
     private let mark = UIImageView()
     private let length = UILabel()
@@ -363,6 +540,11 @@ private final class PhotoCell: UICollectionViewCell {
             length.attributedText = nil
         }
         length.layer.shadowOpacity = bare ? 0 : 0.66
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        length.isHidden = bounds.width < Self.marked
     }
 
     override var isHighlighted: Bool { didSet { picture.alpha = isHighlighted ? 0.75 : 1 } }
