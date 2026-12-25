@@ -833,8 +833,9 @@ private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, 
         busy = true
         scope.launch {
             model.changeRole(item, current, role).onSuccess { left ->
-                model.notify("$first ${if (role == "editor") "can edit" else "can view"} “${item.name}” now")
-                left?.let(model::notifyUntilRead)
+                val now = "$first ${if (role == "editor") "can edit" else "can view"} “${item.name}” now"
+                // In one: a second notice would take the first one's place.
+                if (left == null) model.notify(now) else model.notifyUntilRead("$now. $left")
                 reload()
             }.onFailure { failure ->
                 if (failure is AccountChanged) { waiting = role; step = ContactStep.Changed(failure.change) }

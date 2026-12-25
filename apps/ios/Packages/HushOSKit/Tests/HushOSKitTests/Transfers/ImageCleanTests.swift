@@ -333,6 +333,7 @@ import Testing
         // Changed once more: it still goes to the one replaced.
         do {
             _ = try await ImageClean.act(drive, item: drive.file, mode: .replace, replaced: replaced, before: {}) { _, _, _ in throw AccountChangedError(change: change) }
+            Issue.record("shared")
         } catch { #expect(ImageClean.changedAccount(error)?.replaced == replaced) }
         #expect(ImageClean.changedAccount(Refused()) == nil)
         // Nobody is looked up for a share the family stopped allowing during Review.

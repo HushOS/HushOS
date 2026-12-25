@@ -774,8 +774,8 @@ struct ShareItemSheet: View {
                 var trustMoved = false
                 var unrecorded: String?
                 let (target, (pin, _), unlisted) = try await onTarget(source, choice, before: { () async throws -> (ContactPin, CheckedGrantee) in
-                    // Nobody is added for a share the family's setting doesn't allow.
-                    try await store.vault.requireMayShareNow(source)
+                    // Nobody is added for a share the family's setting doesn't allow. A photo cleaned for it has just asked.
+                    if choice == .off { try await store.vault.requireMayShareNow(source) }
                     let pin: ContactPin
                     switch try await store.vault.addContact(email: email, account: account) {
                     case .added(let added):
@@ -1196,8 +1196,9 @@ private struct PersonAccessSheet: View {
                 guard let pin = try await store.vault.contacts().first(where: { $0.userId.lowercased() == share.grantee.id.lowercased() }) else { return }
                 let shared = try await store.vault.changeRole(of: try await store.vault.checkGrantee(pin, for: item), on: item, to: value)
                 if shared.trustChanged { Task { await store.refreshSigners(); await store.refreshMounts() } }
-                store.notify("\(first) \(value == "editor" ? "can edit" : "can view") “\(item.name)” now")
-                if let left = shared.left { store.notify(left, important: true) }
+                let now = "\(first) \(value == "editor" ? "can edit" : "can view") “\(item.name)” now"
+                // In one: a second notice would take the first one's place.
+                if let left = shared.left { store.notify("\(now). \(left)", important: true) } else { store.notify(now) }
                 await reload()
                 dismiss()
             } catch let change as AccountChangedError {
