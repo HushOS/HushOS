@@ -141,8 +141,8 @@ class VideoPlaying(context: Context, val key: String, val version: String?, priv
     /* It was drawn, but not on this surface: shown again only once it plays on. */
     var blank by mutableStateOf(false)
         private set
-    /* One without an index plays only from its start on. */
-    var seekable by mutableStateOf(true)
+    /* Whether it plays from anywhere: one without an index only from its start on. Not before the player says so. */
+    var seekable by mutableStateOf(false)
         private set
     /* What comes next isn't here yet. */
     var waits by mutableStateOf(false)
@@ -192,8 +192,8 @@ class VideoPlaying(context: Context, val key: String, val version: String?, priv
             if (over) return
             if (player.duration != C.TIME_UNSET) length = player.duration
             waits = player.playbackState == Player.STATE_BUFFERING
-            // Said only once its index was looked for.
-            if (player.playbackState == Player.STATE_READY) seekable = player.isCurrentMediaItemSeekable
+            // Known only once its index was looked for.
+            if (player.playbackState == Player.STATE_READY) seekable = player.isCurrentMediaItemSeekable && length > 0
             change { it.plays(player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playbackState != Player.STATE_IDLE).moves(player.isPlaying) }
             // A call: they come back beside the picture that stands still.
             if (events.contains(Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) change { it.touched() }
@@ -260,8 +260,9 @@ class VideoPlaying(context: Context, val key: String, val version: String?, priv
     fun draw(surface: Surface?) {
         if (over) return
         player.setVideoSurface(surface)
-        // Turned, or back from another app: a video that stands still draws nothing on a new surface by itself.
-        if (surface != null && drawn && !controls.playing) { if (seekable) player.seekTo(at) else blank = true }
+        // Turned, or back from another app: a video that stands still, or waits, draws nothing on a new surface by itself.
+        if (surface == null || !drawn || controls.moves) return
+        if (!controls.playing && player.isCurrentMediaItemSeekable) player.seekTo(at) else blank = true
     }
 
     fun turn() {
