@@ -167,7 +167,7 @@ test('previews render each kind on the device: Markdown as a document, code high
     await closePreview(page);
 
     await openPreview(page, 'pixel.png');
-    await expect(dialog(page).locator('img')).toBeVisible();
+    await expect(dialog(page).locator('[data-viewer-body] img')).toBeVisible();
     await closePreview(page);
 });
 
@@ -187,7 +187,7 @@ test('holding an arrow key through every file never locks the device', async () 
     await closePreview(page);
     // The worker still holds its keys: a preview opens normally afterwards.
     await openPreview(page, 'pixel.png');
-    await expect(dialog(page).locator('img')).toBeVisible();
+    await expect(dialog(page).locator('[data-viewer-body] img')).toBeVisible();
     await closePreview(page);
 });
 

@@ -422,7 +422,8 @@ export function PhotoGrid({
     const flying = pinching || (small && moving);
     const askedAt = useRef(0);
     useEffect(() => {
-        if (!layout) return;
+        // Under an open photo its row asks for its own.
+        if (!layout || viewing) return;
         const ask = () => {
             askedAt.current = performance.now();
             const top = view.top;
@@ -458,7 +459,7 @@ export function PhotoGrid({
             clearTimeout(timer);
             for (const stop of stops) stop();
         };
-    }, [photos, layout, view, flying]);
+    }, [photos, layout, view, flying, viewing]);
     // The page left, nothing more is fetched for it.
     useEffect(() => () => pictures.want([]), []);
 
@@ -812,7 +813,9 @@ const Tile = memo(function Tile({
                 onToggle={(event) => onPress(id, 'onCheck', event)}
                 // A finger that begins on it selects, and scrolls nothing.
                 className={cn(
-                    'top-2 left-2 size-5 touch-none',
+                    'touch-none',
+                    // The rest of a small one still opens it.
+                    small ? 'top-1 left-1 size-4 [&_input]:-inset-1' : 'top-2 left-2 size-5',
                     selected ? 'shadow-md' : 'border-white bg-black/25 shadow-sm',
                 )}
                 iconClassName="size-3"

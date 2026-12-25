@@ -23,6 +23,7 @@ import { AccessCell, FamilyAccess, useAccessIndex } from '@/components/drive/sha
 import { inLayer } from '@/components/drive/shortcuts';
 import { UploadInputs, type UploadPicker } from '@/components/drive/upload-controls';
 import { Preview } from '@/components/drive/viewers/preview';
+import type { SmallPictures } from '@/components/drive/viewers/preview-row';
 import { PhotoGrid, PhotoSkeleton, Squares, type FamilyMark } from '@/components/photos/photo-grid';
 import { PageHeader } from '@/components/shared/page-header';
 import { PersonAvatar } from '@/components/shared/person-avatar';
@@ -53,7 +54,8 @@ import type { QueuedFile } from '@/lib/drive/transfers/uploads';
 import { leftOutOfPhotos, leftOutWords } from '@/lib/images/photo-value';
 import { groupOf, libraryOf, whoseOf, type Source, type Whose } from '@/lib/photos/library';
 import { usePhotoSelection, type PhotoSelection } from '@/lib/photos/selecting';
-import { usePhotos } from '@/lib/photos/photos';
+import { pictures, usePhotos } from '@/lib/photos/photos';
+import { usePicture } from '@/lib/photos/pictures';
 import type { Photos } from '@/lib/photos/timeline';
 
 /*
@@ -70,6 +72,12 @@ async function sayLeftOut(files: QueuedFile[]) {
     const title = leftOutWords(await leftOutOfPhotos(files));
     if (title) toast.add({ title });
 }
+
+/* Under an open photo, the timeline's own small pictures. */
+const small: SmallPictures = {
+    use: (node) => usePicture(pictures, node?.currentVersion?.id ?? ''),
+    want: (nodes) => pictures.want(nodes),
+};
 
 export function PhotosView() {
     const capabilities = useQuery(capabilitiesQueryOptions);
@@ -248,6 +256,11 @@ function Timeline() {
                     )
                 }
                 editable={(node) => list.capsOf([node]).edit}
+                small={small}
+                onPlace={(at) => {
+                    const node = photos.settled(at);
+                    if (node) show(node, true);
+                }}
             />
         </div>
     );

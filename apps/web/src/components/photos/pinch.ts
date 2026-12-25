@@ -69,7 +69,11 @@ export function usePinch(root: RefObject<HTMLElement | null>, pinch: Pinch) {
             if (by === 'gesture') end();
         };
 
-        const fingers = ({ touches: [one, other] }: TouchEvent) => ({
+        /* Those that came down on the photos: of any other nobody tells when it is lifted. */
+        const ours = new Set<number>();
+        const those = (event: TouchEvent) =>
+            [...event.touches].filter(({ identifier }) => ours.has(identifier));
+        const fingers = ([one, other]: Touch[]) => ({
             x: (one!.clientX + other!.clientX) / 2,
             y: (one!.clientY + other!.clientY) / 2,
             apart: Math.max(
@@ -80,8 +84,11 @@ export function usePinch(root: RefObject<HTMLElement | null>, pinch: Pinch) {
         /* Until the last finger is up: the one that stays neither scrolls nor presses. */
         let touched = false;
         const onTouch = (event: TouchEvent) => {
-            if (event.touches.length > 1 && (!by || by === 'touch')) {
-                const { x, y, apart } = fingers(event);
+            if (event.type !== 'touchstart')
+                for (const { identifier } of event.changedTouches) ours.delete(identifier);
+            const down = those(event);
+            if (down.length > 1 && (!by || by === 'touch')) {
+                const { x, y, apart } = fingers(down);
                 if (latest.current.onHold(x, y)) {
                     by = 'touch';
                     touched = true;
@@ -89,7 +96,7 @@ export function usePinch(root: RefObject<HTMLElement | null>, pinch: Pinch) {
                 }
             } else if (by === 'touch') end();
             if (touched && event.cancelable) event.preventDefault();
-            if (!event.touches.length) {
+            if (!down.length) {
                 touched = false;
                 leave();
             }
@@ -97,8 +104,9 @@ export function usePinch(root: RefObject<HTMLElement | null>, pinch: Pinch) {
         const onTouchMove = (event: TouchEvent) => {
             if (!touched) return;
             if (event.cancelable) event.preventDefault();
-            if (by !== 'touch') return;
-            const { x, y, apart } = fingers(event);
+            const down = those(event);
+            if (by !== 'touch' || down.length < 2) return;
+            const { x, y, apart } = fingers(down);
             latest.current.onMove(x, y, apart / last);
             last = apart;
         };
@@ -110,7 +118,8 @@ export function usePinch(root: RefObject<HTMLElement | null>, pinch: Pinch) {
         const pressed = new Set<EventTarget>();
         const heardThere = { touchmove: onTouchMove, touchend: onTouch, touchcancel: onTouch };
         const onDown = (event: TouchEvent) => {
-            for (const { target } of event.changedTouches) {
+            for (const { target, identifier } of event.changedTouches) {
+                ours.add(identifier);
                 pressed.add(target);
                 for (const [name, listener] of Object.entries(heardThere))
                     target.addEventListener(name, listener as EventListener, { passive: false });

@@ -86,6 +86,7 @@ export function createPictures({
     async function fetchFrom(workspaceId: string, nodes: Asked[], left: Set<string>) {
         const here = stillHere(workspaceId);
         const byVersion = new Map(nodes.map((node) => [node.currentVersion.id, node]));
+        const keptOnly = onlyKept;
         const open = async (node: Asked, url: string | Uint8Array, keep?: true) => {
             const { currentVersion: version } = node;
             const opened = await source.open({
@@ -111,10 +112,11 @@ export function createPictures({
             }),
         );
         if (!byVersion.size || !here()) return;
-        if (onlyKept) {
+        if (keptOnly) {
             for (const versionId of byVersion.keys()) {
-                away.add(versionId);
                 left.add(versionId);
+                // The page rests by now: asked for again, if it is still wanted.
+                if (onlyKept) away.add(versionId);
             }
             return;
         }

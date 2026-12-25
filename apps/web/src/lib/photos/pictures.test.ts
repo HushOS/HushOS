@@ -115,6 +115,14 @@ describe('the pictures of what is on screen', () => {
         vi.useRealTimers();
     });
 
+    test('what flew by isn’t fetched after it, when the page rests on others before it was looked for', async () => {
+        const { pictures, calls } = set();
+        pictures.want(nodes(0, 3), { kept: true });
+        pictures.want(nodes(2, 5));
+        await vi.waitFor(() => expect(pictures.get('v2')).not.toBeNull());
+        expect(calls.urls.flat().sort()).toEqual(['v2', 'v3', 'v4']);
+    });
+
     test('the page left, nothing more is fetched, and what failed isn’t tried again', async () => {
         vi.useFakeTimers();
         try {

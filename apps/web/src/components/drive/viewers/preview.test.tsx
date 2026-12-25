@@ -1,6 +1,6 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useSyncExternalStore, type ComponentProps } from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
@@ -110,6 +110,37 @@ function player() {
     if (!audio) throw new Error('Nothing plays.');
     return audio;
 }
+
+/*
+ * The row under an open photo is of the pictures and videos alone. Fails if another file of the folder
+ * takes a place in it, or if one picture alone gets a row.
+ */
+test('the row under a photo has the folder’s pictures and videos, and one alone has none', () => {
+    const file = (id: string, mime: string) => ({ ...row(id, mime, 1), id });
+    const [photo, note, video] = [
+        file('a.jpg', 'image/jpeg'),
+        file('b.txt', 'text/plain'),
+        file('c.mp4', 'video/mp4'),
+    ];
+    const onChange = vi.fn();
+    const viewer = (files: DriveNode[], current: DriveNode) => (
+        <Preview files={files} current={current} onChange={onChange} onDownload={() => {}} />
+    );
+    const client = new QueryClient();
+    const { rerender } = render(viewer([photo, note, video], photo), {
+        wrapper: ({ children }) => (
+            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+    });
+    const slider = () => screen.queryByRole('slider', { name: 'Photos' });
+    expect(slider()).toHaveAttribute('aria-valuetext', 'Photo, 1 of 2');
+    fireEvent.change(slider()!, { target: { value: '2' } });
+    expect(onChange).toHaveBeenCalledWith(video);
+    rerender(viewer([photo, note, video], note));
+    expect(slider()).toBeNull();
+    rerender(viewer([photo, note], photo));
+    expect(slider()).toBeNull();
+});
 
 /*
  * The folder of a file that is open here goes, as a family's does when somebody leaves it: nothing of it

@@ -154,7 +154,7 @@ test('real audio plays, as a blob and past 16 MB through the worker', async () =
 test('an image and an SVG still show', async () => {
     for (const name of ['coast.jpg', 'mark.svg']) {
         await open(name);
-        const image = dialog(page).locator('img').first();
+        const image = dialog(page).locator('[data-viewer-body] img');
         await expect
             .poll(() => image.evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth), {
                 timeout: 30_000,

@@ -107,8 +107,16 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
             over = item;
             latest.current.onReach(item);
         };
+        const end = () => {
+            cancelAnimationFrame(frame);
+            if (over !== null) latest.current.onEnd(over);
+            from = at = over = null;
+            // The click it ends with, if it ends in one, comes before this.
+            setTimeout(() => (dragged = false));
+        };
         const roll = (now: number) => {
             if (!at) return;
+            if (latest.current.off?.()) return end();
             const scroller = scrollerOf(element);
             const { top, bottom } = viewOf(scroller);
             const by = (edgeSpeed(at.y, top, bottom) * Math.min(50, now - last)) / 1000;
@@ -135,9 +143,8 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
             from !== null && (from.id === null ? pointerType === 'mouse' : pointerId === from.id);
         const onMove = (event: PointerEvent) => {
             if (!from || !isOurs(event)) return;
+            if (latest.current.off?.()) return end();
             if (!at) {
-                if (latest.current.off?.()) from = null;
-                if (!from) return;
                 if (Math.hypot(event.clientX - from.x, event.clientY - from.y) < STARTS_AT) return;
                 if (from.item === null) return;
                 dragged = true;
@@ -150,11 +157,7 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
         };
         const onUp = (event: PointerEvent) => {
             if (!isOurs(event)) return;
-            cancelAnimationFrame(frame);
-            if (over !== null) latest.current.onEnd(over);
-            from = at = over = null;
-            // The click it ends with, if it ends in one, comes before this.
-            setTimeout(() => (dragged = false));
+            end();
         };
         const onClick = (event: MouseEvent) => {
             if (!dragged) return;
