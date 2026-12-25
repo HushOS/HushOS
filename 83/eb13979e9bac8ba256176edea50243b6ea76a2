@@ -1,0 +1,37 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/ContactTrust.kt
+  s_4677cab5ae2f49::t_5db386cfb8d6b2 6,401,403
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharingTest.kt
+  s_042001c40194c3::t_b151ccad13b999 181
+apps/ios/AGENTS.md
+  s_042001c40194c3::t_92fa89256a11a6 944
+apps/ios/App/Sharing/Sharing.swift
+  s_042001c40194c3::t_f4c310a0f262ff 502-506,710-711,713,778
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImageClean.swift
+  s_042001c40194c3::t_734e5e1089470c 425
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImageCleanTests.swift
+  s_042001c40194c3::t_ea25bca0e868d8 338-342
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "83eb13979e9bac8ba256176edea50243b6ea76a2",
+  "prompts": {},
+  "sessions": {
+    "s_042001c40194c3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2af7b-1699-71d0-b1d0-2668f0a91d66",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
