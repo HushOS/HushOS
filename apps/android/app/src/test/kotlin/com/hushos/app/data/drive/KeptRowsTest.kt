@@ -7,8 +7,10 @@ import com.hushos.app.data.trust.unverifiedOf
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.Integrity
 import com.hushos.core.deviceRemember
+import java.util.concurrent.CopyOnWriteArrayList
 import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -236,6 +238,24 @@ class KeptRowsTest {
         assertEquals(drawn.node.currentVersion!!.id, vault.openVersion(drawn).versionId)
         assertNull(unverifiedOf(vault.item(id)!!.node, trust))
         assertEquals("Kept.txt", vault.rename(id, "Kept.txt").name)
+    }
+
+    /*
+     * The same row's small picture, looked for on this phone alone while hundreds fly by. Fails if a row that can't be read back
+     * takes the server for each of them.
+     */
+    @Test
+    fun aKeptPictureOfARowTheMirrorLostAsksNobody() {
+        val small = ByteArray(600) { (it % 199).toByte() }
+        val id = server.file(server.root, "Dunes.jpg", ByteArray(2000) { it.toByte() }, mime = "image/jpeg", thumbnail = small)
+        vault().apply { buildCatalogue(); thumbnail(id) }
+        val vault = vault().apply { buildCatalogue() }
+        assertArrayEquals(small, vault.keptThumbnail(vault.item(id)!!))
+        onDisk("DELETE FROM nodes WHERE id = '$id'")
+        val asked = CopyOnWriteArrayList<String>()
+        server.beforeAnswer = { _, path -> asked += path }
+        assertNull(vault.keptThumbnail(vault.item(id)!!))
+        assertEquals(emptyList<String>(), asked)
     }
 
     /*

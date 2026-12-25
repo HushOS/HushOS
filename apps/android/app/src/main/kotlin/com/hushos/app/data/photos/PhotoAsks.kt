@@ -35,7 +35,10 @@ class PhotoAsks<Key : Any>(
         val begun = ArrayList<Key>()
         for (key in wanted) {
             if (running.size >= atOnce) break
-            if (key in running || key in away || held(key) || (later[key]?.at ?: now) > now) continue
+            if (key in running) continue
+            // Nothing is owed of these: not due again either, or the page would look for them without end.
+            if (key in away || held(key)) { later.remove(key); continue }
+            if ((later[key]?.at ?: now) > now) continue
             running.add(key)
             begun.add(key)
         }

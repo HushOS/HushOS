@@ -14,6 +14,7 @@ import com.hushos.app.data.photos.isWhole
 import com.hushos.app.data.photos.keepPhotos
 import com.hushos.app.data.photos.keptPhotos
 import com.hushos.app.data.photos.photoKeeper
+import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.Photo
@@ -84,6 +85,8 @@ class PhotosHolder(
     var now by mutableStateOf<PhotosNow?>(null)
         private set
     var drawn by mutableStateOf<PhotosNow?>(null)
+    /* One after the other, so the last chosen is the one that stays. */
+    private val writing = Dispatchers.IO.limitedParallelism(1)
     /* How many stand in a row, everybody's alike; it goes with the account. */
     var size by mutableStateOf(PhotoSize.kept(context.filesDir))
         private set
@@ -191,7 +194,8 @@ class PhotosHolder(
     fun show(next: PhotoSize) {
         if (next == size) return
         size = next
-        scope.launch(Dispatchers.IO) { runCatching { File(context.filesDir, PhotoSize.FILE).writeText(next.name) } }
+        val account = pictures.vault()?.ledgerGeneration ?: return
+        scope.launch(writing) { runCatching { Reservations.whileAccount(account) { File(context.filesDir, PhotoSize.FILE).writeText(next.name) } } }
     }
 
     /*

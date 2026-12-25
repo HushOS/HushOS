@@ -7,10 +7,10 @@ public enum PhotoSize: Int, CaseIterable, Sendable {
     case two = 2, three = 3, five = 5, eight = 8
 
     static let key = "photoSize"
-    /* The one chosen on this phone, until the account leaves it. */
+    /* The one chosen on this phone, until the account leaves it: kept where Files, which signs in too, clears it as the app does. */
     public static var kept: PhotoSize {
-        get { PhotoSize(rawValue: UserDefaults.standard.integer(forKey: key)) ?? .three }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+        get { PhotoSize(rawValue: AppGroup.defaults.integer(forKey: key)) ?? .three }
+        set { AppGroup.defaults.set(newValue.rawValue, forKey: key) }
     }
 
     var side: CGFloat {

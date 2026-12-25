@@ -35,7 +35,13 @@ public struct PhotoAsks<Key: Hashable & Sendable>: Sendable {
         var begun: [Key] = []
         for key in wanted {
             guard running.count < atOnce else { break }
-            guard !running.contains(key), !away.contains(key), !held(key), later[key].map({ $0.at <= now }) ?? true else { continue }
+            if running.contains(key) { continue }
+            // Nothing is owed of these: not due again either, or the page would look for them without end.
+            if away.contains(key) || held(key) {
+                later[key] = nil
+                continue
+            }
+            guard later[key].map({ $0.at <= now }) ?? true else { continue }
             running.insert(key)
             begun.append(key)
         }

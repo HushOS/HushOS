@@ -96,6 +96,8 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
     /* Newer than what is shown: it waits while a finger is down, the page moves, or a photo is open over it. */
     private var waiting: PhotosNow?
     private var later: Task<Void, Never>?
+    /* Looks whether the page rests, while what isn't on this phone isn't fetched. */
+    private var resting: Task<Void, Never>?
     private var pages: PhotoPages?
     private var shown = 0 ..< 0
     private var places: PhotoPlaces { photoLayout.places }
@@ -274,11 +276,24 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
         shown = seen
         // Of hundreds of small ones flying by, those on this phone; the rest once it rests. The same between two sizes.
         if held != nil || (places.tile < PhotoCell.marked && moving) {
+            askAtRest()
             return pictures.show(seen.compactMap(photo), beside: [], side: min(places.tile, size.tile(width: places.width)) * traitCollection.displayScale, fetching: false, for: self)
         }
         let ahead = places.photos(from: topSeen - bounds.height / 2, to: contentOffset.y + 2 * bounds.height)
         let beside = Array(seen.upperBound ..< max(seen.upperBound, ahead.upperBound)) + (ahead.lowerBound ..< max(ahead.lowerBound, seen.lowerBound)).reversed()
         pictures.show(seen.compactMap(photo), beside: beside.compactMap(photo), side: places.tile * traitCollection.displayScale, for: self)
+    }
+
+    /* A finger that only stopped the page and was lifted is said by nobody, so whether it rests is looked at meanwhile. */
+    private func askAtRest() {
+        guard resting == nil else { return }
+        resting = Task { [weak self] in
+            repeat { try? await Task.sleep(for: .milliseconds(200)) } while self?.moving == true
+            guard let self else { return }
+            resting = nil
+            // The row under an open photo asks for its own then; the page does again once it is back.
+            if !covered { ask(anew: true) }
+        }
     }
 
     private func came(_ key: PhotoPictures.Key) {
@@ -294,6 +309,8 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
         let middle = CGPoint(x: places.width / 2, y: bounds.height / 2)
         let grip = places.months.isEmpty ? nil : places.grip(at: CGPoint(x: middle.x, y: contentOffset.y + middle.y))
         size = next
+        // The same photos may be on the screen at another size, and need other pictures.
+        shown = 0 ..< 0
         guard let now, let grip else { return }
         stand(PhotoPlaces(now.months, width: places.width, heading: places.heading, size: next), holding: top ? nil : grip, at: middle)
         if top { put(0) }
@@ -319,15 +336,20 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
             self.held = held
             if UIAccessibility.isReduceMotionEnabled {
                 let next = PhotoSize.nearest(to: held.now, width: places.width)
-                if next != size { take(next) }
+                if next != size { take(next) } else { stand(places, holding: held.grip, at: held.point) }
             } else {
                 stand(PhotoPlaces(now.months, width: places.width, heading: places.heading, pinchedTo: held.now), holding: held.grip, at: held.point)
             }
         case .ended, .cancelled, .failed:
             guard let held, settling == nil else { return }
-            if UIAccessibility.isReduceMotionEnabled { return letGo() }
+            let to = PhotoSize.nearest(to: held.now, width: places.width)
+            // Already at a size: a finger may scroll at once.
+            if UIAccessibility.isReduceMotionEnabled || abs(places.tile - to.tile(width: places.width)) < 0.5 {
+                if to != size { take(to) }
+                return letGo()
+            }
             let link = CADisplayLink(target: self, selector: #selector(settles))
-            settling = (link, places.tile, PhotoSize.nearest(to: held.now, width: places.width), CACurrentMediaTime())
+            settling = (link, places.tile, to, CACurrentMediaTime())
             link.add(to: .main, forMode: .common)
         default: break
         }
@@ -365,7 +387,11 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
     private func stand(_ next: PhotoPlaces, holding grip: PhotoPlaces.Grip?, at point: CGPoint) {
         var next = next
         let top = grip.map { next.hold($0, at: point) }
-        guard next != places else { return }
+        // Two fingers may move together, and what they hold with them.
+        guard next != places else {
+            if let top { put(top + adjustedContentInset.top) }
+            return
+        }
         if next.columns != places.columns, !UIAccessibility.isReduceMotionEnabled, let picture = snapshotView(afterScreenUpdates: false) {
             before?.removeFromSuperview()
             before = picture
@@ -445,7 +471,7 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
     private func rested() {
         DispatchQueue.main.async {
             self.settle()
-            if !self.moving { self.ask(anew: true) }
+            if !self.moving, !self.covered { self.ask(anew: true) }
         }
     }
 }

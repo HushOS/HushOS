@@ -266,6 +266,23 @@ import Testing
         #expect(asks.begin(now: start) { _ in false } == [1, 5])
     }
 
+    /* Fails if the page looks again at once, over and over, for one that isn't on this phone or is there already. */
+    @Test func whatIsAwayOrThereIsDueNoMore() {
+        var asks = PhotoAsks<Int>(atOnce: 3)
+        asks.want([1, 2])
+        #expect(asks.begin(now: start) { _ in false } == [1, 2])
+        asks.notYet(1, now: start)
+        asks.failed(2, now: start)
+        asks.fetching = false
+        #expect(asks.begin(now: start + .milliseconds(500)) { $0 == 2 } == [1])
+        asks.isAway(1)
+        #expect(asks.begin(now: start + .milliseconds(600)) { $0 == 2 }.isEmpty)
+        #expect(asks.due == nil)
+        // It rests: what is away is asked for at once.
+        asks.fetching = true
+        #expect(asks.begin(now: start + .milliseconds(600)) { $0 == 2 } == [1])
+    }
+
     @Test func aRowThatIsStillOpeningIsNoFailure() {
         var asks = PhotoAsks<Int>(atOnce: 3)
         asks.want([1])

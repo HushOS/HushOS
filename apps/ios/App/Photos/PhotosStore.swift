@@ -93,7 +93,7 @@ final class PhotosStore {
         asking?.cancel()
         let left = keeper
         (keeper, progress, now, asking, owed, unanswered) = (nil, nil, nil, nil, true, false)
-        whole = false
+        (size, whole) = (.kept, false)
         pictures.leave()
         Task { await left?.stop() }
     }

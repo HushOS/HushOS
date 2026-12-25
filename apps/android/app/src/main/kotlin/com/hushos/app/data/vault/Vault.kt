@@ -3409,11 +3409,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
         return picture
     }
 
-    /* A row's small picture if it is kept on this phone; null where it would have to be fetched. */
+    /* A row's small picture if it is kept on this phone; null where it, or the row's own envelope, would have to be fetched. */
     fun keptThumbnail(item: Opened): ByteArray? {
         if (isFamilyWorkspace(item.node.workspaceId) && !nodes.viaLedger(item.node.workspaceId, item.id)) return null
         val kept = item.node.currentVersion?.id?.takeIf { item.hasThumbnail }?.let(thumbnails::sealed) ?: return null
-        return runCatching { thumbnailDecrypt(openVersion(item).content, kept) }.getOrNull()
+        val whole = item.copy(node = item.wholeOrNull() ?: return null)
+        return runCatching { thumbnailDecrypt(openVersion(whole).content, kept) }.getOrNull()
     }
 
     fun trash(): List<TrashItem> = ownTrash().rows

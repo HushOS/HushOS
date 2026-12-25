@@ -257,7 +257,7 @@ public struct AccountStore: Sendable {
             // What an earlier version kept in the defaults: recent searches and the address the sign-in screen offers.
             UserDefaults.standard.removeObject(forKey: "search.recent")
             UserDefaults.standard.removeObject(forKey: "lastEmail")
-            UserDefaults.standard.removeObject(forKey: PhotoSize.key)
+            AppGroup.defaults.removeObject(forKey: PhotoSize.key)
         }, emptyMirror: {
             // Emptied and vacuumed, so ids and sealed rows don't linger in free pages or the WAL.
             Mirror(url: Unbacked.local.appendingPathComponent("mirror.sqlite"))?.wipe() ?? false

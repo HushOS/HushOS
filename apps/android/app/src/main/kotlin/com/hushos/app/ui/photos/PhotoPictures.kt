@@ -51,6 +51,9 @@ class PhotoPictures(private val scope: CoroutineScope) {
     private val asks = PhotoAsks<Key>(32)
     private var shown: Set<Key> = emptySet()
     private var near: Set<Key> = emptySet()
+    /* What the page asked for last: under an open photo its tiles still hold these slots, and are drawn from them after it. */
+    private var page: Set<Key> = emptySet()
+    private var pageSide = 360
     /* A tile's side in pixels. */
     private var side = 360
     private var timer: Job? = null
@@ -63,12 +66,13 @@ class PhotoPictures(private val scope: CoroutineScope) {
     fun show(photos: List<Photo>, beside: List<Photo>, side: Int? = null, fetching: Boolean = true) {
         // The row's stand in for the open photo until it is there: never the smallest tiles' own.
         this.side = side ?: max(this.side, 360)
-        // The row is short, and the page is looked at again after it: its own stay.
-        limit = max(if (side == null) 60 else 24, 3 * photos.size)
+        // The row's own beside the page's, which stay.
+        limit = if (side == null) max(60, 3 * photos.size) + page.size else max(24, 3 * photos.size)
         for (photo in beside) slot(photo)
         for (photo in photos) slot(photo)
         shown = photos.mapTo(HashSet(), ::Key)
         near = beside.mapTo(HashSet(), ::Key)
+        if (side != null) { page = shown + near; pageSide = side }
         drop()
         asks.fetching = fetching
         asks.want((photos.asSequence() + beside.asSequence()).filter { it.thumbnail }.map(::Key).toList())
@@ -93,14 +97,18 @@ class PhotoPictures(private val scope: CoroutineScope) {
         life += 1
         slots.clear()
         shown = emptySet()
+        page = emptySet()
         asks.forget()
         timer?.cancel()
     }
 
-    /* Down to the limit, those asked for the longest ago first; never one on the screen or beside it. */
+    /* Down to the limit, those asked for the longest ago first; never one on the screen or beside it, nor the page's own. */
     private fun drop() {
         val all = slots.entries.iterator()
-        while (slots.size > limit && all.hasNext()) all.next().key.let { if (it !in shown && it !in near) all.remove() }
+        while (slots.size > limit && all.hasNext()) all.next().key.let { if (it !in shown && it !in near && it !in page) all.remove() }
+        // The row makes some of the page's larger: of those it went past, only the last stay so.
+        val larger = slots.entries.filter { (key, slot) -> slot.picture != null && slot.side > pageSide && key in page && key !in shown && key !in near }
+        for ((_, slot) in larger.dropLast(30)) slot.picture = null
     }
 
     /* The phone is short of memory. The slots stay: a tile beside the screen holds its own. */

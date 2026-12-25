@@ -10,7 +10,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Box
@@ -57,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
@@ -232,20 +233,25 @@ private fun Modifier.pinched(photos: PhotosHolder, list: LazyListState, places: 
             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             val still = !ValueAnimator.areAnimatorsEnabled()
             var held: Pinch? = null
+            var fingers = emptySet<PointerId>()
             var tile = 0f
             do {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (event.changes.count { it.pressed } > 1 && now.count > 0) {
-                    val at = event.calculateCentroid()
+                val down = event.changes.filter { it.pressed }
+                if (down.size > 1 && now.count > 0) {
+                    // The middle of all that are down, the one that just landed too: `calculateCentroid` leaves that one out.
+                    val at = down.fold(Offset.Zero) { sum, it -> sum + it.position } / down.size.toFloat()
                     if (held == null) {
                         going?.cancel()
                         tile = now.tile.toFloat()
-                        held = Pinch(now.gripAt(at.x, list.top(now) + at.y), tile, at.x, at.y)
-                    } else {
-                        tile *= event.calculateZoom()
-                        val shown = if (still) PhotoSize.nearest(tile, now.width, density).tile(now.width, density).toFloat() else tile
-                        held = Pinch(held.grip, shown, at.x, at.y)
                     }
+                    tile *= event.calculateZoom()
+                    val shown = if (still) PhotoSize.nearest(tile, now.width, density).tile(now.width, density).toFloat() else tile
+                    // Another finger, or one fewer, has another middle: what is under that now is held from here on.
+                    val ids = down.mapTo(HashSet()) { it.id }
+                    val grip = held?.grip.takeIf { ids == fingers } ?: now.gripAt(at.x, list.top(now) + at.y)
+                    fingers = ids
+                    held = Pinch(grip, shown, at.x, at.y)
                     say(held)
                 }
                 if (held != null) event.changes.forEach { it.consume() }

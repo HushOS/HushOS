@@ -300,6 +300,22 @@ class PhotoAsksTest {
         assertEquals(10_000L, asks.due)
     }
 
+    /* Fails if the page looks again at once, over and over, for one that isn't on this phone or is there already. */
+    @Test fun whatIsAwayOrThereIsDueNoMore() {
+        asks.want(listOf(1, 2))
+        begin()
+        asks.notYet(1, 0)
+        asks.failed(2, 0)
+        asks.fetching = false
+        assertEquals(listOf(1), begin(500) { it == 2 })
+        asks.isAway(1)
+        assertEquals(emptyList<Int>(), begin(600) { it == 2 })
+        assertNull(asks.due)
+        // It rests: what is away is asked for at once.
+        asks.fetching = true
+        assertEquals(listOf(1), begin(600) { it == 2 })
+    }
+
     @Test fun anotherSessionsAnswerCountsForNothing() {
         asks.want(listOf(1))
         begin()
