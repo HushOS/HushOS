@@ -1,0 +1,33 @@
+apps/android/app/src/main/kotlin/com/hushos/app/files/HushOSDocumentsProvider.kt
+  s_02d8c4c7d3558e::t_080eddec06bf98 89-90,97-98,130,134-150,211-213,307-314,379,382,445-446,488,594-598,608,611,617-621,631,633,637,644,665,822
+apps/android/app/src/test/kotlin/com/hushos/app/files/FilesBesideTheAppTest.kt
+  s_02d8c4c7d3558e::t_d175cacc5a6aba 25,103-134,170-193
+apps/android/app/src/test/kotlin/com/hushos/app/files/FilesSaveOrderTest.kt
+  s_a6b74f8a149192::t_593c417fb7d7bb 491,1809,2070,2388
+apps/android/app/src/test/kotlin/com/hushos/app/files/FilesWriteModesTest.kt
+  s_a6b74f8a149192::t_f62a7dae91043b 160
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0619ee0825bab56ee01b645beef0271dd74ce064",
+  "prompts": {},
+  "sessions": {
+    "s_02d8c4c7d3558e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2af82-9fc8-7d81-9d24-57c1a61b717f",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_a6b74f8a149192": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2af83-674c-7930-8b11-736de1057d06",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
