@@ -1,0 +1,63 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/FilesScreen.kt
+  s_4677cab5ae2f49::t_c7104fd2592a26 233-235,296-298,430,521
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ViewerFiles.kt
+  s_03948e5a1e3ac6::t_94f183899c2fbf 50-60
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/PickedNamesTest.kt
+  s_0c280182cff535::t_a831de95803349 52,1029-1077
+apps/android/app/src/test/kotlin/com/hushos/app/ui/viewers/PreviewSlideTest.kt
+  s_0daee7a3105690::t_a0b8eb109f19e4 12-13,16,47,90-145
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_a88991330577b6 16-17,80-82,157,181,183,293-294,405,411-420,432,605,612,640,644-645,650,681
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_11ebe2007b3e5b 85,406-407,414-415,422-424,435-436,522,554,561-565,571-579,628-629,639
+apps/android/app/src/test/kotlin/com/hushos/app/ui/viewers/PreviewRowTest.kt
+  s_82abef855267c3::t_dab81d41ba705b 5,59-93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e7343cc4402e971bb900fefc907f9cba3f1b7ecc",
+  "prompts": {},
+  "sessions": {
+    "s_03948e5a1e3ac6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2aeff420-53eb-40f9-ad4c-c71c5ad4ba1b",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_0c280182cff535": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2aaf3-9578-7080-a193-890e0aa3cdab",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_0daee7a3105690": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb8da133-2816-4503-8ae0-05532d6e1419",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_82abef855267c3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a1a08c1f2a8b7ab89",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
