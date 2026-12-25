@@ -64,6 +64,7 @@ enum DebugStart {
     static var tab: MainTab? {
         switch UserDefaults.standard.string(forKey: "HushOSTab") {
         case "files": .files
+        case "photos": .photos
         case "shared": .shared
         case "settings": .settings
         case "search": .search

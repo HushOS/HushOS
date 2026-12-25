@@ -9,6 +9,7 @@ import com.hushos.app.data.drive.whole
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.core.Photo
 import com.hushos.core.PhotoDue
 import com.hushos.core.PhotoIndex
 import com.hushos.core.PhotoOwner
@@ -138,8 +139,50 @@ private fun Vault.photoSpace(book: PhotoBook): String? = ownWorkspaceId?.takeIf 
 /* Whether a walk under way named all there is. */
 internal fun Vault.photosStand(book: PhotoBook): Boolean = photoSpace(book) != null
 
+/*
+ * A photo's own row, for whatever is done with it: its picture, opening it. The index is only a copy, so it is the tree that says
+ * whether it is still there. `Gone`: not there as it was drawn, in the Trash or replaced by another version. `Unread`: its row
+ * isn't open yet, and it may be asked for again.
+ */
+sealed interface PhotoRowNow {
+    class There(val item: Opened) : PhotoRowNow
+    data object Gone : PhotoRowNow
+    data object Unread : PhotoRowNow
+}
+
+fun Vault.photo(id: String, version: String): PhotoRowNow {
+    val space = photoRowsOf() ?: return PhotoRowNow.Unread
+    val item = liveItem(id, space)
+    return when {
+        // It doesn't open, or hasn't yet; what is said of nothing else is that it left.
+        item == null -> if (holds(id, space) || removed(space, id)) PhotoRowNow.Gone else PhotoRowNow.Unread
+        item.node.currentVersion?.id != version -> PhotoRowNow.Gone
+        else -> PhotoRowNow.There(item)
+    }
+}
+
+/* Those of them that are there as they were drawn, in their order: the photos on either side of one that is opened. */
+fun Vault.livePhotos(drawn: List<Photo>): List<Opened> {
+    val space = photoRowsOf() ?: return emptyList()
+    return drawn.mapNotNull { photo -> liveItem(photo.id, space)?.takeIf { it.node.currentVersion?.id == photo.versionId } }
+}
+
+/*
+ * The workspace whose rows a photo is looked for in: the account's own, and none from before the drive was refused, whichever
+ * vault heard that. Before the catalogue was built the rows are this phone's copy, as old as the index that names them.
+ */
+private fun Vault.photoRowsOf(): String? {
+    standing()
+    val life = photoLife
+    val stands = if (catalogueUnder == -1) photos.keeper?.life == life else catalogueUnder == life
+    return ownWorkspaceId?.takeIf { stands }
+}
+
 /* What changed since it was last asked; null while the catalogue can't say it all. It says so once it can, as news of everything. */
-internal fun Vault.takePhotoNews(book: PhotoBook): PhotoNews.Changed? = photoSpace(book)?.let { photos.news.take() }
+internal fun Vault.takePhotoNews(book: PhotoBook, keeper: PhotoKeeper?): PhotoNews.Changed? = photoSpace(book)?.let {
+    // One that was stopped while it was about to ask would take the next one's news with it.
+    synchronized(photos) { if (photos.keeper === keeper) photos.news.take() else null }
+}
 
 /*
  * Every file the tree has: walked a few hundred at a time (`photoRows`). Null while it can't be told. With them what stands in the

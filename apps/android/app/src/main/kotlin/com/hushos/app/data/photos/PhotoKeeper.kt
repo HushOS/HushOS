@@ -22,6 +22,9 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import kotlin.math.min
 
+/* All of the drive was looked at, and every value that can be read was: what isn't drawn now isn't there. */
+val PhotoProgress.isWhole: Boolean get() = settled && toRead == 0u
+
 /*
  * Keeps one space's photos in step with the tree, for Photos to draw from (docs/photos-design.md 4.2): the index this phone
  * kept, at once, and then the tree's word as it opens and changes. What a photo is, where it stands and what is drawn are the
@@ -42,13 +45,14 @@ class PhotoKeeper internal constructor(private var space: String, private val va
         val again: Long = 1_000,
         /* Which folders the account's devices back up to is asked again after this. */
         val backup: Long = 300_000,
-        /* Between two handfuls of the tree, and before the first: a test's own. */
-        val between: (() -> Unit)? = null, val listed: (() -> Unit)? = null,
+        /* Between two handfuls of the tree, before the first, and before each of values: a test's own. */
+        val between: (() -> Unit)? = null, val listed: (() -> Unit)? = null, val asked: (() -> Unit)? = null,
     )
 
     @Volatile private var book: PhotoBook? = null
     /* What Photos draws from; null until the kept one was read, and between two lives of a drive. */
     val index: PhotoIndex? get() = book?.index
+    internal val life: Int? get() = book?.life
     private val said = MutableStateFlow<PhotoProgress?>(null)
     val progress: StateFlow<PhotoProgress?> get() = said
 
@@ -72,6 +76,8 @@ class PhotoKeeper internal constructor(private var space: String, private val va
     private val waiting = HashSet<String>()
     private var waitsUntil = 0L
     private var waits = 0
+    /* All the index still asks for is among those. */
+    private var stuck = false
 
     /* The vault's: something changed that may be a photo. */
     internal fun hear() { news.trySend(Unit) }
@@ -126,7 +132,8 @@ class PhotoKeeper internal constructor(private var space: String, private val va
         // Where the tree isn't whole and open, it is heard of once it is.
         while (true) {
             coroutineContext.ensureActive()
-            val changed = vault.takePhotoNews(book) ?: break
+            val changed = vault.takePhotoNews(book, this) ?: break
+            stuck = false
             if (!takeIn(changed, book)) walkAgain(scope)
             val more = read(book, scope)
             tell(book.index, due = more)
@@ -146,6 +153,7 @@ class PhotoKeeper internal constructor(private var space: String, private val va
         walked = false
         askedBackup = null
         waiting.clear()
+        stuck = false
         val begun = withContext(Dispatchers.IO) { vault.openPhotoIndex(space) }
         space = begun.space
         // As it was kept: nothing to keep until something changes.
@@ -207,9 +215,11 @@ class PhotoKeeper internal constructor(private var space: String, private val va
         if (now() >= waitsUntil) waiting.clear()
         val due = book.index.due((pace.values + waiting.size).toUInt()).filter { it.id !in waiting }.take(pace.values)
         if (due.isEmpty()) {
-            if (waiting.isEmpty()) waits = 0
+            stuck = waiting.isNotEmpty()
+            if (!stuck) waits = 0
             return false
         }
+        pace.asked?.invoke()
         val found = vault.photoValues(due, book) ?: return false
         each(found.values, book.index::opened)
         each(found.gone, book.index::gone)
@@ -233,7 +243,8 @@ class PhotoKeeper internal constructor(private var space: String, private val va
     private fun tell(index: PhotoIndex, due: Boolean) {
         if (due && now() - toldAt < pace.tell) return
         toldAt = now()
-        said.value = index.progress()
+        // Nobody waits for what can't be read just now.
+        said.value = index.progress().let { if (stuck) it.copy(toRead = 0u) else it }
     }
 
     private suspend fun keep(book: PhotoBook, scope: CoroutineScope, ended: Boolean) {

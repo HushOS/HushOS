@@ -4,7 +4,7 @@ import SwiftUI
 /*
  * Home: the title with Add (into the top folder), what is on this phone (once something is), then
  * Recent with, once a tag exists, the tags row. A folder in Recent opens on top
- * of Home. Search (which finds things by kind: "photos") and Settings have their own tabs.
+ * of Home. Search (which finds things by kind: "photos") has a tab of its own, and Settings too while there is no Photos.
  */
 /* A tag in one place's list: the same id or name in two places is two tags. */
 struct TagKey: Hashable {
@@ -17,6 +17,13 @@ struct HomeView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     /* The tabs have finished appearing (MainView): a notice's tap that opened the app pushes its page only then. */
     let appeared: Bool
+    /* Settings is asked for (MainView), where it stands on Home. */
+    @Binding var settingsAsked: Bool
+    @Environment(AppModel.self) private var model
+    /* This stack's pages, Settings' among them where the server has Photos switched on: Photos has the tab then. */
+    @State private var stack = SettingsStack(onHome: true)
+    /* Home is the tab on screen, and has finished appearing. */
+    @State private var inFront = false
     @State private var loaded = false
     /* The tag Recent is narrowed to, with the place whose list it is in (nil workspace: My files). */
     @State private var tagFilter: TagKey?
@@ -100,7 +107,7 @@ struct HomeView: View {
 
     var body: some View {
         let kept = keptNow
-        NavigationStack {
+        NavigationStack(path: $stack.path) {
             List {
                 // Another device is asking this one to confirm it's you: said first, with the way to answer.
                 if let asked = ApprovalInbox.shared.prompts.first {
@@ -152,6 +159,8 @@ struct HomeView: View {
             .environment(\.defaultMinListRowHeight, 1) // Item rows set their own 56pt; furniture rows keep their own height.
             .listSectionSpacing(Alpine.Space.s4)
             .screenChrome(title: "Home", root: true) { addMenu }
+            .toolbar { if store.photos.on { settingsButton } }
+            .navigationDestination(for: HomePage.self) { _ in SettingsPage(stack: stack) }
             .navigationDestination(for: Opened.self) { folder in
                 FolderView(folderId: folder.id, title: folder.name, opened: folder).environment(store)
             }
@@ -191,6 +200,16 @@ struct HomeView: View {
                 for place in store.tagPlaces where place.workspace != nil { await store.refreshTags(in: place.workspace) }
             }
         }
+        .modifier(SettingsAtWork(stack: stack))
+        .onFinishedAppearing { inFront = true }
+        .onDisappear { inFront = false }
+        .onChange(of: inFront && settingsAsked, initial: true) { _, asked in
+            guard asked else { return }
+            settingsAsked = false
+            // The pages that aren't on the path would stay above it.
+            (showingPhone, managingTags) = (false, false)
+            stack.begin()
+        }
         // Recent's rows on screen: the drive's first rows, if Home is where it opened (DriveStore's FirstRows).
         .onChange(of: rows.isEmpty, initial: true) { _, empty in
             if !empty { FirstRows.shown("Recent") }
@@ -204,6 +223,19 @@ struct HomeView: View {
         }
         .textCase(nil)
         .listRowInsets(EdgeInsets(top: Alpine.Space.s2, leading: 0, bottom: Alpine.Space.s3, trailing: 0))
+    }
+
+    /* The person's own picture, beside Add. */
+    @ToolbarContentBuilder private var settingsButton: some ToolbarContent {
+        ToolbarSpacer(.fixed, placement: .topBarTrailing)
+        ToolbarItem(placement: .topBarTrailing) {
+            Button { stack.begin() } label: {
+                PersonAvatar(name: model.user.map { $0.name.isEmpty ? $0.email : $0.name } ?? "", seed: model.user?.id ?? "", size: Theme.control)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Settings")
+        }
+        .sharedBackgroundVisibility(.hidden)
     }
 
     /* Files' + menu, adding into the top folder; what is added leads Recent once the list catches up. */

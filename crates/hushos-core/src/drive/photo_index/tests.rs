@@ -2,6 +2,7 @@ use super::*;
 use crate::drive::photo::photo_seal;
 use crate::drive::photo_timeline::{photo_timeline, PhotoMonth, PhotoSpace, PhotoZone};
 use crate::primitives::bytes::{decode, encode};
+use crate::tools::photo_said::photo_unread;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -614,6 +615,32 @@ fn the_revision_grows_with_what_is_drawn_and_with_nothing_else() {
     assert!(drawn(&index).is_empty());
     index.rows(vec![PhotoRow { name: "drawing.png".into(), backed_up: true, ..nth(1) }]).unwrap();
     assert_eq!(drawn(&index), [1]);
+}
+
+/* Fails if someone is told a photo isn't in Photos though it is, or not told though it isn't. */
+#[test]
+fn what_an_upload_is_told_of_is_what_the_timeline_leaves_out() {
+    let none = PhotoDetails { taken: PhotoTaken::None, ..dated(1) };
+    let unknown = PhotoDetails { taken: PhotoTaken::Unknown, ..dated(1) };
+    for (name, mime) in [
+        ("a.png", "image/png"),
+        ("a.PNG", ""),
+        ("a.HEIC", ""),
+        ("a", "image/JPEG"),
+        ("a.webp", "image/webp"),
+        ("a.mov", "video/quicktime"),
+    ] {
+        for said in [&none, &unknown, &dated(1)] {
+            let index = empty();
+            let row = PhotoRow { name: name.into(), mime: Some(mime.into()), has_value: true, ..nth(1) };
+            let kind = photo_unread(name.into(), Some(mime.into())).kind;
+            let said = PhotoDetails { kind, ..said.clone() };
+            read(&index, vec![valued(row, &said, None)]);
+            let told = photo_left_out(name.into(), Some(mime.into()), said.clone());
+            assert_eq!(told, drawn(&index).is_empty(), "{name} {mime} {:?}", said.taken);
+        }
+    }
+    assert_eq!(photos_left_out(0), None, "a notice about nothing");
 }
 
 #[test]

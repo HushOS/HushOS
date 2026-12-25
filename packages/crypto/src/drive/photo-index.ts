@@ -225,7 +225,7 @@ const CAMERA = words(
 const CAMERA_TYPES = words(
     'jpeg jpg pjpeg heic heif heic-sequence heif-sequence dng x-adobe-dng x-canon-cr2 x-canon-cr3 x-canon-crw x-nikon-nef x-nikon-nrw x-sony-arw x-sony-srf x-sony-sr2 x-fuji-raf x-olympus-orf x-panasonic-rw2 x-panasonic-raw x-pentax-pef x-samsung-srw x-sigma-x3f x-leica-rwl x-phaseone-iiq x-hasselblad-3fr x-epson-erf',
 );
-function needsDate(name: string, mime: string | null) {
+export function needsDate(name: string, mime: string | null) {
     const dot = name.lastIndexOf('.');
     const [family, type = ''] = (mime ?? '').toLowerCase().split('/');
     return !(

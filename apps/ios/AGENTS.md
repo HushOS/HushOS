@@ -509,7 +509,14 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - It is kept sealed in the mirror's database (`photo_index`, in parts of 1 MB), at most every ten seconds and as the app leaves the screen: what was read before a walk ended counts too, since every start walks the whole tree again. One that can't be read just now is tried again, never replaced: only a missing one begins an empty index.
 - It goes with the rest of the drive's copy, and the folders it goes by (`photo-folders:`) with it: a sign-out, a refused drive (`forgetDrive`) and Photos switched off (`putPhotos`) delete them in the transaction that says so, and `keepPhotoIndex` and `keepPhotoFolders` write only while the drive wasn't refused since it was opened, by any process, and Photos is on. Never keep any of it in a file beside: everything the mirror does would have to be done a second time.
 - Its look at the backup record (`foldersBackedUpTo`) notes nothing: that another device started the record again is said once, to whoever checks it.
-- Nothing is done with a photo on the index's word: an action asks the vault for the row.
+- Nothing is done with a photo on the index's word: an action asks the vault for the row (`Vault.photo`, by its id and the version drawn). It answers only while the drive stands (`catalogueStands`), asked anew each time, those beside it (`Vault.photos`) too. A photo that has another version by the tap is left alone: the page draws the newest in a moment. One that lands between the tap and the opening opens as the newest.
+
+### The page
+
+- `PhotosView` (App/Photos) has its tab only where Photos is switched on (`PhotosStore.on`, remembered in the defaults with its server's address, past a sign-out); Settings moves behind the picture on Home then, so there are never six tabs. It draws `PhotosNow`, a whole timeline at once, one drawing at a time: one under way is finished, then the newest is drawn. "No photos yet" waits until nothing is left to be read, except what can't be read just now. What comes in while a finger is down, the page moves or a photo is open over it waits (`PhotoGridView.take`).
+- `PhotoGrid` is a `UICollectionView` with a layout of its own: every height comes from the months alone (`PhotoPlaces` in HushOSKit, tested), so a jump of ten years lays out one screen. Put the page back by the photos that were looked at, never by its offset: photos come in above them.
+- `PhotoAsks` (HushOSKit, tested) decides which picture is fetched, how many at once and when one that failed is due again. `PhotoPictures` holds them decoded, about three screens of them, and never lets go of one on the screen or right beside it (`PhotosHeld`).
+- `DateHandle` stands in for the scroll bar from two screens on. VoiceOver has it as an adjustable control that goes a year. It answers to VoiceOver faded too (`point(inside:)`): otherwise the cursor falls on what is behind it after a step.
 
 ### Which photos still have to go up
 

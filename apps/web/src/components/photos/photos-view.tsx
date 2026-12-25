@@ -25,6 +25,7 @@ import { PhotoGrid, PhotoSkeleton, Squares, type FamilyMark } from '@/components
 import { PageHeader } from '@/components/shared/page-header';
 import { PersonAvatar } from '@/components/shared/person-avatar';
 import { Button } from '@/components/ui/button';
+import { toast } from '@/components/ui/toast';
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -43,6 +44,8 @@ import { familiesSyncAllKey } from '@/lib/families/families-keys';
 import { useFamilyIndex } from '@/lib/families/family-index';
 import { useFamilyStanding } from '@/lib/families/your-family';
 import { usePaletteOpen } from '@/lib/drive/palette';
+import type { QueuedFile } from '@/lib/drive/transfers/uploads';
+import { leftOutOfPhotos, leftOutWords } from '@/lib/images/photo-value';
 import { groupOf, libraryOf, whoseOf, type Source, type Whose } from '@/lib/photos/library';
 import { usePhotoSelection, type PhotoSelection } from '@/lib/photos/selecting';
 import { usePhotos } from '@/lib/photos/photos';
@@ -56,6 +59,12 @@ import type { Photos } from '@/lib/photos/timeline';
 const page = getRouteApi('/_authenticated/app/_drive/photos');
 /* The viewer goes to the next photos either way; it is given no more of them at a time. */
 const NEIGHBOURS = 50;
+
+/* Someone who adds a photo here looks for it here. */
+async function sayLeftOut(files: QueuedFile[]) {
+    const title = leftOutWords(await leftOutOfPhotos(files));
+    if (title) toast.add({ title });
+}
 
 export function PhotosView() {
     const capabilities = useQuery(capabilitiesQueryOptions);
@@ -187,7 +196,12 @@ function Timeline() {
                 </div>
             )}
             {top && whose === 'yours' && (
-                <UploadInputs folder={top.folder} known={top.children} handle={picker} />
+                <UploadInputs
+                    folder={top.folder}
+                    known={top.children}
+                    handle={picker}
+                    onQueued={(files) => void sayLeftOut(files)}
+                />
             )}
             <output className="sr-only">
                 {selection.selecting && !selection.dragging && `${selection.nodes.length} selected`}

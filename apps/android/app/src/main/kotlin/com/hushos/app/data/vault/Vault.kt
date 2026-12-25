@@ -3346,7 +3346,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     fun thumbnail(id: String, workspaceId: String? = null): ByteArray? {
         // The workspace's own row of the id, never another's (resolve alone prefers this account's own).
-        val item = if (workspaceId == null) resolve(id) else nodes.row(workspaceId, id) ?: return null
+        return thumbnail(if (workspaceId == null) resolve(id) else nodes.row(workspaceId, id) ?: return null)
+    }
+
+    /* Of the very version `item` has, whatever its row says by now. */
+    fun thumbnail(item: Opened): ByteArray? {
         // The folder's invalidation count before anything is asked: a picture a removal overtook is not kept.
         val epoch = familyEpoch(item.node.workspaceId)
         // The own drive's the same way: one a refusal overtook is neither kept nor shown.

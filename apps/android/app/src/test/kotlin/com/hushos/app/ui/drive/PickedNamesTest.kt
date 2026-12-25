@@ -49,6 +49,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -87,12 +88,13 @@ class PickedNamesTest {
         server.file(elsewhere, "Plan.txt", "theirs".toByteArray())
         model = DriveViewModel(app)
         eventually("signed in") { model.state.value.gate == Gate.SIGNED_IN }
-        model.loadRoot()
+        val start = model.loadRoot()
         listOf(trips, elsewhere).forEach { model.refresh(it) }
         // The top folder too: a listing builds the catalogue without it, and until it is known no folder counts as this
-        // drive's own, so a file picked for one is sent at once instead of queued.
+        // drive's own, so a file picked for one is sent at once instead of queued. And the start to its end: it draws every
+        // folder there is once more, over what a test drew.
         eventually("open, both listed") {
-            model.state.value.rootId != null && model.searchesEverything() &&
+            start.isCompleted && model.state.value.rootId != null && model.searchesEverything() &&
                 listOf(trips, elsewhere).all { model.state.value.folders[it]?.size == 1 } && model.state.value.loading.isEmpty()
         }
     }
@@ -516,6 +518,47 @@ class PickedNamesTest {
         assertEquals(listOf("Menu.txt") to emptyList<String>(), queued() to notices)
     }
 
+    /* A drawing has no date taken. Fails if someone who adds it on Photos isn't told it isn't there, or someone adding it to a folder is. */
+    @Test
+    fun photosTellsWhatItLeavesOut() {
+        fun add(fromPhotos: Boolean, vararg names: String) {
+            val then = queued().size + names.size
+            model.uploadPicked(names.map { picked(it) }, trips, "Trips", UploadPlace.OWN, fromPhotos) { _, _ -> }
+            eventually("queued") { queued().size == then && model.state.value.transfers.none { it.waiting } }
+        }
+        add(fromPhotos = false, "Plan.png")
+        add(fromPhotos = true, "Beach.jpg")
+        assertEquals(emptyList<String>(), notices)
+        add(fromPhotos = true, "Drawing.png", "Pier.jpg")
+        eventually("told") { notices.isNotEmpty() }
+        assertEquals(listOf("1 photo has no date, so it’ll only show in My files."), notices)
+    }
+
+    /* Two drawings of one name, added on Photos at once. Fails if anything is waited for between a name being settled and taken. */
+    @Test
+    fun twoAddedOnPhotosAtOnceGetTwoNames() {
+        val uploads = List(2) { model.upload(listOf(Outgoing(picked("Plan.png"), "Plan.png")), trips, Pick(model.currentVault, UploadPlace.OWN, fromPhotos = true)) }
+        eventually("queued") { uploads.all { it.isCompleted } }
+        assertEquals(listOf("Plan (2).png", "Plan.png"), queued())
+    }
+
+    /*
+     * Three drawings added on Photos, two of names that are taken: one is skipped and one kept beside. Fails if the skipped one
+     * is counted among those Photos won't have, or the other isn't.
+     */
+    @Test
+    fun photosCountsNothingThatWasSkipped() {
+        for (name in listOf("Map.png", "Sign.png")) server.file(trips, name, "theirs".toByteArray())
+        model.refresh(trips)
+        eventually("listed") { model.state.value.folders.getValue(trips).map { it.name }.containsAll(listOf("Map.png", "Sign.png")) }
+        var asked = emptyList<DriveViewModel.Clash>()
+        model.uploadPicked(listOf("Map.png", "Sign.png", "Plan.png").map { picked(it) }, trips, "Trips", UploadPlace.OWN, fromPhotos = true) { clashes, _ -> clashes.first().pick.hold(); asked = clashes }
+        eventually("asked") { asked.size == 2 }
+        model.uploadAnswered(asked.zip(listOf(Conflict.SKIP to "Map.png", Conflict.KEEP_BOTH to "Sign (2).png")))
+        eventually("told") { notices.isNotEmpty() }
+        assertEquals(listOf("2 photos have no date, so they’ll only show in My files."), notices)
+    }
+
     /*
      * One pick with a free file and two to ask about, in two folders, each name then taken by another device: nothing is said
      * while its questions are open, and one notice counts all three once they are answered. A pick whose questions are
@@ -737,8 +780,9 @@ class PickedNamesTest {
     private fun listed(shared: String) {
         model.refreshShares()
         eventually("the share is mounted") { model.state.value.shares?.isNotEmpty() == true }
-        model.refresh(shared)
-        eventually("the share is listed") { model.state.value.folders[shared] != null }
+        // To its end: it draws the folder twice, and the second would come over what a test draws.
+        val listing = model.refresh(shared)
+        eventually("the share is listed") { listing.isCompleted && model.state.value.folders[shared] != null }
     }
 
     /* The app's screen again, in the same process: what the one before still holds stays held. */
@@ -898,6 +942,38 @@ class PickedNamesTest {
         assertTrue("made in hers", "Trips" in namesIn(shared))
         assertEquals(own.map { it.id }, model.state.value.folders.getValue(shared).map { it.id })
     }
+
+    /*
+     * A sync lists the folder on screen again, one of Grace's, which was drawn from her drive before that or since (`late`).
+     * Fails if rows of another drive are drawn in it.
+     */
+    private fun aSyncRedraws(late: Boolean) {
+        val shared = graces()
+        server.folder(shared, "Lisbon")
+        val hers = model.refresh(shared)
+        eventually("hers") { hers.isCompleted && model.state.value.folders[shared]?.size == 1 }
+        val drawn = model.state.value.folders.getValue(shared)
+        val sameId = "GET drive/nodes/$shared/children"
+        server.extraRoutes = { method, path, query, _ ->
+            if ("$method ${path.joinToString("/")}" == sameId && query["workspaceId"] == server.graceWorkspace) 500 to org.json.JSONObject().put("message", "No.") else null
+        }
+        server.ownFolder(shared, "Mine")
+        val mine = server.file(shared, "Mine.txt", "mine".toByteArray())
+        if (late) drawn { it.copy(folders = it.folders + (shared to it.folders.getValue(trips))) }
+        val asked = java.util.concurrent.atomic.AtomicBoolean()
+        model.redrawListed = { id -> if (id == shared) { asked.set(true); if (late) drawn { it.copy(folders = it.folders + (shared to drawn)) } } }
+        val sync = model.viewModelScope.launch { model.liveSync() }
+        eventually("redrawn") { sync.isCompleted && asked.get() }
+        model.redrawListed = null
+        assertNotNull("this phone has the own one too", model.currentVault!!.nodes.row(server.workspace, mine))
+        assertEquals(drawn.map { it.id }, model.state.value.folders.getValue(shared).map { it.id })
+    }
+
+    @Test
+    fun aSyncListsAFolderInTheDriveItIsDrawnFrom() = aSyncRedraws(late = false)
+
+    @Test
+    fun aSyncThatEndsLateDrawsNothingOfAnotherDrive() = aSyncRedraws(late = true)
 
     /* The shortcut for uploading opens Trips over Files' top and then the picker. Fails if the file goes to the folder shown before. */
     @Test
