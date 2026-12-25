@@ -255,7 +255,8 @@ struct FileViewer: View {
         // Keyed on the session's vault too: a new session (the same account signed in again from Files) cancels a copy
         // under way, and the copy starts again under the new one rather than waiting on a cancelled one.
         .task(id: "\(current.pageKey)-\(attempt)-\(ObjectIdentifier(store.vault).hashValue)") {
-            (url, pictured) = (nil, nil)
+            // What is drawn next is as large as it is, whatever this one was zoomed to.
+            (url, pictured, zoomed) = (nil, nil, false)
             if isArchive { return }
             // Paged past before it came down: the next page's task is the one that counts. A newer version the vault learned
             // comes down instead, and the viewer shows that row.
@@ -315,7 +316,7 @@ struct FileViewer: View {
         }
         // Left, slid past or let go of: its sound ends with it. One this iPhone can't play says so.
         .onChange(of: videoPage) { _, page in showVideo(page) }
-        .onChange(of: video?.failed) { _, failed in if failed == true, let key = drawnHere?.key { unreadable = key } }
+        .onChange(of: playing?.failed) { _, failed in if failed == true, let key = drawnHere?.key { unreadable = key } }
         // Drawn, not only fetched: the row's pictures never come before it.
         .onChange(of: passing == nil && !waiting && (url != nil || failed || isArchive), initial: true) { _, there in if there { begun = true } }
         .onChange(of: store.photos.now.map { ObjectIdentifier($0.timeline) }, initial: true) { _, _ in follow(store.photos.now) }

@@ -118,4 +118,39 @@ import Testing
             #expect(VideoPlace.kept(CGPoint(x: -300, y: -600), size: huge, in: room) == CGPoint(x: -300, y: -600))
         }
     }
+
+    /* Fails if a small zoom of a tall video is lost once the controls, which leave it less room, went and came back. */
+    @Test func aZoomIsKeptThoughTheLeastGrowsPastIt() {
+        let tall = CGSize(width: 900, height: 1800)
+        let zoom = VideoZoom(at: CGRect(x: 50, y: 60, width: 300, height: 600), on: screen.size, times: 1.2)
+        #expect(VideoPlace.rect(zoom, video: tall, standing: standing, screen: screen, shown: false) == screen)
+        #expect(VideoPlace.rect(zoom, video: tall, standing: standing, screen: screen, shown: true) == CGRect(x: 50, y: 60, width: 300, height: 600))
+    }
+
+    @Test func turnedItIsAsMuchLargerAboutTheSamePlace() {
+        let (turned, room) = (CGRect(x: 0, y: 0, width: 800, height: 400), CGRect(x: 0, y: 50, width: 800, height: 300))
+        // Three times its least, the middle of the screen at a quarter of its height.
+        let zoom = VideoZoom(at: CGRect(x: -400, y: 231.25, width: 1200, height: 675), on: screen.size, times: 3)
+        let now = VideoPlace.rect(zoom, video: CGSize(width: 1600, height: 900), standing: room, screen: turned, shown: true)
+        #expect(abs(now.minX + 400) < 0.01 && abs(now.minY + 25) < 0.01 && abs(now.width - 1600) < 0.01 && abs(now.height - 900) < 0.01)
+    }
+
+    /* Fails if the controls go from under fingers that zoom or pan, too early after them, or come back for them. */
+    @Test func fingersOnThePictureHoldTheWait() throws {
+        var controls = VideoControls()
+        controls.plays(true)
+        let wait = try #require(controls.wait)
+        controls.pictured(true)
+        #expect(controls.shown && controls.wait == nil)
+        controls.rested(wait)
+        #expect(controls.shown)
+        controls.pictured(false)
+        controls.rested(wait)
+        #expect(controls.shown)
+        controls.rested(try #require(controls.wait))
+        #expect(!controls.shown)
+        controls.pictured(true)
+        controls.pictured(false)
+        #expect(!controls.shown && controls.wait == nil)
+    }
 }

@@ -58,11 +58,15 @@ final class VideoPlaying {
 
     func load() async {
         // One whose name doesn't say it is a video, by its recorded type.
-        let named = UTType(filenameExtension: url.pathExtension)?.conforms(to: .audiovisualContent) == true
+        let named = UTType(filenameExtension: url.pathExtension).map { $0.conforms(to: .movie) || $0.conforms(to: .video) } == true
         let asset = AVURLAsset(url: url, options: named ? nil : mime.map { [AVURLAssetOverrideMIMETypeKey: $0] })
         guard let track = await picture(of: asset),
               let (natural, turned) = try? await track.load(.naturalSize, .preferredTransform),
-              let (length, playable) = try? await asset.load(.duration, .isPlayable), playable, length.isNumeric else { return failed = !Task.isCancelled }
+              let (length, playable) = try? await asset.load(.duration, .isPlayable), playable, length.isNumeric else {
+            // One that was left has nothing more to say.
+            if !stopped { failed = !Task.isCancelled }
+            return
+        }
         guard !stopped else { return }
         let box = CGRect(origin: .zero, size: natural).applying(turned)
         (size, self.length) = (box.size, length.seconds)
@@ -71,7 +75,7 @@ final class VideoPlaying {
         watches = [
             player.observe(\.timeControlStatus) { [weak self] _, _ in Task { @MainActor in self?.turned() } },
             player.observe(\.isExternalPlaybackActive) { [weak self] _, _ in Task { @MainActor in self.map { $0.elsewhere = $0.player.isExternalPlaybackActive } } },
-            item.observe(\.status) { [weak self] item, _ in if item.status == .failed { Task { @MainActor in self?.failed = true } } },
+            item.observe(\.status) { [weak self] item, _ in if item.status == .failed { Task { @MainActor in self.map { $0.failed = !$0.stopped } } } },
         ]
         ticks = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 20), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { self?.passed(time.seconds) }
@@ -199,6 +203,7 @@ struct VideoPicture: UIViewRepresentable {
     func updateUIView(_ view: VideoPictureView, context: Context) {
         (view.drawn, view.zoomed) = (drawn, zoomed)
         video.covered = { [weak view] in view?.covered ?? false }
+        view.touched = { [weak video] fingers in video?.change { $0.pictured(fingers) } }
         video.zoom = { [weak view] at in view?.zoom(at) }
         view.take(video.player, size: video.size, standing: standing, shown: video.controls.shown, with: still ? nil : context.transaction.animation)
     }
@@ -231,11 +236,14 @@ final class VideoPictureView: UIView, UIScrollViewDelegate {
     private var shown = true
     /* Where the controls left it room, and on a screen of which size: turned since, it doesn't count. */
     private var stood: (at: CGRect, on: CGSize)?
-    /* The screen it was last placed on. */
-    private var placed: CGSize?
+    private var placed = false
+    /* As the fingers left it. */
+    private var zoom: VideoZoom?
     private var isLarger = false
     var drawn: () -> Void = {}
     var zoomed: (Bool) -> Void = { _ in }
+    /* Fingers came to it (true), or left. */
+    var touched: (Bool) -> Void = { _ in }
 
     init() {
         super.init(frame: .zero)
@@ -245,7 +253,7 @@ final class VideoPictureView: UIView, UIScrollViewDelegate {
         scroll.showsVerticalScrollIndicator = false
         scroll.contentInsetAdjustmentBehavior = .never
         // There is a pinch only while there is somewhere to zoom to.
-        scroll.maximumZoomScale = 5
+        scroll.maximumZoomScale = VideoPlace.most
         scroll.panGestureRecognizer.isEnabled = false
         scroll.addSubview(picture)
         edges.clipsToBounds = true
@@ -266,13 +274,13 @@ final class VideoPictureView: UIView, UIScrollViewDelegate {
         if self.size != size, size.width > 0 {
             // At a size of its own, which only the zoom changes: the controls coming or going doesn't.
             let fitted = ZoomFit.fitted(image: size, in: CGSize(width: 1000, height: 1000))
-            (scroll.minimumZoomScale, scroll.zoomScale, placed) = (1, 1, nil)
+            (scroll.minimumZoomScale, scroll.zoomScale, placed, zoom) = (1, 1, false, nil)
             picture.frame = CGRect(origin: .zero, size: fitted)
             scroll.contentSize = fitted
         }
         (self.size, self.shown) = (size, shown)
         if shown, bounds.width > 0 { stood = (standing, bounds.size) }
-        if let animation, placed != nil { UIView.animate(animation) { self.place() } } else { place() }
+        if let animation, placed { UIView.animate(animation) { self.place() } } else { place() }
     }
 
     private var page: UIViewController? {
@@ -298,34 +306,25 @@ final class VideoPictureView: UIView, UIScrollViewDelegate {
 
     private var larger: Bool { scroll.zoomScale > scroll.minimumZoomScale * 1.01 }
 
-    private func room() -> VideoPlace.Room {
-        let standing = stood.flatMap { $0.on == bounds.size ? convert($0.at, from: nil) : nil } ?? bounds
-        return VideoPlace.room(picture.frame.size, standing: standing, screen: bounds, shown: shown)
-    }
+    private var standing: CGRect { stood.flatMap { $0.on == bounds.size ? convert($0.at, from: nil) : nil } ?? bounds }
+
+    private func room() -> VideoPlace.Room { VideoPlace.room(picture.frame.size, standing: standing, screen: bounds, shown: shown) }
 
     private func place() {
         // Not under the fingers: once they are gone.
         guard size.width > 0, bounds.width > 0, !scroll.isTracking, !scroll.isZooming, !scroll.isDecelerating, !scroll.isZoomBouncing else { return }
-        let least = ZoomFit.fitted(image: size, in: room().within.size).width / picture.bounds.width
-        guard least > 0 else { return }
-        let turned = placed.map { $0 != bounds.size } ?? false
-        let times = scroll.zoomScale / scroll.minimumZoomScale
-        let (at, part) = (scroll.contentOffset, scroll.contentSize)
-        let middle = CGPoint(x: (at.x + scroll.bounds.width / 2) / max(1, part.width), y: (at.y + scroll.bounds.height / 2) / max(1, part.height))
-        let zooms = placed != nil && larger
-        (scroll.minimumZoomScale, scroll.maximumZoomScale) = (least, least * 5)
-        // Turned, it is as many times larger as it was, about the same place.
-        let scale = !zooms ? least : turned ? least * times : min(max(scroll.zoomScale, least), least * 5)
+        let least = VideoPlace.rect(video: size, standing: standing, screen: bounds, shown: shown)
+        guard least.width > 0 else { return }
+        let to = zoom.map { VideoPlace.rect($0, video: size, standing: standing, screen: bounds, shown: shown) } ?? least
+        (scroll.minimumZoomScale, scroll.maximumZoomScale) = (least.width / picture.bounds.width, least.width / picture.bounds.width * VideoPlace.most)
+        let scale = to.width / picture.bounds.width
         if abs(scroll.zoomScale - scale) > 0.0001 { scroll.zoomScale = scale }
+        placed = true
         let now = room()
-        placed = bounds.size
-        let size = picture.frame.size
         edges.frame = now.within
         scroll.frame = CGRect(origin: CGPoint(x: -now.within.minX, y: -now.within.minY), size: bounds.size)
         inset(now)
-        let from = !zooms ? .zero : turned ? CGPoint(x: bounds.midX - middle.x * size.width, y: bounds.midY - middle.y * size.height) : CGPoint(x: -at.x, y: -at.y)
-        let to = VideoPlace.kept(from, size: size, in: now)
-        scroll.contentOffset = CGPoint(x: -to.x, y: -to.y)
+        scroll.contentOffset = CGPoint(x: -to.minX, y: -to.minY)
         tell()
     }
 
@@ -358,16 +357,28 @@ final class VideoPictureView: UIView, UIScrollViewDelegate {
     func viewForZooming(in _: UIScrollView) -> UIView? { picture }
 
     func scrollViewDidZoom(_: UIScrollView) {
-        guard placed != nil else { return }
+        guard placed else { return }
         inset(room())
         if scroll.isZooming || scroll.isZoomBouncing { tell() }
     }
 
-    // What came or went meanwhile.
+    func scrollViewWillBeginZooming(_: UIScrollView, with _: UIView?) { fingers() }
+    func scrollViewWillBeginDragging(_: UIScrollView) { fingers() }
     func scrollViewDidEndZooming(_: UIScrollView, with _: UIView?, atScale _: CGFloat) { rested() }
-    func scrollViewDidEndDragging(_: UIScrollView, willDecelerate goesOn: Bool) { if !goesOn { rested() } }
+    func scrollViewDidEndDragging(_: UIScrollView, willDecelerate goesOn: Bool) { if goesOn { fingers() } else { rested() } }
     func scrollViewDidEndDecelerating(_: UIScrollView) { rested() }
-    private func rested() { DispatchQueue.main.async { UIView.animate(withDuration: 0.25) { self.place() } } }
+
+    private func fingers() {
+        touched([scroll.panGestureRecognizer, scroll.pinchGestureRecognizer].contains { $0?.state == .began || $0?.state == .changed })
+    }
+
+    /* It stays as they left it; and what came or went meanwhile. */
+    private func rested() {
+        fingers()
+        zoom = larger ? VideoZoom(at: CGRect(origin: CGPoint(x: -scroll.contentOffset.x, y: -scroll.contentOffset.y), size: picture.frame.size),
+                                  on: bounds.size, times: scroll.zoomScale / scroll.minimumZoomScale) : nil
+        DispatchQueue.main.async { UIView.animate(withDuration: 0.25) { self.place() } }
+    }
 }
 
 /* Over the picture: a tap puts the controls away or brings them back, two at a side go 10 seconds, two in the middle zoom, and the large button starts it. */

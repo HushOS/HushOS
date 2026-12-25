@@ -15,12 +15,14 @@ public struct VideoControls: Sendable, Equatable {
     public var stay = false
     private var away = false
     private var touches = 0
+    /* Fingers zoom or pan the picture. */
+    private var fingers = false
 
     public init() {}
 
     public var shown: Bool { !away || !mayGo }
     /* Which wait is on, nil where they stay: a new one starts over with each touch. */
-    public var wait: Int? { mayGo && !away ? touches : nil }
+    public var wait: Int? { mayGo && !away && !fingers ? touches : nil }
     private var mayGo: Bool { playing && !held && !stay }
 
     public mutating func touched() { (away, touches) = (false, touches + 1) }
@@ -34,6 +36,12 @@ public struct VideoControls: Sendable, Equatable {
     public mutating func hold(_ held: Bool) {
         self.held = held
         touched()
+    }
+
+    /* Fingers came to zoom or pan the picture, or left it: they count as a touch, but bring nothing back. */
+    public mutating func pictured(_ fingers: Bool) {
+        self.fingers = fingers
+        touches += 1
     }
 
     /* The picture was tapped. */
@@ -78,6 +86,12 @@ public struct VideoHere: Sendable, Equatable {
     public static func == (one: Self, other: Self) -> Bool { one.playing == other.playing && one.left?.copy == other.left?.copy && one.left?.at == other.left?.at }
 }
 
+/* As far in as fingers zoomed a video: where its picture was, on a screen of which size, and how many times its least that is. */
+public struct VideoZoom: Sendable, Equatable {
+    let at: CGRect, on: CGSize, times: CGFloat
+    public init(at: CGRect, on: CGSize, times: CGFloat) { (self.at, self.on, self.times) = (at, on, times) }
+}
+
 /* Where a video is drawn: between the header and its controls while they stand, and on the whole screen once they are gone. */
 public enum VideoPlace {
     /* The part of the screen it has, and how far it stays from each side there: none where it is larger, and may be panned. */
@@ -108,6 +122,25 @@ public enum VideoPlace {
         let room = room(size, standing: standing, screen: screen, shown: shown)
         return CGRect(origin: CGPoint(x: room.within.minX + room.left, y: room.within.minY + room.top), size: size)
     }
+
+    /*
+     * Zoomed in: as it was asked for, and larger only while its least is (a tall one's, once the controls go). Turned, it is
+     * as many times larger as it was, about the same place.
+     */
+    public static func rect(_ zoom: VideoZoom, video: CGSize, standing: CGRect, screen: CGRect, shown: Bool) -> CGRect {
+        let least = rect(video: video, standing: standing, screen: screen, shown: shown).size
+        guard least.width > 0, zoom.at.width > 0 else { return .zero }
+        let turned = zoom.on != screen.size
+        let times = turned ? zoom.times : min(max(zoom.at.width / least.width, 1), most)
+        let size = CGSize(width: least.width * times, height: least.height * times)
+        let by = size.width / zoom.at.width
+        let (from, to) = (CGPoint(x: zoom.on.width / 2, y: zoom.on.height / 2), CGPoint(x: screen.midX, y: screen.midY))
+        let at = CGPoint(x: to.x - (from.x - zoom.at.minX) * by, y: to.y - (from.y - zoom.at.minY) * by)
+        return CGRect(origin: kept(at, size: size, in: room(size, standing: standing, screen: screen, shown: shown)), size: size)
+    }
+
+    /* As a photo's. */
+    public static let most: CGFloat = 5
 
     /* Where a zoomed one of `size` is, for one that is `at`: there, unless that leaves room without a picture it has more of. */
     public static func kept(_ at: CGPoint, size: CGSize, in room: Room) -> CGPoint {
