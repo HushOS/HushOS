@@ -1,0 +1,61 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_4b0f36fb45be8b 710,1031
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_1f48fbe0624165 1175-1178,1182-1183
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_7f17587fa9c859 3832
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_fd2a1a677e4d79::t_f25c84d3fcf9ff 248-252,254-260,266,407,409,428,435,478-479,482,486,492,507,521,677
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/ImageCleanTest.kt
+  s_4677cab5ae2f49::t_405d91e2c17f02 338-353
+apps/android/app/src/test/kotlin/com/hushos/app/data/trust/ContactTrustTest.kt
+  s_4677cab5ae2f49::t_5f2e9df2531a8f 140-148
+apps/android/app/src/test/kotlin/com/hushos/app/data/trust/UpgradedContactTest.kt
+  s_4677cab5ae2f49::t_a8fb7ec3d42ac2 173-183
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/GrantSeenTest.kt
+  s_4677cab5ae2f49::t_0e683faac9af94 12,129-160
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_19edac7a003dee 936
+apps/ios/App/Sharing/Sharing.swift
+  s_4677cab5ae2f49::t_4fd9e920932b87 77-80,83,97,102,346,612,727,744-745,747,754,762,772,790-791
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Families.swift
+  s_4677cab5ae2f49::t_1aeda32b168027 635-636
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Trust.swift
+  s_4677cab5ae2f49::t_6a5974b534983a 441,443,449,657-658,663
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_0ea3ca0e824ecb 1294-1295,1540,1551,1554-1555
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySharingTests.swift
+  s_4677cab5ae2f49::t_055cb76ee693a3 1045-1076
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_059d234246d5e4 1373-1374,1617,1628-1631,1791
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/ContactGuardTests.swift
+  s_4677cab5ae2f49::t_8e41d486bb49a4 273-284
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/UpgradedContactTests.swift
+  s_4677cab5ae2f49::t_4fec7a312f9104 193-205
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/ContactTrust.kt
+  s_4677cab5ae2f49::t_41c75557318e43 383,385,393,549-550,554
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e0f117a22372916cae523ef002a25151dca1090e",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fd2a1a677e4d79": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "12724123-23ef-4bc9-9011-37cd0e4ed12d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
