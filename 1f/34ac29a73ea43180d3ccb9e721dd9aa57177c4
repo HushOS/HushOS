@@ -1,0 +1,45 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_2e9a5aa01c9be9 445,447
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_29abf23513c19c 4924,4930
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_8047c339c22444 456-458,460-462,503,765,778
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/SealedVideoTest.kt
+  s_4677cab5ae2f49::t_7acb0ce9eab373 4,6,24,181-199
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyFoldersTest.kt
+  s_4677cab5ae2f49::t_e8b1d36dd85364 78-80
+apps/android/app/src/test/kotlin/com/hushos/app/ui/viewers/VideoControlsTest.kt
+  s_4677cab5ae2f49::t_6be1582e1c09e1 18,24,27,47-78
+apps/android/app/src/main/kotlin/com/hushos/app/data/transfers/SealedVideo.kt
+  s_4677cab5ae2f49::t_b31198f329f15f 81-85,95,99,160-161,163
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_82abef855267c3::t_b6dfb50a98ce73 138
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/VideoControls.kt
+  s_82abef855267c3::t_3a549e908e548d 11,14,16-17,30,34-35,40,47-57
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/VideoPlayer.kt
+  s_82abef855267c3::t_91bad508d17609 76,124,127,132,141-146,177-178,180,195-199,218,222,264,273-274,280,312,319,351-353,423,434,460,463,476-477,495
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1f34ac29a73ea43180d3ccb9e721dd9aa57177c4",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_82abef855267c3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a1a08c1f2a8b7ab89",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
