@@ -21,7 +21,9 @@ struct ShareItemSheet: View {
     @State private var links: [LinkView] = []
     @State private var urls: [String: URL] = [:]
     @State private var loaded = false
+    /* What an act said, until the next one; and what the last load said, until one goes through. A load never wipes an act's answer. */
     @State private var error = ""
+    @State private var loadError = ""
     @State private var query = ""
     @State private var chosen: ContactPin?
     @State private var role = "viewer"
@@ -73,6 +75,7 @@ struct ShareItemSheet: View {
     @MainActor final class Closed { var now = false }
 
     private static let said = "said"
+    private var said: String { error.isEmpty ? loadError : error }
 
     /*
      * It goes on with the account Review was about, whoever the address belongs to by then: by the pin, or with nobody
@@ -173,8 +176,8 @@ struct ShareItemSheet: View {
         NavigationStack {
             // What a share or link came to is said at the top, and New link is at the bottom.
             ScrollViewReader { top in List {
-                if !error.isEmpty {
-                    Text(error).font(Theme.Text.callout).foregroundStyle(Alpine.danger).alpineRow().id(Self.said)
+                if !said.isEmpty {
+                    Text(said).font(Theme.Text.callout).foregroundStyle(Alpine.danger).alpineRow().id(Self.said)
                 }
                 // In a family folder: the family sees who shares what (docs/family-sharing-design.md 5).
                 if store.isFamily(item) {
@@ -322,7 +325,7 @@ struct ShareItemSheet: View {
                     }
                 }
             }
-            .onChange(of: error) { _, now in
+            .onChange(of: said) { _, now in
                 if !now.isEmpty { Task { withAnimation { top.scrollTo(Self.said, anchor: .top) } } }
             }
             .listStyle(.insetGrouped)
@@ -623,6 +626,7 @@ struct ShareItemSheet: View {
         urls = [:]
         loaded = false
         chosen = nil
+        (error, loadError) = ("", "")
         // The photo's option, not the folder's.
         clean = false
         cleanMode = .copy
@@ -654,9 +658,9 @@ struct ShareItemSheet: View {
                 if let url = try? await store.vault.addLinkURL(entry.link, in: item.node.workspaceId) { found[entry.id] = url }
             }
             urls = found
-            error = ""
+            loadError = ""
         } catch {
-            if let words = ErrorWords.say(error) { self.error = words }
+            if let words = ErrorWords.say(error) { loadError = words }
         }
         loaded = true
         await store.refreshSharing()
@@ -704,6 +708,7 @@ struct ShareItemSheet: View {
         error = ""
         let role = role
         let source = item
+        let typed = query
         workCleans = choice != .off
         work = Task {
             do {
@@ -724,7 +729,7 @@ struct ShareItemSheet: View {
                 }
                 becomeCopy(target)
                 chosen = nil
-                query = ""
+                if query == typed { query = "" }
                 self.role = "viewer"
                 // A notice: the sheet's own line goes with the reload below, and the sheet may be closed.
                 if let unrecorded { store.notify(unrecorded, important: true) }
@@ -749,6 +754,7 @@ struct ShareItemSheet: View {
         error = ""
         let role = role
         let source = item
+        let typed = query
         workCleans = choice != .off
         work = Task {
             var known: ContactPin?
@@ -780,7 +786,7 @@ struct ShareItemSheet: View {
                 if trustMoved || unlisted?.trustChanged == true { Task { await store.refreshSigners(); await store.refreshMounts() } }
                 store.notify(unlisted?.localizedDescription ?? "Shared with \(pin.firstName)", important: unlisted != nil)
                 becomeCopy(target)
-                query = ""
+                if query == typed { query = "" }
                 self.role = "viewer"
                 // A notice: the sheet's own line goes with the reload below, and the sheet may be closed.
                 if let unrecorded { store.notify(unrecorded, important: true) }

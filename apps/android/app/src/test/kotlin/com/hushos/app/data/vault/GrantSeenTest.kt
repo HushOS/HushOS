@@ -9,6 +9,10 @@ import com.hushos.core.deviceRemember
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertNotEquals
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.json.JSONArray
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -157,5 +161,46 @@ class GrantSeenTest {
         assertTrue("$pages pages", pages > 2)
         assertEquals("Everything.zip", vault.item(onFirstPage)!!.name)
         assertEquals("the one request", sent + 1, server.grantsNamed.size)
+    }
+
+    /*
+     * Moved to the Trash and put back here while its folder was listed: Undo keeps the records held and takes the server's
+     * newer number. Another member may have replaced the contents before that, so a number the listing didn't give isn't
+     * sent, whether the Undo came before the page or after it. Fails if the records alone are compared, or the row held as
+     * the page came stands for what it said.
+     */
+    @Test
+    fun anItemPutBackWhileItsFolderWasListedIsNotSentAgain() {
+        server.file(server.root, "Plan.pdf", ByteArray(40))
+        val id = server.children(server.root).first().id
+        fun trashedAndBack() = runBlocking {
+            val item = vault.item(id)!!
+            vault.trashMany(listOf(id)).single().getOrThrow()
+            vault.restoreMany(listOf(item)).single().getOrThrow()
+        }
+        for (after in listOf(false, true)) {
+            server.touch(id)
+            vault.list(server.root, fresh = true)
+            shown = vault.item(id)!!
+            if (after) {
+                server.touch(id)
+                vault.list(server.root, fresh = true)
+                var pages = 0
+                server.childrenPage = 1
+                server.beforeAnswer = { method, path -> if (method == "GET" && path.endsWith("/children") && ++pages == 2) trashedAndBack() }
+            } else {
+                // Answered before the Undo, and here after it.
+                var late: JSONObject? = JSONObject().put("folder", server.node(server.root).json()).put("ancestors", JSONArray())
+                    .put("children", JSONArray(server.children(server.root).map { it.json() })).put("nextCursor", JSONObject.NULL)
+                trashedAndBack()
+                server.extraRoutes = { method, segments, _, _ -> if (method == "GET" && segments.last() == "children") late?.let { late = null; 200 to it } else null }
+            }
+            val held = vault.item(id)!!.node.changeSeq
+            val sent = server.grantsNamed.size
+            assertEquals("stale", assertThrows(ApiError::class.java) { link() }.code)
+            assertEquals("the one request, put back after the page: $after", sent + 1, server.grantsNamed.size)
+            if (after) assertNotEquals("nothing was put back", held, vault.item(id)!!.node.changeSeq)
+        }
+        assertEquals(0, server.linksMade.size)
     }
 }

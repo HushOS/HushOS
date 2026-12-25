@@ -231,7 +231,8 @@ const val UNREADABLE_NAME = "Unreadable item"
  * A folder as it lists here: the rows that opened, and the ones that didn't as they were served (Vault.list), which a screen
  * shows are there and nothing acts on: without a key or a name, their ids say only that.
  */
-data class Listed(val rows: List<Opened>, val unread: List<NodeView> = emptyList(), /* The folder itself as it was served, by `list`. */ val folder: NodeView? = null)
+data class Listed(val rows: List<Opened>, val unread: List<NodeView> = emptyList(), /* The folder itself as it was served, by `list`. */ val folder: NodeView? = null,
+    /* The change number each row was served with, where `served` was asked for: the row may be a newer one held. */ val numbers: Map<String, Int?> = emptyMap())
 
 /* With their envelopes read back in one go; one that couldn't be stays as it is. */
 internal fun List<Opened>.whole(): List<Opened> = map { it.node }.whole().zip(this) { node, item -> if (node == null || node === item.node) item else item.copy(node = node) }
@@ -1174,13 +1175,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * `item` as its folder lists it now (one in no folder: as its own listing has it), opened from that, and still the row held
-     * once every page is in; null when it isn't there, doesn't open, or was read anew meanwhile.
+     * once every page is in, under the change number it was served with; null when it isn't there, doesn't open, or moved on
+     * meanwhile. An Undo puts the same records back under a newer number (`restoredRow`), which nothing listed here vouches for.
      */
     private fun listedNow(item: Opened): Opened? {
         val ws = item.node.workspaceId
         val listed = list(item.node.parentId ?: item.id, ws, fresh = true, served = true)
-        val served = if (item.node.parentId != null) listed.rows.firstOrNull { it.id == item.id }?.node else listed.folder
-        return nodes.row(ws, item.id)?.takeIf { held -> served != null && sameRecords(held.node, served) }
+        val inFolder = item.node.parentId != null
+        val served = if (inFolder) listed.rows.firstOrNull { it.id == item.id }?.node else listed.folder
+        val number = if (inFolder) listed.numbers[item.id] else listed.folder?.changeSeq
+        return nodes.row(ws, item.id)?.takeIf { held -> served != null && sameRecords(held.node, served) && held.node.changeSeq == number }
     }
 
     private val ownGrants = OwnGrants()
@@ -3090,6 +3094,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         var after: String? = null
         val children = ArrayList<Opened>()
         val unread = LinkedHashMap<String, NodeView>()
+        val numbers = HashMap<String, Int?>()
         var folder: NodeView? = null
         do {
             val page = api.children(folderId, ws, after)
@@ -3129,6 +3134,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 // the row left out here: it belongs to its new folder.
                 if (child.olderThan(row.node) && !row.node.parentId.equals(folderId, ignoreCase = true)) continue
                 rows.add(row)
+                if (served) numbers[child.id] = child.changeSeq
                 // A newer row kept over this older one keeps its own parent too (a move this listing doesn't know of).
                 if (!child.olderThan(row.node)) parents[child.id] = folderId
             }
@@ -3138,7 +3144,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             after = page.nextCursor
         } while (after != null)
         saveIndex()
-        return Listed(children.sortedWith(com.hushos.app.data.drive.NameOrder.rows), unread.values.toList(), folder)
+        return Listed(children.sortedWith(com.hushos.app.data.drive.NameOrder.rows), unread.values.toList(), folder, numbers)
     }
 
     /* `list`'s rows that opened: for what acts on them or only needs the names there are. */

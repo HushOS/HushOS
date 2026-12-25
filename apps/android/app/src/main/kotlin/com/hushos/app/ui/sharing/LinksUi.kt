@@ -362,7 +362,8 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
             val onIt = shares.orEmpty().mapNotNull { share -> pins.firstOrNull { it.userId.equals(share.granteeId, ignoreCase = true) } }
             val (moved, failure) = model.shareeChanges(onIt)
             changed = moved
-            failure?.let { error = Problems.say(it, GuardWords.UNREADABLE) }
+            // Never over what a share said meanwhile (after Review both run).
+            failure?.let { if (error == null) error = Problems.say(it, GuardWords.UNREADABLE) }
         }
         links = model.links(current) ?: emptyList()
     }
@@ -416,6 +417,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         if (choice == ImageClean.Choice.REPLACE && !confirmed && replaced == null) { replacing = ReplaceAct.Share(pin, asRole); return }
         pending = "share"; error = null
         val source = model.item(target.id) ?: target
+        val typed = query
         scope.launch {
             var unrecorded: String? = null
             runCatching {
@@ -425,7 +427,9 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
             }
                 .onSuccess { shared ->
                     model.notify("“${shared.name}” shared with ${pin.displayName}")
-                    chosen = null; query = ""; role = "viewer"
+                    chosen = null; role = "viewer"
+                    // What was typed since is the next one's.
+                    if (query == typed) query = ""
                     becomeCopy(shared)
                     unrecorded?.let { error = it }
                     // This sheet's own share: the person was just checked by it, so nobody is looked up again.
@@ -482,6 +486,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         if (choice == ImageClean.Choice.REPLACE && !confirmed && replaced == null) { replacing = ReplaceAct.New(email, asRole, account); return }
         pending = "share"; error = null
         val source = model.item(target.id) ?: target
+        val typed = query
         scope.launch {
             val added = model.addContact(email, account = account).getOrElse { failure ->
                 error = Problems.say(failure, "Check the address and try again."); pending = null; return@launch
@@ -498,7 +503,8 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
             }
                 .onSuccess { shared ->
                     model.notify("Shared with ${pin.firstName}")
-                    query = ""; role = "viewer"
+                    if (query == typed) query = ""
+                    role = "viewer"
                     becomeCopy(shared)
                     unrecorded?.let { error = it }
                     load(people = false); model.refreshAccess()
