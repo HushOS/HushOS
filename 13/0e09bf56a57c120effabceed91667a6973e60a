@@ -1,0 +1,19 @@
+apps/android/AGENTS.md
+  s_4a25b9d9e0d078::t_d6e5c2260b9922 642-644
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "130e09bf56a57c120effabceed91667a6973e60a",
+  "prompts": {},
+  "sessions": {
+    "s_4a25b9d9e0d078": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2af8b-02d9-7252-86fe-1fa613bafb04",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
