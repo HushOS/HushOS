@@ -1,6 +1,7 @@
 import AVKit
 import HushOSKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /*
  * A video, played in the viewer's page by AVPlayer with controls of our own: QuickLook and Apple's own player both hide
@@ -9,6 +10,7 @@ import SwiftUI
 @MainActor @Observable
 final class VideoPlaying {
     let url: URL
+    private let mime: String?
     let player = AVPlayer()
     private(set) var controls = VideoControls()
     /* Where it stands, in seconds. */
@@ -25,17 +27,20 @@ final class VideoPlaying {
         didSet {
             player.defaultRate = speed
             if controls.playing { player.rate = speed }
+            change { $0.touched() }
         }
     }
 
     /* Whether something is open over the page. */
     @ObservationIgnored var covered: () -> Bool = { false }
+    /* Two taps in the middle of the picture, there on the window. */
+    @ObservationIgnored var zoom: (CGPoint) -> Void = { _ in }
     @ObservationIgnored private var watches: [NSKeyValueObservation] = []
     @ObservationIgnored private var ticks: Any?
     @ObservationIgnored private var routes: NSObjectProtocol?
     @ObservationIgnored private let router = AVRouteDetector()
     @ObservationIgnored private var played = false
-    @ObservationIgnored private var stopped = false
+    @ObservationIgnored private(set) var stopped = false
     /* What the finger on the scrubber asks for: one seek at a time, always on to the latest place. */
     @ObservationIgnored private var wanted: Double?
     @ObservationIgnored private var seeking = false
@@ -43,11 +48,19 @@ final class VideoPlaying {
     private var goesOn = false
     var goes: Bool { controls.playing || goesOn }
 
-    init(url: URL) { self.url = url }
+    /* `at`: where it was left. `before`: the one it had until then, whose sound and speed it keeps. */
+    init(url: URL, mime: String?, at: Double, as before: VideoPlaying?) {
+        (self.url, self.mime, self.at) = (url, mime, at)
+        guard let before, before.url == url else { return }
+        (muted, speed) = (before.muted, before.speed)
+        (player.isMuted, player.defaultRate) = (muted, speed)
+    }
 
     func load() async {
-        let asset = AVURLAsset(url: url)
-        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+        // One whose name doesn't say it is a video, by its recorded type.
+        let named = UTType(filenameExtension: url.pathExtension)?.conforms(to: .audiovisualContent) == true
+        let asset = AVURLAsset(url: url, options: named ? nil : mime.map { [AVURLAssetOverrideMIMETypeKey: $0] })
+        guard let track = await picture(of: asset),
               let (natural, turned) = try? await track.load(.naturalSize, .preferredTransform),
               let (length, playable) = try? await asset.load(.duration, .isPlayable), playable, length.isNumeric else { return failed = !Task.isCancelled }
         guard !stopped else { return }
@@ -68,6 +81,13 @@ final class VideoPlaying {
         }
         router.isRouteDetectionEnabled = true
         player.replaceCurrentItem(with: item)
+        if at > 0 { seek(to: at) }
+    }
+
+    /* One switched off in the file never shows a picture. */
+    private func picture(of asset: AVURLAsset) async -> AVAssetTrack? {
+        for track in await (try? asset.loadTracks(withMediaType: .video)) ?? [] where await (try? track.load(.isEnabled)) == true { return track }
+        return nil
     }
 
     /* The page was left, or what it showed is gone: no sound after it, and other apps' sound may come back. */
@@ -169,36 +189,68 @@ struct VideoPicture: UIViewRepresentable {
     let video: VideoPlaying
     /* Where a picture is shown between the header and the row, on the window. */
     let standing: CGRect
+    /* Whether it is larger than its place now. */
+    var zoomed: (Bool) -> Void
     var drawn: () -> Void
     @Environment(\.accessibilityReduceMotion) private var still
 
     func makeUIView(context _: Context) -> VideoPictureView { VideoPictureView() }
 
     func updateUIView(_ view: VideoPictureView, context: Context) {
-        view.drawn = drawn
+        (view.drawn, view.zoomed) = (drawn, zoomed)
         video.covered = { [weak view] in view?.covered ?? false }
+        video.zoom = { [weak view] at in view?.zoom(at) }
         view.take(video.player, size: video.size, standing: standing, shown: video.controls.shown, with: still ? nil : context.transaction.animation)
     }
 }
 
-final class VideoPictureView: UIView {
+/*
+ * The picture zooms as a photo does (ZoomingImage), in a scroll view of its own. That lies under the page, where no finger
+ * gets to it, so its pinch and its pan are put on the page's view.
+ */
+final class VideoPictureView: UIView, UIScrollViewDelegate {
     private final class Layer: UIView {
         override static var layerClass: AnyClass { AVPlayerLayer.self }
         var video: AVPlayerLayer { layer as! AVPlayerLayer }
     }
 
+    private final class Zooming: UIScrollView {
+        /* Not under a finger on the bar or the row. */
+        var within: CGRect = .zero
+        override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            within.contains(recognizer.location(in: superview)) && super.gestureRecognizerShouldBegin(recognizer)
+        }
+    }
+
+    /* As large as the picture may be now. What scrolls is as large as the screen always, so that nothing moves it but a finger. */
+    private let edges = UIView()
+    private let scroll = Zooming()
     private let picture = Layer()
     private var ready: NSKeyValueObservation?
     private var size: CGSize = .zero
     private var shown = true
     /* Where the controls left it room, and on a screen of which size: turned since, it doesn't count. */
     private var stood: (at: CGRect, on: CGSize)?
+    /* The screen it was last placed on. */
+    private var placed: CGSize?
+    private var isLarger = false
     var drawn: () -> Void = {}
+    var zoomed: (Bool) -> Void = { _ in }
 
     init() {
         super.init(frame: .zero)
         isUserInteractionEnabled = false
-        addSubview(picture)
+        scroll.delegate = self
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        // There is a pinch only while there is somewhere to zoom to.
+        scroll.maximumZoomScale = 5
+        scroll.panGestureRecognizer.isEnabled = false
+        scroll.addSubview(picture)
+        edges.clipsToBounds = true
+        edges.addSubview(scroll)
+        addSubview(edges)
         ready = picture.video.observe(\.isReadyForDisplay) { [weak self] layer, _ in
             if layer.isReadyForDisplay { Task { @MainActor in self?.drawn() } }
         }
@@ -207,17 +259,36 @@ final class VideoPictureView: UIView {
     @available(*, unavailable) required init?(coder _: NSCoder) { fatalError() }
 
     func take(_ player: AVPlayer, size: CGSize, standing: CGRect, shown: Bool, with animation: Animation?) {
-        if picture.video.player !== player { picture.video.player = player }
+        if picture.video.player !== player {
+            picture.video.player = player
+            self.size = .zero
+        }
+        if self.size != size, size.width > 0 {
+            // At a size of its own, which only the zoom changes: the controls coming or going doesn't.
+            let fitted = ZoomFit.fitted(image: size, in: CGSize(width: 1000, height: 1000))
+            (scroll.minimumZoomScale, scroll.zoomScale, placed) = (1, 1, nil)
+            picture.frame = CGRect(origin: .zero, size: fitted)
+            scroll.contentSize = fitted
+        }
         (self.size, self.shown) = (size, shown)
         if shown, bounds.width > 0 { stood = (standing, bounds.size) }
-        if let animation, picture.frame.width > 0 { UIView.animate(animation) { self.place() } } else { place() }
+        if let animation, placed != nil { UIView.animate(animation) { self.place() } } else { place() }
+    }
+
+    private var page: UIViewController? {
+        var next: UIResponder? = self
+        while let at = next, !(at is UIViewController) { next = at.next }
+        return next as? UIViewController
     }
 
     /* A menu is presented over the page too. */
-    var covered: Bool {
-        var next: UIResponder? = self
-        while let at = next, !(at is UIViewController) { next = at.next }
-        return (next as? UIViewController)?.presentedViewController != nil
+    var covered: Bool { page?.presentedViewController != nil }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        for touch in [scroll.panGestureRecognizer, scroll.pinchGestureRecognizer].compactMap(\.self) {
+            if window != nil, let page = page?.view { page.addGestureRecognizer(touch) } else { touch.view?.removeGestureRecognizer(touch) }
+        }
     }
 
     override func layoutSubviews() {
@@ -225,29 +296,96 @@ final class VideoPictureView: UIView {
         place()
     }
 
-    private func place() {
-        guard size.width > 0, bounds.width > 0 else { return }
+    private var larger: Bool { scroll.zoomScale > scroll.minimumZoomScale * 1.01 }
+
+    private func room() -> VideoPlace.Room {
         let standing = stood.flatMap { $0.on == bounds.size ? convert($0.at, from: nil) : nil } ?? bounds
-        let to = VideoPlace.rect(video: size, standing: standing, screen: bounds, shown: shown)
-        if picture.frame != to { picture.frame = to }
+        return VideoPlace.room(picture.frame.size, standing: standing, screen: bounds, shown: shown)
     }
+
+    private func place() {
+        // Not under the fingers: once they are gone.
+        guard size.width > 0, bounds.width > 0, !scroll.isTracking, !scroll.isZooming, !scroll.isDecelerating, !scroll.isZoomBouncing else { return }
+        let least = ZoomFit.fitted(image: size, in: room().within.size).width / picture.bounds.width
+        guard least > 0 else { return }
+        let turned = placed.map { $0 != bounds.size } ?? false
+        let times = scroll.zoomScale / scroll.minimumZoomScale
+        let (at, part) = (scroll.contentOffset, scroll.contentSize)
+        let middle = CGPoint(x: (at.x + scroll.bounds.width / 2) / max(1, part.width), y: (at.y + scroll.bounds.height / 2) / max(1, part.height))
+        let zooms = placed != nil && larger
+        (scroll.minimumZoomScale, scroll.maximumZoomScale) = (least, least * 5)
+        // Turned, it is as many times larger as it was, about the same place.
+        let scale = !zooms ? least : turned ? least * times : min(max(scroll.zoomScale, least), least * 5)
+        if abs(scroll.zoomScale - scale) > 0.0001 { scroll.zoomScale = scale }
+        let now = room()
+        placed = bounds.size
+        let size = picture.frame.size
+        edges.frame = now.within
+        scroll.frame = CGRect(origin: CGPoint(x: -now.within.minX, y: -now.within.minY), size: bounds.size)
+        inset(now)
+        let from = !zooms ? .zero : turned ? CGPoint(x: bounds.midX - middle.x * size.width, y: bounds.midY - middle.y * size.height) : CGPoint(x: -at.x, y: -at.y)
+        let to = VideoPlace.kept(from, size: size, in: now)
+        scroll.contentOffset = CGPoint(x: -to.x, y: -to.y)
+        tell()
+    }
+
+    private func inset(_ room: VideoPlace.Room) {
+        scroll.within = CGRect(origin: .zero, size: room.within.size)
+        let insets = UIEdgeInsets(top: room.within.minY + room.top, left: room.within.minX + room.left,
+                                  bottom: bounds.maxY - room.within.maxY + room.bottom, right: bounds.maxX - room.within.maxX + room.right)
+        if scroll.contentInset != insets { scroll.contentInset = insets }
+    }
+
+    private func tell() {
+        scroll.panGestureRecognizer.isEnabled = larger
+        guard larger != isLarger else { return }
+        isLarger = larger
+        let now = isLarger
+        // The page may be being drawn.
+        DispatchQueue.main.async { self.zoomed(now) }
+    }
+
+    /* Two taps in the middle, `at` on the window: in to there, or back. */
+    func zoom(_ at: CGPoint) {
+        guard !larger else { return scroll.setZoomScale(scroll.minimumZoomScale, animated: true) }
+        let to = picture.convert(at, from: nil)
+        let scale = scroll.minimumZoomScale * 2.5
+        // To the middle of where it is shown.
+        let part = CGSize(width: bounds.width / scale, height: bounds.height / scale)
+        scroll.zoom(to: CGRect(x: to.x - edges.frame.midX / scale, y: to.y - edges.frame.midY / scale, width: part.width, height: part.height), animated: true)
+    }
+
+    func viewForZooming(in _: UIScrollView) -> UIView? { picture }
+
+    func scrollViewDidZoom(_: UIScrollView) {
+        guard placed != nil else { return }
+        inset(room())
+        if scroll.isZooming || scroll.isZoomBouncing { tell() }
+    }
+
+    // What came or went meanwhile.
+    func scrollViewDidEndZooming(_: UIScrollView, with _: UIView?, atScale _: CGFloat) { rested() }
+    func scrollViewDidEndDragging(_: UIScrollView, willDecelerate goesOn: Bool) { if !goesOn { rested() } }
+    func scrollViewDidEndDecelerating(_: UIScrollView) { rested() }
+    private func rested() { DispatchQueue.main.async { UIView.animate(withDuration: 0.25) { self.place() } } }
 }
 
-/* Over the picture: a tap puts the controls away or brings them back, two at a side go 10 seconds, and the large button starts it. */
+/* Over the picture: a tap puts the controls away or brings them back, two at a side go 10 seconds, two in the middle zoom, and the large button starts it. */
 struct VideoStage: View {
     let video: VideoPlaying
     let name: String
     let drawn: Bool
-    @State private var width: CGFloat = 1
+    @State private var place: CGRect = .zero
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilitySwitchControlEnabled) private var switches
 
     var body: some View {
         ZStack {
             Color.clear.contentShape(Rectangle())
-                .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = max(1, $0) }
-                .gesture(SpatialTapGesture(count: 2).onEnded { tap in
-                    if tap.location.x < width / 3 { video.skip(-10) } else if tap.location.x > width * 2 / 3 { video.skip(10) }
+                .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { place = $0 }
+                .gesture(SpatialTapGesture(count: 2, coordinateSpace: .global).onEnded { tap in
+                    let x = tap.location.x - place.minX
+                    if x < place.width / 3 { video.skip(-10) } else if x > place.width * 2 / 3 { video.skip(10) } else { video.zoom(tap.location) }
                 }.exclusively(before: TapGesture().onEnded { video.change { $0.tapped() } }))
                 .accessibilityElement().accessibilityLabel(name)
             if video.elsewhere {
@@ -271,33 +409,62 @@ struct VideoStage: View {
 struct VideoBar: View {
     static let height: CGFloat = 52
     @Bindable var video: VideoPlaying
-    @Environment(\.dynamicTypeSize) private var type
     static let speeds: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2]
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Larger text has the scrubber on a line of its own.
-            if type.isAccessibilitySize { scrubber.padding(.horizontal, Alpine.Space.s3) }
+        // Larger text and long videos have the scrubber on a line of its own, and then the times.
+        ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) {
-                button(video.goes ? "pause.fill" : "play.fill", video.goes ? "Pause" : "Play") { video.turn() }
+                play
                 time(video.at)
-                if type.isAccessibilitySize { Spacer(minLength: 0) } else { scrubber.padding(.horizontal, Alpine.Space.s2) }
+                scrubber.padding(.horizontal, Alpine.Space.s2)
                 time(video.length - video.at, left: true)
-                button(video.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", video.muted ? "Sound on" : "Sound off") {
-                    video.muted.toggle()
-                    video.change { $0.touched() }
+                rest
+            }
+            VStack(spacing: 0) {
+                scrubber.padding(.horizontal, Alpine.Space.s3)
+                HStack(spacing: 0) {
+                    play
+                    time(video.at)
+                    Spacer(minLength: Alpine.Space.s2)
+                    time(video.length - video.at, left: true)
+                    rest
                 }
-                if video.screens { AirPlayButton().frame(width: 40, height: 44).accessibilityLabel("AirPlay") }
-                more
+            }
+            VStack(spacing: 0) {
+                scrubber.padding(.horizontal, Alpine.Space.s3)
+                HStack(spacing: 0) {
+                    time(video.at)
+                    Spacer(minLength: Alpine.Space.s2)
+                    time(video.length - video.at, left: true)
+                }
+                .padding(.horizontal, Alpine.Space.s3)
+                HStack(spacing: 0) {
+                    play
+                    Spacer(minLength: 0)
+                    rest
+                }
             }
         }
         .frame(minHeight: Self.height)
         .padding(.horizontal, Alpine.Space.s2)
     }
 
+    private var play: some View { button(video.goes ? "pause.fill" : "play.fill", video.goes ? "Pause" : "Play") { video.turn() } }
+
+    @ViewBuilder private var rest: some View {
+        button(video.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", video.muted ? "Sound on" : "Sound off") {
+            video.muted.toggle()
+            video.change { $0.touched() }
+        }
+        if video.screens { AirPlayButton().frame(width: 40, height: 44).accessibilityLabel("AirPlay") }
+        more
+    }
+
     private var scrubber: some View {
         Slider(value: Binding { video.at } set: { video.scrub($0) }, in: 0 ... max(video.length, 0.1)) { video.scrubs($0) }
             .tint(Alpine.primary)
+            .frame(minWidth: 96, idealWidth: 96, maxWidth: .infinity)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Position")
             .accessibilityValue("\(spoken(video.at)) of \(spoken(video.length))")
@@ -328,15 +495,29 @@ struct VideoBar: View {
         Image(systemName: name).font(.system(size: 18, weight: .medium)).foregroundStyle(Alpine.ink).frame(width: 44, height: 44).contentShape(Rectangle())
     }
 
+    /* As wide as the longest it comes to, or the bar would move as it plays. */
     private func time(_ seconds: Double, left: Bool = false) -> some View {
-        let whole = Duration.seconds(Int(left ? seconds.rounded(.up) : seconds))
-        return Text((left ? "−" : "") + whole.formatted(.time(pattern: video.length >= 3600 ? .hourMinuteSecond : .minuteSecond)))
+        func words(_ seconds: Double) -> String {
+            (left ? "−" : "") + Duration.seconds(Int(left ? seconds.rounded(.up) : seconds)).formatted(.time(pattern: video.length >= 3600 ? .hourMinuteSecond : .minuteSecond))
+        }
+        return Text(words(video.length)).hidden().overlay(alignment: left ? .trailing : .leading) { Text(words(seconds)).fixedSize() }
             .font(Theme.Text.footnote.monospacedDigit()).foregroundStyle(Alpine.inkMuted).lineLimit(1).fixedSize()
             .accessibilityHidden(true)
     }
 
     private func spoken(_ seconds: Double) -> String {
         Duration.seconds(Int(seconds)).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))
+    }
+}
+
+/* What goes while a video plays alone on the screen. A tap where it was brings it back. */
+struct WithVideo: ViewModifier {
+    let shown: Bool
+    let tapped: () -> Void
+
+    func body(content: Self.Content) -> some View {
+        content.opacity(shown ? 1 : 0).allowsHitTesting(shown)
+            .background { if !shown { Color.clear.contentShape(Rectangle()).onTapGesture(perform: tapped) } }
     }
 }
 

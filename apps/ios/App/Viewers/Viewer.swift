@@ -33,6 +33,7 @@ struct FileViewer: View {
     @State private var attempt = 0
     /* The player of the video that came down (VideoPlayer.swift), and where on the window a picture has its place. */
     @State private var video: VideoPlaying?
+    @State private var videoHere = VideoHere()
     @State private var between = CGRect.zero
     @State private var action: NodeAction?
     /* The text editor over the file on screen (TextEditorScreen). */
@@ -186,6 +187,7 @@ struct FileViewer: View {
             // Nothing of the file that is open is said of one slid past; what it says keeps its height, or the picture would jump.
             FileVerdict(item: current, version: version, namedBelow: received?.share.granter.id)
                 .opacity(passing == nil ? 1 : 0).accessibilityHidden(passing != nil)
+                .modifier(WithVideo(shown: barsShown, tapped: { playing?.change { $0.tapped() } }))
             ZStack {
                 ZStack {
                     content
@@ -213,12 +215,11 @@ struct FileViewer: View {
                 previews
                 if version != nil { versionFoot }
             }
-            .opacity(barsShown ? 1 : 0).allowsHitTesting(barsShown)
-            .background { if !barsShown { Color.clear.contentShape(Rectangle()).onTapGesture { playing?.change { $0.tapped() } } } }
+            .modifier(WithVideo(shown: barsShown, tapped: { playing?.change { $0.tapped() } }))
         }
         .background {
             if let playing {
-                VideoPicture(video: playing, standing: between) { if let key = drawnHere?.key, pictured != key { pictured = key } }
+                VideoPicture(video: playing, standing: between, zoomed: { zoomed = $0 }) { if let key = drawnHere?.key, pictured != key { pictured = key } }
                     .offset(x: dragX).ignoresSafeArea()
             }
         }
@@ -264,13 +265,7 @@ struct FileViewer: View {
                 var kind = ViewerDrawing.kind(name: current.name, mime: current.metadata.mime)
                 if kind == .image, await Task.detached(operation: { ViewerDrawing.animated(at: copy) }).value { kind = nil }
                 try Task.checkCancellation()
-                fetched = (sniffKey(current), kind)
-                if kind == .video {
-                    let playing = VideoPlaying(url: copy)
-                    (video, url) = (playing, copy)
-                    await playing.load()
-                }
-                url = copy
+                (fetched, url) = ((sniffKey(current), kind), copy)
             } catch {
                 guard let words = ErrorWords.say(error, otherwise: "Try again.") else { return }
                 (failure, failed) = (words, true)
@@ -307,19 +302,19 @@ struct FileViewer: View {
         .onAppear {
             store.viewerOpen = true
             // Covered by a whole screen and back: its player ended with onDisappear.
-            if url != nil, video == nil, drawnHere?.kind == .video { attempt += 1 }
+            showVideo(videoPage)
             if timeline != nil { store.photos.pictures.cameToRow = { came += 1 } }
         }
         .onDisappear {
             (store.sharedOnScreen, store.viewerOpen) = (nil, false)
-            stopVideo()
+            showVideo(.init(copy: url, video: false, shown: false))
             if timeline != nil {
                 store.photos.pictures.cameToRow = nil
                 store.photos.pictures.hide(for: smalls)
             }
         }
         // Left, slid past or let go of: its sound ends with it. One this iPhone can't play says so.
-        .onChange(of: playing.map(ObjectIdentifier.init)) { _, still in if still == nil { stopVideo() } }
+        .onChange(of: videoPage) { _, page in showVideo(page) }
         .onChange(of: video?.failed) { _, failed in if failed == true, let key = drawnHere?.key { unreadable = key } }
         // Drawn, not only fetched: the row's pictures never come before it.
         .onChange(of: passing == nil && !waiting && (url != nil || failed || isArchive), initial: true) { _, there in if there { begun = true } }
@@ -363,7 +358,7 @@ struct FileViewer: View {
 
     /* The video on screen, once its copy is there. */
     private var playing: VideoPlaying? {
-        guard passing == nil, let video, video.url == url, drawnHere?.kind == .video else { return nil }
+        guard passing == nil, let video, !video.stopped, video.url == url, drawnHere?.kind == .video else { return nil }
         return video
     }
 
@@ -376,9 +371,17 @@ struct FileViewer: View {
         return ItemKind.of(current) == .video && !failed && unreadable != sniffKey(current)
     }
 
-    private func stopVideo() {
+    private var videoPage: VideoHere.Page { .init(copy: url, video: drawnHere?.kind == .video, shown: passing == nil) }
+
+    private func showVideo(_ page: VideoHere.Page) {
+        let next = videoHere.next(page, at: video?.at ?? 0)
+        guard next != .stays else { return }
         video?.stop()
-        video = nil
+        zoomed = false
+        guard case .comes(let copy, let at) = next else { return }
+        let made = VideoPlaying(url: copy, mime: current.metadata.mime, at: at, as: video)
+        (video, pictured) = (made, nil)
+        Task { await made.load() }
     }
 
     /*
@@ -633,7 +636,7 @@ struct FileViewer: View {
     }
 
     private var swipeRule: SwipeRule {
-        SwipeRule(files: count, version: version != nil, archive: passing == nil && isArchive, moved: { dragX = $0 }, lifted: swiped, cancelled: settle)
+        SwipeRule(files: zoomed ? 1 : count, version: version != nil, archive: passing == nil && isArchive, moved: { dragX = $0 }, lifted: swiped, cancelled: settle)
     }
 
     /* A swipe lifted: on to the file it went towards, coming in from where the finger left this one, or back in place. */
