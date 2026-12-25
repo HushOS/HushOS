@@ -157,7 +157,7 @@ internal fun Vault.ownPhoto(item: Opened): PhotoDetails? {
  */
 internal fun Vault.takesOut(said: PhotoDetails, item: Opened): Boolean {
     val kept = item.metadata.attributes[photoAttribute()] ?: return false
-    val owed = owedPhotos.all().firstOrNull { it.nodeId == item.node.id && it.versionId == item.node.currentVersion?.id }?.value
+    val owed = owedPhotos.to(item.node.workspaceId, item.id).firstOrNull { it.versionId == item.node.currentVersion?.id }?.value
     val old = try {
         val content = openVersion(item).content
         listOfNotNull(kept, owed).firstNotNullOfOrNull {
@@ -178,7 +178,11 @@ private val PhotoDetails.hasTime get() = taken != PhotoTaken.Unknown && taken !=
  * signatures count, or the server leaves it: the value, sealed for that version. Until then the record has that of the bytes before.
  */
 internal data class OwedPhoto(val workspaceId: String, val nodeId: String, val versionId: String, val value: String, val at: Long) {
+    fun of(workspaceId: String, nodeId: String) = this.workspaceId.equals(workspaceId, ignoreCase = true) && this.nodeId.equals(nodeId, ignoreCase = true)
+
     companion object {
+        /* The most files noted at once. */
+        const val FILES = 100
         /* Noted before its version lands, so another version found this soon may only be the one before. */
         const val LANDS_WITHIN_MS = 10 * 60_000L
         /* What can't be sealed for this long, whatever the reason, isn't tried any more: its file is gone, say, or its family. */
@@ -194,11 +198,28 @@ internal class OwedPhotos(private val vault: Vault) {
 
     fun all(): List<OwedPhoto> = read(vault.mirror.document(key))
 
-    fun add(photo: OwedPhoto) = change { owed -> owed.filter { it.nodeId != photo.nodeId }.takeLast(99) + photo }
+    /* What is owed to the versions of one file. */
+    fun to(workspaceId: String, nodeId: String): List<OwedPhoto> = all().filter { it.of(workspaceId, nodeId) }
+
+    /*
+     * What is owed to the version before stays: this one may never land. Refused while as many other files as are noted wait for
+     * theirs: each note may be the only word on its file's photo, so none makes room.
+     */
+    fun add(photo: OwedPhoto) = change { owed ->
+        val others = owed.filterNot { it.of(photo.workspaceId, photo.nodeId) }
+        check(others.distinctBy { it.workspaceId.lowercase() to it.nodeId.lowercase() }.size < OwedPhoto.FILES) { "The notes are full." }
+        owed.filterNot { it.of(photo.workspaceId, photo.nodeId) && it.versionId == photo.versionId } + photo
+    }
     fun drop(photo: OwedPhoto) = change { it - photo }
-    /* Its record says what its newest version is: nothing is owed for that one or one before. */
-    fun settled(nodeId: String) { if (owes(nodeId)) change { owed -> owed.filter { it.nodeId != nodeId } } }
-    fun owes(nodeId: String) = all().any { it.nodeId == nodeId }
+    /* These notes are over: their save never landed, or another took its place. One that can't be dropped goes with a later sync. */
+    fun forget(workspaceId: String, nodeId: String, versions: Set<String>) {
+        fun over(one: OwedPhoto) = one.of(workspaceId, nodeId) && one.versionId in versions
+        try {
+            if (all().any(::over)) change { owed -> owed.filterNot(::over) }
+        } catch (error: Exception) {
+            error.rethrowIfCancelled()
+        }
+    }
 
     private fun read(json: String?): List<OwedPhoto> = json?.let {
         val rows = JSONArray(it)

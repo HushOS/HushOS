@@ -487,6 +487,28 @@ extension OnFakeDrive {
         }
 
         /*
+         * The mirror didn't open at the start, so the family folder is read into memory, and a photo's note opens it after all.
+         * Fails if the folder is read from the file from then on, which has none of it.
+         */
+        @Test func aFolderReadIntoMemoryStaysThereOnceTheMirrorOpens() async throws {
+            let family = try FamilyFixture()
+            let server = try server(family)
+            server.lock.withLock { server.rotations.feedBySequence = true }
+            let file = AppGroup.temporary.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
+            let phone = try await family.phone(server)
+            defer { phone.done() }
+            await phone.vault.mirrorDidNotOpen { Mirror(url: file) }
+            guard case .accepted = await phone.sync.sync(family.summary) else { throw FamilyFailure(message: "the family wasn't accepted") }
+            await phone.vault.indexFamilyAreas([family.workspaceId])
+            try await phone.vault.change(owedPhotos: { $0 })
+            #expect(await phone.vault.mirrorFile != nil)
+            server.put(try changed(family.photo, at: "2026-11-02T10:00:00.000Z", seq: 50))
+            await phone.vault.indexFamilyAreas([family.workspaceId])
+            #expect(Set(await phone.vault.familyIndexed().map(\.name)).isSuperset(of: ["Recipes.txt", "Beach.jpg"]))
+            #expect(try #require(Mirror(url: file)).workspaces().isEmpty)
+        }
+
+        /*
          * The family is refused and the disk won't note it just then: the copy keeps its mark, and a page another process asked for
          * before may still land. The next check, even one without an answer, notes it, and the sealed rows stay. Fails if a refusal
          * that wasn't written is forgotten, or if trying again deletes the rows.

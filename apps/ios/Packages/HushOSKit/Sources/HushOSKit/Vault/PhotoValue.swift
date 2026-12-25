@@ -118,7 +118,7 @@ extension Vault {
      */
     func takesOut(_ said: PhotoSaid, of item: Opened) -> Bool {
         guard let kept = item.metadata.attributes[photoAttribute()] else { return false }
-        let owed = owedPhotos().first { $0.nodeId == item.node.id && $0.versionId == item.node.currentVersion?.id }?.value
+        let owed = owedPhotos(to: item.node.ref).first { $0.versionId == item.node.currentVersion?.id }?.value
         if let content = try? openVersion(item).content {
             for value in [kept, owed].compactMap({ $0 }) {
                 guard case .open(let old, _) = try? photoOpen(value: value, contentKey: content.key,
@@ -134,22 +134,34 @@ extension Vault {
 
     private var owedPhotosKey: String { "photo-owed:\(session.userId)" }
     func owedPhotos() -> [OwedPhoto] { OwedPhoto.read(mirror?.document(owedPhotosKey)) }
+    func owedPhotos(to file: NodeRef) -> [OwedPhoto] { owedPhotos().filter { $0.ref == file } }
     /*
      * Read and written in one step: the app and its extensions each note here. Throws where the disk
-     * didn't take it. A mirror that didn't open as this vault was made is opened for it: without one nothing would be noted, and nobody hear of it. */
+     * didn't take it. A mirror that didn't open as this vault was made is opened for it, and kept: the syncs that pay what is owed need it too. */
     func change(owedPhotos change: ([OwedPhoto]) -> [OwedPhoto]) throws {
-        guard let mirror = mirror ?? mirrorOnDisk?() else { throw Mirror.PhotosUnkept() }
+        if mirror == nil { mirror = mirrorOnDisk?() }
+        guard let mirror else { throw Mirror.PhotosUnkept() }
         try mirror.changeDocument(owedPhotosKey, gate: copyGate(familyWorkspace: nil)) { kept in
             let old = OwedPhoto.read(kept)
             let new = change(old)
             return new == old ? kept : try? JSONEncoder().encode(new)
         }
     }
-    /* What is owed to the version before stays: this one may never land. */
-    func owe(_ photo: OwedPhoto) throws { try change { $0.filter { $0.nodeId != photo.nodeId || $0.versionId != photo.versionId }.suffix(99) + [photo] } }
-    /* `version` of the file landed: nothing is owed to one before it, nor to it where it brought its record. A note that can't be dropped goes with a later sync. */
-    func landed(_ version: String?, of nodeId: String, withRecord: Bool) {
-        func over(_ one: OwedPhoto) -> Bool { one.nodeId == nodeId && (withRecord || one.versionId != version) }
+    /*
+     * What is owed to the version before stays: this one may never land. Refused while as many other files as are noted wait for
+     * theirs: each note may be the only word on its file's photo, so none makes room.
+     */
+    func owe(_ photo: OwedPhoto) throws {
+        var full = false
+        try change { owed in
+            full = Set(owed.map(\.ref)).subtracting([photo.ref]).count >= OwedPhoto.files
+            return full ? owed : owed.filter { $0.ref != photo.ref || $0.versionId != photo.versionId } + [photo]
+        }
+        if full { throw Mirror.PhotosUnkept() }
+    }
+    /* These notes are over: their save never landed, or another took its place. One that can't be dropped goes with a later sync. */
+    func forget(_ versions: Set<String>, of file: NodeRef) {
+        func over(_ one: OwedPhoto) -> Bool { one.ref == file && versions.contains(one.versionId) }
         if owedPhotos().contains(where: over) { try? change { $0.filter { !over($0) } } }
     }
 
@@ -180,7 +192,7 @@ extension Vault {
      */
     public func payOwedPhotos() async {
         for owed in owedPhotos() {
-            let ref = NodeRef(workspaceId: owed.workspaceId, nodeId: owed.nodeId)
+            let ref = owed.ref
             var limit = OwedPhoto.givenUp
             if trustedRow(ref) != nil {
                 limit = (try? await writing {
@@ -210,7 +222,10 @@ struct OwedPhoto: Codable, Equatable {
     let versionId: String
     let value: String
     let at: Date
+    var ref: NodeRef { NodeRef(workspaceId: workspaceId, nodeId: nodeId) }
 
+    /* The most files noted at once. */
+    static let files = 100
     /* Noted before its version lands, so another version found this soon may only be the one before. */
     static let landsWithin: TimeInterval = 10 * 60
     /* What can't be sealed for this long, whatever the reason, isn't tried any more: its file is gone, say, or its family. */

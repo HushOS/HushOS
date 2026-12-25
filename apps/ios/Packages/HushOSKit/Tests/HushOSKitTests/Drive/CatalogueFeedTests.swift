@@ -2717,14 +2717,15 @@ extension Vault {
         for id in opened.values(in: workspaceId).keys { opened[NodeRef(workspaceId: workspaceId, nodeId: id)] = nil }
     }
 
+    /* As if it had opened with the vault: nothing of a family read before is kept in memory. */
     func useMirror(_ mirror: Mirror, page: Int) {
-        self.mirror = mirror
+        (self.mirror, areaMemory) = (mirror, nil)
         feedPage = page
     }
 
     /* For a test that saves over a file: what its record is owed is noted in the mirror, and nothing lands without. */
     func useMirrorOfItsOwn() throws {
-        mirror = try #require(Mirror(url: FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")))
+        mirror = try #require(Mirror(url: AppGroup.temporary.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")))
     }
 
     func mirroredIds(_ workspaceId: String) -> Set<String> {

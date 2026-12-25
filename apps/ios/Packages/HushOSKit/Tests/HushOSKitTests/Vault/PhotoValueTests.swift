@@ -272,7 +272,7 @@ extension OnFakeDrive {
         await vault.adopt(identity: server.identity)
         await vault.adopt(signers: try server.ownerTrusts())
         await vault.adopt(accountKey: try randomBytes(length: 32))
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
+        let file = AppGroup.temporary.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
         await vault.useMirror(try #require(Mirror(url: file)), page: 100)
         #expect(await vault.buildCatalogue())
         let g = try #require(try await vault.children(of: server.b).first { $0.id == server.g })
@@ -449,7 +449,10 @@ extension OnFakeDrive {
         #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(turned))
     }
 
-    /* The phone's database didn't open. Fails if a version that needs a note lands without one, or if it isn't opened once more for it. */
+    /*
+     * The phone's database didn't open. Fails if a version that needs a note lands without one, if it isn't opened once more for
+     * it, or if that is forgotten again: nothing would be paid before the next launch.
+     */
     @Test func aVersionWithoutAPlaceForItsNoteDoesNotLand() async throws {
         let (server, vault, photo) = try await keeping()
         let url = try #require(await vault.mirrorFile), before = photo.node.currentVersion?.id
@@ -464,6 +467,57 @@ extension OnFakeDrive {
         await vault.mirrorDidNotOpen { Mirror(url: url) }
         try await save()
         #expect(OwedPhoto.read(Mirror(url: url)?.document("photo-owed:\(server.session.userId)")).map(\.versionId) == [server.nodes[server.g]?.currentVersion?.id])
+        await vault.adopt(signers: try server.ownerTrusts())
+        #expect(try await vault.sync() != nil)
+        await vault.payOwedPhotos()
+        #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(turned))
+    }
+
+    /*
+     * While the answer to one save is on its way another vault notes what the next version is owed, and the same id stands for a
+     * file of another drive. Fails if the answer takes either for a note of the versions before it, or leaves one of those.
+     */
+    @Test(arguments: [false, true]) func anAnswerDropsOnlyWhatItsSaveReplaced(withRecord: Bool) async throws {
+        let (server, vault, photo) = try await keeping()
+        let url = try #require(await vault.mirrorFile), before = OwedPhoto(photo)
+        let elsewhere = OwedPhoto(workspaceId: "elsewhere", nodeId: photo.id, versionId: before.versionId, value: "sealed", at: Date())
+        for one in [before, elsewhere] { try await vault.owe(one) }
+        if !withRecord { await vault.forgetSigners() }
+        let next = OwedPhoto(photo, version: "the next one"), key = "photo-owed:\(server.session.userId)"
+        server.intercept = { _, path, _ in
+            guard path.last == "complete" else { return nil }
+            #expect(throws: Never.self) {
+                let other = try #require(Mirror(url: url))
+                try other.putDocument(key, JSONEncoder().encode(OwedPhoto.read(other.document(key)) + [next]), gate: TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch()))
+            }
+            return nil
+        }
+        let bytes = withRecord ? Data("the place is gone".utf8) : try Data(contentsOf: Self.photo) + Data([0])
+        let saved = try await vault.uploadResult(bytes, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, startedFrom: before.versionId, signing: (.own, .own))
+        let own = withRecord ? [] : [try #require(saved.node.currentVersion?.id)]
+        #expect(await vault.owedPhotos().map(\.versionId) == [elsewhere.versionId] + own + [next.versionId])
+    }
+
+    /*
+     * A hundred files wait for their records. Fails if one more save takes the place of one of them, or if a file that has a
+     * note already can't be saved again.
+     */
+    @Test func aFullListLosesNoFilesNote() async throws {
+        let (server, vault, photo) = try await keeping()
+        let others = (0 ..< OwedPhoto.files).map { OwedPhoto(workspaceId: server.workspace, nodeId: "file \($0)", versionId: "v", value: "sealed", at: Date()) }
+        try await vault.change(owedPhotos: { _ in others })
+        await vault.forgetSigners()
+        let bytes = try Data(contentsOf: Self.photo) + Data([0]), before = photo.node.currentVersion?.id
+        func save() async throws -> Opened {
+            try await vault.uploadResult(bytes, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, startedFrom: before, signing: (.own, .own))
+        }
+        await #expect(throws: Mirror.PhotosUnkept.self) { _ = try await save() }
+        #expect(server.nodes[server.g]?.currentVersion?.id == before)
+        #expect(await vault.owedPhotos() == others)
+
+        try await vault.change(owedPhotos: { _ in others.dropLast() + [OwedPhoto(photo)] })
+        let saved = try await save()
+        #expect(await vault.owedPhotos().map(\.versionId) == others.dropLast().map(\.versionId) + [try #require(saved.node.currentVersion?.id)])
     }
 
     /*
@@ -480,6 +534,12 @@ extension OnFakeDrive {
         let photoBytes = try Data(contentsOf: Self.photo), first = photoBytes + Data([0]), second = first + Data([0])
         let saved = try await save(first, over: photo)
         await #expect(throws: CancellationError.self) { _ = try await save(second, over: saved) { _ in throw CancellationError() } }
+        #expect(await vault.owedPhotos().map(\.versionId) == [saved.node.currentVersion?.id], "a save that never lands is still noted")
+        // And one the server refuses as it is about to land.
+        server.intercept = { _, path, _ in path.last == "complete" ? (403, ["code": "forbidden", "message": "You can only view this."]) : nil }
+        await #expect(throws: DriveAPIError.self) { _ = try await save(second, over: saved) }
+        server.intercept = nil
+        #expect(await vault.owedPhotos().map(\.versionId) == [saved.node.currentVersion?.id], "a save the server refused is still noted")
         let trusts = try server.ownerTrusts()
         await vault.adopt(signers: trusts)
         await vault.payOwedPhotos()
@@ -555,7 +615,7 @@ extension OnFakeDrive {
      * list: what it noted in between would be lost.
      */
     @Test func noOtherProcessWritesWhileTheNotesChange() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
+        let file = AppGroup.temporary.appendingPathComponent("mirror-\(UUID().uuidString).sqlite")
         let mirror = try #require(Mirror(url: file))
         var other: OpaquePointer?
         #expect(sqlite3_open_v2(file.path, &other, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)

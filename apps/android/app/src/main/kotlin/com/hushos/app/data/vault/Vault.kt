@@ -4426,7 +4426,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             // first took the old value out, no document's says a place, and one saved every few seconds would get a record each
             // time. A picture's or a video's says a new one at each save, and one the save before is still owed goes with this
             // one. None where it isn't this person's to say.
-            if (result && (editSession?.amends == null || photo.kind == PhotoKind.PICTURE || photo.kind == PhotoKind.VIDEO || owedPhotos.owes(nodeId))
+            if (result && (editSession?.amends == null || photo.kind == PhotoKind.PICTURE || photo.kind == PhotoKind.VIDEO || owedPhotos.to(ws, nodeId).isNotEmpty())
                 && saysPhoto(replacing.node) != false) {
                 val removed = takesOut(photo, replacing)
                 landingName = try {
@@ -4544,16 +4544,22 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // A completion the final gate refuses here (a guard owed, the folder no longer writable, the session ended) was never
         // sent: a definite answer, so the upload is aborted and its room released, and a new node's ledger key goes.
         // Its completion goes out from here: what a save run's clean-up may then find landed. A run that stopped meanwhile
-        // refuses it: nothing is completed, and the reservation goes.
+        // refuses it: nothing is completed, and the reservation and the note go.
+        fun neverLands() { if (owedPhoto != null) owedPhotos.forget(ws, nodeId, setOf(owedPhoto.versionId)) }
+        val owedBefore: Set<String>
         try {
+            // What this version takes the place of once it lands, taken before it can.
+            owedBefore = if (result && replacing != null) owedPhotos.to(ws, nodeId).map { it.versionId }.toSet() else emptySet()
+            // On record before it can land, so an app that ends right after still pays it. Where the disk refuses the note, nothing
+            // lands: the record would go on speaking of the bytes before, and nobody would know.
+            owedPhoto?.let(owedPhotos::add)
             onCompleting(begun.uploadId)
         } catch (error: Exception) {
+            neverLands()
             runCatching { abortReserved(begun.uploadId, ws) }
             madeKey?.let { areaLedger.forgetNodeKey(ws, it) }
             throw error
         }
-        // On record before it can land, so an app that ends right after still pays it.
-        owedPhoto?.let(owedPhotos::add)
         // Each send after the first is asked of the run again: one that stopped during a retry's pause sends nothing more (the
         // first send may have landed, so nothing is aborted blind either: UploadFinish throws such a refusal on).
         var sends = 0
@@ -4561,7 +4567,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             UploadFinish.complete({
                 if (sends++ > 0) onCompleting(begun.uploadId)
                 refusedHere { api.completeUpload(begun.uploadId, ws, etags, landingName?.sent) }
-            }, { abortReserved(begun.uploadId, ws) },
+            }, { neverLands(); abortReserved(begun.uploadId, ws) },
                 // A queued job and a move have a row that says they are on their way: they wait a manager's pause out.
                 heldFor = if (job.isNotEmpty() || moved) UploadFinish.HELD_WAIT_MS else 0)
         } catch (refused: UploadFinish.RefusedHere) {
@@ -4585,6 +4591,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // A move's completion deleted its source with it: whatever fails after it (its row not kept, the family let go of
         // meanwhile) is a move that happened, never one to report as failed.
         if (result) {
+            // Another vault may have noted a newer version by now: only what this one took the place of is over, and its own note where it brought its record.
+            if (node.workspaceId == ws && node.id == nodeId) owedPhotos.forget(ws, nodeId, if (landingName?.holds(node) == true) owedBefore + versionId else owedBefore)
             // A tool's result: whatever fails after its completion is a save that landed, never a race or a failure. It is
             // answered as landed, the node the completion named with the metadata it was sealed with (as iOS answers one it
             // can't file), so its run keeps it, counts it, and removes it with the rest when the run is stopping. Only a
@@ -4668,7 +4676,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // A tool's new version under the record it brought. Otherwise the server left the one there: as this upload found it, or
         // changed by another device meanwhile, which is opened as it is served (its signature checked), never kept with the name
         // this upload began from.
-        val brought = landingName?.takeIf { it.holds(node) }?.also { owedPhotos.settled(nodeId) }
+        val brought = landingName?.takeIf { it.holds(node) }
         if (keepName && brought == null && replacing != null && node.metadataVersion != replacing.node.metadataVersion) {
             val served = if (isFamilyWorkspace(ws)) openListed(node) else open(node, replace = true)
             return served.also { SavedHere.note(it.node); foldersChanged(listOf(it.node.parentId)) }

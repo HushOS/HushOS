@@ -1161,7 +1161,7 @@ extension Vault {
                 // each time. A picture's or a video's says a new one at each save, and one the save before is still owed goes with
                 // this one. None where it isn't this person's to say.
                 if await saysPhoto(replacing.node) != false, editSession?.amends == nil || photo.kind == .picture || photo.kind == .video
-                    || owedPhotos().contains(where: { $0.nodeId == nodeId }) {
+                    || !owedPhotos(to: replacing.node.ref).isEmpty {
                     let now = NodeMetadata(name: old.name, mime: old.mime, size: old.size, modified: old.modified, attributes: attributes)
                     let removed = takesOut(photo, of: replacing)
                     do {
@@ -1286,7 +1286,7 @@ extension Vault {
     /* Completes on the server with every part's ETag; a replacement's metadata is sealed again with its new size and date. */
     private func complete(uploadId: String, workspaceId: String, nodeId: String, parentId: String, replacing given: Bool,
                           final: NodeMetadata, nodeKey known: (key: Data, epoch: UInt64)?, etags: [Int: String], landing: Landing?, keepName: Bool = false,
-                          name: LandingName? = nil) async throws -> Opened {
+                          name: LandingName? = nil, owedBefore: Set<String> = []) async throws -> Opened {
         // A tool's new version brings its name record along, or keeps the one there is: completed as a new file is, nothing to sign after.
         let replacing = given && !keepName
         // Built here, not passed in: a dictionary of Any made in this call can be handed to the API; a parameter could not.
@@ -1339,7 +1339,8 @@ extension Vault {
         // The file is on the server from here: a row this process won't keep now (its family let go of meanwhile) is an upload
         // that landed, never one that failed (for a move, its source is already deleted).
         if let known {
-            landed(node.currentVersion?.id, of: nodeId, withRecord: name?.holds(node) == true)
+            // Another vault may have noted a newer version by now: only what this one took the place of is over, and its own note where it brought its record.
+            if given, let landing { forget(name?.holds(node) == true ? owedBefore.union([landing.versionId]) : owedBefore, of: NodeRef(workspaceId: workspaceId, nodeId: nodeId)) }
             // A tool's new version under the record it brought. Otherwise the server left the one there: as this upload found it,
             // or changed by another device meanwhile, which is opened as it is served (its signature checked), never kept with
             // the name this upload began from.
@@ -1481,14 +1482,19 @@ extension Vault {
             await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
             throw error
         }
+        let file = NodeRef(workspaceId: begun.workspaceId, nodeId: begun.nodeId)
+        // What this version takes the place of once it lands, taken before it can.
+        let owedBefore = begun.keepName ? Set(owedPhotos(to: file).map(\.versionId)) : []
+        func neverLands() { if let owed = begun.owedPhoto { forget([owed.versionId], of: file) } }
         // Its completion goes out from here: what a save run's clean-up may then find landed. A run that stopped
-        // meanwhile refuses it: nothing is completed, and the reservation goes.
+        // meanwhile refuses it: nothing is completed, and the reservation and the note go.
         do {
             // On record before it can land, so an app that ends right after still pays it. Where the disk refuses the note,
             // nothing lands: the record would go on speaking of the bytes before, and nobody would know.
             if let owed = begun.owedPhoto { try owe(owed) }
             try onCompleting(begun.uploadId)
         } catch {
+            neverLands()
             await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
             throw error
         }
@@ -1500,7 +1506,7 @@ extension Vault {
                 do {
                     return try await complete(uploadId: begun.uploadId, workspaceId: begun.workspaceId, nodeId: begun.nodeId, parentId: begun.parentId,
                                               replacing: begun.replacing, final: begun.final, nodeKey: (begun.nodeKey, begun.keyEpoch), etags: etags, landing: begun.landing,
-                                              keepName: begun.keepName, name: begun.name)
+                                              keepName: begun.keepName, name: begun.name, owedBefore: owedBefore)
                 } catch DriveAPIError.transport(let why) {
                     attempt += 1
                     guard moveOf != nil || settles, attempt < 4 else { throw DriveAPIError.transport(why) }
@@ -1515,6 +1521,10 @@ extension Vault {
         } catch {
             // Refused because this person may no longer write there: what it reserved is the folder owner's room, let go now
             // rather than when it expires. Not a family manager's pause (`held`): nothing ended.
+            switch error {
+            case DriveAPIError.forbidden, DriveAPIError.notFound, DriveAPIError.trashed, DriveAPIError.rotating, DriveAPIError.stale, DriveAPIError.conflicted: neverLands()
+            default: break
+            }
             switch error {
             case DriveAPIError.forbidden, DriveAPIError.notFound: await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
             default: break
