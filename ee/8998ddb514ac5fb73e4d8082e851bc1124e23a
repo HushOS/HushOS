@@ -1,0 +1,25 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Versions.kt
+  s_4677cab5ae2f49::t_4882ccde2ebb49 43,45-47,50
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyPastKeysTest.kt
+  s_4677cab5ae2f49::t_48de1925b2d367 3,26,30,118-140,281-282,310-311
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Versions.swift
+  s_4677cab5ae2f49::t_70626139cae5fb 25,28-30
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyPastKeysTests.swift
+  s_4677cab5ae2f49::t_d3ce9d80fe6288 110-147,326-327,346-352
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ee8998ddb514ac5fb73e4d8082e851bc1124e23a",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
