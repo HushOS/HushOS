@@ -285,8 +285,10 @@ extension OnFakeDrive {
         #expect(await isKept(phone) != nil)
         await begun.stop()
 
+        // Its tree has heard that one was deleted before the walk begins: a walk under way as that comes is told so by name, and takes that one away.
         let second = try await phone.start()
         phone.feed.bury(all[5], at: phone.next())
+        #expect(await second.buildCatalogue())
         let walked = AsyncStream<Void>.makeStream()
         let again = await keeper(second, phone, pace: Self.quick { pace in
             pace.between = { [weak second] in
@@ -294,7 +296,6 @@ extension OnFakeDrive {
                 walked.continuation.yield()
             }
         })
-        #expect(await second.buildCatalogue())
         for await _ in walked.stream { break }
         try await Task.sleep(for: .milliseconds(50))
         #expect(await ids(again) == all)

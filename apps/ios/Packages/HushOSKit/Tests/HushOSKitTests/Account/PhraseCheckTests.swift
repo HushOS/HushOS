@@ -43,17 +43,21 @@ import Testing
         }
     }
 
+    /* What is to come is waited for, however busy the Mac is. */
     static func until(_ what: String, _ condition: @MainActor () -> Bool) async throws {
-        for _ in 0 ..< 2000 where !condition() { await Task.yield() }
+        let end = ContinuousClock.now + .seconds(60)
+        while !condition(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(1)) }
         try #require(condition(), "never \(what)")
     }
 
-    /* Everything on the main actor that was ready to run has run. */
+    /* Everything on the main actor that was ready to run has run: before saying that nothing came. */
     static func settle() async { for _ in 0 ..< 50 { await Task.yield() } }
 
     func shown(_ check: PhraseCheck<String>) -> String? { if case let .shown(words) = check.state { words } else { nil } }
     func closed(_ check: PhraseCheck<String>) -> Bool? { if case let .closed(asks) = check.state { asks } else { nil } }
     func asksPassword(_ check: PhraseCheck<String>) -> Bool { if case .password(pending: false, _) = check.state { true } else { false } }
+
+    func failed(_ check: PhraseCheck<String>) -> Bool { if case .failed = check.state { true } else { false } }
 
     @Test func nothingIsReadBeforeThePhoneSaysYes() async throws {
         let phone = Phone(), check = phone.check()
@@ -64,14 +68,14 @@ import Testing
         #expect(phone.account.asked == 0)
         try await phone.lock.give(.success(.passed))
         try await phone.account.give(.success(Self.words))
-        #expect(shown(check) == Self.words)
+        try await Self.until("shown") { shown(check) == Self.words }
     }
 
     @Test func aNoShowsNothingAndDoesNotAskAgainByItself() async throws {
         let phone = Phone(), check = phone.check()
         check.present()
         try await phone.lock.give(.success(.refused))
-        #expect(closed(check) == false)
+        try await Self.until("closed") { closed(check) == false }
         check.present()
         await Self.settle()
         #expect(phone.lock.asked == 1, "a dismissed prompt came straight back")
@@ -85,19 +89,19 @@ import Testing
         let phone = Phone(), check = phone.check()
         check.present()
         try await phone.lock.give(.success(.unavailable))
-        #expect(asksPassword(check))
+        try await Self.until("asked for the password") { asksPassword(check) }
         #expect(phone.account.asked == 0, "shown to anyone on a phone with no passcode")
         check.typed = "not it"
         check.answer()
         #expect(check.typed.isEmpty, "a sent password stayed in the field")
         try await phone.password.give(.failure(AuthError.message("That password isn’t right. Check it and try again.")))
-        guard case .password(pending: false, .some) = check.state else { Issue.record("a wrong password said nothing: \(check.state)"); return }
+        try await Self.until("said that the password is wrong") { if case .password(pending: false, .some) = check.state { true } else { false } }
         #expect(phone.account.asked == 0)
         check.typed = "the password"
         check.answer()
         try await phone.password.give(.success(()))
         try await phone.account.give(.success(Self.words))
-        #expect(shown(check) == Self.words)
+        try await Self.until("shown") { shown(check) == Self.words }
         #expect(phone.passwords == ["not it", "the password"])
     }
 
@@ -106,6 +110,7 @@ import Testing
         check.present()
         try await phone.lock.give(.success(.passed))
         try await phone.account.give(.success(Self.words))
+        try await Self.until("shown") { shown(check) == Self.words }
         phone.front.left()
         #expect(closed(check) == true)
         phone.front.entered()
@@ -144,7 +149,7 @@ import Testing
         guard case .asking = check.state else { Issue.record("an old yes counted: \(check.state)"); return }
         #expect(phone.account.asked == 0)
         try await phone.lock.give(.success(.refused))
-        #expect(closed(check) == false)
+        try await Self.until("closed") { closed(check) == false }
     }
 
     /* A right password answered while the app is away: nobody may be there any more, so it is asked again. */
@@ -152,6 +157,7 @@ import Testing
         let phone = Phone(), check = phone.check()
         check.present()
         try await phone.lock.give(.success(.unavailable))
+        try await Self.until("asked for the password") { asksPassword(check) }
         check.typed = "the password"
         check.answer()
         try await Self.until("checked the password") { phone.password.asked == 1 }
@@ -167,6 +173,7 @@ import Testing
         let phone = Phone(), check = phone.check()
         check.present()
         try await phone.lock.give(.success(.unavailable))
+        try await Self.until("asked for the password") { asksPassword(check) }
         check.typed = "the password"
         phone.front.left()
         #expect(check.typed.isEmpty)
@@ -177,7 +184,7 @@ import Testing
         check.present()
         guard case .reading = check.state else { Issue.record("a second present would read again: \(check.state)"); return }
         try await phone.account.give(.success(Self.words))
-        #expect(shown(check) == Self.words)
+        try await Self.until("shown") { shown(check) == Self.words }
         #expect(phone.lock.asked == 0)
         phone.front.left()
         phone.front.entered()
@@ -220,13 +227,13 @@ import Testing
         check.present()
         try await phone.lock.give(.success(.unavailable))
         try await phone.account.give(.success(Self.words))
-        #expect(shown(check) == Self.words)
+        try await Self.until("shown") { shown(check) == Self.words }
         // But a phone that can check does, and a no is a no.
         phone.front.left()
         phone.front.entered()
         check.present()
         try await phone.lock.give(.success(.refused))
-        #expect(closed(check) == false)
+        try await Self.until("closed") { closed(check) == false }
         #expect(phone.account.asked == 1)
     }
 
@@ -235,8 +242,10 @@ import Testing
         check.present()
         try await phone.lock.give(.success(.passed))
         try await phone.account.give(.failure(URLError(.notConnectedToInternet)))
+        try await Self.until("said that the words couldn’t be had") { failed(check) }
         check.retry()
         try await phone.account.give(.failure(URLError(.notConnectedToInternet)))
+        try await Self.until("said that the words couldn’t be had") { failed(check) }
         #expect(phone.lock.asked == 1, "asked the phone again for a lost connection")
         // Put away meanwhile, Try again is no way round the check.
         phone.front.left()
