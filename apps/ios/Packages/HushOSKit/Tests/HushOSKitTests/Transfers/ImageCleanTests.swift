@@ -335,6 +335,11 @@ import Testing
             _ = try await ImageClean.act(drive, item: drive.file, mode: .replace, replaced: replaced, before: {}) { _, _, _ in throw AccountChangedError(change: change) }
         } catch { #expect(ImageClean.changedAccount(error)?.replaced == replaced) }
         #expect(ImageClean.changedAccount(Refused()) == nil)
+        // Nobody is looked up for a share the family stopped allowing during Review.
+        drive.refusesSharing = Refused()
+        await #expect(throws: Refused.self) {
+            _ = try await ImageClean.act(drive, item: drive.file, mode: .replace, replaced: replaced, before: { Issue.record("looked up") }) { _, _, _ in }
+        }
     }
 
     /*

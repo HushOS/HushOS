@@ -3,6 +3,7 @@ package com.hushos.app.data.trust
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.drive.ShareView
 import com.hushos.app.data.families.pending
+import com.hushos.app.data.families.requireShareableNow
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.GuardEntry
@@ -397,9 +398,9 @@ fun Vault.addContact(email: String, writer: String? = null, firstSeen: String = 
     return if (added is Added.Already) added.copy(trustChanged = memory.generation.get() != generation) else added
 }
 
-/* Somebody new added for a share of `item`: nobody is looked up or added for one its family doesn't allow this account. */
+/* Somebody new added for a share of `item`: nobody is looked up or added for one its family doesn't allow this account now, whatever this phone last knew. */
 fun Vault.addForShare(item: Opened, email: String, account: String? = null): Added {
-    shareableAsFamily(item)
+    requireShareableNow(item)
     return addContact(email, account = account)
 }
 

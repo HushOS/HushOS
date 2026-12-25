@@ -499,7 +499,11 @@ struct ShareItemSheet: View {
 
     /* The sheet goes on as the copy's: its people and links are what was just made. */
     private func becomeCopy(_ copy: Opened) {
-        guard copy.id != item.id else { return }
+        guard copy.id != item.id else {
+            // The original replaced: the next act names it as it is now.
+            if copy.node.currentVersion?.id != item.node.currentVersion?.id { item = copy }
+            return
+        }
         item = copy
         clean = false
         cleanMode = .copy
@@ -703,8 +707,10 @@ struct ShareItemSheet: View {
 
     /* A share that met a changed account waits for Review, in the sheet's place, and runs again once it settled, with the choice it was pressed with. */
     private func waits(_ error: any Error, _ act: (AccountChange, ImageClean.Replaced?) -> Interrupted) -> Bool {
-        guard let (change, copy, replaced) = ImageClean.changedAccount(error) else { return false }
+        // The sheet closed meanwhile: there is no Review to open, so all of it is said.
+        guard !closed.now, let (change, copy, replaced) = ImageClean.changedAccount(error) else { return false }
         interrupted = act(change, replaced)
+        if let replaced { becomeCopy(replaced.item) }
         step = .changed(change)
         // The sheet's own line goes with the load after Review.
         if let copy { store.notify(copy, important: true) }
@@ -769,7 +775,7 @@ struct ShareItemSheet: View {
                 var unrecorded: String?
                 let (target, (pin, _), unlisted) = try await onTarget(source, choice, before: { () async throws -> (ContactPin, CheckedGrantee) in
                     // Nobody is added for a share the family's setting doesn't allow.
-                    try await store.vault.requireMayShare(source)
+                    try await store.vault.requireMayShareNow(source)
                     let pin: ContactPin
                     switch try await store.vault.addContact(email: email, account: account) {
                     case .added(let added):

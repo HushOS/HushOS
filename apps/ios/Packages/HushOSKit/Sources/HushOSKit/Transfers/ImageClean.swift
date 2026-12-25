@@ -422,6 +422,7 @@ public enum ImageClean {
                                                      grant: (Checked, Opened, String) async throws -> Void) async throws
         -> (item: Opened, checked: Checked, unlisted: FamilySharesUnlisted?) {
         if let replaced {
+            try await drive.requireMayShare(replaced.item)
             let checked = try await before()
             let unlisted = try await Cleaned(item: replaced.item, versionId: replaced.versionId, remove: nil).granting { try await grant(checked, $0, $1) }
             return (replaced.item, checked, unlisted)

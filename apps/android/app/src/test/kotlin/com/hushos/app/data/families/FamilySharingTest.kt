@@ -178,7 +178,7 @@ class FamilySharingTest {
         val file = phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
         server.another("henry@example.org", "Henry")
         family.samKeepsSharingToManagers()
-        accepted(phone)
+        assertTrue("what the phone knew", phone.vault.shareableAsFamily(file))
         fun lookups() = synchronized(server.requests) { server.requests.count { it.endsWith("/contacts/lookup") } }
         val before = lookups()
         assertEquals(SHARING_OFF, assertThrows(FamilyFailure::class.java) { phone.vault.addForShare(file, "henry@example.org") }.message)
