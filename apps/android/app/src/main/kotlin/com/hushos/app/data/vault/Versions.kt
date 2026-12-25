@@ -40,12 +40,14 @@ internal object VersionWords {
     const val NOT_YOURS = "You do not have permission to do that here."
 }
 
-/* The past key an earlier version is under, of its own epoch `ofEpoch`. What doesn't decode is what no honest server sends: the core says of such a version that nothing can be told. */
+/* The past key an earlier version is under, of its own epoch `ofEpoch`. What doesn't decode is what no honest server sends: such a key opens nothing, and such a list is signed by nobody. */
 private fun pastKey(served: JSONObject, ofEpoch: ULong?): PastKey {
-    fun bytes(name: String) = runCatching { base64urlDecode(served.getString(name)) }.getOrDefault(ByteArray(0))
+    fun bytesOrNull(name: String) = runCatching { base64urlDecode(served.getString(name)) }.getOrNull()
+    fun bytes(name: String) = bytesOrNull(name) ?: ByteArray(0)
+    val listed = bytesOrNull("listed")
     val signer = served.optJSONObject("signer")
     return PastKey(bytes("keyId"), if (served.isNull("keyEnvelope")) null else bytes("keyEnvelope"), served.optLong("keyEpoch").toULong(), ofEpoch,
-        bytes("listed"), signer?.optString("id").orEmpty().lowercase(), (signer?.optLong("keyVersion") ?: 0).toULong(), bytes("signature"))
+        listed ?: ByteArray(0), signer?.optString("id").orEmpty().lowercase(), (signer?.optLong("keyVersion") ?: 0).toULong(), if (listed == null) ByteArray(0) else bytes("signature"))
 }
 
 private fun VersionListView.toRead(node: NodeView): VersionToRead {

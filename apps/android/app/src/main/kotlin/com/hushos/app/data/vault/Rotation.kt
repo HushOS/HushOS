@@ -514,7 +514,6 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
             // Whom each node was sealed again without, and why: said only of a node the server took from here. One another device
             // sealed first may have kept them.
             val leftOut = HashMap<String, List<String>>()
-            // Those a past key of which couldn't be opened here, or the key of an earlier version found.
             // What each node of this batch held before it was given a key here: a key becomes the node's own only once the
             // server applied the batch. Whatever stops it (a grantee check that isn't a verdict, a failure while sealing, a
             // dropped send) or refuses a node, those nodes get their old keys back, so the vault is as it was and a retry walks

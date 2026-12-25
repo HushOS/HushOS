@@ -108,6 +108,44 @@ extension OnFakeDrive {
         }
 
         /*
+         * While a tool saves the file, a member's move gives it another key at the same epoch, so the row that answers the save isn't
+         * the key's this phone has. Fails if a restore goes by that key: the version it makes would open for nobody.
+         */
+        @Test func aRestoreNeverGoesUnderAKeyTheRowDoesntHold() async throws {
+            let b = try await bench()
+            try photoInDocs(b)
+            let old = try save(b)
+            let (server, family, id) = (b.server, b.family, b.family.photo.id)
+            let (phone, file) = try await fresh(b)
+            defer { phone.done() }
+            let from = try #require(try await phone.vault.versions(of: b.ref).first { $0.id == old.id })
+            let other = try randomBytes(length: 32)
+            let (moved, sent) = (Flag(), Flag())
+            let route = server.keptRoute
+            server.keptRoute = { [unowned server] method, rest, body, query in
+                if rest.last == "restore" { sent.set = true }
+                if rest.last == "complete", !moved.set {
+                    moved.set = true
+                    server.lock.withLock {
+                        let wrap = try! nodeWrap(ctx: NodeKeyContext(workspaceId: family.workspaceId, nodeId: id, parentId: family.docs.id, parentKeyEpoch: family.docs.keyEpoch,
+                                                                     keyEpoch: server.tree[id]!.keyEpoch), parentKey: family.docsKey, nodeKey: other)
+                        server.change(id) { $0["keyEnvelope"] = base64urlEncode(bytes: wrap) }
+                    }
+                }
+                return route?(method, rest, body, query)
+            }
+            _ = try await phone.vault.uploadResult(Data("saved".utf8), name: file.name, mime: nil, in: family.docs.id, replacing: file, startedFrom: file.node.currentVersion?.id,
+                                                   signing: (.own, .own))
+            #expect(moved.set)
+            #expect(await phone.vault.item(b.ref)?.node.keyEnvelope == server.lock.withLock { server.tree[id]?.keyEnvelope })
+            do {
+                _ = try await phone.vault.restoreVersion(from, of: b.ref)
+                Issue.record("restored under a key the row doesn't hold")
+            } catch DriveAPIError.stale {}
+            #expect(!sent.set)
+        }
+
+        /*
          * Somebody's batch ended a key without its entry, under a list nobody signed: a manager's phone puts the key in, signs a list of
          * what it found, says so, and has nothing left to compare. Fails if what is served of the past doesn't reach the comparison, if
          * the change goes out without it, or if the confirm doesn't say that past keys were compared.
@@ -285,7 +323,8 @@ extension OnFakeDrive {
         /*
          * A key closed by somebody whose keys this phone wasn't told: the member list names them, and what the server says of who they are
          * has no keys. Nothing is written, restored, or asked for again until they are known; then their list is judged. Fails if they are
-         * taken for nobody, if the look runs again and again meanwhile, or if knowing them doesn't bring it back.
+         * taken for nobody, if the look runs again and again meanwhile, or if knowing them doesn't bring it back. Or if a list that
+         * can't be read waits for them too: no word of theirs makes it one.
          */
         @Test func aKeyClosedBySomebodyNotKnownYetWaitsForThem() async throws {
             let b = try await bench()
@@ -304,6 +343,13 @@ extension OnFakeDrive {
             defer { reader.done() }
             let from = try #require(try await reader.vault.versions(of: b.ref).first { $0.id == old.id })
             #expect(try await reader.vault.read([from], of: file).first?.restoreAs == nil)
+            var row = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(from)) as? [String: Any])
+            var closed = try #require(row["pastKey"] as? [String: Any])
+            closed["listed"] = "%"
+            row["pastKey"] = closed
+            let garbled = try JSONDecoder().decode(VersionView.self, from: JSONSerialization.data(withJSONObject: row))
+            let read = try #require(try await reader.vault.read([garbled], of: file).first)
+            #expect(read.listed == .unlisted && read.restoreAs == .resealed)
             do {
                 _ = try await reader.vault.restoreVersion(from, of: b.ref)
                 Issue.record("restored without knowing who wrote it")

@@ -1,5 +1,6 @@
 package com.hushos.app.data.families
 
+import com.hushos.app.data.ApiError
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.KeptShelf
@@ -22,9 +23,11 @@ import com.hushos.core.Listed
 import com.hushos.core.base64urlEncode
 import com.hushos.core.historyKeyId
 import com.hushos.core.randomBytes
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -110,6 +113,29 @@ class FamilyPastKeysTest {
         assertEquals(old.objectId, now.objectId)
         assertEquals(base64urlEncode(historyKeyId(server.keyOf(deep))) to server.node(deep).keyEpoch, past.names[now.id])
         assertEquals(1, server.restores.size)
+    }
+
+    /*
+     * While a tool saves the file, a member's move gives it another key at the same epoch, so the row that answers the save isn't the
+     * key's this phone has. Fails if a restore goes by that key: the version it makes would open for nobody.
+     */
+    @Test
+    fun aRestoreNeverGoesUnderAKeyTheRowDoesntHold() {
+        val old = server.node(deep).version!!.id
+        server.shelf = KeptShelf()
+        server.beforeAnswer = { _, path ->
+            if (path.endsWith("/complete")) {
+                server.beforeAnswer = null
+                server.movedBy(family.creator.id, deep, sub, Wrapped.Swapped(randomBytes(32u)))
+            }
+        }
+        phone.vault.uploadResult("saved".toByteArray(), "Packing.txt", "text/plain", sub, phone.file(), old, null)
+        val saved = server.node(deep).version!!.id
+        assertNotEquals(old, saved)
+        assertEquals(server.node(deep).keyEnvelope, phone.file().node.keyEnvelope)
+        val from = phone.vault.versions(phone.file()).single { it.id == old }
+        assertEquals("stale", assertThrows(ApiError::class.java) { phone.vault.restoreVersion(from, family.workspaceId, deep) }.code)
+        assertEquals(saved, server.node(deep).version!!.id)
     }
 
     /*
@@ -252,7 +278,8 @@ class FamilyPastKeysTest {
     /*
      * A key closed by somebody whose keys this phone wasn't told: the member list names them, and what the server says of who they are
      * has no keys. Nothing is written, restored, or asked for again until they are known; then their list is judged. Fails if they are
-     * taken for nobody, if the look runs again and again meanwhile, or if knowing them doesn't bring it back.
+     * taken for nobody, if the look runs again and again meanwhile, or if knowing them doesn't bring it back. Or if a list that
+     * can't be read waits for them too: no word of theirs makes it one.
      */
     @Test
     fun aKeyClosedBySomebodyNotKnownYetWaitsForThem() {
@@ -280,6 +307,8 @@ class FamilyPastKeysTest {
         val from = phone.vault.versions(phone.file()).single { it.id == old.id }
         assertThrows(TrustUnavailable::class.java) { phone.vault.restoreVersion(from, family.workspaceId, deep) }
         assertTrue(server.restores.isEmpty())
+        val garbled = from.copy(pastKey = JSONObject(from.pastKey!!).put("listed", "%").toString())
+        assertEquals(Listed.UNLISTED to Integrity.RESEALED, phone.vault.read(listOf(garbled), phone.file()).single().let { it.listed to it.restoreAs })
 
         server.extraRoutes = routes
         assertTrue(phone.sync.sync(family.summary) is FamilyState.Accepted)

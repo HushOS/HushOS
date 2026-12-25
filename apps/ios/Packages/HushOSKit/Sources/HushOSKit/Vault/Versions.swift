@@ -22,11 +22,12 @@ public struct PastKeyView: Codable, Sendable, Hashable {
     /* Its own epoch, which the version says. */
     public var ofEpoch: UInt64? = nil
 
-    /* What doesn't decode is what no honest server sends: the core says of such a version that nothing can be told. */
+    /* What doesn't decode is what no honest server sends: such a key opens nothing, and such a list is signed by nobody. */
     var wire: PastKey {
         func bytes(_ value: String) -> Data { (try? base64urlDecode(value: value)) ?? Data() }
-        return PastKey(keyId: bytes(keyId), keyEnvelope: keyEnvelope.map(bytes), keyEpoch: keyEpoch, ofEpoch: ofEpoch, listed: bytes(listed),
-                       signerId: signer.id.lowercased(), signerKeyVersion: signer.keyVersion, signature: bytes(signature))
+        let list = try? base64urlDecode(value: listed)
+        return PastKey(keyId: bytes(keyId), keyEnvelope: keyEnvelope.map(bytes), keyEpoch: keyEpoch, ofEpoch: ofEpoch, listed: list ?? Data(),
+                       signerId: signer.id.lowercased(), signerKeyVersion: signer.keyVersion, signature: list == nil ? Data() : bytes(signature))
     }
 }
 
