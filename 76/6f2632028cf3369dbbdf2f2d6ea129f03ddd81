@@ -1,0 +1,41 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_cac5325ba74fe9 2694,2713-2714
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_5ac9c2358bfff4 136-138,1383
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_ec7116dad1b49f 405-408,418-419,439,451-452,527,531,559,563-564,569-570
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ViewerFiles.kt
+  s_4677cab5ae2f49::t_acfd6a604da523 5,33-34,36-51
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/PickedNamesTest.kt
+  s_4677cab5ae2f49::t_a6c62e971e4ff0 1049-1052,1056
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyFoldersTest.kt
+  s_4677cab5ae2f49::t_7480b2c6cce99b 70-78
+apps/android/app/src/test/kotlin/com/hushos/app/ui/viewers/PreviewRowTest.kt
+  s_4677cab5ae2f49::t_8590b4147e2b93 59-79
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/PreviewRow.kt
+  s_82abef855267c3::t_d25965919685c0 60,188,190-193,195-213,228
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "766f2632028cf3369dbbdf2f2d6ea129f03ddd81",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_82abef855267c3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a1a08c1f2a8b7ab89",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
