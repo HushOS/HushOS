@@ -1005,6 +1005,28 @@ extension OnFakeDrive {
             }
         }
 
+        /*
+         * Only managers may share, and Sam takes managing from this account while its share sheet is open. The share is refused,
+         * the phone checks the family, and says that. Fails if Grace is looked up again first, which can move whom the phone
+         * trusts, for a share that may not be made.
+         */
+        @Test func aShareTheFamilyNoLongerAllowsLooksNobodyUpAgain() async throws {
+            let (m, grace) = try await Self.sharing()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .managers) } == .landed)
+            _ = try await Self.view(m)
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            let checked = try await m.phone.vault.checkGrantee(grace, for: file)
+            try m.server.creatorSetsRoles([m.me.lowercased(): []])
+            m.server.lock.withLock { m.server.manage.shareAnswer = (409, ["code": "stale", "message": "This changed since you last saw it."]) }
+            let before = m.server.lock.withLock { m.server.manage.lookups.count }
+            do {
+                _ = try await m.phone.vault.share(file, to: checked, role: "viewer")
+                Issue.record("shared")
+            } catch { #expect(error.localizedDescription == familySharingRefused) }
+            #expect(m.server.lock.withLock { m.server.manage.lookups.count } == before)
+        }
+
         /* The top folder is in no folder to list: its own listing brings its number. Fails if the row held stays, and Try again never goes. */
         @Test func aTopFolderSharedByAnotherMemberMeanwhileIsStillShared() async throws {
             let (m, grace) = try await Self.sharing()
@@ -1018,6 +1040,38 @@ extension OnFakeDrive {
             #expect(now != top.node.changeSeq)
             _ = try await m.phone.vault.share(top, with: grace, role: "viewer")
             #expect(m.server.lock.withLock { m.server.manage.grantsNamed } == [top.node.changeSeq, now])
+        }
+
+        /*
+         * Shared by somebody else once more between two pages of its own listing: the last page's number is the one held, and
+         * goes. Fails if the first page's stands for the folder.
+         */
+        private final class Pages: @unchecked Sendable { var seen = 0; var last: Int? }
+
+        @Test func aTopFolderSharedBetweenTwoPagesOfItsListingIsStillShared() async throws {
+            let (m, grace) = try await Self.sharing()
+            defer { m.phone.done() }
+            // A second one in it, for a second page.
+            _ = try await m.phone.vault.createFolder(in: m.family.rootId, name: "Trips")
+            _ = try await m.phone.vault.children(of: m.family.rootId)
+            let top = try #require(await m.phone.vault.item(m.family.rootId))
+            let pages = Pages()
+            let (server, root) = (m.server, m.family.rootId)
+            server.lock.withLock {
+                server.change(root) { _ in }
+                server.childrenPage = 1
+            }
+            await m.phone.vault.listingPage {
+                server.lock.withLock {
+                    pages.seen += 1
+                    if pages.seen == 1 { server.change(root) { _ in } }
+                    pages.last = server.tree[root]?.changeSeq
+                }
+            }
+            _ = try await m.phone.vault.share(top, with: grace, role: "viewer")
+            await m.phone.vault.listingPage(nil)
+            #expect(server.lock.withLock { pages.seen } == 2)
+            #expect(server.lock.withLock { server.manage.grantsNamed } == [top.node.changeSeq, pages.last])
         }
 
         /*

@@ -336,8 +336,11 @@ object ImageClean {
         }
     }
 
-    /* A share or link that wasn't made (`why`), and what became of its copy when there is something to say (`copy`). */
-    class NotShared(val why: Exception, val copy: String?) : Exception(why.message, why) {
+    /*
+     * A share or link that wasn't made (`why`), and what became of its copy when there is something to say (`copy`). `replaced`:
+     * the original, already replaced for it: another try goes to that, and never replaces it again.
+     */
+    class NotShared(val why: Exception, val copy: String?, val replaced: Cleaned? = null) : Exception(why.message, why) {
         val stopped: Boolean get() = why is kotlinx.coroutines.CancellationException
         /* The reason in words, then the copy's. */
         fun words(reason: String): String = listOfNotNull(reason, copy).joinToString(" ")
@@ -360,7 +363,7 @@ object ImageClean {
             throw made
         } catch (failure: Exception) {
             if (sent && cleaned.isCopy && !refused(failure)) throw ImageConvertRefused(unsureWords(cleaned.item.name))
-            throw NotShared(failure, cleaned.drop())
+            throw NotShared(failure, cleaned.drop(), cleaned.takeUnless { it.isCopy })
         }
     }
 
@@ -386,7 +389,7 @@ object ImageClean {
         return seen.getOrThrow()
     }
 
-    /* A definite refusal: the server answered, and made nothing. So is one whose next look failed before anything was sent again (`Vault.asShown`). */
+    /* A definite refusal: the server answered, and made nothing. So is one after which anything stopped or failed before the next request (`Vault.asShown`). */
     private fun refused(failure: Throwable): Boolean = failure.suppressed.any { it is com.hushos.app.data.drive.ApiError && refused(it) } || when (failure) {
         is com.hushos.app.data.drive.ApiError -> failure.status in 400..499 && failure.status != 408
         is com.hushos.app.data.drive.NotFound, is com.hushos.app.data.drive.NotAuthenticated, is com.hushos.app.data.drive.Refused -> true

@@ -162,6 +162,47 @@ extension OnFakeDrive {
             await #expect(throws: AccountChangedError.self) { _ = try await vault.trustGrantee(try contact("second"), follow: false) }
         }
 
+        /* The person's own act over keys no link leads to, and over an unanswered question. Fails if one decision asks for the same links again, or takes no answer for none. */
+        @Test func oneDecisionAsksForTheLinksOnce() async throws {
+            defer { done() }
+            let vault = try await known()
+            let third = try contact("third")
+            var asked = server.linksAsked
+            server.links[fixture.userId.lowercased()] = [try fixture.link("strangerUpgrade")]
+            await #expect(throws: AccountChangedError.self) { _ = try await vault.trustGrantee(third, follow: true) }
+            #expect(server.linksAsked == asked + 1)
+            // Her link came since: the next decision asks for itself, and finds it.
+            server.links[fixture.userId.lowercased()] = [try fixture.link("succession"), try fixture.link("upgrade")]
+            asked = server.linksAsked
+            #expect(try await vault.trustGrantee(third, follow: true).keyVersion == third.keyVersion)
+            #expect(server.linksAsked == asked + 1)
+        }
+
+        @Test func aDecisionWithNoAnswerAboutTheLinksIsNoVerdict() async throws {
+            defer { done() }
+            let vault = try await known()
+            let asked = server.linksAsked
+            server.linksAnswer = (503, ["message": "Try again."])
+            do {
+                _ = try await vault.trustGrantee(try contact("third"), follow: true)
+                Issue.record("sealed to keys no link leads to")
+            } catch { #expect(!(error is AccountChangedError)) }
+            #expect(server.linksAsked == asked + 1)
+        }
+
+        /* The same with "none" from a moment ago still kept. Fails if that stands for the answer this decision didn't get. */
+        @Test func noneFromAnEarlierDecisionIsNoAnswerToThisOne() async throws {
+            defer { done() }
+            let vault = try await known()
+            await #expect(throws: (any Error).self) { _ = try await vault.trustGrantee(try contact("third"), follow: false) }
+            #expect(await vault.upgradesAsked.count == 1)
+            server.linksAnswer = (503, ["message": "Try again."])
+            do {
+                _ = try await vault.trustGrantee(try contact("third"), follow: true)
+                Issue.record("sealed to keys no link leads to")
+            } catch { #expect(!(error is AccountChangedError)) }
+        }
+
         @Test func aReplacementAfterItWaitsForThePersonsActAndIsSaid() async throws {
             defer { done() }
             let vault = try await known()

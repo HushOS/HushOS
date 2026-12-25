@@ -9,6 +9,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -149,6 +150,24 @@ class FamilySharingTest {
         phone.vault.share(file, grace, "viewer")
         assertEquals(100L, server.sharesMade.single().getLong("keyEpoch"))
         assertEquals(listOf<Int?>(file.node.changeSeq, server.node(family.fileId).changeSeq - 1), server.grantsNamed.toList())
+    }
+
+    /*
+     * Sam lets only managers share, and Maya isn't one any more, while her share sheet is open. Her share is refused, her phone
+     * checks the family, and says that. Fails if Grace is looked up again first, which can move whom the phone trusts, for a
+     * share that may not be made.
+     */
+    @Test
+    fun aShareTheFamilyNoLongerAllowsLooksNobodyUpAgain() {
+        val (phone, grace) = mayShare()
+        val file = phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
+        val checked = phone.vault.checkGrantee(grace)
+        family.samKeepsSharingToManagers()
+        server.beforeShare = { 409 to JSONObject().put("code", "stale").put("message", "This changed since you last saw it.") }
+        fun lookups() = synchronized(server.requests) { server.requests.count { it.endsWith("/contacts/lookup") } }
+        val before = lookups()
+        assertEquals(SHARING_OFF, assertThrows(FamilyFailure::class.java) { phone.vault.share(file, checked, "viewer") }.message)
+        assertEquals(before, lookups())
     }
 
     /* The top folder is in no folder to list: its own listing brings its number. Fails if the row held stays, and Try again never goes. */
