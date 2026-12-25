@@ -51,6 +51,9 @@ export function createPictures({
     let retry: ReturnType<typeof setTimeout> | undefined;
     const listeners = new Map<string, Set<() => void>>();
     let wanted: Asked[] = [];
+    /* Only what this browser keeps is shown just now; what it was asked for and hasn't got. */
+    let onlyKept = false;
+    const away = new Set<string>();
     const asked = new Set<string>();
     let out = 0;
     /* Moved by a lock, and by a family's going for its own: what was on its way is shown to nobody. */
@@ -79,7 +82,8 @@ export function createPictures({
         }
     }
 
-    async function fetchFrom(workspaceId: string, nodes: Asked[]) {
+    /* `left`: told which were looked for here alone, and aren't. */
+    async function fetchFrom(workspaceId: string, nodes: Asked[], left: Set<string>) {
         const here = stillHere(workspaceId);
         const byVersion = new Map(nodes.map((node) => [node.currentVersion.id, node]));
         const open = async (node: Asked, url: string | Uint8Array, keep?: true) => {
@@ -107,6 +111,13 @@ export function createPictures({
             }),
         );
         if (!byVersion.size || !here()) return;
+        if (onlyKept) {
+            for (const versionId of byVersion.keys()) {
+                away.add(versionId);
+                left.add(versionId);
+            }
+            return;
+        }
         const write = await store.writing();
         if (!here()) return;
         const { urls } = await source.urls(workspaceId, [...byVersion.keys()]);
@@ -126,7 +137,7 @@ export function createPictures({
         clearTimeout(retry);
         while (out < BATCHES_OUT) {
             const missing = wanted.filter(
-                ({ currentVersion: { id } }) => !held.has(id) && !asked.has(id),
+                ({ currentVersion: { id } }) => !held.has(id) && !asked.has(id) && !away.has(id),
             );
             const wait = ({ currentVersion: { id } }: Asked) =>
                 Math.max(0, (failed.get(id)?.again ?? 0) - now());
@@ -140,14 +151,15 @@ export function createPictures({
             const began = session;
             for (const { currentVersion } of batch) asked.add(currentVersion.id);
             out++;
+            const left = new Set<string>();
             void Promise.allSettled(
-                [...spaces].map(([workspaceId, nodes]) => fetchFrom(workspaceId, nodes)),
+                [...spaces].map(([workspaceId, nodes]) => fetchFrom(workspaceId, nodes, left)),
             ).then(() => {
                 if (session !== began) return;
                 out--;
                 for (const { currentVersion } of batch) {
                     asked.delete(currentVersion.id);
-                    if (held.has(currentVersion.id)) {
+                    if (held.has(currentVersion.id) || left.has(currentVersion.id)) {
                         failed.delete(currentVersion.id);
                         continue;
                     }
@@ -161,8 +173,13 @@ export function createPictures({
     }
 
     return {
-        /* What is on screen now, the most wanted first; whatever else was asked for before is dropped. */
-        want(nodes: readonly DriveNode[]) {
+        /*
+         * What is on screen now, the most wanted first; whatever else was asked for before is dropped.
+         * `kept`: hundreds of small ones fly by, so nothing is fetched until the page rests.
+         */
+        want(nodes: readonly DriveNode[], { kept = false }: { kept?: boolean } = {}) {
+            onlyKept = kept;
+            if (!kept) away.clear();
             wanted = nodes.filter(
                 (node): node is Asked =>
                     node.currentVersion !== null && (node.content?.thumbnailBytes ?? 0) > 0,
@@ -193,6 +210,7 @@ export function createPictures({
                 out = 0;
                 asked.clear();
                 failed.clear();
+                away.clear();
                 wanted = [];
                 clearTimeout(retry);
             } else {

@@ -30,26 +30,36 @@ import {
     type Scroller,
 } from '@/components/drive/virtual-list';
 import { DateHandle, type DateHandleRef } from '@/components/photos/date-handle';
+import { usePinch } from '@/components/photos/pinch';
 import { PersonAvatar } from '@/components/shared/person-avatar';
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu';
 import { useIsMobile } from '@/hooks/use-mobile';
 import {
+    gripAt,
     hasHandle,
+    heldAt,
+    heldTile,
     layoutOf,
     lengthName,
+    MARKED,
     monthName,
+    nearestSize,
     photoName,
     photoNear,
     placeOf,
     shapeOf,
     shownBetween,
+    sizeUnder,
     stepFrom,
     type GridLayout,
+    type Grip,
+    type PhotoSize,
     type Step,
 } from '@/lib/photos/layout';
 import { pictures } from '@/lib/photos/photos';
 import { usePicture } from '@/lib/photos/pictures';
 import type { PhotoSelection } from '@/lib/photos/selecting';
+import { setPhotoSize, usePhotoSize } from '@/lib/photos/size';
 import type { Photo, Photos } from '@/lib/photos/timeline';
 
 /*
@@ -66,6 +76,9 @@ const KEYS: Record<string, Step> = {
 };
 /* How often what is on the screen is asked for while it scrolls: what a fast one passes never is. */
 const ASK_MS = 120;
+/* Let go of between two sizes, the photos go on to the nearer for so long. */
+const SETTLE_MS = 220;
+const stillMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /* What of the list the screen shows, in the list's own heights. */
 type Seen = { top: number; height: number };
@@ -75,6 +88,15 @@ function seenOf(list: HTMLElement, scroller: Scroller, rem: number): Seen {
         top: offsetOf(list, scroller) + cover,
         height: viewportHeight(scroller) - cover,
     };
+}
+
+/* How far the page can still be scrolled either way. */
+function roomOf(page: Scroller) {
+    const [above, whole] =
+        page instanceof Window
+            ? [page.scrollY, document.documentElement.scrollHeight]
+            : [page.scrollTop, page.scrollHeight];
+    return { above, below: Math.max(0, whole - viewportHeight(page) - above) };
 }
 
 /* The family a photo in Yours came into: this person's own phone put it there. */
@@ -107,10 +129,16 @@ export function PhotoGrid({
     const handle = useRef<DateHandleRef>(null);
     const phone = useIsMobile();
     const [{ width, rem }, setSize] = useState({ width: 0, rem: 16 });
+    const kept = usePhotoSize();
+    /* While fingers hold the photos, the size whose rows are drawn. */
+    const [pinched, setPinched] = useState<PhotoSize | null>(null);
+    const pinching = pinched !== null;
+    const size = pinched ?? kept;
     const layout = useMemo(
-        () => (width > 0 ? layoutOf(photos.months, shapeOf(width, { phone, rem })) : null),
-        [photos, width, rem, phone],
+        () => (width > 0 ? layoutOf(photos.months, shapeOf(width, { phone, rem, size })) : null),
+        [photos, width, rem, phone, size],
     );
+    const small = layout !== null && layout.tile < MARKED;
     const [view, setView] = useState<Seen>({ top: 0, height: 0 });
     /* The photo a menu is open on: one menu for them all, worked out for the one it opens on. */
     const [menuOn, setMenuOn] = useState<string | null>(null);
@@ -125,8 +153,14 @@ export function PhotoGrid({
      */
     const held = useRef<{ id: string; past: number; top: number } | null>(null);
     const latest = useRef({ photos, layout });
+    /* What fingers hold, how large its tile is under them, and where on the screen they are. */
+    const inner = useRef<HTMLDivElement>(null);
+    const pinch = useRef<{ grip: Grip; tile: number; x: number; y: number } | null>(null);
+    const settling = useRef(0);
     /* A finger or a button is down, and on which photo: the one a drag is over by now. */
     const pressed = useRef<{ id: string | null } | null>(null);
+    /* The page of small ones scrolls. */
+    const [moving, setMoving] = useState(false);
 
     useLayoutEffect(() => {
         const element = list.current!;
@@ -201,6 +235,30 @@ export function PhotoGrid({
         };
     }, [look]);
 
+    /*
+     * How the photos are drawn under the fingers: never away from the page's top or end, where it couldn't
+     * be scrolled to either.
+     */
+    const heldNow = useCallback(() => {
+        const { layout: laid } = latest.current;
+        if (!pinch.current || !laid) return { scale: 1, left: 0, top: 0 };
+        const { grip, x, y } = pinch.current;
+        const tile = stillMotion() ? laid.tile : pinch.current.tile;
+        const from = list.current!.getBoundingClientRect();
+        const { scale, left, top } = heldAt(laid, grip, tile, x - from.left, y - from.top);
+        const { above, below } = roomOf(scrollerOf(list.current!));
+        const lowest = laid.height * (1 - scale) - below;
+        return { scale, left, top: Math.min(above, Math.max(lowest, top)) };
+    }, []);
+    /* Draws them so, or at their own places. */
+    const hold = useCallback(() => {
+        const style = inner.current?.style;
+        if (!style) return;
+        const { scale, left, top } = heldNow();
+        style.transform = pinch.current ? `translate(${left}px, ${top}px) scale(${scale})` : '';
+        style.setProperty('--pinch', String(scale));
+    }, [heldNow]);
+
     // What is looked at stays where it is, whatever comes or goes above it. At the very top with nothing
     // begun nobody looks at one yet: the newest come in there.
     const busy = useRef(false);
@@ -212,6 +270,22 @@ export function PhotoGrid({
         latest.current = { photos, layout };
         if (!layout || !list.current) return;
         const scroller = scrollerOf(list.current);
+        if (pinch.current) {
+            // Another size's rows, or their own places again: what is held stays under the fingers.
+            const { tile, x, y } = pinch.current;
+            const moved = photos.indexOf(before.photos.idAt(pinch.current.grip.photo));
+            if (moved < 0)
+                pinch.current.grip.photo = Math.min(pinch.current.grip.photo, layout.count - 1);
+            else pinch.current.grip.photo = moved;
+            const { grip } = pinch.current;
+            const from = list.current.getBoundingClientRect();
+            const { top } = heldAt(layout, grip, layout.tile, x - from.left, y - from.top);
+            if (Math.abs(top) >= 1) scroller.scrollBy({ top: -top, behavior: 'instant' });
+            pinch.current = pinching ? { grip, tile, x, y } : null;
+            held.current = null;
+            hold();
+            return look(scroller);
+        }
         const at = held.current;
         const begun =
             busy.current ||
@@ -227,14 +301,78 @@ export function PhotoGrid({
             held.current = { ...at, top };
         }
         look(scroller);
-    }, [photos, layout, look]);
+    }, [photos, layout, pinching, look, hold]);
+
+    const sizeOf = useCallback(
+        (tile: number, still: boolean) =>
+            (still ? nearestSize : sizeUnder)(tile, width, { phone, rem }),
+        [width, phone, rem],
+    );
+    /* Its tile is this large now; where another size's rows are shown for it, those are drawn first. */
+    const spread = useCallback(
+        (tile: number, x: number, y: number, still: boolean) => {
+            pinch.current = { ...pinch.current!, tile, x, y };
+            setPinched(sizeOf(tile, still));
+            hold();
+        },
+        [sizeOf, hold],
+    );
+    const settle = useCallback(() => {
+        const { tile, x, y } = pinch.current!;
+        const next = nearestSize(tile, width, { phone, rem });
+        const done = () => {
+            setPhotoSize(next);
+            setPinched(null);
+        };
+        if (stillMotion()) return done();
+        const to = shapeOf(width, { phone, rem, size: next }).tile;
+        const began = performance.now();
+        const go = (now: number) => {
+            const part = Math.min(1, Math.max(0, (now - began) / SETTLE_MS));
+            const eased = 1 - (1 - part) ** 3;
+            spread(tile * (to / tile) ** eased, x, y, false);
+            settling.current = requestAnimationFrame(part < 1 ? go : done);
+        };
+        settling.current = requestAnimationFrame(go);
+    }, [width, phone, rem, spread]);
+    useEffect(() => () => cancelAnimationFrame(settling.current), []);
+    usePinch(list, {
+        onHold(x, y) {
+            const { photos: current, layout: laid } = latest.current;
+            if (!laid?.count || viewing) return false;
+            cancelAnimationFrame(settling.current);
+            const from = list.current!.getBoundingClientRect();
+            const { scale, left, top } = heldNow();
+            const grip = gripAt(laid, (x - from.left - left) / scale, (y - from.top - top) / scale);
+            pinch.current = { grip, tile: pinch.current?.tile ?? laid.tile, x, y };
+            if (current.count) setPinched((now) => now ?? kept);
+            return true;
+        },
+        onMove(x, y, by) {
+            const { tile } = pinch.current!;
+            spread(heldTile(tile * by, width, { phone, rem }), x, y, stillMotion());
+        },
+        onEnd: settle,
+    });
+    // Other rows in place of these come in over them.
+    useLayoutEffect(() => {
+        if (pinching && !stillMotion())
+            inner.current?.animate({ opacity: [0.4, 1] }, { duration: 180, easing: 'ease-out' });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [layout?.columns]);
 
     useEffect(() => {
         const element = list.current!;
         let scroller = scrollerOf(element);
         let frame = 0;
+        let rests: ReturnType<typeof setTimeout> | undefined;
         const moved = () => {
             handle.current?.moved();
+            if ((latest.current.layout?.tile ?? MARKED) < MARKED) {
+                setMoving(true);
+                clearTimeout(rests);
+                rests = setTimeout(() => setMoving(false), ASK_MS);
+            }
             cancelAnimationFrame(frame);
             frame = requestAnimationFrame(() => look(scroller));
         };
@@ -248,6 +386,8 @@ export function PhotoGrid({
         window.addEventListener('resize', follow, { passive: true });
         return () => {
             cancelAnimationFrame(frame);
+            clearTimeout(rests);
+            setMoving(false);
             scroller.removeEventListener('scroll', moved);
             window.removeEventListener('resize', follow);
         };
@@ -277,35 +417,48 @@ export function PhotoGrid({
         };
     }, [handles, look]);
 
-    // The photos on the screen, asked for ahead of everything else, and again as their rows open.
+    // The photos on the screen, asked for ahead of everything else, and again as their rows open. While
+    // fingers hold them, or hundreds of small ones fly by, only the pictures this browser keeps are shown.
+    const flying = pinching || (small && moving);
+    const askedAt = useRef(0);
     useEffect(() => {
         if (!layout) return;
         const ask = () => {
+            askedAt.current = performance.now();
             const top = view.top;
             const near = [
                 ...shownBetween(layout, top, top + view.height),
-                ...shownBetween(layout, top + view.height, top + view.height * 1.5),
-                ...shownBetween(layout, top - view.height / 2, top),
+                ...(flying
+                    ? []
+                    : [
+                          ...shownBetween(layout, top + view.height, top + view.height * 1.5),
+                          ...shownBetween(layout, top - view.height / 2, top),
+                      ]),
             ].flatMap(({ from, to }) => range(from, to));
             const once = [...new Set(near)];
             const items = once.map((photo) => photos.at(photo).id);
             for (const client of photos.clients) client.want({ items });
-            pictures.want(once.flatMap((photo) => photos.row(photo) ?? []));
+            pictures.want(
+                once.flatMap((photo) => photos.row(photo) ?? []),
+                { kept: flying },
+            );
         };
         let timer: ReturnType<typeof setTimeout> | undefined;
         const soon = () => {
             timer ??= setTimeout(() => {
                 timer = undefined;
                 ask();
-            }, ASK_MS);
+            }, wait);
         };
+        // What flies by is asked for as it does, at that pace; else once the page stands so long.
+        const wait = flying ? Math.max(0, askedAt.current + ASK_MS - performance.now()) : ASK_MS;
         soon();
         const stops = photos.clients.map((client) => client.subscribeCatalogue(soon));
         return () => {
             clearTimeout(timer);
             for (const stop of stops) stop();
         };
-    }, [photos, layout, view]);
+    }, [photos, layout, view, flying]);
     // The page left, nothing more is fetched for it.
     useEffect(() => () => pictures.want([]), []);
 
@@ -415,6 +568,7 @@ export function PhotoGrid({
             selection.setDragging(false);
             if (photos.indexOf(id) >= 0) focusOn(id);
         },
+        off: () => pinch.current !== null,
     });
 
     // As they are now, without a tile being drawn again for each.
@@ -457,64 +611,72 @@ export function PhotoGrid({
                 ref={list}
                 onContextMenuCapture={aim}
                 onTouchStartCapture={aim}
-                className="relative block shrink-0 select-none"
+                className={cn(
+                    'relative block shrink-0 touch-pan-y select-none',
+                    pinching && 'overflow-clip',
+                )}
                 style={{ height: layout?.height }}
             >
                 {layout && (
                     <>
-                        {shown.map(({ month }) => {
-                            const {
-                                top,
-                                year,
-                                month: number,
-                                first,
-                                count,
-                            } = layout.months[month]!;
-                            const name = monthName({ year, month: number });
-                            return (
-                                <div
-                                    key={`${year}-${number}`}
-                                    style={{ top, height: layout.heading }}
-                                    className="absolute inset-x-0 flex items-baseline-last gap-3 pb-2.5 max-md:px-5"
-                                >
-                                    <h2 className="self-end text-lg leading-tight font-bold tracking-[-0.01em]">
-                                        {name}
-                                    </h2>
-                                    {selection.selecting && (
-                                        <MonthCheck
-                                            name={name}
-                                            all={range(first, first + count).every((photo) =>
-                                                selection.chosen.has(photos.idAt(photo)),
-                                            )}
-                                            onChange={(on) =>
-                                                selection.setAll(on, first, first + count)
-                                            }
-                                        />
-                                    )}
-                                </div>
-                            );
-                        })}
-                        {drawn.map((photo) => {
-                            const said = photos.at(photo);
-                            return (
-                                <Tile
-                                    key={said.id}
-                                    {...tileOf(layout, photo, said)}
-                                    familyId={marks ? said.groupId : null}
-                                    familyName={
-                                        (said.groupId === family?.id && family?.name) ||
-                                        said.family ||
-                                        'Your family'
-                                    }
-                                    tabStop={photo === stop}
-                                    selecting={selection.selecting}
-                                    selected={selection.chosen.has(said.id)}
-                                    onPress={press}
-                                    onKey={onKey}
-                                />
-                            );
-                        })}
-                        {handles && <DateHandle ref={handle} layout={layout} onReach={reach} />}
+                        <div ref={inner} className="absolute inset-0 origin-top-left">
+                            {shown.map(({ month }) => {
+                                const {
+                                    top,
+                                    year,
+                                    month: number,
+                                    first,
+                                    count,
+                                } = layout.months[month]!;
+                                const name = monthName({ year, month: number });
+                                return (
+                                    <div
+                                        key={`${year}-${number}`}
+                                        style={{ top, height: layout.heading }}
+                                        className="absolute inset-x-0 flex origin-bottom-left scale-[calc(1/var(--pinch,1))] items-baseline-last gap-3 pb-2.5 max-md:px-5"
+                                    >
+                                        <h2 className="self-end text-lg leading-tight font-bold tracking-[-0.01em]">
+                                            {name}
+                                        </h2>
+                                        {selection.selecting && (
+                                            <MonthCheck
+                                                name={name}
+                                                all={range(first, first + count).every((photo) =>
+                                                    selection.chosen.has(photos.idAt(photo)),
+                                                )}
+                                                onChange={(on) =>
+                                                    selection.setAll(on, first, first + count)
+                                                }
+                                            />
+                                        )}
+                                    </div>
+                                );
+                            })}
+                            {drawn.map((photo) => {
+                                const said = photos.at(photo);
+                                return (
+                                    <Tile
+                                        key={said.id}
+                                        {...tileOf(layout, photo, said)}
+                                        small={small}
+                                        familyId={marks ? said.groupId : null}
+                                        familyName={
+                                            (said.groupId === family?.id && family?.name) ||
+                                            said.family ||
+                                            'Your family'
+                                        }
+                                        tabStop={photo === stop}
+                                        selecting={selection.selecting}
+                                        selected={selection.chosen.has(said.id)}
+                                        onPress={press}
+                                        onKey={onKey}
+                                    />
+                                );
+                            })}
+                        </div>
+                        {handles && !pinching && (
+                            <DateHandle ref={handle} layout={layout} onReach={reach} />
+                        )}
                     </>
                 )}
             </ContextMenuTrigger>
@@ -559,6 +721,7 @@ const Tile = memo(function Tile({
     top,
     left,
     side,
+    small,
     familyId,
     familyName,
     tabStop,
@@ -567,6 +730,8 @@ const Tile = memo(function Tile({
     onPress,
     onKey,
 }: ReturnType<typeof tileOf> & {
+    /* Too small to write on. */
+    small: boolean;
     /* Null for no mark. */
     familyId: string | null;
     familyName: string;
@@ -612,7 +777,7 @@ const Tile = memo(function Tile({
                         />
                     )
                 )}
-                {familyId && (
+                {familyId && !small && (
                     <PersonAvatar
                         name={familyName}
                         seed={familyId}
@@ -620,7 +785,7 @@ const Tile = memo(function Tile({
                         className="absolute bottom-1.5 left-1.5"
                     />
                 )}
-                {video && (length || pictured) && (
+                {video && !small && (length || pictured) && (
                     <span
                         aria-hidden="true"
                         className={cn(

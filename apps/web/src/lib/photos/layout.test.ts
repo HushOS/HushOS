@@ -1,17 +1,25 @@
 // @vitest-environment node
 import { describe, expect, test } from 'vitest';
 import {
+    gripAt,
     hasHandle,
+    heldAt,
+    heldTile,
+    largerThan,
     layoutOf,
     lengthName,
     monthAt,
     monthName,
     monthOf,
+    nearestSize,
     photoName,
     photoNear,
     placeOf,
     shapeOf,
     shownBetween,
+    SIZES,
+    sizeUnder,
+    smallerThan,
     stepFrom,
 } from './layout';
 
@@ -43,6 +51,22 @@ describe('where every photo stands', () => {
             const { columns, tile, gap } = shapeOf(width, { phone: false });
             expect(columns * tile + (columns - 1) * gap).toBeCloseTo(width);
         }
+    });
+
+    test('two, three, five or eight in a row on a phone, and more of the same size on a wider page', () => {
+        for (const width of [320, 390, 430])
+            expect(SIZES.map((size) => shapeOf(width, { phone: true, size }).columns)).toEqual([
+                2, 3, 5, 8,
+            ]);
+        expect(SIZES.map((size) => shapeOf(1052, { phone: false, size }).columns)).toEqual([
+            5, 8, 13, 19,
+        ]);
+        expect([largerThan(2), smallerThan(2), largerThan(8), smallerThan(8)]).toEqual([
+            undefined,
+            3,
+            5,
+            undefined,
+        ]);
     });
 
     test('no two photos overlap, and none stands on a heading', () => {
@@ -180,5 +204,65 @@ describe('the photo under a drag', () => {
         expect(photoNear(layout, 4_000, 60)).toBe(2);
         expect(photoNear(layout, 10, -500)).toBe(0);
         expect(photoNear(layout, 4_000, 90_000)).toBe(april!.first + april!.count - 1);
+    });
+});
+
+describe('held by two fingers', () => {
+    const page = { phone: true };
+    const width = 390;
+    const at = (size: (typeof SIZES)[number]) =>
+        layoutOf(months(5, 30, 61), shapeOf(width, { ...page, size }));
+
+    test('goes on to the size it is nearest to, as many times larger as the other is smaller', () => {
+        for (const size of SIZES) {
+            const { tile } = at(size);
+            expect(nearestSize(tile * 1.1, width, page)).toBe(size);
+            expect(nearestSize(tile / 1.1, width, page)).toBe(size);
+        }
+        // Between five and three the middle is 98.7, not the 101.8 halfway.
+        expect(nearestSize(100, width, page)).toBe(3);
+        expect(heldTile(1, width, page)).toBe(at(8).tile);
+        expect(heldTile(999, width, page)).toBe(at(2).tile);
+    });
+
+    test('between two sizes the rows reach over both sides, never short of one', () => {
+        for (let tile = at(8).tile; tile < at(2).tile; tile += 3) {
+            const layout = at(sizeUnder(tile, width, page));
+            expect(layout.tile).toBeLessThanOrEqual(tile + 0.01);
+            for (const x of [0, 137, width]) {
+                const { left, scale } = heldAt(layout, gripAt(layout, x, 300), tile, x, 300);
+                expect(left).toBeLessThanOrEqual(0);
+                expect(left + scale * width).toBeGreaterThanOrEqual(width - 0.01);
+            }
+        }
+        expect(sizeUnder(at(3).tile, width, page)).toBe(3);
+        expect(sizeUnder(at(3).tile - 1, width, page)).toBe(5);
+    });
+
+    test('what is held stays under the fingers, there and at another size', () => {
+        const [three, five] = [at(3), at(5)];
+        // In the middle of the seventh photo of the second month, its height on the page.
+        const { top, left } = placeOf(three, 11);
+        const grip = gripAt(three, left + three.tile * 0.25, top + three.tile * 0.75);
+        expect(grip.photo).toBe(11);
+        expect([grip.x, grip.y].map((part) => part.toFixed(2))).toEqual(['0.25', '0.75']);
+        for (const layout of [three, five]) {
+            const tile = layout.tile * 1.3;
+            const drawn = heldAt(layout, grip, tile, 200, 40);
+            const place = placeOf(layout, 11);
+            expect(drawn.top + drawn.scale * (place.top + layout.tile * 0.75)).toBeCloseTo(40);
+            const x = drawn.left + drawn.scale * (place.left + layout.tile * 0.25);
+            if (drawn.left < 0 && drawn.left > width * (1 - drawn.scale) + 0.01)
+                expect(x).toBeCloseTo(200);
+        }
+        // At a size's own places nothing is moved aside.
+        expect(heldAt(five, grip, five.tile, 200, 40).left).toBeCloseTo(0);
+    });
+
+    test('over a heading or past the end of a row the nearest photo is held, at its edge', () => {
+        const layout = at(3);
+        expect(gripAt(layout, 100, 1)).toMatchObject({ photo: 0, y: 0 });
+        const { top } = placeOf(layout, 4);
+        expect(gripAt(layout, width - 1, top + 5)).toMatchObject({ photo: 4, x: 1 });
     });
 });

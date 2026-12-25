@@ -11,6 +11,8 @@ import {
     ListChecksIcon,
     RotateCcwIcon,
     UsersIcon,
+    ZoomInIcon,
+    ZoomOutIcon,
 } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useDrive } from '@/components/drive/drive-shell';
@@ -29,6 +31,7 @@ import { toast } from '@/components/ui/toast';
 import {
     DropdownMenu,
     DropdownMenuContent,
+    DropdownMenuItem,
     DropdownMenuRadioGroup,
     DropdownMenuRadioItem,
     DropdownMenuTrigger,
@@ -40,6 +43,8 @@ import {
     useCataloguesVersion,
 } from '@/lib/drive/drive';
 import { capabilitiesQueryOptions, familiesQueryOptions } from '@/lib/families/families-shell';
+import { largerThan, smallerThan } from '@/lib/photos/layout';
+import { setPhotoSize, usePhotoSize } from '@/lib/photos/size';
 import { familiesSyncAllKey } from '@/lib/families/families-keys';
 import { useFamilyIndex } from '@/lib/families/family-index';
 import { useFamilyStanding } from '@/lib/families/your-family';
@@ -156,6 +161,7 @@ function Timeline() {
                     )
                 }
             >
+                {library.shows === 'photos' && <SizeMenu />}
                 {library.shows === 'photos' && upload}
             </PageHeader>
             {library.shows === 'photos' ? (
@@ -300,6 +306,34 @@ function usePhotoKeys(
     useHotkey('Backspace', trash, { enabled: idle });
     useHotkey('Delete', trash, { enabled: idle });
     return onMenu;
+}
+
+/* For one hand, a mouse and a screen reader: two fingers do the same (photo-grid.tsx). */
+function SizeMenu() {
+    const size = usePhotoSize();
+    const [larger, smaller] = [largerThan(size), smallerThan(size)];
+    return (
+        <DropdownMenu>
+            <DropdownMenuTrigger
+                render={<Button variant="ghost" size="icon" aria-label="Photo size" />}
+            >
+                <ZoomInIcon />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+                <DropdownMenuItem disabled={!larger} onClick={() => larger && setPhotoSize(larger)}>
+                    <ZoomInIcon />
+                    Larger photos
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                    disabled={!smaller}
+                    onClick={() => smaller && setPhotoSize(smaller)}
+                >
+                    <ZoomOutIcon />
+                    Smaller photos
+                </DropdownMenuItem>
+            </DropdownMenuContent>
+        </DropdownMenu>
+    );
 }
 
 function NotLoaded({ onRetry }: { onRetry: () => void }) {

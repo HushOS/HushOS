@@ -17,6 +17,8 @@ export type RangeDrag = {
     onEnd: (item: string) => void;
     /* Only a press on one of these begins one, where the space between items is the list's own. */
     checks?: string;
+    /* Two fingers hold the list: neither selects. */
+    off?: () => boolean;
 };
 
 /* How near the edge the list begins to scroll by itself, and how fast at the edge itself, a second. */
@@ -134,6 +136,8 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
         const onMove = (event: PointerEvent) => {
             if (!from || !isOurs(event)) return;
             if (!at) {
+                if (latest.current.off?.()) from = null;
+                if (!from) return;
                 if (Math.hypot(event.clientX - from.x, event.clientY - from.y) < STARTS_AT) return;
                 if (from.item === null) return;
                 dragged = true;

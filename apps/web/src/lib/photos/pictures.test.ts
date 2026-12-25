@@ -101,6 +101,20 @@ describe('the pictures of what is on screen', () => {
         expect(drawn).toHaveBeenCalledTimes(1);
     });
 
+    test('while hundreds fly by, what is kept is shown and nothing fetched; the rest as the page rests', async () => {
+        vi.useFakeTimers();
+        const { pictures, calls } = set({ kept: ['v1'] });
+        pictures.want(nodes(0, 3), { kept: true });
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(calls.opened).toEqual(['v1 here']);
+        expect(calls.urls).toEqual([]);
+        pictures.want(nodes(0, 3));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(calls.urls).toEqual([['v0', 'v2']]);
+        expect(pictures.get('v2')).not.toBeNull();
+        vi.useRealTimers();
+    });
+
     test('the page left, nothing more is fetched, and what failed isn’t tried again', async () => {
         vi.useFakeTimers();
         try {
