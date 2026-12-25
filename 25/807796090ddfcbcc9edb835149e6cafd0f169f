@@ -1,0 +1,47 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/ContactTrust.kt
+  s_4677cab5ae2f49::t_d9c9f059e76991 6,400-405
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_b959b6f7d2a675 119,3880-3882,3935-3937
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/LinksUi.kt
+  s_4677cab5ae2f49::t_c4acc64fc2a5ee 491-492,835-838
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySharingTest.kt
+  s_4677cab5ae2f49::t_04e385d7d36671 7,174-188
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_d36265dc29ef57 1783-1807
+apps/ios/App/Sharing/Sharing.swift
+  s_4677cab5ae2f49::t_a1cd572bde84fb 82,85,474,476,490,614,704-714,716,728,749,802-804,1191,1194
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/ImageClean.swift
+  s_4677cab5ae2f49::t_9be036ca764bb3 298-318,336,352-353,361-365,367-369,411,413,417,420,424-428
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Contacts.swift
+  s_4677cab5ae2f49::t_22fe3c160aa21e 461-473
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySharingTests.swift
+  s_26fc0c12e568b6::t_366f41a8e076ba 1006-1009
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/ImageCleanTests.swift
+  s_4677cab5ae2f49::t_83b603c10ace58 303-339
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/VersionGrantTests.swift
+  s_4677cab5ae2f49::t_9474973a51797c 96-103
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "25807796090ddfcbcc9edb835149e6cafd0f169f",
+  "prompts": {},
+  "sessions": {
+    "s_26fc0c12e568b6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "40a92259-898d-4371-aa18-f8c3daf85212",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
