@@ -4,17 +4,18 @@ import ImageIO
 
 /*
  * What the viewer (FileViewer) draws itself rather than handing to QuickLook. QuickLook draws in another process, where a
- * swipe never reaches the app, so a still image, a PDF, text and tables are drawn in the app and page with a swipe. An animated image
+ * swipe never reaches the app, so a still image, a video, a PDF, text and tables are drawn in the app and page with a swipe. An animated image
  * stays with QuickLook, which plays it.
  */
 public enum ViewerDrawing {
-    public enum Kind: Sendable, Equatable { case image, pdf, text }
+    public enum Kind: Sendable, Equatable { case image, video, pdf, text }
 
-    /* An image, a PDF, or text to read (TextReading) by its recorded type and name; nil for anything else (QuickLook). */
+    /* An image, a PDF, text to read (TextReading) or a video by its recorded type and name; nil for anything else (QuickLook). */
     public static func kind(name: String, mime: String?) -> Kind? {
         if ItemKind.file(name: name, mime: mime) == .image { return .image }
         if mime?.lowercased() == "application/pdf" || name.lowercased().hasSuffix(".pdf") { return .pdf }
-        return TextReading.takes(name: name, mime: mime) ? .text : nil
+        if TextReading.takes(name: name, mime: mime) { return .text }
+        return ItemKind.file(name: name, mime: mime) == .video ? .video : nil
     }
 
     /*
