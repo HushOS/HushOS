@@ -137,6 +137,15 @@ class ContactTrustTest {
         assertEquals(grace().encryptionPublicKey, com.hushos.core.base64urlEncode(vault.trustGrantee(grace(), follow = true).encryptionPublicKey))
     }
 
+    /* After Review the address has to be the account it was about. Fails if whoever has it now is added, and shared with next. */
+    @Test
+    fun anAddressThatIsAnotherAccountsAfterReviewAddsNobody() {
+        val said = assertThrows(ContactProblem::class.java) { vault.addContact(email, account = java.util.UUID.randomUUID().toString()) }
+        assertEquals(ContactProblem.otherAccount().message, said.message)
+        assertNull(guardEntry())
+        assertTrue(vault.addContact(email, account = server.grace.id.uppercase()) is Added.New)
+    }
+
     /*
      * #247 check, round 9: Grace is held first-seen at K1 (a guard entry beside it) and her words are shown from that
      * lookup. Before They match is saved, another device saves her at K2 (its Continue). They match writes nothing over

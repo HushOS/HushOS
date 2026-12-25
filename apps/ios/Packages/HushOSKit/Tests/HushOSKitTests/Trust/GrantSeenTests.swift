@@ -147,5 +147,25 @@ extension OnFakeDrive {
             await #expect(throws: DriveAPIError.self) { try await link(vault, shown) }
             #expect(granted.named.count == 2 && granted.made.isEmpty)
         }
+
+        /*
+         * The row this phone held stays when the new listing doesn't bring the item: it was moved elsewhere, or doesn't open any
+         * more (the top folder, by its own listing). Fails if that row stands for the item as it is now: the person would be
+         * looked up again, and it would go once more, over something nobody has seen.
+         */
+        @Test(arguments: ["moved", "damaged", "top"]) func anItemTheNewListingDoesntBringIsRefusedWithNobodyLookedUpAgain(_ how: String) async throws {
+            let server = try FakeDrive()
+            let (vault, file, _, _) = try await sheet(server)
+            let shown = how == "top" ? try #require(await vault.item(server.root)) : file
+            try server.locked { if how == "moved" { try server.movedElsewhere(server.g, to: server.a) } else { server.damage(shown.id) } }
+            let sends = HookLog<Bool>(), looks = HookLog<Bool>()
+            await #expect(throws: DriveAPIError.self) {
+                try await vault.asShown(shown, unexplained: { looks.add(true); return true }) { _ in
+                    sends.add(true)
+                    if sends.all.count == 1 { throw DriveAPIError.stale("This item changed.") }
+                }
+            }
+            #expect(sends.all.count == 1 && looks.all.isEmpty)
+        }
     }
 }

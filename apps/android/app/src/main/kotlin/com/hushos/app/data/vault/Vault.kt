@@ -231,7 +231,8 @@ const val UNREADABLE_NAME = "Unreadable item"
  * A folder as it lists here: the rows that opened, and the ones that didn't as they were served (Vault.list), which a screen
  * shows are there and nothing acts on: without a key or a name, their ids say only that.
  */
-data class Listed(val rows: List<Opened>, val unread: List<NodeView> = emptyList())
+data class Listed(val rows: List<Opened>, val unread: List<NodeView> = emptyList(), /* The folder itself as it was served, by `list`. */ val folder: NodeView? = null,
+    /* The change number each row was served with, where `served` was asked for: the row may be a newer one held. */ val numbers: Map<String, Int?> = emptyMap())
 
 /* With their envelopes read back in one go; one that couldn't be stays as it is. */
 internal fun List<Opened>.whole(): List<Opened> = map { it.node }.whole().zip(this) { node, item -> if (node == null || node === item.node) item else item.copy(node = node) }
@@ -1133,36 +1134,57 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * is minted, sent beside the link, and its digest put on the folder's list once the server took it.
      */
     fun createLink(item: Opened, password: String?, expiresAt: Instant?, expectedVersionId: String? = null, onSend: () -> Unit = {}): Pair<LinkView, String> = writing {
-        asShown(item) { now -> createLinkOnce(now, password, expiresAt, expectedVersionId, onSend) }
+        asShown(item, onSend) { now, going -> createLinkOnce(now, password, expiresAt, expectedVersionId, going) }
     }
 
     /*
      * A share or a link of `item` as it was shown. The server refuses one that names a row it has moved past (`changeSeq`).
-     * The item is then listed again, and sent again only while its name and contents are still the ones shown: someone else
-     * sharing it, or a key change, moves the number too. A refusal that listing it again doesn't explain is the answer, unless
-     * `unexplained` (never asked about an item that isn't as it was shown) finds what else to send, which counts as one of the
-     * three. A look that fails carries the refusal it follows (`addSuppressed`): nothing was granted (ImageClean.grant).
+     * The item is then listed again, and sent again only while it opens from that listing, never from the row held before (it
+     * may have left the folder since), with its name and contents still the ones shown: someone else sharing it, or a key
+     * change, moves the number too. A refusal that listing it again doesn't explain is the answer, unless `unexplained` (never
+     * asked about an item that isn't as it was shown) finds what else to send, which counts as one of the three. `send` calls
+     * what it is handed right before its request goes out, which calls `onSend`. Whatever stops or fails between a refusal and
+     * the next request carries that refusal (`addSuppressed`): nothing was granted (ImageClean.grant).
      */
-    private fun <T> asShown(item: Opened, unexplained: () -> Boolean = { false }, send: (Opened) -> T): T {
+    private fun <T> asShown(item: Opened, onSend: () -> Unit, unexplained: () -> Boolean = { false }, send: (Opened, going: () -> Unit) -> T): T {
         val ws = item.node.workspaceId
         var now = item
         var again = 3
+        var before: ApiError? = null
         while (true) {
-            try { return send(now) } catch (refused: ApiError) {
-                if (refused.status != 409 || refused.code != "stale" || again-- == 0) throw refused
+            var out = false
+            try { return send(now) { onSend(); out = true } } catch (failed: Exception) {
+                if (failed !is ApiError || failed.status != 409 || failed.code != "stale" || again-- == 0) {
+                    if (!out) before?.let { failed.addSuppressed(it) }
+                    throw failed
+                }
+                before = failed
                 now = try {
                     // A family folder's next key opens only once the family was checked again, as a move's retry has it.
                     familyOf(ws)?.let { group -> catchUpFamily(group) }
-                    list(item.node.parentId ?: item.id, ws, fresh = true)
-                    nodes.row(ws, item.id)?.takeIf { found ->
+                    listedNow(item)?.takeIf { found ->
                         found.name == item.name && found.node.currentVersion?.id == item.node.currentVersion?.id &&
                             (found.node.changeSeq != now.node.changeSeq || found.node.keyEpoch != now.node.keyEpoch || unexplained())
                     }
-                } catch (failed: Exception) {
-                    throw failed.apply { addSuppressed(refused) }
-                } ?: throw refused
+                } catch (look: Exception) {
+                    throw look.apply { addSuppressed(failed) }
+                } ?: throw failed
             }
         }
+    }
+
+    /*
+     * `item` as its folder lists it now (one in no folder: as its own listing has it), opened from that, and still the row held
+     * once every page is in, under the change number it was served with; null when it isn't there, doesn't open, or moved on
+     * meanwhile. An Undo puts the same records back under a newer number (`restoredRow`), which nothing listed here vouches for.
+     */
+    private fun listedNow(item: Opened): Opened? {
+        val ws = item.node.workspaceId
+        val listed = list(item.node.parentId ?: item.id, ws, fresh = true, served = true)
+        val inFolder = item.node.parentId != null
+        val served = if (inFolder) listed.rows.firstOrNull { it.id == item.id }?.node else listed.folder
+        val number = if (inFolder) listed.numbers[item.id] else listed.folder?.changeSeq
+        return nodes.row(ws, item.id)?.takeIf { held -> served != null && sameRecords(held.node, served) && held.node.changeSeq == number }
     }
 
     private val ownGrants = OwnGrants()
@@ -1561,12 +1583,14 @@ class Vault(internal val context: Context, val api: DriveApi) {
      */
     fun share(item: Opened, grantee: CheckedGrantee, role: String, expectedVersionId: String? = null, onSend: () -> Unit = {}): ShareResult = writing {
         var to = grantee
-        asShown(item, unexplained = {
+        asShown(item, onSend, unexplained = {
+            // As the family stands now: nobody is looked up for a share it no longer allows.
+            shareableAsFamily(item)
             val now = checked(to.contact.userId, to.contact.email)
             val moved = !now.keys.kemPublicKey.contentEquals(to.keys.kemPublicKey)
             to = CheckedGrantee(now.contact, now.keys, to.trustChanged || now.trustChanged)
             moved
-        }) { now -> shareOnce(now, to, role, expectedVersionId, onSend) }
+        }) { now, going -> shareOnce(now, to, role, expectedVersionId, going) }
     }
 
     private fun shareOnce(item: Opened, grantee: CheckedGrantee, role: String, expectedVersionId: String?, onSend: () -> Unit): ShareResult {
@@ -3070,6 +3094,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         var after: String? = null
         val children = ArrayList<Opened>()
         val unread = LinkedHashMap<String, NodeView>()
+        val numbers = HashMap<String, Int?>()
+        var folder: NodeView? = null
         do {
             val page = api.children(folderId, ws, after)
             // Rows are opened only in the workspace asked about; one claiming another is not this folder's.
@@ -3108,15 +3134,17 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 // the row left out here: it belongs to its new folder.
                 if (child.olderThan(row.node) && !row.node.parentId.equals(folderId, ignoreCase = true)) continue
                 rows.add(row)
+                if (served) numbers[child.id] = child.changeSeq
                 // A newer row kept over this older one keeps its own parent too (a move this listing doesn't know of).
                 if (!child.olderThan(row.node)) parents[child.id] = folderId
             }
+            folder = page.folder
             children.addAll(rows)
             onPage?.invoke(rows)
             after = page.nextCursor
         } while (after != null)
         saveIndex()
-        return Listed(children.sortedWith(com.hushos.app.data.drive.NameOrder.rows), unread.values.toList())
+        return Listed(children.sortedWith(com.hushos.app.data.drive.NameOrder.rows), unread.values.toList(), folder, numbers)
     }
 
     /* `list`'s rows that opened: for what acts on them or only needs the names there are. */
