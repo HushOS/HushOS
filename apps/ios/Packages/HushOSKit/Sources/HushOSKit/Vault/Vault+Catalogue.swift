@@ -782,7 +782,11 @@ extension Vault {
     @discardableResult
     public func sync() async throws -> Set<String>? {
         try standing()
-        guard mirror != nil else { return nil }
+        guard mirror != nil else {
+            // Nobody else pays then: a sync that wasn't answered is followed by nothing.
+            await payOwedPhotos()
+            return nil
+        }
         // Superseded here: given up, as cancelled, before anything is asked or built, what was drawn withdrawn first
         // (`refuseEndedSession`).
         if !copySession.stands { try refuseEndedSession() }

@@ -4567,11 +4567,22 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // Each send after the first is asked of the run again: one that stopped during a retry's pause sends nothing more (the
         // first send may have landed, so nothing is aborted blind either: UploadFinish throws such a refusal on).
         var sends = 0
+        // One got no answer: it may have landed, whatever a later one is told.
+        var unanswered = false
         var node = try {
             UploadFinish.complete({
                 if (sends++ > 0) onCompleting(begun.uploadId)
-                refusedHere { api.completeUpload(begun.uploadId, ws, etags, landingName?.sent) }
-            }, { neverLands(); abortReserved(begun.uploadId, ws) },
+                try {
+                    refusedHere { api.completeUpload(begun.uploadId, ws, etags, landingName?.sent) }
+                } catch (error: Exception) {
+                    if (UploadFinish.unknown(error)) unanswered = true
+                    throw error
+                }
+            }, {
+                val said = api.abortUpload(begun.uploadId, ws, afterTheEnd = true)
+                Reservations.aborted(context, begun.uploadId, said)
+                if (!unanswered || said == Reservations.Abort.RELEASED) neverLands()
+            },
                 // A queued job and a move have a row that says they are on their way: they wait a manager's pause out.
                 heldFor = if (job.isNotEmpty() || moved) UploadFinish.HELD_WAIT_MS else 0)
         } catch (refused: UploadFinish.RefusedHere) {

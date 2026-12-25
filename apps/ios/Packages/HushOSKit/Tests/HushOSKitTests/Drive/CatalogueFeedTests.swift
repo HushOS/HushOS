@@ -2717,9 +2717,8 @@ extension Vault {
         for id in opened.values(in: workspaceId).keys { opened[NodeRef(workspaceId: workspaceId, nodeId: id)] = nil }
     }
 
-    /* As if it had opened with the vault: nothing of a family read before is kept in memory. */
     func useMirror(_ mirror: Mirror, page: Int) {
-        (self.mirror, areaMemory) = (mirror, nil)
+        self.mirror = mirror
         feedPage = page
     }
 

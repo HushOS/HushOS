@@ -1286,7 +1286,7 @@ extension Vault {
     /* Completes on the server with every part's ETag; a replacement's metadata is sealed again with its new size and date. */
     private func complete(uploadId: String, workspaceId: String, nodeId: String, parentId: String, replacing given: Bool,
                           final: NodeMetadata, nodeKey known: (key: Data, epoch: UInt64)?, etags: [Int: String], landing: Landing?, keepName: Bool = false,
-                          name: LandingName? = nil, owedBefore: Set<String> = []) async throws -> Opened {
+                          name: LandingName? = nil, owedBefore: Set<String> = [], sent: DriveAPI.Dispatch? = nil) async throws -> Opened {
         // A tool's new version brings its name record along, or keeps the one there is: completed as a new file is, nothing to sign after.
         let replacing = given && !keepName
         // Built here, not passed in: a dictionary of Any made in this call can be handed to the API; a parameter could not.
@@ -1303,7 +1303,7 @@ extension Vault {
             familyName = (key, try await priorMetadata(of: item.node, family: true))
         }
         try await sendingIntoFamily(workspaceId)
-        let completed = try await api.completeUpload(uploadId: uploadId, workspaceId: workspaceId, parts: parts, name: name?.sent)
+        let completed = try await api.completeUpload(uploadId: uploadId, workspaceId: workspaceId, parts: parts, name: name?.sent, sent: sent)
         guard let node = completed.node else { throw DriveAPIError.server(500, "Upload completed without a node") }
         // The reply must name the item written, in its workspace (Android's checkWritten): another is never adopted under
         // this upload's key and name.
@@ -1498,17 +1498,21 @@ extension Vault {
             await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
             throw error
         }
+        // Whether the last completion went out, and whether one before it got no answer: that one may have landed.
+        var sent = DriveAPI.Dispatch(), unanswered = false
         do {
             // A move's completion is asked again when no answer came: the server may have deleted the source already, and a
             // repeated completion is answered with the node as it landed. Taken for a failure, the move would say it failed.
             var attempt = 0
             while true {
+                sent = DriveAPI.Dispatch()
                 do {
                     return try await complete(uploadId: begun.uploadId, workspaceId: begun.workspaceId, nodeId: begun.nodeId, parentId: begun.parentId,
                                               replacing: begun.replacing, final: begun.final, nodeKey: (begun.nodeKey, begun.keyEpoch), etags: etags, landing: begun.landing,
-                                              keepName: begun.keepName, name: begun.name, owedBefore: owedBefore)
+                                              keepName: begun.keepName, name: begun.name, owedBefore: owedBefore, sent: sent)
                 } catch DriveAPIError.transport(let why) {
                     attempt += 1
+                    if sent.went { unanswered = true }
                     guard moveOf != nil || settles, attempt < 4 else { throw DriveAPIError.transport(why) }
                     try await Task.sleep(for: .seconds(attempt))
                 }
@@ -1521,15 +1525,26 @@ extension Vault {
         } catch {
             // Refused because this person may no longer write there: what it reserved is the folder owner's room, let go now
             // rather than when it expires. Not a family manager's pause (`held`): nothing ended.
-            switch error {
-            case DriveAPIError.forbidden, DriveAPIError.notFound, DriveAPIError.trashed, DriveAPIError.rotating, DriveAPIError.stale, DriveAPIError.conflicted: neverLands()
-            default: break
+            // Its note goes where it can't land: refused by the server, or here before it went. Past one without an answer only
+            // where the server says that it let go of the upload: what is refused then may be here already.
+            if begun.owedPhoto != nil {
+                let refused = Self.refusesUpload(error) || !sent.went
+                if !unanswered { if refused { neverLands() } } else if refused, await api.abortUploadFate(uploadId: begun.uploadId, workspaceId: begun.workspaceId) == .aborted { neverLands() }
             }
             switch error {
             case DriveAPIError.forbidden, DriveAPIError.notFound: await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
             default: break
             }
             throw error
+        }
+    }
+
+    /* The server's own no to a completion, which made no version of it. Never a family manager's pause: nothing ended, and it may land after. */
+    private static func refusesUpload(_ error: any Error) -> Bool {
+        switch error {
+        case DriveAPIError.forbidden, DriveAPIError.notFound, DriveAPIError.trashed, DriveAPIError.rotating, DriveAPIError.stale, DriveAPIError.conflicted: true
+        case DriveAPIError.server(let status, _): (400 ..< 500).contains(status) && ![403, 408, 429].contains(status)
+        default: error is AmendRefused
         }
     }
 

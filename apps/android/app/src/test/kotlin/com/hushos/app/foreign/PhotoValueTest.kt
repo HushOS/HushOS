@@ -14,6 +14,7 @@ import com.hushos.app.data.transfers.SaveRuns
 import com.hushos.app.data.transfers.SaveUnchecked
 import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.vault.OwedPhoto
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.ownPhoto
@@ -296,6 +297,43 @@ class PhotoValueTest {
         vault.payOwedPhotos()
         assertEquals(hash(first + ByteArray(1)), said(g)?.fingerprint)
         assertEquals(item.id, g)
+    }
+
+    /*
+     * A completion without an answer, and the next one is refused. Where the first made the version, its record is still to
+     * come. Fails if its note is taken for one of a save that never lands, or is left behind where the upload was let go of.
+     */
+    @Test
+    fun aRefusalAfterAnAnswerThatNeverCameDropsNoNoteThatCounts() {
+        val item = vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
+        vault = withoutTrust()
+        val turned = photo.readBytes() + ByteArray(1)
+        val pause = Resumable.pause
+        Resumable.pause = {}
+        try {
+            for (landed in listOf(false, true)) {
+                var sent = 0
+                server.extraRoutes = { _, segments, _, _ ->
+                    if (segments.last() != "complete" || ++sent == 1 && landed) null
+                    else if (sent == 1) 503 to JSONObject().put("message", "Down.")
+                    else 403 to JSONObject().put("code", "forbidden").put("message", "You can only view this.")
+                }
+                server.dropReply = { _, path -> landed && sent == 1 && path.endsWith("/complete") }
+                assertTrue(runCatching { save(vault.resolve(g), turned) }.isFailure)
+                assertEquals(2, sent)
+                server.extraRoutes = null
+                server.dropReply = null
+                assertEquals("$landed", if (landed) 1 else 0, vault.owedPhotos.all().size)
+                assertEquals("$landed", landed, server.node(g).version!!.id != item.node.currentVersion!!.id)
+            }
+        } finally {
+            Resumable.pause = pause
+        }
+        server.failSettingsReads = false
+        // The next listing says that it landed.
+        vault.list(server.root, server.workspace, fresh = true)
+        vault.payOwedPhotos()
+        assertEquals(hash(turned), said(g)?.fingerprint)
     }
 
     /*

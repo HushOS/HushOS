@@ -394,13 +394,11 @@ extension Vault {
         }
     }
 
-    /*
-     * The mirror the family folders are kept in; with none on this phone (its disk refused it) as the first of them was read, one
-     * in memory for the run. That stays theirs when the disk's opens after all: what is read so far is read from there.
-     */
+    /* The mirror the family folders are kept in; with none on this phone (its disk refused it), one in memory for the run. */
     func areaMirror() -> Mirror? {
-        if areaMemory == nil, mirror == nil { areaMemory = Mirror(path: ":memory:") }
-        return areaMemory ?? mirror
+        if let mirror { return mirror }
+        if areaMemory == nil { areaMemory = Mirror(path: ":memory:") }
+        return areaMemory
     }
 
     private func takeAreaTurn(_ workspaceId: String) async {

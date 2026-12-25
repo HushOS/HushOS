@@ -133,14 +133,23 @@ extension Vault {
     // MARK: Owed
 
     private var owedPhotosKey: String { "photo-owed:\(session.userId)" }
-    func owedPhotos() -> [OwedPhoto] { OwedPhoto.read(mirror?.document(owedPhotosKey)) }
+    /*
+     * Where the notes are: the mirror. One that didn't open as this vault was made is opened again for them alone, at each use
+     * until it does: the drive's tree and the families' folders go on without it until the next launch.
+     */
+    private func owedMirror() -> Mirror? {
+        if let mirror { return mirror }
+        if owedNotes == nil { owedNotes = mirrorOnDisk?() }
+        return owedNotes
+    }
+    func owedPhotos() -> [OwedPhoto] { OwedPhoto.read(owedMirror()?.document(owedPhotosKey)) }
     func owedPhotos(to file: NodeRef) -> [OwedPhoto] { owedPhotos().filter { $0.ref == file } }
     /*
      * Read and written in one step: the app and its extensions each note here. Throws where the disk
-     * didn't take it. A mirror that didn't open as this vault was made is opened for it, and kept: the syncs that pay what is owed need it too. */
+     * didn't take it: without the note nobody would hear of what is owed.
+     */
     func change(owedPhotos change: ([OwedPhoto]) -> [OwedPhoto]) throws {
-        if mirror == nil { mirror = mirrorOnDisk?() }
-        guard let mirror else { throw Mirror.PhotosUnkept() }
+        guard let mirror = owedMirror() else { throw Mirror.PhotosUnkept() }
         try mirror.changeDocument(owedPhotosKey, gate: copyGate(familyWorkspace: nil)) { kept in
             let old = OwedPhoto.read(kept)
             let new = change(old)
