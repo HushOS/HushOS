@@ -513,7 +513,7 @@ extension OnFakeDrive {
      * server that answers it and its abort (with a 404, a 400, or a 200 for the abort), or a no while the abort says that it
      * landed or is finishing. Fails if the note is dropped then, or later because the row here is still the one from before.
      */
-    @Test(arguments: ["no answer", "404 409", "404 404", "404 200", "400 404", "no 409", "no finishing"]) func aSaveThatLandedUnheardIsStillPaid(answer: String) async throws {
+    @Test(arguments: ["no answer", "404 409", "404 404", "404 200", "400 404", "400 no", "no 409", "no 404", "no finishing"]) func aSaveThatLandedUnheardIsStillPaid(answer: String) async throws {
         let (server, vault, photo) = try await keeping()
         let url = try #require(await vault.mirrorFile)
         await vault.mirrorDidNotOpen { Mirror(url: url) }
@@ -522,12 +522,13 @@ extension OnFakeDrive {
         server.intercept = { method, path, body in
             if path.last == "abort" {
                 if answer == "no finishing" { return (409, ["code": "conflict", "message": "This upload is finishing.", "data": ["upload": "completing"]]) }
+                if answer.hasSuffix("no") { return (403, ["code": "forbidden", "message": "You can only view this."]) }
                 return answer.hasSuffix("409") ? nil : (answer.hasSuffix("200") ? 200 : 404, [String: Any]())
             }
             guard path.last == "complete" else { return nil }
             #expect(try server.answerLater(method, parts: path, body: JSONSerialization.data(withJSONObject: body)).0 == 200)
             if answer == "no answer" { throw URLError(.networkConnectionLost) }
-            return answer.hasPrefix("no ") ? (403, ["code": "forbidden", "message": "You can only view this."]) : (answer.hasPrefix("400") ? 400 : 404, [String: Any]())
+            return answer.hasPrefix("no ") ? (403, ["code": "forbidden", "message": "You can only view this."]) : (answer.hasPrefix("400") ? 400 : 404, ["code": "BadRequest", "message": "Bad request."])
         }
         await #expect(throws: DriveAPIError.self) {
             _ = try await vault.uploadResult(turned, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, startedFrom: photo.node.currentVersion?.id, signing: (.own, .own))
@@ -550,10 +551,10 @@ extension OnFakeDrive {
     }
 
     /*
-     * A save the server refuses, its note written. Fails if the upload is let go of more than once, or if a save run isn't told
-     * that nobody knows whether it was. The note goes with the server's word, also where this person may no longer ask.
+     * A save the server refuses, its note written. Fails if the server is asked again after it let go of the upload, or if a save
+     * run isn't told that nobody knows whether it did. The note goes with the server's word, also where this person may no longer ask.
      */
-    @Test(arguments: [200, 403, 503]) func aRefusedSaveLetsGoOfItsUploadOnce(abort: Int) async throws {
+    @Test(arguments: [200, 403, 503]) func aRefusedSaveLetsGoOfItsUpload(abort: Int) async throws {
         let (server, vault, photo) = try await keeping()
         await vault.forgetSigners()
         nonisolated(unsafe) var aborts = 0
@@ -571,7 +572,7 @@ extension OnFakeDrive {
         } catch let rekeyed as SaveRekeyed {
             #expect((rekeyed.unreleased == nil) == (abort != 503))
         }
-        #expect(aborts == 1)
+        #expect(aborts == (abort == 200 ? 1 : 2))
         #expect(await vault.owedPhotos().isEmpty == (abort != 503))
     }
 

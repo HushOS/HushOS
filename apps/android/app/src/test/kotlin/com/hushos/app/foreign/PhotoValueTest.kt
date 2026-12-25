@@ -351,7 +351,8 @@ class PhotoValueTest {
         val finishing = 409 to JSONObject().put("code", "conflict").put("message", "This upload is finishing.").put("data", JSONObject().put("upload", "completing"))
         val no = 403 to JSONObject().put("code", "forbidden").put("message", "You can only view this.")
         for ((name, complete, abort) in listOf(Triple("landed", page, null), Triple("pages", page, page), Triple("a 200", page, 200 to JSONObject()),
-            Triple("a 400", 400 to JSONObject(), page), Triple("a no", no, null), Triple("finishing", no, finishing))) {
+            Triple("a 400", 400 to JSONObject().put("code", "BadRequest").put("message", "Bad request."), no),
+            Triple("a no", no, null), Triple("a no and a page", no, page), Triple("a no and a bare 403", no, 403 to JSONObject()), Triple("finishing", no, finishing))) {
             val before = server.node(g).version!!.id
             server.falseReply = { _, path -> if (path.endsWith("/complete")) complete else if (path.endsWith("/abort")) abort else null }
             assertTrue(name, runCatching { save(vault.resolve(g), turned) }.isFailure)

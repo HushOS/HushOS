@@ -96,12 +96,6 @@ final class TrashTimes: @unchecked Sendable {
 final class BegunBox: @unchecked Sendable {
     private let lock = NSLock()
     private var held: Vault.BegunIds?
-    /* What the abort said, where the upload asked for one itself. */
-    private var said: DriveAPI.AbortFate?
-    var fate: DriveAPI.AbortFate? {
-        get { lock.withLock { said } }
-        set { lock.withLock { said = newValue } }
-    }
     var ids: Vault.BegunIds? {
         get { lock.withLock { held } }
         set { lock.withLock { held = newValue } }

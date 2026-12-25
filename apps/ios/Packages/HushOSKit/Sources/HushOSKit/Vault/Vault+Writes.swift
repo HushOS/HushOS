@@ -1399,22 +1399,19 @@ extension Vault {
         public var versionId: String? = nil
     }
 
-    /*
-     * `settles`: a completion no answer came to is asked again, as a move's is: the server answers it with the file as it landed.
-     * `onAborted`: what the server said where this let go of the upload and read the answer, so nobody asks again.
-     */
+    /* `settles`: a completion no answer came to is asked again, as a move's is: the server answers it with the file as it landed. */
     func upload(
         source: PlainSource, name: String, mime: String?, in parentId: String, replacing: Opened?,
         thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String], copied: PhotoSaid? = nil, half: PhotoHalf? = nil,
         moveOf: MoveSource?, expected: String?? = nil, keepName: Bool = false, onBegun: @Sendable (BegunIds) throws -> Void = { _ in },
         ready: LivePhoto.Ready? = nil, onCompleting: @Sendable (String) throws -> Void = { _ in }, progress: @Sendable (Double) -> Void, held: NodeRef? = nil,
-        editSession: EditSessionSave? = nil, settles: Bool = false, onAborted: @Sendable (DriveAPI.AbortFate) -> Void = { _ in }
+        editSession: EditSessionSave? = nil, settles: Bool = false
     ) async throws -> Opened {
         return try await writing {
             func send(saying photo: PhotoSaid) async throws -> Opened {
                 try await uploadOnce(source: source, photo: photo.as(half), name: name, mime: mime, in: parentId, replacing: replacing, thumbnail: thumbnail, signing: signing,
                                      attributes: attributes, moveOf: moveOf, expected: expected, keepName: keepName, onBegun: onBegun, ready: ready, onCompleting: onCompleting,
-                                     progress: progress, held: held, editSession: editSession, settles: settles, onAborted: onAborted)
+                                     progress: progress, held: held, editSession: editSession, settles: settles)
             }
             let photo = try await photoRead(of: source, name: name, mime: mime, copied: copied)
             do { return try await send(saying: photo) } catch is SourceChanged {
@@ -1428,7 +1425,7 @@ extension Vault {
         thumbnail: Data?, signing: (metadata: Signing, version: Signing), attributes: [String: String],
         moveOf: MoveSource?, expected: String??, keepName: Bool, onBegun: @Sendable (BegunIds) throws -> Void, ready: LivePhoto.Ready?,
         onCompleting: @Sendable (String) throws -> Void, progress: @Sendable (Double) -> Void, held: NodeRef?,
-        editSession: EditSessionSave?, settles: Bool, onAborted: @Sendable (DriveAPI.AbortFate) -> Void
+        editSession: EditSessionSave?, settles: Bool
     ) async throws -> Opened {
         let begun = try await begin(source: source, photo: photo, name: name, mime: mime, parentId: parentId, replacing: replacing,
                                     thumbnailBytes: UInt32(thumbnail?.count ?? 0), signing: signing, attributes: attributes, moveOf: moveOf,
@@ -1531,13 +1528,10 @@ extension Vault {
             // Its note goes only where it can't land: nothing went out, the server says that it let go of the upload, or the server
             // itself refused each one and has no such upload. One that landed, is finishing or can't be asked about keeps it.
             if sent.went, !sent.refused { inDoubt = true }
-            let refused = switch error { case DriveAPIError.forbidden, DriveAPIError.notFound: true; default: false }
-            if begun.owedPhoto != nil, !sent.went || Self.refusesUpload(error) {
+            let ended = switch error { case DriveAPIError.forbidden, DriveAPIError.notFound: true; default: false }
+            if ended || begun.owedPhoto != nil && (!sent.went || Self.refusesUpload(error)) {
                 let fate = await api.abortUploadFate(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
                 if fate == .aborted || (!inDoubt && (!sent.went || fate == .gone || fate == .denied)) { neverLands() }
-                onAborted(fate)
-            } else if refused {
-                await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
             }
             throw error
         }
@@ -1602,7 +1596,7 @@ extension Vault {
                                     thumbnail: thumbnail, signing: signing, attributes: attributes, moveOf: nil,
                                     expected: replacing == nil ? nil : .some(startedFrom), keepName: true,
                                     onBegun: { ids in begun.ids = ids; try onBegun(ids) }, onCompleting: onCompleting, progress: progress,
-                                    held: held, editSession: replacing == nil ? nil : editSession, onAborted: { begun.fate = $0 })
+                                    held: held, editSession: replacing == nil ? nil : editSession)
         } catch let landed as UploadLanded {
             // Completed on the server, though this process can't file its row now: a save that landed, answered with the
             // node the completion named and the record it was sealed with (Android's result path), never a failure that
@@ -1621,9 +1615,8 @@ extension Vault {
             // didn't confirm released is named back (`unreleased`), and the run keeps its id until one does.
             var unreleased: String?
             if let ids = begun.ids {
-                var fate = begun.fate
-                if fate == nil { fate = await api.abortUploadFate(uploadId: ids.uploadId, workspaceId: ids.workspaceId) }
-                if fate?.unsettled == true { unreleased = ids.uploadId }
+                let fate = await api.abortUploadFate(uploadId: ids.uploadId, workspaceId: ids.workspaceId)
+                if fate.unsettled { unreleased = ids.uploadId }
             }
             // A new file refused only because a key change reached its folder while it went up: sealed afresh.
             guard let replacing else { throw SaveRekeyed(unreleased: unreleased) }

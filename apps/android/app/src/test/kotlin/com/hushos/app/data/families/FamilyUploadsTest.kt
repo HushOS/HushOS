@@ -562,7 +562,7 @@ class FamilyUploadsTest {
         val inner = server.extraRoutes!!
         var status = 404
         server.extraRoutes = { method, segments, query, body ->
-            if (method == "POST" && segments.lastOrNull() == "abort") status to org.json.JSONObject().put("message", "This upload no longer exists.")
+            if (method == "POST" && segments.lastOrNull() == "abort") status to org.json.JSONObject().put("code", if (status == 403) "forbidden" else "not-found").put("message", "This upload no longer exists.")
             else inner(method, segments, query, body)
         }
         val reserved = begins()

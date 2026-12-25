@@ -314,7 +314,7 @@ extension Vault {
     @discardableResult
     func dropBackup(_ upload: BackupUpload) async -> Bool {
         if isFamilyWorkspace(upload.space) { areaLedger.forgetNodeKey(workspaceId: upload.space, nodeId: upload.nodeId) }
-        return await Task { [api] in !(await api.abortUploadFate(uploadId: upload.id, workspaceId: upload.space, certain: true)).unsettled }.value
+        return await Task { [api] in !(await api.abortUploadFate(uploadId: upload.id, workspaceId: upload.space)).unsettled }.value
     }
 
     /*

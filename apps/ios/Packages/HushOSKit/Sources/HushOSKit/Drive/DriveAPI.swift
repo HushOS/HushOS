@@ -277,10 +277,18 @@ public final class DriveAPI: Sendable {
         return code == "not-found" || (code == "forbidden" && status != 404)
     }
 
-    /* The same of any status: the server's refusals each come with a code and its words. */
+    /*
+     * The same of any status: the server's refusals each come with a code of its own and its words (packages/drive/src/protocol.ts).
+     * One added since isn't known here, and counts as somebody else's: nothing is given up on it.
+     */
     private static func isItsOwn(_ status: Int, _ body: [String: Any]?) -> Bool {
-        [403, 404, 410, 501].contains(status) ? isOwnRefusal(status, body) : body?["code"] is String && body?["message"] is String
+        if [403, 404, 410, 501].contains(status) { return isOwnRefusal(status, body) }
+        return (400 ..< 500).contains(status) && body?["message"] is String && (body?["code"] as? String).map(refusals.contains) == true
     }
+    private static let refusals: Set = [
+        "conflict", "stale", "parent-trashed", "trashed", "over-quota", "too-large", "unsupported", "invalid", "expired", "rotating",
+        "frozen", "key-changed", "bad-signature", "family-sharing", "policy", "audience-changed",
+    ]
 
     /* A 426's body: whether the app is too old for the server altogether (AppUpdate). Over with the session, which then says nothing. */
     func heardTooOld(_ body: Data) async { await AppUpdate.heard(body, session.origin, asking: answer) }
@@ -701,8 +709,17 @@ public final class DriveAPI: Sendable {
     }
 
     public func abortUpload(uploadId: String, workspaceId: String) async {
-        // Best effort: the server aborts on receipt; the reply is read as what it is, never as a completion.
-        _ = try? await perform(try mutation("/uploads/\(uploadId)/abort", body: ["workspaceId": workspaceId]), as: UploadAborted.self)
+        // Best effort: the server aborts on receipt.
+        _ = await abortUploadFate(uploadId: uploadId, workspaceId: workspaceId)
+    }
+
+    /* The uploads the server said it let go of. That is final, and it may not say so twice: once this person's access is over it refuses. */
+    private let aborted = Aborted()
+    private final class Aborted: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: Set<String> = []
+        func add(_ id: String) { lock.withLock { _ = ids.insert(id) } }
+        func has(_ id: String) -> Bool { lock.withLock { ids.contains(id) } }
     }
 
     /*
@@ -733,14 +750,17 @@ public final class DriveAPI: Sendable {
     static let abortFinishing = "This upload is finishing and cannot be cancelled."
     static let abortFinished = "This upload already finished."
 
-    /* `certain`: only the server's own no is one, not that of a page in front of it. */
-    public func abortUploadFate(uploadId: String, workspaceId: String, certain: Bool = false) async -> AbortFate {
+    /* Only in the server's own words, never those of a page in front of it. */
+    public func abortUploadFate(uploadId: String, workspaceId: String) async -> AbortFate {
+        if aborted.has(uploadId) { return .aborted }
         guard let request = try? mutation("/uploads/\(uploadId)/abort", body: ["workspaceId": workspaceId]),
               let (status, data) = try? await send(request) else { return .unknown }
-        if certain, status == 403 || status == 404, !Self.isOwnRefusal(status, try? JSONSerialization.jsonObject(with: data) as? [String: Any]) { return .unknown }
+        if status == 403 || status == 404, !Self.isOwnRefusal(status, try? JSONSerialization.jsonObject(with: data) as? [String: Any]) { return .unknown }
         switch status {
-        // Only in the server's own words: a sign-in page in front of it answers 200 too.
-        case 200 ..< 300: return (try? JSONDecoder().decode(UploadAborted.self, from: data))?.aborted == true ? .aborted : .unknown
+        case 200 ..< 300:
+            guard (try? JSONDecoder().decode(UploadAborted.self, from: data))?.aborted == true else { return .unknown }
+            aborted.add(uploadId)
+            return .aborted
         case 404: return .gone
         // A session the server no longer knows says nothing of the upload: no answer, asked again.
         case 401: return .unknown
