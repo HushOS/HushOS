@@ -12,8 +12,10 @@ struct PhotosView: View {
     @State private var viewing: Opened?
     /* The photos on either side of the one that is open. */
     @State private var among: [Opened] = []
-    /* The photo on its way down. Another one tapped meanwhile opens in its place. */
-    @State private var opening: String?
+    /* The photo tapped last: one tapped before it opens nothing any more. */
+    @State private var tapped: String?
+    /* Those this page is opening: each once, however often it is tapped. */
+    @State private var opening: Set<String> = []
     @State private var showingPhotos = false
     @State private var showingImporter = false
     /* The viewer goes to the next photos either way; it is given no more of them at a time. */
@@ -79,13 +81,13 @@ struct PhotosView: View {
             .accessibilityLabel("Upload photos").disabled(store.rootId == nil)
     }
 
-    /* Opened as the tree has it now, never on the index's word; and once, however often it is tapped. */
+    /* Opened as the tree has it now, never on the index's word. */
     private func open(_ at: Int, _ now: PhotosNow) {
-        guard viewing == nil, let photo = now.timeline.photos(first: UInt32(at), count: 1).first, opening != photo.id else { return }
-        opening = photo.id
+        guard viewing == nil, let photo = now.timeline.photos(first: UInt32(at), count: 1).first else { return }
+        tapped = photo.id
+        guard opening.insert(photo.id).inserted else { return }
         Task {
-            var ends = true
-            defer { if ends, opening == photo.id { opening = nil } }
+            defer { opening.remove(photo.id) }
             let first = max(0, at - Self.neighbours)
             let around = now.timeline.photos(first: UInt32(first), count: UInt32(2 * Self.neighbours + 1))
             guard let session = store.beginSession(),
@@ -93,10 +95,14 @@ struct PhotosView: View {
                   let beside = try? await store.inSession(session, { await $0.photos(around) }) else { return }
             switch row {
             case .there(let item):
-                // Tapped before, and another since: it is still on its way, and opens once it is here.
-                if store.opening[item.ref] != nil { ends = false; return }
+                // Another page fetches it, or keeps it on this phone: it opens once it is here.
+                while store.opening[item.ref] != nil {
+                    guard tapped == photo.id, store.current(session) else { return }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                // An older copy opened offline is shown the newest here, long after this ended.
                 await Opener.open(item, store: store) { shown in
-                    guard opening == photo.id, viewing == nil else { return }
+                    guard tapped == photo.id, viewing == nil else { return }
                     among = beside.contains { $0.ref == shown.ref } ? beside.map { $0.ref == shown.ref ? shown : $0 } : [shown]
                     viewing = shown
                 }?.value

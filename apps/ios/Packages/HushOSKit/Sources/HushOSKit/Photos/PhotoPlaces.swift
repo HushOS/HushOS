@@ -104,6 +104,27 @@ public struct PhotoPlaces: Equatable, Sendable {
     }
 
     /*
+     * The month a screen reader's step leads to, `by` years on (later ones, above 0) of those that have photos: the same month,
+     * or the one that comes after it on the page, else that year's last. Nil where there is no such year.
+     */
+    public func month(yearsOn by: Int, from month: Int) -> Int? {
+        let years = months.reduce(into: [Int]()) { if $0.last != $1.year { $0.append($1.year) } }
+        guard by != 0, let to = years.firstIndex(of: months[month].year).map({ $0 - by }), years.indices.contains(to) else { return nil }
+        return months.firstIndex { $0.year == years[to] && $0.month <= months[month].month } ?? months.lastIndex { $0.year == years[to] }
+    }
+
+    /*
+     * What the page is held by when others come in, the best first, and how far each is below `top`: the photo that was
+     * opened, else those on the screen. Nothing at the very top where none was: the page stays there, where the new ones appear.
+     */
+    public func looked(top: CGFloat, screen: CGFloat, opened: Int?) -> [(photo: Int, below: CGFloat)] {
+        let seen = photos(from: top, to: top + screen)
+        let opened = opened.flatMap { seen.contains($0) ? $0 : nil }
+        guard top > 1 || opened != nil else { return [] }
+        return ((opened.map { [$0] } ?? []) + seen.prefix(40).filter { $0 != opened }).map { ($0, frame(of: $0).minY - top) }
+    }
+
+    /*
      * The date's handle: there from two screens of photos until they are down to one and a half, so that it doesn't come and go
      * with one photo.
      */

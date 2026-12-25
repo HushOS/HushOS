@@ -86,6 +86,36 @@ class PhotoPlacesTest {
             }
     }
 
+    /* Fails if TalkBack skips a year that has photos, stops at one that has none, or can't leave the first of two. */
+    @Test fun aStepGoesToTheNextYearThereIs() {
+        val all = PhotoPlaces(listOf(2026 to 12, 2026 to 3, 2024 to 6, 2024 to 1, 2019 to 8).mapIndexed { at, (year, month) ->
+            PhotoMonth(year, month.toUByte(), at.toUInt(), 1u)
+        }, 1080, 130, gap = 5, wide = 336)
+        assertEquals(listOf(2, 3, 4, 4, null), all.months.indices.map { all.monthYearsOn(-1, it) })
+        assertEquals(listOf(null, null, 1, 1, 2), all.months.indices.map { all.monthYearsOn(1, it) })
+        assertEquals(listOf(2019, 2024, 2026), all.years)
+        assertEquals(1, all.monthYearsOn(2, 4))
+        assertNull(all.monthYearsOn(0, 1))
+
+        // From one end of two years to the other, a twentieth at a time.
+        assertEquals(1, all.yearsMoved(0, 0.05f))
+        assertEquals(-1, all.yearsMoved(1, 0.95f))
+        assertEquals(-2, all.yearsMoved(3, 1f))
+        assertEquals(0, all.yearsMoved(1, 1f))
+    }
+
+    /* Photos come in above. Fails if the one that was opened moves away at the very top, or the page leaves its top without one. */
+    @Test fun thePageIsHeldByThePhotoThatWasOpened() {
+        val all = places(2, 30)
+        assertEquals(emptyList<Pair<Int, Int>>(), all.looked(0, 1500, null))
+        assertEquals(listOf(1 to 130, 0 to 130, 2 to 130 + all.tile + 5 + 130), all.looked(0, 1500, 1).take(3))
+        assertEquals(0 to 130 - 200, all.looked(200, 1500, null).first())
+        // One that isn't on the screen any more holds nothing.
+        assertEquals(0 to 130 - 200, all.looked(200, 1500, 31).first())
+        assertEquals(emptyList<Pair<Int, Int>>(), all.looked(0, 1500, 31))
+        assertEquals(emptyList<Pair<Int, Int>>(), places().looked(0, 1500, null))
+    }
+
     @Test fun wordsAreTheWebs() {
         assertEquals("Photo, 24 December 2026", PhotoWords.name(false, 1_798_070_400_000))
         assertEquals("Video, 31 December 1969", PhotoWords.name(true, -1))

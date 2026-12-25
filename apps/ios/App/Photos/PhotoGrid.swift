@@ -148,7 +148,7 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
             return
         }
         waiting = nil
-        let spot = lookedAt()
+        let spot = lookedAt(opened)
         (now, pages) = (next, [:])
         lay(anew: true, at: spot)
     }
@@ -158,13 +158,17 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
     /* Nobody has begun anything: the page stays at its top, where new photos come in. */
     private var atTop: Bool { topSeen <= 1 }
 
+    /* The photo that was opened last: the page keeps it where it is, at the very top too, until it is scrolled. */
+    private var opened: String?
+
     private struct Spot { let ids: [String], offsets: [CGFloat] }
 
     /* The photos looked at and how far each is from the top, so the page can be put back however much came in above them. Nil at the top. */
-    private func lookedAt() -> Spot? {
-        guard !atTop, now != nil else { return nil }
-        let some = places.photos(from: topSeen, to: topSeen + bounds.height).prefix(40)
-        return Spot(ids: some.compactMap { photo($0)?.id }, offsets: some.map { places.frame(of: $0).minY - topSeen })
+    private func lookedAt(_ opened: String? = nil) -> Spot? {
+        guard let now else { return nil }
+        let some = places.looked(top: topSeen, screen: bounds.height, opened: opened.flatMap { now.timeline.indexOf(id: $0) }.map(Int.init))
+            .compactMap { at, below in photo(at).map { ($0.id, below) } }
+        return some.isEmpty ? nil : Spot(ids: some.map(\.0), offsets: some.map(\.1))
     }
 
     /* Everything's place again: for other photos, another width, or another text size. `spot`: what was looked at. */
@@ -176,7 +180,7 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
         photoLayout.places = PhotoPlaces(now.months, width: width, heading: MonthHeading.height(compatibleWith: traitCollection))
         photoLayout.invalidateLayout()
         if anew { reloadData() }
-        handle.months = places.months
+        handle.places = places
         if let spot, let (at, photo) = spot.ids.lazy.enumerated().compactMap({ at, id in now.timeline.indexOf(id: id).map { (at, Int($0)) } }).first {
             put(places.frame(of: photo).minY - spot.offsets[at])
         } else if wasAtTop {
@@ -258,10 +262,12 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
 
     /* `part`: how much of the timeline is above, from 0 to 1. */
     private func reach(_ part: CGFloat) {
+        opened = nil
         put(part * max(0, places.height - screen))
     }
 
     private func goToYear(_ month: Int) {
+        opened = nil
         put(places.top(handleIn: month, screen: screen))
         layoutIfNeeded()
         UIAccessibility.post(notification: .layoutChanged, argument: handle)
@@ -290,13 +296,17 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
     func collectionView(_ view: UICollectionView, didSelectItemAt path: IndexPath) {
         view.deselectItem(at: path, animated: false)
         guard let now else { return }
-        onOpen(places.months[path.section].first + path.item, now)
+        let at = places.months[path.section].first + path.item
+        opened = photo(at)?.id
+        onOpen(at, now)
     }
+
+    func scrollViewWillBeginDragging(_: UIScrollView) { opened = nil }
 
     func scrollViewDidScroll(_: UIScrollView) { if isDragging || isDecelerating { handle.moved() } }
     func scrollViewDidEndDragging(_: UIScrollView, willDecelerate goesOn: Bool) { if !goesOn { DispatchQueue.main.async { self.settle() } } }
     func scrollViewDidEndDecelerating(_: UIScrollView) { DispatchQueue.main.async { self.settle() } }
-    func scrollViewDidScrollToTop(_: UIScrollView) { settle() }
+    func scrollViewDidScrollToTop(_: UIScrollView) { opened = nil; settle() }
 }
 
 /* A photo or a video's frame, filling its square; its kind's mark where there is no picture of it. */

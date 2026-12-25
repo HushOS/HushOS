@@ -157,7 +157,7 @@ export async function enqueueDropped(
     const queued: QueuedFile[] = [];
     const enqueue = (inputs: (EnqueueInput & QueuedFile)[]) => {
         transfers.enqueue(inputs, from);
-        queued.push(...inputs.map(({ file, name }) => ({ file, name })));
+        for (const { file, name } of inputs) queued.push({ file, name });
     };
     enqueue(free);
     // A file in someone else's drive may be this person's only to view, in a folder they may add to.

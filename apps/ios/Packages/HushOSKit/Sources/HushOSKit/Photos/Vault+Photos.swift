@@ -192,22 +192,26 @@ extension Vault {
         return (rows, gone, away)
     }
 
-    /* What the index asked for next, with the keys of their contents. */
-    func photoValues(_ due: [PhotoDue], life: UInt64) -> (values: [PhotoValue], gone: [String])? {
+    /* What the index asked for next, with the keys of their contents. `left`: nothing can be said of these just now. */
+    func photoValues(_ due: [PhotoDue], life: UInt64) -> (values: [PhotoValue], gone: [String], left: [String])? {
         guard let feed = photoFeed(life) else { return nil }
         var values: [PhotoValue] = []
         var gone: [String] = []
+        var left: [String] = []
         for ask in due {
             switch standing(ask.id, in: feed) {
             case .there(let item):
                 // Without a value now: it changed, and its row is on its way.
-                guard let value = item.metadata.attributes[photoName], let version = item.node.currentVersion, let row = photoRow(item, in: feed) else { continue }
+                guard let value = item.metadata.attributes[photoName], let version = item.node.currentVersion, let row = photoRow(item, in: feed) else {
+                    left.append(ask.id)
+                    continue
+                }
                 values.append(PhotoValue(turn: ask.turn, row: row, objectId: version.objectId, value: value, contentKey: try? openVersion(item).content.key))
             case .gone: gone.append(ask.id)
-            case .unread: break
+            case .unread: left.append(ask.id)
             }
         }
-        return (values, gone)
+        return (values, gone, left)
     }
 
     private enum Standing { case there(Opened), gone, unread }

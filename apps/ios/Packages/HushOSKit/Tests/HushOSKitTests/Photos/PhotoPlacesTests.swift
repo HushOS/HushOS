@@ -89,6 +89,32 @@ import Testing
         }
     }
 
+    /* Fails if VoiceOver skips a year that has photos, or stops at one that has none. */
+    @Test func aStepGoesToTheNextYearThereIs() {
+        let all = PhotoPlaces([(2026, 12), (2026, 3), (2024, 6), (2024, 1), (2019, 8)].enumerated().map { at, month in
+            PhotoMonth(year: month.0, month: month.1, first: UInt32(at), count: 1)
+        }, width: 390, heading: 48)
+        #expect(all.months.indices.map { all.month(yearsOn: -1, from: $0) } == [2, 3, 4, 4, nil])
+        #expect(all.months.indices.map { all.month(yearsOn: 1, from: $0) } == [nil, nil, 1, 1, 2])
+        #expect(all.month(yearsOn: 2, from: 4) == 1)
+        #expect(all.month(yearsOn: 0, from: 1) == nil)
+    }
+
+    /* Photos come in above. Fails if the one that was opened moves away at the very top, or the page leaves its top without one. */
+    @Test func thePageIsHeldByThePhotoThatWasOpened() {
+        let all = places([2, 30])
+        #expect(all.looked(top: 0, screen: 600, opened: nil).isEmpty)
+        let held = all.looked(top: 0, screen: 600, opened: 1).prefix(3)
+        #expect(held.map(\.photo) == [1, 0, 2])
+        #expect(held.map(\.below) == [48, 48, all.frame(of: 2).minY])
+        let first = all.looked(top: 60, screen: 600, opened: nil).first
+        #expect(first?.photo == 0 && first?.below == -12)
+        // One that isn't on the screen any more holds nothing.
+        #expect(all.looked(top: 60, screen: 600, opened: 31).first?.photo == 0)
+        #expect(all.looked(top: 0, screen: 600, opened: 31).isEmpty)
+        #expect(places([]).looked(top: 0, screen: 600, opened: nil).isEmpty)
+    }
+
     @Test func wordsAreTheWebs() {
         #expect(PhotoWords.name(video: false, clock: 1_798_070_400_000) == "Photo, 24 December 2026")
         #expect(PhotoWords.name(video: true, clock: -1) == "Video, 31 December 1969")

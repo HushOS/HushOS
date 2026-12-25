@@ -8,6 +8,7 @@ import java.time.ZoneOffset
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sign
 
 /*
  * Where every photo of the timeline stands on the page, worked out from the months alone: tiles are squares and headings one
@@ -99,6 +100,37 @@ class PhotoPlaces(counted: List<PhotoMonth>, val width: Int, val heading: Int, v
      */
     fun topBeside(month: Int, screen: Int): Int =
         if (month == 0) 0 else ((months[month].top + heading / 2).toLong() * max(1, height - screen) / height).toInt()
+
+    /*
+     * The month TalkBack's step leads to, `by` years on (later ones, above 0) of those that have photos: the same month, or
+     * the one that comes after it on the page, else that year's last. Null where there is no such year.
+     */
+    fun monthYearsOn(by: Int, from: Int): Int? {
+        val years = years
+        val to = years.getOrNull(years.indexOf(months[from].year) + by)?.takeIf { by != 0 } ?: return null
+        return months.indexOfFirst { it.year == to && it.month <= months[from].month }.takeIf { it >= 0 } ?: months.indexOfLast { it.year == to }
+    }
+
+    /* The years that have photos, the oldest first. */
+    val years: List<Int> by lazy { months.map { it.year }.distinct().reversed() }
+
+    /*
+     * How many of its years TalkBack moved the handle by, from `at` to `to`. It moves a slider of two by a twentieth, which is a
+     * year there too.
+     */
+    fun yearsMoved(at: Int, to: Float): Int = (to.roundToInt() - at).let { if (it != 0) it else sign(to - at).toInt() }
+
+    /*
+     * What the page is held by when others come in, the best first, and how far each is below `top`: the photo that was
+     * opened, else those on the screen. Nothing at the very top where none was: the page stays there, where the new ones appear.
+     */
+    fun looked(top: Int, screen: Int, opened: Int?): List<Pair<Int, Int>> {
+        if (lines == 0) return emptyList()
+        val seen = (lineAt(top)..lineAt(top + screen)).flatMap(::photosOf)
+        val first = opened?.takeIf { it in seen }
+        if (top <= 0 && first == null) return emptyList()
+        return (listOfNotNull(first) + seen.filter { it != first }.take(40)).map { it to topOf(lineOf(it)) - top }
+    }
 
     /* The date's handle: there from two screens of photos until they are down to one and a half, so that it doesn't come and go with one photo. */
     fun hasHandle(screen: Int, had: Boolean): Boolean = screen > 0 && height >= (if (had) 1.5f else 2f) * screen

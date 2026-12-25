@@ -108,6 +108,7 @@ fun PhotoGrid(
     if (photos.drawn == null) photos.drawn = newest
     // Nothing that is looked at moves: newer photos come in once no finger is down, the page is still, and nothing is open over it.
     LaunchedEffect(newest, covered, held, pressed, list.isScrollInProgress) {
+        if (held || list.isScrollInProgress) photos.opened = null
         if (newest != null && newest !== photos.drawn && !covered && !held && !pressed && !list.isScrollInProgress) photos.drawn = newest
     }
     val now = photos.drawn ?: return@BoxWithConstraints
@@ -118,7 +119,7 @@ fun PhotoGrid(
     val heading = with(density) { title.lineHeight.roundToPx() + 26.dp.roundToPx() }
     val places = remember(now, width, heading) { PhotoPlaces(now.months, width, heading, with(density) { 2.dp.roundToPx() }, with(density) { 128.dp.roundToPx() }) }
     // For other photos, another width or another text size, before they are first measured: the page is put back where it was.
-    remember(places) { Snapshot.withoutReadObservation { stay(photos, now, places) } }
+    remember(places) { Snapshot.withoutReadObservation { stay(photos, now, places, screen) } }
 
     val foot = 16.dp + LocalFootBars.current
     LazyColumn(Modifier.fillMaxSize().watchFingers { pressed = it }, state = list, contentPadding = PaddingValues(bottom = foot)) {
@@ -126,11 +127,11 @@ fun PhotoGrid(
         items(places.lines, contentType = { if (places.photosOf(it).isEmpty()) "month" else "photos" }) { line ->
             val some = places.photosOf(line)
             if (some.isEmpty()) MonthHeading(places.months[places.monthOfLine(line)].name, heading)
-            else Tiles(places) { for (at in some) now.photo(at)?.let { photo -> Tile(photo, photos.pictures.slot(photo)) { onOpen(at, now) } } }
+            else Tiles(places) { for (at in some) now.photo(at)?.let { photo -> Tile(photo, photos.pictures.slot(photo)) { photos.opened = photo.id; onOpen(at, now) } } }
         }
     }
     Pictures(photos, now, places, screen)
-    DateHandle(list, places, screen - with(density) { foot.roundToPx() }, held) { held = it }
+    DateHandle(list, places, screen - with(density) { foot.roundToPx() }, held, { photos.opened = null }) { held = it }
 }
 
 /* Whether a finger is down anywhere on it, whoever takes the touch; nothing is taken from them. */
@@ -144,19 +145,18 @@ private fun Modifier.watchFingers(down: (Boolean) -> Unit) = pointerInput(Unit) 
     }
 }
 
-/* What the page last stood on, found again among what is drawn now. At the very top it stays there, where new photos come in. */
-private fun stay(photos: PhotosHolder, now: PhotosNow, places: PhotoPlaces) {
+/* What the page last stood on, found again among what is drawn now. At the very top it stays there, where new photos come in, unless one was opened. */
+private fun stay(photos: PhotosHolder, now: PhotosNow, places: PhotoPlaces, screen: Int) {
     val (of, before) = photos.stood ?: (now to places)
     photos.stood = now to places
     val list = photos.list
     val line = list.firstVisibleItemIndex - ABOVE
-    if (before === places || places.lines == 0 || line < 0 || (line == 0 && list.firstVisibleItemScrollOffset == 0)) return
-    val top = before.topOf(min(line, before.lines - 1)) + list.firstVisibleItemScrollOffset
-    // The first that is still there, of those that were on the screen; how far it stood from the top, it stands again.
-    for (at in line until min(before.lines, line + 24)) for (photo in before.photosOf(at)) {
+    if (before === places || places.lines == 0 || before.lines == 0) return
+    val top = if (line < 0) 0 else before.topOf(min(line, before.lines - 1)) + list.firstVisibleItemScrollOffset
+    // The first that is still there; how far it stood from the top, it stands again.
+    for ((photo, below) in before.looked(top, screen, opened = if (of === now) null else photos.opened?.let(of::indexOf))) {
         val found = (if (of === now) photo else of.photo(photo)?.let { now.indexOf(it.id) }) ?: continue
-        list.goTo(places, places.topOf(places.lineOf(found)) - (before.topOf(at) - top))
-        return
+        return list.goTo(places, places.topOf(places.lineOf(found)) - below)
     }
 }
 
@@ -242,7 +242,7 @@ private fun Tile(photo: Photo, slot: PhotoPictures.Slot, onClick: () -> Unit) {
  * scrolls; TalkBack has it at any time, as a slider that goes a year on or back. `screen`: what of the page is above the bars.
  */
 @Composable
-private fun DateHandle(list: LazyListState, places: PhotoPlaces, screen: Int, held: Boolean, hold: (Boolean) -> Unit) {
+private fun DateHandle(list: LazyListState, places: PhotoPlaces, screen: Int, held: Boolean, onYear: () -> Unit, hold: (Boolean) -> Unit) {
     val alpine = Alpine.colors
     // Not state: it only says what the last answer was.
     val had = remember { booleanArrayOf(false) }
@@ -255,7 +255,7 @@ private fun DateHandle(list: LazyListState, places: PhotoPlaces, screen: Int, he
     val gone by remember(list, places, rest) { derivedStateOf { (list.top(places).toFloat() / rest).coerceIn(0f, 1f) } }
     val month by remember(list, places, screen) { derivedStateOf { places.monthBeside(list.top(places), screen) } }
     val months = places.months
-    val years = remember(places) { months.map { it.year }.distinct().reversed() }
+    val years = places.years
 
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(list.isScrollInProgress, held) {
@@ -275,11 +275,8 @@ private fun DateHandle(list: LazyListState, places: PhotoPlaces, screen: Int, he
                 stateDescription = months[month].name
                 progressBarRangeInfo = ProgressBarRangeInfo(years.indexOf(months[month].year).toFloat(), 0f..max(1, years.size - 1).toFloat(), max(0, years.size - 2))
                 setProgress { to ->
-                    val year = years.getOrNull(to.roundToInt()) ?: return@setProgress false
-                    if (year == months[month].year) return@setProgress false
-                    // The same month of that year, or the one that comes after it; the year's last where there is none.
-                    val aim = year * 12 + months[month].month
-                    val found = months.indexOfFirst { it.year * 12 + it.month <= aim }.let { if (it >= 0 && months[it].year == year) it else months.indexOfLast { month -> month.year == year } }
+                    val found = places.monthYearsOn(places.yearsMoved(years.indexOf(months[month].year), to), from = month) ?: return@setProgress false
+                    onYear()
                     list.goTo(places, places.topBeside(found, screen))
                     true
                 }

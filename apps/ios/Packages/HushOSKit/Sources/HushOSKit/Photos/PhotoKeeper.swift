@@ -48,7 +48,9 @@ public actor PhotoKeeper {
     /* The whole tree is looked through again after this: what was asked wasn't answered to its end. */
     private var again: Task<Void, Never>?
     private var broken = 0
-    /* Of what the index still asks for, nothing could be read when it was last tried. */
+    /* Asked for, and nothing could be said of these just now: passed over until there is news of them. */
+    private var waiting: Set<String> = []
+    /* Those are all the index still asks for. */
     private var stuck = false
 
     init(space: String, vault: Vault, pace: Pace = Pace(), told: @escaping @Sendable (PhotoProgress?) -> Void) {
@@ -116,6 +118,7 @@ public actor PhotoKeeper {
         while let news = await vault.takePhotoNews(self, life: book.life) {
             try Task.checkCancellation()
             stuck = false
+            if news.all { waiting = [] } else { waiting.subtract(news.ids) }
             // A row on its way back in is heard of when it is there; a walk would drop its photo.
             let taken = if news.all { await walk(book, vault) } else { await handOver(Array(news.ids), to: book, vault) != nil }
             if !taken { walkAgain() }
@@ -134,7 +137,7 @@ public actor PhotoKeeper {
     private func opened(_ vault: Vault) async throws -> PhotoBook {
         if let book, await vault.photoLife == book.life { return book }
         if book != nil { told(nil) }
-        (book, walked, kept, askedBackup, stuck) = (nil, false, nil, nil, false)
+        (book, walked, kept, askedBackup, waiting, stuck) = (nil, false, nil, nil, [], false)
         let begun = try await vault.openPhotoIndex(space)
         // Stopped meanwhile.
         try Task.checkCancellation()
@@ -186,13 +189,17 @@ public actor PhotoKeeper {
 
     /* The next few values; whether there are more. */
     private func read(_ book: PhotoBook, _ vault: Vault) async -> Bool {
-        let due = book.index.due(limit: pace.values)
-        guard !due.isEmpty, let (values, gone) = await vault.photoValues(due, life: book.life) else { return false }
+        let due = book.index.due(limit: pace.values + UInt32(waiting.count)).filter { !waiting.contains($0.id) }.prefix(Int(pace.values))
+        guard !due.isEmpty else {
+            stuck = !waiting.isEmpty
+            return false
+        }
+        guard let (values, gone, left) = await vault.photoValues(Array(due), life: book.life) else { return false }
         each(values) { try book.index.opened(values: $0) }
         each(gone) { try book.index.gone(ids: $0) }
-        // Rows on their way back in (a key change) are neither: heard of when they are.
-        stuck = values.isEmpty && gone.isEmpty
-        return !stuck
+        // Rows on their way back in (a key change): heard of when they are.
+        waiting.formUnion(left)
+        return true
     }
 
     /* All of them, or one by one where the core refuses one (an id that is none): the rest never go without for it. */

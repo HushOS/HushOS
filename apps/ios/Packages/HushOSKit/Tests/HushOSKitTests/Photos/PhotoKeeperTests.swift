@@ -558,12 +558,12 @@ extension OnFakeDrive {
 
     /*
      * "No photos yet" waits for what the keeper says of this. Fails if it says all was read while some still waits its turn, or
-     * never, because of one that can't be read just now.
+     * never, because of one that can't be read just now. The others come all the same, though it is asked for before them.
      */
-    @Test(arguments: [false, true]) func itIsWholeOnceEverythingThatCanBeWasRead(oneIsAway: Bool) async throws {
+    @Test(arguments: [(oneIsAway: false, first: false), (true, false), (true, true)]) func itIsWholeOnceEverythingThatCanBeWasRead(oneIsAway: Bool, first: Bool) async throws {
         let phone = try Phone()
-        // The one its value is asked for last.
-        let last = try phone.drive.picture("last.jpg", in: phone.drive.a, taken: Self.noon + Self.day, modified: "2019-05-01T00:00:00.000Z")
+        // The one its value is asked for last, or first.
+        let last = try phone.drive.picture("last.jpg", in: phone.drive.a, taken: Self.noon + Self.day, modified: first ? "2021-05-01T00:00:00.000Z" : "2019-05-01T00:00:00.000Z")
         phone.feed.show(last, at: phone.next())
         var all = [last]
         for n in 0 ..< 3 { all.append(try phone.picture("\(n).jpg", in: phone.drive.a, taken: Self.noon - Int64(n) * Self.day)) }
@@ -584,6 +584,31 @@ extension OnFakeDrive {
         #expect(await settles(keeper, on: wanted) == wanted)
         // Each value that is read is another revision.
         #expect(await keeper.index?.progress().revision == whole.revision)
+        await keeper.stop()
+    }
+
+    /* The row its value couldn't be read of is back. Fails if the photo is passed over from then on, until the next start. */
+    @Test func whatCouldntBeReadIsReadOnceItIsBack() async throws {
+        let phone = try Phone()
+        let one = try phone.picture("one.jpg", in: phone.drive.a, taken: Self.noon)
+        let vault = try await phone.start()
+        #expect(await vault.buildCatalogue())
+        let row = try #require(await vault.takeAway(one, of: phone.drive.workspace))
+        await vault.putBack(row)
+        let said = Said()
+        let pace = Self.quick { pace in
+            // All at once, so that it is let go of after it was handed over.
+            pace.rows = 500
+            pace.between = { [space = phone.drive.workspace] in if phone.isFirst() { _ = await vault.takeAway(one, of: space) } }
+        }
+        let keeper = PhotoKeeper(space: phone.drive.workspace, vault: vault, pace: pace) { said.add($0) }
+        await vault.begin(keeper)
+        await keeper.start()
+        for _ in 0 ..< 1_000 where said.whole == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(said.whole != nil)
+        #expect(await ids(keeper) == [])
+        await vault.putBack(row)
+        #expect(await settles(keeper, on: [one]) == [one])
         await keeper.stop()
     }
 

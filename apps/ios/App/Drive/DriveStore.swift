@@ -1249,8 +1249,9 @@ final class DriveStore {
                 if case .gone = found, folders[id] == nil { folderProblems[id] = .failed }
                 continue
             }
-            // A family clear that landed meanwhile stands, and a listing begun since that showed first is never covered.
-            guard familyListings.admits(mark, states: familyStates), listingOrder.admits(ticket, of: id) else { continue }
+            // A family clear that landed meanwhile stands, and a listing begun since that showed first is never covered. Nor is a
+            // folder drawn from another drive since.
+            guard familyListings.admits(mark, states: familyStates), shows(id, of: folder.drive), listingOrder.admits(ticket, of: id) else { continue }
             show(listed, in: id)
             folderProblems[id] = nil
         }
@@ -1944,7 +1945,7 @@ final class DriveStore {
             let within = workspace(ofFolder: id)
             let holding = createdFolders.awaiting
             guard let listed = try await inSession(session, { try await $0.contents(of: id, in: within, holding: holding) }) else { return }
-            if removed() || cleared() || !listingOrder.admits(ticket, of: id) { return }
+            if removed() || cleared() || !shows(id, of: within) || !listingOrder.admits(ticket, of: id) { return }
             let children = listed.items
             show(listed, in: id)
             folderProblems[id] = nil

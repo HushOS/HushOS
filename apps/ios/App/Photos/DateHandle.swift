@@ -10,7 +10,7 @@ final class DateHandle: UIView {
     var onReach: (CGFloat) -> Void = { _ in }
     var onYear: (Int) -> Void = { _ in }
     var onEnd: () -> Void = {}
-    var months: [PhotoPlaces.Month] = []
+    var places = PhotoPlaces([], width: 1, heading: 1)
     /* There are enough photos for it: about two screens. It stands in for the scroll bar then. */
     private(set) var wanted = false
     private(set) var held = false
@@ -71,6 +71,8 @@ final class DateHandle: UIView {
         say(places.month(handleAt: top, screen: screen))
     }
 
+    private var months: [PhotoPlaces.Month] { places.months }
+
     private func say(_ now: Int) {
         guard months.indices.contains(now) else { return }
         if held, months.indices.contains(month), months[now].year != months[month].year { tick.selectionChanged() }
@@ -127,13 +129,8 @@ final class DateHandle: UIView {
     override func accessibilityIncrement() { aYear(1) }
     override func accessibilityDecrement() { aYear(-1) }
 
-    /* The nearest month a year on or back: the same month, or the one that comes after it. */
     private func aYear(_ by: Int) {
-        guard months.indices.contains(month) else { return }
-        func at(_ month: PhotoPlaces.Month) -> Int { month.year * 12 + month.month }
-        let aim = at(months[month]) + by * 12
-        let to = by < 0 ? months.firstIndex { at($0) <= aim } ?? months.count - 1 : max(0, (months.firstIndex { at($0) < aim } ?? months.count) - 1)
-        guard to != month else { return }
+        guard months.indices.contains(month), let to = places.month(yearsOn: by, from: month) else { return }
         onYear(to)
         say(to)
     }

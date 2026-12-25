@@ -89,6 +89,8 @@ class PhotosHolder(
     private var looked: PhotoIndex? = null
     /* Where everything stood when it was last drawn, and what that was. */
     internal var stood: Pair<PhotosNow, PhotoPlaces>? = null
+    /* The photo that was opened last: the page keeps it where it is, at the very top too, until it is scrolled. */
+    var opened: String? = null
     /* The drive couldn't be read when it was last asked, so more may be missing than what waits its turn. */
     var unanswered by mutableStateOf(false)
     val pictures = PhotoPictures(scope)

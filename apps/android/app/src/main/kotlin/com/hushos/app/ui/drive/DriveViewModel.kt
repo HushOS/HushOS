@@ -2631,23 +2631,28 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun redraw(folderIds: Collection<String>): Unredrawn {
         val vault = vault ?: return Unredrawn(folderIds.toSet(), recent = true)
         // Family folders are listed through their family (its guards), never merged here.
-        val plain = families.relist(folderIds)
+        // Each in the drive it is drawn from.
+        val plain = families.relist(folderIds).associateWith(::drawnDrive)
         // A folder the server or the feed says is gone loses what was drawn of it; any other failure keeps it, and says so.
         // Each folder's listing with when it was begun (DriveState.stamp): they are asked for one after another, and one
         // drawn meanwhile by itself may be newer than those before it but older than those after.
         val gone = java.util.concurrent.ConcurrentHashMap<String, Long>()
         val failed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         val fresh = withContext(Dispatchers.IO) {
-            plain.mapNotNull { id ->
+            plain.mapNotNull { (id, drive) ->
                 val since = DriveState.stamp()
-                runCatching { Triple(id, since, vault.list(id)) }.onFailure { if (saysGone(it, vault, id)) gone[id] = since else failed.add(id) }
+                runCatching { Triple(id, since, vault.list(id, drive)) }.onFailure { if (saysGone(it, vault, id)) gone[id] = since else failed.add(id) }
                     .getOrNull().also { redrawListed?.invoke(id) }
             }
         }
         val loaded = withContext(Dispatchers.IO) { runCatching { vault.recents(families = true) }.getOrNull() }
         // Signed out meanwhile: nothing of that account's folders is drawn any more.
         if (this.vault !== vault) return Unredrawn(folderIds.toSet(), recent = true)
-        _state.update { s -> fresh.fold(s.without(gone)) { now, (id, since, listed) -> now.with(id, listed, since) } }
+        _state.update { s ->
+            // Drawn from another drive since: this says nothing of it.
+            fun stays(id: String) = s.folders[id]?.firstOrNull()?.node?.workspaceId?.equals(plain[id], ignoreCase = true) ?: true
+            fresh.filter { stays(it.first) }.fold(s.without(gone.filterKeys(::stays))) { now, (id, since, listed) -> now.with(id, listed, since) }
+        }
         loaded?.let { families.showRecents(it, vault) }
         return Unredrawn(failed, recent = loaded == null)
     }
@@ -6136,13 +6141,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 try { stage(item.uri) } catch (error: java.io.IOException) { null } catch (error: SecurityException) { null }
             }
             if (staged == null) { notAdded(); continue }
+            // Before its name is settled, which nothing may come after but the queue. Another name keeps its extension.
+            val leftOut = pick.fromPhotos && withContext(Dispatchers.IO) { com.hushos.app.data.photos.leftOutOfPhotos(staged.first, item.name, staged.third) }
             val name = if (item.replacing != null) item.name else nameNow(item.name, folder, pick.place, items, listed)
             // The session may have ended while the file was copied: its place says so once the account is back; without one it's said now.
             if (!current(pick)) { if (place !in open) pick.stopped = true; return dropStaged(staged.first) }
             val share = pick.place.share
             // A family folder's: queued too, its job opening the family itself (FamilyUploads), so it finishes after the app closes.
             if (share == null) {
-                val leftOut = pick.fromPhotos && withContext(Dispatchers.IO) { com.hushos.app.data.photos.leftOutOfPhotos(staged.first, name, staged.third) }
                 val queued = queue(staged.first, name, staged.third, folder, item.replacing, pick.place.family, from, place) { open.remove(place) }
                 // The queue moved the copy into its own folder, or refused it: the file is the other app's still.
                 dropStaged(staged.first)

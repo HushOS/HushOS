@@ -129,7 +129,7 @@ class PhotoPictures(private val scope: CoroutineScope) {
 
     private fun fetch(vault: Vault, key: Key, side: Int): Any = try {
         when (val now = vault.photo(key.id, key.version)) {
-            is PhotoRowNow.There -> vault.thumbnail(key.id, now.item.node.workspaceId)?.let { decoded(it, side) } ?: Answer.NONE
+            is PhotoRowNow.There -> vault.thumbnail(now.item)?.let { decoded(it, side) } ?: Answer.NONE
             else -> Answer.NOT_YET
         }
     } catch (error: Exception) {
