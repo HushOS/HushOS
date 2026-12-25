@@ -135,7 +135,7 @@ class FamilyFolders {
 
     /* `opened`: the drive it was opened in, where that is known. A share's folder may have the id of a family's. */
     fun isFamilyFolder(folderId: String, opened: String? = null, workspaceOf: (String) -> String?) = groupOf(folderId, workspaceOf) != null &&
-        (opened == null || groupOfWorkspace(opened) != null || workspaceOfFolder(folderId)?.equals(opened, ignoreCase = true) != false)
+        (opened == null || groupOfWorkspace(opened) != null || (workspaceOfFolder(folderId) ?: workspaceOf(folderId))?.equals(opened, ignoreCase = true) != false)
 
     /*
      * Every row of a family whose copies a wipe removes: what is listed now and every node the session opened of the

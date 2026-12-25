@@ -73,6 +73,7 @@ import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -120,15 +121,15 @@ import kotlin.math.roundToInt
  */
 @OptIn(UnstableApi::class)
 class VideoPlaying(context: Context, val key: String, val version: String?, private val video: SealedVideo) {
-    /* Why it isn't played: this phone can't, or its bytes didn't come (`refused`: the server ended that session). */
+    /* Why it isn't played: this phone can't, or its bytes didn't come. */
     sealed interface Failure {
         data object Unplayable : Failure
-        class Unread(val message: String?, val refused: com.hushos.app.data.drive.Shared.Session?) : Failure
+        class Unread(val message: String?) : Failure
     }
 
     var controls by mutableStateOf(VideoControls())
         private set
-    /* Where it stands and how long it is, in milliseconds. */
+    /* Where it stands and how long it is, in milliseconds. 0: how long isn't known, as in one without an index before all of it is here. */
     var at by mutableLongStateOf(0L)
         private set
     var length by mutableLongStateOf(0L)
@@ -136,6 +137,12 @@ class VideoPlaying(context: Context, val key: String, val version: String?, priv
     var size by mutableStateOf(Size.Zero)
         private set
     var drawn by mutableStateOf(false)
+        private set
+    /* It was drawn, but not on this surface: shown again only once it plays on. */
+    var blank by mutableStateOf(false)
+        private set
+    /* One without an index plays only from its start on. */
+    var seekable by mutableStateOf(true)
         private set
     /* What comes next isn't here yet. */
     var waits by mutableStateOf(false)
@@ -167,8 +174,10 @@ class VideoPlaying(context: Context, val key: String, val version: String?, priv
         // Damaged is damaged, and what isn't there is said at once: the fetch under it was tried again already.
         override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long = C.TIME_UNSET
     }
+    // It outlives the screen it was opened on.
+    private val app = context.applicationContext
     private val player: ExoPlayer = ProgressiveMediaSource.Factory(video.sources(), DefaultExtractorsFactory()).setLoadErrorHandlingPolicy(patience).let { source ->
-        ExoPlayer.Builder(context.applicationContext, DefaultRenderersFactory(context).setEnableDecoderFallback(true), source)
+        ExoPlayer.Builder(app, DefaultRenderersFactory(app).setEnableDecoderFallback(true), source)
             // What is read ahead lies opened in memory: less of it than the player's own 130 MB.
             .setLoadControl(DefaultLoadControl.Builder().setTargetBufferBytes(32 shl 20).setPrioritizeTimeOverSizeThresholds(false).build())
             // Other apps' sound stops once this plays; a call or headphones pulled out pause it.
@@ -183,7 +192,11 @@ class VideoPlaying(context: Context, val key: String, val version: String?, priv
             if (over) return
             if (player.duration != C.TIME_UNSET) length = player.duration
             waits = player.playbackState == Player.STATE_BUFFERING
-            change { it.plays(player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playbackState != Player.STATE_IDLE) }
+            // Said only once its index was looked for.
+            if (player.playbackState == Player.STATE_READY) seekable = player.isCurrentMediaItemSeekable
+            change { it.plays(player.playWhenReady && player.playbackState != Player.STATE_ENDED && player.playbackState != Player.STATE_IDLE).moves(player.isPlaying) }
+            // A call: they come back beside the picture that stands still.
+            if (events.contains(Player.EVENT_PLAYBACK_SUPPRESSION_REASON_CHANGED)) change { it.touched() }
             passed()
         }
 
@@ -202,11 +215,11 @@ class VideoPlaying(context: Context, val key: String, val version: String?, priv
             if (now.width > 0 && now.height > 0) size = Size(now.width * now.pixelWidthHeightRatio, now.height.toFloat())
         }
 
-        override fun onRenderedFirstFrame() { drawn = true }
+        override fun onRenderedFirstFrame() { drawn = true; blank = false }
 
         override fun onPlayerError(error: PlaybackException) {
             val why = generateSequence<Throwable>(error) { it.cause }
-            fail(why.firstNotNullOfOrNull { it as? VideoUnread }?.takeIf { why.none { it is VideoDamaged } }?.let { Failure.Unread(it.message, video.signedIn.takeIf { video.refused }) } ?: Failure.Unplayable)
+            fail(why.firstNotNullOfOrNull { it as? VideoUnread }?.takeIf { why.none { it is VideoDamaged } }?.let { Failure.Unread(it.message) } ?: Failure.Unplayable)
         }
     }
 
@@ -248,7 +261,7 @@ class VideoPlaying(context: Context, val key: String, val version: String?, priv
         if (over) return
         player.setVideoSurface(surface)
         // Turned, or back from another app: a video that stands still draws nothing on a new surface by itself.
-        if (surface != null && drawn && !controls.playing) player.seekTo(at)
+        if (surface != null && drawn && !controls.playing) { if (seekable) player.seekTo(at) else blank = true }
     }
 
     fun turn() {
@@ -257,12 +270,14 @@ class VideoPlaying(context: Context, val key: String, val version: String?, priv
     }
 
     private fun play() {
-        if (atEnd) seek(0)
+        // From its start it plays without an index too.
+        if (atEnd || player.playbackState == Player.STATE_ENDED) { at = 0; player.seekTo(0) }
         player.play()
     }
 
     /* 10 seconds back or on. */
     fun skip(by: Long) {
+        if (!seekable) return
         seek(at + by)
         change { it.touched() }
     }
@@ -294,14 +309,14 @@ class VideoPlaying(context: Context, val key: String, val version: String?, priv
     private val atEnd get() = length > 0 && at >= length - 50
 
     private fun seek(to: Long) {
-        if (over || length <= 0) return
+        if (over || length <= 0 || !seekable) return
         at = to.coerceIn(0, length)
         player.seekTo(at)
     }
 
     fun passed() {
         if (over || scrubbing) return
-        at = player.currentPosition.coerceIn(0, maxOf(length, 0))
+        at = player.currentPosition.coerceIn(0, if (length > 0) length else Long.MAX_VALUE)
     }
 }
 
@@ -333,7 +348,9 @@ fun VideoPicture(playing: VideoPlaying, standing: Rect, aside: () -> Float) {
     var screen by remember { mutableStateOf(Size.Zero) }
     LaunchedEffect(playing, size, standing, screen) { if (!screen.isEmpty()) playing.stands(VideoPlace(size, standing, screen)) }
     val place = playing.place
-    Box(Modifier.fillMaxSize().onSizeChanged { screen = it.toSize() }.drawWithContent {
+    // The phone doesn't lock under a long one.
+    val awake = if (playing.controls.moves) Modifier.keepScreenOn() else Modifier
+    Box(Modifier.fillMaxSize().then(awake).onSizeChanged { screen = it.toSize() }.drawWithContent {
         // Not under what stands around it.
         val at = place?.let { lerp(it.edges(shown = false), it.edges(shown = true), shown) } ?: return@drawWithContent drawContent()
         clipRect(at.left + aside(), at.top, at.right + aside(), at.bottom) { this@drawWithContent.drawContent() }
@@ -403,7 +420,7 @@ fun VideoStage(playing: VideoPlaying, name: String) {
     LaunchedEffect(wait) { if (wait != null) { delay(VideoControls.RESTS); playing.change { it.rested(wait) } } }
     val screenReader = screenReader()
     LaunchedEffect(screenReader) { playing.change { it.copy(stay = screenReader) } }
-    if (controls.playing) LaunchedEffect(playing) { while (true) { playing.passed(); delay(50) } }
+    if (controls.moves) LaunchedEffect(playing) { while (true) { playing.passed(); delay(50) } }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { playing.onScreen(true) }
     // Turning the phone makes the screen anew, and it plays on.
     val activity = LocalActivity.current
@@ -414,7 +431,7 @@ fun VideoStage(playing: VideoPlaying, name: String) {
 @Composable
 fun VideoBar(playing: VideoPlaying, modifier: Modifier = Modifier) {
     // Larger text and long videos have the scrubber on a line of its own, and then the times.
-    val time = with(LocalDensity.current) { rememberTextMeasurer().measure(clock(playing.length, playing.length, left = true).replace(Regex("\\d"), "0"), timeStyle()).size.width.toDp() }
+    val time = with(LocalDensity.current) { rememberTextMeasurer().measure(clock(maxOf(playing.length, 1), maxOf(playing.length, 1), left = true).replace(Regex("\\d"), "0"), timeStyle()).size.width.toDp() }
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S2)) {
         val left = maxWidth - 144.dp - time * 2
         val lines = if (left >= 112.dp) 1 else if (left >= 0.dp) 2 else 3
@@ -440,10 +457,10 @@ fun VideoBar(playing: VideoPlaying, modifier: Modifier = Modifier) {
 private fun Scrubber(playing: VideoPlaying, modifier: Modifier) {
     val length = maxOf(playing.length, 1L)
     Slider(
-        playing.at.toFloat().coerceIn(0f, length.toFloat()), { playing.scrub(it.toLong()) }, onValueChangeFinished = { playing.scrubbed() }, valueRange = 0f..length.toFloat(),
+        if (playing.length > 0) playing.at.toFloat().coerceIn(0f, length.toFloat()) else 0f, { playing.scrub(it.toLong()) }, onValueChangeFinished = { playing.scrubbed() }, enabled = playing.seekable, valueRange = 0f..length.toFloat(),
         modifier = modifier.semantics {
             contentDescription = "Position"
-            stateDescription = "${spoken(playing.at)} of ${spoken(playing.length)}"
+            stateDescription = spoken(playing.at) + if (playing.length > 0) " of ${spoken(playing.length)}" else ""
         },
     )
 }
@@ -456,8 +473,8 @@ private fun More(playing: VideoPlaying) {
     Box {
         BarIcon(Icons.Outlined.MoreVert, "More for this video") { open = true }
         DropdownMenu(open, { open = false }) {
-            DropdownMenuItem({ Text("10 seconds back") }, { open = false; playing.skip(-TEN) }, leadingIcon = { Icon(Icons.Outlined.Replay10, null) })
-            DropdownMenuItem({ Text("10 seconds on") }, { open = false; playing.skip(TEN) }, leadingIcon = { Icon(Icons.Outlined.Forward10, null) })
+            DropdownMenuItem({ Text("10 seconds back") }, { open = false; playing.skip(-TEN) }, leadingIcon = { Icon(Icons.Outlined.Replay10, null) }, enabled = playing.seekable)
+            DropdownMenuItem({ Text("10 seconds on") }, { open = false; playing.skip(TEN) }, leadingIcon = { Icon(Icons.Outlined.Forward10, null) }, enabled = playing.seekable)
             HorizontalDivider()
             for (speed in SPEEDS) DropdownMenuItem({ Text("${speed.toString().removeSuffix(".0")}×") }, { open = false; playing.speed = speed },
                 modifier = Modifier.semantics { if (speed == playing.speed) stateDescription = "Selected" },
@@ -475,6 +492,7 @@ private fun Time(millis: Long, of: Long, modifier: Modifier = Modifier, left: Bo
 private fun timeStyle() = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
 
 private fun clock(millis: Long, of: Long, left: Boolean): String {
+    if (left && of <= 0) return ""
     val whole = (if (left) ceil(millis / 1000.0).toLong() else millis / 1000).coerceAtLeast(0)
     return (if (left) "−" else "") + (if (of >= 3_600_000) "%d:%02d:%02d".format(whole / 3600, whole / 60 % 60, whole % 60) else "%d:%02d".format(whole / 60, whole % 60))
 }

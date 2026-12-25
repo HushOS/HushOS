@@ -1,7 +1,9 @@
 package com.hushos.app.foreign
 
 import com.hushos.app.data.drive.KeptReadable
+import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.PhoneFull
+import com.hushos.app.data.transfers.CallControl
 import com.hushos.app.data.transfers.SealedVideo
 import com.hushos.app.data.transfers.VideoDamaged
 import com.hushos.app.data.transfers.VideoUnread
@@ -19,6 +21,7 @@ import java.io.ByteArrayOutputStream
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -173,6 +176,25 @@ class SealedVideoTest {
         stays.ahead(true)
         eventually { store.fetched.size == 3 }
         assertEquals(listOf(4, 1, 2), store.fetched.toList())
+    }
+
+    /* Fails if a session that ended is found out only once the player runs out of what it has. */
+    @Test fun aSessionThatEndsWhileTheRestComesIsSaidAtOnce() {
+        val said = AtomicInteger()
+        lateinit var current: CallControl
+        val ends = object : ObjectSource by store {
+            override fun fetch(range: ByteRange, drain: Boolean): ByteArray {
+                if (range.start > 0uL) { current.refuse(NotAuthenticated()); throw FetchException.Failed("Sign in again.") }
+                return store.fetch(range, drain)
+            }
+        }
+        val video = SealedVideo.of(OpenedVersion(content, "v"), folder.root, { Long.MAX_VALUE }, { said.incrementAndGet() }) { current = it; ends }.also(open::add)
+        assertArrayEquals(plain.copyOfRange(0, 10), video.readAt(0, 10))
+        assertEquals("nothing of it was refused", 0, said.get())
+        video.ahead(true)
+        eventually { said.get() == 1 }
+        // What is here still plays.
+        assertArrayEquals(plain.copyOfRange(part - 10, part), video.readAt(part - 10L, 10))
     }
 
     @Test fun itLeavesThePhoneTheRoomAKeptFileLeaves() {

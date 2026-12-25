@@ -8,9 +8,13 @@ import kotlin.math.min
 /*
  * When a video's controls stand. Paused, at its end, with a finger on the scrubber, or while a screen reader runs
  * they stay; while it plays they go `RESTS` after the last touch, or at a tap on the picture, and a tap brings them back.
+ * One that waits for its next piece, or that a call interrupts, takes none of them away.
  */
 data class VideoControls(
+    /* What the person asked for. */
     val playing: Boolean = false,
+    /* The picture goes on. */
+    val moves: Boolean = false,
     /* A finger is on the scrubber, or something is open over the page. */
     val held: Boolean = false,
     /* A screen reader is in use: they never go. */
@@ -23,19 +27,32 @@ data class VideoControls(
     private val mayGo get() = playing && !held && !stay
     val shown get() = !away || !mayGo
     /* Which wait is on, null where they stay: a new one starts over with each touch. */
-    val wait: Int? get() = if (mayGo && !away && !fingers) touches else null
+    val wait: Int? get() = if (mayGo && moves && !away && !fingers) touches else null
 
     fun touched() = copy(away = false, touches = touches + 1)
     fun plays(playing: Boolean) = if (playing == this.playing) this else copy(playing = playing).touched()
+    /* Those that are gone stay gone through a short wait; the others have their time from when it goes on. */
+    fun moves(moves: Boolean) = if (moves == this.moves) this else copy(moves = moves, touches = touches + 1)
     fun holds(held: Boolean) = if (held == this.held) this else copy(held = held).touched()
     /* Fingers came to zoom or pan the picture, or left it: they count as a touch, but bring nothing back. */
     fun pictured(fingers: Boolean) = if (fingers && this.fingers) this else copy(fingers = fingers, touches = touches + 1)
     /* The picture was tapped. */
-    fun tapped() = if (mayGo && !away) copy(away = true) else touched()
+    fun tapped() = if (mayGo && moves && !away) copy(away = true) else touched()
     /* The wait is over, unless something was touched meanwhile. */
     fun rested(wait: Int) = if (wait == this.wait) copy(away = true) else this
 
     companion object { const val RESTS = 3_000L }
+}
+
+/* The page the viewer rests on, with what its row says now (null: there is none yet). */
+data class VideoHere(val key: String, val row: Row?) {
+    data class Row(val version: String?, val video: Boolean)
+
+    /* Whether the video there, `key` at `version`, is this page's. */
+    fun shows(key: String, version: String?) = key == this.key && (row == null || row.video && row.version == version)
+
+    /* Whether it stays, silent or not: while the row slides past other files it does. */
+    fun keeps(key: String, version: String?, sliding: Boolean) = sliding || shows(key, version)
 }
 
 /* A video zoomed in: where its picture is, on a screen of which size, and how many times larger than its least that is. */

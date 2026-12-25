@@ -75,5 +75,8 @@ class FamilyFoldersTest {
         folders.listed("root", listOf(row("docs"))) { null }
         assertTrue(folders.isFamilyFolder("docs", folders.workspaceOfFolder("docs")) { null })
         assertFalse(folders.isFamilyFolder("docs", "somebody-elses") { null })
+        // One only the vault knows, never listed here.
+        assertTrue(folders.isFamilyFolder("deep", area) { area })
+        assertFalse(folders.isFamilyFolder("deep", "somebody-elses") { area })
     }
 }

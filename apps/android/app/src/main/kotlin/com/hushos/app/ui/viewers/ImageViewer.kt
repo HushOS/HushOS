@@ -453,10 +453,13 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     val current = row(pager.currentPage.coerceIn(0, files.size - 1))
     // The video of the page it rests on, and only while it does.
     val video = retain(viewing.token) { VideoHeld() }
-    val rests = files.key(pager.settledPage.coerceIn(0, files.size - 1))
+    val settled = pager.settledPage.coerceIn(0, files.size - 1)
+    val rests = files.key(settled)
+    val here = row(settled).let { row -> remember(rests, row) { VideoHere(rests, row?.let { VideoHere.Row(it.node.currentVersion?.id, ViewerPages.kindOf(it) == ViewerPages.Kind.VIDEO) }) } }
     // Slid past it is silent at once, and gone where the row comes to rest on another: slid back to, it stands where it was left.
-    LaunchedEffect(rests, slide.sliding) { if (slide.sliding || video.playing?.key == rests) video.playing?.onScreen(!slide.sliding) else video.drop() }
-    val playing = video.playing?.takeIf { it.key == rests && it.failure == null }
+    // Gone too once the file has another version, or is no video any more.
+    LaunchedEffect(here, slide.sliding) { video.playing?.let { if (here.keeps(it.key, it.version, slide.sliding)) it.onScreen(!slide.sliding) else video.drop() } }
+    val playing = video.playing?.takeIf { here.shows(it.key, it.version) && it.failure == null }
     val shownVideo by rememberUpdatedState(playing)
     // Whether the page on screen is zoomed in: its finger pans the picture then, and the pages don't move.
     val zoomed = remember { mutableStateMapOf<String, Boolean>() }
@@ -497,7 +500,7 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         BackHandler(onBack = close)
         Box(Modifier.fillMaxSize().background(alpine.ground).zooms { shownVideo }) {
-            if (playing != null) VideoPicture(playing, standing) { (files.find(rests) - pager.currentPage - pager.currentPageOffsetFraction) * pager.layoutInfo.pageSize }
+            if (playing != null) VideoPicture(playing, standing) { (settled - pager.currentPage - pager.currentPageOffsetFraction) * pager.layoutInfo.pageSize }
             Scaffold(
                 // The video is drawn behind it.
                 containerColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -759,8 +762,7 @@ private fun VideoPage(model: DriveViewModel, item: Opened, small: SmallPicture?,
     val playing = video.playing?.takeIf { it.key == key && it.version == version }
     val failure = playing?.failure
     LaunchedEffect(failure) {
-        if (failure !is VideoPlaying.Failure.Unread) return@LaunchedEffect
-        if (failure.refused != null) model.archiveRefused(failure.refused) else model.askSharesNow(refused = item)
+        if (failure is VideoPlaying.Failure.Unread) model.askSharesNow(refused = item)
     }
     LaunchedEffect(playing?.drawn, failure, failed) { if (playing?.drawn == true || failure != null || failed != null) onShown() }
     fun again() { video.drop(); attempt++ }
@@ -773,7 +775,7 @@ private fun VideoPage(model: DriveViewModel, item: Opened, small: SmallPicture?,
             Notice(ArchiveWords.CANT_PLAY, error.message) { Button(onClick = { openWith(item) }) { Text(OPEN_ELSEWHERE) } }
         error != null -> Notice(ArchiveWords.CANT_SHOW, (error as? com.hushos.app.data.drive.PhoneFull)?.message ?: model.viewerFailure(error)) { SecondButton(onClick = ::again) { Text(ArchiveWords.TRY_AGAIN) } }
         else -> {
-            if (playing?.drawn != true) Waiting(small, item.name, spins = here)
+            if (playing?.drawn != true || playing.blank) Waiting(small, item.name, spins = here && playing?.drawn != true)
             if (playing != null) VideoStage(playing, item.name)
         }
     }

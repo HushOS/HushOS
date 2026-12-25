@@ -15,16 +15,16 @@ import org.junit.Test
  * under a finger, go too early after a touch, or never come back.
  */
 class VideoControlsTest {
-    private val playing = VideoControls().plays(true)
+    private val playing = VideoControls().plays(true).moves(true)
 
     @Test fun theyStandBeforeItPlaysAndAfter() {
         val opened = VideoControls().tapped()
         assertTrue(opened.shown)
         assertNull(opened.wait)
-        val gone = opened.plays(true).let { it.rested(it.wait!!) }
+        val gone = opened.plays(true).moves(true).let { it.rested(it.wait!!) }
         assertFalse(gone.shown)
         // Paused, by a call or at its end: back, and they stay.
-        val paused = gone.plays(false)
+        val paused = gone.plays(false).moves(false)
         assertTrue(paused.shown)
         assertNull(paused.wait)
         assertTrue(paused.plays(true).shown)
@@ -42,6 +42,38 @@ class VideoControlsTest {
         assertNull(gone.wait)
         assertTrue(gone.tapped().shown)
         assertNotNull(gone.tapped().wait)
+    }
+
+    /* Fails if they go from a picture that stands still although it was told to play. */
+    @Test fun theyStayWhileItWaitsForItsNextPiece() {
+        val waits = playing.moves(false)
+        assertTrue(waits.playing && waits.shown)
+        assertNull(waits.wait)
+        assertTrue(waits.tapped().shown)
+        // On it goes: they have their time from then.
+        val on = waits.moves(true)
+        assertTrue(on.rested(playing.wait!!).shown)
+        assertFalse(on.rested(on.wait!!).shown)
+        // Those that were gone don't flicker, and come at a tap.
+        val gone = playing.tapped().moves(false)
+        assertFalse(gone.shown)
+        assertFalse(gone.moves(true).shown)
+        assertTrue(gone.tapped().shown)
+    }
+
+    /* Fails if a video goes on, heard and fetched, under a page that shows something else, or begins anew as the row slides back. */
+    @Test fun theVideoStaysOnlyWithItsOwnFile() {
+        val page = VideoHere("a", VideoHere.Row("1", video = true))
+        assertTrue(page.shows("a", "1"))
+        assertFalse("another file", page.shows("b", "1"))
+        assertFalse("another version", page.shows("a", "2"))
+        assertFalse("no video any more", page.copy(row = VideoHere.Row("1", video = false)).shows("a", "1"))
+        // Its row isn't here yet.
+        assertTrue(page.copy(row = null).shows("a", "1"))
+        assertFalse(page.copy(row = null).shows("b", "1"))
+        assertTrue(page.keeps("b", "1", sliding = true))
+        assertFalse(page.keeps("b", "1", sliding = false))
+        assertTrue(page.keeps("a", "1", sliding = false))
     }
 
     @Test fun theyStayUnderAFingerAndForAScreenReader() {

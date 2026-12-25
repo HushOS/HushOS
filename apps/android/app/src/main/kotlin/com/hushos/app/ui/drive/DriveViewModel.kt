@@ -4921,13 +4921,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 made = if (local != null || keptOnly) {
                     if (local == null || !opening.keptAdmits(ws, asked.id)) throw com.hushos.app.ui.viewers.ViewerRefused(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
                     com.hushos.app.data.transfers.SealedVideo.of(local)
-                } else opening.streamed(withContext(Dispatchers.Main) { currentOpened(asked) })
+                } else opening.streamed(withContext(Dispatchers.Main) { currentOpened(asked) }) { viewModelScope.launch { archiveRefused(signedIn) } }
             }
             if (!opening.viewerStands(mark)) {
                 throw com.hushos.app.ui.viewers.ViewerRefused(ws?.let { opening.familyWordsSince(it, mark.epoch) } ?: com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)
             }
             viewerMarks.add(viewing.token to mark)
-            return made!!.also { it.signedIn = signedIn; made = null }
+            return made!!.also { made = null }
         } catch (error: NotAuthenticated) {
             archiveRefused(signedIn)
             throw error
