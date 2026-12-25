@@ -14,6 +14,7 @@ import com.hushos.app.data.transfers.SaveRuns
 import com.hushos.app.data.transfers.SaveUnchecked
 import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.vault.OwedPhoto
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.ownPhoto
@@ -260,6 +261,145 @@ class PhotoValueTest {
         val version = server.node(g).metadataVersion
         vault.payOwedPhotos()
         assertEquals(version, server.node(g).metadataVersion)
+    }
+
+    /* The phone can't tell whose signatures count, so a version whose bytes say the same place goes without its record, and is noted. */
+    private fun save(over: Opened, bytes: ByteArray, onCompleting: (String) -> Unit = {}) =
+        vault.uploadResult(bytes, over.name, "image/jpeg", server.root, over, over.node.currentVersion?.id, copy = null, onCompleting = onCompleting)
+
+    private fun versions() = vault.owedPhotos.all().map { it.versionId }
+
+    /*
+     * A version landed without its record, and the next save is stopped, or refused, as it is about to land. Fails if that one
+     * has wiped the note of the first, whose record then never comes, or leaves one of its own; or if the first one's stays once
+     * another has landed.
+     */
+    @Test
+    fun aSaveThatNeverLandsLeavesTheNoteOfTheVersionBefore() {
+        val item = vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
+        vault = withoutTrust()
+        val first = photo.readBytes() + ByteArray(1)
+        val saved = save(vault.resolve(g), first)
+        val held = listOf(saved.node.currentVersion!!.id)
+        assertTrue(runCatching { save(saved, first + ByteArray(1)) { throw kotlinx.coroutines.CancellationException() } }.isFailure)
+        assertEquals("stopped", held, versions())
+        assertEquals("stopped, and its room is still taken", emptySet<String>(), server.uploadsHeld)
+        val version = server.node(g).version!!
+        server.beforeAnswer = { _, path -> if (path.endsWith("/complete")) server.node(g).version = FakeDrive.Version(UUID.randomUUID().toString(), version.objectId, version.contentKeyEnvelope, version.suite, version.chunkCount, version.contentNonce, version.signer, version.signature) }
+        assertTrue(runCatching { save(saved, first + ByteArray(1)) }.isFailure)
+        server.beforeAnswer = null
+        server.node(g).version = version
+        assertEquals("refused", held, versions())
+
+        val next = save(saved, first + ByteArray(1))
+        assertEquals(listOf(next.node.currentVersion!!.id), versions())
+        server.failSettingsReads = false
+        vault.payOwedPhotos()
+        assertEquals(hash(first + ByteArray(1)), said(g)?.fingerprint)
+        assertEquals(item.id, g)
+    }
+
+    /*
+     * A completion without an answer, and the next one is refused. Where the first made the version, its record is still to
+     * come. Fails if its note is taken for one of a save that never lands, or is left behind where the upload was let go of.
+     */
+    @Test
+    fun aRefusalAfterAnAnswerThatNeverCameDropsNoNoteThatCounts() {
+        val item = vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
+        vault = withoutTrust()
+        val turned = photo.readBytes() + ByteArray(1)
+        val pause = Resumable.pause
+        Resumable.pause = {}
+        try {
+            for (landed in listOf(false, true)) {
+                var sent = 0
+                server.extraRoutes = { _, segments, _, _ ->
+                    // Nor does the abort say that it landed.
+                    if (segments.last() == "abort" && landed) 503 to JSONObject().put("message", "Down.")
+                    else if (segments.last() != "complete" || ++sent == 1 && landed) null
+                    else if (sent == 1) 503 to JSONObject().put("message", "Down.")
+                    else 403 to JSONObject().put("code", "forbidden").put("message", "You can only view this.")
+                }
+                server.dropReply = { _, path -> landed && sent == 1 && path.endsWith("/complete") }
+                assertTrue(runCatching { save(vault.resolve(g), turned) }.isFailure)
+                assertEquals(2, sent)
+                server.extraRoutes = null
+                server.dropReply = null
+                assertEquals("$landed", if (landed) 1 else 0, vault.owedPhotos.all().size)
+                assertEquals("$landed", landed, server.node(g).version!!.id != item.node.currentVersion!!.id)
+            }
+        } finally {
+            Resumable.pause = pause
+        }
+        server.failSettingsReads = false
+        // The next listing says that it landed.
+        vault.list(server.root, server.workspace, fresh = true)
+        vault.payOwedPhotos()
+        assertEquals(hash(turned), said(g)?.fingerprint)
+    }
+
+    /*
+     * A page in front of the server answers a completion that landed, and the abort says that it did. Fails if the note is
+     * taken for one of a save the server refused.
+     */
+    @Test
+    fun aSaveThatLandedUnheardIsStillPaid() {
+        val item = vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
+        vault = withoutTrust()
+        val turned = photo.readBytes() + ByteArray(1)
+        server.falseReply = { _, path -> if (path.endsWith("/complete")) 404 to JSONObject() else null }
+        assertTrue(runCatching { save(vault.resolve(g), turned) }.isFailure)
+        server.falseReply = null
+        val landed = server.node(g).version!!.id
+        assertNotEquals(item.node.currentVersion!!.id, landed)
+        assertEquals(listOf(landed), versions())
+        server.failSettingsReads = false
+        vault.list(server.root, server.workspace, fresh = true)
+        vault.payOwedPhotos()
+        assertEquals(hash(turned), said(g)?.fingerprint)
+    }
+
+    /*
+     * While the answer to one save is on its way another vault notes what the next version is owed, and the same id stands for a
+     * file of another drive. Fails if the answer takes either for a note of the versions before it, or leaves one of those.
+     */
+    @Test
+    fun anAnswerDropsOnlyWhatItsSaveReplaced() {
+        for (withRecord in listOf(false, true)) {
+            vault = Vault(context, DriveApi(Shared.session(context)!!)).also { it.listChildren(server.root) }
+            val item = vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
+            owe(item)
+            val elsewhere = OwedPhoto(UUID.randomUUID().toString(), item.id, item.node.currentVersion!!.id, "sealed", System.currentTimeMillis()).also(vault.owedPhotos::add)
+            if (!withRecord) vault = withoutTrust()
+            val other = Vault(context, DriveApi(Shared.session(context)!!))
+            server.beforeAnswer = { _, path -> if (path.endsWith("/complete")) other.owedPhotos.add(OwedPhoto(item.node.workspaceId, item.id, "the next one", "sealed", System.currentTimeMillis())) }
+            val saved = save(vault.resolve(g), if (withRecord) "the place is gone".toByteArray() else photo.readBytes() + ByteArray(1))
+            server.beforeAnswer = null
+            server.failSettingsReads = false
+            assertEquals("$withRecord", listOf(elsewhere.versionId) + listOfNotNull(saved.node.currentVersion!!.id.takeIf { !withRecord }) + "the next one", versions())
+            vault.owedPhotos.all().forEach(vault.owedPhotos::drop)
+        }
+    }
+
+    /*
+     * A hundred files wait for their records. Fails if one more save takes the place of one of them, lands without its note or
+     * keeps its room, or if a file that has a note already can't be saved again.
+     */
+    @Test
+    fun aFullListLosesNoFilesNote() {
+        val item = vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
+        vault = withoutTrust()
+        val others = List(OwedPhoto.FILES) { OwedPhoto(server.workspace, UUID.randomUUID().toString(), "v", "sealed", System.currentTimeMillis()).also(vault.owedPhotos::add) }
+        val bytes = photo.readBytes() + ByteArray(1)
+        assertTrue(runCatching { save(vault.resolve(g), bytes) }.isFailure)
+        assertEquals(item.node.currentVersion?.id, server.node(g).version!!.id)
+        assertEquals(emptySet<String>(), server.uploadsHeld)
+        assertEquals(others, vault.owedPhotos.all())
+
+        vault.owedPhotos.drop(others.last())
+        owe(item)
+        val saved = save(vault.resolve(g), bytes)
+        assertEquals(others.dropLast(1).map { it.versionId } + saved.node.currentVersion!!.id, versions())
     }
 
     /* An older app's save left a value that doesn't open, and no note: what it says can't be told, so taking it out isn't done halfway. */

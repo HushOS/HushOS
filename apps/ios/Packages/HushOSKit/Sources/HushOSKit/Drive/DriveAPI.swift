@@ -217,6 +217,10 @@ public final class DriveAPI: Sendable {
         private var gone = false
         var went: Bool { lock.withLock { gone } }
         func go() { lock.withLock { gone = true } }
+        /* It was refused by something other than the server (`isOwnRefusal`), so nobody knows what became of it. */
+        private var doubted = false
+        var inDoubt: Bool { lock.withLock { doubted } }
+        func doubt() { lock.withLock { doubted = true } }
     }
 
     /* Sent in the same turn as the last look at the task's cancel, and deaf to it from then on. */
@@ -252,8 +256,8 @@ public final class DriveAPI: Sendable {
         }
     }
 
-    private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil, certain: Bool = false) async throws -> T {
-        let data = try await performData(request, kept: kept, certain: certain)
+    private func perform<T: Decodable>(_ request: URLRequest, as type: T.Type, kept: Dispatch? = nil, certain: Bool = false, sent: Dispatch? = nil) async throws -> T {
+        let data = try await performData(request, kept: kept, certain: certain, sent: sent)
         do {
             return try JSONDecoder().decode(type, from: data)
         } catch is DecodingError where (try? JSONSerialization.jsonObject(with: data)) == nil {
@@ -277,8 +281,9 @@ public final class DriveAPI: Sendable {
     func heardTooOld(_ body: Data) async { await AppUpdate.heard(body, session.origin, asking: answer) }
 
     /* `perform` without the decoding: the body as it came, once the status said it is an answer. */
-    private func performData(_ request: URLRequest, kept: Dispatch? = nil, certain: Bool = false) async throws -> Data {
+    private func performData(_ request: URLRequest, kept: Dispatch? = nil, certain: Bool = false, sent: Dispatch? = nil) async throws -> Data {
         try await gate(request)
+        sent?.go()
         let (data, response): (Data, URLResponse)
         if let kept {
             (data, response) = try await dispatch(request, kept)
@@ -291,6 +296,7 @@ public final class DriveAPI: Sendable {
         guard (200 ..< 300).contains(status) else {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = body?["message"] as? String
+            if let sent, [403, 404, 410].contains(status), !DriveAPI.isOwnRefusal(status, body) { sent.doubt() }
             // Only this server says `ended`.
             if status == 404, request.httpMethod == "DELETE", body?["code"] as? String == "ended" { throw GrantEnded() }
             // `certain`: a no takes something away here (the drive's rows, a kept copy), so only the server's own is one.
@@ -682,10 +688,11 @@ public final class DriveAPI: Sendable {
     }
 
     /* `name`: the file's record, put in with its version in one step (docs/drive-design.md, "Complete"). */
-    func completeUpload(uploadId: String, workspaceId: String, parts: [[String: Any]], name: CompletedName? = nil) async throws -> UploadCompleted {
+    /* `sent`: marked as the request goes, past the gate that may still refuse it here. */
+    func completeUpload(uploadId: String, workspaceId: String, parts: [[String: Any]], name: CompletedName? = nil, sent: Dispatch? = nil) async throws -> UploadCompleted {
         var body: [String: Any] = ["workspaceId": workspaceId, "parts": parts]
         if let name { body["name"] = name.wire }
-        return try await perform(try mutation("/uploads/\(uploadId)/complete", body: body), as: UploadCompleted.self)
+        return try await perform(try mutation("/uploads/\(uploadId)/complete", body: body), as: UploadCompleted.self, sent: sent)
     }
 
     public func abortUpload(uploadId: String, workspaceId: String) async {

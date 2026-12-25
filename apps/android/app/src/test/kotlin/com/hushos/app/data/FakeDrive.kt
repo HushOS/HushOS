@@ -332,6 +332,8 @@ class FakeDrive : AutoCloseable {
     @Volatile var storeSends: ((ByteArray) -> ByteArray)? = null
     /* Runs after a request was handled, before its reply: true drops the reply (the work is done, the answer lost). */
     @Volatile var dropReply: ((method: String, path: String) -> Boolean)? = null
+    /* As `dropReply`, but the app gets this answer in place of the server's. */
+    @Volatile var falseReply: ((method: String, path: String) -> Pair<Int, JSONObject>?)? = null
     private val workers = java.util.concurrent.Executors.newCachedThreadPool()
 
     val origin: String get() = "http://127.0.0.1:${server.address.port}"
@@ -855,6 +857,7 @@ class FakeDrive : AutoCloseable {
             if (!public && cookie != "hushos-session=$token" && renewed.none { cookie == "hushos-session=$it" }) return send(exchange, 401, if (drive) JSONObject().put("message", "Sign in to open Drive.").put("code", "forbidden") else JSONObject().put("message", "Sign in"))
             val reply = route(method, path.removePrefix("/api"), query, body, exchange.requestHeaders.getFirst(LINK_TOKEN_HEADER))
             if (dropReply?.invoke(method, path.removePrefix("/api/")) == true) { exchange.close(); return }
+            falseReply?.invoke(method, path.removePrefix("/api/"))?.let { return send(exchange, it.first, it.second) }
             if (reply == null) {
                 unknown.add("$method $path")
                 send(exchange, 404, JSONObject().put("message", "No such route here: $method $path"))

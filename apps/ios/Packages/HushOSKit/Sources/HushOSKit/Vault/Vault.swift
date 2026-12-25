@@ -458,6 +458,8 @@ public actor Vault {
     var areaMemory: Mirror?
     /* Opens the mirror's file, whether or not it opened as this vault was made; nil where the phone has no place for one. */
     var mirrorOnDisk: (@Sendable () -> Mirror?)?
+    /* The mirror's file opened since, where it didn't as this vault was made: for the photo notes alone (`owedMirror`). */
+    var owedNotes: Mirror?
     /* Each family's last check that ended accepted (`familyChecked`), and what one under way began with (`familyChecking`). */
     var familyChecks: [String: AcceptedCheck] = [:]
     var checksBegun: [String: [String: Int]] = [:]
