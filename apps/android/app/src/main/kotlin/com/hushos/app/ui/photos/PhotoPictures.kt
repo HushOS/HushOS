@@ -58,7 +58,7 @@ class PhotoPictures(private val scope: CoroutineScope) {
     fun slot(photo: Photo): Slot = slots.getOrPut(Key(photo)) { Slot().also { it.none = !photo.thumbnail } }
 
     /* What is on the screen, and what is just beside it: in place of what was asked for before. */
-    fun show(photos: List<Photo>, beside: List<Photo>, side: Int) {
+    fun show(photos: List<Photo>, beside: List<Photo>, side: Int = this.side) {
         this.side = side
         limit = max(limit, 3 * photos.size)
         for (photo in beside) slot(photo)

@@ -149,7 +149,8 @@ extension Vault {
      */
     public enum PhotoRowNow: Sendable { case there(Opened), gone, unread }
 
-    public func photo(_ id: String, version: String) async -> PhotoRowNow {
+    /* `version`: the one it was drawn with. Nil takes whichever it has: an open photo's neighbours are looked at as they are now. */
+    public func photo(_ id: String, version: String?) async -> PhotoRowNow {
         let look = { () -> PhotoRowNow in
             guard self.catalogueStands(), let feed = self.openingFeed else { return .unread }
             return self.photo(id, version: version, in: feed)
@@ -162,15 +163,9 @@ extension Vault {
         return found ?? look()
     }
 
-    /* Those of them that are there as they were drawn, in their order: the photos on either side of one that is opened. */
-    public func photos(_ drawn: [Photo]) -> [Opened] {
-        guard catalogueStands(), let feed = openingFeed else { return [] }
-        return drawn.compactMap { if case .there(let item) = photo($0.id, version: $0.versionId, in: feed) { item } else { nil } }
-    }
-
-    private func photo(_ id: String, version: String, in feed: HushOSClient.Feed) -> PhotoRowNow {
+    private func photo(_ id: String, version: String?, in feed: HushOSClient.Feed) -> PhotoRowNow {
         switch standing(id, in: feed) {
-        case .there(let item): item.node.trashedAt == nil && item.node.currentVersion?.id == version ? .there(item) : .gone
+        case .there(let item): item.node.trashedAt == nil && (version == nil || item.node.currentVersion?.id == version) ? .there(item) : .gone
         case .gone: .gone
         case .unread: .unread
         }

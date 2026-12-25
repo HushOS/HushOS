@@ -10,16 +10,14 @@ struct PhotosView: View {
     @Environment(DriveStore.self) private var store
     @State private var zone = TimeZone.autoupdatingCurrent
     @State private var viewing: Opened?
-    /* The photos on either side of the one that is open. */
-    @State private var among: [Opened] = []
+    /* Where the open one stands, and in which drawing of them. */
+    @State private var among: (photos: PhotoPages, at: Int)?
     /* The photo tapped last: one tapped before it opens nothing any more. */
     @State private var tapped: String?
     /* Those this page is opening: each once, however often it is tapped. */
     @State private var opening: Set<String> = []
     @State private var showingPhotos = false
     @State private var showingImporter = false
-    /* The viewer goes to the next photos either way; it is given no more of them at a time. */
-    private static let neighbours = 200
 
     private var photos: PhotosStore { store.photos }
     private var shows: PhotosStore.Shows { photos.shows }
@@ -34,7 +32,7 @@ struct PhotosView: View {
                 .background(Alpine.ground)
                 .screenChrome(title: "Photos", root: true) { if shows == .photos { add } }
                 .uploadFlow(into: store.rootId, fromPhotos: true, importer: $showingImporter, photos: $showingPhotos)
-                .fileViewer($viewing, among: among, store: store)
+                .fileViewer($viewing, of: among?.photos, at: among?.at ?? 0, store: store)
         }
         // While the page is on the screen it follows the index, one drawing at a time.
         .task(id: due) { await photos.draw(zone: zone) }
@@ -88,11 +86,8 @@ struct PhotosView: View {
         guard opening.insert(photo.id).inserted else { return }
         Task {
             defer { opening.remove(photo.id) }
-            let first = max(0, at - Self.neighbours)
-            let around = now.timeline.photos(first: UInt32(first), count: UInt32(2 * Self.neighbours + 1))
             guard let session = store.beginSession(),
-                  let row = try? await store.inSession(session, { await $0.photo(photo.id, version: photo.versionId) }),
-                  var beside = try? await store.inSession(session, { await $0.photos(around) }) else { return }
+                  let row = try? await store.inSession(session, { await $0.photo(photo.id, version: photo.versionId) }) else { return }
             switch row {
             case .there(var item):
                 // Another page fetches it, or keeps it on this phone: it opens once it is here, as it stands by then.
@@ -100,16 +95,14 @@ struct PhotosView: View {
                     try? await Task.sleep(for: .milliseconds(100))
                     guard tapped == photo.id, store.current(session) else { return }
                     if store.opening[item.ref] != nil { continue }
-                    let version = await store.newest(item).node.currentVersion?.id ?? photo.versionId
-                    guard case .there(let now)? = try? await store.inSession(session, { await $0.photo(photo.id, version: version) }),
-                          let others = try? await store.inSession(session, { await $0.photos(around) }) else { return }
-                    (item, beside) = (now, others)
+                    guard case .there(let now)? = try? await store.inSession(session, { await $0.photo(photo.id, version: nil) }) else { return }
+                    item = now
                 }
                 guard tapped == photo.id, store.current(session) else { return }
                 // An older copy opened offline is shown the newest here, long after this ended.
                 await Opener.open(item, store: store) { shown in
                     guard tapped == photo.id, viewing == nil else { return }
-                    among = beside.contains { $0.ref == shown.ref } ? beside.map { $0.ref == shown.ref ? shown : $0 } : [shown]
+                    among = (PhotoPages(now), at)
                     viewing = shown
                 }?.value
             // The index hears of it in a moment: it leaves the page, or has its new picture there.

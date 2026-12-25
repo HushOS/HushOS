@@ -55,16 +55,37 @@ struct FileViewer: View {
     @State private var sharedNow: (seen: Int, files: Set<NodeRef>)?
     @State private var shareEnded = false
     @State private var openedAt = ContinuousClock.now
+    /*
+     * The Photos page's, from its place among all of them: they are gone through by position, and only the one looked at is
+     * opened. Else nil, and it is `items` that is gone through.
+     */
+    @State private var timeline: PhotoPages?
+    @State private var stands: Int
+    /* The one on screen while it isn't `current`: slid past in the row, or its row still being opened. Only its small picture shows. */
+    @State private var passing: Int?
+    /* What the one of the timeline that is slid past is called, once its row was read. */
+    @State private var passingName: String?
+    @State private var smalls = SmallPictures()
+    /* A picture came: the row and the page look again. */
+    @State private var came = 0
+    /* The first file is there; the row comes after it. */
+    @State private var begun = false
+    @State private var zoomed = false
+    @State private var width: CGFloat = 1
+    @Environment(\.verticalSizeClass) private var heightClass
 
-    init(items: [Opened], start: Opened, version: VersionListView? = nil, versionNote: String? = nil, onRestore: (() -> Void)? = nil) {
+    init(items: [Opened], start: Opened, version: VersionListView? = nil, versionNote: String? = nil, onRestore: (() -> Void)? = nil, timeline: PhotoPages? = nil, at: Int = 0) {
         self.items = items.isEmpty ? [start] : items
         self.version = version
         self.versionNote = versionNote
         self.onRestore = onRestore
         _current = State(initialValue: start)
+        _timeline = State(initialValue: timeline)
+        _stands = State(initialValue: at)
     }
 
-    private var index: Int { current.page(in: items) ?? 0 }
+    private var index: Int { passing ?? (timeline == nil ? current.page(in: items) ?? 0 : stands) }
+    private var count: Int { timeline?.now.count ?? items.count }
 
     /* A zip's current version opens as its list (ArchiveScreen); an earlier version still comes down to QuickLook. */
     private var isArchive: Bool { version == nil && ArchiveEntries.handles(name: current.name, mime: current.metadata.mime) }
@@ -96,8 +117,10 @@ struct FileViewer: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 // Text and code, for whoever may change the file: an owner, an editor of the share, a
                 // family folder this phone may write. Never an earlier version.
+                // Sliding along the row, or for the moment a photo's row takes, the buttons stay as they are and do nothing.
                 if editable || imageEditable {
                     Button {
+                        guard passing == nil else { return }
                         // Work an unfold left waiting is taken back first: a new editor never opens over it.
                         if presentHeldEditor() || presentHeldImageEditor() { return }
                         // From here a link waits for the editor (DriveStore.route) instead of replacing the screens under it.
@@ -107,10 +130,10 @@ struct FileViewer: View {
                         .accessibilityLabel(EditorWords.edit)
                 }
                 if store.capabilities(of: current).share {
-                    Button { action = .share(current) } label: { HeaderIcon(symbol: "person.badge.plus") }
+                    Button { if passing == nil { action = .share(current) } } label: { HeaderIcon(symbol: "person.badge.plus") }
                         .accessibilityLabel("Share")
                 }
-                Menu { NodeMenu(item: current, action: $action).menuItems() } label: { HeaderIcon(symbol: "ellipsis") }
+                Menu { if passing == nil { NodeMenu(item: current, action: $action).menuItems() } } label: { HeaderIcon(symbol: "ellipsis") }
                     .accessibilityLabel("More")
             }
             ToolbarItem(placement: .bottomBar) {
@@ -131,7 +154,7 @@ struct FileViewer: View {
             }
             // A zip's list and a table run to the edges, so the side strips are off over them: the previous and next file are
             // here instead, or paging onto a zip would leave no way on but Done.
-            if toEdges, items.count > 1 {
+            if toEdges, passing == nil, count > 1 {
                 ToolbarItem(placement: .bottomBar) {
                     Button { step(-1) } label: { HeaderIcon(symbol: "chevron.left") }
                         .accessibilityLabel("Previous file")
@@ -142,7 +165,7 @@ struct FileViewer: View {
                 }
             }
             ToolbarItem(placement: .bottomBar) {
-                Button { action = .sendCopy(current) } label: { HeaderIcon(symbol: "square.and.arrow.up") }
+                Button { if passing == nil { action = .sendCopy(current) } } label: { HeaderIcon(symbol: "square.and.arrow.up") }
                     .accessibilityLabel("Send a copy")
             }
         }
@@ -163,11 +186,13 @@ struct FileViewer: View {
                 .geometryGroup()
                 .offset(x: dragX)
                 // Not over an archive's list or a table: rows and cells run to the edges, and a tap there must open them.
-                if version == nil, items.count > 1, !toEdges { edges }
+                if version == nil, count > 1, passing != nil || !toEdges { edges }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = max(1, $0) }
             // A swipe across goes to the previous or next file, as the strips do (ViewerSwipe: a quarter of the width or a flick).
             .gesture(SwipeAcross(rule: swipeRule))
+            previews
             if version != nil { versionFoot }
         }
         // Under the keyboard too: an archive's password field shrinks the page while the keyboard is up, and as it goes
@@ -247,8 +272,21 @@ struct FileViewer: View {
             if gone, editing == nil, imageEditing == nil { dismiss() }
         }
         .onChange(of: received == nil ? nil : current.ref, initial: true) { _, shared in store.sharedOnScreen = shared }
-        .onAppear { store.viewerOpen = true }
-        .onDisappear { store.sharedOnScreen = nil; store.viewerOpen = false }
+        .onAppear {
+            store.viewerOpen = true
+            if timeline != nil { store.photos.pictures.cameToRow = { came += 1 } }
+        }
+        .onDisappear {
+            (store.sharedOnScreen, store.viewerOpen) = (nil, false)
+            if timeline != nil {
+                store.photos.pictures.cameToRow = nil
+                store.photos.pictures.hide(for: smalls)
+            }
+        }
+        .onChange(of: url != nil || failed || isArchive, initial: true) { _, there in if there { begun = true } }
+        .onChange(of: store.photos.now.map { ObjectIdentifier($0.timeline) }, initial: true) { _, _ in follow(store.photos.now) }
+        .task(id: passing) { await readName() }
+        .onChange(of: passing == nil && dragX == 0) { _, still in if still { follow(store.photos.now) } }
         // Its share ended: the person's text in an open editor stays, as when the file was moved. Looked at again when something
         // kept left this phone, which may be how that is known.
         .task(id: "shared-\(current.pageKey)-\(store.mountsSeen)-\(store.offlineVersion)") {
@@ -279,7 +317,7 @@ struct FileViewer: View {
 
     /* Its copy is still coming down, or its picture isn't drawn yet. */
     private var waiting: Bool {
-        if isArchive || (failed && url == nil) { return false }
+        if passing != nil || isArchive || (failed && url == nil) { return false }
         guard let url else { return true }
         return !asDocument(url) && drawnHere.map { $0.kind == .image && pictured != $0.key } ?? false
     }
@@ -293,10 +331,14 @@ struct FileViewer: View {
         return (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { $0 <= MarkdownDocument.limit } ?? false
     }
 
+    private var standInPicture: UIImage? {
+        if timeline != nil, let picture = small(index).picture { return picture }
+        return store.thumbnailData(for: current).flatMap(UIImage.init(data:))
+    }
+
     /* What stands in while it waits: a picture's thumbnail where the picture will be, its progress after a moment; else the file's mark. */
     @ViewBuilder private var standIn: some View {
-        if ViewerDrawing.kind(name: current.name, mime: current.metadata.mime) == .image, version == nil,
-           let data = store.thumbnailData(for: current), let small = UIImage(data: data) {
+        if version == nil, [.image, .video].contains(ItemKind.of(current)), let small = standInPicture {
             Image(uiImage: small).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityLabel(current.name)
                 .overlay(alignment: .bottom) { if url == nil { LateProgress(value: store.opening[current.ref] ?? 0).id(current.pageKey).padding(Alpine.Space.s8) } }
@@ -312,7 +354,9 @@ struct FileViewer: View {
 
     /* What the file shows as: a zip's list, Markdown, QuickLook, or why it couldn't open. */
     @ViewBuilder private var content: some View {
-        if isArchive {
+        if let passing {
+            Passing(small: small(passing))
+        } else if isArchive {
             // A zip opens as the list of what is inside it, read by range; it is never fetched whole to a file.
             ArchiveScreen(item: current, adopted: { current = $0 })
                 // A view of its own per file: paging from one zip to another never carries its failure,
@@ -324,7 +368,7 @@ struct FileViewer: View {
             } else if let (key, kind) = drawnHere, kind == .image {
                 // Drawn here, not by QuickLook (in another process, where a swipe never reaches the app): PagedContent.swift.
                 // A failure is held for the file and version this copy is of, never whatever is on screen when it lands.
-                ZoomableImageView(url: url, name: current.name, drawn: { if pictured != key { pictured = key } }, failed: { unreadable = key })
+                ZoomableImageView(url: url, name: current.name, zoomed: { zoomed = $0 }, drawn: { if pictured != key { pictured = key } }, failed: { unreadable = key })
             } else if let (key, kind) = drawnHere, kind == .pdf {
                 PDFPagesView(url: url, failed: { unreadable = key })
             } else if let (key, kind) = drawnHere, kind == .text {
@@ -471,10 +515,12 @@ struct FileViewer: View {
         }
     }
 
+    private var titled: String { passing.map { timeline == nil ? items[$0].name : passingName ?? current.name } ?? current.name }
+
     /* The name, and under an earlier version's, which it is. */
     private var title: some View {
         VStack(spacing: 1) {
-            Text(current.name).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1)
+            Text(titled).font(Theme.Text.callout.weight(.semibold)).foregroundStyle(Alpine.ink).lineLimit(1)
             if let version {
                 Text(["Earlier version", changedLabel(parseDate(version.createdAt))].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption).foregroundStyle(Alpine.inkMuted).lineLimit(1)
@@ -508,7 +554,7 @@ struct FileViewer: View {
     }
 
     private var swipeRule: SwipeRule {
-        SwipeRule(files: items.count, version: version != nil, archive: isArchive, moved: { dragX = $0 }, lifted: swiped, cancelled: settle)
+        SwipeRule(files: count, version: version != nil, archive: passing == nil && isArchive, moved: { dragX = $0 }, lifted: swiped, cancelled: settle)
     }
 
     /* A swipe lifted: on to the file it went towards, coming in from where the finger left this one, or back in place. */
@@ -530,10 +576,107 @@ struct FileViewer: View {
     }
 
     private func step(_ by: Int) {
-        let next = ((index + by) % items.count + items.count) % items.count
+        go(to: ((index + by) % count + count) % count)
+    }
+
+    /* The one at `next` opens. One of the timeline is opened as the tree has it now, never on the index's word; one that is gone leaves the page in a moment, and the photo before it stays. */
+    private func go(to next: Int) {
         failed = false
-        // The last file's copy goes in the same turn: what stands in for this one is its first frame.
-        (current, url, pictured) = (items[next], nil, nil)
+        zoomed = false
+        guard let timeline else {
+            // The last file's copy goes in the same turn: what stands in for this one is its first frame.
+            (current, url, pictured, passing) = (items[next], nil, nil, nil)
+            return
+        }
+        passing = next
+        Task {
+            let item = await row(of: next, in: timeline)
+            guard passing == next else { return }
+            if let item { (current, stands, url, pictured) = (item, next, nil, nil) }
+            passing = nil
+        }
+    }
+
+    private func row(of place: Int, in timeline: PhotoPages) async -> Opened? {
+        guard let id = timeline.photo(place)?.id, let session = store.beginSession(),
+              case .there(let item)? = try? await store.inSession(session, { await $0.photo(id, version: nil) }), store.current(session) else { return nil }
+        return item
+    }
+
+    private func readName() async {
+        guard let timeline, let passing else { return passingName = nil }
+        if let name = await row(of: passing, in: timeline)?.name, !Task.isCancelled { passingName = name }
+    }
+
+    /* The photos as they are now, once nothing moves: the one on screen stays, wherever it stands by then. */
+    private func follow(_ now: PhotosNow?) {
+        guard let timeline, let now, now.timeline !== timeline.now.timeline, passing == nil, dragX == 0 else { return }
+        guard let at = now.timeline.indexOf(id: current.id) else { return }
+        (self.timeline, stands) = (PhotoPages(now), Int(at))
+    }
+
+    // MARK: The row of small pictures under a photo
+
+    /* Of `items`, the pictures and videos: the row has no other files. */
+    private var beside: [Int] { items.indices.filter { [.image, .video].contains(ItemKind.of(items[$0])) } }
+
+    /* None beside another kind of file, for one picture alone, or on a low screen, where the photo needs the height. */
+    @ViewBuilder private var previews: some View {
+        if version == nil, heightClass != .compact {
+            let some = timeline == nil ? beside : []
+            let total = timeline?.now.count ?? some.count
+            if total > 1, let here = timeline == nil ? some.firstIndex(of: index) : index {
+                // The row asks for its pictures as it lays itself out, which SwiftUI doesn't see: looked at here, one that comes draws it again.
+                let _ = (max(0, here - 6) ..< min(total, here + 7)).map { small(timeline == nil ? some[$0] : $0) }
+                if begun, !zoomed {
+                    PreviewRow(at: min(CGFloat(total - 1), max(0, CGFloat(here) - dragX / width)), count: total, drawing: timeline.map(ObjectIdentifier.init),
+                               small: { small(timeline == nil ? some[$0] : $0) }, shows: ask,
+                               passes: { place in
+                                   let next = timeline == nil ? some[place] : place
+                                   (failed, zoomed, passing, pictured) = (false, false, next, nil)
+                               },
+                               rests: { place in
+                                   let next = timeline == nil ? some[place] : place
+                                   if next != index || passing != nil { rest(on: next) }
+                               })
+                } else {
+                    Color.clear.frame(height: PreviewPlaces.height)
+                }
+            }
+        }
+    }
+
+    /* Back on the one that is open already, there is nothing to open. */
+    private func rest(on next: Int) {
+        if timeline == nil ? items[next].ref == current.ref : next == stands { passing = nil } else { go(to: next) }
+    }
+
+    private func small(_ place: Int) -> SmallPicture {
+        _ = came
+        if let timeline {
+            guard let photo = timeline.photo(place) else { return SmallPicture() }
+            switch store.photos.pictures[photo] {
+            case .picture(let image): return SmallPicture(picture: image, video: photo.video)
+            case PhotoPictures.Held.none?: return SmallPicture(none: true, video: photo.video)
+            case nil: return SmallPicture(video: photo.video)
+            }
+        }
+        let item = items[place]
+        let video = ItemKind.of(item) == .video
+        guard item.hasThumbnail else { return SmallPicture(none: true, video: video) }
+        guard let data = store.thumbnailData(for: item) else {
+            DispatchQueue.main.async { store.thumbnail(for: item) }
+            return SmallPicture(video: video)
+        }
+        return SmallPicture(picture: smalls.picture(data, of: "\(item.pageKey)@\(item.node.currentVersion?.id ?? "")") { came += 1 }, video: video)
+    }
+
+    /* The timeline's are asked for together: those on the screen from the middle out, then as many beside them. */
+    private func ask(_ shown: Range<Int>) {
+        guard let timeline else { return }
+        let middle = (shown.lowerBound + shown.upperBound) / 2
+        let beside = (shown.upperBound ..< shown.upperBound + shown.count / 2).map { $0 } + (shown.lowerBound - shown.count / 2 ..< shown.lowerBound).reversed()
+        store.photos.pictures.show(shown.sorted { abs($0 - middle) < abs($1 - middle) }.compactMap(timeline.photo), beside: beside.compactMap(timeline.photo), for: smalls)
     }
 
     /* An earlier version: which it is, and Restore. */
@@ -580,6 +723,40 @@ struct FileViewer: View {
             return AccessText.line(who, link: (store.sharing[shared]?.links ?? 0) > 0, colour: Alpine.ink)
         }
         return Text("Only you").foregroundStyle(Alpine.inkMuted)
+    }
+}
+
+/* One slid past: its small picture, as large as the file will be. */
+private struct Passing: View {
+    let small: SmallPicture
+
+    var body: some View {
+        ZStack {
+            Color.clear
+            if let picture = small.picture { Image(uiImage: picture).resizable().scaledToFit().accessibilityHidden(true) }
+        }
+    }
+}
+
+/* A list's small pictures for the row, decoded as they come to it and let go of when memory runs short. */
+@MainActor
+final class SmallPictures {
+    private let held = NSCache<NSString, UIImage>()
+    private var asked: Set<String> = []
+
+    init() { held.countLimit = 40 }
+
+    func picture(_ data: Data, of key: String, came: @escaping () -> Void) -> UIImage? {
+        if let picture = held.object(forKey: key as NSString) { return picture }
+        guard asked.insert(key).inserted else { return nil }
+        Task {
+            let picture = await Task.detached { UIImage(data: data)?.preparingForDisplay() }.value
+            asked.remove(key)
+            guard let picture else { return }
+            held.setObject(picture, forKey: key as NSString)
+            came()
+        }
+        return nil
     }
 }
 
@@ -848,6 +1025,13 @@ extension View {
     func fileViewer(_ item: Binding<Opened?>, among: [Opened], store: DriveStore) -> some View {
         fullScreenCover(item: item) { start in
             FileViewer(items: among.filter { !$0.isFolder }, start: start).environment(store)
+        }
+    }
+
+    /* Over the Photos page: it goes through all of the timeline, from where `item` stands in it. */
+    func fileViewer(_ item: Binding<Opened?>, of photos: PhotoPages?, at: Int, store: DriveStore) -> some View {
+        fullScreenCover(item: item) { start in
+            FileViewer(items: [start], start: start, timeline: photos, at: at).environment(store)
         }
     }
 }

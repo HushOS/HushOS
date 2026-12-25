@@ -327,6 +327,8 @@ extension OnFakeDrive {
         #expect(await next.catalogueState == .ready)
         #expect(await next.photosInTheTree() == 3)
         let again = await keeper(next, phone)
+        // What was kept is there; then the walk comes by.
+        #expect(await settles(again, on: all) == all)
         try await Task.sleep(for: .milliseconds(300))
         #expect(await ids(again) == all)
         // The rest came: only the one deleted meanwhile goes.
@@ -357,6 +359,8 @@ extension OnFakeDrive {
         #expect(await second.buildCatalogue())
         let row = try #require(await second.takeAway(all[1], of: phone.drive.workspace))
         let again = await keeper(second, phone)
+        // What was kept is there; then the walk comes by.
+        #expect(await settles(again, on: all) == all)
         try await Task.sleep(for: .milliseconds(150))
         #expect(await ids(again) == all)
         await second.putBack(row)
@@ -514,7 +518,8 @@ extension OnFakeDrive {
 
     /*
      * A photo's row for the page's pictures and for opening it. Fails if one that was replaced opens under its old picture, or if a
-     * drive that Files heard refused is still looked into, for the photo or for those beside it.
+     * drive that Files heard refused is still looked into; or if one beside an open photo isn't found with its newer version, or
+     * is found in the Trash.
      */
     @Test func aPhotoOpensOnlyAsItWasDrawnAndFromADriveThatStands() async throws {
         let phone = try Phone()
@@ -527,18 +532,18 @@ extension OnFakeDrive {
         let index = try #require(await keeper.index)
         let drawn = photoTimeline(spaces: [PhotoSpace(index: index, ownOnly: false)], zone: []).photos(first: 0, count: 9)
         #expect(await vault.now(drawn[0]) == "there")
-        #expect(await vault.photos(drawn).map(\.id) == all)
 
         var replaced = drawn[1]
         replaced.versionId = UUID().uuidString.lowercased()
         #expect(await vault.now(replaced) == "gone")
-        #expect(await vault.photos([drawn[0], replaced, drawn[2]]).map(\.id) == [all[0], all[2]])
+        #expect(await vault.now(all[1], nil) == "there")
         phone.change(all[2], trashedAt: "2026-01-01T00:00:00.000Z")
         _ = try await vault.sync()
         #expect(await vault.now(drawn[2]) == "gone")
+        #expect(await vault.now(all[2], nil) == "gone")
 
         #expect(try #require(Mirror(url: phone.mirror)).forgetDrive(phone.drive.workspace, document: "workspace:"))
-        #expect(await vault.photos(drawn).isEmpty)
+        #expect(await vault.now(all[0], nil) == "unread")
         #expect(await vault.now(drawn[0]) == "unread")
     }
 
@@ -812,8 +817,9 @@ private final class Said: @unchecked Sendable {
 }
 
 extension Vault {
-    func now(_ photo: Photo) async -> String {
-        switch await self.photo(photo.id, version: photo.versionId) {
+    func now(_ photo: Photo) async -> String { await now(photo.id, photo.versionId) }
+    func now(_ id: String, _ version: String?) async -> String {
+        switch await photo(id, version: version) {
         case .there: "there"
         case .gone: "gone"
         case .unread: "unread"

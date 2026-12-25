@@ -92,6 +92,8 @@ import com.hushos.app.data.UploadOutput
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.hushos.app.data.drive.recentFromDevice
+import com.hushos.app.data.photos.PhotoRowNow
+import com.hushos.app.data.photos.photo
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.DriveRefused
 import com.hushos.app.data.drive.ofDrive
@@ -4698,6 +4700,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val viewing = com.hushos.app.ui.viewers.ViewerPages.of(item, among.map(::newest)) ?: return false
         if (!opensOlder(item) { _state.update { it.copy(viewing = viewing) } }) _state.update { it.copy(viewing = viewing) }
         return true
+    }
+
+    /* The same from the Photos page, through all of the timeline: it gives each by its place, and only what is looked at is opened. */
+    fun showPhoto(tapped: Opened): Boolean {
+        val item = newest(tapped)
+        val viewing = com.hushos.app.ui.viewers.ViewerPages.of(item, listOf(item))?.copy(timeline = true) ?: return false
+        if (!opensOlder(item) { _state.update { it.copy(viewing = viewing) } }) _state.update { it.copy(viewing = viewing) }
+        return true
+    }
+
+    /* A photo as the tree has it now, whichever its version is, and null once it is gone: never on the index's word. */
+    suspend fun photo(id: String): Opened? {
+        val from = vault ?: return null
+        return withContext(Dispatchers.IO) { (from.drawn { it.photo(id, null) } as? PhotoRowNow.There)?.item }.takeIf { vault === from }
     }
 
     /*

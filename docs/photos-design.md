@@ -480,6 +480,18 @@ Select shows as in Files: the iPhone's bar at the bottom, Android's at the top. 
     - Both halves still have the version and details that the index read, and both are the server's word. One replaced elsewhere may be of no pair any more.
     - Not done: a pair number of its own for each copy, which would need no names. The copy's details are sealed anew anyway, but the number is inside the `photo` value. The worker would have to open that value, and seal it again under the account's code; for a value somebody else sealed, that turns their word into this account's. Both copies need the same new number, in the web's worker and in the phones' core. That is a change to the cryptography with a review of its own.
 
+### 4.5 The row under an open photo
+
+Under an open photo stands a row of small pictures, its neighbours, on all three apps. It is there from the Photos page, any folder, Recent, a share, a tag and search: the same files in the same order as a swipe goes through.
+
+- **Pictures and videos only.** Another kind of file in a folder is still gone past by a swipe and has no place in the row, and there is no row beside it. One picture alone has none either.
+- **A tap** opens that one, without passing those between. **Slid along,** the photo changes as each comes to the middle; let go, the row rests on one. A swipe on the photo takes the row with it. The one in the middle is wider, with a gap on both sides.
+- **While it slides, only small pictures are shown,** the ones the grid has. The photo itself is fetched for the one the row rests on, never for those it passed.
+- **It never delays the first photo:** its place is kept, and its pictures are asked for once the photo is there. One that isn't on the device yet is a plain tile.
+- **It isn't there** while the photo is zoomed in, in the editor, or on a low screen, where the photo needs the height.
+- **50,000 photos:** the viewer goes through the timeline by position. It draws the pictures on the screen and opens the photo looked at with the ones beside it, nothing else.
+- **A screen reader** has it as one thing to adjust, "Photo, 12 of 340". Without motion it doesn't slide after a tap.
+
 ## 5. Places
 
 ### 5.1 Finding "Lisbon"

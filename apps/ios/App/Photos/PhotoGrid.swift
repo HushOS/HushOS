@@ -85,9 +85,7 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
     /* Newer than what is shown: it waits while a finger is down, the page moves, or a photo is open over it. */
     private var waiting: PhotosNow?
     private var later: Task<Void, Never>?
-    /* The photos as they were asked for, a page at a time. */
-    private var pages: [Int: [Photo]] = [:]
-    private static let page = 120
+    private var pages: PhotoPages?
     private var shown = 0 ..< 0
     private var places: PhotoPlaces { photoLayout.places }
 
@@ -117,13 +115,13 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
 
     func end() {
         pictures.came = nil
-        pictures.hide()
+        pictures.hide(for: self)
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         // Another tab, or a page over it: nothing is fetched for what nobody sees.
-        if window == nil { pictures.hide() } else { ask(anew: true) }
+        if window == nil { pictures.hide(for: self) } else { ask(anew: true) }
     }
 
     // MARK: What it shows
@@ -149,7 +147,7 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
         }
         waiting = nil
         let spot = lookedAt(opened)
-        (now, pages) = (next, [:])
+        (now, pages) = (next, PhotoPages(next))
         lay(anew: true, at: spot)
     }
 
@@ -197,17 +195,7 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
         contentOffset = CGPoint(x: -adjustedContentInset.left, y: min(lowest, max(highest, top + highest)))
     }
 
-    func photo(_ at: Int) -> Photo? {
-        guard let now, at >= 0, at < now.count else { return nil }
-        let (page, inPage) = at.quotientAndRemainder(dividingBy: Self.page)
-        if pages[page] == nil {
-            // About ten screens: what is far away is asked for again.
-            if pages.count > 8 { pages = [:] }
-            pages[page] = now.timeline.photos(first: UInt32(page * Self.page), count: UInt32(Self.page))
-        }
-        guard let some = pages[page], inPage < some.count else { return nil }
-        return some[inPage]
-    }
+    func photo(_ at: Int) -> Photo? { pages?.photo(at) }
 
     // MARK: Its layout
 
@@ -248,7 +236,7 @@ final class PhotoGridView: UICollectionView, UICollectionViewDataSource, UIColle
         shown = seen
         let ahead = places.photos(from: topSeen - bounds.height / 2, to: contentOffset.y + 2 * bounds.height)
         let beside = Array(seen.upperBound ..< max(seen.upperBound, ahead.upperBound)) + (ahead.lowerBound ..< max(ahead.lowerBound, seen.lowerBound)).reversed()
-        pictures.show(seen.compactMap(photo), beside: beside.compactMap(photo), side: places.tile * traitCollection.displayScale)
+        pictures.show(seen.compactMap(photo), beside: beside.compactMap(photo), side: places.tile * traitCollection.displayScale, for: self)
     }
 
     private func came(_ key: PhotoPictures.Key) {
