@@ -4609,7 +4609,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
             }, {
                 val said = api.abortUpload(begun.uploadId, ws, afterTheEnd = true)
                 Reservations.aborted(context, begun.uploadId, said)
-                if (!unanswered || said == Reservations.Abort.RELEASED) neverLands()
+                // A refusal that isn't the server's own (a page in front of it) may come after it landed, which the abort then says.
+                if (said == Reservations.Abort.RELEASED || !unanswered && said != Reservations.Abort.COMPLETED) neverLands()
             },
                 // A queued job and a move have a row that says they are on their way: they wait a manager's pause out.
                 heldFor = if (job.isNotEmpty() || moved) UploadFinish.HELD_WAIT_MS else 0)

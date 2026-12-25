@@ -217,6 +217,10 @@ public final class DriveAPI: Sendable {
         private var gone = false
         var went: Bool { lock.withLock { gone } }
         func go() { lock.withLock { gone = true } }
+        /* It was refused by something other than the server (`isOwnRefusal`), so nobody knows what became of it. */
+        private var doubted = false
+        var inDoubt: Bool { lock.withLock { doubted } }
+        func doubt() { lock.withLock { doubted = true } }
     }
 
     /* Sent in the same turn as the last look at the task's cancel, and deaf to it from then on. */
@@ -292,6 +296,7 @@ public final class DriveAPI: Sendable {
         guard (200 ..< 300).contains(status) else {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = body?["message"] as? String
+            if let sent, [403, 404, 410].contains(status), !DriveAPI.isOwnRefusal(status, body) { sent.doubt() }
             // Only this server says `ended`.
             if status == 404, request.httpMethod == "DELETE", body?["code"] as? String == "ended" { throw GrantEnded() }
             // `certain`: a no takes something away here (the drive's rows, a kept copy), so only the server's own is one.

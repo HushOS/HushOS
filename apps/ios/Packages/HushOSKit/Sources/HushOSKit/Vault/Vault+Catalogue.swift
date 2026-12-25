@@ -782,14 +782,14 @@ extension Vault {
     @discardableResult
     public func sync() async throws -> Set<String>? {
         try standing()
+        // Superseded here: given up, as cancelled, before anything is asked or built, what was drawn withdrawn first
+        // (`refuseEndedSession`).
+        if !copySession.stands { try refuseEndedSession() }
         guard mirror != nil else {
             // Nobody else pays then: a sync that wasn't answered is followed by nothing.
             await payOwedPhotos()
             return nil
         }
-        // Superseded here: given up, as cancelled, before anything is asked or built, what was drawn withdrawn first
-        // (`refuseEndedSession`).
-        if !copySession.stands { try refuseEndedSession() }
         // Only this device's workspace copy has answered so far: asked again, in the background (a reconnect brings this here).
         _ = confirmWorkspace()
         if let running = catalogueBuilding ?? (catalogueState == .ready ? nil : startBuild()) {

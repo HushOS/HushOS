@@ -484,6 +484,8 @@ extension OnFakeDrive {
         let turned = try Data(contentsOf: Self.photo) + Data([0]), url = try file("g.jpg", turned)
         nonisolated(unsafe) var sent = 0
         server.intercept = { _, path, _ in
+            // Nor does the abort say that it landed.
+            if path.last == "abort", landed { throw URLError(.networkConnectionLost) }
             guard path.last == "complete" else { return nil }
             sent += 1
             if sent == 1 { if landed { return nil } else { throw URLError(.networkConnectionLost) } }
@@ -504,6 +506,57 @@ extension OnFakeDrive {
         _ = try await vault.sync()
         await vault.payOwedPhotos()
         #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(turned))
+    }
+
+    /*
+     * The phone's database didn't open, and a save lands without this phone hearing so: no answer, a page in front of the
+     * server that answers it (or its abort too), or a no while the abort says that it landed. Fails if the note is dropped
+     * then, or later because the row here is still the one from before.
+     */
+    @Test(arguments: ["no answer", "a page", "only pages", "a no"]) func aSaveThatLandedUnheardIsStillPaid(answer: String) async throws {
+        let (server, vault, photo) = try await keeping()
+        let url = try #require(await vault.mirrorFile)
+        await vault.mirrorDidNotOpen { Mirror(url: url) }
+        await vault.forgetSigners()
+        let turned = try Data(contentsOf: Self.photo) + Data([0])
+        server.intercept = { method, path, body in
+            if path.last == "abort", answer == "only pages" { return (404, [String: Any]()) }
+            guard path.last == "complete" else { return nil }
+            #expect(try server.answerLater(method, parts: path, body: JSONSerialization.data(withJSONObject: body)).0 == 200)
+            if answer == "no answer" { throw URLError(.networkConnectionLost) }
+            return answer == "a no" ? (403, ["code": "forbidden", "message": "You can only view this."]) : (404, [String: Any]())
+        }
+        await #expect(throws: DriveAPIError.self) {
+            _ = try await vault.uploadResult(turned, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, startedFrom: photo.node.currentVersion?.id, signing: (.own, .own))
+        }
+        server.intercept = nil
+        let landed = try #require(server.nodes[server.g]?.currentVersion?.id)
+        #expect(landed != photo.node.currentVersion?.id)
+        #expect(await vault.owedPhotos().map(\.versionId) == [landed])
+
+        await vault.adopt(signers: try server.ownerTrusts())
+        await vault.later(OwedPhoto.landsWithin + 1)
+        #expect(await vault.trustedRow(photo.ref)?.node.currentVersion?.id == photo.node.currentVersion?.id)
+        _ = try await vault.sync()
+        #expect(await vault.owedPhotos().map(\.versionId) == [landed])
+        // Its folder read again: what landed is here now.
+        _ = try await vault.openListing(of: server.b)
+        _ = try await vault.sync()
+        #expect(try await said(server.g, server, vault)?.fingerprint == Self.hash(turned))
+        #expect(await vault.owedPhotos().isEmpty)
+    }
+
+    /* Another session has taken this one's place, and the phone's database didn't open. Fails if a sync still asks the server anything. */
+    @Test func aSessionThatIsOverPaysNothing() async throws {
+        let (server, vault, photo) = try await keeping()
+        let url = try #require(await vault.mirrorFile)
+        await vault.mirrorDidNotOpen { Mirror(url: url) }
+        try await vault.owe(OwedPhoto(photo))
+        vault.signOutHere()
+        nonisolated(unsafe) var asked = 0
+        server.onRequest = { _ in asked += 1 }
+        await #expect(throws: CancellationError.self) { _ = try await vault.sync() }
+        #expect(asked == 0)
     }
 
     /* The last look on this phone refuses the save, its note already written, and nothing goes out. Fails if the note stays. */

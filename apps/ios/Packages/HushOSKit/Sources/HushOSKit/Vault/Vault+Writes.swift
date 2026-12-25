@@ -1525,11 +1525,12 @@ extension Vault {
         } catch {
             // Refused because this person may no longer write there: what it reserved is the folder owner's room, let go now
             // rather than when it expires. Not a family manager's pause (`held`): nothing ended.
-            // Its note goes where it can't land: refused by the server, or here before it went. Past one without an answer only
-            // where the server says that it let go of the upload: what is refused then may be here already.
-            if begun.owedPhoto != nil {
-                let refused = Self.refusesUpload(error) || !sent.went
-                if !unanswered { if refused { neverLands() } } else if refused, await api.abortUploadFate(uploadId: begun.uploadId, workspaceId: begun.workspaceId) == .aborted { neverLands() }
+            // Its note goes where it can't land: refused here before anything went out, or by the server, unless the abort says
+            // that it landed. Past one without an answer, or with one that isn't the server's, only where the server says that
+            // it let go of the upload: what is refused then may be here already.
+            if begun.owedPhoto != nil, !sent.went || Self.refusesUpload(error) {
+                let fate = await api.abortUploadFate(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
+                if fate == .aborted || (!unanswered && !sent.inDoubt && fate != .finished) { neverLands() }
             }
             switch error {
             case DriveAPIError.forbidden, DriveAPIError.notFound: await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)

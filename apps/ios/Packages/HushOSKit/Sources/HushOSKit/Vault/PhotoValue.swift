@@ -207,7 +207,8 @@ extension Vault {
                 limit = (try? await writing {
                     let item = try await exactRow(ref)
                     let old = item.metadata
-                    guard item.node.currentVersion?.id == owed.versionId else { return OwedPhoto.landsWithin }
+                    // Without a mirror no feed told of what landed, so the row may be from before the version that is owed.
+                    guard item.node.currentVersion?.id == owed.versionId else { return mirror == nil ? OwedPhoto.givenUp : OwedPhoto.landsWithin }
                     guard let says = await saysPhoto(item.node) else { return OwedPhoto.givenUp }
                     guard says, !looksOnly(item) else { return 0 }
                     if old.attributes[photoAttribute()] != owed.value {

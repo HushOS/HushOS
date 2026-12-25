@@ -314,7 +314,9 @@ class PhotoValueTest {
             for (landed in listOf(false, true)) {
                 var sent = 0
                 server.extraRoutes = { _, segments, _, _ ->
-                    if (segments.last() != "complete" || ++sent == 1 && landed) null
+                    // Nor does the abort say that it landed.
+                    if (segments.last() == "abort" && landed) 503 to JSONObject().put("message", "Down.")
+                    else if (segments.last() != "complete" || ++sent == 1 && landed) null
                     else if (sent == 1) 503 to JSONObject().put("message", "Down.")
                     else 403 to JSONObject().put("code", "forbidden").put("message", "You can only view this.")
                 }
@@ -331,6 +333,27 @@ class PhotoValueTest {
         }
         server.failSettingsReads = false
         // The next listing says that it landed.
+        vault.list(server.root, server.workspace, fresh = true)
+        vault.payOwedPhotos()
+        assertEquals(hash(turned), said(g)?.fingerprint)
+    }
+
+    /*
+     * A page in front of the server answers a completion that landed, and the abort says that it did. Fails if the note is
+     * taken for one of a save the server refused.
+     */
+    @Test
+    fun aSaveThatLandedUnheardIsStillPaid() {
+        val item = vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
+        vault = withoutTrust()
+        val turned = photo.readBytes() + ByteArray(1)
+        server.falseReply = { _, path -> if (path.endsWith("/complete")) 404 to JSONObject() else null }
+        assertTrue(runCatching { save(vault.resolve(g), turned) }.isFailure)
+        server.falseReply = null
+        val landed = server.node(g).version!!.id
+        assertNotEquals(item.node.currentVersion!!.id, landed)
+        assertEquals(listOf(landed), versions())
+        server.failSettingsReads = false
         vault.list(server.root, server.workspace, fresh = true)
         vault.payOwedPhotos()
         assertEquals(hash(turned), said(g)?.fingerprint)
