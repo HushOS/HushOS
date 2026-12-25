@@ -1046,9 +1046,14 @@ class PickedNamesTest {
         assertEquals(listOf("Mine.txt"), inside(shared))
         assertEquals(0, hersAsked.get())
         // And hers, though this phone has the own one: it isn't answered for, and nothing of the own one stands in for it.
+        // Until she answers it loads, or the screen would ask for it again.
+        val answers = server.extraRoutes
+        val loads = java.util.concurrent.atomic.AtomicBoolean()
+        server.extraRoutes = { method, path, query, body -> answers?.invoke(method, path, query, body)?.also { loads.set(shared in model.state.value.loading) } }
         val hers = model.refresh(shared, opened = server.graceWorkspace)
         eventually("listed") { hers.isCompleted }
         assertTrue("hers was asked for", hersAsked.get() > 0)
+        assertTrue(loads.get())
         assertEquals(null, inside(shared))
     }
 

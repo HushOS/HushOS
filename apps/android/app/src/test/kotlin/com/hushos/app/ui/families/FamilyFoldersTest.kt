@@ -67,4 +67,13 @@ class FamilyFoldersTest {
         assertTrue(folders.isFamilyFolder("docs") { null })
         assertFalse(folders.isFamilyFolder("elsewhere") { own })
     }
+
+    /* A folder of somebody else's share may have the id of a family's. Fails if it is listed through the family. */
+    @Test
+    fun aFolderOpenedInAnotherDriveIsNotTheFamilys() {
+        val folders = index()
+        folders.listed("root", listOf(row("docs"))) { null }
+        assertTrue(folders.isFamilyFolder("docs", folders.workspaceOfFolder("docs")) { null })
+        assertFalse(folders.isFamilyFolder("docs", "somebody-elses") { null })
+    }
 }

@@ -2691,7 +2691,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* `opened`: the drive of the folder on the screen that asks. Without it, it is the one `folderId` is drawn from. */
     fun refresh(folderId: String, pulled: Boolean = false, opened: String? = null) = viewModelScope.launch {
         // A family folder is listed through its family (FamiliesModel), never as a folder of this drive.
-        if (families.isFamilyFolder(folderId) && (opened == null || !state.value.isOwn(opened))) {
+        if (families.isFamilyFolder(folderId, opened) && (opened == null || !state.value.isOwn(opened))) {
             // One session for the pull and the listing: an account switch between them lists nothing for the next one.
             val session = families.begin() ?: return@launch
             if (pulled) families.refreshFamilies(force = true, session = session)
@@ -2710,7 +2710,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         deviceFolders?.await()
         val heldSince = DriveState.stamp()
         val held = if (ownGone()) null else quietly { it.listFromDevice(folderId) }
-        if (held != null && vault === from) _state.update { s -> (if (s.isOf(folderId, held.drive)) s.with(folderId, held, heldSince) else s).let { if (pulled) it else it.copy(loading = it.loading - folderId) } }
+        // It holds the own drive alone: for a folder of another it says nothing, and that one still loads.
+        if (held != null && vault === from) _state.update { s -> if (!s.isOf(folderId, held.drive)) s else s.with(folderId, held, heldSince).let { if (pulled) it else it.copy(loading = it.loading - folderId) } }
         sync()
         // A pull also looks at kept folders now, shared ones included, rather than at the next tick.
         if (pulled) refreshKeptFolders(withShares = true)

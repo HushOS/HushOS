@@ -2,6 +2,7 @@ package com.hushos.app.ui.viewers
 
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.photos.PhotosNow
+import com.hushos.core.Photo
 
 /*
  * What the viewer goes through, by position: the files of a list, or the photos of the timeline, of which only the one on the
@@ -29,12 +30,25 @@ class ListedFiles(val rows: List<Opened>) : ViewerFiles {
     override fun pictureAt(at: Int) = places.binarySearch(at)
 }
 
-class TimelineFiles(val now: PhotosNow, val workspace: String) : ViewerFiles {
+/* `gone`: photos the tree doesn't have any more, by id. They leave at once, before the timeline is drawn without them. */
+class TimelineFiles(private val now: PhotosNow, workspace: String, gone: Set<String> = emptySet()) : ViewerFiles {
     private val within = workspace.lowercase() + "/"
-    override val size get() = now.count
-    override fun key(at: Int) = within + (now.photo(at)?.id?.lowercase() ?: at)
-    override fun find(key: String?) = key?.takeIf { it.startsWith(within) }?.let { now.indexOf(it.removePrefix(within)) } ?: -1
-    override val pictures get() = now.count
+    private val left = gone.mapNotNull(now::indexOf).sorted().toIntArray()
+
+    fun photo(at: Int): Photo? {
+        if (at !in 0 until size) return null
+        var place = at
+        for (one in left) if (one <= place) place++
+        return now.photo(place)
+    }
+
+    override val size get() = now.count - left.size
+    override fun key(at: Int) = within + (photo(at)?.id?.lowercase() ?: at)
+    override fun find(key: String?): Int {
+        val place = key?.takeIf { it.startsWith(within) }?.let { now.indexOf(it.removePrefix(within)) } ?: return -1
+        return if (place in left) -1 else place - left.count { it < place }
+    }
+    override val pictures get() = size
     override fun atPicture(picture: Int) = picture
     override fun pictureAt(at: Int) = at
 }

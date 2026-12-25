@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
@@ -403,7 +402,10 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     LaunchedEffect(seenNow) { if (seenNow != seen) seen = seenNow }
     val photos = model.photos.now
     val own = model.currentVault?.ownWorkspaceId
-    val timeline = remember(photos, own, viewing.timeline) { if (viewing.timeline && photos != null && own != null) TimelineFiles(photos, own) else null }
+    // The timeline's photos that aren't there any more, by id, until it is drawn without them.
+    val gone = retain(viewing.token) { mutableStateMapOf<String, Unit>() }
+    val left = gone.keys.toSet()
+    val timeline = remember(photos, own, viewing.timeline, left) { if (viewing.timeline && photos != null && own != null) TimelineFiles(photos, own, left) else null }
     val listed = remember(pages) { ListedFiles(pages) }
     // The file on screen by workspace and node: when pages leave, the pager stays on it, never on whatever slid into its place.
     // Retained (in memory, never the saved state), so a rotation or an unfold after a swipe stays on the file swiped to.
@@ -413,7 +415,8 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     LaunchedEffect(revocations?.value) { model.recheckViewer() }
     var files by remember(viewing.token) { mutableStateOf(filesNow(timeline, listed, null, anchor)) }
     val newest = remember(timeline, listed, files, anchor) { filesNow(timeline, listed, files, anchor) }
-    val pager = rememberPagerState(initialPage = files.find(anchor).takeIf { it >= 0 } ?: viewing.start) { files.size }
+    // By the photo each time it is made anew, never by a number from before: what is above it may have changed.
+    val pager = remember(viewing.token) { PagerState(files.find(anchor).takeIf { it >= 0 } ?: viewing.start) { files.size } }
     val slide = remember(pager) { PreviewSlide(pager, scope) }
     slide.files = files
     // The one on screen stays there, wherever it stands among the newer.
@@ -433,7 +436,7 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
         if (pager.settledPage < files.size) files.key(pager.settledPage).let { anchor = it; model.viewerShows(viewing.token, it) }
     }
     val unread = remember(viewing.token) { mutableStateMapOf<String, Unit>() }
-    val opened = rememberOpened(model, state, files, pager, viewing, unread)
+    val opened = rememberOpened(model, state, files, pager, viewing, unread, gone)
     fun row(at: Int): Opened? = when (val now = files) {
         is ListedFiles -> now.rows.getOrNull(at)
         is TimelineFiles -> if (at < now.size) opened[now.key(at)] else null
@@ -445,6 +448,8 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     // The row comes after the first photo, and there is none beside another kind of file or where the photo needs the height.
     var first by retain(viewing.token) { mutableStateOf(false) }
     val previews = files.pictures > 1 && files.pictureAt(pager.settledPage) >= 0 && LocalConfiguration.current.screenHeightDp >= 480
+    val rowShown = previews && first && !zoomedIn
+    (files as? TimelineFiles)?.takeIf { !rowShown }?.let { TimelinePictures(model, it, pager.currentPage - 1..pager.currentPage + 1, pager.currentPage) }
     // Kept in memory across a rotation or a fold (never the saved-state bundle: they are decrypted rows).
     var sheet by retain { mutableStateOf<Opened?>(null) }
     var sending by retain { mutableStateOf<Opened?>(null) }
@@ -519,11 +524,11 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
                         },
                     ) { index ->
                         val key = files.key(index)
-                        ViewerPage(model, row(index), smallPicture(model, state, files, index), viewing, reading = key in unread, resting = !slide.sliding, onZoomed = { zoomed[key] = it }, onShown = { first = true },
+                        ViewerPage(model, row(index), smallPicture(model, state, files, index, row(index)), viewing, reading = key in unread, resting = !slide.sliding, onZoomed = { zoomed[key] = it }, onShown = { first = true },
                             openWith = { openInAnotherApp(it) }, unreadable = { if (key == tapped && !handed) { handed = true; handOver(it) } })
                     }
                     if (previews) {
-                        if (first && !zoomedIn) PreviewRow(model, state, files, slide) else Spacer(Modifier.height(PreviewRowHeight))
+                        if (rowShown) PreviewRow(model, state, files, slide) else Spacer(Modifier.height(PreviewRowHeight))
                     }
                     // Who can open it, as iOS's foot says; its size and date are in Info.
                     val foot = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = AlpineSpace.S4)
@@ -551,16 +556,18 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
  * beside it, and never the rest of it.
  */
 @Composable
-private fun rememberOpened(model: DriveViewModel, state: DriveState, files: ViewerFiles, pager: PagerState, viewing: Viewing, unread: MutableMap<String, Unit>): Map<String, Opened> {
+private fun rememberOpened(model: DriveViewModel, state: DriveState, files: ViewerFiles, pager: PagerState, viewing: Viewing, unread: MutableMap<String, Unit>, gone: MutableMap<String, Unit>): Map<String, Opened> {
     val opened = remember(viewing.token) { mutableStateMapOf<String, Opened>().apply { for (page in viewing.pages) put(ViewerPages.key(page), page) } }
     // A listing or Recent that changed: one of them may have another name by now, or a newer version.
     if (files is TimelineFiles) LaunchedEffect(files, state.folders, state.recents, state.trashing) {
+        // Back from the Trash.
+        for (id in gone.keys.toList()) if (model.photo(id) is PhotoRowNow.There) gone.remove(id)
         snapshotFlow { pager.currentPage }.collectLatest { at ->
             val near = listOf(at, at + 1, at - 1).filter { it in 0 until files.size }
             opened.keys.retainAll(near.map(files::key).toSet())
             // The tree doesn't have it yet: asked again as long as it is on the screen.
-            photosNear(near.mapNotNull { next -> files.now.photo(next)?.let { files.key(next) to it.id } }, model::photo) { key, now ->
-                if (now is PhotoRowNow.There) opened[key] = now.item else if (now == PhotoRowNow.Gone) opened.remove(key)
+            photosNear(near.mapNotNull { next -> files.photo(next)?.let { files.key(next) to it.id } }, model::photo) { key, now ->
+                if (now is PhotoRowNow.There) opened[key] = now.item else if (now == PhotoRowNow.Gone) gone[key.substringAfterLast('/')] = Unit
                 if (now == PhotoRowNow.Unread) unread[key] = Unit else unread.remove(key)
             }
         }
