@@ -48,6 +48,17 @@ fun ViewerFiles.stands(at: Int, part: Float): Float {
 }
 
 /*
+ * What the viewer has now: the timeline, once the photo `on` screen is in it, or was among `now`, and else the files it was
+ * opened with. One that has left the timeline since it was tapped is shown alone, never another in its place.
+ */
+fun filesNow(timeline: TimelineFiles?, opened: ListedFiles, now: ViewerFiles?, on: String?): ViewerFiles =
+    if (timeline != null && (now is TimelineFiles || timeline.find(on) >= 0)) timeline else opened
+
+/* Where the file on `page` is in `newest`; once it is gone, what has its place. Below 0 when nothing is left. */
+fun ViewerFiles.follow(newest: ViewerFiles, page: Int): Int =
+    (if (page in 0 until size) newest.find(key(page)) else -1).takeIf { it >= 0 } ?: page.coerceAtMost(newest.size - 1)
+
+/*
  * Whether the viewer goes on to `newest` now. What a list lost goes at once; photos that come in wait until nothing moves. While
  * the Photos page has none (its drive is read anew), the photo on screen stays instead of the one it was opened on.
  */

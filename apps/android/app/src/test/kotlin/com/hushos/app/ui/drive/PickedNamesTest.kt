@@ -49,6 +49,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -1023,6 +1024,55 @@ class PickedNamesTest {
         server.trash(shared)
         pull(shared)
         stillHers(shared)
+    }
+
+    /*
+     * The own one is opened, or pulled: the folder on the screen says whose it is, whatever is drawn. Fails if hers is asked for
+     * again, or stays.
+     */
+    @Test
+    fun aFolderIsListedInTheDriveItIsOpenedIn() {
+        val shared = emptyOfHers()
+        assertTrue("hers isn't what was opened", model.state.value.toLoad(shared, server.workspace))
+        for (pulled in listOf(false, true)) {
+            val asked = model.refresh(shared, pulled = pulled, opened = server.workspace)
+            eventually("listed") { asked.isCompleted }
+            assertEquals(listOf("Mine.txt"), inside(shared))
+            assertEquals(0, hersAsked.get())
+            assertFalse(model.state.value.toLoad(shared, server.workspace))
+        }
+        // Nor does what landed go back to hers.
+        landed(shared)
+        assertEquals(listOf("Mine.txt"), inside(shared))
+        assertEquals(0, hersAsked.get())
+        // And hers, though this phone has the own one: it isn't answered for, and nothing of the own one stands in for it.
+        val hers = model.refresh(shared, opened = server.graceWorkspace)
+        eventually("listed") { hers.isCompleted }
+        assertTrue("hers was asked for", hersAsked.get() > 0)
+        assertEquals(null, inside(shared))
+    }
+
+    /* Hers was asked for, and the own one opened before she answered. Fails if her answer is drawn, or counted as the own one's failure. */
+    @Test
+    fun anAnswerForAnotherDriveSaysNothingOfTheFolderThatWasOpenedSince() {
+        val shared = graces()
+        server.folder(shared, "Lisbon")
+        for (gone in listOf(false, true)) {
+            drawn { it.copy(folders = emptyMap(), drives = emptyMap(), asked = emptyMap(), failedFolders = emptySet()) }
+            val swapped = java.util.concurrent.atomic.AtomicBoolean()
+            server.extraRoutes = { method, path, query, _ ->
+                if (method != "GET" || path != listOf("drive", "nodes", shared, "children") || query["workspaceId"] != server.graceWorkspace) null
+                else {
+                    if (swapped.compareAndSet(false, true)) drawn { it.openedIn(shared, server.workspace) }
+                    if (gone) 404 to org.json.JSONObject().put("code", "not-found").put("message", "This item no longer exists.") else null
+                }
+            }
+            val hers = model.refresh(shared, opened = server.graceWorkspace)
+            eventually("hers") { hers.isCompleted }
+            assertTrue("hers was asked for", swapped.get())
+            assertEquals(null, inside(shared))
+            assertFalse(shared in model.state.value.failedFolders)
+        }
     }
 
     /* The same for what an upload landed in. */

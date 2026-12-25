@@ -261,6 +261,8 @@ data class DriveState(
     val unread: Map<String, List<com.hushos.app.data.drive.NodeView>> = emptyMap(),
     /* The drive each of those folders was listed in (`driveOf`). */
     val drives: Map<String, String> = emptyMap(),
+    /* The drive a folder was last opened or pulled in, by the screen it is on (`openedIn`). */
+    val asked: Map<String, String> = emptyMap(),
     /* New folders sent and not yet answered (PendingRow). */
     val creating: List<PendingRow> = emptyList(),
     /* New files on the transfer queue, until they landed and their folder was drawn again (PendingRow). */
@@ -484,8 +486,22 @@ data class DriveState(
         return rows.firstOrNull()?.node?.workspaceId ?: unread[folderId]?.firstOrNull()?.workspaceId ?: drives[folderId]
     }
 
-    /* Whether an answer about `folderId` in `drive` says anything of what is drawn: not once that is another drive's. */
-    fun isOf(folderId: String, drive: String?) = driveOf(folderId)?.equals(drive, ignoreCase = true) ?: true
+    /* Whether an answer about `folderId` in `drive` says anything of what is drawn, or was opened: not once that is another drive's. */
+    fun isOf(folderId: String, drive: String?) = (driveOf(folderId) ?: asked[folderId])?.equals(drive, ignoreCase = true) ?: true
+
+    /*
+     * With `folderId` opened in `drive`: what is drawn of it from another goes, and no listing of that one begun before draws
+     * it again.
+     */
+    fun openedIn(folderId: String, drive: String): DriveState {
+        val now = copy(asked = asked + (folderId to drive))
+        if (driveOf(folderId)?.equals(drive, ignoreCase = true) != false) return now
+        return now.without(mapOf(folderId to stamp())).copy(drives = drives - folderId, failedFolders = failedFolders - folderId)
+    }
+
+    /* Whether the folder a screen has open in `drive` is to be fetched: it isn't here (needsLoad), or is another drive's. */
+    fun toLoad(folderId: String?, drive: String?): Boolean =
+        needsLoad(folderId, folders, loading, failedFolders) || (folderId != null && drive != null && !isOf(folderId, drive))
 
     internal fun isOwn(workspaceId: String) = ownWorkspace != null && workspaceId.equals(ownWorkspace, ignoreCase = true)
 
@@ -1123,7 +1139,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* The drive `folder` is of here: what is drawn in it says, else what this device holds of it. */
     private fun drawnDrive(folder: String): String? =
-        state.value.driveOf(folder) ?: item(folder)?.node?.workspaceId ?: vault?.familyNodes?.get(folder)
+        state.value.driveOf(folder) ?: state.value.asked[folder] ?: item(folder)?.node?.workspaceId ?: vault?.familyNodes?.get(folder)
 
     /* Whether a list of `folder` in `drive` may be drawn: not over another drive's folder of the same id. */
     private fun shows(folder: String, drive: String) = drawnDrive(folder)?.equals(drive, ignoreCase = true) ?: true
@@ -2672,18 +2688,19 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return Unredrawn(failed, recent = loaded == null)
     }
 
-    fun refresh(folderId: String, pulled: Boolean = false) = viewModelScope.launch {
+    /* `opened`: the drive of the folder on the screen that asks. Without it, it is the one `folderId` is drawn from. */
+    fun refresh(folderId: String, pulled: Boolean = false, opened: String? = null) = viewModelScope.launch {
         // A family folder is listed through its family (FamiliesModel), never as a folder of this drive.
-        if (families.isFamilyFolder(folderId)) {
+        if (families.isFamilyFolder(folderId) && (opened == null || !state.value.isOwn(opened))) {
             // One session for the pull and the listing: an account switch between them lists nothing for the next one.
             val session = families.begin() ?: return@launch
             if (pulled) families.refreshFamilies(force = true, session = session)
             families.refreshFolder(folderId, session)
             return@launch
         }
-        _state.update { it.copy(loading = it.loading + folderId, failedFolders = it.failedFolders - folderId) }
+        _state.update { s -> (if (opened == null) s else s.openedIn(folderId, opened)).let { it.copy(loading = it.loading + folderId, failedFolders = it.failedFolders - folderId) } }
         val from = vault
-        // In the drive it is drawn from. What is gone here is an own folder.
+        // The one it was opened in, or is drawn from. What is gone here is an own folder.
         val drive = drawnDrive(folderId)
         val mine = from?.ownWorkspaceId ?: state.value.ownWorkspace
         fun ownGone() = (drive == null || mine == null || drive.equals(mine, ignoreCase = true)) && goneHere(folderId)
@@ -2718,7 +2735,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (gone) _state.update { if (it.isOf(folderId, drive)) it.without(mapOf(folderId to since)) else it }
         _state.update {
             val shown = it.folders.containsKey(folderId)
-            it.copy(
+            // Opened in another drive since: that listing says how it went.
+            if (it.asked[folderId]?.equals(drive, ignoreCase = true) == false) it else it.copy(
                 loading = it.loading - folderId,
                 // Gone with no network too: otherwise the screen would ask for it again and again.
                 failedFolders = if (failed != null && (gone || !it.unreachable) && !shown) it.failedFolders + folderId else it.failedFolders,
@@ -4710,10 +4728,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         return true
     }
 
-    /* A photo as the tree has it now, whichever its version is, and null once it is gone: never on the index's word. */
-    suspend fun photo(id: String): Opened? {
-        val from = vault ?: return null
-        return withContext(Dispatchers.IO) { (from.drawn { it.photo(id, null) } as? PhotoRowNow.There)?.item }.takeIf { vault === from }
+    /* A photo as the tree has it now, whichever its version is: never on the index's word. */
+    suspend fun photo(id: String): PhotoRowNow {
+        val from = vault ?: return PhotoRowNow.Unread
+        return withContext(Dispatchers.IO) { from.drawn { it.photo(id, null) } }.takeIf { vault === from } ?: PhotoRowNow.Unread
     }
 
     /*

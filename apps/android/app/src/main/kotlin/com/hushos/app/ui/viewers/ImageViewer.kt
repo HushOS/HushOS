@@ -82,6 +82,7 @@ import com.hushos.app.data.drive.ItemKind
 import com.hushos.app.data.vault.sentBy
 import com.hushos.app.data.transfers.ArchiveWords
 import com.hushos.app.data.transfers.ImagesPdf
+import com.hushos.app.data.photos.PhotoRowNow
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
@@ -402,21 +403,25 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     LaunchedEffect(seenNow) { if (seenNow != seen) seen = seenNow }
     val photos = model.photos.now
     val own = model.currentVault?.ownWorkspaceId
-    val newest: ViewerFiles = if (viewing.timeline && photos != null && own != null) remember(photos, own) { TimelineFiles(photos, own) } else remember(pages) { ListedFiles(pages) }
+    val timeline = remember(photos, own, viewing.timeline) { if (viewing.timeline && photos != null && own != null) TimelineFiles(photos, own) else null }
+    val listed = remember(pages) { ListedFiles(pages) }
     // The file on screen by workspace and node: when pages leave, the pager stays on it, never on whatever slid into its place.
     // Retained (in memory, never the saved state), so a rotation or an unfold after a swipe stays on the file swiped to.
     var anchor by retain(viewing.token) { mutableStateOf(viewing.pages.getOrNull(viewing.start)?.let(ViewerPages::key)) }
     // Any vault of the session recording a proof or a forget (the Files app's, a job's): what was read is judged again.
     val revocations = model.familyRevocations()?.collectAsState()
     LaunchedEffect(revocations?.value) { model.recheckViewer() }
-    var files by remember(viewing.token) { mutableStateOf(newest) }
+    var files by remember(viewing.token) { mutableStateOf(filesNow(timeline, listed, null, anchor)) }
+    val newest = remember(timeline, listed, files, anchor) { filesNow(timeline, listed, files, anchor) }
     val pager = rememberPagerState(initialPage = files.find(anchor).takeIf { it >= 0 } ?: viewing.start) { files.size }
     val slide = remember(pager) { PreviewSlide(pager, scope) }
     slide.files = files
     // The one on screen stays there, wherever it stands among the newer.
     LaunchedEffect(newest, slide.held, pager.isScrollInProgress) {
         if (!files.giveWay(newest, moving = slide.held || pager.isScrollInProgress)) return@LaunchedEffect
-        val at = newest.find(anchor).takeIf { it >= 0 } ?: pager.currentPage.coerceAtMost(newest.size - 1)
+        // By the files that go: `anchor` may still be the one that was left.
+        val at = files.follow(newest, pager.currentPage)
+        slide.stop()
         files = newest
         if (at >= 0 && at != pager.currentPage) pager.requestScrollToPage(at)
     }
@@ -427,7 +432,8 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
     LaunchedEffect(pager.settledPage, files) {
         if (pager.settledPage < files.size) files.key(pager.settledPage).let { anchor = it; model.viewerShows(viewing.token, it) }
     }
-    val opened = rememberOpened(model, state, files, pager, viewing)
+    val unread = remember(viewing.token) { mutableStateMapOf<String, Unit>() }
+    val opened = rememberOpened(model, state, files, pager, viewing, unread)
     fun row(at: Int): Opened? = when (val now = files) {
         is ListedFiles -> now.rows.getOrNull(at)
         is TimelineFiles -> if (at < now.size) opened[now.key(at)] else null
@@ -513,7 +519,7 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
                         },
                     ) { index ->
                         val key = files.key(index)
-                        ViewerPage(model, row(index), smallPicture(model, state, files, index), viewing, resting = !slide.sliding, onZoomed = { zoomed[key] = it }, onShown = { first = true },
+                        ViewerPage(model, row(index), smallPicture(model, state, files, index), viewing, reading = key in unread, resting = !slide.sliding, onZoomed = { zoomed[key] = it }, onShown = { first = true },
                             openWith = { openInAnotherApp(it) }, unreadable = { if (key == tapped && !handed) { handed = true; handOver(it) } })
                     }
                     if (previews) {
@@ -545,20 +551,30 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
  * beside it, and never the rest of it.
  */
 @Composable
-private fun rememberOpened(model: DriveViewModel, state: DriveState, files: ViewerFiles, pager: PagerState, viewing: Viewing): Map<String, Opened> {
+private fun rememberOpened(model: DriveViewModel, state: DriveState, files: ViewerFiles, pager: PagerState, viewing: Viewing, unread: MutableMap<String, Unit>): Map<String, Opened> {
     val opened = remember(viewing.token) { mutableStateMapOf<String, Opened>().apply { for (page in viewing.pages) put(ViewerPages.key(page), page) } }
     // A listing or Recent that changed: one of them may have another name by now, or a newer version.
     if (files is TimelineFiles) LaunchedEffect(files, state.folders, state.recents, state.trashing) {
         snapshotFlow { pager.currentPage }.collectLatest { at ->
             val near = listOf(at, at + 1, at - 1).filter { it in 0 until files.size }
-            for (next in near) {
-                val row = files.now.photo(next)?.let { model.photo(it.id) }
-                if (row == null) opened.remove(files.key(next)) else opened[files.key(next)] = row
-            }
             opened.keys.retainAll(near.map(files::key).toSet())
+            // The tree doesn't have it yet: asked again as long as it is on the screen.
+            photosNear(near.mapNotNull { next -> files.now.photo(next)?.let { files.key(next) to it.id } }, model::photo) { key, now ->
+                if (now is PhotoRowNow.There) opened[key] = now.item else if (now == PhotoRowNow.Gone) opened.remove(key)
+                if (now == PhotoRowNow.Unread) unread[key] = Unit else unread.remove(key)
+            }
         }
     }
     return opened
+}
+
+/* The rows of these photos (key, id), each `said` as it is read; those the tree doesn't have yet are read again until it does, or this is ended. */
+internal suspend fun photosNear(near: List<Pair<String, String>>, read: suspend (String) -> PhotoRowNow, said: (String, PhotoRowNow) -> Unit) {
+    var left = near
+    while (left.isNotEmpty()) {
+        left = left.filter { (key, id) -> read(id).also { said(key, it) } == PhotoRowNow.Unread }
+        if (left.isNotEmpty()) kotlinx.coroutines.delay(1000)
+    }
 }
 
 /*
@@ -609,6 +625,8 @@ private fun ViewerMarks(model: DriveViewModel, state: DriveState, row: Opened) {
 
 @Composable
 private fun ViewerPage(model: DriveViewModel, page: Opened?, small: SmallPicture?, viewing: Viewing,
+                       /* Its row isn't here yet, and is asked for again. */
+                       reading: Boolean,
                        /* The row under it isn't being slid along: only then is the file itself fetched. */
                        resting: Boolean,
                        onZoomed: (Boolean) -> Unit,
@@ -618,7 +636,7 @@ private fun ViewerPage(model: DriveViewModel, page: Opened?, small: SmallPicture
                        /* The bytes aren't what the name says: called once read, before the page says so. */
                        unreadable: suspend (Opened) -> Unit) {
     val alpine = Alpine.colors
-    if (page == null) return Waiting(small, null)
+    if (page == null) return Waiting(small, null, spins = reading && resting)
     val item: Opened = page
     if (ViewerPages.kindOf(item) == null) {
         LaunchedEffect(Unit) { onShown() }

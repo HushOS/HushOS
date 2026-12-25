@@ -13,6 +13,8 @@ struct FileViewer: View {
     @Environment(DriveStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let items: [Opened]
+    /* Of `items`, the pictures and videos: the row has no other files. */
+    private let beside: [Int]
     var version: VersionListView? = nil
     var versionNote: String? = nil
     var onRestore: (() -> Void)? = nil
@@ -75,7 +77,9 @@ struct FileViewer: View {
     @Environment(\.verticalSizeClass) private var heightClass
 
     init(items: [Opened], start: Opened, version: VersionListView? = nil, versionNote: String? = nil, onRestore: (() -> Void)? = nil, timeline: PhotoPages? = nil, at: Int = 0) {
-        self.items = items.isEmpty ? [start] : items
+        let all = items.isEmpty ? [start] : items
+        self.items = all
+        beside = timeline == nil && version == nil ? all.indices.filter { [.image, .video].contains(ItemKind.of(all[$0])) } : []
         self.version = version
         self.versionNote = versionNote
         self.onRestore = onRestore
@@ -150,6 +154,7 @@ struct FileViewer: View {
                     if familyWho == .incomplete { Button("Try again") { familyTries += 1 }.font(Theme.Text.footnote).foregroundStyle(Alpine.primary) }
                     Spacer(minLength: 0)
                 }
+                .opacity(passing == nil ? 1 : 0).accessibilityHidden(passing != nil)
                 .padding(.horizontal, Alpine.Space.s2)
             }
             // A zip's list and a table run to the edges, so the side strips are off over them: the previous and next file are
@@ -173,7 +178,9 @@ struct FileViewer: View {
 
     private var page: some View {
         VStack(spacing: 0) {
+            // Nothing of the file that is open is said of one slid past; what it says keeps its height, or the picture would jump.
             FileVerdict(item: current, version: version, namedBelow: received?.share.granter.id)
+                .opacity(passing == nil ? 1 : 0).accessibilityHidden(passing != nil)
             ZStack {
                 ZStack {
                     content
@@ -283,7 +290,8 @@ struct FileViewer: View {
                 store.photos.pictures.hide(for: smalls)
             }
         }
-        .onChange(of: url != nil || failed || isArchive, initial: true) { _, there in if there { begun = true } }
+        // Drawn, not only fetched: the row's pictures never come before it.
+        .onChange(of: passing == nil && !waiting && (url != nil || failed || isArchive), initial: true) { _, there in if there { begun = true } }
         .onChange(of: store.photos.now.map { ObjectIdentifier($0.timeline) }, initial: true) { _, _ in follow(store.photos.now) }
         .task(id: passing) { await readName() }
         .onChange(of: passing == nil && dragX == 0) { _, still in if still { follow(store.photos.now) } }
@@ -394,10 +402,20 @@ struct FileViewer: View {
         guard editing == nil,
               let (key, work) = store.editorWork.waiting(owner: store.vault, access: { _, work in store.editAccess(work) },
                                                          dropped: { store.parkedEditorDropped($0) }) else { return false }
-        if let page = items.first(where: { $0.ref == key }) { current = page }
+        turn(to: key, work.file)
         store.editorOpen = true
         editing = work.file
         return true
+    }
+
+    /* The file an editor comes back over: one of these, or the photo of the timeline that was swiped to since the viewer opened. */
+    private func turn(to key: NodeRef, _ file: Opened) {
+        if let page = items.first(where: { $0.ref == key }) {
+            current = page
+        } else if let timeline {
+            current = file
+            if let at = timeline.now.timeline.indexOf(id: file.id) { stands = Int(at) }
+        }
     }
 
     /*
@@ -411,7 +429,7 @@ struct FileViewer: View {
                                                             work.box.forget()
                                                             store.editorClosed()
                                                         }) else { return false }
-        if let page = items.first(where: { $0.ref == key }) { current = page }
+        turn(to: key, work.file)
         store.editorOpen = true
         imageEditing = work.file
         return true
@@ -581,18 +599,17 @@ struct FileViewer: View {
 
     /* The one at `next` opens. One of the timeline is opened as the tree has it now, never on the index's word; one that is gone leaves the page in a moment, and the photo before it stays. */
     private func go(to next: Int) {
-        failed = false
         zoomed = false
         guard let timeline else {
             // The last file's copy goes in the same turn: what stands in for this one is its first frame.
-            (current, url, pictured, passing) = (items[next], nil, nil, nil)
+            (current, url, pictured, passing, failed, familyWho) = (items[next], nil, nil, nil, false, nil)
             return
         }
         passing = next
         Task {
             let item = await row(of: next, in: timeline)
             guard passing == next else { return }
-            if let item { (current, stands, url, pictured) = (item, next, nil, nil) }
+            if let item { (current, stands, url, pictured, failed, familyWho) = (item, next, nil, nil, false, nil) }
             passing = nil
         }
     }
@@ -617,23 +634,20 @@ struct FileViewer: View {
 
     // MARK: The row of small pictures under a photo
 
-    /* Of `items`, the pictures and videos: the row has no other files. */
-    private var beside: [Int] { items.indices.filter { [.image, .video].contains(ItemKind.of(items[$0])) } }
-
     /* None beside another kind of file, for one picture alone, or on a low screen, where the photo needs the height. */
     @ViewBuilder private var previews: some View {
         if version == nil, heightClass != .compact {
-            let some = timeline == nil ? beside : []
+            let some = beside
             let total = timeline?.now.count ?? some.count
             if total > 1, let here = timeline == nil ? some.firstIndex(of: index) : index {
-                // The row asks for its pictures as it lays itself out, which SwiftUI doesn't see: looked at here, one that comes draws it again.
-                let _ = (max(0, here - 6) ..< min(total, here + 7)).map { small(timeline == nil ? some[$0] : $0) }
                 if begun, !zoomed {
+                    // The row asks for its pictures as it lays itself out, which SwiftUI doesn't see: looked at here, one that comes draws it again.
+                    let _ = (max(0, here - 6) ..< min(total, here + 7)).map { small(timeline == nil ? some[$0] : $0) }
                     PreviewRow(at: min(CGFloat(total - 1), max(0, CGFloat(here) - dragX / width)), count: total, drawing: timeline.map(ObjectIdentifier.init),
                                small: { small(timeline == nil ? some[$0] : $0) }, shows: ask,
                                passes: { place in
                                    let next = timeline == nil ? some[place] : place
-                                   (failed, zoomed, passing, pictured) = (false, false, next, nil)
+                                   (zoomed, passing, pictured) = (false, next, nil)
                                },
                                rests: { place in
                                    let next = timeline == nil ? some[place] : place
@@ -663,8 +677,8 @@ struct FileViewer: View {
         }
         let item = items[place]
         let video = ItemKind.of(item) == .video
-        guard item.hasThumbnail else { return SmallPicture(none: true, video: video) }
         guard let data = store.thumbnailData(for: item) else {
+            guard item.hasPicture else { return SmallPicture(none: true, video: video) }
             DispatchQueue.main.async { store.thumbnail(for: item) }
             return SmallPicture(video: video)
         }

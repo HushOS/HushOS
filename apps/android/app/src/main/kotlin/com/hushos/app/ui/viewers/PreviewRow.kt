@@ -125,8 +125,16 @@ class PreviewSlide(private val pager: PagerState, private val scope: CoroutineSc
         sliding = true
     }
 
+    /* What is slid along is going: the row is the photo's again, and what the finger still does moves nothing. */
+    fun stop() {
+        going?.cancel()
+        sliding = false
+        held = false
+    }
+
     /* By so many pictures. The photo changes as each comes to the middle. False: there is no more this way. */
     fun by(pictures: Float): Boolean {
+        if (!held) return false
         val last = max(0, files.pictures - 1).toFloat()
         val to = moved + pictures
         moved = to.coerceIn(0f, last)
@@ -136,6 +144,7 @@ class PreviewSlide(private val pager: PagerState, private val scope: CoroutineSc
 
     /* Let go of with this speed, in pictures a second: it rests on one. */
     fun end(speed: Float, density: Density, step: Float) {
+        if (!held) return
         going = scope.launch {
             var before = 0f
             AnimationState(0f, speed * step).animateDecay(splineBasedDecay(density)) {
@@ -166,7 +175,8 @@ class PreviewSlide(private val pager: PagerState, private val scope: CoroutineSc
     }
 
     private fun show(picture: Int) {
-        val at = files.atPicture(picture.coerceIn(0, max(0, files.pictures - 1)))
+        if (files.pictures == 0) return
+        val at = files.atPicture(picture.coerceIn(0, files.pictures - 1))
         if (pager.currentPage != at) pager.requestScrollToPage(at)
     }
 }
@@ -178,10 +188,10 @@ class SmallPicture(val picture: ImageBitmap?, val none: Boolean, val video: Bool
 fun smallPicture(model: DriveViewModel, state: DriveState, files: ViewerFiles, at: Int): SmallPicture? = when (files) {
     is TimelineFiles -> files.now.photo(at)?.let { photo -> model.photos.pictures.slot(photo).let { SmallPicture(it.picture, it.none, photo.video) } }
     is ListedFiles -> files.rows.getOrNull(at)?.let { item ->
-        LaunchedEffect(thumbnailKey(item)) { model.thumbnail(item) }
+        if (item.hasPicture) LaunchedEffect(thumbnailKey(item)) { model.thumbnail(item) }
         val bytes = state.thumbnails[thumbnailKey(item)]
         val picture by produceState<ImageBitmap?>(null, bytes) { value = bytes?.let { withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } } }
-        SmallPicture(picture, !item.hasThumbnail, ItemKind.file(item.name, item.metadata.mime) == ItemKind.VIDEO)
+        SmallPicture(picture, bytes == null && !item.hasPicture, ItemKind.file(item.name, item.metadata.mime) == ItemKind.VIDEO)
     }
 }
 

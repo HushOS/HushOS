@@ -9,8 +9,11 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Density
 import com.hushos.app.data.drive.NodeView
@@ -41,7 +44,7 @@ class PreviewSlideTest {
         val name = if (at == 3) "lease.pdf" else "IMG_$at.jpg"
         Opened(NodeView(name, "ws", "folder", "file", 1uL, 1uL, "", 1uL, "", null, null, null, null), NodeMetadata(name, null, 10uL, null, emptyMap()))
     }
-    private val files = ListedFiles(rows)
+    private var files by mutableStateOf(ListedFiles(rows))
     private lateinit var pager: PagerState
     private lateinit var slide: PreviewSlide
     private val seen = LinkedHashSet<Int>()
@@ -82,6 +85,62 @@ class PreviewSlideTest {
         frames()
         assertEquals(setOf(0, 7), fetched)
         assertEquals(6f, slide.at(files), 0f)
+    }
+
+    /* As the viewer goes on to other files. */
+    private fun become(left: List<Opened>) {
+        slide.stop()
+        files = ListedFiles(left)
+        frames(1)
+    }
+
+    @Test
+    fun aRowThatStillRollsEndsWithThePicturesItHad() {
+        slide.begin()
+        slide.by(6f)
+        slide.end(60f, Density(1f), 48f)
+        frames(2)
+        assertTrue("it still rolls", slide.held)
+        // The lease alone is left.
+        become(rows.filter { it.name == "lease.pdf" })
+        assertFalse(slide.held || slide.sliding)
+        assertFalse("nor does a finger that is still down move anything", slide.by(1f))
+        slide.end(60f, Density(1f), 48f)
+        frames()
+        assertEquals(0, pager.currentPage)
+        // And tapped, with none there.
+        slide.go(0)
+        slide.begin()
+        slide.by(1f)
+        frames()
+        assertEquals(0, pager.currentPage)
+    }
+
+    @Test
+    fun theFilesChangeUnderARowThatRollsOrIsHeld() {
+        // Each time the first is gone, and the viewer stays on its photo, one place further forward.
+        fun firstGoes(): Int {
+            val on = pager.currentPage - 1
+            pager.requestScrollToPage(on)
+            become(files.rows.drop(1))
+            return on
+        }
+        slide.begin()
+        slide.by(6f)
+        slide.end(60f, Density(1f), 48f)
+        frames(2)
+        val rolled = firstGoes()
+        frames(30)
+        assertEquals("it rolls no further", rolled, pager.currentPage)
+
+        slide.begin()
+        slide.by(2f)
+        frames(2)
+        val slid = firstGoes()
+        assertFalse(slide.by(4f))
+        slide.end(60f, Density(1f), 48f)
+        frames(30)
+        assertEquals("nor does the finger that is still down", slid, pager.currentPage)
     }
 
     @Test

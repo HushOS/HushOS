@@ -2,6 +2,7 @@ package com.hushos.app.ui.viewers
 
 import androidx.compose.ui.unit.Density
 import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.photos.PhotoRowNow
 import com.hushos.app.data.photos.PhotoZones
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.photos.PhotosNow
@@ -53,6 +54,41 @@ class PreviewRowTest {
         assertFalse("not under a finger", now.giveWay(timeline(), moving = true))
         assertTrue(now.giveWay(timeline(), moving = false))
         assertTrue("a list's file that is gone leaves at once", files.giveWay(ListedFiles(listed.drop(1)), moving = true))
+    }
+
+    /* One that has left the timeline since it was tapped: fails if the newest photo opens in its place. */
+    @Test
+    fun aTappedPhotoThatLeftTheTimelineIsShownAlone() {
+        val timeline = photoTimeline(emptyList(), PhotoZones.of(ZoneId.of("UTC"))).let { TimelineFiles(PhotosNow(true, it, it.months()), "ws") }
+        val alone = ListedFiles(listed.take(1))
+        val tapped = alone.key(0)
+        val opened = filesNow(timeline, alone, null, tapped)
+        assertTrue(opened === alone)
+        assertTrue("nor a moment later", filesNow(timeline, alone, opened, tapped) === alone)
+        // One the viewer went through the timeline with is let go of with its photo.
+        assertTrue(filesNow(timeline, alone, timeline, tapped) === timeline)
+        assertTrue(filesNow(null, alone, timeline, tapped) === alone)
+    }
+
+    /* The page that came to rest, by the files that go. */
+    @Test
+    fun theOneOnTheScreenStaysThereAmongTheNewer() {
+        val newer = ListedFiles(listed.drop(2))
+        assertEquals(1, files.follow(newer, 3))
+        assertEquals("the one after it has its place", 1, files.follow(newer, 1))
+        assertEquals(newer.size - 1, files.follow(newer, 999))
+        assertEquals(-1, files.follow(ListedFiles(emptyList()), 1))
+    }
+
+    /* A photo whose row isn't here yet: fails if it is asked for once and then waited for without an end, or one that is gone is. */
+    @Test
+    fun aRowThatIsNotHereYetIsAskedForAgain() = kotlinx.coroutines.runBlocking<Unit> {
+        val asked = mutableListOf<String>()
+        val said = mutableListOf<Pair<String, PhotoRowNow>>()
+        val row = PhotoRowNow.There(listed[0])
+        photosNear(listOf("a" to "1", "b" to "2", "c" to "3"), { id -> asked += id; if (id == "3") PhotoRowNow.Gone else if (id == "1" || asked.count { it == id } == 3) row else PhotoRowNow.Unread }) { key, now -> said += key to now }
+        assertEquals(listOf("1", "2", "3", "2", "2"), asked)
+        assertEquals("b" to row, said.last())
     }
 
     @Test
