@@ -578,6 +578,7 @@ fun archiveSourceOf(
     online: () -> Boolean = { true },
     metered: () -> Boolean = { false },
     drains: PaddingDrains = PaddingDrains.shared,
+    unreadable: String = ArchiveWords.UNREADABLE,
 ): ObjectSource {
     val born = drains.generation
     val url = AtomicReference<String?>(null)
@@ -612,7 +613,7 @@ fun archiveSourceOf(
         } catch (error: Exception) {
             if (error is kotlin.coroutines.cancellation.CancellationException || error is FetchException) throw error
             // In HushOS's words, never the system's (a host, a path): StoreSource hands the message to the core.
-            throw java.io.IOException(Problems.say(error, ArchiveWords.UNREADABLE))
+            throw java.io.IOException(Problems.say(error, unreadable))
         }
     }
 }

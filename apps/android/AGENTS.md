@@ -109,7 +109,7 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 | `ui/sharing/ContactsUi.kt`                                 | `ContactStepSheet`                                                                                    |
 | `ui/Adaptive.kt`                                           | Window-size frame decisions                                                                           |
 | `ui/viewers/MarkdownViewer.kt`                             | The in-app Markdown viewer                                                                            |
-| `ui/viewers/ImageViewer.kt`                                | The in-app viewer (images, PDFs, text, tables), paged with a swipe                                    |
+| `ui/viewers/ImageViewer.kt`                                | The in-app viewer (images, videos, PDFs, text, tables), paged with a swipe                            |
 | `ui/viewers/ReaderPage.kt`                                 | Text and tables to read: which files, and how their bytes show                                        |
 | `ui/families/Families.kt`, `ui/families/FamiliesModel.kt`  | Family screens and their model                                                                        |
 | `ui/account/SignupScreen.kt`                               | Creating an account in the app                                                                        |
@@ -438,9 +438,13 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 - Your twelve words is one `OwnWordsSheet`, drawn by `Main` while `DriveViewModel.showingOwnWords`.
     - It checks the served identity first (`Vault.currentOwnFingerprint`).
 
-### Image, PDF, text and table viewer
+### Image, video, PDF, text and table viewer
 
 - Images (`ImagesPdf.takes`: what ImageDecoder reads) and PDFs open in `ImageViewer` (`ui/viewers/ImageViewer.kt`), drawn by the app's root while `DriveState.viewing` is set (`DriveViewModel.showViewer`, asked at each place a file opens after `showArchive`). Anything else opens in another app.
+- A video is a page too, played by `VideoPlaying` (`ui/viewers/VideoPlayer.kt`): ExoPlayer without its own screen parts, over `SealedVideo` (`data/transfers`), which opens the sealed file a piece at a time in memory. Nothing opened is written.
+    - From the store it reads through `SealedParts`: each part fetched once and kept as it came, sealed, in a file that loses its name as it is made, so the system takes the room back with the page or the process. What the player asks for goes before what is fetched ahead, and the rest is fetched only while the page is on the screen. The core opens the parts over that file (`VersionReader.overFile`), so a changed byte ends the video. Without the room a kept file leaves (`KeptReadable.SPARE_ROOM`) it isn't begun. Tests: `SealedVideoTest`.
+    - ExoPlayer reports no error where only the picture can't be decoded, and plays the sound over nothing: the tracks are looked at (`onTracksChanged`) and the page says it can't be played.
+    - When the controls stand and go is `VideoControls`, and where the picture is `VideoPlace` (`VideoControlsTest`). The picture lies behind the `Scaffold`, as large as the screen, so that a bar coming or going never moves it. `VideoHeld` keeps the player over a turn or an unfold and ends it with the viewer.
 - Text, code and tables (`Reader.takes`: what the editor opens, the web's text kinds, up to 8 MiB, less Markdown and SVG) are pages too: a CSV or TSV as `TableGrid` with editing off, where a tap on a cell shows its whole value.
     - A tapped file whose bytes aren't text, or a table past what the grid draws, goes to another app by itself, with no error first; one only swiped to says it can't be shown and offers Open in another app.
     - An earlier version, or a file behind a link, comes as a copy: `openWith` gives it to `MarkdownViewer`, which draws the same `ReaderShown`.
