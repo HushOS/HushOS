@@ -1,0 +1,19 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/PhraseCheckTests.swift
+  s_0daee7a3105690::t_e490b555ec85f0 46,48-49,53,60-61,71,78,92,98,104,113,152,160,176,187,230,236,245,248
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cca8605e70a388ff814fdcd0e7a3b79be8906920",
+  "prompts": {},
+  "sessions": {
+    "s_0daee7a3105690": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bb8da133-2816-4503-8ae0-05532d6e1419",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
