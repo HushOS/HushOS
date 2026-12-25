@@ -5,7 +5,11 @@ import Foundation
  * about them is one thing and Apple's library another.
  */
 
-/* One file of a photo, by the library's id: `role` tells its files apart where it has several (a Live Photo's video beside its picture). */
+/*
+ * One file of a photo, by the library's id: `role` tells its files apart where it has several (a Live Photo's video beside its
+ * picture). In every library with one `era` the id stands for the same file, for what the phone knows of a photo is kept by it
+ * alone: that one was sent, and at which mark. A library that numbers its files within a folder has that in the id.
+ */
 public struct PhotoRef: Hashable, Sendable {
     /* The role of a Live Photo's video; its picture has none, as any photo. */
     public static let video = "video"
@@ -26,7 +30,7 @@ public protocol PhotoLibrary: Sendable {
     var exact: Bool { get async }
     /* Whether the phone shows photos with their place now. */
     func whole() async -> Bool
-    /* The library's change mark of the photo as it is now; nil where it gives none. */
+    /* The library's change mark of the photo as it is now; nil where it gives none, and another once its id stands for another file. */
     func mark(of photo: PhotoRef) async -> String?
     /* The photo's bytes as the phone has them, handed over piece by piece; NoSuchPhoto for one the library doesn't hold any more. What `take` throws ends it. */
     func read(_ photo: PhotoRef, into take: @escaping @Sendable (Data) throws -> Void) async throws

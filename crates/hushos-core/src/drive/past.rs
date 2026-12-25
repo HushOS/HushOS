@@ -503,6 +503,10 @@ pub(crate) fn under_past_key(
     let on_it = || {
         // An entry that names no list: whoever sealed it could say nothing of its versions.
         let Some(named) = &named else { return Listed::Unlisted };
+        // Without a signature nobody signed it, and no key of its signer's that is still to come changes that.
+        if past.signature.is_empty() {
+            return Listed::Unlisted;
+        }
         let list = at.list(&past.key_id, &past.signer_id, past.signer_key_version);
         match list_by(&list, &past.listed, &past.signature, &signer_of(&past.signer_id)) {
             ListHeld::Unchecked => Listed::Unchecked,

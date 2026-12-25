@@ -2644,6 +2644,18 @@ const pastOf = (past: JudgedCase['past']): JudgedCase['past'] => ({
         keyId: version.keyId ?? null,
     })),
 });
+/*
+ * The same for an item of a page, whose past keys are read only once nothing is waited for before them (`judge` in
+ * replaced.ts and in the core): what isn't readable refuses the page there, and counts until then.
+ */
+function readWhenAsked(past: JudgedCase['past']): JudgedCase['past'] {
+    const read = pastOf(past);
+    if (isPastRead(past)) return read;
+    const refuse = () => {
+        throw new CryptoError('Invalid past keys.');
+    };
+    return { ...read, entries: Object.assign(read.entries, { [Symbol.iterator]: refuse }) };
+}
 function versionOf<T extends { signer: string | null; signature: string | null }>(version: T): T {
     const by: unknown = version.signer;
     const signer = isObject(by) ? (by.id as string) : version.signer;
@@ -2891,12 +2903,11 @@ async function replaced(value: Doc): Promise<Verdict | undefined> {
         });
         return past ? { ...past, versions: rows! as JudgedCase['past']['versions'] } : null;
     });
-    if (pasts.some((past) => past && !isPastRead(past))) return refused;
     const page: ReplacedInput['page'] = {
         ...sent,
         items: sent.items.map((item, index) => ({
             ...item,
-            past: pasts[index] && pastOf(pasts[index]),
+            past: pasts[index] && readWhenAsked(pasts[index]),
             replaced: {
                 ...item.replaced,
                 parts: item.replaced.parts.map((part) => ({

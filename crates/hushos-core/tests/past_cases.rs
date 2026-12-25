@@ -37,5 +37,5 @@ fn a_comparison_puts_right_what_every_case_states() {
 
 #[test]
 fn a_reader_finds_a_version_under_what_every_case_states() {
-    hold("versions", 18, |case| Some(version_case(case)?.expect("no case is refused")));
+    hold("versions", 20, |case| Some(version_case(case)?.expect("no case is refused")));
 }

@@ -45,4 +45,4 @@ A page is refused whole for the reasons in `kept-cases.md`, and where one of `ve
 6. What is kept and opens under nothing, with no key on the way to it missing, is no reason to wait. With one missing, the item waits.
 7. An item in the Trash, or in a folder that is, waits only if something has to be written, and not in a key change under way, which gives it new keys as well.
 8. **A file's past keys** are compared by the rules in `past-cases.md`. An earlier version is compared under the one it is under, whether a key change marked it as `unopened` or not. It is certain that nothing opens it (`shut`) only while no past key is missing here.
-9. Of several reasons to wait the first is said: those of the names and versions, then `key` or `list` of the past keys, then `unnamed`.
+9. What an item waits for before anything of it is compared (`alone`, `format`, a page that doesn't reach the top, too many past keys) is said without looking into its past keys. Of several reasons to wait after that the first is said: those of the names and versions, then `key` or `list` of the past keys, then `unnamed`.

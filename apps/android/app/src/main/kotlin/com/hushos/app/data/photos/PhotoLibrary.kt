@@ -9,7 +9,11 @@ import java.io.InputStream
  * them in the system's library or in a folder the person picked, and the two say different things about a change.
  */
 
-/* One file of a photo, by the library's id: `role` tells its files apart where it has several (a RAW beside its JPEG). */
+/*
+ * One file of a photo, by the library's id: `role` tells its files apart where it has several (a RAW beside its JPEG). In every
+ * library with one `era` the id stands for the same file, for what the phone knows of a photo is kept by it alone: that one was
+ * sent, and at which mark. A library that numbers its files within a folder, or a card, has that in the id.
+ */
 data class PhotoRef(val id: String, val role: String = "")
 
 interface PhotoLibrary {
@@ -23,7 +27,7 @@ interface PhotoLibrary {
     /* Whether the phone shows photos with their place now: the person can take that back at any time. */
     fun whole(): Boolean
 
-    /* The library's change mark of the photo as it is now; null where it gives none. */
+    /* The library's change mark of the photo as it is now; null where it gives none, and another once its id stands for another file. */
     fun mark(photo: PhotoRef): String?
 
     /* The photo's bytes, as the phone has them; NoSuchPhoto for one the library doesn't hold any more. */
