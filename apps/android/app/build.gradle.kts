@@ -335,7 +335,16 @@ afterEvaluate {
         // The Android plugin gives this to its own test task only; Robolectric's file descriptors need it.
         jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED")
     }
-    val some = gradle.startParameter.taskNames.any { it.startsWith("--tests") }
+    val asked = gradle.startParameter.taskNames
+    val some = asked.any { it.startsWith("--tests") }
+    // Beside other filters, one for such a class would be passed over without a word, and the run looks green.
+    val there = foreign.flatMap { its -> if (its.endsWith(".*")) file("src/test/kotlin/${its.dropLast(2).replace('.', '/')}").list().orEmpty().map { it.removeSuffix(".kt") } else listOf(its.substringAfterLast('.')) }
+    var task = ""
+    asked.forEachIndexed { at, word ->
+        val filter = if (word.startsWith("--tests=")) word.substringAfter('=') else if (word == "--tests") asked.getOrNull(at + 1).orEmpty() else ""
+        if (asked.getOrNull(at - 1) != "--tests" && !word.startsWith("-")) task = word.substringAfterLast(':')
+        if (task == "testDebugUnitTest") filter.split('.').map { it.trim('*') }.firstOrNull(there::contains)?.let { throw GradleException("$it runs in :app:testDebugForeignTraits") }
+    }
     unit.configure {
         foreign.forEach(filter::excludeTestsMatching)
         if (!some) finalizedBy(foreignTraits)
