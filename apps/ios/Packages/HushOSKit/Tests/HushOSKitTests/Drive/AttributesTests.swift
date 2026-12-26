@@ -15,6 +15,7 @@ extension OnFakeDrive {
 @Suite struct AttributesTests {
     func readyVault(_ server: FakeDrive) async throws -> Vault {
         FakeDrive.current = server
+        Auth.testTransport = FakeDrive.configuration
         let vault = Vault(api: DriveAPI(session: server.session, configuration: FakeDrive.configuration), session: server.session, account: CopyEpoch())
         await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]), key: server.workspaceKey)
         await vault.adopt(identity: server.identity)

@@ -576,6 +576,21 @@ extension OnFakeDrive {
             #expect(ResealPending.isSet(for: server.identity.signingPublicKey) == unanswered)
         }
 
+        /* The keys are replaced, and the server then refuses to say which they are. Fails if it is thrown: the sheet would offer to replace them once more. */
+        @Test func aReplacementThatLandedIsNeverSaidAsAFailure() async throws {
+            defer { done(); ResealPending.clear() }
+            let server = server(maya: try makeIdentity(maya).envelope)
+            let phone = await phone(server)
+            server.routes = { method, path, json in
+                guard method == "POST", path == "/api/auth/identity/succession" else { return nil }
+                server.identity = Auth.identityEnvelope(from: json["identity"] as? [String: Any] ?? [:])
+                server.identityAnswer = (403, ["message": "Not now."])
+                return (200, [:])
+            }
+            #expect(try await phone.vault.replaceSharingKeys().unfinished)
+            #expect(ResealPending.isSet(for: server.identity.signingPublicKey))
+        }
+
         @Test func aContinueFinishedAfterItsAppStoppedStillResealsWhatWasShared() async throws {
             defer { done() }
             let server = server(maya: try makeIdentity(maya).envelope)
@@ -1739,6 +1754,9 @@ final class ContactServer: @unchecked Sendable {
     nonisolated(unsafe) static var current: ContactServer?
     let me: String
     var identity: IdentityEnvelope
+    var identityReads = 0
+    /* What the identity is answered with instead. */
+    var identityAnswer: (Int, [String: Any])?
     /* By email: the account id, name and identity served. */
     var people: [String: (userId: String, name: String, identity: IdentityEnvelope)] = [:]
     var links: [String: [[String: Any]]] = [:]
@@ -1759,6 +1777,7 @@ final class ContactServer: @unchecked Sendable {
     /* The identities before the current one, and what happens once that answer is made, before it leaves. */
     var history: [IdentityEnvelope] = []
     var onHistory: (() -> Void)?
+    var historyAnswer: (Int, [String: Any])?
     /* Requests for somebody's links, and what they are answered with instead. */
     var linksAsked = 0
     var linksAnswer: (Int, [String: Any])?
@@ -1768,6 +1787,8 @@ final class ContactServer: @unchecked Sendable {
     var resealed: [String: String] = [:]
     /* Any other route a test answers itself (a rotation's), by method, path and JSON body; nil passes it on. */
     var routes: ((String, String, [String: Any]) -> (Int, [String: Any])?)?
+    /* What the phone does while a request (its path) is on its way: the answer waits for it, and other requests go through. */
+    var meanwhile: (@Sendable (String) async -> Void)?
     private let lock = NSLock()
 
     init(me: String, identity: IdentityEnvelope) {
@@ -1814,11 +1835,14 @@ final class ContactServer: @unchecked Sendable {
         let path = request.url?.path ?? ""
         let json = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         switch (request.httpMethod ?? "GET", path) {
-        case ("GET", "/api/auth/identity"): return (200, ["identity": Auth.json(identity)])
+        case ("GET", "/api/auth/identity"):
+            identityReads += 1
+            if let identityAnswer { return identityAnswer }
+            return (200, ["identity": Auth.json(identity)])
         case ("GET", "/api/auth/identity/history"):
             let answer = ["identities": history.map(Auth.json)]
             onHistory?()
-            return (200, answer)
+            return historyAnswer ?? (200, answer)
         case ("GET", "/api/auth/settings"):
             settingsReads += 1
             return (200, ["settings": settings as Any, "settingsKey": settingsKey as Any, "settingsVersion": settingsVersion])
@@ -1906,7 +1930,24 @@ final class ContactServerProtocol: URLProtocol {
             stream.close()
             body = data
         }
-        let (status, json) = ContactServer.current?.answer(request, body: body) ?? (500, ["message": "No server"])
+        sent = body
+        guard let meanwhile = ContactServer.current?.meanwhile, let path = request.url?.path else { return answer() }
+        // Held without blocking the one thread every URLProtocol loads on, and answered there.
+        nonisolated(unsafe) let (loading, thread) = (self, Thread.current)
+        Task.detached {
+            await meanwhile(path)
+            loading.answer(on: thread)
+        }
+    }
+
+    private var sent: Data?
+
+    private func answer(on thread: Thread) {
+        perform(#selector(answer as () -> Void), on: thread, with: nil, waitUntilDone: false, modes: [RunLoop.Mode.common.rawValue])
+    }
+
+    @objc private func answer() {
+        let (status, json) = ContactServer.current?.answer(request, body: sent) ?? (500, ["message": "No server"])
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: (try? JSONSerialization.data(withJSONObject: json)) ?? Data())

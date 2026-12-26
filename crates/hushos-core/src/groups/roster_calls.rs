@@ -31,8 +31,8 @@
 
 use crate::account::consent::{served_keys_of, NOT_OWN_IDENTITY};
 use crate::account::device_record::{open_bytes, seal_bytes, OPEN_IDENTITY, RECORD_UNREADABLE};
-use crate::account::identity::{identity_open, IdentityEnvelope, IdentityKeys, PublicIdentity, ServedKeys};
-use crate::account::identity_v3::IdentityLink;
+use crate::account::identity::{IdentityEnvelope, IdentityKeys, PublicIdentity, ServedKeys};
+use crate::account::identity_v3::{own_identity_open, IdentityLink};
 use crate::drive::drive::{
     metadata_seal_with, node_wrap_checked, MetadataContext, NodeKeyContext, NodeMetadata,
 };
@@ -844,7 +844,8 @@ impl AreaLedger {
             .iter()
             .find(|envelope| served_keys_of(envelope).is_some_and(|keys| entry_names(entry, &keys)))
             .ok_or_else(|| input(EARLIER_KEYS_NEEDED))?;
-        identity_open(account.user_id, root.to_vec(), named.clone()).map_err(|_| input(EARLIER_KEYS_NEEDED))
+        own_identity_open(account.user_id, root.to_vec(), named.clone())
+            .map_err(|_| input(EARLIER_KEYS_NEEDED))
     }
 
     /*
@@ -886,7 +887,16 @@ impl AreaLedger {
         if !me.identities.iter().any(|keys| keys.signing_public_key == own_key) {
             return Err(input(OPEN_IDENTITY));
         }
-        let keys = identity_open(account.user_id.clone(), root.to_vec(), identity)
+        // An upgrade keeps the signing key, so it no longer tells this account's keys now from those before it: never back
+        // from the newest one opened here.
+        let newest = me.identities.iter().max_by_key(|keys| keys.key_version);
+        if newest.is_some_and(|keys| {
+            keys.key_version > served.key_version
+                || (keys.key_version == served.key_version && keys.ml_dsa_public_key != served.ml_dsa_public_key)
+        }) {
+            return Err(input(OPEN_IDENTITY));
+        }
+        let keys = own_identity_open(account.user_id.clone(), root.to_vec(), identity)
             .map_err(|_| input(OPEN_IDENTITY))?;
         Ok(Ok(Caller { me, keys, served, state, chain, seed }))
     }
@@ -1734,7 +1744,7 @@ impl AreaLedger {
         }
         let chain = state.chain.ok_or_else(|| input(NO_CHAIN))?;
         let reader_key_version = holder.key_version;
-        let keys = identity_open(account.user_id.clone(), root.to_vec(), holder)
+        let keys = own_identity_open(account.user_id.clone(), root.to_vec(), holder)
             .map_err(|_| input(NOT_OWN_IDENTITY))?;
         let version = seal.group_key_version;
         let seed = group_key_open(

@@ -221,7 +221,9 @@ extension Vault {
         }
         if shares.isEmpty { return [] }
         let own = try await loadWorkspace().workspaceId
-        let identities = try await allIdentities()
+        var identities = try await allIdentities()
+        // This account's keys as the server has them now, once a share didn't open.
+        var renewed: Result<[IdentityKeys], any Error>?
         // The settings read once for the whole list, and one verdict per granter and keys (MountPass).
         let pass = MountPass()
         var mounts: [ShareMount] = []
@@ -238,7 +240,25 @@ extension Vault {
                     throw GranterTrust.unchecked
                 }
                 try stillNewest(number)
-                let root = try openReceived(share, granter: granter, identities: identities)
+                let root: Opened
+                do { root = try openReceived(share, granter: granter, identities: identities) } catch {
+                    // Sealed to keys another device gave this account since? Asked once a listing, and once for each envelope that doesn't open.
+                    let end = String(share.shareEnvelope.suffix(64))
+                    guard !sharesShut.contains(end) else { throw error }
+                    if renewed == nil { renewed = await renewedIdentities() }
+                    let now: [IdentityKeys]
+                    do { now = try renewed!.get() } catch let ended { throw endsSession(ended) ? ended : error }
+                    // A later listing asks for itself.
+                    try stillNewest(number)
+                    do {
+                        guard now[0].keyVersion != identities[0].keyVersion else { throw error }
+                        identities = now
+                        root = try openReceived(share, granter: granter, identities: identities)
+                    } catch {
+                        sharesShut.insert(end)
+                        throw error
+                    }
+                }
                 var mount = ShareMount(share: share, root: root, error: nil)
                 if let from = share.family {
                     var verified = false
@@ -250,11 +270,20 @@ extension Vault {
                 }
                 mounts.append(mount)
             } catch {
+                // Signed out meanwhile: nothing more is opened, and it says nothing of this share.
+                if endsSession(error) { throw error }
                 try stillNewest(number)
                 mounts.append(ShareMount(share: share, root: nil, error: ErrorWords.say(error, otherwise: "This couldn’t be opened. Try again.") ?? "This couldn’t be opened. Try again.", trust: error as? GranterTrust))
             }
         }
         return mounts
+    }
+
+    private func renewedIdentities() async -> Result<[IdentityKeys], any Error> {
+        do {
+            _ = try await servedIdentityKeys()
+            return .success(try await allIdentities())
+        } catch { return .failure(error) }
     }
 
     /*

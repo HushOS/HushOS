@@ -425,17 +425,20 @@ extension Vault {
      * with the share: it was made. In a family folder the share carries a record its maker signs, as the family's setting
      * allows them, and joins the folder's list of shares, never this account's ledger (docs/family-sharing-design.md 2, 3).
      * Refused as out of date over an item that is as it was shown, it may be the person's keys that moved, by an upgrade just
-     * now: they are looked up and checked again, and it goes again if they did (`asShown`).
+     * now, or this account's own, by one on another device: both are read again, and it goes again if either did (`asShown`).
      */
     @discardableResult
     public func share(_ item: Opened, to grantee: CheckedGrantee, role: String, expectedVersionId: String? = nil) async throws -> SharedWith {
         var to = grantee
+        var own = try await identityKeys().keyVersion
         return try await asShown(item, unexplained: {
             // As the family stands now: nobody is looked up for a share it no longer allows.
             try await requireMayShare(item)
             let now = try await checked(to.contact.userId, email: to.contact.email)
-            let moved = now.keys.kemPublicKey != to.keys.kemPublicKey
+            let mine = try await servedIdentityKeys().keyVersion
+            let moved = mine != own || now.keys.kemPublicKey != to.keys.kemPublicKey
             to = CheckedGrantee(contact: now.contact, keys: now.keys, trustChanged: to.trustChanged || now.trustChanged)
+            own = mine
             return moved
         }) { item in
             let grantee = to

@@ -1072,6 +1072,7 @@ extension OnFakeDrive {
             let feed = try FeedServer()
             let server = feed.drive
             FakeDrive.current = server
+            Auth.testTransport = FakeDrive.configuration
             FeedServer.current = feed
             let account = CopyEpoch()
             let vault = Vault(api: DriveAPI(session: server.session, configuration: FeedServer.configuration), session: server.session, account: account)

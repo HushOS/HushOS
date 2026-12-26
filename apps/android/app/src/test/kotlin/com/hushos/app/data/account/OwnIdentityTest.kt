@@ -17,7 +17,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.json.JSONObject
 import org.junit.Test
+import java.io.File
 import java.nio.file.Files
 
 /*
@@ -177,6 +179,33 @@ class OwnIdentityTest {
             second.copy(keyVersion = second.keyVersion + 1uL),
             versionOne(second),
         )) assertThrows(IdentityMoved::class.java) { succeedOwnIdentity(userId, root, opened, served) }
+    }
+
+    /* A version 3 identity (the web's fixture) is this account's own like any other: opened, sent as it is, replaced by another. */
+    @Test
+    fun aVersionThreeIdentityIsOpenedAsServedAndReplacedByAnother() {
+        val fixture = JSONObject(File("../../../crates/hushos-core/fixtures/web-identity-v3.json").readText())
+        val (maya, root) = fixture.getString("userId") to base64urlDecode(fixture.getString("accountKey"))
+        fun envelope(name: String) = WebFixture.identity(fixture.getJSONObject("envelopes").getJSONObject(name))
+        val (before, now) = envelope("second") to envelope("third")
+        fun open(served: IdentityEnvelope) = openOwnIdentity(maya, root, marks, served = { served }, store = { error("Nothing to store.") })
+        assertEquals(2u, open(before).identityVersion)
+        val opened = open(now)
+        assertEquals(3u, opened.identityVersion)
+        assertTrue(isOpened(opened, now))
+        // What goes over the wire (a new account key rewraps it) reads back whole.
+        assertEquals(now, Auth.identityEnvelope(Auth.json(now)))
+        // The version 2 one before it is not taken again.
+        assertThrows(IdentityRolledBack::class.java) { open(before) }
+        // Nor another version 2 one with as high a key version.
+        val beside = identitySucceed(maya, root, before).identity
+        assertEquals(now.keyVersion, beside.keyVersion)
+        assertThrows(IdentityRolledBack::class.java) { open(beside) }
+        val next = succeedOwnIdentity(maya, root, opened, now)
+        assertEquals(3u, next.identity.version)
+        assertEquals(now.keyVersion + 1uL, next.identity.keyVersion)
+        assertNotEquals(now.signingPublicKey, next.identity.signingPublicKey)
+        assertEquals(3u, open(next.identity).identityVersion)
     }
 
     @Test

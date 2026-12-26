@@ -1,8 +1,11 @@
 package com.hushos.app.data.account
 
+import com.hushos.app.data.WebFixture
 import com.hushos.core.IdentityKeys
+import com.hushos.core.base64urlDecode
 import com.hushos.core.identityCreate
 import com.hushos.core.identityOpen
+import com.hushos.core.ownIdentityOpen
 import com.hushos.core.randomBytes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -10,6 +13,8 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -117,6 +122,19 @@ class OpenedIdentitiesTest {
         assertNotEquals(ownFingerprint(before), ownFingerprint(after))
         assertEquals(ownFingerprint(after), ownFingerprint(identities.current(afterEnvelope)))
         assertEquals(2, opens)
+    }
+
+    /* An upgrade keeps the Ed25519 key: the identity before it still opens what was sealed to its other keys. */
+    @Test
+    fun theIdentityBeforeAnUpgradeIsStillOneOfThisAccounts() {
+        val fixture = JSONObject(File("../../../crates/hushos-core/fixtures/web-identity-v3.json").readText())
+        fun opened(name: String) = ownIdentityOpen(fixture.getString("userId"), base64urlDecode(fixture.getString("accountKey")),
+            WebFixture.identity(fixture.getJSONObject("envelopes").getJSONObject(name)))
+        val (before, after) = opened("second") to opened("third")
+        assertEquals(before.signingPublicKey, after.signingPublicKey)
+        val server = Server(after, listOf(before))
+        val all = OpenedIdentities(server::open, server::history).all(strict = true)
+        assertEquals(listOf(after.kemPublicKey, before.kemPublicKey), all.map { it.kemPublicKey })
     }
 
     /*
