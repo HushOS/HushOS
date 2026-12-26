@@ -71,6 +71,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     override fun onCreate(): Boolean {
         current = this
         LiveVaults.opened = { leaving.execute(::leaveToTheApp) }
+        LiveVaults.readAfterAll = { if (it === LiveVaults.app || it === vault) leaving.execute(::askForAll) }
         return true
     }
 
@@ -178,6 +179,11 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             // Of another session: that one was replaced, and nothing of it stays.
             if (families?.vault?.let { LiveVaults.of(it.api.session) } == null) letGo() else if (vault !== app) vault = null
         }
+        askForAll()
+    }
+
+    /* Files asks again for the drive's folders it listed. */
+    private fun askForAll() {
         val folders = synchronized(listed) { listed.toList() }
         val ctx = context ?: return
         // Shut, no app is asked to list any of them again.
@@ -577,7 +583,9 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     private fun look(vault: Vault) {
         synchronized(lookTurn) {
             if (looked?.let { (whose, until) -> whose.get() === vault && android.os.SystemClock.elapsedRealtime() < until } == true) return
-            val asked = background.submit(java.util.concurrent.Callable { liveVault()?.pull() == true })
+            // One not answered in time goes on, or still waits for its turn: joined, or each look would leave another behind it.
+            val asked = asking?.takeIf { (whose, pull) -> whose.get() === vault && !pull.isDone }?.second
+                ?: background.submit(java.util.concurrent.Callable { liveVault()?.pull() == true }).also { asking = java.lang.ref.WeakReference(vault) to it }
             val answered = try {
                 asked.get(REFRESH_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
             } catch (failed: java.util.concurrent.ExecutionException) {
@@ -590,6 +598,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         }
     }
     private val lookTurn = Any()
+    /* The last question `look` put, and for which vault. Under `lookTurn`. */
+    private var asking: Pair<java.lang.ref.WeakReference<Vault>, java.util.concurrent.Future<Boolean>>? = null
     private fun stands(vault: Vault, forMs: Long) { looked = java.lang.ref.WeakReference(vault) to android.os.SystemClock.elapsedRealtime() + forMs }
     /* The vault whose drive the server was last asked for, and until when that stands. */
     @Volatile private var looked: Pair<java.lang.ref.WeakReference<Vault>, Long>? = null
