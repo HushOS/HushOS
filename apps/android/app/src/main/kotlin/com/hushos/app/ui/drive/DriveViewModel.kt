@@ -1,7 +1,7 @@
 package com.hushos.app.ui.drive
 
 import com.hushos.app.data.vault.shownVersions
-import com.hushos.app.data.vault.openedVersion
+import com.hushos.app.data.vault.renewed
 import com.hushos.app.data.vault.sentBy
 import com.hushos.app.data.vault.KeysNeedUpdate
 import com.hushos.app.data.families.FAMILY_UNLISTED
@@ -4727,7 +4727,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* A Markdown file, opened in HushOS's own viewer instead of whichever app claims text (openWith). */
-    fun read(uri: Uri, file: Leaving, workspace: String?, marked: Pair<Opened, com.hushos.app.ui.sharing.VersionMark>? = null) =
+    fun read(uri: Uri, file: Leaving, workspace: String?, marked: Pair<Opened, VersionListView>? = null) =
         _state.update { it.copy(reading = Reading(uri, file, workspace, marked = marked)) }
     fun closeReading() = _state.update { it.copy(reading = null) }
 
@@ -6020,17 +6020,27 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Who a report lets look: the HushOS team on hushos.com, or the people who run a self-hosted server. */
     fun reportsGoTo(state: DriveState): String = if (state.origin.removePrefix("https://").removePrefix("www.").startsWith("hushos.com")) "the HushOS team" else "the people who run this server"
 
-    /* A file's versions for the versions list, with what each carries: none of a version nothing is wrong with, or while whom to trust loads. */
-    class Versions(val item: Opened, val versions: List<VersionListView>, val sizes: Map<String, Long>, val marks: Map<String, com.hushos.app.ui.sharing.VersionMark>)
+    /* A file's versions for the versions list, and whom this person trusts as of now: what each carries follows from both (`versionMarks`). */
+    suspend fun versions(item: Opened): com.hushos.app.data.vault.ShownVersions? = io { it.shownVersions(item) }?.also { refreshTrust() }
 
-    suspend fun versions(item: Opened): Versions? {
-        val shown = io { it.shownVersions(item) } ?: return null
-        val marks = if (families.isFamilyItem(shown.item)) families.versionMarks(shown.item, shown.versions).map { it?.let(com.hushos.app.ui.sharing.VersionMark::Family) }
-        else state.value.trust.let { trust ->
-            // The name's record may have to be read back from the phone's storage.
-            withContext(Dispatchers.IO) { shown.versions.map { com.hushos.app.data.trust.markOf(it, shown.item.node, trust)?.let(com.hushos.app.ui.sharing.VersionMark::Own) } }
+    /* What each of them carries, by id: none for a version nothing is wrong with, or while whom to trust loads. */
+    suspend fun versionMarks(item: Opened, versions: List<VersionListView>): Map<String, com.hushos.app.ui.sharing.VersionMark> {
+        if (families.isFamilyItem(item)) return families.versionMarks(item, versions).mapValues { com.hushos.app.ui.sharing.VersionMark.Family(it.value) }
+        val trust = state.value.trust
+        // The name's record may have to be read back from the phone's storage.
+        return withContext(Dispatchers.IO) {
+            versions.mapNotNull { version -> com.hushos.app.data.trust.markOf(version, item.node, trust)?.let { version.id to com.hushos.app.ui.sharing.VersionMark.Own(it) } }.toMap()
         }
-        return Versions(shown.item, shown.versions, shown.sizes, shown.versions.zip(marks).mapNotNull { (version, mark) -> mark?.let { version.id to it } }.toMap())
+    }
+
+    /* The mark's Try again over an earlier version on screen: checked anew, whatever it is under by now. */
+    fun checkReading() {
+        val (uri, marked) = state.value.reading?.let { it.uri to (it.marked ?: return) } ?: return
+        viewModelScope.launch {
+            val now = versions(marked.first) ?: return@launch
+            val version = now.versions.firstOrNull { it.id == marked.second.id } ?: return@launch
+            _state.update { if (it.reading?.uri == uri) it.copy(reading = it.reading.copy(marked = now.item to version)) else it }
+        }
     }
 
     /* Whether the server says every version of `item` is this person's to delete; no without an answer. */
@@ -6860,8 +6870,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* A tapped file, or an earlier version of it: fetched and opened (openWith). */
-    suspend fun open(from: Context, tapped: Opened, version: VersionListView? = null, mark: com.hushos.app.ui.sharing.VersionMark? = null) = withItsScreen {
-        fetchToOpen(tapped, version)?.let { com.hushos.app.ui.openWith(from, it, this, mark) }
+    suspend fun open(from: Context, tapped: Opened, version: VersionListView? = null, renewed: () -> Unit = {}) = withItsScreen {
+        fetchToOpen(tapped, version)?.let { if (it.version !== version) renewed(); com.hushos.app.ui.openWith(from, it, this) }
     }
 
     /*
@@ -6916,14 +6926,20 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         null
     }
 
-    private suspend fun fetchOpened(tapped: Opened, version: VersionListView?, quiet: Boolean, mayBeOlder: Boolean, way: com.hushos.app.ui.sharing.RunAsk.Way?,
+    private suspend fun fetchOpened(tapped: Opened, picked: VersionListView?, quiet: Boolean, mayBeOlder: Boolean, way: com.hushos.app.ui.sharing.RunAsk.Way?,
         unlessRead: Boolean, stays: () -> Unit): Fetched? {
         // Never the version before one saved here, though a list still shows it.
         var lost: String? = null
-        val asked = if (version != null) tapped else io({ lost = it }) { it.asSaved(newest(tapped)) } ?: run {
+        var now = picked
+        val asked = io({ lost = it }) { vault ->
+            if (picked == null) vault.asSaved(newest(tapped))
+            // An earlier version may be under another key by now: it is read as it is then, and so is the file.
+            else vault.renewed(tapped, picked)?.let { all -> now = all.versions.first { it.id == picked.id }; all.item } ?: tapped
+        } ?: run {
             if (!quiet && currentVault?.closed == false) notify("Couldn’t open “${tapped.name}”. ${lost ?: "Try again."}")
             return null
         }
+        val version = now
         // Kept, but replaced since: nothing is handed back, and it opens from here once the server was asked.
         if (mayBeOlder && opensOlder(asked) { viewModelScope.launch { openNewest(asked) } }) return null
         // The file as it is now, not as the row that was tapped last drew it: a family folder has no change feed, so its
@@ -6945,7 +6961,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val going = item.leaving(versionId)
         if (way != null && going.asks) {
             // An earlier version's size is in its sealed envelope, as the Versions sheet reads it.
-            val size = if (version == null) item.size else quietly { it.openedVersion(item, version).content.plaintextSize.toLong() }
+            val size = if (version == null) item.size else quietly { it.openVersion(item, version).content.plaintextSize.toLong() }
             if (!unlessRead || !com.hushos.app.ui.readsHere(going, size)) {
                 if (!addLinks.mayLeave(listOf(going), way)) { stays(); return null }
                 // Removed from this phone while it was asked: fetched then.
@@ -6980,7 +6996,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (!ok) return null
         // One given in its own place goes under the name it was kept by, which is the one another app sees.
         val leaving = going.let { if (it.name == file.name) it else it.copy(name = file.name, mime = mimeFor(file.name, item.metadata.mime)) }
-        return Fetched(FileProvider.getUriForFile(context, "${context.packageName}.shared", file), item, leaving)
+        return Fetched(FileProvider.getUriForFile(context, "${context.packageName}.shared", file), item, leaving, version)
     }
 
     /*

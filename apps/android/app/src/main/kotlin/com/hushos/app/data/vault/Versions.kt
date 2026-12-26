@@ -101,33 +101,47 @@ fun Vault.read(versions: List<VersionListView>, item: Opened): List<VersionRead>
 class ShownVersions(val item: Opened, val versions: List<VersionListView>, val sizes: Map<String, Long>)
 
 fun Vault.shownVersions(item: Opened): ShownVersions {
-    fun opened(row: Opened, listed: List<VersionListView>) = ShownVersions(row, listed, listed.mapNotNull { version ->
-        runCatching { version.id to openVersion(row, version).content.plaintextSize.toLong() }.getOrNull()
-    }.toMap())
-    var shown = opened(item, versions(item))
-    if (shown.versions.any { it.status == "ready" && !it.unopened && it.id !in shown.sizes }) lookedAgain(item)?.let { (row, listed) -> shown = opened(row, listed) }
-    if (isFamilyWorkspace(item.node.workspaceId)) return shown
-    val read = runCatching { read(shown.versions, shown.item) }.getOrNull()
-    return ShownVersions(shown.item, shown.versions.mapIndexed { at, version -> version.copy(confirmed = read?.get(at)?.confirmed ?: (version.pastKey == null)) }, shown.sizes)
+    val shown = opened(item, versions(item))
+    val shut = shown.versions.any { it.status == "ready" && !it.unopened && it.id !in shown.sizes }
+    return confirmed(if (shut) lookedAgain(item)?.let { (row, listed) -> opened(row, listed.versions) } ?: shown else shown)
 }
 
 /*
- * An earlier version opened. Where nothing here opens it, the file's key or the list it came in may be from before a key change:
- * both are read again, once.
+ * An earlier version about to be read, asked for as a list on screen had it: null where it opens so. Where nothing here opens it,
+ * the file's key or that list may be from before a key change: both are read again, once, and the versions as they are now are
+ * returned, checked anew, with it among them. What is said of it is then said of what is read.
  */
-internal fun Vault.openedVersion(item: Opened, version: VersionListView): OpenedVersion = try { openVersion(item, version) } catch (shut: CoreException) {
+fun Vault.renewed(item: Opened, version: VersionListView): ShownVersions? {
+    val shut = try { openVersion(item, version); return null } catch (error: CoreException) { error }
     if (version.unopened) throw shut
     val (row, listed) = lookedAgain(item) ?: throw shut
-    openVersion(row, listed.firstOrNull { it.id == version.id } ?: throw NotFound(VersionWords.GONE))
+    if (listed.versions.none { it.id == version.id }) throw missing(listed)
+    return confirmed(opened(row, listed.versions))
+}
+
+private fun Vault.opened(item: Opened, listed: List<VersionListView>) = ShownVersions(item, listed, listed.mapNotNull { version ->
+    runCatching { version.id to openVersion(item, version).content.plaintextSize.toLong() }.getOrNull()
+}.toMap())
+
+private fun Vault.confirmed(shown: ShownVersions): ShownVersions {
+    if (isFamilyWorkspace(shown.item.node.workspaceId)) return shown
+    val read = orNull { read(shown.versions, shown.item) }
+    return ShownVersions(shown.item, shown.versions.mapIndexed { at, version -> version.copy(confirmed = read?.get(at)?.confirmed ?: (version.pastKey == null)) }, shown.sizes)
 }
 
 /* The file and its versions as the server has them now; null where they can't be had. */
-private fun Vault.lookedAgain(item: Opened): Pair<Opened, List<VersionListView>>? = try {
-    writing { readAgain(item) }?.let { it to versions(it) }
-} catch (error: Exception) {
+private fun Vault.lookedAgain(item: Opened): Pair<Opened, FileVersions>? = orNull {
+    writing { readAgain(item) }?.let { it to api.history(it.id, it.node.workspaceId) }
+}
+
+/* Null for whatever stopped it, but the end of the session, which is the app's to say. */
+private fun <T> orNull(read: () -> T): T? = try { read() } catch (error: Exception) {
     if (error is NotAuthenticated || error is SessionEnded) throw error
     null
 }
+
+/* Somebody who may only read by now isn't told of it, which doesn't mean that it is gone. */
+private fun missing(listed: FileVersions) = if (listed.whole) NotFound(VersionWords.GONE) else ApiError(403, VersionWords.NOT_YOURS, "forbidden")
 
 /*
  * An earlier version as a new one on top: the same stored bytes, its record sealed again under the file's present key and signed
@@ -161,9 +175,8 @@ private fun Vault.restoreOnce(versionId: String, held: Opened, made: ScopedId): 
         (sharedItself(ws, item.id) || item.node.parentId?.let { nodes.row(ws, it) } == null)
     if (!(rowKey(item.node)?.contentEquals(key) ?: (alone && opens(item.node, key)))) throw changed()
     val listed = api.history(item.id, ws)
-    // Somebody who may only read by now isn't told of it, which doesn't mean that it is gone.
     val from = listed.versions.firstOrNull { it.id == versionId }
-        ?: throw if (listed.whole) NotFound(VersionWords.GONE) else ApiError(403, VersionWords.NOT_YOURS, "forbidden")
+        ?: throw missing(listed)
     // A server that keeps no past keys goes by no version it is sent to replace: a newer one on its list is told here.
     if (from.shownOver != null && from.shownOver != present) throw changed()
     // Before it is judged: keys replaced on another device since are the ones that no longer sign for this account.

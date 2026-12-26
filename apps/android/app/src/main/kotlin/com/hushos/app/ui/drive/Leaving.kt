@@ -25,5 +25,8 @@ fun Opened.leaving(version: String? = node.currentVersion?.id) = Leaving(name, m
 /* As it was kept. */
 fun Offline.Entry.leaving() = Leaving(name, mimeFor(name, mime), id, versionId, byLink)
 
-/* A copy ready for another app, the row it was made from, which may be newer than the one tapped, and what it goes as. */
-data class Fetched(val uri: Uri, val row: Opened, val file: Leaving)
+/*
+ * A copy ready for another app, the row it was made from, which may be newer than the one tapped, and what it goes as. `version`: the
+ * earlier one it is of, as it was read, which may be newer than the list it was picked from.
+ */
+data class Fetched(val uri: Uri, val row: Opened, val file: Leaving, val version: com.hushos.app.data.drive.VersionListView? = null)

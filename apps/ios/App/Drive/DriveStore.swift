@@ -2435,6 +2435,12 @@ final class DriveStore {
      * one for a session that ended before this one began (the same account signed in again while
      * the request was out) ends nothing here. Every "signed out" goes through this.
      */
+    /* What a file that didn't come down says of the network and the session. */
+    private func heard(_ error: Error) {
+        if case DriveAPIError.transport = error { offline = true }
+        if endsThisSession(error) { self.error = Self.sessionEnded }
+    }
+
     func endsThisSession(_ error: Error) -> Bool { endsSession(error, current: vault.api.session) }
 
     /* A refusal of a session that is no longer in use: it is dropped, said nowhere. */
@@ -3942,8 +3948,22 @@ final class DriveStore {
      * instead, once, and `adopted` hears of the row it is of, so the viewer shows the newer content
      * rather than a refusal on every Try again.
      */
-    func fetch(_ asked: Opened, version: VersionListView? = nil, adopted: ((Opened) -> Void)? = nil) async throws -> URL {
-        let item = version == nil ? await newest(asked) : asked
+    func fetch(_ asked: Opened, version picked: VersionListView? = nil, renewed: ((ShownVersions) -> Void)? = nil, adopted: ((Opened) -> Void)? = nil) async throws -> URL {
+        var (item, version) = (asked, picked)
+        if let picked {
+            // An earlier version may be under another key by now: it is read as it is then, and so is the file.
+            do {
+                if let now = try await vault.renewed(asked, picked) {
+                    (item, version) = (now.item, now.versions.first { $0.id == picked.id })
+                    renewed?(now)
+                }
+            } catch {
+                heard(error)
+                throw error
+            }
+        } else {
+            item = await newest(asked)
+        }
         if item.node != asked.node { adopted?(item) }
         guard let directory = openedFolder(item, version: version) else { throw CocoaError(.fileWriteInvalidFileName) }
         // A family file's copy is kept to the family as it stands now: a wipe while it comes down leaves nothing.
@@ -3978,8 +3998,7 @@ final class DriveStore {
             // Nothing is handed on (the viewer, Send a copy, Open in) once its family was forgotten.
             try gate.check()
         } catch {
-            if case DriveAPIError.transport = error { offline = true }
-            if endsThisSession(error) { self.error = Self.sessionEnded }
+            heard(error)
             throw error
         }
         return file

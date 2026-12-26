@@ -688,7 +688,8 @@ fun SendCopy(model: DriveViewModel, state: DriveState, items: List<Opened>, dism
 fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismiss: () -> Unit) {
     val alpine = Alpine.colors
     var versions by remember { mutableStateOf<List<VersionListView>?>(null) }
-    var marks by remember { mutableStateOf<Map<String, com.hushos.app.ui.sharing.VersionMark>>(emptyMap()) }
+    // The row they were opened under.
+    var row by remember { mutableStateOf(item) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sizes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
@@ -700,13 +701,15 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
     val current = model.itemIn(item.node.workspaceId, item.id) ?: item
     // Restore and Delete change the file: only where it may be changed here (a read-only family folder lists and sends).
     val changes = capabilitiesOf(model, state, item).change
-    // Again when the file is replaced or its keys are changed elsewhere, and when whom this person trusts moves. The old list stays
-    // until the new one is read: a file always has a version. Sizes are sealed in each version, which is opened for its own.
-    LaunchedEffect(item.id, current.node.currentVersion?.id, current.node.keyEpoch, state.trust, reload) {
+    // Again when the file is replaced or its keys are changed elsewhere, and when whom this person trusts couldn't be had and now can.
+    // The old list stays until the new one is read: a file always has a version. Sizes are sealed in each version, opened for its own.
+    LaunchedEffect(item.id, current.node.currentVersion?.id, current.node.keyEpoch, state.trust is com.hushos.app.data.trust.TrustState.Failed, reload) {
         val read = model.versions(current)
-        if (read != null) { versions = read.versions; sizes = read.sizes; marks = read.marks } else if (versions == null) versions = emptyList()
+        if (read != null) { versions = read.versions; sizes = read.sizes; row = read.item } else if (versions == null) versions = emptyList()
     }
-    val markOf: (VersionListView) -> (@Composable () -> Unit)? = { v -> marks[v.id]?.let { mark -> { com.hushos.app.ui.sharing.VersionMarkLabel(model, current, mark, again = { reload++ }) } } }
+    // Apart from the list, which may not be had again: what it carries never outlasts what that rests on.
+    val marks = com.hushos.app.ui.sharing.versionMarks(model, state, row, versions.orEmpty())
+    val markOf: (VersionListView) -> (@Composable () -> Unit)? = { v -> marks[v.id]?.let { mark -> { com.hushos.app.ui.sharing.VersionMarkLabel(model, row, mark, again = { reload++ }) } } }
     val when_ = { v: VersionListView -> runCatching { whenText(Instant.parse(v.createdAt).toEpochMilli()) }.getOrNull() ?: v.createdAt }
     Sheet(onDismissRequest = dismiss, full = true) {
         Column(Modifier.fillMaxWidth().heightIn(min = 400.dp).verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S6)) {
@@ -739,7 +742,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
                         DropdownMenu(expanded = menu?.id == v.id, onDismissRequest = { menu = null }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
                             DropdownMenuItem(text = { Text("Preview") }, leadingIcon = { Icon(Icons.Outlined.Visibility, null) }, onClick = {
                                 menu = null
-                                scope.launch { model.open(context, current, v, marks[v.id]) }
+                                scope.launch { model.open(context, row, v) { reload++ } }
                             })
                             if (changes) DropdownMenuItem(text = { Text("Restore") }, leadingIcon = { Icon(Icons.Outlined.Restore, null) }, onClick = {
                                 menu = null; restoring = v.id

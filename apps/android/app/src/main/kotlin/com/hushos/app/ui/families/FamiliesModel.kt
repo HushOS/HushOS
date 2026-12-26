@@ -1783,14 +1783,18 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         }
     }
 
-    /* What a family file's versions carry, in their order, for the versions list; none once the session moved on. */
-    suspend fun versionMarks(item: Opened, versions: List<com.hushos.app.data.drive.VersionListView>): List<FamilyMark?> {
-        val groupId = familyOf(item) ?: return emptyList()
-        val s = begin() ?: return emptyList()
-        val judged = gate.run(s) { s.owner.families.verdicts(versions, item.node, groupId) } ?: return emptyList()
-        if (!gate.current(s)) return emptyList()
-        return judged.getOrElse { error -> error.rethrowIfCancelled(); versions.map { FamilyVerdict.unchecked } }.map { it.mark }
+    /* What a family file's versions carry, by id; none once the session moved on. */
+    suspend fun versionMarks(item: Opened, versions: List<com.hushos.app.data.drive.VersionListView>): Map<String, FamilyMark> {
+        val groupId = familyOf(item) ?: return emptyMap()
+        val s = begin() ?: return emptyMap()
+        val judged = gate.run(s) { s.owner.families.verdicts(versions, item.node, groupId) } ?: return emptyMap()
+        if (!gate.current(s)) return emptyMap()
+        val verdicts = judged.getOrElse { error -> error.rethrowIfCancelled(); versions.map { FamilyVerdict.unchecked } }
+        return versions.zip(verdicts).mapNotNull { (version, verdict) -> verdict.mark?.let { version.id to it } }.toMap()
     }
+
+    /* Moves with what families' verdicts rest on, for what is judged on screen. */
+    val trustMoves: Long get() = verdicts.moves
 
     /* Every family mark judged again (a sync accepted, pins changed): what is on screen now, under a new trust generation. */
     fun rejudge(groupId: String? = null, session: FamilySession? = null) {
@@ -2490,6 +2494,8 @@ class FamilyVerdicts(private val groupOfWorkspace: (String) -> String?) {
     private val byRow = mutableStateMapOf<String, Pair<NodeView, FamilyVerdict>>()
     private val generations = HashMap<String, Long>()
     private var epoch = 0L
+    var moves by androidx.compose.runtime.mutableLongStateOf(0L)
+        private set
     /*
      * The exact row the text editor holds (its key and records) and its own verdict: kept apart from the listing's row, so
      * another device's newer version judged meanwhile never takes the mark off the text on screen. Dropped with its family's
@@ -2515,6 +2521,7 @@ class FamilyVerdicts(private val groupOfWorkspace: (String) -> String?) {
 
     /* A family's trust moved (null: every family's): its verdicts are dropped and judgements begun before it never land. */
     fun moved(groupId: String?) {
+        moves++
         if (groupId == null) epoch++ else generations[groupId] = (generations[groupId] ?: 0L) + 1
         byRow.keys.filter { groupId == null || groupOfWorkspace(it.substringBefore('|')) == groupId }.forEach { byRow.remove(it) }
         held?.let { (key, _) -> if (groupId == null || groupOfWorkspace(key.substringBefore('|')) == groupId) heldVerdict = null }
@@ -2539,6 +2546,7 @@ class FamilyVerdicts(private val groupOfWorkspace: (String) -> String?) {
 
     fun reset() {
         epoch++
+        moves++
         byRow.clear()
         held = null
         heldVerdict = null

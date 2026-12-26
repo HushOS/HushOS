@@ -8,6 +8,7 @@ import com.hushos.app.data.Wrapped
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.DriveApi
+import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
@@ -457,6 +458,9 @@ class PastKeysTest {
         server.extraRoutes = { method, segments, _, _ -> if (method == "GET" && segments.take(2) == listOf("auth", "identity")) 500 to JSONObject().put("message", "Not now.") else null }
         val shown = fresh.shownVersions(fresh.file())
         assertEquals(listOf(true to true, false to true), shown.versions.map { it.confirmed to (it.id in shown.sizes) })
+        // Signed out meanwhile: said, and no list is made of it.
+        server.extraRoutes = { method, segments, _, _ -> if (method == "GET" && segments.take(2) == listOf("auth", "identity")) 401 to JSONObject().put("message", "Sign in.") else null }
+        phone().let { last -> assertThrows(NotAuthenticated::class.java) { last.shownVersions(last.file()) } }
     }
 
     /*
@@ -470,12 +474,36 @@ class PastKeysTest {
         val behind = listOf(phone(), phone())
         changeKeys()
         assertEquals(listOf(second.size.toLong(), first.size.toLong()), behind[0].let { it.shownVersions(it.file()) }.let { shown -> shown.versions.map { shown.sizes[it.id] } })
-        assertArrayEquals(first, bytes(behind[1], version(1).id))
+        val (late, held) = behind[1] to behind[1].file()
+        val from = late.versions(held).single { it.id == version(1).id }
+        assertEquals(false, from.confirmed)
+        val now = late.renewed(held, from)!!
+        assertEquals(true to true, now.versions.single { it.id == from.id }.confirmed to (from.id in now.sizes))
+        assertNull(late.renewed(now.item, now.versions.single { it.id == from.id }))
+        assertArrayEquals(first, bytes(late, from.id))
         version(1).contentKeyEnvelope = base64urlEncode(ByteArray(80) { 7 })
         val fresh = phone()
         past.pages = 0
         val shown = fresh.shownVersions(fresh.file())
         assertEquals(listOf(true, false) to 2, shown.versions.map { it.id in shown.sizes } to past.pages)
+    }
+
+    /*
+     * The key changed, and by now this account may only read: the version isn't listed, which doesn't make it gone. Fails if it is said
+     * to be. Deleted, it is.
+     */
+    @Test
+    fun aVersionNotToldOfIsntSaidToBeGone() {
+        server.newVersion(f, second)
+        vault = phone()
+        val late = listOf(phone(), phone())
+        changeKeys()
+        val from = late[0].versions(late[0].file()).single { it.id == version(1).id }
+        server.node(f).versions.removeAt(1)
+        past.whole = false
+        assertEquals("forbidden", assertThrows(ApiError::class.java) { late[0].renewed(late[0].file(), from) }.code)
+        past.whole = true
+        assertThrows(NotFound::class.java) { late[1].renewed(late[1].file(), from) }
     }
 
     /*

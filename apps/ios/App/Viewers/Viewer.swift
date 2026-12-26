@@ -18,6 +18,8 @@ struct FileViewer: View {
     var version: VersionListView? = nil
     var versionNote: String? = nil
     var onRestore: (() -> Void)? = nil
+    /* The earlier version was read under other keys than the list it came from had: that list as it is now. */
+    var onRenewed: ((ShownVersions) -> Void)? = nil
     @State private var current: Opened
     /* Who can open a family item, as Info loads it (nil until loaded, and for anything else). */
     @State private var familyWho: FamilyWhoCanOpen.Answer?
@@ -80,12 +82,13 @@ struct FileViewer: View {
     @State private var width: CGFloat = 1
     @Environment(\.verticalSizeClass) private var heightClass
 
-    init(items: [Opened], start: Opened, version: VersionListView? = nil, versionNote: String? = nil, onRestore: (() -> Void)? = nil, timeline: PhotoPages? = nil, at: Int = 0) {
+    init(items: [Opened], start: Opened, version: VersionListView? = nil, versionNote: String? = nil, onRestore: (() -> Void)? = nil, onRenewed: ((ShownVersions) -> Void)? = nil, timeline: PhotoPages? = nil, at: Int = 0) {
         let all = items.isEmpty ? [start] : items
         self.items = all
         beside = timeline == nil && version == nil ? all.indices.filter { [.image, .video].contains(ItemKind.of(all[$0])) } : []
         self.version = version
         self.versionNote = versionNote
+        self.onRenewed = onRenewed
         self.onRestore = onRestore
         _current = State(initialValue: start)
         _timeline = State(initialValue: timeline)
@@ -261,7 +264,7 @@ struct FileViewer: View {
             // Paged past before it came down: the next page's task is the one that counts. A newer version the vault learned
             // comes down instead, and the viewer shows that row.
             do {
-                let copy = try await store.fetch(current, version: version, adopted: { current = $0 })
+                let copy = try await store.fetch(current, version: version, renewed: onRenewed, adopted: { current = $0 })
                 // What the app draws itself, decided before the copy is shown: an animated image stays with QuickLook.
                 var kind = ViewerDrawing.kind(name: current.name, mime: current.metadata.mime)
                 if kind == .image, await Task.detached(operation: { ViewerDrawing.animated(at: copy) }).value { kind = nil }

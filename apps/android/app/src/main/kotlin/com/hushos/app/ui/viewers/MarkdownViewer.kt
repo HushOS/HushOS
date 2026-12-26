@@ -69,13 +69,13 @@ import com.hushos.app.data.editor.MdAlign
 import com.hushos.app.data.editor.MdBlock
 import com.hushos.app.data.editor.MdInline
 import com.hushos.app.data.editor.MdRun
+import com.hushos.app.data.drive.VersionListView
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.OfflineCapsule
 import com.hushos.app.ui.openWebPage
 import com.hushos.app.ui.readableWidth
-import com.hushos.app.ui.sharing.VersionMark
 import com.hushos.app.ui.subtitleGlyph
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -85,8 +85,8 @@ import kotlinx.coroutines.withContext
  * it came from, so a family's clear-out (FamiliesModel.clear) closes it with the rest of what the family showed.
  */
 data class Reading(val uri: Uri, val file: Leaving, val workspace: String? = null, val older: Boolean = false,
-    /* An earlier version that carries a mark: its file, and what it carries. */
-    val marked: Pair<Opened, VersionMark>? = null) {
+    /* An earlier version: its file, and which. What it carries is shown over it. */
+    val marked: Pair<Opened, VersionListView>? = null) {
     val name: String get() = file.name
     val mime: String? get() = file.mime
     val node: String? get() = file.id

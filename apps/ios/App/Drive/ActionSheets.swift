@@ -390,7 +390,6 @@ struct VersionsSheet: View {
     @State private var previewing: VersionListView?
     @State private var sending: VersionListView?
     @State private var shown: Opened
-    @State private var trustMoved = 0
 
     init(item: Opened) {
         self.item = item
@@ -478,19 +477,21 @@ struct VersionsSheet: View {
             }
             .sheet(item: $sending) { version in SendCopySheet(item: shown, version: version).environment(store) }
             .fullScreenCover(item: $previewing) { version in
-                FileViewer(items: [shown], start: shown, version: version, versionNote: earlierBanner(version), onRestore: changes ? {
+                FileViewer(items: [shown], start: shown, version: versions.first { $0.id == version.id } ?? version, versionNote: earlierBanner(version), onRestore: changes ? {
                     previewing = nil
                     restore(version)
-                } : nil)
+                } : nil, onRenewed: { now in
+                    show(now)
+                    Task { await store.judgeFamilyVersions(now.versions, of: now.item) }
+                })
                 .environment(store)
             }
             // Again when the current version or the file's keys change, and when whom this person trusts moves; what is listed,
             // previewed or asked stays meanwhile.
-            .task(id: "\(store.sessionKey) \(live.node.currentVersion?.id ?? "") \(live.node.keyEpoch) \(trustMoved)") {
+            .task(id: "\(store.sessionKey) \(live.node.currentVersion?.id ?? "") \(live.node.keyEpoch) \(store.trustGeneration)") {
                 shown = live
                 await load()
             }
-            .onChange(of: store.trust) { trustMoved += 1 }
         }
     }
 
@@ -553,11 +554,15 @@ struct VersionsSheet: View {
         }
     }
 
+    private func show(_ now: ShownVersions) { (versions, sizes, shown, failure) = (now.versions, now.sizes, now.item, nil) }
+
     private func load() async {
         do {
             // Sizes are sealed in each version's envelope, which is opened for its own rather than read off the list.
             let now = try await store.vault.shownVersions(of: item.ref)
-            (versions, sizes, shown, failure) = (now.versions, now.sizes, now.item, nil)
+            // Whoever asks next is already on its way, and what it reads stands.
+            try Task.checkCancellation()
+            show(now)
         } catch {
             if let words = ErrorWords.say(error) { failure = words }
         }

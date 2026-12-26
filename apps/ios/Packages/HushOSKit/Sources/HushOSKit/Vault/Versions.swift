@@ -140,6 +140,9 @@ enum VersionWords {
     static let gone = "This version no longer exists."
     static let notYours = "You do not have permission to do that here."
     static let unsure = "HushOS couldn’t check who wrote this, so nothing was changed. Try again later."
+
+    /* Somebody who may only read by now isn't told of it, which doesn't mean that it is gone. */
+    static func missing(_ listed: FileVersions) -> DriveAPIError { listed.whole ? .notFound(gone) : .forbidden(notYours) }
 }
 
 extension VersionListView {
@@ -202,38 +205,54 @@ extension Vault {
      * under a past key does.
      */
     public func shownVersions(of ref: NodeRef) async throws -> ShownVersions {
-        func opened(_ row: Opened, _ listed: [VersionListView]) -> ShownVersions {
-            ShownVersions(item: row, versions: listed, sizes: listed.reduce(into: [:]) { $0[$1.id] = try? openVersion(row, version: $1).content.plaintextSize })
-        }
         let item = try await exactRow(ref)
         var shown = opened(item, try await versions(of: ref))
         if shown.versions.contains(where: { $0.status == "ready" && $0.unopened != true && shown.sizes[$0.id] == nil }), let (row, listed) = try await lookedAgain(item) {
-            shown = opened(row, listed)
+            shown = opened(row, listed.versions)
         }
-        if isFamilyWorkspace(ref.workspaceId) { return shown }
-        let read = try? await read(shown.versions, of: shown.item)
+        return try await confirmed(shown)
+    }
+
+    /*
+     * An earlier version about to be read, asked for as a list on screen had it: nil where it opens so. Where nothing here opens it,
+     * the file's key or that list may be from before a key change: both are read again, once, and the versions as they are now are
+     * returned, checked anew, with it among them. What is said of it is then said of what is read.
+     */
+    public func renewed(_ item: Opened, _ version: VersionListView) async throws -> ShownVersions? {
+        do {
+            _ = try openVersion(item, version: version)
+            return nil
+        } catch let shut as CoreError {
+            guard version.unopened != true, let (row, listed) = try await lookedAgain(item) else { throw shut }
+            guard listed.versions.contains(where: { $0.id == version.id }) else { throw VersionWords.missing(listed) }
+            return try await confirmed(opened(row, listed.versions))
+        }
+    }
+
+    private func opened(_ row: Opened, _ listed: [VersionListView]) -> ShownVersions {
+        ShownVersions(item: row, versions: listed, sizes: listed.reduce(into: [:]) { $0[$1.id] = try? openVersion(row, version: $1).content.plaintextSize })
+    }
+
+    private func confirmed(_ shown: ShownVersions) async throws -> ShownVersions {
+        if isFamilyWorkspace(shown.item.node.workspaceId) { return shown }
+        var shown = shown
+        let read = try await orNil { try await read(shown.versions, of: shown.item) }
         for at in shown.versions.indices { shown.versions[at].confirmed = read?[at].confirmed ?? (shown.versions[at].pastKey == nil) }
         return shown
     }
 
-    /*
-     * An earlier version opened. Where nothing here opens it, the file's key or the list it came in may be from before a key change:
-     * both are read again, once.
-     */
-    func openedVersion(_ item: Opened, _ version: VersionListView) async throws -> OpenedVersion {
-        do { return try openVersion(item, version: version) } catch let shut as CoreError {
-            guard version.unopened != true, let (row, listed) = try await lookedAgain(item) else { throw shut }
-            guard let now = listed.first(where: { $0.id == version.id }) else { throw DriveAPIError.notFound(VersionWords.gone) }
-            return try openVersion(row, version: now)
+    /* The file and its versions as the server has them now; nil where they can't be had. */
+    private func lookedAgain(_ item: Opened) async throws -> (Opened, FileVersions)? {
+        try await orNil {
+            guard let row = try await writing({ try await readAgain(item.ref) }) else { return nil }
+            return (row, try await history(of: row.ref))
         }
     }
 
-    /* The file and its versions as the server has them now; nil where they can't be had. */
-    private func lookedAgain(_ item: Opened) async throws -> (Opened, [VersionListView])? {
-        do {
-            guard let row = try await writing({ try await readAgain(item.ref) }) else { return nil }
-            return (row, try await versions(of: row.ref))
-        } catch {
+    /* Nil for whatever stopped it, but the end of the session and of whoever asked. */
+    private func orNil<T>(_ read: () async throws -> T?) async throws -> T? {
+        do { return try await read() } catch {
+            if case DriveAPIError.notAuthenticated = error { throw error }
             try standing()
             try Task.checkCancellation()
             return nil
@@ -295,8 +314,7 @@ extension Vault {
         guard rowKey(item.node).map({ $0 == key }) ?? (alone && item.node.opens(under: key)) else { throw DriveAPIError.stale(VersionWords.changed) }
         let listed = try await api.history(of: item.id, workspaceId: ws)
         guard let from = listed.versions.first(where: { $0.id == versionId }) else {
-            // Somebody who may only read by now isn't told of it, which doesn't mean that it is gone.
-            throw listed.whole ? DriveAPIError.notFound(VersionWords.gone) : DriveAPIError.forbidden(VersionWords.notYours)
+            throw VersionWords.missing(listed)
         }
         // A server that keeps no past keys goes by no version it is sent to replace: a newer one on its list is told here.
         guard from.shownOver == nil || from.shownOver == present else { throw DriveAPIError.stale(VersionWords.changed) }

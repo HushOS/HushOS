@@ -54,6 +54,13 @@ sealed interface VersionMark {
     data class Family(val why: com.hushos.app.data.families.FamilyMark) : VersionMark
 }
 
+/* What `versions` of `item` carry, by id, judged again whenever whom this person or their family trusts moves; the last ones stay until then. */
+@Composable
+fun versionMarks(model: DriveViewModel, state: DriveState, item: Opened, versions: List<com.hushos.app.data.drive.VersionListView>): Map<String, VersionMark> {
+    val marks by androidx.compose.runtime.produceState(emptyMap(), item, versions, state.trust, model.families.trustMoves) { value = model.versionMarks(item, versions) }
+    return marks
+}
+
 /* `again`: its Try again was pressed. `checking`: the check of its writer is about to be shown. */
 @Composable
 fun VersionMarkLabel(model: DriveViewModel, item: Opened, mark: VersionMark, again: () -> Unit = {}, checking: () -> Unit = {}) = when (mark) {

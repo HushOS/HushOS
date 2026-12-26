@@ -331,7 +331,12 @@ extension OnFakeDrive {
         let shown = try await lists.vault.shownVersions(of: lists.file.ref)
         #expect(shown.versions.count == 2 && shown.sizes.count == 2)
         let from = try await listed(old, looks.vault, looks.file)
-        #expect(try await looks.vault.openedVersion(looks.file, from).content.key == first)
+        #expect(from.confirmed == nil)
+        let now = try #require(try await looks.vault.renewed(looks.file, from))
+        let version = try #require(now.versions.first { $0.id == old })
+        #expect(version.confirmed == true)
+        #expect(try await looks.vault.openVersion(now.item, version: version).content.key == first)
+        #expect(try await looks.vault.renewed(now.item, version) == nil)
         try server.locked {
             var row = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(past.earlier[server.g]![0])) as? [String: Any])
             row["contentKeyEnvelope"] = base64urlEncode(bytes: Data(repeating: 7, count: 80))
@@ -341,6 +346,26 @@ extension OnFakeDrive {
         past.pages = 0
         let damaged = try await vault.shownVersions(of: file.ref)
         #expect(damaged.versions.map { damaged.sizes[$0.id] != nil } == [true, false] && past.pages == 2)
+    }
+
+    /*
+     * The key changed, and by now this account may only read: the version isn't listed, which doesn't make it gone. Fails if it is said
+     * to be. Deleted, it is.
+     */
+    @Test func aVersionNotToldOfIsntSaidToBeGone() async throws {
+        let old = current.id
+        try server.locked { try server.savedElsewhere(server.g) }
+        let late = [try await phone(), try await phone()]
+        try await changeKeys()
+        let from = try await listed(old, late[0].vault, late[0].file)
+        past.earlier[server.g] = []
+        for (phone, whole) in zip(late, [false, true]) {
+            past.whole = whole
+            do {
+                _ = try await phone.vault.renewed(phone.file, from)
+                Issue.record("a version that isn't listed was read")
+            } catch DriveAPIError.forbidden where !whole {} catch DriveAPIError.notFound where whole {}
+        }
     }
 
     /*
