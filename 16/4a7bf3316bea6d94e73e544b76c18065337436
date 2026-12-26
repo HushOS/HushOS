@@ -1,0 +1,37 @@
+apps/web/src/lib/api/auth-responses.server.ts
+  s_4677cab5ae2f49::t_6ebb5db3cc7cf7 131-132
+apps/web/src/lib/api/groups-responses.test.ts
+  s_4677cab5ae2f49::t_ba37314114ced2 127,358-362
+apps/web/src/lib/families/family-trust.test.ts
+  s_4677cab5ae2f49::t_3c9201aebfa728 665-666,674,702-703,708-709,715-724
+apps/web/src/lib/families/family-trust.ts
+  s_4677cab5ae2f49::t_95740ac0609790 3,98-99,108-109,121,123-129
+apps/web/src/lib/families/upgrade.db.test.ts
+  s_4677cab5ae2f49::t_4b97e24b7fb3bf 160-172,431-450
+apps/web/src/lib/groups/removal.ts
+  s_4677cab5ae2f49::t_abe12a760fe516 961-988,1026,1091,1117-1118,1124,1128-1129,1140
+docs/groups-server.md
+  s_4677cab5ae2f49::t_6d010ca7ec938a 82
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_c8bb03ee86c576 2439-2443
+packages/groups/src/server.identity-v3.test.ts
+  s_4677cab5ae2f49::t_4083a92bf5059d 516-519
+packages/groups/src/server.ts
+  s_4677cab5ae2f49::t_40b7e3710d5d27 24,1725-1738,1771
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "164a7bf3316bea6d94e73e544b76c18065337436",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
