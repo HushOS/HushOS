@@ -67,14 +67,20 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     public static let shared = PhotoCarrier { id, space, parts, tag in
         guard let session = SharedKeychain.sessionInUse, session.tag == tag else { throw SessionOver() }
         let api = DriveAPI(session: session)
-        var fresh: [Int: String] = [:]
-        // The server names them in runs.
-        while let from = parts.first(where: { fresh[$0] == nil }) {
-            let more: PartUrls
-            do { more = try await api.partUrls(uploadId: id, workspaceId: space, from: from, count: 64, certain: true) } catch DriveAPIError.notFound { throw UploadOver() }
+        return try await runs(parts, stands: { SharedKeychain.sessionInUse?.tag == tag }) { from in
             // That the upload is over only the server can say, and in so many words.
-            guard more.parts.contains(where: { $0.partNumber == from }) else { throw URLError(.badServerResponse) }
-            for one in more.parts { fresh[one.partNumber] = one.url }
+            do { return try await api.partUrls(uploadId: id, workspaceId: space, from: from, count: 64, certain: true).parts.reduce(into: [:]) { $0[$1.partNumber] = $1.url } }
+            catch DriveAPIError.notFound { throw UploadOver() }
+        }
+    }
+    /* The server names them in runs, and each is a question of its own: the session may have moved since the one before. */
+    static func runs(_ parts: [Int], stands: () -> Bool, _ ask: (_ from: Int) async throws -> [Int: String]) async throws -> [Int: String] {
+        var fresh: [Int: String] = [:]
+        while let from = parts.first(where: { fresh[$0] == nil }) {
+            guard stands() else { throw SessionOver() }
+            let more = try await ask(from)
+            guard more[from] != nil else { throw URLError(.badServerResponse) }
+            fresh.merge(more) { $1 }
         }
         return fresh
     }
@@ -101,7 +107,11 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
      */
     private func read() -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).filter { id in
-            if rows[id] == nil { rows[id] = try? JSONDecoder().decode(Row.self, from: Data(contentsOf: Self.list(directory(for: id)))) }
+            if rows[id] == nil {
+                rows[id] = try? JSONDecoder().decode(Row.self, from: Data(contentsOf: Self.list(directory(for: id))))
+                // It couldn't be read as the person said it.
+                if let may = mayUseMobileData, let row = rows[id], row.mobileData != may { allow(id, may) }
+            }
             return rows[id] == nil
         }
     }
@@ -147,9 +157,9 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     /* The person's setting, for everything it has: what may no longer go over mobile data stops at once, and goes on over Wi-Fi. */
     public func use(mobileData: Bool) async {
         let changed = lock.withLock {
-            mayUseMobileData = mobileData
-            // Also what an earlier process gave and nobody has asked about since, or the next start would go by its old word.
+            // Also what an earlier process gave and nobody has asked about since, or the next start would go by its old word. Before the new one is set: `read` would go by it, and nothing be sent again.
             _ = read()
+            mayUseMobileData = mobileData
             let changed = rows.filter { $0.value.mobileData != mobileData }.map(\.key)
             for id in changed { allow(id, mobileData) }
             return changed
@@ -241,15 +251,17 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     /* Gives iOS every part of it that is neither there nor on its way. */
     private func send(_ id: String, _ known: Set<String>? = nil, after delay: TimeInterval = 0) async {
         let running = if let known { known } else { await running() }
-        lock.withLock {
+        let moved = lock.withLock { () -> Bool in
             // Of a session that isn't the one in use now, nothing goes out: it waits, or `endOthers` lets go of it.
-            guard let row = rows[id], !row.lost, row.session == signedIn() else { return }
+            guard let row = rows[id], !row.lost, row.session == signedIn() else { return rows[id]?.lost == true }
             for part in row.missing where !row.expired.contains(part) {
                 let name = Name(id, row.turn, part).text, file = directory(for: id).appendingPathComponent("part-\(part)")
                 if running.contains(name) || given.contains(name) { continue }
+                // It may move between two of them. Whoever stops the others then doesn't see those given since.
+                guard row.session == signedIn() else { return true }
                 guard let url = row.urls[part].flatMap(URL.init(string:)), FileManager.default.fileExists(atPath: file.path) else {
                     change(id) { $0.lost = true }
-                    return
+                    return true
                 }
                 var request = URLRequest(url: url)
                 request.httpMethod = "PUT"
@@ -260,13 +272,15 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
                 if delay > 0 { task.earliestBeginDate = Date().addingTimeInterval(delay) }
                 task.resume()
             }
-            guard !row.expired.isEmpty, unanswered[row.turn].map({ now() >= $0.until }) ?? true, asking.insert(row.turn).inserted else { return }
+            let moved = row.session != signedIn()
+            guard !row.expired.isEmpty, unanswered[row.turn].map({ now() >= $0.until }) ?? true, asking.insert(row.turn).inserted else { return moved }
             renewals = Task { [renewals] in
                 await renewals?.value
                 await renew(id, row, row.expired.sorted())
             }
+            return moved
         }
-        if lock.withLock({ rows[id]?.lost == true }) { await stopOthers() }
+        if moved { await stopOthers() }
     }
 
     private func renew(_ id: String, _ its: Row, _ parts: [Int]) async {

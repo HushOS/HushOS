@@ -28,7 +28,15 @@ private final class Store: @unchecked Sendable {
     /* What it answers to an address; nil: it is held until `release`, or for good. */
     var answers: (URL) -> Int? { get { says.value } set { says.value = newValue } }
     private let says = Kept<(URL) -> Int?> { _ in 200 }
-    var who: String? { get { session.value } set { session.value = newValue } }
+    var who: String? { get { moves?.next() ?? session.value } set { session.value = newValue } }
+    /* Another account is signed in from this look at it on. */
+    var moves: Moves?
+    final class Moves: @unchecked Sendable {
+        private let lock = NSLock()
+        private var looks: Int
+        init(after looks: Int) { self.looks = looks }
+        func next() -> String { lock.withLock { looks -= 1; return looks >= 0 ? "me" : "her" } }
+    }
     private let session = Kept<String?>("me")
     /* What the server says to a question for new addresses. */
     var renews: ([Int]) throws -> [Int: String]? { get { server.value } set { server.value = newValue } }
@@ -371,6 +379,57 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         _ = await next.carried()
         try await until("asked again") { store.requests.count == 3 }
         #expect(!store.requests[2].allowsCellularAccess)
+    }
+
+    /* The session is replaced as iOS is given the parts of a video, one after the other. Fails if one is given after that, or if those before it go on. */
+    @Test(arguments: [5, 12]) func aSessionThatMovesBetweenTwoPartsStopsThemAll(looks: Int) async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in nil }
+        try store.seal("a", 1 ... 10, carrier)
+        // One look as they are taken, one before the first is given, one for each.
+        store.moves = Store.Moves(after: looks)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 10), mobileData: false, for: "me")
+        try await until("stopped") { await carrier.named().isEmpty }
+        #expect(store.requests.count <= looks - 2)
+        store.moves = nil
+        #expect(await carrier.carried() == ["a": .going], "it goes on once its session is good again")
+    }
+
+    /* What was on its way can't be read as the person turns mobile data off. Fails if it goes over it once it can, or at the next start. */
+    @Test func mobileDataTakenBackCountsForWhatCouldntBeRead() async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in nil }
+        try store.seal("a", 1 ... 1, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me")
+        try await until("on its way") { store.requests.count == 1 }
+        carrier.forgetRows()
+        let list = carrier.directory(for: "a").appendingPathComponent("carried.json").path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: list)
+        await carrier.use(mobileData: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: list)
+        #expect(await carrier.carried() == ["a": .going])
+        try await until("asked again") { store.requests.count == 2 }
+        #expect(!store.requests[1].allowsCellularAccess)
+        let next = store.carrier()
+        _ = await next.carried()
+        try await until("asked again") { store.requests.count == 3 }
+        #expect(!store.requests[2].allowsCellularAccess)
+    }
+
+    /* New addresses for a hundred parts take two questions, and the session is replaced in between. Fails if the second goes out with the old one. */
+    @Test func eachRunOfAddressesAsksForTheSession() async throws {
+        var asked: [Int] = []
+        func runs(_ stands: () -> Bool) async throws -> [Int: String] {
+            try await PhotoCarrier.runs(Array(1 ... 100), stands: stands) { from in
+                asked.append(from)
+                return Dictionary(uniqueKeysWithValues: (from ..< from + 64).map { ($0, "\($0)") })
+            }
+        }
+        #expect(try await runs { true }.count >= 100)
+        #expect(asked == [1, 65])
+        asked = []
+        await #expect(throws: SessionOver.self) { try await runs { asked.isEmpty } }
+        #expect(asked == [1])
     }
 
     /* One part's file is gone. Fails if the others still go up, for an upload that is given up. */
