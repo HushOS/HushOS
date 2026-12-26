@@ -895,8 +895,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 return@launch
             }
             if (locked && check.getOrNull() !is com.hushos.app.data.account.SessionCheck.Removed) return@launch
-            // Opened since: a removal closes that drive as well.
-            if (locked && vault != null && stored != null) { sessionVerdict(stored, check.getOrNull(), seen); return@launch }
+            val unanswered = if (check.isFailure) withContext(Dispatchers.IO) { Shared.session(context) } else null
+            // Opened since, by the unlock, another check or a sign-in: that drive and what is being edited in it stay. The answer
+            // counts for the session it was asked about; a removal closes that one's drive as well.
+            if (vault != null) { stored?.let { sessionVerdict(it, check.getOrNull(), seen) }; return@launch }
             when {
                 check.getOrNull() is com.hushos.app.data.account.SessionCheck.Removed -> {
                     // Removed from the account on another device: what this phone kept for it goes,
@@ -921,9 +923,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                         stored?.let { com.hushos.app.data.account.DeviceRegistrations.begin(it) { Auth.registerDevice(context, device, signed.id, signed.email, session = it) } }
                     }
                 }
-                user.isFailure && withContext(Dispatchers.IO) { Shared.session(context) } != null -> {
-                    val session = withContext(Dispatchers.IO) { Shared.session(context) }!!
-                    signedIn(SessionUser(session.userId, "", "", 0uL))
+                unanswered != null -> {
+                    signedIn(SessionUser(unanswered.userId, "", "", 0uL))
                     userConfirmed = false
                 }
                 else -> _state.update { it.copy(gate = Gate.SIGNED_OUT) }

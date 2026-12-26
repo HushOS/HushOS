@@ -176,17 +176,36 @@ class SharedTextEditTest {
             server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("auth", "session")) 200 to JSONObject("""{"user":null,"device":null,"removed":true}""") else null }
             model.resumed()
             eventually("removed") { model.state.value.gate == Gate.SIGNED_OUT && model.state.value.removed }
+            // HushOS comes to the front twice before the server answers, and one answer comes late.
+            val asked = java.util.concurrent.atomic.AtomicInteger()
+            val (both, late) = List(2) { java.util.concurrent.CountDownLatch(1) }
             server.extraRoutes = null
+            server.beforeAnswer = { _, path ->
+                if (path == "auth/session") {
+                    val turn = asked.incrementAndGet()
+                    if (turn == 2) both.countDown()
+                    (if (turn == 1) both else late).await(20, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            }
             FamilyFixture.signIn(server, "shared-text-edit-test")
             model.clearSignedOut()
             model.resumed()
+            model.resumed()
             eventually("signed in again") { model.state.value.gate == Gate.SIGNED_IN }
             model.loadRoot()
+            eventually("the drive is open again") { model.state.value.rootId != null }
             model.refresh(server.root)
             eventually("the file is listed again") { model.state.value.folders[server.root]?.any { it.id == file } == true }
             repeat(20) { main(); Thread.sleep(20) }
             assertTrue(model.textEdit == null)
             assertEquals(null, model.state.value.notice)
+
+            // Fails if the late answer opens the drive a second time: what is being written goes with the first.
+            model.edit(model.state.value.folders.getValue(server.root).single { it.id == file })
+            val written = model.textEdit
+            late.countDown()
+            repeat(40) { main(); Thread.sleep(20) }
+            assertTrue(written != null && model.textEdit === written)
         } finally { AppLock.forget(); server.extraRoutes = null }
     }
 
