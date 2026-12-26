@@ -64,6 +64,7 @@ The extension needs full library access, and its fixed address can't follow a se
 
 - "Back up now" and the first backup use a user-started transfer job on Android 14 and later. It must be started with the app on screen, and isn't held to the background quotas.
 - Earlier versions use the foreground service we have. Android 15 and later limit that kind to six hours in 24.
+- The hourly look and the one at once are ordinary jobs so far (`PhotoBackup.kt`): Android stops each after about ten minutes, and the next goes on. The longer kinds above are still to come.
 - Some makers stop background apps harder than Android does. The same seven-day notice covers it.
 
 **The first backup.** 50,000 photos at 3 MB are 150 GB: about 17 hours at a steady 20 Mbit/s (estimate), so several evenings in practice. The newest go first, so what matters most is safe on the first evening.

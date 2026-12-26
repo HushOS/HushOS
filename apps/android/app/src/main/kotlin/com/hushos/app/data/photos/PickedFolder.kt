@@ -25,16 +25,20 @@ data class PickedPhoto(val photo: PhotoRef, val name: String, val mime: String, 
  *
  * What the folder calls a file is its path, name and all, and the phone's list keeps no names: so a photo goes by `keyed` of it,
  * and the folder is read once to know which is which. With the folder's app in it, for another app's folder may use the same path.
+ * `turn`: which time it was picked (`BackupChoice.turns`).
  */
-class PickedFolder internal constructor(private val resolver: ContentResolver, private val tree: Uri, private val keyed: (String) -> String) : PhotoLibrary {
+class PickedFolder internal constructor(private val resolver: ContentResolver, private val tree: Uri, private val keyed: (String) -> String, private val turn: String? = null) : PhotoLibrary {
     /* Paths aren't ids of the system's library, nor sizes and dates its marks: a phone that goes over to that one starts anew. */
-    override val era = "picked-1"
+    override val era = ERA
     override val source by lazy { keyed(tree.toString()) }
+    override val picking by lazy { keyed("$tree $turn") }
     override val exact = false
     override fun whole() = true
 
     private val root = DocumentsContract.getTreeDocumentId(tree)
     @Volatile private var paths: Map<String, String>? = null
+    /* Each folder that was read, and its date just before. */
+    @Volatile private var dates: Map<String, Long> = emptyMap()
 
     /*
      * All of them, as they are now. PhotosClosed rather than some of them: a folder that wasn't read to its end would show the
@@ -46,6 +50,8 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
         val known = HashMap<String, String>()
         val seen = hashSetOf(root)
         val folders = ArrayDeque(listOf(root))
+        val dated = HashMap<String, Long>()
+        date(root)?.let { dated[root] = it }
         while (folders.isNotEmpty()) {
             check()
             val folder = folders.removeFirst()
@@ -66,7 +72,7 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
                     when {
                         name == ".nomedia" -> hidden = true
                         name.startsWith(".") -> {}
-                        mime == Document.MIME_TYPE_DIR -> inside += id
+                        mime == Document.MIME_TYPE_DIR -> { inside += id; it.row().modified?.let { date -> dated[id] = date } }
                         mime.startsWith("image/") || mime.startsWith("video/") -> {
                             // Not whole yet: known, so that it isn't taken for a deleted one, and left out until it is.
                             val photo = keyed("photo ${DocumentsContract.buildDocumentUri(tree.authority, id)}")
@@ -86,8 +92,18 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
             inside.filterTo(folders) { seen.add(it) }
         }
         paths = known
+        dates = dated
         return found
     }
+
+    /*
+     * Whether a photo came or went since `photos`, by the dates of the folders: a few questions, where listing them all is
+     * thousands of rows. A folder that has no date never says so, and its new photos wait for the next pass.
+     */
+    fun changed(): Boolean = dates.any { (folder, was) -> date(folder).let { it != null && it != was } }
+    private fun date(folder: String): Long? = try {
+        asked { resolver.query(DocumentsContract.buildDocumentUriUsingTree(tree, folder), COLUMNS, null, null, null) }?.use { if (it.moveToFirst()) it.row().modified else null }
+    } catch (_: RuntimeException) { null }
 
     /* Its size and date, or null where the folder gives only one of them, or can't say now: then it is read. */
     override fun mark(photo: PhotoRef): String? {
@@ -133,6 +149,7 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
     private fun Cursor.said(column: Int): Long? = if (isNull(column)) null else getLong(column).takeIf { it > 0 }
 
     companion object {
+        const val ERA = "picked-1"
         private val COLUMNS = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS)
     }
 }

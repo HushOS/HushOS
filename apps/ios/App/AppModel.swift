@@ -161,6 +161,9 @@ final class AppModel {
     @ObservationIgnored private var sessionWatch: SessionWatch!
 
     init() {
+        SharedKeychain.onMove { Task { await PhotoCarrier.shared.stopOthers() } }
+        // Files may have done so while the app wasn't running.
+        Task { await PhotoCarrier.shared.stopOthers() }
         sessionWatch = SessionWatch(.init(
             check: { try await Auth.checkSession($0, within: SessionVerdicts.of($0) == .suspended ? SessionLaunch.patience : 20) },
             stored: { SharedKeychain.session },
@@ -421,6 +424,8 @@ final class AppModel {
     }
 
     private func checkAccountOnce() async {
+        // Files may have replaced the session, or heard it refused: nothing waits for the server's answer.
+        await PhotoCarrier.shared.stopOthers()
         if state == .signedOut { guard await NewInstallation.settle() else { return } }
         if state == .locked { return askWhileLocked() }
         guard state == .signedIn || state == .signedOut, wiping == nil else { return }
@@ -684,6 +689,8 @@ final class AppModel {
 
     /* A suspended session whose drive shows, asked about: without an answer its drive closes (as the editor over it leaves). */
     private func settle(_ session: SharedKeychain.Session) async {
+        // Refused, and Files may have heard it: nothing goes out under it until the answer.
+        await PhotoCarrier.shared.stopOthers()
         await sessionWatch.ask(session)
         if state == .signedIn, SharedKeychain.session == session, SessionVerdicts.of(session) == .suspended { sessionWatch.end(session) }
     }

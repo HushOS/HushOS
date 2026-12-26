@@ -117,6 +117,9 @@ class ImageEditSaveTest {
         return edit
     }
 
+    /* The save is over and its edit free again: this thread, unlike a person's, may look between the two. */
+    private val ImageEdit.free get() = !busy && marking?.list?.held == null
+
     private fun bytesOf(id: String): ByteArray = File.createTempFile("saved", null).let { file ->
         vault.download(id, file)
         file.readBytes().also { file.delete() }
@@ -212,7 +215,7 @@ class ImageEditSaveTest {
         edit.save()
         eventually("the first save never asked") { edit.question != null }
         edit.answer(ImageEditing.Answer.NEW_FILE)
-        eventually("the new file was never saved: ${edit.failure}") { edit.target.id != photo.id && !edit.busy }
+        eventually("the new file was never saved: ${edit.failure}") { edit.target.id != photo.id && edit.free }
         val copy = edit.target.id
         server.newVersion(copy, File("../../../e2e/fixtures/images/edit/details/camera.jpg").readBytes())
         val theirs = server.node(copy).version!!.id
@@ -387,7 +390,7 @@ class ImageEditSaveTest {
             val note = edit.apartNote
             make(edit)
             edit.save()
-            eventually("$name: no new file: ${edit.failure} ${edit.question}") { edit.target.id != original.id && !edit.busy }
+            eventually("$name: no new file: ${edit.failure} ${edit.question}") { edit.target.id != original.id && edit.free }
             assertNull(name, edit.question)
             val made = edit.target
             assertEquals(if (what == "redaction") "$camera redaction (redacted).jpg" else "$camera $what (2).jpg", made.name)
@@ -418,7 +421,7 @@ class ImageEditSaveTest {
         assertNull(edit.apartNote)
         edit.add(ImageEditOp.Flip(true))
         edit.save()
-        eventually("the version was never saved: ${edit.failure}") { server.node(still.id).version!!.id != before && !edit.busy }
+        eventually("the version was never saved: ${edit.failure}") { server.node(still.id).version!!.id != before && edit.free }
         assertEquals(still.id, edit.target.id)
     }
 
@@ -434,7 +437,7 @@ class ImageEditSaveTest {
         edit.mayChange(false, "They can only view it")
         edit.save()
         edit.mayChange(true, null)
-        eventually("the copy was never saved: ${edit.failure}") { edit.target.id != photo.id && !edit.busy }
+        eventually("the copy was never saved: ${edit.failure}") { edit.target.id != photo.id && edit.free }
         val copy = edit.target.id
         assertEquals(server.root, place(copy))
 
@@ -443,7 +446,7 @@ class ImageEditSaveTest {
         edit.save()
         eventually("the save was never stale: ${edit.failure}") { edit.stale != null && !edit.busy }
         edit.saveAsCopy()
-        eventually("the second copy was never saved: ${edit.failure}") { edit.target.id != copy && !edit.busy }
+        eventually("the second copy was never saved: ${edit.failure}") { edit.target.id != copy && edit.free }
         assertEquals(server.root, place(edit.target.id))
         assertEquals(listOf(photo.id), server.children(trip).map { it.id })
     }

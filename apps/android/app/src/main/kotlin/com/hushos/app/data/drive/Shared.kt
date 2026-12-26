@@ -36,6 +36,7 @@ object Shared {
     private const val STEP_ADVERTS = "step-adverts"
     private const val UPDATES_OWED = "updates-owed"
     private const val PHOTO_LIST = "photo-list"
+    private const val PHOTO_BACKUP = "photo-backup"
     private const val LOCK_AFTER = "lock-after"
 
     /*
@@ -243,7 +244,7 @@ object Shared {
      */
     fun clearAccount(context: Context): Boolean {
         com.hushos.app.data.vault.SavedHere.forget()
-        val gone = runCatching { prefs(context).edit().remove(SESSION).remove(DEVICE).remove(DEVICE_IDENTITY).remove(PHOTO_LIST).remove(LOCK_AFTER).commit() }.getOrDefault(false)
+        val gone = runCatching { prefs(context).edit().remove(SESSION).remove(DEVICE).remove(DEVICE_IDENTITY).remove(PHOTO_LIST).remove(PHOTO_BACKUP).remove(LOCK_AFTER).commit() }.getOrDefault(false)
         AppLock.forget()
         FilesRoots.changed(context)
         return gone
@@ -264,8 +265,23 @@ object Shared {
         if (written) made else null
     }
 
-    fun clearPhotoListKey(context: Context) {
-        runCatching { prefs(context).edit().remove(PHOTO_LIST).commit() }
+    /*
+     * What `userId` chose for photo backup on this phone; null while it is off, or for an account that isn't signed in. Throws
+     * `ChoiceUnread` where the store doesn't answer, or what is there can't be read: that is no word of the person's.
+     */
+    fun photoBackup(context: Context, userId: String): com.hushos.app.data.photos.BackupChoice? = try {
+        prefs(context).getString(PHOTO_BACKUP, null)?.let(::JSONObject)?.takeIf { it.getString("userId").equals(userId, ignoreCase = true) }?.let(com.hushos.app.data.photos.BackupChoice::from)
+    } catch (_: Exception) { throw com.hushos.app.data.photos.ChoiceUnread() }
+
+    /* Null turns it off. False when it wasn't written, the account left meanwhile, or the one before can't be read: every folder would count as picked anew. */
+    fun writePhotoBackup(context: Context, userId: String, choice: com.hushos.app.data.photos.BackupChoice?): Boolean = com.hushos.app.data.account.SessionGuard.storing {
+        if (!readAccount(context, SESSION)?.optString("userId").equals(userId, ignoreCase = true)) return@storing false
+        runCatching { prefs(context).edit().putString(PHOTO_BACKUP, choice?.after(photoBackup(context, userId))?.record()?.put("userId", userId)?.toString()).commit() }.getOrDefault(false)
+    }
+
+    /* What this phone keeps of photo backup outside the mirror. */
+    fun clearPhotos(context: Context) {
+        runCatching { prefs(context).edit().remove(PHOTO_LIST).remove(PHOTO_BACKUP).commit() }
     }
 
     /*

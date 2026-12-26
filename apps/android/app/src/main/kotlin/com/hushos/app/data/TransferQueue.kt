@@ -1608,18 +1608,19 @@ object TransferQueue {
  * tree can't be brought up to date now, a row of it still to be read (`rowsMissed`) included, since a job never goes by a tree
  * that may be behind. A family's job always has one of its
  * own, for its own check of the family (Vault.jobFamilies), and without the drive's tree: it finds everything in the family's folder.
+ * `mine`: whether the job is that session's. Null for another's, before anything is asked of the server for it.
  */
-private fun jobVault(context: Context, family: Boolean): Vault? {
+internal fun jobVault(context: Context, family: Boolean, mine: (Shared.Session) -> Boolean = { true }): Vault? {
     // Locked, no job opens a drive of its own either: it ends as one that waits, and goes on at the unlock.
     AppLock.requireOpen(context)
-    if (family) return Vault.fromShared(context)?.also { runCatching { it.loadWorkspace() } }
-    val open = Shared.session(context)?.let(LiveVaults::of)
+    if (family) return Vault.fromShared(context)?.takeIf { mine(it.api.session) }?.also { runCatching { it.loadWorkspace() } }
+    val open = Shared.session(context)?.takeIf(mine)?.let(LiveVaults::of)
     if (open != null) {
         val atHead = runCatching { open.requireAtHead(); open.pullForWrite() != null && open.catalogueState == CatalogueState.READY && open.rowsMissed.isEmpty() }.getOrDefault(false)
         // Its session ended meanwhile: it refuses everything, and the job ends by it, as by one of its own. None afresh for a session that is over.
         if (atHead || open.closed) return open
     }
-    return Vault.fromShared(context)?.also { runCatching { it.buildCatalogue() } }
+    return Vault.fromShared(context)?.takeIf { mine(it.api.session) }?.also { runCatching { it.buildCatalogue() } }
 }
 
 /*

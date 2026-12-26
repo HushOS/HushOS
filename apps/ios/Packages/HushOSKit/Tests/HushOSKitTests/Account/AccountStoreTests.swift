@@ -44,6 +44,8 @@ extension OfflineStore {
             root.appendingPathComponent("local/marks/dm3BIs9g8rvG3OeM5lsOQA.json"),
             // An editor's draft, sealed.
             root.appendingPathComponent("local/drafts/AoryqQ4hNnH9KklxFbvPsw.json"),
+            // A photo sealed for backup and not sent yet.
+            root.appendingPathComponent("local/photos-out/upload-1/part-1"),
             root.appendingPathComponent(DiskJournal.path),
             root.appendingPathComponent(DiskRefusals.path),
             // Finder's downloads that were cut off, the drive's and a family's.

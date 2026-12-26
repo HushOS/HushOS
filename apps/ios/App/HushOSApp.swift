@@ -168,6 +168,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
+        if identifier == PhotoCarrier.sessionIdentifier { return PhotoCarrier.woke { DispatchQueue.main.async(execute: completionHandler) } }
         guard identifier == BackgroundTransfers.sessionIdentifier || identifier == ShareHandoff.sessionIdentifier else { return completionHandler() }
         MainActor.assumeIsolated {
             // Touching the shared instance reconnects the app's session (Save to HushOS's on request); the relay then receives the events.
