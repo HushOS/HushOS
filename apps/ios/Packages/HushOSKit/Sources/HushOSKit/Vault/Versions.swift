@@ -42,11 +42,85 @@ public struct FileVersions: Sendable {
         let current = versions.first(where: \.current)?.id ?? ""
         self.versions = versions.map { row in
             var row = row
-            row.shownOver = current
+            (row.shownOver, row.confirmed, row.unsure) = (current, nil, nil)
             return row
         }
         self.whole = whole
     }
+}
+
+/*
+ * A file's versions as the versions list shows them, each opened for its size: `item` is the row they opened under, and one that
+ * doesn't open has no size.
+ */
+public struct ShownVersions: Sendable {
+    public let item: Opened
+    public var versions: [VersionListView]
+    public let sizes: [String: UInt64]
+    /* False where this account isn't told of every version. */
+    public let whole: Bool
+
+    /* Whether the server speaks of a later key than the row they opened under has. */
+    var behind: Bool { versions.contains { $0.seenEpoch > item.node.keyEpoch } }
+    /* That one of them isn't there any more, in words. */
+    public var missing: String { whole ? VersionWords.gone : VersionWords.notYours }
+}
+
+/*
+ * A file's versions while a list or a viewer shows them: what was read last, and whether an answer is still out. What one may show
+ * is decided here alone, by the row they were read under and the file's row as this phone has it now, each whole: a move can give a
+ * file another key with no new epoch, and a rename another name record. Where those two aren't the same row, or the server speaks of a
+ * later key, nothing read before counts. The newest row seen is the one that is meant: one that is let go of is still known of, and
+ * one that lags behind what was read says nothing. What is asked for is counted as it
+ * begins: an older answer never takes a newer one's place.
+ */
+public struct VersionsOnScreen: Sendable {
+    public enum Standing: Sendable { case counts, checking, unchecked }
+
+    public private(set) var shown: ShownVersions?
+    public private(set) var seen: Opened?
+    private var count = 0
+    private var given = 0
+    private var out: Set<Int> = []
+
+    public init() {}
+
+    public mutating func asked() -> Int {
+        count += 1
+        out.insert(count)
+        return count
+    }
+
+    /* `now` is nil where there was no answer, or nothing new in it. False where a newer one was answered before it. */
+    @discardableResult public mutating func answered(_ ask: Int, _ now: ShownVersions?) -> Bool {
+        guard out.remove(ask) != nil, ask > given else { return false }
+        if let now {
+            (shown, given) = (now, ask)
+            if seen.map({ $0.node.isOlder(than: now.item.node) }) ?? true { seen = now.item }
+        }
+        return true
+    }
+
+    /* `live`: the file's row as this phone has it now; nil where it holds none. */
+    public mutating func saw(_ live: Opened?) {
+        guard let live, seen.map({ !live.node.isOlder(than: $0.node) }) ?? true else { return }
+        seen = live
+    }
+
+    /* What `version` is as it was read last; nil where another record goes by its id by now, or none. */
+    public func listed(_ version: VersionListView) -> VersionListView? {
+        shown?.versions.first { $0.id == version.id && $0.copyName == version.copyName && $0.signature == version.signature }
+    }
+
+    public func standing(of version: VersionListView) -> Standing {
+        if let shown, listed(version) != nil, !shown.behind, !shown.versions.contains(where: { $0.unsure == true }),
+           seen?.node == shown.item.node { return .counts }
+        return out.isEmpty ? .unchecked : .checking
+    }
+}
+
+extension TrustedKeys {
+    var all: [Data] { [current] + retired }
 }
 
 struct HistoryPage: Decodable, Sendable {
@@ -74,6 +148,7 @@ extension DriveAPI {
         var listed: [VersionListView] = []
         var whole = true
         var after: String?
+        var asked: Set<String> = []
         while true {
             var query = [URLQueryItem(name: "workspaceId", value: workspaceId)]
             if let after { query.append(URLQueryItem(name: "after", value: after)) }
@@ -87,8 +162,8 @@ extension DriveAPI {
             listed += page.listed
             whole = whole && page.whole
             guard let next = page.nextCursor else { return FileVersions(versions: listed, whole: whole) }
-            // It gets no further: never taken for the end of the list.
-            guard next != after, !page.versions.isEmpty else { throw DriveAPIError.transport(DriveAPIError.noReply) }
+            // It gets no further, or goes round: never taken for the end of the list.
+            guard asked.insert(next).inserted, !page.versions.isEmpty else { throw DriveAPIError.transport(DriveAPIError.noReply) }
             after = next
         }
     }
@@ -129,6 +204,9 @@ enum VersionWords {
     static let gone = "This version no longer exists."
     static let notYours = "You do not have permission to do that here."
     static let unsure = "HushOS couldn’t check who wrote this, so nothing was changed. Try again later."
+
+    /* Somebody who may only read by now isn't told of it, which doesn't mean that it is gone. */
+    static func missing(_ listed: FileVersions) -> DriveAPIError { listed.whole ? .notFound(gone) : .forbidden(notYours) }
 }
 
 extension VersionListView {
@@ -167,22 +245,100 @@ extension Vault {
      * Versions of a file opened and checked, each on its own, in the order given: with the keys its past ones are under, and whether
      * they were there when those ended. A version whose check `confirmed` nothing "couldn't be checked".
      */
-    public func read(_ versions: [VersionListView], of item: Opened) async throws -> [VersionRead] {
+    public func read(_ versions: [VersionListView], of item: Opened) async throws -> [VersionRead] { try await judged(versions, of: item).reads }
+
+    /* `closer`: by whose lists, in a drive that is no family's; nil where none was asked for. */
+    private func judged(_ versions: [VersionListView], of item: Opened) async throws -> (reads: [VersionRead], closer: DriveOwner?) {
         let ws = item.node.workspaceId
         if isFamilyWorkspace(ws) {
             guard let judge = familyJudge else { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
             let ground = try await judge.replacedGround(in: ws)
-            return try versions.map {
+            return (try versions.map {
                 try areaLedger.versionRead(groupId: ground.groupId, reader: ground.reader, writers: ground.writers, version: $0.toRead(of: item.node),
                                            keyEpoch: item.node.keyEpoch, cache: nil)
-            }
+            }, nil)
         }
         guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
-        let owner = versions.contains { $0.pastKey != nil } ? try await driveOwner(of: ws) : DriveOwner(userId: "", keys: nil, whole: false)
+        let closer = versions.contains { $0.pastKey != nil } ? try await driveOwner(of: ws) : nil
         // Asked last: somebody removed while the rest was waited for vouches for nothing.
         let signers = try await signers()
-        return versions.map { version in
-            versionRead(version: version.toRead(of: item.node), nodeKey: key, signer: signers.trusted(version.signer), owner: owner)
+        return (versions.map { version in
+            versionRead(version: version.toRead(of: item.node), nodeKey: key, signer: signers.trusted(version.signer), owner: closer ?? DriveOwner(userId: "", keys: nil, whole: false))
+        }, closer)
+    }
+
+    /*
+     * For the versions list. In a drive that is no family's they say what of them counts, and where that can't be told now, none
+     * under a past key does.
+     */
+    public func shownVersions(of ref: NodeRef) async throws -> ShownVersions {
+        let item = try await exactRow(ref)
+        let shown = opened(item, try await history(of: ref))
+        guard shown.behind || shown.versions.contains(where: { $0.status == "ready" && $0.unopened != true && shown.sizes[$0.id] == nil }) else { return try await confirmed(shown) }
+        // Without an answer the key held here may be one that ended, and what it opens would pass for being under the present one.
+        guard let (row, listed) = try await orNil({ try await lookedAgain(item) }) else { return unsure(shown) }
+        return try await confirmed(opened(row, listed))
+    }
+
+    private func unsure(_ shown: ShownVersions) -> ShownVersions {
+        var shown = shown
+        for at in shown.versions.indices { (shown.versions[at].unsure, shown.versions[at].confirmed) = (true, nil) }
+        return shown
+    }
+
+    /*
+     * An earlier version about to be read, asked for as a list on screen had it: nil where it opens so, or where the file
+     * can't be found, which reading it says. Where nothing here opens it,
+     * the file's key or that list may be from before a key change: both are read again, once, and the versions as they are now are
+     * returned, checked anew, with it among them. What is said of it is then said of what is read.
+     */
+    public func renewed(_ asked: Opened, _ version: VersionListView) async throws -> ShownVersions? {
+        // A key change here lets go of the row.
+        var held = opened[asked.ref]
+        if held == nil { held = try await orNil { try await resolve(asked.id) } }
+        guard let item = held, item.ref == asked.ref else { return nil }
+        do {
+            _ = try openVersion(item, version: version)
+            return nil
+        } catch let shut as CoreError {
+            guard let (row, listed) = try await lookedAgain(item) else { throw shut }
+            guard listed.versions.contains(where: { $0.id == version.id }) else { throw VersionWords.missing(listed) }
+            return try await confirmed(opened(row, listed))
+        }
+    }
+
+    private func opened(_ row: Opened, _ listed: FileVersions) -> ShownVersions {
+        ShownVersions(item: row, versions: listed.versions, sizes: listed.versions.reduce(into: [:]) { $0[$1.id] = try? openVersion(row, version: $1).content.plaintextSize }, whole: listed.whole)
+    }
+
+    private func confirmed(_ shown: ShownVersions) async throws -> ShownVersions {
+        if shown.behind { return unsure(shown) }
+        if isFamilyWorkspace(shown.item.node.workspaceId) { return shown }
+        var shown = shown
+        let judged = try await orNil { try await judged(shown.versions, of: shown.item) }
+        for at in shown.versions.indices {
+            let ended = shown.versions[at].pastKey != nil
+            // One that nothing opens says nothing of the key it is under, so no list was asked for either. It opens now: a size from before says nothing.
+            let counts = judged.map { $0.reads[at].confirmed && $0.reads[at].content != nil }
+                ?? (!ended && (try? openVersion(shown.item, version: shown.versions[at])) != nil)
+            shown.versions[at].confirmed = counts ? ConfirmedBy(closer: ended ? judged?.closer?.userId : nil, keys: ended ? judged?.closer?.keys?.all ?? [] : []) : nil
+        }
+        return shown
+    }
+
+    /* The file and its versions as the server has them now; nil where the file isn't there. */
+    private func lookedAgain(_ item: Opened) async throws -> (Opened, FileVersions)? {
+        guard let row = try await writing({ try await readAgain(item.ref) }) else { return nil }
+        return (row, try await history(of: row.ref))
+    }
+
+    /* Nil for whatever stopped it, but the end of the session and of whoever asked. */
+    private func orNil<T>(_ read: () async throws -> T?) async throws -> T? {
+        do { return try await read() } catch {
+            if endsSession(error) { throw error }
+            try standing()
+            try Task.checkCancellation()
+            return nil
         }
     }
 
@@ -241,8 +397,7 @@ extension Vault {
         guard rowKey(item.node).map({ $0 == key }) ?? (alone && item.node.opens(under: key)) else { throw DriveAPIError.stale(VersionWords.changed) }
         let listed = try await api.history(of: item.id, workspaceId: ws)
         guard let from = listed.versions.first(where: { $0.id == versionId }) else {
-            // Somebody who may only read by now isn't told of it, which doesn't mean that it is gone.
-            throw listed.whole ? DriveAPIError.notFound(VersionWords.gone) : DriveAPIError.forbidden(VersionWords.notYours)
+            throw VersionWords.missing(listed)
         }
         // A server that keeps no past keys goes by no version it is sent to replace: a newer one on its list is told here.
         guard from.shownOver == nil || from.shownOver == present else { throw DriveAPIError.stale(VersionWords.changed) }

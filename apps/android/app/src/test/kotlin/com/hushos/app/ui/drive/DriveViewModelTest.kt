@@ -2088,11 +2088,44 @@ class DriveViewModelTest {
         val row = model.state.value.folders.getValue(trips).single { it.id == script }
         val listed = model.viewModelScope.async { model.versions(row) }
         eventually("the versions are listed") { listed.isCompleted }
-        val earlier = listed.getCompleted().single { !it.current }
+        val earlier = listed.getCompleted()!!.versions.single { !it.current }
         val fetched = model.viewModelScope.async { model.fetchToOpen(row, earlier) }
         eventually("it came down, or it is asked about") { fetched.isCompleted || model.addLinks.running != null }
         assertEquals(null, model.addLinks.running?.title)
         assertEquals("Report.js", fetched.getCompleted()?.file?.name)
+    }
+
+    /*
+     * A file renamed elsewhere while an earlier version of it is open: Try again checks it beside the new row, and the copy goes to another app
+     * under the name it has. Once the version is deleted, Try again closes it and says so. Fails if the name moves without the copy.
+     */
+    @Test
+    fun anOpenVersionKeepsItsCopysNameAndClosesOnceItIsGone() {
+        servesFiles()
+        val app = RuntimeEnvironment.getApplication()
+        val file = server.file(trips, "Notes.md", "first".toByteArray())
+        server.newVersion(file, "second".toByteArray())
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 2 }
+        val row = model.state.value.folders.getValue(trips).single { it.id == file }
+        val listed = model.viewModelScope.async { model.versions(row) }
+        eventually("the versions are listed") { listed.isCompleted }
+        val fetched = model.viewModelScope.async { model.fetchToOpen(row, listed.getCompleted()!!.versions.single { !it.current }) }
+        eventually("it came down") { fetched.isCompleted }
+        // As openWith shows it, where a provider says how large it is.
+        fetched.getCompleted()!!.let { model.read(it.uri, it.file, it.row.node.workspaceId, it.row to it.version!!) }
+        com.hushos.app.data.vault.Vault(app, com.hushos.app.data.drive.DriveApi(com.hushos.app.data.drive.Shared.session(app)!!)).let { other ->
+            other.listChildren(server.root); other.listChildren(trips)
+            other.rename(file, "Other.txt")
+        }
+        model.refresh(trips)
+        eventually("the new name is here") { model.itemIn(server.workspace, file)?.name == "Other.txt" }
+        model.checkReading()
+        eventually("the new row is checked") { model.state.value.versions?.shown?.item?.name == "Other.txt" }
+        assertEquals("Notes.md", model.state.value.reading?.file?.name)
+        server.node(file).versions.removeAt(1)
+        model.checkReading()
+        eventually("it closed") { model.state.value.reading == null }
     }
 
     /*

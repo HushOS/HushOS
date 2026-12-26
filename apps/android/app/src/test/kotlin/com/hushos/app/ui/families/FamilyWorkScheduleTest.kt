@@ -66,6 +66,17 @@ class FamilyWorkScheduleTest {
     @After
     fun close() = server.close()
 
+    /* A family's file on screen before its family is known here: each version couldn't be checked. Fails if none is found to have anything wrong. */
+    @Test
+    fun aVersionWhoseFamilyIsntKnownCouldntBeChecked() {
+        val app = RuntimeEnvironment.getApplication()
+        val file = server.file(server.root, "plan.txt", "first".toByteArray())
+        val host = Host(Vault(app, DriveApi(Shared.session(app)!!)))
+        val item = host.vault.listChildren(server.root).single { it.id == file }
+        val versions = host.vault.versions(item)
+        assertEquals(versions.map { it.id }.toSet(), runBlocking { FamiliesModel(host).versionMarks(item, versions) }.keys)
+    }
+
     /*
      * A member's phone (Maya manages nothing here) sees the folder's list of shares at each family check, on screen and in
      * the background: it may be the one that walks the key change after someone is removed. Nothing is kept while the member

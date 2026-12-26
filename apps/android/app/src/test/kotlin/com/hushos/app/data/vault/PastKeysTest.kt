@@ -8,14 +8,19 @@ import com.hushos.app.data.Wrapped
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.DriveApi
+import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.editor.ImageSave
 import com.hushos.app.data.editor.ImageVersions
 import com.hushos.app.data.editor.Purged
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.movedBy
 import com.hushos.app.data.transfers.ImageClean
+import com.hushos.app.data.trust.Trust
+import com.hushos.app.data.trust.TrustState
+import com.hushos.app.data.trust.markOf
 import com.hushos.core.GroupIntegrity
 import com.hushos.core.Integrity
 import com.hushos.core.Listed
@@ -32,6 +37,9 @@ import com.hushos.core.versionReseal
 import com.hushos.core.versionSign
 import org.json.JSONObject
 import org.junit.After
+import com.hushos.app.data.drive.VersionListView
+import com.hushos.app.ui.sharing.VersionMark
+import com.hushos.app.ui.sharing.VersionMarks
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -416,6 +424,230 @@ class PastKeysTest {
         assertTrue(server.restores.isEmpty())
     }
 
+    /* The first version's record sealed and signed once more under the ended key, after the list was made: its owner's, and not the one on the list. */
+    private fun sealedOnceMore(ended: ByteArray) = version(1).let {
+        val at = VersionContext(server.workspace, f, it.id, it.objectId)
+        val again = versionReseal(at, it.suite, ended, versionOpen(at, it.suite, ended, base64urlDecode(it.contentKeyEnvelope), null))
+        it.contentKeyEnvelope = base64urlEncode(again)
+        it.signature = base64urlEncode(versionSign(server.me.keys.signingSeed, VersionStatement(server.workspace, f, it.id, it.objectId, it.suite), again))
+    }
+
+    /*
+     * What the versions list shows: nothing beside a version on the list of its key, and "Couldn't check" beside one that isn't, while
+     * it opens and has its size. Fails if its own signature is taken for enough, or if the current one is marked with it.
+     */
+    @Test
+    fun theVersionsListMarksWhatIsntConfirmed() {
+        server.newVersion(f, second)
+        val ended = server.keyOf(f)
+        vault = phone()
+        changeKeys()
+        fun marks() = phone().let { fresh ->
+            val shown = fresh.shownVersions(fresh.file())
+            assertEquals(listOf(second.size.toLong(), first.size.toLong()), shown.versions.map { shown.sizes[it.id] })
+            shown.versions.map { version -> markOf(version, shown.item.node, TrustState.Ready(fresh.trust())) { fresh.confirms(version, shown.item, it) }?.integrity }
+        }
+        assertEquals(listOf(null, null), marks())
+        sealedOnceMore(ended)
+        assertEquals(listOf(null, Integrity.UNCHECKED), marks())
+    }
+
+    /* The server leaves out the key that ended, and with it the list: the version couldn't be checked. Fails if one that nothing opens passes for one under the present key. */
+    @Test
+    fun aVersionWhoseKeyIsntServedCouldntBeChecked() {
+        server.newVersion(f, second)
+        vault = phone()
+        changeKeys()
+        past.entries.clear()
+        val fresh = phone()
+        val shown = fresh.shownVersions(fresh.file())
+        assertEquals(listOf(true, false), shown.versions.map { fresh.confirms(it, shown.item, fresh.trust()) })
+    }
+
+    /* This phone changed the keys itself, and let go of the row, while a list was on screen. Fails if the version is tried only as that list had it. */
+    @Test
+    fun aVersionOpensAfterThisPhonesOwnKeyChange() {
+        server.newVersion(f, second)
+        vault = phone()
+        val held = vault.file()
+        val old = vault.versions(held).single { !it.current }
+        changeKeys()
+        vault.nodes.forgetRows()
+        assertTrue(old.id in vault.renewed(held, old)!!.sizes)
+    }
+
+    /*
+     * What a version on screen may show is said of the row it was read under and of the row this phone has now: once that one has a
+     * later key, or is another row in any way (a key with no new epoch, another name), "Checking" while the versions are read again and "Couldn't check" where they can't be, in the list and over the
+     * viewer. Fails if a later key is taken no notice of, if an older answer takes a newer one's place, or if another record that
+     * goes by its id is taken for the one that is on screen. Also if a row that is let go of is forgotten, or one that lags behind counts.
+     */
+    @Test
+    fun aVersionOnScreenSaysNothingOnceALaterKeyIsKnown() {
+        server.newVersion(f, second)
+        val ended = server.keyOf(f)
+        vault = phone()
+        val held = vault.file()
+        val before = vault.shownVersions(held)
+        val old = before.versions.single { !it.current }
+        val read = VersionsOnScreen(server.workspace, f).asked(1).answered(1, before)
+        val ready = TrustState.Ready(vault.trust())
+        fun VersionsOnScreen.says(live: Opened?): VersionMark? {
+            val marks = shown!!.versions.filterNot { vault.confirms(it, shown!!.item, vault.trust()) }.associate { it.id to unchecked }
+            return VersionMarks(saw(live), false, ready, 0, VersionMarks.Judged(shown!!, ready, 0, marks)).of(old, first = VersionMark.Checking)
+        }
+        assertEquals(listOf(null, null), listOf(held, null).map { read.says(it) })
+        // Another key under the epoch it had, as a move can give it, and another name record: neither says which row is newer.
+        fun row(keyEnvelope: String = held.node.keyEnvelope, metadataEnvelope: String = held.node.metadataEnvelope) = held.copy(node = held.node.run {
+            NodeView(id, workspaceId, parentId, kind, keyEpoch, parentKeyEpoch, keyEnvelope, metadataVersion, metadataEnvelope, currentVersion, trashedAt, null, null, changeSeq, "",
+                envelopeSuite, metadataSigner, metadataSignature)
+        })
+        val same = VersionsOnScreen(server.workspace, f).asked(1).answered(1, ShownVersions(row(), before.versions, before.sizes))
+        assertEquals(listOf(null, unchecked, unchecked), listOf(row(), row(keyEnvelope = "swapped"), row(metadataEnvelope = "renamed")).map { same.says(it) })
+        changeKeys()
+        // This one let go of its row with the change.
+        vault = phone()
+        val live = vault.file()
+        assertEquals(listOf(unchecked, VersionMark.Checking, unchecked), listOf(read, read.asked(2), read.asked(2).answered(2, null)).map { it.says(live) })
+        // Let go of, as a key change does with rows, it is still known of; one from before says nothing against what was read since.
+        assertEquals(unchecked, read.saw(live).says(null))
+        val since = read.asked(2).answered(2, vault.shownVersions(live))
+        assertEquals(listOf(null, null), listOf(since.says(held), since.saw(held).says(null)))
+        // The server's word of any version is enough, though this phone's row hasn't moved yet.
+        val told = ShownVersions(held, listOf(old) + vault.versions(live).filter { it.current }, before.sizes)
+        assertEquals(VersionsOnScreen.Standing.UNCHECKED, read.asked(2).answered(2, told).saw(held).standing(old))
+        val again = read.asked(2).asked(3).answered(3, vault.shownVersions(live))
+        assertEquals(listOf(null, null), listOf(again, again.answered(2, before)).map { it.says(live) })
+        sealedOnceMore(ended)
+        assertEquals(unchecked, again.answered(2, null).asked(4).answered(4, vault.shownVersions(live)).says(live))
+    }
+
+    /*
+     * What was found of a version was found by whom was trusted then. Fails if it is shown while it is judged again for somebody who
+     * isn't trusted any more or a family's member list that moved, or if it is judged again for a load that found the same people.
+     */
+    @Test
+    fun whatAVersionCarriesEndsWithWhomItWasJudgedBy() {
+        server.newVersion(f, second)
+        vault = phone()
+        val shown = vault.shownVersions(vault.file())
+        val place = VersionsOnScreen(server.workspace, f).asked(1).answered(1, shown)
+        val ready = TrustState.Ready(vault.trust())
+        fun says(family: Boolean, trust: TrustState, moves: Long) = VersionMarks(place, family, trust, moves, VersionMarks.Judged(shown, ready, 1, emptyMap())).of(shown.versions[1])
+        val other = TrustState.Ready(com.hushos.app.data.trust.Trust.of(server.me.id, ByteArray(32) { 1 }, emptyList(), emptyList()))
+        assertEquals(listOf(null, VersionMark.Checking, unchecked), listOf(TrustState.Ready(vault.trust()), other, TrustState.Failed).map { says(false, it, 2) })
+        assertEquals(listOf(null, VersionMark.Checking), listOf(1L, 2L).map { says(true, other, it) })
+    }
+
+    private val unchecked = VersionMark.Own(com.hushos.app.data.trust.Unverified.unchecked(server.me.id))
+
+    /*
+     * Who ends the keys of a file's drive isn't known: a version under a key that ended couldn't be checked, and the current one is as
+     * ever. So too where it is somebody this person no longer trusts, by the same list. Fails if one that once counted always does.
+     */
+    @Test
+    fun aVersionCountsByWhomThisPersonTrustsNow() {
+        server.newVersion(f, second)
+        vault = phone()
+        changeKeys()
+        val fresh = phone()
+        val shown = fresh.shownVersions(fresh.file())
+        fun count(closer: String?, trust: Trust = fresh.trust()) = shown.versions.map { fresh.confirms(it.copy(closer = closer), shown.item, trust) }
+        assertEquals(listOf(true, true), count(shown.versions[1].closer))
+        assertEquals(listOf(true, false), count(null))
+        val others = Trust.of(server.grace.id, base64urlDecode(server.grace.keys.signingPublicKey), emptyList(), emptyList())
+        assertEquals(listOf(true, false), count(shown.versions[1].closer, others))
+    }
+
+    /* Signed out between the list and the second look: said. Fails if it passes for a file that can't be had. */
+    @Test
+    fun theEndOfTheSessionIsSaid() {
+        server.newVersion(f, second)
+        vault = phone()
+        val late = phone()
+        changeKeys()
+        var asked = 0
+        server.extraRoutes = { _, segments, _, _ -> if (segments.lastOrNull() == "history" && ++asked == 2) 401 to JSONObject().put("message", "Sign in.") else null }
+        assertThrows(NotAuthenticated::class.java) { late.shownVersions(late.file()) }
+    }
+
+    /*
+     * The keys were changed since this phone read the file, a version was sealed again after that, and the second look gets no answer:
+     * it opens with the key held here, and no version counts. Fails if that key passes for the present one. With an answer it isn't on
+     * its list, and the others count.
+     */
+    @Test
+    fun withoutAnAnswerNoVersionCounts() {
+        server.newVersion(f, second)
+        val ended = server.keyOf(f)
+        vault = phone()
+        val late = phone()
+        changeKeys()
+        sealedOnceMore(ended)
+        var asked = 0
+        server.extraRoutes = { _, segments, _, _ -> if (segments.lastOrNull() == "history" && ++asked == 2) 503 to JSONObject().put("message", "Busy.") else null }
+        fun counts() = late.shownVersions(late.file()).let { shown -> (version(1).id in shown.sizes) to shown.versions.map { late.confirms(it, shown.item, late.trust()) } }
+        assertEquals(true to listOf(false, false), counts())
+        assertEquals(true to listOf(true, false), counts())
+    }
+
+    /* A version under a key that a phone which read the file before the last change never had, with another key change and a save after it. */
+    private fun savedBetweenTwoChanges(content: ByteArray) {
+        server.newVersion(f, content)
+        server.newVersion(f, "now".toByteArray())
+        vault = phone()
+        changeKeys()
+    }
+
+    /*
+     * The keys were changed since this phone read the file: the list and a version asked for by it are opened after another look at both.
+     * Fails if the key held then is the only one tried. One that doesn't open under any key is looked at again once, and stands without a size.
+     */
+    @Test
+    fun aVersionOpensAfterAKeyChangeThisPhoneHasntHeardOf() {
+        server.newVersion(f, second)
+        vault = phone()
+        val behind = listOf(phone(), phone(), phone())
+        changeKeys()
+        savedBetweenTwoChanges(second)
+        assertEquals(listOf(3L, second.size.toLong(), second.size.toLong(), first.size.toLong()), behind[0].let { it.shownVersions(it.file()) }.let { shown -> shown.versions.map { shown.sizes[it.id] } })
+        val (late, held) = behind[1] to behind[1].file()
+        val from = late.versions(held).single { it.id == version(1).id }
+        // That nothing opened it was so when the list was read.
+        val now = late.renewed(held, from.copy(unopened = true))!!
+        assertTrue(from.id in now.sizes && late.confirms(now.versions.single { it.id == from.id }, now.item, late.trust()))
+        assertNull(late.renewed(now.item, now.versions.single { it.id == from.id }))
+        // Not to be had just now: that is what is said, not that it doesn't open.
+        server.extraRoutes = { _, segments, _, _ -> if (segments.lastOrNull() == "history") 503 to JSONObject().put("message", "Busy.") else null }
+        assertEquals(503, assertThrows(ApiError::class.java) { behind[2].let { it.renewed(it.file(), from) } }.status)
+        server.extraRoutes = null
+        assertArrayEquals(second, bytes(late, from.id))
+        version(1).contentKeyEnvelope = base64urlEncode(ByteArray(80) { 7 })
+        val fresh = phone()
+        past.pages = 0
+        val shown = fresh.shownVersions(fresh.file())
+        assertEquals(listOf(true, false, true, true) to 2, shown.versions.map { it.id in shown.sizes } to past.pages)
+    }
+
+    /*
+     * The key changed, and by now this account may only read: the version isn't listed, which doesn't make it gone. Fails if it is said
+     * to be. Deleted, it is.
+     */
+    @Test
+    fun aVersionNotToldOfIsntSaidToBeGone() {
+        server.newVersion(f, second)
+        vault = phone()
+        val late = listOf(phone(), phone())
+        changeKeys()
+        savedBetweenTwoChanges(second)
+        val from = late[0].versions(late[0].file()).single { it.id == version(1).id }
+        server.node(f).versions.removeAt(1)
+        past.whole = false
+        assertEquals("forbidden", assertThrows(ApiError::class.java) { late[0].renewed(late[0].file(), from) }.code)
+        past.whole = true
+        assertThrows(NotFound::class.java) { late[1].renewed(late[1].file(), from) }
+    }
+
     /*
      * A version that isn't on the list of its key opens, "couldn't be checked", and one made of it doesn't pass for its writer's.
      * Fails if the version's own signature alone is asked.
@@ -427,13 +659,7 @@ class PastKeysTest {
         val ended = server.keyOf(f)
         vault = phone()
         changeKeys()
-        // Its record sealed and signed once more under the ended key, after the list was made: its owner's, and not the one on the list.
-        version(1).let {
-            val at = VersionContext(server.workspace, f, it.id, it.objectId)
-            val again = versionReseal(at, it.suite, ended, versionOpen(at, it.suite, ended, base64urlDecode(it.contentKeyEnvelope), null))
-            it.contentKeyEnvelope = base64urlEncode(again)
-            it.signature = base64urlEncode(versionSign(server.me.keys.signingSeed, VersionStatement(server.workspace, f, it.id, it.objectId, it.suite), again))
-        }
+        sealedOnceMore(ended)
         val fresh = phone()
         val listed = fresh.versions(fresh.file()).single { it.id == old }
         val read = fresh.read(listOf(listed), fresh.file()).single()
@@ -507,6 +733,17 @@ class PastKeysTest {
         // Said on any page that this account isn't told of every version: no list to decide by.
         past.whole = false
         assertNull(fresh.versionsNow(fresh.file()))
+    }
+
+    /* Two pages that name each other: the list isn't had. Fails if it is asked for as long as the server answers. */
+    @Test
+    fun aHistoryThatGoesRoundIsNoList() {
+        repeat(4) { server.newVersion(f, "v$it".toByteArray()) }
+        past.page = 2
+        val fresh = phone()
+        past.rounds = 20
+        assertThrows(Unreachable::class.java) { fresh.versions(fresh.file()) }
+        assertTrue(past.pages < 8)
     }
 
     /* Replace and delete, where the server doesn't tell of every version: not offered, and never said to be done. */

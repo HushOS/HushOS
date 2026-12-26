@@ -141,12 +141,13 @@ fun readsHere(file: Leaving, size: Long?): Boolean = size != null &&
     (com.hushos.app.data.editor.MarkdownDocument.let { it.handles(file.name, file.mime) && size <= it.LIMIT } || com.hushos.app.ui.viewers.Reader.takes(file.name, file.mime, size))
 
 /* Opens a decrypted file with whatever app handles its type. */
-fun openWith(context: android.content.Context, uri: android.net.Uri, file: Leaving, model: DriveViewModel, workspace: String? = null) {
-    if (readsHere(file, sizeOf(context, uri))) return model.read(uri, file, workspace)
+fun openWith(context: android.content.Context, uri: android.net.Uri, file: Leaving, model: DriveViewModel, workspace: String? = null, marked: Pair<Opened, com.hushos.app.data.drive.VersionListView>? = null) {
+    if (readsHere(file, sizeOf(context, uri))) return model.read(uri, file, workspace, marked)
     openElsewhere(context, uri, file, model)
 }
 
-fun openWith(context: android.content.Context, copy: Fetched, model: DriveViewModel) = openWith(context, copy.uri, copy.file, model, copy.row.node.workspaceId)
+fun openWith(context: android.content.Context, copy: Fetched, model: DriveViewModel) =
+    openWith(context, copy.uri, copy.file, model, copy.row.node.workspaceId, copy.version?.let { copy.row to it })
 
 /* The file's size from its provider, or null when it doesn't say. */
 private fun sizeOf(context: android.content.Context, uri: android.net.Uri): Long? = runCatching {

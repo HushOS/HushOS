@@ -24,6 +24,9 @@ class PastShelf {
     /* Whether an account is told of every version (`whole`), and how many a page has. */
     @Volatile var whole = true
     @Volatile var page = 100
+    /* The last page names the first one as the next: the list goes round, for so many pages. */
+    @Volatile var rounds = 0
+    @Volatile var pages = 0
     /* The rings taken, in order. */
     val rings = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
 
@@ -114,6 +117,7 @@ class PastShelf {
     fun page(node: FakeDrive.Node, after: String?, row: (FakeDrive.Version) -> JSONObject): JSONObject {
         val rest = if (after == null) node.versions.toList() else node.versions.drop(node.versions.indexOfFirst { it.id == after } + 1)
         val some = rest.take(page)
+        val again = node.versions.first().id.takeIf { ++pages < rounds }
         val own = entries[node.id].orEmpty()
         return JSONObject().put("versions", JSONArray(some.map { version ->
             val name = names[version.id]
@@ -121,7 +125,7 @@ class PastShelf {
         })).put("pastKeys", JSONArray(some.mapNotNull { names[it.id]?.first }.distinct().mapNotNull(own::get).map { entry ->
             JSONObject().put("keyId", entry.keyId).put("keyEnvelope", entry.envelope ?: JSONObject.NULL).put("keyEpoch", entry.keyEpoch).put("listed", base64urlEncode(entry.listed))
                 .put("signer", JSONObject().put("id", entry.signer).put("name", "Somebody").put("keyVersion", 1)).put("signature", entry.signature)
-        })).put("nextCursor", if (some.size < rest.size) some.last().id else JSONObject.NULL).put("whole", whole)
+        })).put("nextCursor", if (some.size < rest.size) some.last().id else again ?: JSONObject.NULL).put("whole", whole)
     }
 
     /* The list that closes a key: a line of 32 bytes for each signed version, in the order of the bytes (packages/db/src/signatures.ts, listedVersion). */

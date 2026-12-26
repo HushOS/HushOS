@@ -1,5 +1,9 @@
 package com.hushos.app.ui.drive
 
+import com.hushos.app.data.vault.shownVersions
+import com.hushos.app.data.vault.confirms
+import com.hushos.app.data.vault.latest
+import com.hushos.app.data.vault.renewed
 import com.hushos.app.data.vault.sentBy
 import com.hushos.app.data.vault.KeysNeedUpdate
 import com.hushos.app.data.families.FAMILY_UNLISTED
@@ -148,6 +152,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -338,6 +343,8 @@ data class DriveState(
     val notice: Notice? = null,
     /* A Markdown file open in the app's own viewer (MarkdownViewer), over every screen. */
     val reading: Reading? = null,
+    /* The versions of the file whose versions list was opened last, for that list and for one of them in the viewer. */
+    val versions: com.hushos.app.data.vault.VersionsOnScreen? = null,
     /* A kept copy older than its file is now that only another app can show: asked about before it goes there. */
     val olderAsk: Offline.Entry? = null,
     /* A zip open as its list (ArchiveScreen), over every screen: never decrypted to a file, nor handed to another app. */
@@ -4725,7 +4732,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* A Markdown file, opened in HushOS's own viewer instead of whichever app claims text (openWith). */
-    fun read(uri: Uri, file: Leaving, workspace: String?) = _state.update { it.copy(reading = Reading(uri, file, workspace)) }
+    fun read(uri: Uri, file: Leaving, workspace: String?, marked: Pair<Opened, VersionListView>? = null) =
+        _state.update { it.copy(reading = Reading(uri, file, workspace, marked = marked)) }
     fun closeReading() = _state.update { it.copy(reading = null) }
 
     /* Open in another app, from a file's menu in a list: its copy, to whichever app Android picks. */
@@ -6017,15 +6025,58 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Who a report lets look: the HushOS team on hushos.com, or the people who run a self-hosted server. */
     fun reportsGoTo(state: DriveState): String = if (state.origin.removePrefix("https://").removePrefix("www.").startsWith("hushos.com")) "the HushOS team" else "the people who run this server"
 
-    suspend fun versions(item: Opened): List<VersionListView> = io { it.versions(item) } ?: emptyList()
+    /* A file's versions for the versions list, and whom this person trusts as of now: what each carries follows from both (`versionMarks`). */
+    suspend fun versions(item: Opened): com.hushos.app.data.vault.ShownVersions? =
+        versionsAsked(item) { answer -> io { it.shownVersions(it.latest(item)) }?.also(answer) }?.also { refreshTrust() }
+
+    /* Counts what was asked for of versions on screen: in the order it was begun, whichever ends first. */
+    private var versionAsks = 0
+
+    /* `read` asks for the versions of `item`, or for one of them, and hands over the whole list where it had it again. */
+    private suspend fun <T> versionsAsked(item: Opened, read: suspend ((com.hushos.app.data.vault.ShownVersions) -> Unit) -> T): T {
+        val ask = ++versionAsks
+        var now: com.hushos.app.data.vault.ShownVersions? = null
+        _state.update { s -> s.copy(versions = (s.versions?.takeIf { it.of(item) } ?: com.hushos.app.data.vault.VersionsOnScreen(item.node.workspaceId, item.id)).saw(itemIn(item.node.workspaceId, item.id)).asked(ask)) }
+        try { return read { now = it } } finally {
+            val state = _state.updateAndGet { s -> s.copy(versions = s.versions?.let { if (it.of(item)) it.answered(ask, now) else it }) }
+            // One that is open and isn't there any more closes, and it is said why.
+            val open = state.reading?.marked?.takeIf { (row) -> row.id == item.id && row.node.workspaceId == item.node.workspaceId }
+            now?.takeIf { shown -> state.versions?.shown === shown && open != null && shown.versions.none { it.id == open.second.id } }?.let {
+                closeReading()
+                notify(it.missing)
+            }
+        }
+    }
+
+    /* The versions list closed. */
+    fun closeVersions() = _state.update { it.copy(versions = null) }
+
+    /* What each of them carries, by id: none for a version nothing is wrong with, or while whom to trust loads. */
+    suspend fun versionMarks(item: Opened, versions: List<VersionListView>): Map<String, com.hushos.app.ui.sharing.VersionMark> {
+        if (families.isFamilyItem(item)) return families.versionMarks(item, versions).mapValues { com.hushos.app.ui.sharing.VersionMark.Family(it.value) }
+        val trust = state.value.trust
+        // Without an answer none is ever as if nothing were wrong with it.
+        fun unchecked() = versions.associate { it.id to com.hushos.app.ui.sharing.VersionMark.Own(com.hushos.app.data.trust.Unverified.unchecked(it.signerId)) }
+        val vault = vault ?: return unchecked()
+        // The name's record may have to be read back from the phone's storage.
+        return withContext(Dispatchers.IO) {
+            versions.mapNotNull { version ->
+                val mark = try { com.hushos.app.data.trust.markOf(version, item.node, trust) { vault.confirms(version, item, it) } }
+                catch (_: com.hushos.app.data.vault.SessionEnded) { return@withContext unchecked() }
+                catch (error: Exception) { error.rethrowIfCancelled(); com.hushos.app.data.trust.Unverified.unchecked(version.signerId) }
+                mark?.let { version.id to com.hushos.app.ui.sharing.VersionMark.Own(it) }
+            }.toMap()
+        }
+    }
+
+    /* The mark's Try again over an earlier version on screen: the very one that is shown is checked again. */
+    fun checkReading() {
+        val (item) = state.value.reading?.marked ?: return
+        viewModelScope.launch { versions(state.value.versions?.takeIf { it.of(item) }?.seen ?: item) }
+    }
 
     /* Whether the server says every version of `item` is this person's to delete; no without an answer. */
     suspend fun mayReplaceOriginal(item: Opened): Boolean = quietly { ImageClean.mayReplaceOriginal(it.versions(item)) } ?: false
-
-    /* Each version's size, from its sealed envelope; a version that will not open here is left out. */
-    suspend fun versionSizes(item: Opened, versions: List<VersionListView>): Map<String, Long> = quietly { vault ->
-        versions.mapNotNull { v -> runCatching { v.id to vault.openVersion(item, v).content.plaintextSize.toLong() }.getOrNull() }.toMap()
-    } ?: emptyMap()
 
     /* What to do with a picked file whose name a file in the folder already has, as the web asks. */
     enum class Conflict { REPLACE, KEEP_BOTH, SKIP }
@@ -6907,14 +6958,23 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         null
     }
 
-    private suspend fun fetchOpened(tapped: Opened, version: VersionListView?, quiet: Boolean, mayBeOlder: Boolean, way: com.hushos.app.ui.sharing.RunAsk.Way?,
+    private suspend fun fetchOpened(tapped: Opened, picked: VersionListView?, quiet: Boolean, mayBeOlder: Boolean, way: com.hushos.app.ui.sharing.RunAsk.Way?,
         unlessRead: Boolean, stays: () -> Unit): Fetched? {
         // Never the version before one saved here, though a list still shows it.
         var lost: String? = null
-        val asked = if (version != null) tapped else io({ lost = it }) { it.asSaved(newest(tapped)) } ?: run {
+        var now = picked
+        // An earlier version may be waited for: it is read by this vault, and only while its family stays as it is.
+        val began = (currentVault ?: return null).let { it to it.familyEpoch(tapped.node.workspaceId) }
+        val reads: suspend ((com.hushos.app.data.vault.ShownVersions) -> Unit) -> Opened? = { renewed -> ioOn(began.first, { lost = it }) { vault ->
+            if (picked == null) vault.asSaved(newest(tapped))
+            // An earlier version may be under another key by now: it is read as it is then, and so is the file.
+            else vault.renewed(tapped, picked)?.let { all -> renewed(all); now = all.versions.first { it.id == picked.id }; all.item } ?: vault.latest(tapped)
+        } }
+        val asked = (if (picked == null) reads { } else versionsAsked(tapped, reads)) ?: run {
             if (!quiet && currentVault?.closed == false) notify("Couldn’t open “${tapped.name}”. ${lost ?: "Try again."}")
             return null
         }
+        val version = now
         // Kept, but replaced since: nothing is handed back, and it opens from here once the server was asked.
         if (mayBeOlder && opensOlder(asked) { viewModelScope.launch { openNewest(asked) } }) return null
         // The file as it is now, not as the row that was tapped last drew it: a family folder has no change feed, so its
@@ -6926,17 +6986,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Keyed by the version itself, so a file replaced elsewhere is fetched again rather than served from an old copy.
         // A family file's copy goes in its family folder's own, which a removal deletes whole (none without one).
         val versionId = version?.id ?: item.node.currentVersion?.id ?: "current"
-        val opening = currentVault ?: return null
+        val opening = if (version != null) began.first else currentVault ?: return null
         val familyVault = opening.takeIf { it.isFamilyWorkspace(item.node.workspaceId) }
         // A folder let go of meanwhile (a removal) hands nothing to another app, nor is anything of it written: held to this
         // vault and this count, taken before anything is waited for.
-        val epoch = opening.familyEpoch(item.node.workspaceId)
+        val epoch = if (version != null) began.second else opening.familyEpoch(item.node.workspaceId)
         // A received share's goes in its workspace's own (opened/share/<workspace>), which a proof deletes whole.
         val folder = opening.openedCopyFolder(item) ?: return null
         val going = item.leaving(versionId)
         if (way != null && going.asks) {
             // An earlier version's size is in its sealed envelope, as the Versions sheet reads it.
-            val size = if (version == null) item.size else versionSizes(item, listOf(version))[version.id]
+            val size = if (version == null) item.size else quietly { it.openVersion(item, version).content.plaintextSize.toLong() }
             if (!unlessRead || !com.hushos.app.ui.readsHere(going, size)) {
                 if (!addLinks.mayLeave(listOf(going), way)) { stays(); return null }
                 // Removed from this phone while it was asked: fetched then.
@@ -6944,7 +7004,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
         }
         val held = kept
-        val file = withContext(Dispatchers.IO) { opening.inPlace(held) } ?: File(folder, "${item.id}/$versionId/${item.name}")
+        val file = withContext(Dispatchers.IO) { opening.inPlace(held) } ?: File(folder, "${item.id}/${version?.copyName ?: versionId}/${item.name}")
         // Opening a file is not a transfer to announce: the row shows a small ring while it comes down.
         _state.update { it.copy(opening = it.opening + (item.id to 0f)) }
         var reason: String? = null
@@ -6971,7 +7031,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (!ok) return null
         // One given in its own place goes under the name it was kept by, which is the one another app sees.
         val leaving = going.let { if (it.name == file.name) it else it.copy(name = file.name, mime = mimeFor(file.name, item.metadata.mime)) }
-        return Fetched(FileProvider.getUriForFile(context, "${context.packageName}.shared", file), item, leaving)
+        return Fetched(FileProvider.getUriForFile(context, "${context.packageName}.shared", file), item, leaving, version)
     }
 
     /*

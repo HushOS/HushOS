@@ -352,7 +352,22 @@ data class VersionListView(
     val served: String = "{}", val pastKey: String? = null,
     /* The current version of the list this row came in: what the person saw one made of it take the place of. */
     val shownOver: String? = null,
+    /* Under a past key: who ends the keys of its drive, as the versions list was told (`shownVersions`); null while that isn't known. */
+    val closer: String? = null,
+    /* The file's key as it is now wasn't known when this was read: what opened it says nothing, and it couldn't be checked. */
+    val unsure: Boolean = false,
 ) {
+    /* The epoch of the key its record is under, or of the present one its past key is under, whichever is later; 0 where the server says neither. */
+    val seenEpoch: Long by lazy { maxOf(JSONObject(served).optLong("keyEpoch"), pastKey?.let { JSONObject(it).optLong("keyEpoch") } ?: 0) }
+    /* The folder its readable copy is in: this record's own, so what is said of one is never shown over a copy made from another. */
+    val copyName: String get() = "$id-${contentKeyEnvelope.takeLast(22)}"
+    /* The record itself and who signed it. */
+    val record: List<String?> by lazy { listOf(id, objectId, contentKeyEnvelope, "$contentSuite") + said("signer", "signature") }
+    /* All that a judgement of it rests on: also what its file's keys and their lists say of it. */
+    val judgedOn: List<String?> by lazy { record + said("rekey", "keyId", "keyEpoch") + pastKey + closer + "$unsure" }
+
+    private fun said(vararg names: String) = JSONObject(served).let { row -> names.map { row.opt(it)?.toString() } }
+
     companion object {
         fun from(row: JSONObject, pastKey: JSONObject? = null) =
             VersionListView(row.rowId("id"), row.getString("objectId"), row.getString("contentKeyEnvelope"), row.getString("status"),
@@ -592,6 +607,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val listed = ArrayList<VersionListView>()
         var whole = true
         var after: String? = null
+        val asked = HashSet<String>()
         while (true) {
             val body = try {
                 certain { answer(open("/nodes/$nodeId/history" + q("workspaceId" to workspaceId, "after" to after), "GET")) }
@@ -607,8 +623,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
             for (version in versions) listed.add(VersionListView.from(version, if (version.isNull("keyId")) null else pastKeys[version.getString("keyId")]))
             whole = whole && page.getBoolean("whole")
             val next = if (page.isNull("nextCursor")) return FileVersions(shown(listed), whole) else page.getString("nextCursor")
-            // It gets no further: never taken for the end of the list.
-            if (next == after || versions.isEmpty()) throw Unreachable()
+            // It gets no further, or goes round: never taken for the end of the list.
+            if (!asked.add(next) || versions.isEmpty()) throw Unreachable()
             after = next
         }
     }

@@ -81,6 +81,8 @@ struct FileVerdict: View {
     let item: Opened
     /* An earlier version on screen: its own verdict. */
     var version: VersionListView?
+    /* The versions on screen it is one of, which say what counts of it. */
+    var versions = VersionsOnScreen()
     /* Whether the text on screen is the version's (the text editor's, TextEditing.headerProvenance). */
     var contentKnown = true
     /* Who the viewer's foot names ("From Sam"): that nobody checked them is said there (SharerLine), not here again. */
@@ -98,10 +100,11 @@ struct FileVerdict: View {
     }
 
     @ViewBuilder private var line: some View {
-        if let provenance = TextEditing.headerProvenance(version.map { store.provenance(of: $0, in: item) } ?? store.provenance(of: item), contentKnown: contentKnown) {
+        let said = version.map { store.said(of: $0, in: versions) } ?? (store.provenance(of: item), false)
+        if let provenance = TextEditing.headerProvenance(said.0, contentKnown: contentKnown) {
             UnverifiedMark(provenance: provenance).frame(minHeight: 16)
-        } else if let version, store.familyVersions.isRechecking(item.ref, version.id) {
-            // It had a warning, and is being judged again: never shown as if it had none.
+        } else if said.1 {
+            // It is being judged, or again: never shown as if nothing were wrong with it.
             quiet(Text("Checking"))
         } else if version != nil || item.sentBy == nil, let saved = version.map({ store.savedCopy(of: $0, in: item) }) ?? store.savedCopy(of: item) {
             quiet(VStack(spacing: 0) {
