@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import Security
+import Synchronization
 @_exported import HushOSCore
 
 /*
@@ -158,12 +159,22 @@ public enum SharedKeychain {
             if status == errSecDuplicateItem { status = SecItemUpdate(base as CFDictionary, changes as CFDictionary) }
         }
         if status != errSecSuccess { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+        if account == sessionAccount { moved() }
     }
+
+    /*
+     * What the app does once the session in use may be another through this process: one was stored or deleted, or a verdict on it
+     * was heard (`SessionVerdicts`). Set as the app starts. What another process does the app finds out itself (`checkAccount`).
+     */
+    public static func onMove(_ move: @escaping @Sendable () -> Void) { sessionMoved.withLock { $0 = move } }
+    private static let sessionMoved = Mutex<@Sendable () -> Void>({})
+    static func moved() { sessionMoved.withLock { $0 }() }
 
     /* Whether it is gone: false when the keychain refused, and the item can be read again. */
     @discardableResult
     public static func delete(_ account: String) -> Bool {
-        [errSecSuccess, errSecItemNotFound].contains(SecItemDelete(query(account) as CFDictionary))
+        defer { if account == sessionAccount { moved() } }
+        return [errSecSuccess, errSecItemNotFound].contains(SecItemDelete(query(account) as CFDictionary))
     }
 
     /*

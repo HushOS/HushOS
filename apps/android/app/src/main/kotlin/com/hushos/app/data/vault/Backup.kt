@@ -112,9 +112,10 @@ class Backup internal constructor(private val vault: Vault) {
 
     /*
      * The folders this phone backs up to, by its own entry in the record: another device may have moved one, and nothing here
-     * puts the old one back. As last seen while the record can't be gone by.
+     * puts the old one back. As last seen while the record can't be gone by. `noting`: as `read`, and where it is false, that
+     * another device started the record again is still there for `check` to say.
      */
-    fun places(): List<BackupPlace> = chosen(read())
+    fun places(noting: Boolean = true): List<BackupPlace> = chosen(read(noting))
 
     /* By the record as `reading` has it, unless this phone knows of a later one: the choice made since may be another. */
     private fun chosen(reading: BackupReading): List<BackupPlace> = kept().let { kept ->

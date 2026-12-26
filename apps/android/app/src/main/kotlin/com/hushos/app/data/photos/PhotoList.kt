@@ -187,6 +187,8 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         db.insertWithOnConflict("photos_waiting", null, ContentValues().apply { put("upload_id", photo.uploadId); put("record", photo.copy(left = left).record().toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
         Unit
     }
+    /* What is on its way, or waits to be finished, from a folder that isn't one of `sources` (`PhotoLibrary.picking`): the person took it off the list, and nothing goes on with it. */
+    fun onlyFrom(sources: Set<String>) = waiting().filter { !it.left && it.source !in sources }.forEach { wait(it.copy(left = true)) }
     /*
      * Which choice of this folder it is: how often it was taken out of those the phone backs up to. Work of an earlier one never
      * becomes a file, also once the folder is chosen again.
@@ -239,6 +241,9 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
                 db.update("photos_waiting", ContentValues().apply { put("record", record.put("left", true).toString()) }, "upload_id = ?", arrayOf(upload))
             }
         }
+
+        /* Whether anything is on its way, or is still to be let go of. */
+        fun anyWaiting(context: Context): Boolean = Mirror.shared(context).photosRead { db -> db.rawQuery("SELECT 1 FROM photos_waiting LIMIT 1", null).use { it.moveToFirst() } }
 
         /* The uploads of `waiting` that are still to be finished, whoever asks; throws where the phone can't say. */
         fun waitingUploads(context: Context): Set<String> = Mirror.shared(context).photosRead { db ->

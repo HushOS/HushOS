@@ -721,6 +721,19 @@ class BackupRunTest {
         }
     }
 
+    /* What may stop a run is read from what the phone stores. Fails if it is read once for every photo there is. */
+    @Test
+    fun aLongLookSeldomAsksWhetherToStop() {
+        for (n in 1..300) gallery.take("$n", "photo $n", n)
+        run()
+        gallery.exact = false
+        var asked = 0
+        clock += 40L * 86_400_000
+        phone.charging = true
+        run(check = { asked++ })
+        assertTrue("$asked", asked in 1..100)
+    }
+
     /* A run was still sending a photo as the folder was taken out and chosen again, and wrote it down only then. Fails if a later one finishes it. */
     @Test
     fun whatIsWrittenDownTooLateIsLetGoOf() {
@@ -1150,17 +1163,19 @@ class BackupRunTest {
         gallery.exact = false
         assertEquals(3, run(told = { server.forgetBytes() }).standing(BackupStands.IN_HUSHOS).size)
         clock += 31 * 86_400_000L
-        fun read(charging: Boolean, check: () -> Unit = {}): List<String> {
+        fun read(charging: Boolean): List<String> {
             phone.charging = charging
             gallery.asked.clear()
-            try { run(check = check) } catch (_: CancellationException) {}
+            try { run() } catch (_: CancellationException) {}
             return gallery.asked.toList()
         }
         gallery.opened = { phone.charging = false }
         assertEquals(listOf("film 1"), read(true))
         gallery.opened = {}
         assertEquals(emptyList<String>(), read(false))
-        assertEquals(listOf("film 2"), read(true) { if (gallery.asked.isNotEmpty()) throw CancellationException() })
+        gallery.opened = { throw CancellationException() }
+        assertEquals(listOf("film 2"), read(true))
+        gallery.opened = {}
         assertEquals(emptyList<String>(), read(false))
         assertEquals(listOf("film 2", "film 3"), read(true))
         assertEquals(emptyList<String>(), read(true))

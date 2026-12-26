@@ -23,6 +23,7 @@ public enum SessionVerdicts {
     private static func note(_ name: String, _ session: SharedKeychain.Session) {
         Unbacked.folder(folder)
         try? Data().write(to: folder.appendingPathComponent("\(session.tag).\(name)"))
+        if name != SessionVerdict.good.rawValue { SharedKeychain.moved() }
     }
 
     private static func notes(_ session: SharedKeychain.Session) -> [String] {
