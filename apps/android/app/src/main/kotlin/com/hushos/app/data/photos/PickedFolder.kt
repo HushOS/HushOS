@@ -2,10 +2,12 @@ package com.hushos.app.data.photos
 
 import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import com.hushos.app.data.drive.ItemKind
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
@@ -17,7 +19,10 @@ class PhotosClosed : IOException("HushOS can’t open the photos on this phone."
 private class NotNow : IOException("HushOS can’t read this photo now.")
 
 /* One file as the folder lists it: `modified` in milliseconds, null where the folder doesn't say. */
-data class PickedPhoto(val photo: PhotoRef, val name: String, val mime: String, val size: Long?, val modified: Long?)
+data class PickedPhoto(val photo: PhotoRef, val name: String, val mime: String, val size: Long?, val modified: Long?) {
+    /* By what its app says, also of a kind HushOS has no player for: with videos off none goes. */
+    val isVideo get() = mime.startsWith("video/", ignoreCase = true) || ItemKind.file(name, mime) == ItemKind.VIDEO
+}
 
 /*
  * The photos and videos in a folder the person picked with Android's own picker, and in the folders inside it: for that the app
@@ -37,6 +42,9 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
 
     private val root = DocumentsContract.getTreeDocumentId(tree)
     @Volatile private var paths: Map<String, String>? = null
+    /* Those the last listing left out because their files weren't whole yet. */
+    @Volatile var unlisted: List<PhotoRef> = emptyList()
+        private set
     /* Each folder that was read, and its date just before. */
     @Volatile private var dates: Map<String, Long> = emptyMap()
 
@@ -93,6 +101,7 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
         }
         paths = known
         dates = dated
+        unlisted = (known.keys - found.mapTo(HashSet()) { it.photo.id }).map { PhotoRef(it) }
         return found
     }
 
@@ -154,6 +163,16 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
 
     companion object {
         const val ERA = "picked-1"
+        /*
+         * Gives back every folder but these: Android keeps a folder open to the app for good otherwise, and lets it have only so
+         * many. Nothing else in the app asks for one to keep.
+         */
+        fun release(context: Context, but: Collection<Uri>) {
+            for (one in context.contentResolver.persistedUriPermissions) if (one.uri !in but && DocumentsContract.isTreeUri(one.uri)) {
+                // Its app may be gone, and the folder with it.
+                try { context.contentResolver.releasePersistableUriPermission(one.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: SecurityException) {}
+            }
+        }
         private val COLUMNS = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS)
     }
 }

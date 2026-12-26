@@ -74,8 +74,7 @@ import com.hushos.tokens.AlpineSpace
 
 /*
  * Photo backup's screens (docs/photos-design.md 3): turning it on, and Settings › Photos, which says how it is doing.
- * They only draw what they are given (`BackupCard`, `BackupRows`) and hand every press back: nothing opens them yet,
- * and no photo is read or sent from here. The iPhone's are BackupViews.swift, with the same words.
+ * They only draw what they are given (`BackupCard`, `BackupRows`) and hand every press back to `BackupPages`. The iPhone's are BackupViews.swift, with the same words.
  */
 
 /* What it does, before anything is asked or counted. */
@@ -105,10 +104,11 @@ private fun Picture(id: Int, modifier: Modifier = Modifier) {
 internal fun BackupChoicesScreen(rows: BackupRows, size: BackupSize, press: BackupPresses, onTurnOn: () -> Unit, onPlan: () -> Unit, onBack: () -> Unit) {
     AccountPage("Back up photos", onBack) {
         Choices(rows, press, on = null)
+        for (one in rows.consent) Text(one, style = MaterialTheme.typography.bodyMedium, color = Alpine.colors.inkMuted, modifier = Modifier.padding(start = AlpineSpace.S8, end = AlpineSpace.S8, bottom = AlpineSpace.S2))
         SettingsGroup {
             for ((label, value, short) in size.lines()) SizeRow(label, value, short)
         }
-        if (size.fits) Actions(BackupAction("Turn on", onTurnOn))
+        if (size.fits) Actions(BackupAction("Turn on", onTurnOn, enabled = size.known))
         else Actions(BackupAction("Turn on from today", onTurnOn), BackupAction("Storage and plan", onPlan))
     }
 }
@@ -132,7 +132,7 @@ internal fun BackupFolderScreen(at: BackupFolders, onOpen: (BackupFolder) -> Uni
         contentWindowInsets = WindowInsets(0), containerColor = alpine.ground,
         topBar = {
             DestinationBar(at.name ?: "Where", onBack = onBack, actions = {
-                if (at.usable) IconButton(onClick = onNew) { Icon(Icons.Outlined.CreateNewFolder, "New folder") }
+                if (at.makes) IconButton(onClick = onNew) { Icon(Icons.Outlined.CreateNewFolder, "New folder") }
             })
         },
         bottomBar = {
@@ -143,7 +143,7 @@ internal fun BackupFolderScreen(at: BackupFolders, onOpen: (BackupFolder) -> Uni
         },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().readableWidth(Frame.Form).verticalScroll(rememberScrollState()).padding(top = AlpineSpace.S2)) {
-            if (at.groups.all { it.second.isEmpty() })
+            if (!at.reading && at.groups.all { it.second.isEmpty() })
                 Text("No folders in here.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = AlpineSpace.S8))
             for ((title, folders) in at.groups) if (folders.isNotEmpty()) SettingsGroup(title) { for (folder in folders) FolderLine(folder) { onOpen(folder) } }
         }
@@ -258,7 +258,7 @@ private fun Actions(vararg actions: BackupAction, first: Boolean = true, above: 
     Column(Modifier.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, top = above, bottom = AlpineSpace.S6).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
         actions.forEachIndexed { index, action ->
             val wide = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            if (index == 0 && first && !action.quiet) Button(onClick = action.act, modifier = wide) { Text(action.label) }
+            if (index == 0 && first && !action.quiet) Button(onClick = action.act, modifier = wide, enabled = action.enabled) { Text(action.label) }
             else SecondButton(onClick = action.act, modifier = wide) { Text(action.label) }
         }
     }

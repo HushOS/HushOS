@@ -13,6 +13,9 @@ public struct ThisPhone: BackupPhone {
     @MainActor public init(mobileData: @escaping @Sendable () -> Bool, asked: @escaping @Sendable () -> Bool = { false }) {
         (battery, uses, self.asked) = (.shared, mobileData, asked)
     }
+    private init(_ battery: PhoneBattery, _ mobileData: @escaping @Sendable () -> Bool, _ asked: @escaping @Sendable () -> Bool) { (self.battery, uses, self.asked) = (battery, mobileData, asked) }
+    /* The same phone for a run of its own, from any thread. */
+    public func running(mobileData: @escaping @Sendable () -> Bool, asked: Bool) -> ThisPhone { ThisPhone(battery, mobileData) { asked } }
 
     public func now() -> BackupNow {
         let network = NetworkWatch.shared

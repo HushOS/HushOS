@@ -42,6 +42,8 @@ public enum BackupSays: Equatable, Sendable {
     case checking(done: Int, photos: Int)
     case held(BackupHold, photos: Int, size: UInt64)
     case full(photos: Int)
+    /* All that came since is there, and the person has to say whether these older ones are to go up. */
+    case older(photos: Int)
     /* It got to every photo, and some aren't in HushOS. */
     case partly(done: Int, photos: Int)
     /* Nothing goes on before something is done about it. */
@@ -67,6 +69,8 @@ public struct BackupSeen: Codable, Equatable, Sendable {
     /* Live Photos whose video says where they were taken, or can't be asked. */
     public var placeInVideo = 0
     public var placeUnread = 0
+    /* Not there, and the person hasn't said yet whether they are to go up. */
+    public var older = 0
     /* The bytes of those that wait or have to be compared. */
     public var size: UInt64 = 0
     public var last: Date?
@@ -83,7 +87,7 @@ public struct BackupSeen: Codable, Equatable, Sendable {
     /* No run has looked there yet. */
     static let unseen = { var its = BackupSeen(); its.whole = false; return its }()
 
-    public var photos: Int { inHushOS + waits + compares + hidden + mayBeThere + tooLarge + noRoom + placeInVideo + placeUnread }
+    public var photos: Int { inHushOS + waits + compares + hidden + mayBeThere + tooLarge + noRoom + placeInVideo + placeUnread + older }
     private var waiting: Int { waits + compares }
     /* A run got to its end, and what it found stands until another finds something else. */
     var settled: Bool { end == .through && whole }
@@ -97,7 +101,8 @@ public struct BackupSeen: Codable, Equatable, Sendable {
     /* `allLost`: with those the phone has no more (`BackupFound.lost`). */
     public func says(allLost: Int = 0) -> BackupSays {
         let done = inHushOS - unsound
-        let over: BackupSays = if allLost > 0 { .partly(done: done, photos: photos) }
+        let over: BackupSays = if older > 0 { .older(photos: older) }
+            else if allLost > 0 { .partly(done: done, photos: photos) }
             else if done == photos { whole ? .done(photos: photos, last: last) : .going(done: done, photos: photos) }
             // Nothing else is left, and a file that broke off each time is only read again at night.
             else if done + compares == photos { .checking(done: done, photos: photos) }
@@ -105,7 +110,7 @@ public struct BackupSeen: Codable, Equatable, Sendable {
         func held(_ hold: BackupHold) -> BackupSays { waiting == 0 && whole ? over : .held(hold, photos: waiting, size: size) }
         switch end {
         // It goes on by itself in a moment.
-        case nil, .later: return waiting == 0 ? over : waits == 0 ? .checking(done: done, photos: photos) : .going(done: done, photos: photos)
+        case nil, .later: return waiting == 0 ? over : waits == 0 ? .checking(done: done + older, photos: photos) : .going(done: done, photos: photos)
         case .through: return over
         case .offline: return held(.offline)
         case .costly: return held(.costly)
@@ -119,7 +124,7 @@ public struct BackupSeen: Codable, Equatable, Sendable {
     /* Several libraries that go to the same folder: what holds up any of them is said, also while no run has got to another yet. */
     static func together(_ all: [BackupSeen]) -> BackupSeen {
         let numbers: [WritableKeyPath<BackupSeen, Int>] = [\.inHushOS, \.waits, \.compares, \.hidden, \.mayBeThere, \.tooLarge, \.noRoom, \.videosTooLarge, \.videosNoRoom,
-                                                           \.placeInVideo, \.placeUnread, \.lostThere, \.unreadable, \.unsound]
+                                                           \.placeInVideo, \.placeUnread, \.older, \.lostThere, \.unreadable, \.unsound]
         var its = all.dropFirst().reduce(into: all.first ?? .unseen) { sum, one in
             for number in numbers { sum[keyPath: number] += one[keyPath: number] }
             sum.size += one.size
@@ -145,6 +150,7 @@ public struct BackupSeen: Codable, Equatable, Sendable {
         case .noRoom: noRoom += by
         case .placeInVideo: placeInVideo += by
         case .placeUnread: placeUnread += by
+        case .older: older += by
         }
     }
 }
@@ -159,7 +165,7 @@ public struct BackupLarge: Equatable, Sendable {
 
 /* All a screen needs to say how backup to one folder stands, and to ask about what waits for the person's yes. */
 public struct BackupFound: Sendable {
-    public let seen: BackupSeen
+    public internal(set) var seen: BackupSeen
     /* What "Back up anyway" is for now: photos that may be in HushOS already (of a Live Photo each half), and Live Photos whose video says where they were taken, or can't be asked. */
     public let asked: [AskedPhoto]
     public let placeInVideo: [PhotoRef: HeldBackup]
@@ -203,8 +209,10 @@ final class BackupWatch: Sendable {
         var seen = BackupSeen()
         /* Every file of them. */
         var files: Set<PhotoRef> = []
-        /* The library's marks of what HushOS had lost by then. Not of one a look of this run found another answer for: it may have been edited just now. */
+        /* The library's marks of what HushOS had lost by then. */
         var marks: [PhotoRef: String] = [:]
+        /* Those a look found another answer for since they were listed: they may have been edited just now. */
+        var changed: Set<String> = []
         var unlooked = 0
         var listed = false
         var kept: BackupSeen?
@@ -240,7 +248,7 @@ final class BackupWatch: Sendable {
 
     func listed(_ photos: [PickedPhoto], marks: [PhotoRef: String]) {
         now.withLock { now in
-            now.marks = marks
+            (now.marks, now.changed) = (marks, [])
             let stood = (try? list.stood(at: place)) ?? { _ in .waits }
             let here = Set(photos.map(\.photo))
             for photo in now.all.keys where !here.contains(photo) { now.put(photo, nil) }
@@ -256,15 +264,19 @@ final class BackupWatch: Sendable {
     func told(_ some: [PhotoRef: BackupStands?]) {
         now.withLock { now in
             for (photo, stands) in some {
-                if stands == nil { now.files = now.files.filter { $0.id != photo.id } }
-                if stands != now.all[photo]?.stands { now.marks = now.marks.filter { $0.key.id != photo.id } }
+                if stands == nil { for role in ["", PhotoRef.video] { now.files.remove(PhotoRef(id: photo.id, role: role)) } }
+                if stands != now.all[photo]?.stands { now.changed.insert(photo.id) }
                 now.put(photo, stands.map { Its(stands: $0, size: now.all[photo]?.size ?? 0, looked: true, video: now.all[photo]?.video == true) })
             }
             keep(&now, nil)
         }
     }
-    func ended(_ ends: BackupEnds) {
+    /* The files that are listed, none that is gone since. */
+    var files: Set<PhotoRef> { now.withLock { $0.files } }
+    /* `marks`: once more, for what HushOS was found to have lost since. */
+    func ended(_ ends: BackupEnds, marks: [PhotoRef: String]) {
         now.withLock { now in
+            now.marks.merge(marks) { _, now in now }
             // A screen's numbers alone: what the disk refuses is said anew by the next step.
             if let end = BackupHalt(ends) { keep(&now, end) } else { try? list.keepSeen(nil, at: place, of: source) }
         }
@@ -278,7 +290,7 @@ final class BackupWatch: Sendable {
             // Without them it would say that all is well.
             guard let all = try? list.lostOnes(at: place, among: now.files), let files = try? list.mirror.photosLostMarks(at: place) else { return }
             // Under the mark they were read at last: by the row as it is now, for a look may have taken it off. Of a Live Photo each half that is lost.
-            let others = Set(files.filter { now.files.contains($0) && ($1 == nil || $1 != now.marks[$0]) }.map(\.key.id)), sure = all.filter { !others.contains($0.key.id) }
+            let others = Set(files.filter { now.files.contains($0) && (now.changed.contains($0.id) || $1 == nil || $1 != now.marks[$0]) }.map(\.key.id)), sure = all.filter { !others.contains($0.key.id) }
             seen = now.seen
             seen.lostThere = sure.values.count { $0 == .lostThere }
             seen.unreadable = sure.count - seen.lostThere

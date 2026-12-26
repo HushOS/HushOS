@@ -42,6 +42,7 @@ class PickedFolderTest {
         val extras = Bundle()
         /* A list that can't be had past this many rows. */
         var stops = Int.MAX_VALUE
+        var onList: () -> Unit = {}
         /* The files it lists and can't hand over now, and those it gives no answer about at all: its app has just crashed. */
         val shut = HashSet<String>()
         val silent = HashSet<String>()
@@ -54,6 +55,7 @@ class PickedFolderTest {
             val id = DocumentsContract.getDocumentId(uri)
             if (id in silent) return null
             found(id)
+            onList()
             val rows = if (uri.lastPathSegment == "children") entries.filterValues { it.folder == id || it.also == id } else entries.filterKeys { it == id }
             val listed = MatrixCursor(projection!!).apply {
                 extras = this@Storage.extras

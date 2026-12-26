@@ -36,6 +36,14 @@ public protocol PhotoLibrary: Sendable {
     func read(_ photo: PhotoRef, into take: @escaping @Sendable (Data) throws -> Void) async throws
     /* A file with just those bytes, to be read at any place in it; nil where the library has none that the app may open. */
     func file(of photo: PhotoRef) async throws -> PhotoFile?
+    /* What the last listing had to leave out though it is on the phone, by every name it may be listed under later. */
+    func unlisted() async -> [PhotoRef]
+    /* What isn't on the phone itself may be fetched for as long as this says so. */
+    func loads(_ may: @escaping @Sendable () -> Bool) async
+}
+public extension PhotoLibrary {
+    func unlisted() async -> [PhotoRef] { [] }
+    func loads(_ may: @escaping @Sendable () -> Bool) async {}
 }
 
 /* `keeps`: what has to be there for as long as the file is read. */
@@ -54,7 +62,7 @@ public enum PickedVideo: Equatable, Sendable {
 
 /*
  * A photo as the library lists it, a Live Photo as one of them. `modified`: what its file is dated in HushOS, and the newest
- * goes up first. `video`: nil for a photo that is no Live Photo.
+ * goes up first. `video`: nil for a photo that is no Live Photo. `edited`: it was edited already, and its original is listed beside it.
  */
 public struct PickedPhoto: Sendable {
     public let photo: PhotoRef
@@ -63,11 +71,17 @@ public struct PickedPhoto: Sendable {
     public let size: UInt64?
     public let modified: Date?
     public let video: PickedVideo?
-    public init(photo: PhotoRef, name: String, mime: String?, size: UInt64?, modified: Date?, video: PickedVideo? = nil) {
-        (self.photo, self.name, self.mime, self.size, self.modified, self.video) = (photo, name, mime, size, modified, video)
+    public let edited: Bool
+    /* Of both files of a Live Photo, or its picture's where the library says no more; `size` is the picture's. */
+    let whole: UInt64?
+    /* What its original will be called once it is edited, where the library lists that beside it then. */
+    let original: PhotoRef?
+    public init(photo: PhotoRef, name: String, mime: String?, size: UInt64?, modified: Date?, video: PickedVideo? = nil, edited: Bool = false, whole: UInt64? = nil, original: PhotoRef? = nil) {
+        (self.photo, self.name, self.mime, self.size, self.modified, self.video, self.edited) = (photo, name, mime, size, modified, video, edited)
+        (self.whole, self.original) = (whole ?? size, original)
     }
     /* A Live Photo is a photo. */
-    var isVideo: Bool { ItemKind.file(name: name, mime: mime) == .video }
+    var isVideo: Bool { mime?.lowercased().hasPrefix("video/") == true || ItemKind.file(name: name, mime: mime) == .video }
     /* Its files: one, or both halves of a Live Photo, the picture first. */
     var files: [PhotoRef] {
         if case .beside = video { [photo, PhotoRef(id: photo.id, role: PhotoRef.video)] } else { [photo] }

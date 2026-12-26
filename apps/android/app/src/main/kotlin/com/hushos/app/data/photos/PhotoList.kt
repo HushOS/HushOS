@@ -239,6 +239,77 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         Unit
     }
     /*
+     * The photos that were on the phone as backup to a folder was turned on (docs/photos-design.md 3.2), where the person has to
+     * say first whether those HushOS hasn't got are to go up: false. True: she said no, or wanted only what comes from then on.
+     * By the photo and no date: one that came later may be old, and one that was edited later is still one of these.
+     */
+    fun older(place: PhotoTarget): Map<PhotoRef, Boolean> = mirror.photosRead { older(it, place) }
+    /* Of these alone: a run asks for each few it takes up, of a list that may have 50,000. */
+    fun older(place: PhotoTarget, some: Collection<PhotoRef>): Map<PhotoRef, Boolean> = mirror.photosRead { db ->
+        some.mapNotNull { photo -> db.rawQuery("SELECT off FROM photos_older WHERE $ONE", one(place, photo)).use { if (it.moveToFirst()) photo to it.flag("off") else null } }.toMap()
+    }
+    private fun older(db: SQLiteDatabase, place: PhotoTarget) = db.rawQuery("SELECT * FROM photos_older WHERE space = ? AND folder = ?", arrayOf(place.space.lowercase(), place.folder.lowercase())).use { rows ->
+        generateSequence { if (rows.moveToNext()) photo(rows) to rows.flag("off") else null }.toMap()
+    }
+    fun keepOlder(place: PhotoTarget, photos: Collection<PhotoRef>, off: Boolean) = mirror.photoRows { db ->
+        db.delete("photos_older", "space = ? AND folder = ?", arrayOf(place.space.lowercase(), place.folder.lowercase()))
+        for (one in photos) db.insertWithOnConflict("photos_older", null, ContentValues().apply {
+            put("space", place.space.lowercase()); put("folder", place.folder.lowercase()); put("photo", one.id); put("role", one.role); put("off", off)
+        }, SQLiteDatabase.CONFLICT_REPLACE)
+        say(db, olderAt(place), "1")
+    }
+    /*
+     * The place a pass goes to now. One nobody chose on this phone is the folder it went to before, which another device moved to
+     * another drive: what was said of the older photos there goes with it, or they would all go up.
+     */
+    fun follows(place: PhotoTarget) = mirror.photoRows { db ->
+        val now = "${place.space.lowercase()} ${place.folder.lowercase()}"
+        val last = said(db, "goes to")
+        if (last != null && last != now && said(db, olderAt(place)) == null) {
+            val (space, folder) = last.split(' ')
+            db.delete("photos_older", "space = ? AND folder = ?", arrayOf(place.space.lowercase(), place.folder.lowercase()))
+            db.update("photos_older", ContentValues().apply { put("space", place.space.lowercase()); put("folder", place.folder.lowercase()) }, "space = ? AND folder = ?", arrayOf(space, folder))
+            put(db, olderAt(PhotoTarget(space, folder, open = false)), null)
+            say(db, olderAt(place), "1")
+        }
+        if (last != now) say(db, "goes to", now)
+    }
+    private fun olderAt(place: PhotoTarget) = "older ${place.space.lowercase()} ${place.folder.lowercase()}"
+    /* Whether the backup record may still name this phone though backup is off here. */
+    fun owes(): Boolean = mirror.photosRead { said(it, OWES) } != null
+    fun owes(record: Boolean) = mirror.photoRows { put(it, OWES, if (record) "1" else null) }
+    /*
+     * Those of the phone that backup is about. Without videos, one that is in HushOS already is still looked after: it was
+     * counted as backed up, and somebody may delete it there.
+     */
+    fun wanted(place: PhotoTarget, photos: List<PickedPhoto>, videos: Boolean): List<PickedPhoto> {
+        val off = older(place).filterValues { it }.keys
+        val known = if (videos) emptySet() else known(place)
+        return photos.filter { it.photo !in off && (videos || it.photo in known || !it.isVideo) }
+    }
+    /* Those that are in HushOS, or were: nobody left them out. */
+    fun known(place: PhotoTarget): Set<PhotoRef> = mirror.photosRead { db ->
+        db.rawQuery("SELECT photo, role FROM photos_sent WHERE space = ? AND folder = ?", arrayOf(place.space.lowercase(), place.folder.lowercase())).use { rows ->
+            generateSequence { if (rows.moveToNext()) photo(rows) else null }.toSet()
+        }
+    }
+    /* Those that are there as far as the phone knows, with the library's mark each was sent or found at. */
+    fun knownMarks(place: PhotoTarget): Map<PhotoRef, String?> = mirror.photosRead { db ->
+        db.rawQuery("SELECT photo, role, mark FROM photos_sent WHERE space = ? AND folder = ? AND COALESCE(lost, '') != '${PhotoLoss.MISSING.name}'", arrayOf(place.space.lowercase(), place.folder.lowercase())).use { rows ->
+            generateSequence { if (rows.moveToNext()) photo(rows) to (if (rows.isNull(2)) null else rows.getString(2)) else null }.toMap()
+        }
+    }
+    /* They are in HushOS: like any other photo from now on. */
+    fun notOlder(place: PhotoTarget, photos: Collection<PhotoRef>) = mirror.photoRows { db -> photos.forEach { db.delete("photos_older", ONE, one(place, it)) } }
+    /* "Back up all", or "Only new ones". */
+    fun answerOlder(place: PhotoTarget, all: Boolean) = mirror.photoRows { db ->
+        val its = arrayOf(place.space.lowercase(), place.folder.lowercase())
+        if (all) db.delete("photos_older", "space = ? AND folder = ? AND off = 0", its)
+        else db.update("photos_older", ContentValues().apply { put("off", true) }, "space = ? AND folder = ?", its)
+        Unit
+    }
+
+    /*
      * What is on its way, or waits to be finished, from a folder that isn't one of `pickings` (`PhotoLibrary.picking`): the person
      * took it off the list, and nothing goes on with it. Nor is anything asked about a library that isn't one of `sources`.
      */
@@ -308,6 +379,8 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         }
         // An edit too: its row is of the picture before.
         for ((one, yes) in asked(db, place)) all[one.photo] = if (yes) BackupStands.WAITS else BackupStands.MAY_BE_THERE
+        // Whether HushOS has it is only known once a run looked.
+        for ((one, _) in older(db, place)) all.putIfAbsent(one, BackupStands.COMPARES)
         all
     }
 
@@ -351,8 +424,9 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
             }
         }
 
-        /* Whether anything is on its way, or is still to be let go of. */
-        fun anyWaiting(context: Context): Boolean = Mirror.shared(context).photosRead { db -> db.rawQuery("SELECT 1 FROM photos_waiting LIMIT 1", null).use { it.moveToFirst() } }
+        /* Whether anything is on its way or still to be let go of, or the backup record has to hear that this phone is out. */
+        fun anyWaiting(context: Context): Boolean = Mirror.shared(context).photosRead { db -> db.rawQuery("SELECT 1 FROM photos_waiting UNION ALL SELECT 1 FROM photos_state WHERE name = '$OWES' LIMIT 1", null).use { it.moveToFirst() } }
+        private const val OWES = "owes the record"
 
         /* The uploads of `waiting` that are still to be finished, whoever asks; throws where the phone can't say. */
         fun waitingUploads(context: Context): Set<String> = Mirror.shared(context).photosRead { db ->
@@ -376,9 +450,11 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
             "CREATE TABLE IF NOT EXISTS photos_waiting (upload_id TEXT PRIMARY KEY, record TEXT NOT NULL)",
             """CREATE TABLE IF NOT EXISTS photos_asked (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL,
                 source TEXT NOT NULL, print TEXT NOT NULL, anyway INTEGER NOT NULL, PRIMARY KEY (space, folder, photo, role))""",
+            """CREATE TABLE IF NOT EXISTS photos_older (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL,
+                off INTEGER NOT NULL, PRIMARY KEY (space, folder, photo, role))""",
             "CREATE TABLE IF NOT EXISTS photos_state (name TEXT PRIMARY KEY, value TEXT NOT NULL)",
         )
-        val NAMES = listOf("photos_sent", "photos_read", "photos_tried", "photos_waiting", "photos_asked", "photos_state")
+        val NAMES = listOf("photos_sent", "photos_read", "photos_tried", "photos_waiting", "photos_asked", "photos_older", "photos_state")
 
         fun key(stored: String?): ByteArray? = stored?.let { runCatching { base64urlDecode(it) }.getOrNull() }?.takeIf { it.size == 32 }
     }

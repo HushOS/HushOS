@@ -9,7 +9,6 @@ import SwiftUI
 /* What a press on the rows does. */
 struct BackupPresses {
     var onBackup: (Bool) -> Void = { _ in }
-    var onWhat: () -> Void = {}
     var onFolder: () -> Void = {}
     var onStart: () -> Void = {}
     var onWho: () -> Void = {}
@@ -66,7 +65,7 @@ struct BackupChoicesView: View {
                 }
             }
             Section {
-                BackupButton(action: BackupAction(label: size.fits ? "Turn on" : "Turn on from today", act: onTurnOn), blue: true)
+                BackupButton(action: BackupAction(label: size.fits ? "Turn on" : "Turn on from today", enabled: size.known, act: onTurnOn), blue: true)
                 if !size.fits { BackupButton(action: BackupAction(label: "Storage and plan", act: onPlan), blue: false) }
             }
         }
@@ -143,7 +142,7 @@ struct BackupFolderView: View {
 
     var body: some View {
         List {
-            if at.groups.allSatisfy(\.folders.isEmpty) {
+            if !at.reading, at.groups.allSatisfy(\.folders.isEmpty) {
                 Text("No folders in here.").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).frame(maxWidth: .infinity).padding(.vertical, Alpine.Space.s6).alpineRow()
             }
             ForEach(Array(at.groups.enumerated()), id: \.offset) { _, group in
@@ -165,7 +164,7 @@ struct BackupFolderView: View {
         }
         .backupPage(at.name ?? "Where")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { if at.usable { ToolbarItem(placement: .primaryAction) { Button("New folder", systemImage: "folder.badge.plus", action: onNew) } } }
+        .toolbar { if at.makes { ToolbarItem(placement: .primaryAction) { Button("New folder", systemImage: "folder.badge.plus", action: onNew) } } }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: Alpine.Space.s2) {
                 ForEach(BackupWords.notes(at), id: \.self) { Text($0).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).multilineTextAlignment(.center) }
@@ -253,13 +252,16 @@ private struct BackupRowsSection: View {
     var body: some View {
         Section {
             if running { toggle("Backup", rows.on, press.onBackup) }
-            opens("What to back up", rows.what, press.onWhat)
+            // All that HushOS may see: there is nothing to choose here.
+            SettingsRow(title: "What to back up", value: rows.what).alpineRow()
             // Who can see them stands with the folder, always, until backup runs; then it has a row of its own while others can.
             Button(action: press.onFolder) { SettingsRow(title: "Where", value: rows.place, note: running ? nil : rows.who, end: .opens) }.alpineRow()
             if !running { opens("Start from", rows.fromToday ? "Today" : "All photos", press.onStart) }
             if running, whoKnown, let others = rows.others { opens("Who can see them", others, press.onWho) }
             toggle("Videos", rows.videos, press.onVideos)
             toggle("Use mobile data", rows.mobileData, press.onMobileData)
+        } footer: {
+            if !running, !rows.consent.isEmpty { Text(rows.consent.joined(separator: "\n")).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted) }
         }
     }
 
@@ -281,7 +283,7 @@ private struct BackupButton: View {
         if blue { button.buttonStyle(PrimaryCapsuleStyle()).bareRow(bottom: Alpine.Space.s2) } else { button.buttonStyle(SecondaryCapsuleStyle()).bareRow(bottom: Alpine.Space.s2) }
     }
 
-    private var button: some View { Button(action: action.act) { Text(action.label).frame(maxWidth: .infinity) } }
+    private var button: some View { Button(action: action.act) { Text(action.label).frame(maxWidth: .infinity) }.disabled(!action.enabled) }
 }
 
 private extension View {

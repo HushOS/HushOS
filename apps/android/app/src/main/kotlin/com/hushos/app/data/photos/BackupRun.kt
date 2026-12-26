@@ -1,6 +1,5 @@
 package com.hushos.app.data.photos
 
-import com.hushos.app.data.drive.ItemKind
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Backup
@@ -57,9 +56,10 @@ interface BackupPhone {
 
 /*
  * Where one photo stands once a run is over. Whatever was backed up, or thrown away in HushOS by the person, is IN_HUSHOS.
- * NO_ROOM: the phone has too little free to get it ready.
+ * NO_ROOM: the phone has too little free to get it ready. OLDER: not in HushOS, and the person has to say whether it is to go up
+ * (`PhotoList.older`).
  */
-enum class BackupStands { IN_HUSHOS, HIDDEN, WAITS, COMPARES, MAY_BE_THERE, TOO_LARGE, NO_ROOM }
+enum class BackupStands { IN_HUSHOS, HIDDEN, WAITS, COMPARES, MAY_BE_THERE, TOO_LARGE, NO_ROOM, OLDER }
 
 /* Why a run ended. */
 sealed interface BackupEnds {
@@ -129,6 +129,9 @@ class BackupRun internal constructor(
     /* How far the look at those that are in HushOS got, and when that was last written down. */
     private var lookedTo: String? = null
     private var keptAt = System.nanoTime()
+    /* Whether videos go too, as the person has it now, and which of a turn are some. */
+    private var videosToo: () -> Boolean = { true }
+    private var clips = emptySet<PhotoRef>()
     /* Of this round, what may be too large to be sent in one go. */
     private var videos = emptyList<PickedPhoto>()
     /* Missed one after another, by the photo or the store. */
@@ -146,15 +149,16 @@ class BackupRun internal constructor(
      * they go before the old ones. `told`: after every step, where those stand now that stood elsewhere before; null for a photo
      * that is gone from the phone. `check`: throws to stop. `first`: before anything an earlier run left is finished, with no other
      * run beside it. `onlyNew`: no large video, and nothing is compared with HushOS, so that another folder's new photos go before
-     * any of that; it ends then as if it were through. Null while another run goes on.
+     * any of that; it ends then as if it were through. `videosToo`: asked before each is sent. Null while another run goes on.
      */
-    fun run(photos: () -> List<PickedPhoto>, newer: () -> Boolean = { false }, told: (Map<PhotoRef, BackupStands?>) -> Unit = {}, check: () -> Unit = {}, first: () -> Unit = {}, onlyNew: Boolean = false): BackupRan? {
+    fun run(photos: () -> List<PickedPhoto>, newer: () -> Boolean = { false }, told: (Map<PhotoRef, BackupStands?>) -> Unit = {}, check: () -> Unit = {}, first: () -> Unit = {}, onlyNew: Boolean = false, videosToo: () -> Boolean = { true }): BackupRan? {
         if (!ONE.tryLock()) return null
         try {
             failed = 0
             silent = false
             finder = null
             this.check = check
+            this.videosToo = videosToo
             val ends = try {
                 first()
                 through(photos, newer, told, check, onlyNew)
@@ -197,7 +201,7 @@ class BackupRun internal constructor(
             val here = listed + list.askedOf(target, library.source).filter(library::has)
             list.onlyAsked(target, library.source, here)
             // Of another picked folder nothing is known here.
-            for (one in largeHere()) if (one.large!!.source == library.source && one.large.photo !in listed && !library.has(one.large.photo)) letGo(one)
+            for (one in largeHere()) if (one.large!!.source == library.source && ((one.large.photo !in listed && !library.has(one.large.photo)) || !videosToo())) letGo(one)
             larges = false
             videos = all.filter(::isLarge)
             /*
@@ -214,9 +218,10 @@ class BackupRun internal constructor(
                 }
             }
             fun standing(vararg where: BackupStands) = all.filter { stands[it.photo] in where }
-            // What HushOS hasn't got, by the phone's own list, before anything that is there is looked at again.
+            // What HushOS hasn't got, by the phone's own list, before anything that is there is looked at again, and before the older
+            // photos the person is asked about are compared.
             val stood = list.stood(target)
-            val (known, fresh) = all.partition { stood[it.photo].let { its -> its == BackupStands.IN_HUSHOS || its == BackupStands.HIDDEN } }
+            val (known, fresh) = all.partition { stood[it.photo].let { its -> its == BackupStands.IN_HUSHOS || its == BackupStands.HIDDEN || its == BackupStands.COMPARES } }
             if (!step(fresh)) continue
             if (onlyNew) return
             // From where the last run was cut short, and what lies before that at the end: asking a large library for every photo's
@@ -308,6 +313,7 @@ class BackupRun internal constructor(
         // On its way already, and waiting there: sent again it would be there twice.
         val waiting = vault.keptBackups().filter(::here).mapTo(HashSet()) { it.print }
         val begun = largeHere().associateBy { it.large!!.photo }
+        clips = some.filter { it.isVideo }.mapTo(HashSet()) { it.photo }
         for (one in some) begun[one.photo]?.let { row ->
             vault.largeFingerprint(row)?.let { finder.remember(row.large!!, it) }
         }
@@ -331,14 +337,18 @@ class BackupRun internal constructor(
                 else one.copy(compared = one.compared.copy(list = one.compared.list?.copy(mark = null)))
             }
         }
-        for (found in all) when (found) {
+        // Read anew: the answer may come while a run goes on, and so may the word on videos.
+        val older = list.older(target, all.map { it.photo })
+        all.filter { it is PhotoFound.Settled && older[it.photo] == false }.takeIf { it.isNotEmpty() }?.let { there -> list.notOlder(target, there.map { it.photo }) }
+        val videos = clips.isEmpty() || videosToo()
+        for (found in all) if (older[found.photo] == true) leave(found.photo) else when (found) {
             is PhotoFound.Settled -> stand(found.photo, BackupStands.IN_HUSHOS)
             is PhotoFound.Hidden -> stand(found.photo, BackupStands.HIDDEN)
             is PhotoFound.Waits -> stand(found.photo, BackupStands.WAITS)
             is PhotoFound.Compares -> stand(found.photo, BackupStands.COMPARES)
             is PhotoFound.MayBeThere -> stand(found.photo, BackupStands.MAY_BE_THERE)
             is PhotoFound.Gone -> stand(found.photo, null)
-            is PhotoFound.Goes -> {
+            is PhotoFound.Goes -> if (found.photo in older) stand(found.photo, BackupStands.OLDER) else if (!videos && found.photo in clips) leave(found.photo) else {
                 stand(found.photo, BackupStands.WAITS)
                 looked[found.photo] = found.fingerprint
                 if (list.keyed(found.fingerprint) !in waiting) goes += found
@@ -355,8 +365,14 @@ class BackupRun internal constructor(
         for (one in large) sendLarge(one, its.getValue(one.photo), check)
     }
 
+    /* The person left it out, or all videos, since it was listed: nothing is said of it, and what is there of it goes. */
+    private fun leave(photo: PhotoRef) {
+        stand(photo, null)
+        largeHere().filter { it.large!!.photo == photo && it.large.source == library.source }.forEach(::letGo)
+    }
+
     /* A video that may be too large to be copied before it is sent, by what the library says of it. A picture is copied whatever its size. */
-    private fun isLarge(photo: PickedPhoto) = ItemKind.file(photo.name, photo.mime) == ItemKind.VIDEO && photo.size?.let { backupIsLarge(it.toULong()) } != false
+    private fun isLarge(photo: PickedPhoto) = photo.isVideo && photo.size?.let { backupIsLarge(it.toULong()) } != false
 
     /*
      * One large video, from where an earlier run left off, or from its beginning. Read straight from the library: there is never a
@@ -398,7 +414,8 @@ class BackupRun internal constructor(
                 if (part - askedAt >= agreedFor) { askedAt = part; stillAgreed() }
                 // The folder may be taken out meanwhile, in another vault too.
                 if (list.choice(place) != choice) agreed()
-                if (newer()) throw Newer()
+                // Looked at anew without the videos, which lets go of it.
+                if (newer() || !videosToo()) throw Newer()
             }
             failed = 0
             going[sent.uploadId] = one
@@ -498,6 +515,7 @@ class BackupRun internal constructor(
     }
 
     private fun bytes(goes: PhotoFound.Goes, begun: BackupBegun.Ready, check: () -> Unit) {
+        if (goes.photo in clips && !videosToo()) return letGo(begun).also { leave(goes.photo) }
         val sent = try {
             vault.sendBackup(begun, before = { check(); held() }, letGo = ::letGo)
         } catch (stop: Stop) {
@@ -643,6 +661,7 @@ class BackupRun internal constructor(
     internal companion object {
         /* One run at a time in the app, whoever asked for it. */
         private val ONE = ReentrantLock()
+        val running get() = ONE.isLocked
         /* `body` while no run goes on, and none begins; null where one does. */
         fun <T> alone(body: () -> T): T? = if (!ONE.tryLock()) null else try { body() } finally { ONE.unlock() }
 

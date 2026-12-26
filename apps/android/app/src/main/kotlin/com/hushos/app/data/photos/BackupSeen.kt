@@ -1,6 +1,5 @@
 package com.hushos.app.data.photos
 
-import com.hushos.app.data.drive.ItemKind
 import com.hushos.core.BackupHold
 import com.hushos.core.BackupStop
 import com.hushos.core.PhotoLoss
@@ -18,6 +17,8 @@ sealed interface BackupSays {
     data class Checking(val done: Int, val photos: Int) : BackupSays
     data class Held(val hold: BackupHold, val photos: Int, val size: Long) : BackupSays
     data class Full(val photos: Int) : BackupSays
+    /* All that came since is there, and the person has to say whether these older ones are to go up. */
+    data class Older(val photos: Int) : BackupSays
     /* It got to every photo, and some aren't in HushOS. */
     data class Partly(val done: Int, val photos: Int) : BackupSays
     /* Nothing goes on before something is done about it. */
@@ -45,8 +46,9 @@ data class BackupSeen(val counts: Map<BackupStands, Int>, val size: Long, val la
     /* `allLost`: with those the phone has no more (`PhotoList.lost`). */
     fun says(allLost: Int = 0): BackupSays {
         val done = of(BackupStands.IN_HUSHOS) - unsound
-        fun going() = if (of(BackupStands.WAITS) == 0 && of(BackupStands.COMPARES) > 0) BackupSays.Checking(done, photos) else BackupSays.Going(done, photos)
+        fun going() = if (of(BackupStands.WAITS) == 0 && of(BackupStands.COMPARES) > 0) BackupSays.Checking(done + of(BackupStands.OLDER), photos) else BackupSays.Going(done, photos)
         fun over() = when {
+            of(BackupStands.OLDER) > 0 -> BackupSays.Older(of(BackupStands.OLDER))
             allLost > 0 -> BackupSays.Partly(done, photos)
             done == photos -> if (whole) BackupSays.Done(photos, last) else BackupSays.Going(done, photos)
             // Nothing else is left, and a file that broke off each time is only read again at night.
@@ -163,7 +165,7 @@ internal class BackupWatch(private val list: PhotoList, private val place: Photo
         apart = list.askedOf(place, source).filter { it !in here && has(it) }.associateWith { stood[it] ?: BackupStands.WAITS }
         all.keys.filter { it !in here }.forEach { put(it, null) }
         for ((photo, stands) in apart) put(photo, Its(stands, 0, looked = true, video = false))
-        for (one in photos) all[one.photo].let { was -> put(one.photo, Its(was?.stands ?: stood[one.photo] ?: BackupStands.WAITS, one.size ?: 0, was?.looked == true, ItemKind.file(one.name, one.mime) == ItemKind.VIDEO)) }
+        for (one in photos) all[one.photo].let { was -> put(one.photo, Its(was?.stands ?: stood[one.photo] ?: BackupStands.WAITS, one.size ?: 0, was?.looked == true, one.isVideo)) }
         listed = true
         listing.clear()
         photos.associateByTo(listing) { it.photo }

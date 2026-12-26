@@ -84,6 +84,21 @@ extension Vault {
         try chosenBackup(await readBackup())
     }
 
+    /* The same as this phone last knew them, without a word of the server's. */
+    func lastBackupPlaces() throws -> [BackupPlace] { try backupKept().to.map(\.core) }
+    /* Whether any device of the account ever backed up, this one before it was set up anew among them. */
+    func everBackedUp() async throws -> Bool { try await readBackup(noting: false).state() != .new }
+
+    /* The folders of the account's other devices, with whose they are; none while the record can't be gone by. */
+    func otherBackups() async throws -> [BackupPlace: [String]] {
+        let reading = try await readBackup(noting: false)
+        guard reading.state() == .ready else { return [:] }
+        let me = backupDevice()
+        return reading.devices().filter { $0.id != me }.reduce(into: [:]) { all, one in
+            for to in one.to { all[BackupPlace(space: to.space.lowercased(), folder: to.folder.lowercased()), default: []].append(one.name) }
+        }
+    }
+
     /* By the record as `reading` has it, unless this phone knows of a later one: the choice made since may be another. */
     private func chosenBackup(_ reading: BackupReading) throws -> [BackupPlace] {
         let kept = try backupKept()
@@ -115,14 +130,16 @@ extension Vault {
      *
      * What this phone keeps of it on the disk is the word every vault goes by: only what stands there is ever put back into
      * a record that lost it. So a folder leaves it before the record is written, and a new one comes to it after. Thrown
-     * where the disk refuses that.
+     * where the disk refuses that. `then`: once it is saved, and before anybody else writes the record.
      */
-    public func chooseBackup(name: String, answering question: BackupQuestion? = nil, _ change: @escaping @Sendable (inout [BackupPlace]) -> Void) async throws -> BackupSaved {
+    public func chooseBackup(name: String, answering question: BackupQuestion? = nil, saved then: @escaping @Sendable () throws -> Void = {}, _ change: @escaping @Sendable (inout [BackupPlace]) throws -> Void) async throws -> BackupSaved {
         var to: [BackupPlace] = []
-        let saved = try await writeBackup(whole: true, starts: true, choice: { (to.isEmpty ? nil : name, to) }) { reading in
+        let saved = try await writeBackup(whole: true, starts: true, choice: { (to.isEmpty ? nil : name, to) }, then: then) { reading in
             let before = try self.backupEntry(in: reading)?.to ?? (reading.state() == .ready ? self.backupKept().to.map(\.core) : [])
             to = before
-            change(&to)
+            try change(&to)
+            // Nobody has a record begun only to be taken out of it.
+            if to.isEmpty, reading.state() == .new { return [] }
             guard !to.isEmpty else { return self.backupDevice().map { [.dropDevice(id: $0)] } ?? [] }
             // The first folder's answer is about all there is, so meeting the record needs no second question.
             let agree: [BackupChange] = question.map { before.isEmpty ? [.agree(asked: $0.asked)] : [] } ?? []
@@ -240,12 +257,16 @@ extension Vault {
      * `whole`: all of them stand or nothing is sent. `starts`: begins the account's first record where there is none. `choice`:
      * this phone's name and folders as `changes` has made them, for the write that is the person's own choice.
      */
-    private func writeBackup(whole: Bool = false, starts: Bool = false, choice: (() -> (name: String?, to: [BackupPlace]))? = nil,
+    private func writeBackup(whole: Bool = false, starts: Bool = false, choice: (() -> (name: String?, to: [BackupPlace]))? = nil, then: () throws -> Void = {},
                              _ changes: (BackupReading) throws -> [BackupChange]) async throws -> BackupSaved {
         try await inWriteTurn {
             try await Self.backupTurns.take()
             let saved: Result<BackupSaved, any Error>
-            do { saved = .success(try await writeBackupInTurn(whole, starts, choice, changes)) } catch { saved = .failure(error) }
+            do {
+                let its = try await writeBackupInTurn(whole, starts, choice, changes)
+                if its == .saved { try then() }
+                saved = .success(its)
+            } catch { saved = .failure(error) }
             await Self.backupTurns.give()
             return try saved.get()
         }
@@ -264,8 +285,8 @@ extension Vault {
         }
         for _ in 0 ..< Self.backupTries {
             let reading = try await readBackup()
-            let begins = starts && reading.state() == .new
-            let write = try reading.change(changes: (begins ? [.start(id: UUID().uuidString.lowercased())] : []) + changes(reading))
+            let its = try changes(reading), begins = starts && reading.state() == .new && !its.isEmpty
+            let write = try reading.change(changes: (begins ? [.start(id: UUID().uuidString.lowercased())] : []) + its)
             if write.full { return .full }
             if whole, write.applied.contains(false) { return reading.state() == .ready || begins ? .askAgain : .wait(reading.state()) }
             guard let document = write.document else {
