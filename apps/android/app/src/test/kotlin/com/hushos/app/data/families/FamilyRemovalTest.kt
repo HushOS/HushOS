@@ -549,6 +549,63 @@ class FamilyRemovalTest {
         assertEquals("ada@example.org", family.invites.single().getString("email"))
     }
 
+    /*
+     * Maya replaced her keys on another device while this phone was open, and invites somebody here. Fails if the phone still
+     * goes by the keys it had: the invitation is refused, and her new ones never go on the list.
+     */
+    @Test
+    fun anInvitationFromAPhoneLeftOpenGoesByTheKeysReplacedElsewhere() {
+        val phone = phone()
+        family.mayaReplacedHerKeys()
+        phone.sync.invite(summary, "ada@example.org", true)
+        assertEquals(server.me.keys.keyVersion, roster(bodies("rosters").single()).members.single { it.userId == mayaId }.keyVersion)
+        assertEquals("ada@example.org", family.invites.single().getString("email"))
+    }
+
+    /*
+     * Everyone's new keys have to go on the list at once, Maya's own among them, and no link leads to Grace's, who is owed
+     * nothing: every change says that Grace's come first, and nothing is kept. Fails if one is refused without saying why, or
+     * tried over and over.
+     */
+    @Test
+    fun whereEveryonesKeysGoAtOnceOneWithoutALinkIsSaidFirst() {
+        val phone = phone()
+        family.graceStartsOver()
+        phone.sync.runDue(summary)
+        family.mayaUpgraded()
+        // One folder and two people never are too many for the core: the limit here is the app's alone.
+        phone.sync.grantsPerCall = 0
+        family.callBodies.clear()
+        val first = accountChanged("Grace")
+        assertEquals(PolicyEnd.Refused(first), phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.EVERYONE))
+        assertEquals(first, assertThrows(FamilyFailure::class.java) { phone.sync.invite(summary, "ada@example.org", true) }.message)
+        val sam = view(phone).members.single { it.userId.equals(samId, ignoreCase = true) }
+        val removed = phone.sync.removeMember(summary, samId, "Sam", sam, demoteFirst = true, names = { "Grace" })
+        assertEquals(RemovalEnd.Failed(first), removed)
+        assertTrue(kept(phone).isEmpty() && bodies("rosters").isEmpty() && family.invites.isEmpty())
+        assertTrue(phone.sync.outbox.removals(family.member.id, family.groupId).isEmpty())
+    }
+
+    /*
+     * The same, and the one being removed has new keys: they'd have to go on the list with everyone's, which the removal holds
+     * up. It ends with words, and goes through once the next check has listed them. Fails if it waits for ever.
+     */
+    @Test
+    fun theRemovalOfSomebodyWhoseKeysGoWithEveryonesEndsWithWords() {
+        phone().sync.changeRole(summary, graceId, "Grace", MembersRole.GRANT)
+        family.mayaUpgraded()
+        family.graceUpgrades()
+        val phone = family.phone()
+        val held = phone.sync.grantsPerCall
+        phone.sync.grantsPerCall = 0
+        fun remove() = phone.sync.removeMember(summary, graceId, "Grace", view(phone).members.single { it.userId.equals(graceId, ignoreCase = true) }, demoteFirst = true)
+        assertEquals(RemovalEnd.Failed("Something went wrong. Try again in a moment."), remove())
+        assertTrue(phone.sync.outbox.removals(family.member.id, family.groupId).isEmpty())
+        phone.sync.runDue(summary)
+        phone.sync.grantsPerCall = held
+        assertEquals(RemovalEnd.Removed, remove())
+    }
+
     /* Grace is owed a folder's key, and the server takes no member list until she has it. */
     private fun graceIsOwed() {
         family.asksGrants = true
@@ -638,6 +695,82 @@ class FamilyRemovalTest {
         val end = phone.sync.removeMember(summary, samId, "Sam", sam, demoteFirst = true, names = { "Grace".takeIf { _ -> it.equals(graceId, ignoreCase = true) } })
         assertEquals(RemovalEnd.Failed(accountChanged("Grace")), end)
         goesOnToAnEnd(phone, sam)
+    }
+
+    /*
+     * Grace manages the family, is owed a folder's key and has new ones: no list lands before one that takes those in, which her
+     * own removal holds up. It ends with words, and goes through once the next check has listed them. Fails if it waits for
+     * ever, or says nothing of Continue where only that takes them in.
+     */
+    private fun theRemovalOfSomebodyOwedAKey(linked: Boolean) {
+        val phone = phone()
+        assertEquals(RoleEnd.Landed, phone.sync.changeRole(summary, graceId, "Grace", MembersRole.GRANT))
+        if (linked) family.graceUpgrades() else family.graceStartsOver()
+        graceIsOwed()
+        fun remove() = phone.sync.removeMember(summary, graceId, "Grace", view(phone).members.single { it.userId.equals(graceId, ignoreCase = true) }, demoteFirst = true)
+        assertEquals(RemovalEnd.Failed("Something went wrong. Try again in a moment."), remove())
+        assertTrue(phone.sync.outbox.removals(family.member.id, family.groupId).isEmpty() && bodies("rosters").isEmpty())
+        phone.sync.runDue(summary)
+        if (!linked) {
+            assertEquals(setOf(graceId), phone.sync.accountsChanged(summary.id))
+            assertEquals(RemovalEnd.Failed(accountChanged("Grace")), remove())
+            return
+        }
+        assertEquals(server.grace.keys.keyVersion, roster(bodies("rosters").last()).members.single { it.userId == graceId }.keyVersion)
+        family.dueGrants = emptyList()
+        assertEquals(RemovalEnd.Removed, remove())
+    }
+    @Test fun theRemovalOfSomebodyOwedAKeyEndsWithWordsAndGoesThroughAfterTheNextCheck() = theRemovalOfSomebodyOwedAKey(linked = true)
+    @Test fun theRemovalOfSomebodyOwedAKeyNoLinkLeadsToSaysContinue() = theRemovalOfSomebodyOwedAKey(linked = false)
+
+    /*
+     * More people than a call has folder keys for: every folder is gathered for a new key, which the core gives them
+     * (`new_folder_keys_for_too_many…`). Fails if the present ones are asked for, which the core refuses.
+     */
+    @Test
+    fun foldersAreGatheredWhereACallCantBringTheirKeys() {
+        val phone = phone()
+        val held = phone.sync.grantsPerCall
+        for (many in listOf(true, false)) {
+            phone.sync.grantsPerCall = if (many) 0 else held
+            if (many) family.graceReplacesHerKeys() else family.graceUpgrades()
+            family.asked.clear()
+            phone.sync.runDue(summary)
+            assertEquals(many, family.asked.any { it.endsWith("/root") })
+            assertEquals(server.grace.keys.keyVersion, roster(bodies("rosters").last()).members.single { it.userId == graceId }.keyVersion)
+        }
+    }
+
+    /*
+     * Maya doesn't manage the family any more, the list doesn't name her new keys, and Grace, whose account changed, is owed a
+     * folder's key: told the first of these. Fails if her phone tries to list her keys, or says to press Continue.
+     */
+    @Test
+    fun anInvitationByWhoNoLongerManagesSaysThat() {
+        val phone = phone()
+        family.graceStartsOver()
+        family.dueGrants = listOf(family.workspaceId to graceId)
+        phone.sync.runDue(summary)
+        assertEquals(setOf(graceId), phone.sync.accountsChanged(summary.id))
+        family.mayaUpgraded()
+        family.samTakesManaging()
+        family.callBodies.clear()
+        val said = assertThrows(com.hushos.core.CoreException::class.java) { phone.sync.invite(summary, "ada@example.org", true) }
+        assertTrue(said.message, "manage" in said.message.orEmpty())
+        assertTrue(bodies("rosters").isEmpty() && family.invites.isEmpty())
+    }
+
+    /* Whoever Continue is for, by the first word of the name the apps show. Fails if a name's hidden characters are said. */
+    @Test
+    fun continueNamesAPersonAsTheyAreShown() {
+        val phone = phone()
+        val name = "\u202EAda\u200B Vale"
+        family.waiting(server.another("ada@example.org", name), "ada@example.org", name)
+        assertEquals(LetIn.Landed, phone.sync.letIn(summary, family.pendingRows.map(PendingPerson::from).single()))
+        val ada = family.startsOver("ada@example.org").let { server.others.getValue("ada@example.org").first.id.lowercase() }
+        family.asksGrants = true
+        family.dueGrants = listOf(family.workspaceId to ada)
+        assertEquals(PolicyEnd.Refused(accountChanged("Ada")), phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.EVERYONE))
     }
 
     /*
@@ -2207,6 +2340,22 @@ class FamilyRemovalTest {
         val (workspace, body) = family.grantPosts.single()
         assertEquals(family.workspaceId, workspace)
         val grantees = org.json.JSONObject(body).getJSONArray("grants").let { list -> (0 until list.length()).map { list.getJSONObject(it).getString("granteeUserId").lowercase() } }
+        assertEquals(listOf(samId), grantees)
+    }
+
+    /*
+     * Grace and Sam are owed the family folder's key, and the list doesn't name Grace's new keys yet: Sam gets his all the
+     * same, and nothing goes to her. Fails if one who can't be given theirs keeps it from everybody else.
+     */
+    @Test
+    fun aFolderKeyOwedReachesTheOthersWhereOneCantBeGivenTheirs() {
+        val phone = phone()
+        family.graceStartsOver()
+        family.dueGrants = listOf(family.workspaceId to graceId, family.workspaceId to samId)
+        phone.sync.runDue(summary)
+        val grantees = family.grantPosts.flatMap { (_, body) ->
+            org.json.JSONObject(body).getJSONArray("grants").let { list -> (0 until list.length()).map { list.getJSONObject(it).getString("granteeUserId").lowercase() } }
+        }
         assertEquals(listOf(samId), grantees)
     }
 

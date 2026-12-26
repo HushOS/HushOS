@@ -432,6 +432,7 @@ final class FakeDrive: @unchecked Sendable {
     var failMoves = false
     /* At most this many nodes per batch of rotation work (nil: all at once), as the server sizes them. */
     var batchSize: Int?
+    var failListings = false
     /* At most this many children a page of a listing (nil: all at once). */
     var childrenPage: Int?
     /* The rotation sends (counted from 1) that fail as a dropped connection would. */
@@ -1152,6 +1153,7 @@ final class FakeDrive: @unchecked Sendable {
         let id = parts[3]
         switch (request.httpMethod ?? "GET", Array(parts.dropFirst(4))) {
         case ("GET", ["children"]):
+            if failListings { return (503, ["message": "Try again."]) }
             guard let folder = nodes[id] else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
             if inTrash(id) { return (409, ["code": "trashed", "message": "This item is in the trash. Restore it first."]) }
             let children = nodes.values.filter { $0.parentId == id && !trashed.contains($0.id) }.sorted { $0.id < $1.id }

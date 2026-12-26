@@ -105,7 +105,7 @@ The settings are read afresh before every send, and a failed read sends nothing:
 | `stale`                 | Synced, and signed again over the winner                   |
 | `not-member`            | The not-member wipe, which deletes the family's kept calls |
 
-A call that carried a full 256 grants (the core's cap) has more owed. They are filled on route 22 once it lands, once it is found landed, and at the next open (route 3's `due.grants`).
+A call that carried a full 256 grants (the core's cap) has more owed. They are filled on route 22 once it lands, once it is found landed, and at the next open (route 3's `due.grants`). They go all together, or, where one person can't be given theirs yet, person by person.
 
 ### Saying what they came to
 

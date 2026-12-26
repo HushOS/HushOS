@@ -1036,6 +1036,29 @@ extension OnFakeDrive {
         }
 
         /*
+         * Grace and Sam are owed the family folder's key, and the list doesn't name Grace's new keys yet: Sam gets his all the
+         * same, and nothing goes to her. Fails if one who can't be given theirs keeps it from everybody else.
+         */
+        @Test func aFolderKeyOwedReachesTheOthersWhereOneCantBeGivenTheirs() async throws {
+            let m = try await Self.managed()
+            defer { m.phone.done() }
+            #expect(try await Self.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            _ = try m.server.replaceKeys(of: Self.graceEmail)
+            let (grace, sam) = (m.grace.userId.lowercased(), m.family.creator.userId.lowercased())
+            m.server.lock.withLock {
+                m.server.manage.grantPosts = []
+                m.server.dueGrants = [grace, sam].map { ["workspaceId": m.family.workspaceId, "userId": $0] }
+            }
+            _ = try await Self.quickly { try await m.phone.sync.resumeOutbox(m.family.groupId) }
+            let posts = m.server.lock.withLock { m.server.manage.grantPosts }
+            let grantees = try posts.flatMap { post -> [String] in
+                let sent = try #require(try JSONSerialization.jsonObject(with: post.body) as? [String: Any])
+                return (sent["grants"] as? [[String: Any]] ?? []).compactMap { ($0["granteeUserId"] as? String)?.lowercased() }
+            }
+            #expect(grantees == [sam])
+        }
+
+        /*
          * A full call's fill got no answer (or the app was killed between the landing and it):
          * route 3 still says Sam is owed the family folder's key, and this phone has no due pass,
          * so the next open sends it, as a grant to Sam. Fails if a reopen leaves owed grants

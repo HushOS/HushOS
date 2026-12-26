@@ -210,6 +210,8 @@ public struct MemberIdentity: Decodable, Sendable {
     public let identity: Identity?
     /* The links from their earlier ones, as the core reads them. */
     let links: [IdentityLink]
+    /* What their own upgrade replaced and its link doesn't name. */
+    let upgradedFrom: UpgradedFrom?
     /* Whether the server answered for them: their identity and its links, or that null. Anything else is no answer (`fetchIdentities`). */
     let answered: Bool
 
@@ -217,11 +219,13 @@ public struct MemberIdentity: Decodable, Sendable {
 
     /* One field of a link: which there are is the core's to say. */
     private enum Field: Codable {
-        case text(String), number(UInt64), other
+        case text(String), number(UInt64), fields([String: String]), other
 
         init(from decoder: any Decoder) throws {
             let value = try decoder.singleValueContainer()
-            self = if let text = try? value.decode(String.self) { .text(text) } else if let number = try? value.decode(UInt64.self) { .number(number) } else { .other }
+            self = if let text = try? value.decode(String.self) { .text(text) } else if let number = try? value.decode(UInt64.self) { .number(number) } else if let fields = try? value.decode([String: String].self) {
+                .fields(fields)
+            } else { .other }
         }
 
         func encode(to encoder: any Encoder) throws {
@@ -229,6 +233,7 @@ public struct MemberIdentity: Decodable, Sendable {
             switch self {
             case .text(let text): try value.encode(text)
             case .number(let number): try value.encode(number)
+            case .fields(let fields): try value.encode(fields)
             case .other: try value.encodeNil()
             }
         }
@@ -238,13 +243,13 @@ public struct MemberIdentity: Decodable, Sendable {
         let row = try decoder.container(keyedBy: CodingKeys.self)
         userId = try row.decode(String.self, forKey: .userId)
         if row.contains(.identity), try row.decodeNil(forKey: .identity) {
-            (identity, links, answered) = (nil, [], true)
+            (identity, links, upgradedFrom, answered) = (nil, [], nil, true)
         } else if let identity = try? row.decode(Identity.self, forKey: .identity), let served = try? row.decode([[String: Field]].self, forKey: .links),
                   // One this app can't read refuses them all: nothing is judged around it.
-                  let links = try? identityLinksRead(json: String(decoding: JSONEncoder().encode(served), as: UTF8.self)) {
-            (self.identity, self.links, answered) = (identity, links, true)
+                  let json = try? String(decoding: JSONEncoder().encode(served), as: UTF8.self), let links = try? identityLinksRead(json: json) {
+            (self.identity, self.links, upgradedFrom, answered) = (identity, links, upgradedFromRead(json: json), true)
         } else {
-            (identity, links, answered) = (nil, [], false)
+            (identity, links, upgradedFrom, answered) = (nil, [], nil, false)
         }
     }
 

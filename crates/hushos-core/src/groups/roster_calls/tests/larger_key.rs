@@ -3,6 +3,7 @@
 use super::*;
 use crate::groups::groups::{group_public_key_of, GroupKeySet};
 use crate::primitives::sizes::ML_DSA_87;
+use crate::trust::contact_follow::UpgradedFrom;
 use crate::trust::contacts::{key_commitment, PinKeys};
 
 fn upgraded(who: &[usize]) -> Moved {
@@ -147,7 +148,14 @@ fn a_member_whose_entry_names_the_keys_before_their_upgrade_is_told_from_one_who
     let ledger = m.ledger();
     let before = |pinned: PinKeys, links: &[IdentityLink]| {
         let pinned = key_commitment(pinned).unwrap();
-        ledger.entry_before_upgrade(GROUP.into(), shown(&ledger), id.to_uppercase(), pinned, links.to_vec())
+        ledger.entry_before_upgrade(
+            GROUP.into(),
+            shown(&ledger),
+            id.to_uppercase(),
+            pinned,
+            links.to_vec(),
+            from(&m.f.p[1]),
+        )
     };
     let pin = pin_keys(&m.now.p[1]);
     assert!(before(pin.clone(), &links));
@@ -182,8 +190,16 @@ fn a_member_whose_entry_names_the_keys_before_their_upgrade_is_told_from_one_who
         encode(&[7; 32]),
         id.clone(),
         commitment,
-        links.clone()
+        links.clone(),
+        from(&m.f.p[1])
     ));
+    // Nothing that says which ML-KEM key it replaced, or another one than the statement is of.
+    let kem = m.f.p[2].keys.kem_public_key.clone().unwrap();
+    for replaced in [None, from(&m.f.p[1]).map(|by| UpgradedFrom { kem_public_key: kem.clone(), ..by })] {
+        let pinned = key_commitment(pin.clone()).unwrap();
+        let at = shown(&ledger);
+        assert!(!ledger.entry_before_upgrade(GROUP.into(), at, id.clone(), pinned, links.clone(), replaced));
+    }
     // Once the list names the new ones it is no longer so.
     let ledger = m.ledger_with(continued(&m, &[2], true));
     let body = body_of(&staged(m.call(&ledger, vec![], &[])).unwrap());
@@ -193,8 +209,90 @@ fn a_member_whose_entry_names_the_keys_before_their_upgrade_is_told_from_one_who
         shown(&ledger),
         id.clone(),
         key_commitment(pin).unwrap(),
-        links
+        links,
+        from(&m.f.p[1])
     ));
+}
+
+#[test]
+fn a_member_listed_by_their_upgrade_before_the_pin_followed_is_told_from_one_whose_keys_were_replaced() {
+    let m = upgraded(&[2]);
+    let id = m.now.p[1].user_id.clone();
+    let links = m.members[1].links.clone();
+    let ledger = m.ledger_with(continued(&m, &[2], true));
+    let after = |ledger: &AreaLedger, pin: PinKeys, links: &[IdentityLink]| {
+        ledger.entry_after_upgrade(GROUP.into(), shown(ledger), id.to_uppercase(), pin, links.to_vec())
+    };
+    let pin = pin_keys(&m.f.p[1]);
+    // Not before the list names the new ones.
+    assert!(!after(&ledger, pin.clone(), &links));
+    let body = body_of(&staged(m.call(&ledger, vec![], &[])).unwrap());
+    m.accept(&ledger, Some(&body));
+    assert!(after(&ledger, pin.clone(), &links));
+    let changed: [&dyn Fn(&mut PinKeys); 3] = [
+        &|pin| pin.encryption_public_key = encode(&random(32)),
+        &|pin| pin.signing_public_key = encode(&random(32)),
+        &|pin| pin.ml_dsa_public_key_hash = Some(key_digest(random(1952))),
+    ];
+    for change in changed {
+        let mut pin = pin.clone();
+        change(&mut pin);
+        assert!(!after(&ledger, pin, &links));
+    }
+    // Links that aren't there, aren't signed so, or are somebody else's.
+    assert!(!after(&ledger, pin.clone(), &[]));
+    assert!(!after(&ledger, pin.clone(), &[IdentityLink::Upgrade(m.f.p[2].upgrade().1)]));
+    let IdentityLink::Upgrade(link) = links[0].clone() else { panic!("an upgrade") };
+    let unsigned =
+        crate::account::identity_v3::UpgradeLink { signature: m.f.p[2].upgrade().1.signature, ..link };
+    assert!(!after(&ledger, pin.clone(), &[IdentityLink::Upgrade(unsigned)]));
+    // Of the list held here alone.
+    assert!(!ledger.entry_after_upgrade(GROUP.into(), encode(&[7; 32]), id.clone(), pin, links.clone()));
+}
+
+type Edit = fn(&mut RosterMember, &[Person]);
+thread_local! {
+    /* Person 2's upgrade as the list below names it, and what of that entry is another one's. */
+    static GIVEN: std::cell::RefCell<Option<(RosterMember, IdentityLink)>> = const { std::cell::RefCell::new(None) };
+    static EDIT: std::cell::Cell<Edit> = const { std::cell::Cell::new(|_, _| ()) };
+}
+
+#[test]
+fn an_entry_that_names_other_keys_than_the_upgrade_gave_is_not_told_as_it() {
+    let edits: [(&str, Edit); 6] = [
+        ("nothing", |_, _| ()),
+        ("key version", |entry, _| entry.key_version += 1),
+        ("X25519", |entry, _| entry.encryption_public_key = encode(&[9; 32])),
+        ("Ed25519", |entry, p| entry.signing_public_key = p[3].keys.signing_public_key.clone()),
+        ("ML-DSA", |entry, p| entry.ml_dsa_public_key_digest = p[3].active(&[]).ml_dsa_public_key_digest),
+        ("ML-KEM", |entry, p| entry.kem_public_key_digest = p[3].active(&[]).kem_public_key_digest),
+    ];
+    for (what, edit) in edits {
+        EDIT.set(edit);
+        GIVEN.take();
+        let f = family_with(
+            &[GroupRole::Members],
+            &[|p| {
+                let given = GIVEN.with_borrow_mut(|given| {
+                    let made = given.get_or_insert_with(|| {
+                        let (next, link) = p[1].upgrade();
+                        (next.entry(&[], 3, MemberStatus::Active), IdentityLink::Upgrade(link))
+                    });
+                    made.0.clone()
+                });
+                theirs(p, |entry| {
+                    *entry = given.clone();
+                    EDIT.get()(entry, p)
+                })
+            }],
+        );
+        let ledger = f.ledger(true, true);
+        let (_, link) = GIVEN.take().unwrap();
+        let id = f.p[1].user_id.clone();
+        let after =
+            ledger.entry_after_upgrade(GROUP.into(), shown(&ledger), id, pin_keys(&f.p[1]), vec![link]);
+        assert_eq!(after, what == "nothing", "{what}");
+    }
 }
 
 #[test]
@@ -213,10 +311,35 @@ fn an_entry_that_isn_t_the_one_the_upgrade_started_from_is_not_told_as_it() {
         let ledger = m.ledger();
         let id = m.now.p[1].user_id.clone();
         let pinned = key_commitment(pin_keys(&m.now.p[1])).unwrap();
-        let before =
-            ledger.entry_before_upgrade(GROUP.into(), shown(&ledger), id, pinned, m.members[1].links.clone());
+        let before = ledger.entry_before_upgrade(
+            GROUP.into(),
+            shown(&ledger),
+            id,
+            pinned,
+            m.members[1].links.clone(),
+            from(&m.f.p[1]),
+        );
         assert_eq!(before, what == "nothing", "{what}");
     }
+    // The list names another person's ML-KEM key, said to be this one's.
+    let entries: Entries =
+        |p| theirs(p, |entry| entry.kem_public_key_digest = p[3].active(&[]).kem_public_key_digest);
+    let m = upgraded_from(family_with(&[GroupRole::Members], &[entries]), &[2]);
+    let ledger = m.ledger();
+    let kem_public_key = m.f.p[3].keys.kem_public_key.clone().unwrap();
+    let said = from(&m.f.p[1]).map(|by| UpgradedFrom { kem_public_key, ..by });
+    for replaced in [from(&m.f.p[1]), said] {
+        let pinned = key_commitment(pin_keys(&m.now.p[1])).unwrap();
+        let (at, id) = (shown(&ledger), m.now.p[1].user_id.clone());
+        let links = m.members[1].links.clone();
+        assert!(!ledger.entry_before_upgrade(GROUP.into(), at, id, pinned, links, replaced));
+    }
+}
+
+/* What the server gives of the identity a person's upgrade replaced. */
+fn from(p: &Person) -> Option<UpgradedFrom> {
+    let keys_signature = p.envelope.keys_signature.clone()?;
+    Some(UpgradedFrom { kem_public_key: p.keys.kem_public_key.clone()?, keys_signature })
 }
 
 /* The family with person 2's entry changed on its third list. */

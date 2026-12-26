@@ -273,7 +273,9 @@ class RosterPage(val rosters: List<SignedGroupStatement>, val successions: List<
  * Route 6's row: a member's current identity (none for an account that is gone) and the links from their earlier ones. `keysSignature`:
  * their own signature over those keys, which the member list takes new ones by.
  */
-class MemberIdentity(val userId: String, val identity: ServedKeys?, val links: List<IdentityLink>, private val keysSignature: String? = null) {
+class MemberIdentity(val userId: String, val identity: ServedKeys?, val links: List<IdentityLink>, private val keysSignature: String? = null,
+    /* What their own upgrade replaced and its link doesn’t name. */
+    val upgradedFrom: com.hushos.core.UpgradedFrom? = null) {
     /* As the core takes them into the member list; null for an account that is gone, or keys served without their signature. */
     val memberKeys: com.hushos.core.MemberKeys? get() = identity?.let { keys ->
         keysSignature?.let { com.hushos.core.MemberKeys(userId.lowercase(), com.hushos.core.PublicIdentity(keys.keyVersion, keys.encryptionPublicKey, keys.signingPublicKey,
@@ -299,6 +301,7 @@ class MemberIdentity(val userId: String, val identity: ServedKeys?, val links: L
             // One this app can't read refuses them all: nothing is judged around it.
             identityLinksRead(json.getJSONArray("links").toString()),
             json.optJSONObject("identity")?.optString("keysSignature")?.ifEmpty { null },
+            com.hushos.core.upgradedFromRead(json.getJSONArray("links").toString()),
         )
     }
 }

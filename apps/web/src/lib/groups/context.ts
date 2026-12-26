@@ -230,6 +230,11 @@ export type GroupContext = {
      * person is. `removed`: they're out; else it stopped for good, and only a new press removes them.
      */
     removalEnded?(words: string, removed: boolean): void;
+    /*
+     * Members no signed link leads to the new keys of, whom a change asked for here waits for: the
+     * family's page offers Continue for them, before that change says so.
+     */
+    waitsForContinue?(groupId: string, userIds: readonly string[]): void;
 };
 
 /*

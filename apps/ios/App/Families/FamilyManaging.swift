@@ -246,7 +246,7 @@ extension DriveStore {
             var answer: Answered<RoleEnd>?
             var failure: Error?
             do {
-                answer = try await familyAnswer(session, { sync -> RoleEnd in
+                answer = try await familyChange(session, of: summary.id, { sync -> RoleEnd in
                     switch ask.kind {
                     case .manage: return try await sync.changeRole(summary, userId: person, first: who, change: .grant)
                     case .stop: return try await sync.changeRole(summary, userId: person, first: who, change: .take)
@@ -332,7 +332,7 @@ extension DriveStore {
             var end = RemovalEnd.failed("Something went wrong. Try again in a moment.")
             var lost: Error?
             do {
-                let answer = try await familyAnswer(session) { sync in
+                let answer = try await familyChange(session, of: summary.id) { sync in
                     try await sync.removeMember(summary, sheet.confirmed, first: who, demoteFirst: demote, endsLapsed: endsLapsed, carried: carried) { step in
                         Task { @MainActor in self.removalReached(step, of: sheet.id, session: session) }
                     }
@@ -383,6 +383,19 @@ extension DriveStore {
         try await sessionGate.answer(session) { vault -> T? in
             guard let families = FamilySync.shared(for: vault) else { return nil }
             return try await work(families)
+        }
+    }
+
+    /* The same for a change of a family's: whoever it found that only Continue takes in is on the page before its answer is said. */
+    func familyChange<T: Sendable>(_ session: Session, of groupId: String, _ work: @Sendable @escaping (FamilySync) async throws -> T) async throws -> Answered<T> {
+        do {
+            let answer = try await familyAnswer(session, work)
+            await offerContinue(groupId, session)
+            return current(session) ? answer : .dropped
+        } catch {
+            await offerContinue(groupId, session)
+            guard current(session) else { return .dropped }
+            throw error
         }
     }
 
@@ -578,7 +591,7 @@ extension DriveStore {
         creatingFolder = ask
         Task {
             do {
-                let answer = try await familyAnswer(session, { try await $0.createFolder(summary, name: name) })
+                let answer = try await familyChange(session, of: summary.id, { try await $0.createFolder(summary, name: name) })
                 // What the gate's kept calls came to, before this one's own words.
                 await sayKeptEnds(session)
                 guard current(session), case .answered(let end) = answer else {
@@ -676,7 +689,7 @@ extension DriveStore {
         guard let summary = familyList?.first(where: { $0.id == ask.groupId }), let session = beginSession() else { return }
         Task {
             do {
-                let answer = try await familyAnswer(session, { try await $0.deleteFolder(summary, workspaceId: ask.workspaceId) })
+                let answer = try await familyChange(session, of: summary.id, { try await $0.deleteFolder(summary, workspaceId: ask.workspaceId) })
                 // What the gate's kept calls came to, before this one's own words.
                 await sayKeptEnds(session)
                 guard current(session), case .answered(let end) = answer else { return }
@@ -804,7 +817,7 @@ extension DriveStore {
         Task {
             do {
                 // Dropped (the session ended or changed): never "sent"; the sheet stays as typed, or went with the session.
-                guard case .answered = try await familyAnswer(session, { try await $0.invite(summary, email: address, manages: manages) }) else {
+                guard case .answered = try await familyChange(session, of: summary.id, { try await $0.invite(summary, email: address, manages: manages) }) else {
                     if current(session) { inviting?.busy = false }
                     return
                 }

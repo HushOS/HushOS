@@ -153,6 +153,8 @@ extension Vault {
      */
     public func rekeyFamilyItem(_ nodeId: String, in workspaceId: String, thawing: Bool = false, repair: Bool = false) async throws -> FamilyRekey {
         let started: RotationView
+        // This account's present keys, before a change that couldn't be walked without them begins at the server.
+        _ = try await servedIdentityKeys()
         do {
             started = try await writing {
                 guard try await familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }

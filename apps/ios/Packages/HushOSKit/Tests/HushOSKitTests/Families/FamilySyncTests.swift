@@ -1006,7 +1006,8 @@ struct FamilyPerson {
         return (person, ["kind": "upgrade", "oldKeyVersion": link.oldKeyVersion, "newKeyVersion": link.newKeyVersion, "signingPublicKey": link.signingPublicKey,
                          "oldEncryptionPublicKey": link.oldEncryptionPublicKey, "oldMlDsaPublicKey": link.oldMlDsaPublicKey,
                          "newEncryptionPublicKey": link.newEncryptionPublicKey, "newMlDsaPublicKey": link.newMlDsaPublicKey,
-                         "newKemPublicKey": link.newKemPublicKey, "signature": link.signature])
+                         "newKemPublicKey": link.newKemPublicKey, "signature": link.signature,
+                         "replaced": ["kemPublicKey": keys.kemPublicKey, "keysSignature": envelope.keysSignature]])
     }
 
     func entry(_ roles: [GroupRole], since: UInt64) throws -> RosterMember {

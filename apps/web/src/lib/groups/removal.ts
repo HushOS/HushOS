@@ -31,8 +31,11 @@ import {
     waits,
 } from './kept-removals';
 import {
+    allNewKeys,
     ContinueFirst,
     FOLD_IN_PER_CALL,
+    tooManyKeys,
+    writersFor,
     foldInCalls,
     owedKeys,
     changedMembers,
@@ -149,7 +152,18 @@ const continueFirst = (removal: KeptRemoval): RemovalOutcome => ({
     code: 'continue',
     message: continueWords(removal),
 });
+/* The same, where this step found whose keys no link leads to: offered on the page as well. */
+function offerContinue(
+    ctx: GroupContext,
+    groupId: string,
+    removal: KeptRemoval,
+    userIds: readonly string[],
+) {
+    ctx.waitsForContinue?.(groupId, userIds);
+    return continueFirst(removal);
+}
 
+const TRY_AGAIN = 'Something went wrong. Try again in a moment.';
 const carriesOn = (family: string) =>
     `This isn’t finished. HushOS carries on the next time you open ${family}.`;
 
@@ -549,7 +563,7 @@ async function removeInTurn(
             return error.people.has(userId) ? 'again' : later;
         }
         if (marked.status === 'nothing' && marked.needsCheck.length > 0)
-            return continueFirst(turn.removal);
+            return offerContinue(ctx, groupId, turn.removal, marked.needsCheck);
         if (marked.status !== 'sent' || marked.outcome.status !== 'landed') {
             const stopped = await failure(marked as StageOutcome, turn, changed);
             return stopped ?? { status: 'failed', message: 'Nothing was changed.' };
@@ -586,13 +600,28 @@ async function removeInTurn(
         // go on it first.
         const detail = await ctx.api.group(groupId);
         const renewed = detail.due?.foldIn ?? [];
+        const owed = owedKeys(detail);
+        const first = renewed.filter((id) => id === ctx.userId || owed.has(id));
+        // Owed a folder's key, and with new keys: no list lands before one that takes those in, and a
+        // removal kept here holds that one up. It ends, and the next check lists them, or offers Continue.
+        // The same where everyone's new keys go on it at once (allNewKeys).
+        const together = owed.has(userId) || tooManyKeys(synced.view, first.length);
+        if (renewed.includes(userId) && together) {
+            const member = (await fetchIdentities(ctx, groupId)).get(userId);
+            const entry = activeEntry(synced.view, userId)!;
+            const { foldInEntry } = await import('@hushos/crypto/group-trust');
+            const linked =
+                !member?.identity ||
+                !(await foldInEntry(entry, member.identity, member.links, 1)).needsCheck;
+            if (linked) return { status: 'failed', message: TRY_AGAIN };
+            return offerContinue(ctx, groupId, turn.removal, [userId]);
+        }
         if (renewed.includes(ctx.userId)) {
             // With whoever has to go with them (foldInCalls).
-            const owed = owedKeys(detail);
-            const beside = renewed.filter((id) => id !== userId && owed.has(id));
-            const first = new Set([ctx.userId, ...beside]);
-            const mine = await foldInSome(ctx, groupId, [...first], stage);
-            if (mine.needsCheck.length > 0) return continueFirst(turn.removal);
+            const mine = await foldInSome(ctx, groupId, first, stage);
+            if (mine.needsCheck.length > 0) {
+                return offerContinue(ctx, groupId, turn.removal, mine.needsCheck);
+            }
             if (!mine.staged || mine.staged.status === 'nothing') return later;
             const stopped = await failure(mine.staged, turn, changed);
             if (stopped) return stopped;
@@ -621,7 +650,7 @@ async function removeInTurn(
             );
         } catch (error) {
             if (error instanceof ContinueFirst) return continueFirst(turn.removal);
-            // Owed to the very person: another manager's list has to name their keys first.
+            // Owed to the very person, since a moment ago.
             if (error instanceof RemovalFirst) return later;
             throw error;
         }
@@ -765,7 +794,7 @@ async function removeInTurn(
             // Another manager's change landed first: built again on top of it.
         } else {
             if (staged.status === 'nothing' && staged.needsCheck.length > 0)
-                return continueFirst(turn.removal);
+                return offerContinue(ctx, groupId, turn.removal, staged.needsCheck);
             const stopped = await failure(staged, turn, changed);
             if (!stopped) await resealFolded(ctx, staged, members);
             return stopped ?? { status: 'removed' };
@@ -872,7 +901,7 @@ async function foldInSome(
     let members: FoldInMember[] = [];
     let staged: StageOutcome;
     try {
-        const build: StageBuild = async (_view, identities) => {
+        const build: StageBuild = async (view, identities) => {
             members = userIds.flatMap((userId) => {
                 const member = identities.get(userId);
                 return member?.identity
@@ -880,9 +909,15 @@ async function foldInSome(
                     : [];
             });
             if (members.length === 0) return null;
-            return { kind: 'foldIn', members, ...(await takingKeys(ctx, groupId, members)) };
+            const all = await allNewKeys(ctx, groupId, view, identities, members);
+            if (all) members = all.members;
+            const keys = await takingKeys(ctx, groupId, members);
+            return { kind: 'foldIn', members, ...all, ...keys };
         };
-        staged = await stageChange(ctx, groupId, build, removal ? { removal } : { due: true });
+        staged = await stageChange(ctx, groupId, build, {
+            ...(removal ? { removal } : { due: true }),
+            ...(await writersFor(ctx, groupId, userIds.length)),
+        });
     } catch (error) {
         // A removal of one of them was kept here since they were found due, or a call of one has no
         // answer yet.
@@ -967,8 +1002,9 @@ async function fillEach(
     groupId: string,
     missing: { workspaceId: string; userId: string }[],
 ) {
+    const identities = await fetchIdentities(ctx, groupId);
     const fill = (some: typeof missing) =>
-        ctx.lock(groupId, () => fillGrants(ctx, groupId, { missing: some }));
+        ctx.lock(groupId, () => fillGrants(ctx, groupId, { missing: some }, identities));
     const people = new Set(missing.map((grant) => grant.userId));
     let failed: unknown;
     try {

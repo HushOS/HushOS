@@ -226,3 +226,19 @@ fn links_are_read_as_the_server_serves_them_and_all_or_none() {
     assert!(identity_links_read(json!(short).to_string()).is_err());
     assert!(identity_links_read("{}".into()).is_err());
 }
+
+#[test]
+fn what_an_upgrade_replaced_is_read_beside_its_link() {
+    let m = maya();
+    let mut served: Vec<Value> = m.links.iter().map(link_json).collect();
+    let read = |served: &[Value]| upgraded_from_read(json!(served).to_string());
+    assert_eq!(read(&served), None);
+    let at = served.iter().position(|link| link["kind"] == "upgrade").unwrap();
+    served[at]["replaced"] = json!({ "kemPublicKey": "k", "keysSignature": "s" });
+    let replaced = UpgradedFrom { kem_public_key: "k".into(), keys_signature: "s".into() };
+    assert_eq!(read(&served), Some(replaced));
+    // The links read as before, and half of it is nothing.
+    assert_eq!(identity_links_read(json!(served).to_string()).unwrap(), m.links);
+    served[at]["replaced"].as_object_mut().unwrap().remove("keysSignature");
+    assert_eq!(read(&served), None);
+}

@@ -3833,6 +3833,8 @@ export function createGroupSession(host: GroupHost) {
         const folded: string[] = [];
         /* Members let back in on a Continue (foldIn's `continued`): every family folder rotates. */
         const refolded: string[] = [];
+        /* Every live folder gets a new key: for them, or with too many new keys for one call. */
+        let allNew = false;
         /* A member's new keys where a signed chain leads to them; true for one Continue lets back in. */
         const takeKeys = async (
             { userId, served, links }: FoldInInput,
@@ -3951,8 +3953,14 @@ export function createGroupSession(host: GroupHost) {
                     }
                 }
                 const left = op.left ?? [];
-                // Only a Continue or a departure rotates: a fold-in along signed chains alone carries none.
-                const rotates = refolded.length > 0 || left.length > 0;
+                // Only a Continue or a departure rotates, not a fold-in along signed chains alone. Or one
+                // with more keys to hand out than a call holds, where the caller named the folders: the
+                // grants of a new key that don't fit are named by route 3, those of a present one never.
+                const folders = Object.keys(chain.areaKeys).length - chain.retiredAreas.length;
+                const tooMany =
+                    folded.length * folders > MAX_GRANTS_PER_CALL && rotations.length > 0;
+                allNew = refolded.length > 0 || tooMany;
+                const rotates = allNew || left.length > 0;
                 // Every member gets each folder's new key: one whose keys no chain reaches is asked
                 // about first, and nothing is signed.
                 if (rotates ? needsCheck.length > 0 : folded.length === 0)
@@ -3989,7 +3997,7 @@ export function createGroupSession(host: GroupHost) {
         const toRotate =
             op.kind === 'rotate'
                 ? [op.rotation.workspaceId]
-                : refolded.length > 0 && chain.kind === 'family'
+                : allNew && chain.kind === 'family'
                   ? Object.keys(chain.areaKeys)
                         .filter((workspaceId) => !chain.retiredAreas.includes(workspaceId))
                         .sort()

@@ -24,6 +24,11 @@ export function setFamilyWork(groupId: string, next: Partial<FamilyWork>) {
     states.set(groupId, { ...(states.get(groupId) ?? IDLE), ...next });
     for (const listener of listeners) listener();
 }
+/* Found beside a pass, by a change asked for here: offered Continue with whoever the last pass found. */
+export function waitsForContinue(groupId: string, userIds: readonly string[]) {
+    const { needsCheck } = states.get(groupId) ?? IDLE;
+    setFamilyWork(groupId, { needsCheck: [...new Set([...needsCheck, ...userIds])] });
+}
 function subscribe(listener: () => void) {
     listeners.add(listener);
     return () => {

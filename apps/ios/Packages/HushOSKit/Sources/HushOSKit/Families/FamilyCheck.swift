@@ -83,8 +83,12 @@ extension FamilySync {
                         served = [:]
                     }
                 }
-                let before = ledger.entryBeforeUpgrade(groupId: view.groupId, rosterDigest: view.rosterDigest, userId: id, pinned: held, links: served?[id]?.links ?? [])
-                out[id] = before ? .verified : .notVerified
+                // An entry their own upgrade links to the pin, whichever of the two has the new keys already.
+                let links = served?[id]?.links ?? []
+                let linked = ledger.entryBeforeUpgrade(groupId: view.groupId, rosterDigest: view.rosterDigest, userId: id, pinned: held, links: links,
+                                                       replaced: served?[id]?.upgradedFrom)
+                    || ledger.entryAfterUpgrade(groupId: view.groupId, rosterDigest: view.rosterDigest, userId: id, pin: standing.pin.keys, links: links)
+                out[id] = linked ? .verified : .notVerified
                 continue
             }
             out[id] = .verified

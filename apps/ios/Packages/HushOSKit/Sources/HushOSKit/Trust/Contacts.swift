@@ -479,7 +479,8 @@ extension Vault {
      * The item is then listed again, and sent again only while it opens from that listing, never from the row held before (it
      * may have left the folder since), with its name and contents still the ones shown: someone else sharing it, or a key
      * change, moves the number too. A refusal that listing it again doesn't explain is the answer, unless `unexplained` (never
-     * asked about an item that isn't as it was shown) finds what else to send, which counts as one of the three.
+     * asked about an item that isn't as it was shown) finds what else to send, which counts as one of the three. It is the
+     * answer too where what is asked after it gets none: nothing was made, whatever became of the question.
      */
     func asShown<T>(_ item: Opened, unexplained: () async throws -> Bool = { false }, _ send: (Opened) async throws -> T) async throws -> T {
         var now = item
@@ -488,14 +489,18 @@ extension Vault {
             do { return try await send(now) } catch let refused as DriveAPIError {
                 guard case .stale = refused, again > 0 else { throw refused }
                 again -= 1
-                guard let found = try await listedNow(item), found.name == item.name, found.node.currentVersion?.id == item.node.currentVersion?.id
+                guard let found = try await answering(refused, { try await listedNow(item) }), found.name == item.name, found.node.currentVersion?.id == item.node.currentVersion?.id
                 else { throw refused }
                 if found.node.changeSeq == now.node.changeSeq, found.node.keyEpoch == now.node.keyEpoch {
-                    guard try await unexplained() else { throw refused }
+                    guard try await answering(refused, unexplained) else { throw refused }
                 }
                 now = found
             }
         }
+    }
+
+    private func answering<T>(_ refused: DriveAPIError, _ ask: () async throws -> T) async throws -> T {
+        do { return try await ask() } catch where Self.endMayHaveLanded(error) { throw refused }
     }
 
     /* A share and a link sent naming the item's change number, as shown or as this account's own last one left it. */

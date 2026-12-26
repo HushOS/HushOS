@@ -278,6 +278,8 @@ public actor FamilySync: FamilyJudge {
      * the member list had for them then (its key commitment), since another entry is another question.
      */
     var unlinkedKeys: [String: [String: String?]] = [:]
+    /* How many folder keys one call may bring; a test needs fewer. */
+    var grantsPerCall = FamilySync.maxGrantsPerCall
     /* The versions of each family's list that name none of this account's keys, judged with those the server has now (accept). */
     private var wrongAsServed: [String: [UInt64]] = [:]
     /*

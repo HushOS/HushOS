@@ -1072,6 +1072,8 @@ enum class Rekey { REKEYED, TOP, BUSY, WAITS, ASIDE }
  */
 fun Vault.rekeyFamilyItem(workspaceId: String, nodeId: String, thawing: Boolean = false, repair: Boolean = false, checkStop: () -> Unit = {}): Rekey {
     val ws = workspaceId.lowercase()
+    // This account's present keys, before a change that couldn't be walked without them begins at the server.
+    servedIdentityKeys()
     val (runFrom, target) = try {
         writing {
             if (!familyTarget(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)

@@ -1047,10 +1047,16 @@ extension DriveStore {
             if endsSession(error) { report(error) }
         }
         await sayKeptEnds(session)
-        if let waiting = try? await inFamily(session, { await $0.accountsChanged(groupId) }), current(session) { accountsChanged[groupId] = waiting }
+        await offerContinue(groupId, session)
         guard landed, current(session) else { return false }
         await refreshFamily(summary, session: session)
         return true
+    }
+
+    /* Whom Continue is offered for, as the family's page shows them: before a change that waits for it says so. */
+    func offerContinue(_ groupId: String, _ session: Session) async {
+        guard let waiting = try? await inFamily(session, { await $0.accountsChanged(groupId) }), current(session) else { return }
+        if accountsChanged[groupId] != waiting { accountsChanged[groupId] = waiting }
     }
 
     /* Continue on "Sam’s account changed" (the web's ChangedMembers): all of them in one change (FamilySync.letBackIn). */

@@ -168,6 +168,7 @@ public enum RemovalWords {
 
     /* As a code for `stopped`: a member's account changed, and only a manager's Continue, on the web, lets them back in. */
     static let continueFirst = "continue-first"
+    static let tryAgain = "Something went wrong. Try again in a moment."
 
     /*
      * A removal nobody was waiting on that stopped for good: no sheet is open that says whom it was about, so the words do.
@@ -474,6 +475,7 @@ extension FamilySync {
         // With a departure waiting on a list that would keep them, the removal takes the role as well.
         if turn.removal.demote, manages(turn, person), try await !others(groupId, than: person).together {
             onStep(.demote)
+            if let stop = try await waitsForThem(summary, turn) { return stop }
             if let stop = try await takeOwnKeys(summary, turn, noting: noting) { return stop }
             let end = try await callFor(summary, person: person, first: turn.removal.first, operation: .take, unchangedIsDone: true, before: { view in
                 try self.confirmed(turn, view)
@@ -589,6 +591,19 @@ extension FamilySync {
         }
         let stop = try await finishWalks(summary, turn, onStep: onStep)
         return stop == .changed && departed.contains(turn.removal.userId) ? .removed : stop
+    }
+
+    /*
+     * The one being removed has new keys and is owed a folder's, or everyone's new ones go at once: no list lands before one
+     * that takes those in, and a removal kept here holds that one up. It ends, and the next check lists them, or offers Continue.
+     */
+    private func waitsForThem(_ summary: GroupSummary, _ turn: RemovalTurn) async throws -> RemovalEnd? {
+        let person = turn.removal.userId
+        let due = try await api.managersDue(summary.id)
+        guard Self.changedKeys(due).contains(person),
+              (due.grants ?? []).contains(where: { $0.userId.lowercased() == person }) || allAtOnce(summary.id, due) else { return nil }
+        guard unlinkedKeys[summary.id]?[person] == nil else { return turn.no(RemovalWords.continueFirst, try await changedWords(summary.id, [person])) }
+        return turn.no(nil, RemovalWords.tryAgain)
     }
 
     /*

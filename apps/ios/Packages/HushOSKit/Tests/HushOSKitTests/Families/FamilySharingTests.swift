@@ -800,6 +800,20 @@ extension OnFakeDrive {
         }
 
         /*
+         * This account's present keys can't be read: the server is asked for no key change, which nobody could walk then. Fails
+         * if one is begun and left running, which holds up every other in the folder.
+         */
+        @Test func noKeyChangeIsBegunWithoutThisAccountsKeys() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            _ = try await Self.view(m)
+            _ = try m.server.replaceOwnKeys(upgrading: true)
+            m.server.lock.withLock { m.server.identityAnswer = (503, ["message": "Try again."]) }
+            await #expect(throws: (any Error).self) { try await m.phone.vault.rekeyFamilyItem(m.family.fileId, in: m.family.workspaceId) }
+            #expect(m.server.lock.withLock { m.server.manage.rotationStarts }.isEmpty)
+        }
+
+        /*
          * A manager's device after a check re-keys every item due in a writable folder, each walked to its end. Fails
          * if any is skipped (it would keep the keys an ended share or link opened).
          */
