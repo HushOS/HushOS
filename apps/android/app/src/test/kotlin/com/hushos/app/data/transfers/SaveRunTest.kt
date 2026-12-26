@@ -2983,6 +2983,16 @@ class SaveResultTest {
         assertEquals(SaveAbortFate.UNKNOWN, writer.abortUpload("up", server.workspace, 0L))
     }
 
+    /* Fails if the page of something in front of the server counts as its word that the upload was let go of, or isn't there. */
+    @Test
+    fun aPageSaysNothingOfAnUpload() {
+        val writer = VaultSaveWriter(vault) { throw IllegalStateException("not asked") }
+        for (status in listOf(200, 403, 404)) {
+            server.extraRoutes = { _, segments, _, _ -> if (segments.lastOrNull() == "abort") status to JSONObject() else null }
+            assertEquals("$status", SaveAbortFate.UNKNOWN, writer.abortUpload("up", server.workspace, 0L))
+        }
+    }
+
     /* A new folder's id is heard before its creation is sent; a throw from the hearer sends nothing. */
     @Test
     fun aNewFoldersIdIsHeardBeforeItsCreationIsSent() {

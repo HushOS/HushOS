@@ -1498,8 +1498,8 @@ extension Vault {
             await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
             throw error
         }
-        // Whether the last completion went out, and whether one before it got no answer: that one may have landed.
-        var sent = DriveAPI.Dispatch(), unanswered = false
+        // The last completion, and whether one that went out wasn't answered by the server itself: that one may have landed.
+        var sent = DriveAPI.Dispatch(), inDoubt = false
         do {
             // A move's completion is asked again when no answer came: the server may have deleted the source already, and a
             // repeated completion is answered with the node as it landed. Taken for a failure, the move would say it failed.
@@ -1512,7 +1512,7 @@ extension Vault {
                                               keepName: begun.keepName, name: begun.name, owedBefore: owedBefore, sent: sent)
                 } catch DriveAPIError.transport(let why) {
                     attempt += 1
-                    if sent.went { unanswered = true }
+                    if sent.went { inDoubt = true }
                     guard moveOf != nil || settles, attempt < 4 else { throw DriveAPIError.transport(why) }
                     try await Task.sleep(for: .seconds(attempt))
                 }
@@ -1525,16 +1525,13 @@ extension Vault {
         } catch {
             // Refused because this person may no longer write there: what it reserved is the folder owner's room, let go now
             // rather than when it expires. Not a family manager's pause (`held`): nothing ended.
-            // Its note goes where it can't land: refused here before anything went out, or by the server, unless the abort says
-            // that it landed. Past one without an answer, or with one that isn't the server's, only where the server says that
-            // it let go of the upload: what is refused then may be here already.
-            if begun.owedPhoto != nil, !sent.went || Self.refusesUpload(error) {
+            // Its note goes only where it can't land: nothing went out, the server says that it let go of the upload, or the server
+            // itself refused each one and has no such upload. One that landed, is finishing or can't be asked about keeps it.
+            if sent.went, !sent.refused { inDoubt = true }
+            let ended = switch error { case DriveAPIError.forbidden, DriveAPIError.notFound: true; default: false }
+            if ended || begun.owedPhoto != nil && (!sent.went || Self.refusesUpload(error)) {
                 let fate = await api.abortUploadFate(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
-                if fate == .aborted || (!unanswered && !sent.inDoubt && fate != .finished) { neverLands() }
-            }
-            switch error {
-            case DriveAPIError.forbidden, DriveAPIError.notFound: await api.abortUpload(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
-            default: break
+                if fate == .aborted || (!inDoubt && (!sent.went || fate == .gone || fate == .denied)) { neverLands() }
             }
             throw error
         }
@@ -1620,6 +1617,8 @@ extension Vault {
             if let ids = begun.ids {
                 let fate = await api.abortUploadFate(uploadId: ids.uploadId, workspaceId: ids.workspaceId)
                 if fate.unsettled { unreleased = ids.uploadId }
+                // The first time nobody answered (`uploadOnce`), so its note is still here.
+                if fate == .aborted, let version = ids.versionId { forget([version], of: NodeRef(workspaceId: ids.workspaceId, nodeId: ids.nodeId)) }
             }
             // A new file refused only because a key change reached its folder while it went up: sealed afresh.
             guard let replacing else { throw SaveRekeyed(unreleased: unreleased) }
