@@ -59,6 +59,8 @@ final class ManageStub: @unchecked Sendable {
     /* Route 10: a new family key on the list there is, each call's body. */
     var keySuccessions: [[String: Any]] = []
     var successionAnswer: (Int, Any)?
+    /* Whether a member list is refused while a folder's key is owed to somebody it has none for (`dueGrants`), as the server does. */
+    var asksGrants = false
     var standalone = 0
     /* Links made (POST /nodes/:id/links), their bodies. */
     var linkPosts: [[String: Any]] = []
@@ -636,6 +638,12 @@ extension FamilyServer {
         let pending = dueMarkLeft.filter { !marked.contains($0.lowercased()) }
         guard pending.isEmpty else {
             return (409, ["code": "left-due", "message": "Someone left the family and must be marked left first.", "data": ["userIds": pending]])
+        }
+        if manage.asksGrants {
+            let given = Set((body["grants"] as? [[String: Any]] ?? []).compactMap { ($0["granteeUserId"] as? String)?.lowercased() })
+            let owed = dueGrants.filter { !given.contains($0["userId"] ?? "") }
+            guard owed.isEmpty else { return (409, ["code": "grants-due", "message": "Grants are due.", "data": ["missing": owed]]) }
+            dueGrants = []
         }
         dueMarkLeft = []
         chain += [next]

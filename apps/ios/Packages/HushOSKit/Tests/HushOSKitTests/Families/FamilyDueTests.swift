@@ -290,7 +290,7 @@ extension OnFakeDrive {
             #expect(m.server.lock.withLock { m.server.manage.keySuccessions }.isEmpty)
             m.server.lock.withLock { m.server.creatorRow = nil }
             #expect(await phone.sync.hasDue(try await Self.view(m, on: phone), try await phone.sync.members(m.family.groupId)))
-            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [own.userId.lowercased()]) } == nil)
+            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [[own.userId.lowercased()]]) } == nil)
             // Not while a folder's key change is running.
             var running = try await Self.view(m, on: phone)
             #expect(try await phone.sync.largerKeyDue(running))
@@ -366,6 +366,137 @@ extension OnFakeDrive {
         }
 
         /*
+         * Grace is owed a folder's key, and she and this account have upgraded since: the server takes no member list while she
+         * is, and her key can be sealed to the listed keys alone. So hers go on the list in the same call as this account's.
+         * Fails if a list without her is kept, which can't land and holds up every change after it.
+         */
+        @Test func whoeverIsOwedAKeyGoesOnTheListWithTheOneWhoInvites() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            let grace = try m.server.replaceKeys(of: FamilyManageTests.graceEmail, upgrading: true)
+            let (own, phone) = try await Self.upgraded(m)
+            defer { phone.done() }
+            m.server.lock.withLock {
+                m.server.manage.rosterCalls = []
+                m.server.manage.asksGrants = true
+                m.server.dueGrants = [["workspaceId": m.family.workspaceId, "userId": grace.userId.lowercased()]]
+            }
+            try await FamilyManageTests.quickly { try await phone.sync.invite(m.summary, email: "ada@example.com", manages: true) }
+            #expect(try Self.lists(m, own.userId).map(\.version) == [own.keys.keyVersion])
+            #expect(try Self.lists(m, grace.userId).map(\.version) == [grace.keys.keyVersion])
+            #expect(m.server.lock.withLock { m.server.manage.invites.count } == 1)
+        }
+
+        /*
+         * The same, with no link to Grace's keys: nothing is kept that can't land, and Continue is offered. Fails if this
+         * account's own keys are signed onto a list the server would never take.
+         */
+        @Test func nothingIsKeptWhileAKeyIsOwedToSomebodyNoLinkLeadsTo() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            let grace = try m.server.replaceKeys(of: FamilyManageTests.graceEmail, upgrading: true)
+            let (_, phone) = try await Self.upgraded(m)
+            defer { phone.done() }
+            m.server.lock.withLock {
+                m.server.manage.links[grace.userId.lowercased()] = nil
+                m.server.manage.rosterCalls = []
+                m.server.manage.asksGrants = true
+                m.server.dueGrants = [["workspaceId": m.family.workspaceId, "userId": grace.userId.lowercased()]]
+            }
+            await #expect(throws: (any Error).self) {
+                try await FamilyManageTests.quickly { try await phone.sync.invite(m.summary, email: "ada@example.com", manages: true) }
+            }
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            #expect(await phone.sync.accountsChanged(m.family.groupId) == [grace.userId.lowercased()])
+        }
+
+        /*
+         * Another change gets ahead of the list with this account's new keys: that list is made again, and then the change.
+         * Fails if the change is made over the keys from before, which can't sign it any more.
+         */
+        @Test func newKeysOvertakenOnTheirWayAreListedBeforeTheChange() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (own, phone) = try await Self.upgraded(m)
+            defer { phone.done() }
+            let overtaken: @Sendable () -> (Int, Any)? = { (409, ["code": "stale", "message": "Another change to the family landed first."]) }
+            m.server.lock.withLock { m.server.manage.rosterCalls = [] }
+            Self.script(m, [overtaken])
+            #expect(try await FamilyManageTests.quickly { try await phone.sync.changeSharing(m.summary, to: .everyone) } == .landed)
+            let lists = try Self.lists(m, own.userId)
+            #expect(lists.map(\.version) == Array(repeating: own.keys.keyVersion, count: 3))
+            #expect(lists.map(\.sets) == [false, false, true])
+        }
+
+        /*
+         * The server's answer leaves out which version the family's key has: it may have changed since this phone's sync, so no
+         * change is signed with the one it holds, nor a larger one made. Fails if that is read as no change of it.
+         */
+        @Test func nothingIsSignedWithoutTheFamilyKeysVersion() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (own, phone) = try await Self.upgraded(m)
+            defer { phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [[own.userId.lowercased()]]) } == nil)
+            m.server.lock.withLock {
+                m.server.manage.rosterCalls = []
+                m.server.detailRow = { detail in
+                    var head = detail["head"] as? [String: Any]
+                    head?["groupKeyVersion"] = nil
+                    detail["head"] = head
+                }
+            }
+            #expect(try await FamilyManageTests.quickly { try await phone.sync.changeSharing(m.summary, to: .everyone) } != .landed)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            _ = try await Self.due(m, on: phone)
+            #expect(m.server.lock.withLock { m.server.manage.keySuccessions }.isEmpty)
+        }
+
+        /*
+         * This account's settings can't be read right before the family's key changes: none is made, whatever the sync before it
+         * read. The next check makes it. Fails if a copy from before is enough to sign one.
+         */
+        @Test func theFamilyKeysOwnChangeReadsTheSettingsAfresh() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (own, phone) = try await Self.upgraded(m)
+            defer { phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [[own.userId.lowercased()]]) } == nil)
+            let server = m.server
+            server.lock.withLock {
+                server.manage.beforeAnswer = { method, path in
+                    guard method == "GET", path.hasSuffix("/key-seal") else { return }
+                    server.lock.withLock { server.manage.failSettingsReads = true }
+                }
+            }
+            _ = try? await Self.due(m, on: phone)
+            #expect(server.lock.withLock { server.manage.keySuccessions }.isEmpty)
+            server.lock.withLock { (server.manage.beforeAnswer, server.manage.failSettingsReads) = (nil, false) }
+            #expect(try await Self.due(m, on: phone).changed)
+            #expect(server.lock.withLock { server.manage.standalone } == 1)
+        }
+
+        /*
+         * The server refuses the family key's own change: nothing is said of it, and the next checks leave it a while. Fails if
+         * every check makes another key and sends it.
+         */
+        @Test func aRefusedChangeOfTheFamilyKeyRests() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (own, phone) = try await Self.upgraded(m)
+            defer { phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [[own.userId.lowercased()]]) } == nil)
+            m.server.lock.withLock { m.server.manage.successionAnswer = (400, ["code": "invalid", "message": "The change was refused."]) }
+            #expect(try await Self.due(m, on: phone) == FamilySync.DueDone(refused: true))
+            let view = try await Self.view(m, on: phone)
+            let detail = try await phone.sync.members(m.family.groupId)
+            #expect(await phone.sync.hasDue(view, detail))
+            #expect(await !phone.sync.dueNow(view, detail))
+        }
+
+        /*
          * This account upgraded on another device while this phone was open, which still holds the keys before: an invitation it
          * makes then goes under the new ones, on the list first. Fails if it is signed with the old ones, which the server refuses.
          */
@@ -392,7 +523,7 @@ extension OnFakeDrive {
             _ = try await m.phone.vault.allIdentities()
             let (own, other) = try await Self.upgraded(m)
             defer { other.done() }
-            #expect(try await FamilyManageTests.quickly { try await other.sync.listNewKeys(m.summary, [own.userId.lowercased()]) } == nil)
+            #expect(try await FamilyManageTests.quickly { try await other.sync.listNewKeys(m.summary, [[own.userId.lowercased()]]) } == nil)
             m.server.lock.withLock { m.server.manage.rosterCalls = [] }
             try await FamilyManageTests.quickly { try await m.phone.sync.invite(m.summary, email: "ada@example.com", manages: true) }
             #expect(m.server.lock.withLock { m.server.manage.invites.count } == 1)
@@ -436,7 +567,7 @@ extension OnFakeDrive {
             let (own, first) = try await Self.upgraded(m)
             defer { first.done() }
             let group = m.family.groupId
-            #expect(try await FamilyManageTests.quickly { try await first.sync.listNewKeys(m.summary, [own.userId.lowercased()]) } == nil)
+            #expect(try await FamilyManageTests.quickly { try await first.sync.listNewKeys(m.summary, [[own.userId.lowercased()]]) } == nil)
             let made = try await Self.largerKey(m, on: first)
             let phone = try await m.family.phone(m.server, renewed: own)
             defer { phone.done() }
@@ -484,7 +615,7 @@ extension OnFakeDrive {
             let (own, phone) = try await Self.upgraded(m)
             defer { phone.done() }
             let group = m.family.groupId
-            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [own.userId.lowercased()]) } == nil)
+            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [[own.userId.lowercased()]]) } == nil)
             let other = try await m.family.phone(m.server, renewed: own)
             defer { other.done() }
             let made = try await Self.largerKey(m, on: other)
@@ -537,6 +668,9 @@ extension OnFakeDrive {
             let others = (1...5).map { "00000000-0000-4000-8000-00000000000\($0)" }
             let me = "00000000-0000-4000-8000-000000000009"
             #expect(FamilySync.newKeysCalls(others + [me], me: me) == [[me] + others.prefix(4), [others[4]]])
+            // Whoever is owed a folder's key goes with it, however many: a list without one of them lands nowhere.
+            #expect(FamilySync.newKeysCalls(others + [me], owed: [others[4]], me: me) == [[me, others[4]] + others.prefix(3), [others[3]]])
+            #expect(FamilySync.newKeysCalls(others + [me], owed: Set(others), me: me) == [[me] + others])
         }
 
         /*

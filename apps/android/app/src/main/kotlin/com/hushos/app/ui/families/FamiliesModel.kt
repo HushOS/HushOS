@@ -570,7 +570,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         sayCleared(s)
         val landed = did.markedLeft || did.tookKeys || did.removed || did.largerKey || did.rotated > 0
         showAccountsChanged(summary.id, s)
-        if (landed || did.said.isNotEmpty() || summary.id in accountsChanged) dueSettled[summary.id] = now()
+        if (landed || did.refused || did.said.isNotEmpty() || summary.id in accountsChanged) dueSettled[summary.id] = now()
         if (landed) refreshFamily(summary, session = s)
         loadMembers(summary.id, s)
     }

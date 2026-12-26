@@ -297,7 +297,8 @@ extension FamilySync {
         var listed = false
         // The server takes one under the keys this account has now: another device may have upgraded it while this phone was open.
         _ = try await vault.servedIdentityKeys()
-        for _ in 0 ..< 3 {
+        // Room for new keys listed anew where another change got ahead of them.
+        for _ in 0 ..< 5 {
             let answer: InvitationSigned
             do {
                 answer = try ledger.invitationSign(me: try await vault.ownIdentities(), identity: try await vault.currentIdentityEnvelope(),
@@ -308,9 +309,10 @@ extension FamilySync {
             } catch let error as CoreError where !listed {
                 // It counts under the keys their entry names alone, so new ones go on the list before it. Where they are
                 // on it already, another device put them there since this phone's last look.
-                if newKeysDue(groupId, try await api.managersDue(groupId)).contains(userId.lowercased()) {
-                    _ = try await listNewKeys(summary, [userId.lowercased()])
-                    (listed, synced) = (true, false)
+                let due = try await api.managersDue(groupId)
+                if newKeysDue(groupId, due).contains(userId.lowercased()) {
+                    listed = try await listNewKeys(summary, newKeysCalls(groupId, due, only: [userId.lowercased()])) != .again
+                    synced = false
                 } else if synced { throw error }
                 answer = .syncFirst
             }
@@ -1024,21 +1026,23 @@ extension FamilySync {
             async let pinRead = vault.familyPin(groupId)
             async let identitiesRead = fetchIdentities(groupId)
             let (head, due) = try await api.headAndDue(groupId)
-            guard let version = head.version, let revision = head.revision else { return notYet("Something went wrong. Try again in a moment.") }
+            guard let version = head.version, let revision = head.revision, let keyVersion = head.groupKeyVersion else { return notYet("Something went wrong. Try again in a moment.") }
             // A change landed between the sync and the head read: synced again before anything is signed.
-            if version != view.rosterVersion || head.groupKeyVersion ?? view.groupKeyVersion != view.groupKeyVersion { continue }
+            if version != view.rosterVersion || keyVersion != view.groupKeyVersion { continue }
             _ = try await pinRead
             let identities = try await identitiesRead
-            let newKeys = listed || !manages(view) ? [] : newKeysDue(groupId, try GroupDetail.managersDue(due))
+            let newKeys = listed || !manages(view) ? [] : newKeysCalls(groupId, try GroupDetail.managersDue(due))
             if !newKeys.isEmpty {
-                listed = true
                 let stop = try await listNewKeys(summary, newKeys)
                 // What that call came to isn't this one's answer.
                 refusals[groupId] = nil
                 switch stop {
                 case .wiped?: return .wiped
                 case .waiting?: return .waiting
-                case nil: continue
+                case .again?: continue
+                case nil:
+                    listed = true
+                    continue
                 }
             }
             let staged: RosterCall

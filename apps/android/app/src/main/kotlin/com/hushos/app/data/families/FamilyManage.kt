@@ -1195,21 +1195,22 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
         val head = api.group(groupId)
         val headVersion = head.headVersion ?: return Staged.Refused("Couldn’t check ${summary.name}. Try again.", retry = true)
         val revision = head.revision ?: return Staged.Refused("Couldn’t check ${summary.name}. Try again.", retry = true)
-        val headKeyVersion = head.headKeyVersion ?: view.groupKeyVersion.toLong()
+        val headKeyVersion = head.headKeyVersion ?: return Staged.Refused("Couldn’t check ${summary.name}. Try again.", retry = true)
         if (headVersion != view.rosterVersion.toLong() || headKeyVersion != view.groupKeyVersion.toLong()) return@repeat
         val identities = try {
             identitiesRead.get()
         } catch (failed: java.util.concurrent.ExecutionException) {
             throw failed.cause ?: failed
         }
-        val newKeys = if (listed || !manages(view, userId)) emptyList() else newKeysDue(groupId, head.managersDue)
+        val newKeys = if (listed || !manages(view, userId)) emptyList() else newKeysCalls(groupId, head.managersDue)
         if (newKeys.isNotEmpty()) {
-            listed = true
             when (listNewKeys(summary, newKeys)) {
-                Rotated.Wiped -> return Staged.Wiped
-                Rotated.Waiting -> return Staged.Waiting
-                else -> return@repeat
+                ListingStop.WIPED -> return Staged.Wiped
+                ListingStop.WAITING -> return Staged.Waiting
+                ListingStop.AGAIN -> {}
+                null -> listed = true
             }
+            return@repeat
         }
         // The ledger reads this account's contact pins from the settings it was handed last.
         vault.familyPin(groupId)
@@ -1595,7 +1596,9 @@ fun FamilySync.invite(summary: GroupSummary, email: String, manages: Boolean) {
  */
 private fun FamilySync.inviteInTurn(summary: GroupSummary, email: String, roles: List<GroupRole>, invitationId: String, expiresAt: ULong) {
     val groupId = summary.id
-    repeat(2) { round ->
+    var listed = false
+    // Room for new keys listed anew where another change got ahead of them.
+    repeat(5) {
         when (val state = syncRevised(summary).state) {
             is FamilyState.Accepted -> {}
             // Let go of by the sync itself (published to the screens): said, nothing sent.
@@ -1607,8 +1610,10 @@ private fun FamilySync.inviteInTurn(summary: GroupSummary, email: String, roles:
             ledger.invitationSign(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, invitationId, email, roles, expiresAt)
         } catch (refused: CoreException) {
             // It counts under the keys their entry names alone, so new ones go on the list before it.
-            if (round > 0 || userId.lowercase() !in newKeysDue(groupId, api.managersDue(groupId))) throw refused
-            listNewKeys(summary, listOf(userId.lowercase()))
+            if (listed) throw refused
+            val due = api.managersDue(groupId)
+            if (userId.lowercase() !in newKeysDue(groupId, due)) throw refused
+            listed = listNewKeys(summary, newKeysCalls(groupId, due, setOf(userId.lowercase()))) != ListingStop.AGAIN
             return@repeat
         }
         when (val signed = answer) {

@@ -124,7 +124,7 @@ extension FamilySync {
             default: return done
             }
         }
-        if let stop = try await takeNewKeys(summary, newKeysDue(groupId, try await api.managersDue(groupId)), &done) { return stop }
+        if let stop = try await takeNewKeys(summary, newKeysCalls(groupId, try await api.managersDue(groupId)), &done) { return stop }
         for workspaceId in try await api.managersDue(groupId).keyChanges where FamilyRecords.valid(workspaceId.lowercased()) {
             switch try await replaceKeysInTurn(summary, workspaceId: workspaceId.lowercased()) {
             case .landed: done.changed = true
@@ -150,7 +150,13 @@ extension FamilySync {
         // Last: a key change or a list still owed goes first, and whoever waits for Continue holds it.
         guard try await largerKeyDue(view) else { return done }
         let due = try await api.managersDue(groupId)
-        if Self.gone(due).isEmpty, Self.changedKeys(due).isEmpty, due.keyChanges.isEmpty, try await takeLargerKey(view) { done.changed = true }
+        guard Self.gone(due).isEmpty, Self.changedKeys(due).isEmpty, due.keyChanges.isEmpty else { return done }
+        switch try await takeLargerKey(view) {
+        case .landed: done.changed = true
+        // Nobody asked for it, so nothing is said: it only rests like any refusal, never a new key at every check.
+        case .refused: done.refused = true
+        case .waits: break
+        }
         return done
     }
 
@@ -170,25 +176,29 @@ extension FamilySync {
      * account's own seal came with it, whether or not the answer did, and where another manager's came first (`stale`, or a
      * seal of a later key than this list's), the next sync takes theirs and none is due any more.
      */
-    private func takeLargerKey(_ view: FamilyView) async throws -> Bool {
+    private enum LargerKey { case landed, refused, waits }
+
+    private func takeLargerKey(_ view: FamilyView) async throws -> LargerKey {
         let groupId = view.groupId
-        guard try await largerKeyDue(view), try records.outboxList(userId: userId, groupId: groupId).isEmpty else { return false }
+        guard try await largerKeyDue(view), try records.outboxList(userId: userId, groupId: groupId).isEmpty else { return .waits }
         let identities = try await fetchIdentities(groupId)
         let head = try await api.head(groupId)
-        guard let revision = head.revision, head.version == view.rosterVersion else { return false }
+        guard let revision = head.revision, head.version == view.rosterVersion, head.groupKeyVersion == view.groupKeyVersion else { return .waits }
         switch try await openGroupKey(groupId, identities: identities) {
         case .opened: break
         case .later:
             await syncInTurn(groupId)
-            return false
-        case .refused: return false
+            return .waits
+        case .refused: return .waits
         }
+        // The settings as they are now, as before every call: the sync's may be the copy of a moment ago.
+        _ = try await vault.familyPin(groupId)
         guard let body = try ledger.largerKeyBody(me: try await vault.ownIdentities(), identity: try await vault.currentIdentityEnvelope(),
-                                                  groupId: groupId, expectedRevision: revision, kems: Self.kems(identities)) else { return false }
+                                                  groupId: groupId, expectedRevision: revision, kems: Self.kems(identities)) else { return .waits }
         let answer = try await api.postSuccession(groupId, body: body)
         if answer.status == 404, answer.code == "not-member" { throw GroupsAPIError(status: 404, code: "not-member", message: ManageWords.call(answer, family: familyName(groupId))) }
         await syncInTurn(groupId)
-        return (200 ..< 300).contains(answer.status)
+        return (200 ..< 300).contains(answer.status) ? .landed : answer.status == 0 ? .waits : .refused
     }
 
     /*
@@ -247,12 +257,12 @@ extension FamilySync {
     }
 
     /*
-     * The new keys of whoever is `due` (route 7, the web's foldIn), each taken only where the member's own signed link leads
+     * Members' new keys (route 7, the web's foldIn), those of each of `calls` in one, each taken only where the member's own signed link leads
      * from the keys the member list names; the same call has the family's key for the managers among them. One that didn't
      * land ends them. What the due work stops at, else nil. `check` hears each call before it is kept.
      */
-    func takeNewKeys(_ summary: GroupSummary, _ due: [String], _ done: inout DueDone, check: ((StagedCall) throws -> Void)? = nil) async throws -> DueDone? {
-        for some in Self.newKeysCalls(due, me: userId.lowercased()) {
+    func takeNewKeys(_ summary: GroupSummary, _ calls: [[String]], _ done: inout DueDone, check: ((StagedCall) throws -> Void)? = nil) async throws -> DueDone? {
+        for some in calls {
             switch try await takeNewKeys(summary, of: some, check: check) {
             case .landed: done.changed = true
             case .unlinked, .unchanged: continue
@@ -300,22 +310,26 @@ extension FamilySync {
         }
     }
 
-    enum ListingStop { case waiting, wiped }
+    /* `again`: the list there is by now, or whose keys can go on it, is another one than the calls were made for. */
+    enum ListingStop { case waiting, wiped, again }
 
     /*
-     * The new keys of `due` on the list before another change goes over it, in its turn (the web's listNewKeys): a folder's
+     * The new keys of `calls` on the list before another change goes over it, in its turn (the web's listNewKeys): a folder's
      * key and the family's are sealed to the keys an entry names, and this account signs with those. Whoever no signed link
-     * reaches stays as they are, and a call that doesn't land leaves the change to fail or go through over the list there is;
-     * one kept unanswered holds it.
+     * reaches stays as they are, and a refused call leaves the change to fail or go through over the list there is; one kept
+     * unanswered holds it, and one another change got ahead of is worked out anew.
      */
-    func listNewKeys(_ summary: GroupSummary, _ due: [String]) async throws -> ListingStop? {
-        for some in Self.newKeysCalls(due, me: userId.lowercased()) {
+    func listNewKeys(_ summary: GroupSummary, _ calls: [[String]]) async throws -> ListingStop? {
+        for some in calls {
             switch try await takeNewKeys(summary, of: some) {
-            case .landed, .unlinked, .unchanged: continue
+            case .landed, .unchanged: continue
+            // Without those no link leads to, whom the next look leaves out.
+            case .unlinked: return .again
             case .waiting: return .waiting
             case .wiped: return .wiped
             // A leaving the call met, finished in its place, may be the one kept.
-            case .overtaken, .refused: return try records.outboxList(userId: userId, groupId: summary.id).isEmpty ? nil : .waiting
+            case .overtaken: return try records.outboxList(userId: userId, groupId: summary.id).isEmpty ? .again : .waiting
+            case .refused: return try records.outboxList(userId: userId, groupId: summary.id).isEmpty ? nil : .waiting
             }
         }
         return nil
@@ -324,10 +338,30 @@ extension FamilySync {
     /* The most people whose new keys one call takes: each is owed every folder's key in it (256 grants a call, 50 folders at most), as on the web. */
     private static let newKeysPerCall = 5
 
-    /* Whose new keys each call takes: this account's own in the first, since a later one is signed with the keys that one names. */
-    static func newKeysCalls(_ due: [String], me: String) -> [[String]] {
-        let ordered = due.filter { $0 == me } + due.filter { $0 != me }
-        return stride(from: 0, to: ordered.count, by: newKeysPerCall).map { Array(ordered[$0..<min($0 + newKeysPerCall, ordered.count)]) }
+    /*
+     * Whose new keys each call takes: this account's own in the first, since a later one is signed with the keys that one
+     * names, and with it whoever is `owed` a folder's key. The server takes no member list while one is owed to somebody the
+     * call has none for, and it can be sealed to the listed keys alone.
+     */
+    static func newKeysCalls(_ due: [String], owed: Set<String> = [], me: String) -> [[String]] {
+        let first = due.filter { $0 == me } + due.filter { $0 != me && owed.contains($0) }
+        let ordered = first + due.filter { $0 != me && !owed.contains($0) }
+        guard !ordered.isEmpty else { return [] }
+        let head = min(max(newKeysPerCall, first.count), ordered.count)
+        return [Array(ordered[..<head])]
+            + stride(from: head, to: ordered.count, by: newKeysPerCall).map { Array(ordered[$0..<min($0 + newKeysPerCall, ordered.count)]) }
+    }
+
+    /*
+     * The calls that take the new keys route 3 names, or `only` those of some and of whoever has to go with them. None while
+     * a folder's key is owed to somebody whose new keys can't be taken here (Continue, or a removal, comes first): the server
+     * would take none of them.
+     */
+    func newKeysCalls(_ groupId: String, _ due: GroupDetail.Due, only: Set<String>? = nil) -> [[String]] {
+        let taken = newKeysDue(groupId, due)
+        let owed = Set((due.grants ?? []).map { $0.userId.lowercased() })
+        guard owed.intersection(Self.changedKeys(due)).isSubset(of: taken) else { return [] }
+        return Self.newKeysCalls(taken.filter { only?.contains($0) ?? true || owed.contains($0) }, owed: owed, me: userId.lowercased())
     }
 
     /*

@@ -217,6 +217,8 @@ class FamilyFixture(val server: FakeDrive) {
     @Volatile var dueMarkLeft: List<String> = emptyList()
     /* Route 3's `due.grants`: (workspace id, user id) of members owed a folder's current key. */
     @Volatile var dueGrants: List<Pair<String, String>> = emptyList()
+    /* Whether a member list is refused while a folder's key is owed to somebody it has none for, as the server does. */
+    @Volatile var asksGrants = false
     @Volatile var dueRotations: List<String> = emptyList()
     /* Route 3's `due.foldIn`: members whose keys aren't the ones the member list names. */
     @Volatile var dueFoldIn: List<String> = emptyList()
@@ -581,6 +583,13 @@ class FamilyFixture(val server: FakeDrive) {
         val succession = body.optJSONObject("succession")?.let(::signedOf)
         val after = runCatching { creatorChain(chain + next, successions.toList() + listOfNotNull(succession)) }.getOrNull()
             ?: return 400 to JSONObject().put("code", "invalid").put("message", "The change was refused.").put("data", JSONObject().put("reason", "roster-chain"))
+        if (asksGrants) {
+            val given = body.optJSONArray("grants")?.let { list -> (0 until list.length()).map { list.getJSONObject(it).getString("granteeUserId").lowercase() } }.orEmpty()
+            val owed = dueGrants.filter { it.second.lowercase() !in given }
+            if (owed.isNotEmpty()) return 409 to JSONObject().put("code", "grants-due").put("message", "Some members are still missing grants.").put("data",
+                JSONObject().put("missing", JSONArray(owed.map { (workspace, user) -> JSONObject().put("workspaceId", workspace).put("userId", user) })))
+            dueGrants = emptyList()
+        }
         chain = chain + next
         succession?.let(successions::add)
         keepSeal(body)

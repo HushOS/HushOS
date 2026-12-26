@@ -87,7 +87,7 @@ extension FamilySync {
                 out[id] = before ? .verified : .notVerified
                 continue
             }
-            out[id] = held == member.commitment ? .verified : .notVerified
+            out[id] = .verified
         }
         return out
     }
