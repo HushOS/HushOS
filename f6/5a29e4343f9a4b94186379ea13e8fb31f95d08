@@ -1,0 +1,31 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/BackupDesk.kt
+  s_4677cab5ae2f49::t_5314da75b25706 43-44,87-88
+apps/android/app/src/main/kotlin/com/hushos/app/ui/photos/BackupPages.kt
+  s_4677cab5ae2f49::t_16640c8647df35 101,107-108,112,114-115,124-125,129,156-159,165-169,171-172,179-180,332,334,400,410
+apps/android/app/src/main/kotlin/com/hushos/app/ui/photos/BackupScreens.kt
+  s_4677cab5ae2f49::t_e1274706d39607 110,260
+apps/android/app/src/main/kotlin/com/hushos/app/ui/photos/BackupState.kt
+  s_4677cab5ae2f49::t_2a5ff1019a82e1 12-13,138,164-165,181,185,190-203,207-208
+apps/ios/App/Photos/BackupPages.swift
+  s_4677cab5ae2f49::t_ebcba63872bf97 51,70-74,109-116,122-123,201-202,370
+apps/ios/App/Photos/BackupState.swift
+  s_4677cab5ae2f49::t_613c446ba455eb 170,226-227,242,246,252-258,260-272,274,278-279
+apps/ios/App/Photos/BackupViews.swift
+  s_4677cab5ae2f49::t_a2c3750d1cdc87 68,255-256,284
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f65a29e4343f9a4b94186379ea13e8fb31f95d08",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
