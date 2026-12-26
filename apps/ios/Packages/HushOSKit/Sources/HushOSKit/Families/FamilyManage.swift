@@ -97,7 +97,9 @@ public enum ManageWords {
     /* The core's refusal of a signature with keys the member list doesn't name (STALE_ENTRY), never said as it is. */
     static let staleEntry = "Your entry on the family’s member list is not your current keys. Fold in your new keys first."
     static let unchanged = "That doesn’t change their roles."
-    /* The same for members' new keys: the list names everyone's already. */
+    /* The core's refusal to seal to keys other than the ones an entry names (NOT_LISTED). */
+    static let notListed = "This person’s keys are not the ones on the group’s member list."
+    /* As `unchanged`, for members' new keys: the list names everyone's already. */
     static let keysUnchanged = "Everyone’s keys are up to date."
     /* A member whose pin is missing, or isn't of the keys HushOS serves (NOT_CHECKED, NOT_THE_PINNED_KEYS). */
     static let pinRefused = ["Check their words first.", "These are not the keys whose words were checked."]
@@ -1061,6 +1063,10 @@ extension FamilySync {
                     continue
                 }
             }
+            // Continue waits for somebody: whoever else started over since is found here, for it takes in all of them or nobody.
+            if !listsKeys, owing != nil, !accountsChanged(groupId).isEmpty {
+                keepForContinue(groupId, view, try unlinkedMembers(groupId, view, identities))
+            }
             if !listsKeys, let owing, case let asked = heldUpBy(groupId, owing), !asked.isEmpty {
                 let words = try await changedWords(groupId, asked)
                 refusals[groupId] = .continueFirst
@@ -1074,6 +1080,14 @@ extension FamilySync {
             } catch let error as CoreError {
                 switch FamilyWords.message(of: error) {
                 case ManageWords.unchanged, ManageWords.keysUnchanged: return .unchanged
+                // It seals to somebody whose new keys the list doesn't name, and can't before Continue, or their removal.
+                case ManageWords.notListed where owing != nil:
+                    let changed = Set(Self.changedKeys(owing))
+                    guard try removing(groupId).isDisjoint(with: changed) else { return .waiting }
+                    let asked = accountsChanged(groupId).intersection(changed).sorted()
+                    guard !asked.isEmpty else { return .refused(FamilyWords.error(error)) }
+                    refusals[groupId] = .continueFirst
+                    return .refused(try await changedWords(groupId, asked))
                 default: return .refused(FamilyWords.error(error))
                 }
             }

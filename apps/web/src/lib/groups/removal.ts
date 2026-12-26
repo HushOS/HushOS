@@ -35,6 +35,7 @@ import {
     ContinueFirst,
     FOLD_IN_PER_CALL,
     tooManyKeys,
+    unlinkedMembers,
     writersFor,
     foldInCalls,
     owedKeys,
@@ -45,6 +46,7 @@ import {
     renewHold,
     noneBeingRemoved,
     resealFolded,
+    sessionOver,
     stageChange,
     takingKeys,
     type FoldInMember,
@@ -152,14 +154,24 @@ const continueFirst = (removal: KeptRemoval): RemovalOutcome => ({
     code: 'continue',
     message: continueWords(removal),
 });
-/* The same, where this step found whose keys no link leads to: offered on the page as well. */
-function offerContinue(
+/*
+ * The same, where this step found whose keys no link leads to: offered on the page as well. `view`: where
+ * it looked at some alone, everybody else's are looked at too, since Continue takes in all or none.
+ */
+async function offerContinue(
     ctx: GroupContext,
     groupId: string,
     removal: KeptRemoval,
     userIds: readonly string[],
+    view?: GroupView,
 ) {
-    ctx.waitsForContinue?.(groupId, userIds);
+    const all = async () =>
+        view ? unlinkedMembers(ctx, groupId, view, await fetchIdentities(ctx, groupId)) : [];
+    const others = await all().catch((error): string[] => {
+        if (sessionOver(error)) throw error;
+        return [];
+    });
+    ctx.waitsForContinue?.(groupId, [...new Set([...userIds, ...others])]);
     return continueFirst(removal);
 }
 
@@ -614,13 +626,13 @@ async function removeInTurn(
                 !member?.identity ||
                 !(await foldInEntry(entry, member.identity, member.links, 1)).needsCheck;
             if (linked) return { status: 'failed', message: TRY_AGAIN };
-            return offerContinue(ctx, groupId, turn.removal, [userId]);
+            return offerContinue(ctx, groupId, turn.removal, [userId], synced.view);
         }
         if (renewed.includes(ctx.userId)) {
             // With whoever has to go with them (foldInCalls).
             const mine = await foldInSome(ctx, groupId, first, stage);
             if (mine.needsCheck.length > 0) {
-                return offerContinue(ctx, groupId, turn.removal, mine.needsCheck);
+                return offerContinue(ctx, groupId, turn.removal, mine.needsCheck, synced.view);
             }
             if (!mine.staged || mine.staged.status === 'nothing') return later;
             const stopped = await failure(mine.staged, turn, changed);
@@ -981,10 +993,6 @@ export async function repairPreviousRoots(
     }
     return repaired;
 }
-
-/* Signed out, or not in the family any more: never an answer about one step alone. */
-const sessionOver = (error: unknown) =>
-    error instanceof GroupApiError && (error.status === 401 || error.code === 'not-member');
 
 export type DueReport = {
     /* Members whose words need comparing again before their new keys are taken. */

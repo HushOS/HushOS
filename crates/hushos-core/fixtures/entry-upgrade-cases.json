@@ -1,0 +1,542 @@
+{
+    "about": "A member list's entry and a contact's pin around the member's upgrade (docs/identity-v3-design.md 3). `entry` and `pin` name identities of web-identity-v3.json, `links` its links, each upgrade served with what `second` left out. `set` changes the document by path; null takes the field out, a value that starts with = is copied from that path. `expected`: what was read of the replaced keys (`from`), whether the entry is the one from before the upgrade the pin holds, and from after it; null where the links are refused. Stated by hand.",
+    "cases": [
+        {
+            "name": "the entry names the replaced keys, the pin the upgraded ones",
+            "entry": "second",
+            "pin": "third",
+            "links": ["upgrade"],
+            "expected": {
+                "from": true,
+                "before": true,
+                "after": false
+            }
+        },
+        {
+            "name": "the entry names the upgraded keys, the pin the replaced ones",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": true
+            }
+        },
+        {
+            "name": "both name the replaced keys",
+            "entry": "second",
+            "pin": "second",
+            "links": ["upgrade"],
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "both name the upgraded keys",
+            "entry": "third",
+            "pin": "third",
+            "links": ["upgrade"],
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "keys replaced, not upgraded",
+            "entry": "fourth",
+            "pin": "third",
+            "links": ["replacement"],
+            "expected": {
+                "from": false,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "a succession before the upgrade",
+            "entry": "third",
+            "pin": "second",
+            "links": ["succession", "upgrade"],
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": true
+            }
+        },
+        {
+            "name": "the same upgrade, signed again",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgradeAgain"],
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": true
+            }
+        },
+        {
+            "name": "somebody else's upgrade",
+            "entry": "third",
+            "pin": "second",
+            "links": ["strangerUpgrade"],
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "somebody else's signature",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/links/0/signature": "=/links/strangerUpgrade/signature"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "no links",
+            "entry": "third",
+            "pin": "second",
+            "links": [],
+            "expected": {
+                "from": false,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "another member's entry",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/entry/userId": "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "nothing said of what was replaced, the entry behind",
+            "entry": "second",
+            "pin": "third",
+            "links": ["upgrade"],
+            "set": {
+                "/links/0/replaced": null
+            },
+            "expected": {
+                "from": false,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "nothing said of what was replaced, the pin behind",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/links/0/replaced": null
+            },
+            "expected": {
+                "from": false,
+                "before": false,
+                "after": true
+            }
+        },
+        {
+            "name": "half said of what was replaced",
+            "entry": "second",
+            "pin": "third",
+            "links": ["upgrade"],
+            "set": {
+                "/links/0/replaced/keysSignature": null
+            },
+            "expected": {
+                "from": false,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "another ML-KEM key said to be the replaced one",
+            "entry": "second",
+            "pin": "third",
+            "links": ["upgrade"],
+            "set": {
+                "/links/0/replaced/kemPublicKey": "=/identities/first/kemPublicKey"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "another statement said to be of the replaced keys",
+            "entry": "second",
+            "pin": "third",
+            "links": ["upgrade"],
+            "set": {
+                "/links/0/replaced/keysSignature": "=/identities/first/keysSignature"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the entry's keyVersion is another, the entry behind",
+            "entry": "second",
+            "pin": "third",
+            "links": ["upgrade"],
+            "set": {
+                "/entry/keyVersion": 7
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the entry's keyVersion is another, the pin behind",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/entry/keyVersion": 7
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the entry's encryptionPublicKey is another, the entry behind",
+            "entry": "second",
+            "pin": "third",
+            "links": ["upgrade"],
+            "set": {
+                "/entry/encryptionPublicKey": "=/identities/fourth/encryptionPublicKey"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the entry's encryptionPublicKey is another, the pin behind",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/entry/encryptionPublicKey": "=/identities/fourth/encryptionPublicKey"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the entry's signingPublicKey is another, the entry behind",
+            "entry": "second",
+            "pin": "third",
+            "links": ["upgrade"],
+            "set": {
+                "/entry/signingPublicKey": "=/identities/fourth/signingPublicKey"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the entry's signingPublicKey is another, the pin behind",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/entry/signingPublicKey": "=/identities/fourth/signingPublicKey"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the entry's mlDsaPublicKeyDigest is another, the entry behind",
+            "entry": "second",
+            "pin": "third",
+            "links": ["upgrade"],
+            "set": {
+                "/entry/mlDsaPublicKeyDigest": "=/entries/fourth/mlDsaPublicKeyDigest"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the entry's mlDsaPublicKeyDigest is another, the pin behind",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/entry/mlDsaPublicKeyDigest": "=/entries/fourth/mlDsaPublicKeyDigest"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the entry's kemPublicKeyDigest is another, the entry behind",
+            "entry": "second",
+            "pin": "third",
+            "links": ["upgrade"],
+            "set": {
+                "/entry/kemPublicKeyDigest": "=/entries/fourth/kemPublicKeyDigest"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the entry's kemPublicKeyDigest is another, the pin behind",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/entry/kemPublicKeyDigest": "=/entries/fourth/kemPublicKeyDigest"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the pin's encryptionPublicKey is another, the entry behind",
+            "entry": "second",
+            "pin": "third",
+            "links": ["upgrade"],
+            "set": {
+                "/pin/encryptionPublicKey": "=/identities/fourth/encryptionPublicKey"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the pin's encryptionPublicKey is another, the pin behind",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/pin/encryptionPublicKey": "=/identities/fourth/encryptionPublicKey"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the pin's signingPublicKey is another, the entry behind",
+            "entry": "second",
+            "pin": "third",
+            "links": ["upgrade"],
+            "set": {
+                "/pin/signingPublicKey": "=/identities/fourth/signingPublicKey"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the pin's signingPublicKey is another, the pin behind",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/pin/signingPublicKey": "=/identities/fourth/signingPublicKey"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the pin's mlDsaPublicKeyHash is another, the entry behind",
+            "entry": "second",
+            "pin": "third",
+            "links": ["upgrade"],
+            "set": {
+                "/pin/mlDsaPublicKeyHash": "=/pins/fourth/mlDsaPublicKeyHash"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the pin's mlDsaPublicKeyHash is another, the pin behind",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/pin/mlDsaPublicKeyHash": "=/pins/fourth/mlDsaPublicKeyHash"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the pin's mlDsaPublicKeyHash is missing, the entry behind",
+            "entry": "second",
+            "pin": "third",
+            "links": ["upgrade"],
+            "set": {
+                "/pin/mlDsaPublicKeyHash": null
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the pin's mlDsaPublicKeyHash is missing, the pin behind",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/pin/mlDsaPublicKeyHash": null
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the pin's kemPublicKeyHash is another, the entry behind",
+            "entry": "second",
+            "pin": "third",
+            "links": ["upgrade"],
+            "set": {
+                "/pin/kemPublicKeyHash": "=/pins/fourth/kemPublicKeyHash"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": false
+            }
+        },
+        {
+            "name": "the pin's kemPublicKeyHash is another, the pin behind",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/pin/kemPublicKeyHash": "=/pins/fourth/kemPublicKeyHash"
+            },
+            "expected": {
+                "from": true,
+                "before": false,
+                "after": true
+            }
+        },
+        {
+            "name": "a link with a field missing",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/links/0/newKemPublicKey": null
+            },
+            "expected": null
+        },
+        {
+            "name": "a link with an unknown kind",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/links/0/kind": "other"
+            },
+            "expected": null
+        },
+        {
+            "name": "a link with no kind",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/links/0/kind": null
+            },
+            "expected": null
+        },
+        {
+            "name": "a link with a version that isn't a whole number",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/links/0/newKeyVersion": 2.5
+            },
+            "expected": null
+        },
+        {
+            "name": "a link with a version too large for the web",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade"],
+            "set": {
+                "/links/0/newKeyVersion": 9007199254740992
+            },
+            "expected": null
+        },
+        {
+            "name": "a link that can't be read beside a good one",
+            "entry": "third",
+            "pin": "second",
+            "links": ["upgrade", "succession"],
+            "set": {
+                "/links/1/signature": null
+            },
+            "expected": null
+        }
+    ]
+}

@@ -182,6 +182,68 @@ describe('members who upgraded', () => {
             expect(new Set(offered.flat())).toEqual(new Set([f.mallory.userId]));
         });
 
+        test('is told with everybody else no link leads to, owed a key or not, whom Continue takes in with them', async () => {
+            const f = await family();
+            const device = await deviceOf(f.alice, [f.carol]);
+            await f.admit(f.carol, [], device);
+            await manages(f, f.bob);
+            await manages(f, f.mallory);
+            await f.mallory.startOver();
+            await f.carol.startOver();
+            await owes(f.mallory);
+            const offered: string[][] = [];
+            const ctx = {
+                ...device.ctx,
+                waitsForContinue: (_: string, ids: readonly string[]) =>
+                    void offered.push([...ids]),
+            };
+            const both = new Set([f.mallory.userId, f.carol.userId]);
+            const change = { kind: 'policies', policies: { sharing: 'managers' } } as const;
+            await expect(stageChange(ctx, f.groupId, change)).rejects.toThrow('Press Continue');
+            expect(new Set(offered.flat())).toEqual(both);
+            offered.length = 0;
+            await f.alice.upgradeKeys(device);
+            const invited = signedInvitation(ctx, f.groupId, f.dave.email, ['members']);
+            await expect(invited).rejects.toThrow('Press Continue');
+            expect(new Set(offered.flat())).toEqual(both);
+            offered.length = 0;
+            // The step before a removal that takes the role first, of somebody else or of one of them.
+            for (const who of [f.bob, f.mallory]) {
+                const { view } = await synced(device, f.groupId);
+                const gone = await removeMember(ctx, f.groupId, {
+                    confirmed: activeEntry(view, who.userId)!,
+                    family: 'L',
+                    demoteFirst: true,
+                });
+                expect(gone).toMatchObject({ status: 'failed', code: 'continue' });
+                expect(new Set(offered.flat())).toEqual(both);
+                offered.length = 0;
+            }
+            expect((await loadOutbox(device.ctx, f.groupId)).entries).toEqual([]);
+        });
+
+        test('is offered Continue where they started over only once the list of new keys is made', async () => {
+            const f = await family();
+            const device = await deviceOf(f.alice, []);
+            await manages(f, f.mallory);
+            await f.mallory.upgradeKeys(f.m);
+            await owes(f.mallory);
+            await f.alice.upgradeKeys(device);
+            const waitsForContinue = vi.fn();
+            const api = Object.create(device.ctx.api) as typeof device.ctx.api;
+            let reads = 0;
+            api.identities = async (...asked) => {
+                // The change’s own reads have the link to their new keys, the one its list is made from doesn’t.
+                if (++reads === 4) await f.mallory.startOver();
+                return device.ctx.api.identities(...asked);
+            };
+            const change = { kind: 'policies', policies: { sharing: 'managers' } } as const;
+            await expect(
+                stageChange({ ...device.ctx, api, waitsForContinue }, f.groupId, change),
+            ).rejects.toThrow('Press Continue');
+            expect(waitsForContinue).toHaveBeenCalledWith(f.groupId, [f.mallory.userId]);
+        });
+
         test('ends the removal of that very person with words, and goes on the list after it', async () => {
             const f = await family();
             await manages(f, f.bob);
@@ -200,6 +262,30 @@ describe('members who upgraded', () => {
             await due(f.a, f.groupId);
             expect(await entry(f.a, f, f.bob)).toMatchObject({ keyVersion: 2 });
             expect((await remove()).status).toBe('removed');
+        });
+
+        test('ends it as no longer in the family where the server says so while it looks for whom Continue takes in', async () => {
+            const f = await family();
+            await manages(f, f.bob);
+            await f.bob.startOver();
+            await owes(f.bob);
+            const api = Object.create(f.a.ctx.api) as typeof f.a.ctx.api;
+            let reads = 0;
+            let last = Infinity;
+            api.identities = async (...asked) => {
+                if (++reads === last) throw new GroupApiError('No.', 404, 'not-member', null);
+                return f.a.ctx.api.identities(...asked);
+            };
+            const remove = async () =>
+                removeMember({ ...f.a.ctx, api }, f.groupId, {
+                    confirmed: activeEntry((await synced(f.a, f.groupId)).view, f.bob.userId)!,
+                    family: 'L',
+                    demoteFirst: true,
+                });
+            expect(await remove()).toMatchObject({ status: 'failed', code: 'continue' });
+            // The same once more, its last read answered so.
+            [last, reads] = [reads, 0];
+            expect(await remove()).toEqual({ status: 'wiped' });
         });
 
         test('ends it with Continue’s words where no link leads to their keys', async () => {
@@ -418,6 +504,50 @@ describe('members who upgraded', () => {
         expect(await sharing(f.a, f, 'managers')).toMatchObject(landed);
         expect(await entry(f.a, f, f.alice)).toMatchObject({ keyVersion: 2 });
     });
+
+    test('a new folder, sealed to everybody, waits for Continue where no link leads to somebody’s keys', async () => {
+        for (const owed of [true, false]) {
+            const f = await family();
+            await f.mallory.startOver();
+            if (owed) await dropGrants(f.mallory.userId);
+            const waitsForContinue = vi.fn();
+            const folder = { kind: 'area', name: 'New' } as const;
+            await expect(
+                stageChange({ ...f.a.ctx, waitsForContinue }, f.groupId, folder),
+            ).rejects.toThrow('Press Continue');
+            expect(waitsForContinue).toHaveBeenCalledWith(f.groupId, [f.mallory.userId]);
+            expect((await loadOutbox(f.a.ctx, f.groupId)).entries).toEqual([]);
+        }
+    });
+
+    test('a new folder waits for the removal of somebody with new keys', async () => {
+        const f = await family();
+        await f.bob.upgradeKeys(f.b);
+        const { view } = await synced(f.a, f.groupId);
+        const removal = removalOf(f.bob, activeEntry(view, f.bob.userId)!);
+        await keepRemoval(f.a.ctx, f.groupId, removal);
+        const folder = { kind: 'area', name: 'New' } as const;
+        await expect(stageChange(f.a.ctx, f.groupId, folder)).rejects.toThrow('isn’t finished');
+    });
+
+    test('an invitation leaves nobody without a folder’s key, where one call can’t bring them all', async () => {
+        const f = await family();
+        const more = [f.carol, f.dave, await person()];
+        const device = await deviceOf(f.alice, more);
+        for (const who of more) await f.admit(who, [], device);
+        for (let at = 1; at < 43; at++)
+            expect(
+                await stageChange(device.ctx, f.groupId, { kind: 'area', name: `F${at}` }),
+            ).toMatchObject(landed);
+        for (const who of [f.alice, f.bob, f.mallory, ...more]) {
+            await who.upgradeKeys(who === f.alice ? device : await deviceOf(who, []));
+            if (who !== f.alice) await dropGrants(who.userId);
+        }
+        await signedInvitation(device.ctx, f.groupId, 'new@example.com', []);
+        expect(await groups.getGroup(f.alice.userId, f.groupId)).toMatchObject({
+            due: { foldIn: [], grants: [] },
+        });
+    }, 240_000);
 
     test('an invitation by somebody who no longer manages the family is refused as that', async () => {
         const f = await family();

@@ -15,7 +15,12 @@ import {
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useDrive } from '@/components/drive/drive-shell';
 import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
-import { CheckingLine, ForkAlert, NoticeList } from '@/components/families/family-alerts';
+import {
+    CheckingLine,
+    ForkAlert,
+    NoticeList,
+    useFamilyNotices,
+} from '@/components/families/family-alerts';
 import { FamilyPlan, FamilyStorage, useFamilyPlanGate } from '@/components/families/family-billing';
 import { CarriedShares, FamilySharing } from '@/components/families/family-sharing';
 import { KEY_CHANGE_POLL_MS } from '@/components/families/family-space';
@@ -70,22 +75,6 @@ import type { GroupSummary } from '@/lib/groups/api';
 import type { GroupNotice } from '@/lib/groups/context';
 import { errorCopy, leftDueCopy, leftWho } from '@/lib/groups/copy';
 import { authError } from '@/lib/platform/form';
-
-/*
- * The app-wide pass's notices with this page's own. Each reports separate events (whichever
- * runs first deletes the unreadable rows it counts, so two "changes lost" are four changes),
- * except a reset of the family's saved check: both may meet the same unreadable record if they
- * run at once, and it is one fact about the family, so it is said once.
- */
-export function withPageNotices(notices: readonly GroupNotice[]) {
-    const reset = new Set<string>();
-    return notices.filter((notice) => {
-        if (notice.kind !== 'record-reset') return true;
-        if (reset.has(notice.groupId)) return false;
-        reset.add(notice.groupId);
-        return true;
-    });
-}
 
 /* The organizer's first name when it is someone else: who the hard warning says to tell. */
 function organizerOf(
@@ -162,6 +151,7 @@ export function FamilyPage({
         ...foreignListingsQueryOptions(userId, groupId, pass.dataUpdatedAt),
         enabled: sync.data?.result.status === 'accepted' && pass.data !== undefined,
     });
+    const notices = useFamilyNotices(groupId, [appNotices, sync.data?.notices, foreign.data]);
     // Who is in it is asked again once its member list has moved past the answer held here: another
     // manager let someone in or removed them while this page stayed open.
     const listed = detail.data?.head.version;
@@ -421,22 +411,16 @@ export function FamilyPage({
                             manager={manager}
                         />
                     )}
-                    {(sync.data || appNotices.length > 0) && (
-                        <NoticeList
-                            notices={withPageNotices([
-                                ...appNotices,
-                                ...(sync.data?.notices ?? []),
-                                ...(foreign.data ?? []),
-                            ])}
-                            nameOf={(id) =>
-                                id === groupId ? family : families.find((at) => at.id === id)?.name
-                            }
-                            personOf={(id) => {
-                                const waiting = pending.data?.find((at) => at.userId === id);
-                                return waiting ? firstName(waiting.name) : names[id];
-                            }}
-                        />
-                    )}
+                    <NoticeList
+                        notices={notices}
+                        nameOf={(id) =>
+                            id === groupId ? family : families.find((at) => at.id === id)?.name
+                        }
+                        personOf={(id) => {
+                            const waiting = pending.data?.find((at) => at.userId === id);
+                            return waiting ? firstName(waiting.name) : names[id];
+                        }}
+                    />
                 </div>
                 {/* The sidebar's count, said as it changes: a status, so it never cuts into what is being read. */}
                 <output className="sr-only mt-0!" data-family-waiting-notice>

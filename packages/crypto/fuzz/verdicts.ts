@@ -69,7 +69,9 @@ import {
     unpackPhotoIndex,
     type PhotoTable,
 } from '../src/drive/photo-index';
-import { checkGroupPin, pinVerified, type GroupPin } from '../src/trust/pins';
+import { checkGroupPin, keyCommitment, pinVerified, type GroupPin } from '../src/trust/pins';
+import { readableLinks } from '../src/account/identity-links';
+import { entryAfterUpgrade, entryBeforeUpgrade, upgradedFrom } from '../src/groups/entry-upgrade';
 import { judgeKept, keptRef, type KeptInput } from '../src/drive/kept';
 import { judgeLook, type LookInput } from '../src/drive/look';
 import {
@@ -1080,9 +1082,48 @@ async function areaGrant(data: Uint8Array) {
     );
 }
 
+/*
+ * A member's entry and a contact's pin around the member's own upgrade: what is read of the replaced keys,
+ * and whether the entry is the one from before the upgrade the pin holds, or from after it. Refused where a
+ * link can't be read (readableLinks, the core's identity_links_read), and then the web makes nothing of them.
+ */
+async function entryUpgradeKind(value: Doc): Promise<Verdict | undefined> {
+    const { entry, pin, links } = value;
+    if (!isObject(entry) || !isObject(pin) || !Array.isArray(links)) return undefined;
+    const member = all({
+        userId: text(entry, 'userId'),
+        keyVersion: number(entry, 'keyVersion'),
+        encryptionPublicKey: text(entry, 'encryptionPublicKey'),
+        signingPublicKey: text(entry, 'signingPublicKey'),
+        mlDsaPublicKeyDigest: text(entry, 'mlDsaPublicKeyDigest'),
+        kemPublicKeyDigest: text(entry, 'kemPublicKeyDigest'),
+    });
+    const keys = all({
+        encryptionPublicKey: text(pin, 'encryptionPublicKey'),
+        signingPublicKey: text(pin, 'signingPublicKey'),
+    });
+    const mlDsaPublicKeyHash = optionalText(pin, 'mlDsaPublicKeyHash');
+    const kemPublicKeyHash = optionalText(pin, 'kemPublicKeyHash');
+    if (!member || !keys || mlDsaPublicKeyHash === undefined || kemPublicKeyHash === undefined)
+        return undefined;
+    const listed = { ...member, status: 'active' as const, roles: [], sinceVersion: 1 };
+    const pinned = { ...keys, mlDsaPublicKeyHash, kemPublicKeyHash, fingerprint: '' };
+    const from = upgradedFrom(links);
+    const before = await entryBeforeUpgrade(listed, await keyCommitment(pinned), links);
+    const after = await entryAfterUpgrade(listed, pinned, links);
+    invariant(!(before && after), 'an entry from before the upgrade and from after it');
+    if (!readableLinks(links)) {
+        invariant(!from && !before && !after, 'something made of links that can’t be read');
+        return refused;
+    }
+    return ok({ from: from && [from.kemPublicKey, from.keysSignature], before, after });
+}
+
 async function pins(value: Doc): Promise<Verdict | undefined> {
     const kind = text(value, 'kind');
     switch (kind) {
+        case 'entry_upgrade':
+            return entryUpgradeKind(value);
         case 'pin': {
             const mlDsaPublicKeyHash = optionalText(value, 'mlDsaPublicKeyHash');
             const kemPublicKeyHash = optionalText(value, 'kemPublicKeyHash');

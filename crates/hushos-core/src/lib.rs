@@ -219,6 +219,25 @@ pub mod fuzzing {
         )
     }
 
+    /// A member's entry and a contact's pin around the member's upgrade, by their links as the
+    /// server's reply has them: what the reply says of the replaced keys (`upgraded_from_read`), and
+    /// the verdicts of `entry_before_upgrade` and `entry_after_upgrade`. An error where the links are
+    /// refused.
+    pub fn entry_upgrade(
+        entry: &crate::RosterMember,
+        pin: &crate::PinKeys,
+        links: &str,
+    ) -> crate::CoreResult<(Option<crate::UpgradedFrom>, bool, bool)> {
+        use crate::groups::roster_calls::larger_key::{entry_from_after, entry_from_before};
+        let read = crate::identity_links_read(links.to_string())?;
+        let from = crate::upgraded_from_read(links.to_string());
+        let pinned = crate::key_commitment(pin.clone());
+        let before = from.as_ref().zip(pinned);
+        let before =
+            before.is_some_and(|(from, pinned)| entry_from_before(entry, &pinned, read.clone(), from));
+        Ok((from, before, entry_from_after(entry, pin, read)))
+    }
+
     /// The parts a statement's bytes hold, or none when the grammar refuses them.
     pub fn parse_statement(bytes: &[u8]) -> Option<Vec<Value>> {
         crate::primitives::canonical::parse_statement(bytes, "statement").ok()

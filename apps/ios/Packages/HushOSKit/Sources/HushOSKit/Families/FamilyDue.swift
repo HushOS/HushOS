@@ -287,21 +287,13 @@ extension FamilySync {
         let groupId = summary.id
         var unlinked = false
         let staged = try await stageOver(summary, listsKeys: true, check: check) { view, revision, identities in
-            var call = try await self.newKeysCall(groupId, view, revision, identities, some: some.people, left: [])
-            // Made without somebody owed a folder's key, whom no link leads to, it could never land: asked for alone, they are named.
-            // One that gives every folder a new key brings those it owes with it, or right after it.
-            if case .staged(let made) = call, !Self.rotates(made.body) {
-                // Not somebody another manager's list took in, or off, since they were read.
-                let without = some.owed.subtracting(Self.grantees(made.body)).filter { id in
-                    guard let entry = view.members.first(where: { $0.userId.lowercased() == id }) else { return false }
-                    return entry.commitment != identities[id]?.commitment
-                }
-                if !without.isEmpty { call = try await self.newKeysCall(groupId, view, revision, identities, some: without.sorted(), left: []) }
-            }
-            if case .needsCheck(let people) = call {
-                self.keepForContinue(groupId, view, people)
-                unlinked = true
-            }
+            // Continue takes in all of them at once or nobody, so all are offered it, owed a folder's key or not. A call made
+            // without somebody who is owed one could never land, so none is.
+            let waiting = try self.unlinkedMembers(groupId, view, identities)
+            self.keepForContinue(groupId, view, waiting)
+            let call = some.owed.isDisjoint(with: waiting) ? try await self.newKeysCall(groupId, view, revision, identities, some: some.people, left: [])
+                : RosterCall.needsCheck(userIds: waiting)
+            if case .needsCheck = call { unlinked = true }
             return call
         }
         if unlinked { return .unlinked }
@@ -423,18 +415,6 @@ extension FamilySync {
     struct NewKeys: Sendable {
         let people: [String]
         var owed: Set<String> = []
-    }
-
-    /* Whom a call's body has a folder's key for. */
-    private static func grantees(_ body: String) -> [String] {
-        let sent = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
-        return (sent?["grants"] as? [[String: Any]] ?? []).compactMap { ($0["granteeUserId"] as? String)?.lowercased() }
-    }
-
-    /* Whether a call's body gives folders new keys. */
-    private static func rotates(_ body: String) -> Bool {
-        let sent = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
-        return (sent?["rotations"] as? [Any])?.isEmpty == false
     }
 
     /*
@@ -725,8 +705,18 @@ extension FamilySync {
         return changed.filter { unlinkedKeys[groupId]?[$0] == nil && !removing.contains($0) }
     }
 
+    /* Everybody in the family no signed link leads to the present keys of, less whom a removal kept here is about (the web's unlinkedMembers). */
+    func unlinkedMembers(_ groupId: String, _ view: FamilyView, _ identities: [String: MemberIdentity]) throws -> [String] {
+        let removing = try removing(groupId)
+        let changed = view.members.filter { member in
+            let id = member.userId.lowercased()
+            return !removing.contains(id) && identities[id]?.identity != nil && (member.commitment == nil || member.commitment != identities[id]?.commitment)
+        }
+        return try ledger.unlinkedMembers(groupId: groupId, members: changed.compactMap { identities[$0.userId.lowercased()]?.memberKeys })
+    }
+
     /* No signed link leads to the keys these members have now: kept for Continue, each with the entry `view` has for them. */
-    private func keepForContinue(_ groupId: String, _ view: FamilyView, _ people: [String]) {
+    func keepForContinue(_ groupId: String, _ view: FamilyView, _ people: [String]) {
         for id in people.map({ $0.lowercased() }) {
             unlinkedKeys[groupId, default: [:]].updateValue(view.members.first { $0.userId.lowercased() == id }?.commitment, forKey: id)
         }

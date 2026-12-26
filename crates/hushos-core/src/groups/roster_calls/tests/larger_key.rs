@@ -369,3 +369,22 @@ fn pin_keys(person: &Person) -> PinKeys {
         fingerprint: String::new(),
     }
 }
+
+#[test]
+fn everybody_no_link_leads_to_the_keys_of_is_named_and_nobody_else() {
+    // Person 2 upgraded; 1 and 3 have keys no link leads to.
+    let m = moved(family(), &[1, 2, 3], &[1, 3]);
+    let ledger = m.ledger();
+    let id = |at: usize| m.now.p[at - 1].user_id.clone();
+    let shouted =
+        |member: &MemberKeys| MemberKeys { user_id: member.user_id.to_uppercase(), ..member.clone() };
+    let all: Vec<_> = m.members.iter().map(shouted).collect();
+    assert_eq!(ledger.unlinked_members(GROUP.into(), all.clone()), Ok(vec![id(1), id(3)]));
+    assert_eq!(ledger.unlinked_members(GROUP.into(), vec![all[1].clone()]), Ok(vec![]));
+    let stranger = MemberKeys { user_id: "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f".into(), ..all[0].clone() };
+    assert_eq!(ledger.unlinked_members(GROUP.into(), vec![stranger]), Ok(vec![]));
+    assert_eq!(AreaLedger::new().unlinked_members(GROUP.into(), all), Ok(vec![]));
+    // Nobody whose keys are the listed ones.
+    let m = moved(family(), &[], &[]);
+    assert_eq!(m.ledger().unlinked_members(GROUP.into(), m.members.clone()), Ok(vec![]));
+}

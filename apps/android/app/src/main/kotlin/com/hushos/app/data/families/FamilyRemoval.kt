@@ -905,14 +905,6 @@ internal fun FamilySync.tooMany(groupId: String, people: Int) = people * liveAre
 /* One call's: whose new keys it takes, and whoever of them is owed a folder's key, which it has to bring. */
 internal class NewKeysCall(val people: List<String>, val owed: Set<String> = emptySet())
 
-/* Whom a call's body has a folder's key for. */
-private fun grantees(body: String): Set<String> = org.json.JSONObject(body).optJSONArray("grants")?.let { list ->
-    (0 until list.length()).mapTo(HashSet()) { list.getJSONObject(it).getString("granteeUserId").lowercase() }
-}.orEmpty()
-
-/* Whether a call's body gives folders new keys. */
-private fun rotates(body: String) = (org.json.JSONObject(body).optJSONArray("rotations")?.length() ?: 0) > 0
-
 /*
  * Members' new keys taken into the member list (route 7, the web's foldIn), each only where their own signed link leads from
  * the keys it names, or for one of `continued` where this account's own pin has the keys served (Continue). The same call has
@@ -933,23 +925,19 @@ private fun FamilySync.takeNewKeys(summary: GroupSummary, some: List<String>?, u
             if (id !in left && inFamily(view, id) && identities[id]?.identity != null && !fits(pin.commitment, identities[id]?.commitment)) throw NotTheCheckedKeys()
         }
         val call = try {
+            // Continue takes in all of them at once or nobody, so all are offered it, owed a folder's key or not. A call made
+            // without somebody who is owed one could never land, so none is.
+            val waiting = if (some == null) emptyList() else unlinkedMembers(summary.id, view, identities)
             // More people than a call has grants for over every folder: everyone's new keys at once, and a new key for each
             // folder. Its grants that don't fit go after it, which a present key's can't.
-            fun tooMany(some: List<String>?) = tooMany(summary.id, some?.size ?: 0)
-            fun of(some: List<String>?) = takingKeys(summary.id, view, identities, left, some.takeUnless(::tooMany), ids) { members, history ->
+            val tooMany = tooMany(summary.id, some?.size ?: 0)
+            if (waiting.any { it in owed }) RosterCall.NeedsCheck(waiting)
+            else takingKeys(summary.id, view, identities, left, some.takeUnless { tooMany }, ids) { members, history ->
                 if (members.isEmpty() && left.isNotEmpty()) ledger.markLeftBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), summary.id, revision,
                     left, gatherLive(summary.id), vault.accountKeyVersion(), identities.kems())
                 else ledger.newKeysBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), history, summary.id, revision, members, ids, left,
-                    if (left.isEmpty() && ids.isEmpty() && !tooMany(some)) emptyList() else gatherLive(summary.id), vault.accountKeyVersion(), identities.kems())
+                    if (left.isEmpty() && ids.isEmpty() && !tooMany) emptyList() else gatherLive(summary.id), vault.accountKeyVersion(), identities.kems())
             }
-            // Made without somebody owed a folder's key, whom no link leads to, it could never land: asked for alone, they are named.
-            val made = of(some)
-            // One that gives every folder a new key brings those it owes with it, or right after it.
-            val without = if (made is RosterCall.Staged && !rotates(made.call.body)) (owed - grantees(made.call.body)).filterTo(HashSet()) { id ->
-                // Not somebody another manager's list took in, or off, since they were read.
-                view.members.firstOrNull { it.userId.equals(id, ignoreCase = true) }?.let { it.commitment != identities[id]?.commitment } == true
-            } else emptySet()
-            if (without.isEmpty()) made else of(without.toList())
         } catch (refused: CoreException) {
             throw lookupToSay(refused.message, continued.failed) { identities[it]?.commitment }?.let { StageRefused(FamilyWords.error(it)) } ?: refused
         }
@@ -987,8 +975,15 @@ private fun fits(pinned: String?, served: String?) = pinned != null && pinned ==
 internal fun lookupToSay(refusal: String?, failed: Map<String, FailedLookup>, served: (String) -> String?): Exception? =
     if (refusal !in PIN_REFUSED) null else failed.entries.firstOrNull { (id, lookup) -> !fits(lookup.pinned, served(id)) }?.value?.error
 
+/* Everybody in the family no signed link leads to the present keys of, less whom a removal kept here is about (the web's unlinkedMembers). */
+internal fun FamilySync.unlinkedMembers(groupId: String, view: FamilyView, identities: Map<String, MemberIdentity>): List<String> {
+    val removing = removing(groupId)
+    val changed = view.members.filter { it.userId.lowercase() !in removing && it.commitment != identities[it.userId.lowercase()]?.commitment }
+    return ledger.unlinkedMembers(groupId, changed.mapNotNull { identities[it.userId.lowercase()]?.memberKeys })
+}
+
 /* No signed link leads to the keys these members have now: kept for Continue, each with the entry `view` has for them. */
-private fun FamilySync.keepForContinue(groupId: String, view: FamilyView, userIds: List<String>): Map<String, String?> {
+internal fun FamilySync.keepForContinue(groupId: String, view: FamilyView, userIds: List<String>): Map<String, String?> {
     val entries = view.members.associate { it.userId.lowercase() to it.commitment }
     return userIds.map { it.lowercase() }.associateWith { entries[it] }.also { unlinkedKeys.merge(groupId, it, Map<String, String?>::plus) }
 }
@@ -1205,7 +1200,7 @@ private fun FamilySync.takeOwnKeys(summary: GroupSummary, turn: RemovalTurn, nam
 private class RemovalFirst(val people: Set<String>) : Exception("a removal goes first")
 
 /* Whom the removals kept on this phone are about, by lowercase user id. One that can't be read throws, never read as none. */
-private fun FamilySync.removing(groupId: String): Set<String> = outbox.removals(userId, groupId).mapTo(HashSet()) { it.userId.lowercase() }
+internal fun FamilySync.removing(groupId: String): Set<String> = outbox.removals(userId, groupId).mapTo(HashSet()) { it.userId.lowercase() }
 
 /*
  * `identities` is the one answer of route 6 the call is made from: whose keys are other ones than `view` names, those keys,

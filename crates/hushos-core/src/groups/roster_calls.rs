@@ -2257,7 +2257,7 @@ thread_local! {
     static GRANTS_SEALED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-mod larger_key;
+pub(crate) mod larger_key;
 mod removal;
 pub use removal::*;
 

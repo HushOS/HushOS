@@ -457,7 +457,12 @@ async function rebuild(
     if (signedPart(restaged.body) !== signedPart(body))
         throw new Error('A rebuilt change must keep its member list.');
     entry.body = restaged.body;
-    entry.notices = [...(entry.notices ?? []), ...cleared(restaged.replaced)];
+    // A folder read again is sealed again whole: what an earlier try left empty in it no longer counts.
+    const again = new Set(areas.map((area) => area.workspaceId));
+    const before = (entry.notices ?? []).filter(
+        (notice) => notice.kind !== 'documents-cleared' || !again.has(notice.workspaceId),
+    );
+    entry.notices = [...before, ...cleared(restaged.replaced)];
     await persist(ctx, entry);
     return true;
 }
@@ -521,6 +526,8 @@ async function landed(
     const removed = await endRemoval(ctx, entry, { landed: true }, mode);
     await discard(ctx, entry);
     const notices = entry.notices ?? [];
+    // The entry is gone, and nobody but the caller hears of it: said here, whoever sent it and whenever it landed.
+    if (notices.length > 0) ctx.documentsCleared?.(entry.groupId, notices);
     if (mode.inSync) return { status: 'landed', head, sync: null, notices };
     const sync = await syncLocked(ctx, entry.groupId, { flush: false }).catch(() => null);
     if (removed && sync?.status === 'accepted') await sayRemoved(ctx, [removed], sync.view);
@@ -960,8 +967,6 @@ async function stageLocked(
         listed?: boolean;
         /* How often another change got ahead of that list: it is made again, but not for ever. */
         overtaken?: number;
-        /* Whom that list found no signed link for. */
-        unlinked?: string[];
         due?: boolean;
     },
 ): Promise<StageOutcome> {
@@ -998,19 +1003,10 @@ async function stageLocked(
                 : null;
         if (changed.some(({ userId }) => first === null || first.has(userId))) {
             const owed = owedKeys(detail);
-            const unlinked: string[] = [];
-            const ahead = await listNewKeys(
-                ctx,
-                groupId,
-                sync.view,
-                identities,
-                except,
-                owed,
-                (ids) => unlinked.push(...ids),
-            );
+            const ahead = await listNewKeys(ctx, groupId, sync.view, identities, except, owed);
             const overtaken = (options.overtaken ?? 0) + (ahead ? 1 : 0);
             const listed = !ahead || overtaken >= LISTINGS;
-            return stageLocked(ctx, groupId, change, { ...options, listed, overtaken, unlinked });
+            return stageLocked(ctx, groupId, change, { ...options, listed, overtaken });
         }
     }
     await openGroupKey(ctx, groupId, { seal: await sealRead, identities });
@@ -1029,13 +1025,28 @@ async function stageLocked(
                   invitation: { ...op.invitation, now: Math.floor(ctx.now().getTime() / 1000) },
               }
             : op;
-    const staged: CryptoResults['groupStage'] = await ctx.rpc('groupStage', {
-        groupId,
-        expectedRevision: detail.head.revision,
-        op: signing,
-        kems,
-        ...(options.writers ? { writers: options.writers } : {}),
-    });
+    let staged: CryptoResults['groupStage'];
+    try {
+        staged = await ctx.rpc('groupStage', {
+            groupId,
+            expectedRevision: detail.head.revision,
+            op: signing,
+            kems,
+            ...(options.writers ? { writers: options.writers } : {}),
+        });
+    } catch (error) {
+        // It seals to somebody whose new keys the list doesn't name, and can't before Continue.
+        if (error instanceof Error && error.message === NOT_LISTED) {
+            const other = new Set(removal ? [removal.userId] : []);
+            await noneBeingRemoved(
+                ctx,
+                groupId,
+                await changedMembers(sync.view, identities, other),
+            );
+            await offerContinue(ctx, groupId, sync.view, identities);
+        }
+        throw error;
+    }
     if (staged.outboxId === null) {
         const { needsCheck } = staged;
         // Too many for one call (allNewKeys): none of them goes on the list before Continue.
@@ -1057,7 +1068,7 @@ async function stageLocked(
             await ctx.rpc('groupDrop', { outboxId: staged.outboxId });
             if (op.kind !== 'foldIn') {
                 await noneBeingRemoved(ctx, groupId, blocked);
-                ctx.waitsForContinue?.(groupId, options.unlinked ?? []);
+                await offerContinue(ctx, groupId, sync.view, identities);
                 throw new ContinueFirst();
             }
             const { needsCheck } = staged;
@@ -1106,12 +1117,9 @@ async function stageLocked(
         await ctx.rpc('groupDrop', { outboxId: entry.id });
         throw error;
     }
-    return {
-        status: 'sent',
-        entry,
-        outcome: await sendLocked(ctx, entry, { walking: options.walking, own: removal?.userId }),
-        needsCheck: staged.needsCheck,
-    };
+    const mode = { walking: options.walking, own: removal?.userId };
+    const outcome = await sendLocked(ctx, entry, mode);
+    return { status: 'sent', entry, outcome, needsCheck: staged.needsCheck };
 }
 
 export function fromBase64url(value: string) {
@@ -1262,7 +1270,6 @@ async function listNewKeys(
     identities: Awaited<ReturnType<typeof fetchIdentities>>,
     except: ReadonlySet<string>,
     owed: ReadonlySet<string>,
-    found: (unlinked: readonly string[]) => void = () => {},
 ): Promise<boolean> {
     const left = new Set([...except, ...(await beingRemoved(ctx, groupId)).keys()]);
     const changed = await changedMembers(view, identities, left);
@@ -1270,11 +1277,14 @@ async function listNewKeys(
         const some = new Set(people.map((member) => member.userId));
         let members: FoldInMember[] = [];
         let staged: StageOutcome;
+        // What the call was made from: keys may have been replaced again since the caller's own read.
+        let made = { view, identities };
         try {
             staged = await stageLocked(
                 ctx,
                 groupId,
                 async (now, served) => {
+                    made = { view: now, identities: served };
                     members = (await changedMembers(now, served, left)).filter((member) =>
                         some.has(member.userId),
                     );
@@ -1290,25 +1300,81 @@ async function listNewKeys(
             if (error instanceof RemovalFirst) return false;
             throw error;
         }
-        if (staged.status === 'nothing') found(staged.needsCheck);
         if (staged.status === 'nothing' && !staged.blocked) continue;
         // This account signs with the keys the list names, and they go on it only with those people's.
         if (staged.status === 'nothing' && some.has(ctx.userId)) {
-            const behind = await changedMembers(view, identities, new Set([ctx.userId]));
+            const behind = await changedMembers(made.view, made.identities, new Set([ctx.userId]));
             await noneBeingRemoved(
                 ctx,
                 groupId,
                 behind.filter(({ userId }) => owed.has(userId)),
             );
-            ctx.waitsForContinue?.(groupId, staged.needsCheck);
+            await offerContinue(ctx, groupId, made.view, made.identities);
             throw new ContinueFirst();
         }
         if (staged.status !== 'sent') return false;
         if (staged.outcome.status !== 'landed') return staged.outcome.status === 'stale';
         await resealFolded(ctx, staged, members);
+        await fillTheRest(ctx, groupId, staged.entry.body as RosterCallBody);
     }
     return false;
 }
+
+/*
+ * The folder keys that didn't fit into a call that landed, as route 3 names them. What can't be given now
+ * stays due, for the family's own work or the next change.
+ */
+async function fillTheRest(ctx: GroupContext, groupId: string, sent: RosterCallBody) {
+    if ((sent.grants?.length ?? 0) < MAX_GRANTS_PER_CALL) return;
+    try {
+        const missing = (await ctx.api.group(groupId)).due?.grants ?? [];
+        if (missing.length > 0) await fillGrants(ctx, groupId, { missing });
+    } catch (error) {
+        if (sessionOver(error)) throw error;
+    }
+}
+
+/* Signed out, or not in the family any more: never an answer about one step alone. */
+export const sessionOver = (error: unknown) =>
+    error instanceof GroupApiError && (error.status === 401 || error.code === 'not-member');
+
+/*
+ * Everybody whose new keys no signed link leads to, from one answer of route 6: Continue takes all of them back
+ * in at once or nobody (continueFoldIn). Not somebody a removal kept here is about, which goes first.
+ */
+export async function unlinkedMembers(
+    ctx: GroupContext,
+    groupId: string,
+    view: GroupView,
+    identities: Awaited<ReturnType<typeof fetchIdentities>>,
+) {
+    const removing = new Set((await beingRemoved(ctx, groupId)).keys());
+    const changed = await changedMembers(view, identities, removing);
+    if (changed.length === 0) return [];
+    const { foldInEntry } = await import('@hushos/crypto/group-trust');
+    const unlinked: string[] = [];
+    for (const { userId, served, links } of changed) {
+        const entry = view.members.find((member) => member.userId === userId)!;
+        if ((await foldInEntry(entry, served, links, 1)).needsCheck) unlinked.push(userId);
+    }
+    return unlinked;
+}
+
+/* The family's page offers Continue for all of them, before the change that waits says so (`ContinueFirst`, thrown). */
+async function offerContinue(
+    ctx: GroupContext,
+    groupId: string,
+    view: GroupView,
+    identities: Awaited<ReturnType<typeof fetchIdentities>>,
+) {
+    const unlinked = await unlinkedMembers(ctx, groupId, view, identities);
+    if (unlinked.length === 0) return;
+    ctx.waitsForContinue?.(groupId, unlinked);
+    throw new ContinueFirst();
+}
+
+/* The worker's refusal to seal to keys other than the ones an entry names (NOT_LISTED in packages/crypto's groups.ts). */
+const NOT_LISTED = 'This person’s keys are not the ones on the group’s member list.';
 
 /*
  * This account's own new keys on the family's list, with whoever has to go with them (foldInCalls),

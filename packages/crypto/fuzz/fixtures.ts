@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { acceptRosters, type AcceptedRosters } from '../src/groups/group-trust';
@@ -59,6 +60,60 @@ export const keptCases = () => read('crates/hushos-core/fixtures/kept-cases.json
 export const lookCases = () => read('crates/hushos-core/fixtures/look-cases.json').cases;
 /* crates/hushos-core/fixtures/replaced-cases.json: what is made of what a key change's batch replaced. */
 export const replacedCases = () => read('crates/hushos-core/fixtures/replaced-cases.json').cases;
+/*
+ * crates/hushos-core/fixtures/entry-upgrade-cases.json: a member's entry and a contact's pin around the
+ * member's upgrade, each as the document the `pins` kind `entry_upgrade` takes (the core's twin builds
+ * them in its own test), with the verdict stated by hand.
+ */
+export function entryUpgradeCases(): { name: string; input: Json; expected: Json }[] {
+    const world = structuredClone(read('crates/hushos-core/fixtures/web-identity-v3.json'));
+    const sha = (key: string) => createHash('sha256').update(Buffer.from(key, 'base64url'));
+    const at = (from: Json, path: string) =>
+        path
+            .split('/')
+            .slice(1)
+            .reduce((value, key) => value[key], from);
+    world.entries = {};
+    world.pins = {};
+    for (const [name, keys] of Object.entries<Json>(world.identities)) {
+        const { encryptionPublicKey, signingPublicKey, mlDsaPublicKey, kemPublicKey } = keys;
+        world.entries[name] = {
+            userId: world.userId.toLowerCase(),
+            keyVersion: keys.keyVersion,
+            encryptionPublicKey,
+            signingPublicKey,
+            mlDsaPublicKeyDigest: sha(mlDsaPublicKey).digest('base64url'),
+            kemPublicKeyDigest: sha(kemPublicKey).digest('base64url'),
+        };
+        world.pins[name] = {
+            encryptionPublicKey,
+            signingPublicKey,
+            mlDsaPublicKeyHash: sha(mlDsaPublicKey).digest('hex'),
+            kemPublicKeyHash: sha(kemPublicKey).digest('hex'),
+        };
+    }
+    const { kemPublicKey, keysSignature } = world.identities.second;
+    const served = (link: Json) =>
+        link.kind === 'upgrade' ? { ...link, replaced: { kemPublicKey, keysSignature } } : link;
+    return read('crates/hushos-core/fixtures/entry-upgrade-cases.json').cases.map((each: Json) => {
+        const input = structuredClone({
+            kind: 'entry_upgrade',
+            entry: world.entries[each.entry],
+            pin: world.pins[each.pin],
+            links: each.links.map((name: string) => served(world.links[name])),
+        });
+        for (const [path, to] of Object.entries<Json>(each.set ?? {})) {
+            const end = path.lastIndexOf('/');
+            const parent = at(input, path.slice(0, end));
+            const key = path.slice(end + 1);
+            if (to === null) delete parent[key];
+            else
+                parent[key] =
+                    typeof to === 'string' && to.startsWith('=') ? at(world, to.slice(1)) : to;
+        }
+        return { name: each.name, input, expected: each.expected };
+    });
+}
 /* crates/hushos-core/fixtures/past-cases.json: what becomes of a file's past keys. */
 export const pastCases = () => read('crates/hushos-core/fixtures/past-cases.json');
 /* packages/crypto/src/__fixtures__/core-area-ledger.json: the core's run of them, and the nodes it walked. */

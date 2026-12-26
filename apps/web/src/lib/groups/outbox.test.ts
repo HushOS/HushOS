@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from 'vitest';
+import { beforeAll, describe, expect, test, vi } from 'vitest';
 import { keyCommitment, pinKeysOfServed } from '@hushos/crypto/pins';
 import {
     createFamily,
@@ -304,6 +304,34 @@ describe('fixes that resend the same roster', () => {
         expect(rebuild.rebuild.rotations).toBe(h.rotationLog.returned[0]);
         const [before, after] = h.server.sent.map((at) => JSON.parse(at.body));
         expect(after.roster).toEqual(before.roster);
+    });
+
+    test('what a landed call left empty is told once it lands, by whoever sends it, and only what its last body has empty', async () => {
+        const tags = (workspaceId: string) =>
+            ({ kind: 'documents-cleared', workspaceId, document: 'tags' }) as const;
+        for (const opens of [true, false]) {
+            const h = harness();
+            await synced(h);
+            const documentsCleared = vi.fn();
+            const restage = h.results.groupRestage!;
+            h.results.groupRestage = (input) => ({
+                ...(restage(input) as object),
+                replaced: opens ? [] : [{ workspaceId: AREA, kind: 'tags' }],
+            });
+            // Kept from before with the tags of both folders empty; the server asks for one of them again.
+            const kept = { ...entry(), notices: [tags(AREA), tags(AREA_2)] };
+            h.server.script.push(
+                refusal(409, 'document-stale', { stale: [{ workspaceId: AREA, kind: 'tags' }] }),
+                ...Array(4).fill(noAnswer()),
+            );
+            const ctx = { ...h.ctx, documentsCleared };
+            expect((await sendChainCall(ctx, kept)).status).toBe('pending');
+            expect(documentsCleared).not.toHaveBeenCalled();
+            await resumeOutbox(ctx);
+            expect(documentsCleared.mock.calls).toEqual([
+                [GROUP, opens ? [tags(AREA_2)] : [tags(AREA_2), tags(AREA)]],
+            ]);
+        }
     });
 
     test('a rebuilt call is what the outbox keeps, so a reload sends the rebuilt bytes', async () => {
@@ -1073,10 +1101,22 @@ describe('review round 1', () => {
                 ...(restage(input) as object),
                 replaced: stillJunk ? [{ workspaceId: AREA, kind: 'tags' }] : [],
             });
-            const staged = await stageChange(h.ctx, GROUP, {
+            const documentsCleared = vi.fn();
+            const staged = await stageChange({ ...h.ctx, documentsCleared }, GROUP, {
                 kind: 'rotate',
                 rotation: { workspaceId: AREA, targetEpoch: 9, root: {} as never, documents: [] },
             });
+            // Whoever asked for the change, the family's page says it.
+            expect(documentsCleared.mock.calls).toEqual(
+                stillJunk
+                    ? [
+                          [
+                              GROUP,
+                              [{ kind: 'documents-cleared', workspaceId: AREA, document: 'tags' }],
+                          ],
+                      ]
+                    : [],
+            );
             expect(h.rotationLog.read).toEqual([[{ workspaceId: AREA, kinds: ['tags'] }]]);
             if (staged.status !== 'sent' || staged.outcome.status !== 'landed')
                 throw new Error(staged.status);

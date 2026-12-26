@@ -235,6 +235,11 @@ export type GroupContext = {
      * family's page offers Continue for them, before that change says so.
      */
     waitsForContinue?(groupId: string, userIds: readonly string[]): void;
+    /*
+     * A change signed here landed with folders' documents that didn't open and are empty now, whoever
+     * asked for it, the family's own work included: said on the family's page.
+     */
+    documentsCleared?(groupId: string, notices: readonly GroupNotice[]): void;
 };
 
 /*
