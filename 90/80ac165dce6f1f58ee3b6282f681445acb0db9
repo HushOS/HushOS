@@ -1,0 +1,119 @@
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/PhotoValueTest.kt
+  s_4677cab5ae2f49::t_b20901bb27c5c6 23
+  s_a7eabe68093f9f::t_78b12fdf864436 22,114,673-676
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/SaveRunTest.kt
+  s_a7eabe68093f9f::t_70480ed4f95efc 29,2672
+apps/android/AGENTS.md
+  s_4a25b9d9e0d078::t_d6e5c2260b9922 643-645
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoFinder.kt
+  s_4677cab5ae2f49::t_3c403c3ac7dc5a 20-21,28,113,475-476
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/KeptRowsTest.kt
+  s_4677cab5ae2f49::t_69a34149ae3447 12,106-123,131,133-134,137-153
+  s_4677cab5ae2f49::t_046b26c6a1b74c 124,136,192-207
+  s_2d8b0f2c3aa925::t_53bb39a1a5e108 177-179,182-189
+  s_5bd6e45ec54c23::t_55859d0241eb3a 171-176,180-181,190-191
+  s_e16ba82a923189::t_87c71a2830b9cc 125-127,129-130,132,135
+  s_4677cab5ae2f49::t_355d0cc8c9ce67 128
+  s_3ad344c7a37fa6::t_60b5897b888862 8,154-170
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Batch.kt
+  s_4677cab5ae2f49::t_0c7671bd019a0a 193
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/VaultPhotos.kt
+  s_4677cab5ae2f49::t_052bd605a86b7d 6,14,16,216,251
+  s_4677cab5ae2f49::t_d0721c44e18c2a 7
+  s_4677cab5ae2f49::t_1b86aa5b68047d 11,212,214
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_e3b3259687dcae::t_996db72fa43edc 3913
+  s_4677cab5ae2f49::t_23e5075378620b 4666,4766
+  s_00910605f6aaac::t_2781538a80fc45 3911-3912,3922,3931
+  s_e16ba82a923189::t_2ab7dd01b02911 2997
+  s_4677cab5ae2f49::t_b7da44f77f8e06 343,346-353,3690,3796
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoKeeperTest.kt
+  s_4677cab5ae2f49::t_3287e693dae898 476
+  s_a7eabe68093f9f::t_89cbb4c45a093e 10,14,28,464-475,477-480
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/PhotoValue.kt
+  s_4677cab5ae2f49::t_2db41cd2dc2b00 323
+  s_4677cab5ae2f49::t_19b0227168d1f5 5,318,321,327-328,330-332
+  s_e16ba82a923189::t_c2167a21a0e4df 319-320,322,325-326,329
+  s_4677cab5ae2f49::t_bde80dd7eee484 7,9,11-12,21,24,31,137,151,154-155,170,174-175,258-317,333-334
+  s_2d8b0f2c3aa925::t_a3506dd6dd985f 152-153,173,324
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9080ac165dce6f1f58ee3b6282f681445acb0db9",
+  "prompts": {},
+  "sessions": {
+    "s_00910605f6aaac": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afb6-995b-7c13-8179-089e15c8610c",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_2d8b0f2c3aa925": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afb1-d2a6-7bb3-b021-1f134d232f76",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_3ad344c7a37fa6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2af8f-9d01-7a90-8f16-31053481ca08",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4a25b9d9e0d078": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2af8b-02d9-7252-86fe-1fa613bafb04",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_5bd6e45ec54c23": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afa2-466f-7a93-a5c5-816e7f6c0833",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_a7eabe68093f9f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2af6f-56f6-7710-a34f-a8a9c4ed6089",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_e16ba82a923189": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afc8-66bc-7603-8ce5-27eab0405290",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_e3b3259687dcae": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afd2-d6ee-7d03-b716-57c274d9245d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
