@@ -663,6 +663,13 @@ class FamilyFixture(val server: FakeDrive) {
         chain = chain + rosterSign(rosterNext(accepted, members, creator.id, null, null, null), groupSeed, creator.keys)
     }
 
+    /* Sam, on his own device, sets who may share from the family's folders. */
+    fun samSetsSharing(policy: com.hushos.core.SharingPolicy) {
+        val accepted = creatorChain()
+        chain = chain + rosterSign(rosterNext(accepted, accepted.roster().members, creator.id, null, null, null,
+            mapOf("sharing" to com.hushos.core.sharingPolicyValue(policy))), groupSeed, creator.keys)
+    }
+
     /* Sam, on his own device, gives `userId` billing: another manager's handover landing meanwhile. */
     fun samGivesBilling(userId: String) {
         val accepted = creatorChain()

@@ -4,11 +4,14 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.core.SharingPolicy
 import com.hushos.app.data.trust.addContact
+import com.hushos.app.data.trust.addForShare
+import com.hushos.app.data.trust.changeRole
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -168,6 +171,79 @@ class FamilySharingTest {
         val before = lookups()
         assertEquals(SHARING_OFF, assertThrows(FamilyFailure::class.java) { phone.vault.share(file, checked, "viewer") }.message)
         assertEquals(before, lookups())
+    }
+
+    /* Fails if somebody new is looked up, or left in Contacts, for a share her family doesn't allow Maya any more. */
+    @Test
+    fun nobodyIsAddedForAShareTheFamilyDoesNotAllow() {
+        val (phone, _) = mayShare()
+        val file = phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
+        server.another("henry@example.org", "Henry")
+        family.samKeepsSharingToManagers()
+        assertTrue("what the phone knew", phone.vault.shareableAsFamily(file))
+        fun lookups() = synchronized(server.requests) { server.requests.count { it.endsWith("/contacts/lookup") } }
+        val before = lookups()
+        assertEquals(SHARING_OFF, assertThrows(FamilyFailure::class.java) { phone.vault.addForShare(file, "henry@example.org") }.message)
+        assertEquals(before, lookups())
+        assertTrue(phone.vault.contacts().none { it.email == "henry@example.org" })
+    }
+
+    /*
+     * Sam changes the folder's keys, and his phone re-keys the file, while Maya's share sheet is open, and she types a new
+     * address. Her phone checks the family first, and has the new key by the time it shares. Fails if the file goes on as it
+     * was opened before, or as one with another name than she saw, or if somebody is added once she closed the sheet.
+     */
+    @Test
+    fun aShareToSomebodyNewAfterAnotherMembersKeyChangeGoesUnderTheNewKey() {
+        val (phone, _) = mayShare()
+        val file = phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
+        server.another("henry@example.org", "Henry")
+        family.replaceKeys()
+        server.rekeyedElsewhere(family.rootId, family.fileId)
+        assertThrows(kotlin.coroutines.cancellation.CancellationException::class.java) {
+            phone.vault.addForShare(file, "henry@example.org") { throw kotlin.coroutines.cancellation.CancellationException("closed") }
+        }
+        assertThrows(Exception::class.java) { phone.vault.addForShare(file.copy(metadata = file.metadata.copy(name = "Other.txt")), "henry@example.org") }
+        assertTrue(phone.vault.contacts().none { it.email == "henry@example.org" })
+        val (now, added) = phone.vault.addForShare(file, "henry@example.org")
+        phone.vault.share(now, (added as com.hushos.app.data.trust.Added.New).pin, "viewer")
+        assertEquals(100L, server.sharesMade.single().getLong("keyEpoch"))
+    }
+
+    /*
+     * The folder has new keys, and the change of them hasn't reached the file: it opens, and can't be shared yet. Fails if
+     * somebody is added for a share that is refused right after.
+     */
+    @Test
+    fun aFileItsKeyChangeHasntReachedAddsNobody() {
+        val (phone, _) = mayShare()
+        val file = phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
+        server.another("henry@example.org", "Henry")
+        family.replaceKeys()
+        assertThrows(Exception::class.java) { phone.vault.addForShare(file, "henry@example.org") }
+        assertTrue(phone.vault.contacts().none { it.email == "henry@example.org" })
+        assertTrue(server.sharesMade.isEmpty())
+    }
+
+    /*
+     * The same, and a manager stops all sharing between the first check and the listing that opens the file again. Fails if
+     * somebody is added for a share the family doesn't allow any more.
+     */
+    @Test
+    fun aFileOpenedAgainIsJudgedAgain() {
+        val (phone, _) = mayShare()
+        val file = phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
+        server.another("henry@example.org", "Henry")
+        family.replaceKeys()
+        server.rekeyedElsewhere(family.rootId, family.fileId)
+        // The second look at the member list, whoever asks.
+        var looks = 0
+        family.onRosters = { if (++looks == 2) family.samSetsSharing(SharingPolicy.OFF) }
+        val refused = assertThrows(Exception::class.java) { phone.vault.addForShare(file, "henry@example.org") }
+        family.onRosters = null
+        assertEquals("Your family’s managers haven’t turned on sharing for you.", refused.message)
+        assertEquals(2, looks)
+        assertTrue(phone.vault.contacts().none { it.email == "henry@example.org" })
     }
 
     /* The top folder is in no folder to list: its own listing brings its number. Fails if the row held stays, and Try again never goes. */
@@ -413,6 +489,11 @@ class FamilySharingTest {
         refusals = 5
         assertTrue(phone.vault.share(file, grace, "editor").unlisted)
         assertEquals(2, puts.size)
+        // A new role is said with that, rather than beside it.
+        refusals = 5
+        assertEquals(FAMILY_UNLISTED, phone.vault.changeRole(file, grace, "editor").left)
+        refusals = 0
+        assertNull(phone.vault.changeRole(file, grace, "editor").left)
     }
 
     /* Maya managing, sharing allowed, the file listed, and Grace in her contacts; list writes kept as the server keeps them. */

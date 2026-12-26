@@ -459,6 +459,19 @@ extension Vault {
     }
 
     /*
+     * A new role for somebody: the share made again with it. Made is made, also where its note failed or it isn't on the
+     * family's list; `left` says that then.
+     */
+    public func changeRole(of grantee: CheckedGrantee, on item: Opened, to role: String) async throws -> (trustChanged: Bool, left: String?) {
+        do {
+            let made = try await shareSaying(item, to: grantee, role: role)
+            return (made.trustChanged, made.unrecorded)
+        } catch let unlisted as FamilySharesUnlisted {
+            return (unlisted.trustChanged, unlisted.errorDescription)
+        }
+    }
+
+    /*
      * A share or a link of `item` as it was shown. The server refuses one that names a row it has moved past (`changeSeq`).
      * The item is then listed again, and sent again only while it opens from that listing, never from the row held before (it
      * may have left the folder since), with its name and contents still the ones shown: someone else sharing it, or a key
