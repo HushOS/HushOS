@@ -218,8 +218,9 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         try {
             for ((id, kept) in made.entries.map { it.key to it.value }) {
                 val drive = kept.first.node.workspaceId
-                val now = vault.liveItem(id, drive)
-                if (now != null) made[id] = now to kept.second else if (vault.nodes.row(drive, id) != null || vault.confirmedGone(id)) made.remove(id)
+                // The one row, asked for once: a sync may put it down or take it up between two looks.
+                val now = vault.nodes.row(drive, id)
+                if (now?.node?.trashedAt != null || vault.confirmedGone(id)) made.remove(id) else if (now != null) made[id] = now to kept.second
             }
         } catch (_: com.hushos.app.data.vault.SessionEnded) {
         }
@@ -406,13 +407,22 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         return id
     }
     /* The drive's own item of this id, never another's that the app's vault holds. */
-    private fun own(id: String, vault: Vault, asMade: Boolean = true): Opened {
+    private fun own(id: String, vault: Vault): Opened {
         vault.nodes.row(vault.workspaceId, id)?.let { return it }
         // Not looked for where it was last seen when that is a share.
         if (vault.parents[id]?.let { vault.workspaceOf(it).equals(vault.workspaceId, ignoreCase = true) } == false) throw FileNotFoundException("This item no longer exists.")
         // Made since the app's tree was read, by Files' own drive before: the feed names it.
         try { vault.pull() } catch (refusal: NotAuthenticated) { throw refusal } catch (_: Exception) {}
-        return vault.nodes.row(vault.workspaceId, id) ?: (if (asMade) madeUnread(id, vault) else null) ?: ofTheDrive(vault.resolve(id), vault)
+        vault.nodes.row(vault.workspaceId, id)?.let { return it }
+        val made = madeUnread(id, vault) ?: return ofTheDrive(vault.resolve(id), vault)
+        // As its folder has it now: replaced, moved or deleted since, perhaps. How it was made counts only without an answer.
+        try {
+            vault.list(made.node.parentId ?: vault.rootId, vault.workspaceId, fresh = true)
+        } catch (error: Exception) {
+            if (com.hushos.app.data.transfers.SaveRuns.noAnswer(error) || (error is com.hushos.app.data.drive.NotFound && !error.said)) return made
+            throw error
+        }
+        return vault.liveItem(id, vault.workspaceId) ?: throw FileNotFoundException("This item no longer exists.")
     }
     /* A folder to list, asked for by its id where it isn't held. */
     private fun folderId(documentId: String, vault: Vault) = FilesRoots.nodeId(documentId, vault.rootId).also { id -> vault.nodes.find(id)?.let { ofTheDrive(it, vault) } }
@@ -933,8 +943,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             return@guarded requireFamilies().create(node, mimeType, displayName)
         }
         val vault = requireVault()
-        // One this vault holds, with its key: a folder made here that it hasn't read of is asked for.
-        val parent = own(FilesRoots.nodeId(parentDocumentId, vault.rootId), vault, asMade = false)
+        val parent = own(FilesRoots.nodeId(parentDocumentId, vault.rootId), vault)
         if (mimeType == Document.MIME_TYPE_DIR) return@guarded made(vault) { vault.createFolder(parent.id, displayName, drive = vault.workspaceId) }.also { pulls.request(parentDocumentId) }
         // An empty file first; the bytes follow through openDocument in write mode.
         val empty = File.createTempFile("new", null, context!!.cacheDir)

@@ -217,6 +217,31 @@ class FilesBesideTheAppTest {
     }
 
     /*
+     * The server doesn't say what changed, but does say what is in a folder. A file made in Files was replaced elsewhere since, one
+     * was deleted, and one is in a folder that went to the Trash. Fails if Files goes by how it made them: the old contents, or a
+     * save for what is gone.
+     */
+    @Test
+    fun aFileMadeInFilesIsAskedForWhileTheServerAnswers() {
+        val provider = provider()
+        provider.names()
+        val open = vault()
+        server.beforeAnswer = { _, path -> if (path.contains("changes")) throw java.io.IOException("dropped") }
+        val made = provider.createDocument("root", "text/plain", "Notes.txt")
+        val gone = provider.createDocument("root", "text/plain", "Old.txt")
+        val trips = provider.createDocument("root", Document.MIME_TYPE_DIR, "Trips")
+        val inside = provider.createDocument(trips, "text/plain", "Day 1.txt")
+        LiveVaults.app = open
+        eventually("Files keeps its own beside the app's") { provider.own() == null }
+        server.newVersion(made, "2".toByteArray())
+        server.bury(gone)
+        server.trash(trips)
+        assertEquals("2", android.os.ParcelFileDescriptor.AutoCloseInputStream(provider.openDocument(made, "r", null)).use { it.readBytes().decodeToString() })
+        for (id in listOf(gone, inside)) assertThrows(FileNotFoundException::class.java) { provider.openDocument(id, "w", null) }
+        server.beforeAnswer = null
+    }
+
+    /*
      * Files made two files, and in the app, which hasn't read of them, one goes to the Trash and the folder of the other does. Fails if
      * Files, without a network, still takes a save for either: it would go into the Trash.
      */

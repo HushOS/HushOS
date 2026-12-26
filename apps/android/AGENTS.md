@@ -680,7 +680,7 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 
 - While the app has a vault, the provider reads that one (`LiveVaults.of`) and holds none: a phone's heap may not hold a large drive twice. Its own (`vault`) lasts only while the app has none. Never keep a vault past the request: an open file keeps its save's target and the account's generation instead.
 - The app's vault holds shares too. An id from another app goes through `nodeId`/`folderId`, which refuse what isn't in the account's own drive.
-- What Files made (`made`) stays known until the vault's feed is past its change number: the app may have read its tree before, and without a network nothing else names the file.
+- What Files made (`made`) stays known until the vault's feed is past its change number: the app may have read its tree before, and without a network nothing else names the file. Its folder is asked first; `made` counts only without an answer.
 - Family folders have a light vault of their own (`families`), whichever drive is read.
 
 ### Telling Files about changes
