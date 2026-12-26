@@ -12,6 +12,7 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.freshMirror
+import com.hushos.app.data.servesFiles
 import com.hushos.app.data.signOutEnded
 import com.hushos.app.data.account.SessionUser
 import com.hushos.app.data.photos.photoKeeper
@@ -2091,20 +2092,6 @@ class DriveViewModelTest {
         }
     }
 
-    /* The folders the app's FileProvider serves, which it reads from a resource these tests run without. */
-    private fun servesFiles() {
-        val app = RuntimeEnvironment.getApplication()
-        val provider = androidx.core.content.FileProvider::class.java
-        val authority = "${app.packageName}.shared"
-        val strategy = provider.declaredClasses.single { it.simpleName == "SimplePathStrategy" }
-        val served = strategy.getDeclaredConstructor(String::class.java).apply { isAccessible = true }.newInstance(authority)
-        val addRoot = strategy.getDeclaredMethod("addRoot", String::class.java, java.io.File::class.java).apply { isAccessible = true }
-        addRoot.invoke(served, "files", app.filesDir)
-        addRoot.invoke(served, "cache", app.cacheDir)
-        @Suppress("UNCHECKED_CAST")
-        (provider.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<String, Any>)[authority] = served
-    }
-
     /*
      * A file is tapped twice before the first tap has brought it down: it comes down once, and both open all of it. Fails if
      * the second begins the same copy again under the first.
@@ -2328,7 +2315,7 @@ class DriveViewModelTest {
 
     /*
      * A file renamed elsewhere while an earlier version of it is open: Try again checks it beside the new row, and the copy goes to another app
-     * under the name it has. Once the version is deleted, Try again closes it and says so. Fails if the name moves without the copy, if
+     * under the name it has. Under its old name again, another record of it is read with its copy. Once the version is deleted, Try again closes it and says so. Fails if the name moves without the copy, if
      * another record of it is left unread, if one that another record or none took the place of while it came down opens, or if the viewer waits for a verdict of its own.
      */
     @Test
@@ -2346,10 +2333,9 @@ class DriveViewModelTest {
         eventually("it came down") { fetched.isCompleted }
         // As openWith shows it, where a provider says how large it is.
         fetched.getCompleted()!!.let { model.read(it.uri, it.file, it.row.node.workspaceId, it.row to it.version!!) }
-        com.hushos.app.data.vault.Vault(app, com.hushos.app.data.drive.DriveApi(com.hushos.app.data.drive.Shared.session(app)!!)).let { other ->
-            other.listChildren(server.root); other.listChildren(trips)
-            other.rename(file, "Other.txt")
-        }
+        val other = com.hushos.app.data.vault.Vault(app, com.hushos.app.data.drive.DriveApi(com.hushos.app.data.drive.Shared.session(app)!!))
+        other.listChildren(server.root); other.listChildren(trips)
+        other.rename(file, "Other.txt")
         model.refresh(trips)
         eventually("the new name is here") { model.itemIn(server.workspace, file)?.name == "Other.txt" }
         model.checkReading()
@@ -2363,11 +2349,14 @@ class DriveViewModelTest {
         assertNull(com.hushos.app.ui.sharing.VersionMarks(model.state.value.versions, false, trust, 0, model.state.value.versionsJudged)
             .of(shown.versions.single { !it.current }, first = com.hushos.app.ui.sharing.VersionMark.Checking))
         // Another record by its id is read with its copy, and takes the place of the one that is open.
+        other.rename(file, "Notes.md")
+        model.refresh(trips)
+        eventually("the old name is back") { model.itemIn(server.workspace, file)?.name == "Notes.md" }
         sealedAgain(file)
         val before = model.state.value.reading!!
         model.checkReading()
         eventually("the other record is open") { model.state.value.reading?.marked?.second?.contentKeyEnvelope == server.node(file).versions[1].contentKeyEnvelope }
-        assertTrue(model.state.value.reading!!.let { it.uri != before.uri && it.file.name == "Other.txt" })
+        assertTrue(model.state.value.reading!!.let { it.uri != before.uri && it.file.name == "Notes.md" })
         // And yet another one while that copy comes down: the last one the list has is the one that ends up open, and nothing between.
         val between = model.state.value.reading!!
         sealedAgain(file)
@@ -2397,10 +2386,13 @@ class DriveViewModelTest {
         assertNull(model.state.value.reading)
     }
 
-    /* The first of a text's two versions is open, too long for the reader if it were Markdown; and another device of the same account. */
-    private fun longVersionOpen(): Pair<String, com.hushos.app.data.vault.Vault> {
+    /* Too long for the reader if it were Markdown. */
+    private val tooLong get() = ByteArray(com.hushos.app.data.editor.MarkdownDocument.LIMIT.toInt() + 1) { 'a'.code.toByte() }
+
+    /* The first of the two versions of a text, Long.txt, is open; and another device of the same account. */
+    private fun versionOpen(bytes: ByteArray, attributes: Map<String, String> = emptyMap(), mime: String = "text/plain"): Pair<String, com.hushos.app.data.vault.Vault> {
         servesFiles()
-        val file = server.file(trips, "Long.txt", ByteArray(com.hushos.app.data.editor.MarkdownDocument.LIMIT.toInt() + 1) { 'a'.code.toByte() })
+        val file = server.file(trips, "Long.txt", bytes, attributes, mime)
         server.newVersion(file, "second".toByteArray())
         model.refresh(trips)
         eventually("the folder is listed") { model.state.value.folders[trips]?.size == 2 }
@@ -2427,48 +2419,91 @@ class DriveViewModelTest {
     }
 
     /*
-     * An open version is sealed again under a file that by now is called something this app hands to another one (Markdown past its
-     * limit): it closes and says so. Fails if the reader is given it all the same.
+     * An open version is sealed again under a file that by now has another name or type: it closes, says so, and nothing is fetched, asked or
+     * handed to another app. Fails if its copy comes down all the same (a text that is a table too wide by now would go to another app by itself), or if
+     * the question before a file leaves is asked for one nobody sends anywhere.
      */
-    @Test
-    fun aVersionTheReaderDoesntTakeByItsNewNameCloses() {
-        val (file, other) = longVersionOpen()
-        other.rename(file, "Long.md")
+    private fun closesUnread(name: String, bytes: ByteArray, attributes: Map<String, String> = emptyMap(), mime: String = "text/plain") {
+        val (file, other) = versionOpen(bytes, attributes, mime)
+        other.rename(file, name)
         model.refresh(trips)
-        eventually("the new name is here") { model.itemIn(server.workspace, file)?.name == "Long.md" }
+        eventually("the new name is here") { model.itemIn(server.workspace, file)?.name == name }
         sealedAgain(file)
+        val fetched = java.util.concurrent.atomic.AtomicInteger()
+        server.beforeAnswer = { method, path -> if (method == "GET" && "store/objects" in path) fetched.incrementAndGet() }
         val sealed = server.node(file).versions[1].contentKeyEnvelope
         model.checkReading()
-        eventually("it closed, or was read") { model.state.value.reading.let { it == null || it.marked?.second?.contentKeyEnvelope == sealed } }
+        eventually("it closed, was read or is asked about") { model.addLinks.running != null || model.state.value.reading.let { it == null || it.marked?.second?.contentKeyEnvelope == sealed } }
+        server.beforeAnswer = null
+        assertNull(model.addLinks.running)
         assertNull(model.state.value.reading)
         assertEquals("This file changed. Try again.", model.state.value.notice?.text)
+        assertEquals(0, fetched.get())
+        assertNull(shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity)
     }
 
-    /* The same, and it has its old name again under yet another record while that copy comes down: that one is read. Fails if it closes. */
     @Test
-    fun aVersionTheReaderTakesAgainByNowStaysOpen() {
-        val (file, other) = longVersionOpen()
-        other.rename(file, "Long.md")
-        model.refresh(trips)
-        eventually("the new name is here") { model.itemIn(server.workspace, file)?.name == "Long.md" }
+    fun aVersionTheReaderDoesntTakeByItsNewNameCloses() = closesUnread("Long.md", tooLong)
+
+    @Test
+    fun aVersionThatIsATableByNowClosesUnread() = closesUnread("Long.csv", ",".repeat(257).toByteArray(), mime = "application/octet-stream")
+
+    @Test
+    fun aVersionThatCanRunByNowClosesUnasked() = closesUnread("Long.exe", "runs".toByteArray(), mapOf("sent-link" to "a link"), "application/octet-stream")
+
+    /*
+     * The file has another name for a while as the copy comes down: it is judged by the row as it is then, not by the one its versions were
+     * read under. Fails if it closes though it has its old name again, or if it stays open under a name the file doesn't have any more.
+     */
+    private fun renamedAsItComesDown(back: Boolean) {
+        val (file, other) = versionOpen(tooLong)
         sealedAgain(file)
+        val last = server.node(file).versions[1].contentKeyEnvelope
         val (asked, held) = java.util.concurrent.CountDownLatch(1) to java.util.concurrent.CountDownLatch(1)
         server.beforeAnswer = { method, path ->
             if (method == "GET" && "store/objects" in path) { asked.countDown(); check(held.await(60, java.util.concurrent.TimeUnit.SECONDS)) }
         }
         model.checkReading()
         eventually("its copy is asked for") { asked.count == 0L }
-        other.rename(file, "Long.txt")
-        model.refresh(trips)
-        eventually("the old name is back") { model.itemIn(server.workspace, file)?.name == "Long.txt" }
-        sealedAgain(file)
-        val last = server.node(file).versions[1].contentKeyEnvelope
+        fun renamed(name: String) {
+            other.rename(file, name)
+            model.refresh(trips)
+            eventually("the name is here") { model.itemIn(server.workspace, file)?.name == name }
+        }
+        renamed("Long.md")
         model.checkReading()
-        eventually("the list has the last one") { model.state.value.versions?.shown?.versions?.any { it.contentKeyEnvelope == last } == true }
+        eventually("the list has it by that name") { model.state.value.versions?.shown?.item?.name == "Long.md" }
+        if (back) renamed("Long.txt")
         held.countDown()
         eventually("the last one is open, or it closed") { model.state.value.reading.let { it == null || it.marked?.second?.contentKeyEnvelope == last } }
         server.beforeAnswer = null
-        assertEquals("Long.txt", model.state.value.reading?.file?.name)
+        assertEquals("Long.txt".takeIf { back }, model.state.value.reading?.file?.name)
+        assertEquals("This file changed. Try again.".takeUnless { back }, model.state.value.notice?.text)
+    }
+
+    @Test
+    fun aVersionTheReaderTakesAgainByNowStaysOpen() = renamedAsItComesDown(back = true)
+
+    @Test
+    fun aVersionRenamedAsItComesDownCloses() = renamedAsItComesDown(back = false)
+
+    /* The reader can make nothing of a copy: the one that was tapped goes to another app, one read again by itself never. Fails if it does. */
+    @Test
+    fun onlyATappedFileGoesToAnotherAppByItself() {
+        val app = RuntimeEnvironment.getApplication()
+        val (file, _) = versionOpen("text".toByteArray())
+        val tapped = model.state.value.reading!!
+        model.unreadable(app, tapped)
+        eventually("it went") { shadowOf(app).nextStartedActivity != null }
+        model.read(tapped.uri, tapped.file, tapped.workspace, tapped.marked)
+        sealedAgain(file)
+        model.checkReading()
+        eventually("the other record is open") { model.state.value.reading.let { it != null && it.uri != tapped.uri } }
+        model.unreadable(app, model.state.value.reading!!)
+        repeat(20) { main() }
+        assertNull(shadowOf(app).nextStartedActivity)
+        assertNull(model.state.value.reading)
+        assertEquals("This file changed. Try again.", model.state.value.notice?.text)
     }
 
     /*
@@ -2477,22 +2512,18 @@ class DriveViewModelTest {
      */
     @Test
     fun aVersionThatDoesntOpenIsNotAskedForOnAndOn() {
-        val (file, _) = longVersionOpen()
+        val (file, _) = versionOpen(tooLong)
         val open = model.state.value.reading!!
         fun broken() { server.node(file).versions[1].contentKeyEnvelope = com.hushos.core.base64urlEncode(com.hushos.core.randomBytes(104u)) }
         val lists = java.util.concurrent.atomic.AtomicInteger()
         fun asksOnceChecked(each: () -> Unit): Int {
             lists.set(0)
             server.beforeAnswer = { method, path -> if (method == "GET" && "nodes/$file/history" in path) { each(); lists.incrementAndGet() } }
-            model.checkReading()
-            var (seen, since) = 0 to System.currentTimeMillis()
-            eventually("it is quiet") {
-                if (lists.get() != seen) { seen = lists.get(); since = System.currentTimeMillis() }
-                seen > 0 && System.currentTimeMillis() - since > 1_500
-            }
+            val check = model.checkReading()
+            eventually("nothing is read any more") { check.isCompleted && model.reread?.isActive != true }
             server.beforeAnswer = null
             assertEquals(open.uri, model.state.value.reading?.uri)
-            return seen
+            return lists.get()
         }
         broken()
         // The check asks twice itself, where one of them doesn't open.

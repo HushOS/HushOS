@@ -14,18 +14,23 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.account.AppLock
 import com.hushos.app.data.freshMirror
+import com.hushos.app.data.servesFiles
 import com.hushos.app.ui.drive.ClosesWithShare
 import com.hushos.app.ui.drive.DriveViewModel
 import com.hushos.app.ui.drive.FolderStack
 import com.hushos.app.ui.drive.Gate
+import com.hushos.app.ui.drive.editsReading
 import com.hushos.app.ui.freshCompose
+import com.hushos.app.ui.viewers.Reading
 import com.hushos.app.ui.viewers.TextEdit
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -211,6 +216,134 @@ class SharedTextEditTest {
             eventually("the late answer landed") { model.state.value.user?.name == "Late" }
             assertTrue(written != null && model.textEdit === written)
         } finally { AppLock.forget(); server.extraRoutes = null }
+    }
+
+    /* What is on screen in the reader, as a tapped file opens. */
+    private fun shows(file: String, folder: String = server.root): Reading {
+        model.refresh(folder)
+        eventually("the file is listed") { model.state.value.folders[folder]?.any { it.id == file } == true }
+        val row = model.state.value.folders.getValue(folder).single { it.id == file }
+        val fetched = model.viewModelScope.async { model.fetchToOpen(row) }
+        eventually("it came down") { fetched.isCompleted }
+        fetched.getCompleted()!!.let { model.read(it.uri, it.file, it.row.node.workspaceId) }
+        return model.state.value.reading!!
+    }
+    private fun text(reading: Reading) = java.io.File(model.currentVault!!.openedCopyFolder(model.itemIn(reading.workspace!!, reading.node!!)!!)!!,
+        "${reading.node}/${reading.file.version}/${reading.name}").readText()
+    private fun editable() = editsReading(model, model.state.value, model.state.value.reading!!)
+
+    /*
+     * Edit over the reader is for the version the file has, and for whoever may change it. Fails if it is offered for an earlier version, for a copy
+     * known to be older, for a file behind a link, for one replaced or trashed since, or for one that is only shown to this person.
+     */
+    @Test
+    fun editIsOfferedOverTheReaderForTheFileAsItIsToWhoeverMayChangeIt() {
+        servesFiles()
+        val folder = server.folder(server.root, "Notes")
+        val file = server.file(folder, "Notes.md", "mine".toByteArray(), mime = "text/markdown")
+        val open = shows(file, folder)
+        eventually("whose it is, is known") { editable() != null }
+        assertEquals(file, editable()!!.id)
+        fun offered(reading: Reading) = editsReading(model, model.state.value, reading) != null
+        assertFalse(offered(open.copy(older = true)))
+        val versions = model.viewModelScope.async { model.versions(editable()!!) }
+        eventually("the versions are listed") { versions.isCompleted }
+        assertFalse(offered(open.copy(marked = editable()!! to versions.getCompleted()!!.versions.single())))
+        assertFalse(offered(open.copy(file = open.file.copy(id = null), workspace = null)))
+        server.newVersion(file, "from elsewhere".toByteArray())
+        model.refresh(folder)
+        eventually("the newer one is listed") { model.itemIn(server.workspace, file)?.node?.currentVersion?.id != open.file.version }
+        assertFalse("the text on screen isn't the file's any more", offered(open))
+        val again = shows(file, folder)
+        assertTrue(offered(again))
+        // With the folder it is in.
+        model.trash(model.itemIn(server.workspace, folder)!!)
+        eventually("it is in the Trash") { model.liveItem(file, server.workspace) == null }
+        assertFalse(offered(again))
+
+        val s = server.folder(server.graceRoot, "S")
+        val theirs = server.file(s, "Theirs.md", "theirs".toByteArray(), mime = "text/markdown")
+        server.shareWithMe(s)
+        server.pinGrace()
+        for (role in listOf("editor", "viewer")) {
+            server.shareRole = role
+            model.refreshShares()
+            eventually("the share is mounted") { model.state.value.shares?.singleOrNull()?.share?.role == role }
+            assertEquals(role, role == "editor", offered(shows(theirs, s)))
+        }
+    }
+
+    /*
+     * A Markdown file is edited over the reader. Saved and closed, the reader shows what was saved, and the text from before not for a moment;
+     * closed with nothing saved, it stays as it is. Renamed elsewhere meanwhile, it closes and says so, unread. Fails if any of that is otherwise.
+     */
+    @Test
+    fun theReaderShowsWhatWasSavedOverIt() {
+        servesFiles()
+        val file = server.file(server.root, "Notes.md", "mine".toByteArray(), mime = "text/markdown")
+        val open = shows(file)
+        fun edited(more: String?): TextEdit {
+            eventually("Edit is there") { editable() != null }
+            model.edit(editable()!!)
+            val editor = model.textEdit!!
+            eventually("the text is open") { editor.phase == TextEdit.Phase.Editing }
+            if (more != null) {
+                val before = model.itemIn(server.workspace, file)!!.node.currentVersion!!.id
+                editor.buffer.append(more)
+                editor.markEdited()
+                editor.save()
+                eventually("it is saved") { !editor.saving && editor.target.node.currentVersion?.id != before }
+            }
+            return editor
+        }
+        edited(null)
+        model.closeEditor()
+        assertEquals("nothing was saved", open, model.state.value.reading)
+
+        edited(", and more")
+        model.closeEditor()
+        assertTrue("the old text isn't shown", model.state.value.reading.let { it == null || it.waiting })
+        eventually("the new text is there") { model.state.value.reading?.waiting != true }
+        assertEquals("mine, and more", text(model.state.value.reading!!))
+
+        edited(", and yet more")
+        val other = com.hushos.app.data.vault.Vault(RuntimeEnvironment.getApplication(), model.currentVault!!.api)
+        other.listChildren(server.root)
+        other.rename(file, "Notes.exe")
+        model.refresh(server.root)
+        eventually("the new name is here") { model.itemIn(server.workspace, file)?.name == "Notes.exe" }
+        model.closeEditor()
+        eventually("it closed, or was read") { model.state.value.reading?.waiting != true }
+        assertEquals(null, model.state.value.reading)
+        assertEquals("This file changed. Try again.", model.state.value.notice?.text)
+    }
+
+    /* As above, opened from the reader: what was typed is there after the unlock, and the reader isn't, nor its text. Fails if either is otherwise. */
+    @Test
+    fun aTextEditedOverTheReaderIsThereAfterALockWithoutTheReader() {
+        servesFiles()
+        val app = RuntimeEnvironment.getApplication()
+        shows(server.file(server.root, "Notes.md", "mine".toByteArray(), mime = "text/markdown"))
+        eventually("Edit is there") { editable() != null }
+        model.edit(editable()!!)
+        val editor = model.textEdit!!
+        eventually("the text is open") { editor.phase == TextEdit.Phase.Editing }
+        editor.buffer.append(", and more")
+        editor.markEdited()
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        try {
+            assertTrue(AppLock.turnOn(app, com.hushos.app.data.drive.Shared.session(app)!!, name, key))
+            AppLock.lock(app)
+            eventually("locked") { AppLock.state.value == AppLock.State.LOCKED && model.state.value.gate == Gate.LOCKED }
+            assertEquals(null, model.state.value.reading)
+            assertTrue(AppLock.unlock(app, name, key))
+            eventually("the editor is open again") { model.textEdit.let { it != null && it !== editor && it.phase == TextEdit.Phase.Editing } }
+            assertEquals("mine, and more", model.textEdit!!.let { it.offer?.draft?.text ?: it.buffer.toString() })
+            model.closeEditor()
+            repeat(20) { main() }
+            assertEquals(null, model.state.value.reading)
+        } finally { AppLock.forget() }
     }
 
     /*
