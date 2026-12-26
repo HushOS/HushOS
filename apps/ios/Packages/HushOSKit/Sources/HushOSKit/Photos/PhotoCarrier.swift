@@ -52,8 +52,10 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     private var given: Set<String> = []
     /* Asked for new addresses right now. */
     private var asking: Set<String> = []
-    /* Nobody answered the question for theirs: asked again when the app asks what became of them (`carried`). */
-    private var unanswered: Set<String> = []
+    /* Nobody answered the question for theirs: asked again when the app asks what became of them (`carried`), and not at once each time. */
+    private var unanswered: [String: (times: Int, until: Date)] = [:]
+    /* A test's own clock. */
+    var now: () -> Date = Date.init
     private let wake: Wake
 
     /* The app's. */
@@ -114,7 +116,7 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     }
 
     public func carried() async -> [String: BackupCarried] {
-        let ungiven = lock.withLock { unanswered = []; return read() }
+        let ungiven = lock.withLock { read() }
         await endOthers()
         let running = await running()
         for id in lock.withLock({ Array(rows.keys) }) { await send(id, running) }
@@ -128,6 +130,7 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     public func forget(_ uploadId: String) async {
         lock.withLock {
             _ = rows.removeValue(forKey: uploadId)
+            unanswered[uploadId] = nil
             // Or `read` takes it up again while its tasks are stopped.
             try? FileManager.default.removeItem(at: Self.list(directory(for: uploadId)))
         }
@@ -156,12 +159,21 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         lock.withLock { _ = read() }
         await letGo { _ in true }
         lock.withLock { for id in read() { try? FileManager.default.removeItem(at: directory(for: id)) } }
+        // Also those whose files another account's sign-in took already (`AccountStore.claim`): nobody knows of them any more.
+        await cancel { _ in true }
     }
+
+    /*
+     * The session was refused, and until the server says otherwise nothing goes out under it. What is there of each upload is kept,
+     * and it goes on from there (`carried`).
+     */
+    public func pause() async { await cancel { _ in signedIn() == nil } }
 
     /* What another session left, whose sign-out this process didn't see. */
     private func endOthers() async {
-        guard let now = signedIn() else { return }
+        guard let now = signedIn() else { return await pause() }
         await letGo { $0.session != now }
+        await cancelOld()
     }
     private func letGo(where goes: (Row) -> Bool) async {
         for id in lock.withLock({ rows.filter { goes($0.value) }.map(\.key) }) { await forget(id) }
@@ -198,9 +210,11 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     }
     /* The tasks of a turn that is over. */
     private func cancelOld() async {
-        let turns = lock.withLock { rows.mapValues(\.turn) }
-        await cancel { turns[$0.upload] != $0.turn }
+        await cancel { name in lock.withLock { rows[name.upload]?.turn != name.turn } }
     }
+
+    /* A test's own: this process never knew of any. */
+    func forgetRows() { lock.withLock { (rows, given) = ([:], []) } }
 
     /* What iOS has of it. */
     func named() async -> [String] { await session.allTasks.compactMap(\.taskDescription) }
@@ -230,7 +244,7 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
                 if delay > 0 { task.earliestBeginDate = Date().addingTimeInterval(delay) }
                 task.resume()
             }
-            guard !row.expired.isEmpty, !unanswered.contains(id), asking.insert(id).inserted else { return nil }
+            guard !row.expired.isEmpty, unanswered[id].map({ now() >= $0.until }) ?? true, asking.insert(id).inserted else { return nil }
             return (row, row.expired.sorted())
         }
         if let ask { await renew(id, ask.0, ask.1) }
@@ -242,7 +256,10 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         do { fresh = try await addresses(id, its.space, parts, its.session) } catch is UploadOver { gone = true } catch {}
         lock.withLock {
             asking.remove(id)
-            if fresh == nil { unanswered.insert(id) }
+            if fresh == nil {
+                let times = (unanswered[id]?.times ?? 0) + 1
+                unanswered[id] = (times, now().addingTimeInterval(min(900, 15 * pow(2, Double(times - 1)))))
+            } else { unanswered[id] = nil }
             change(id) { row in
                 if gone { row.lost = true }
                 for part in parts { if let url = fresh?[part], row.expired.remove(part) != nil { row.urls[part] = url } }
@@ -253,13 +270,17 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
 
     func finished(_ description: String?, from url: String?, status: Int, etag: String?, error: (any Error)?) async {
         guard let name = Name(description) else { return }
+        // The app may be awake for this alone, and hear of it here first.
+        if signedIn() == nil { await pause() }
         // One pause for every upload would hold up those whose parts do land.
         let next = lock.withLock { () -> TimeInterval? in
             given.remove(name.text)
             guard let row = rows[name.upload], row.turn == name.turn, !row.lost, row.etags[name.part] == nil else { return nil }
             if error == nil, (200 ..< 300).contains(status), let etag {
-                change(name.upload) { ($0.etags[name.part], $0.failures) = (etag, 0) }
-                try? FileManager.default.removeItem(at: directory(for: name.upload).appendingPathComponent("part-\(name.part)"))
+                // Not written down, the next start sends it again, and needs its file.
+                if change(name.upload, { ($0.etags[name.part], $0.failures) = (etag, 0) }) {
+                    try? FileManager.default.removeItem(at: directory(for: name.upload).appendingPathComponent("part-\(name.part)"))
+                }
                 return nil
             }
             // Taken from iOS, by the person closing the app or by itself: no miss, and sent again once the app is asked.

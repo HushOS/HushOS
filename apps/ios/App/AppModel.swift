@@ -595,6 +595,7 @@ final class AppModel {
         checkingRemoval = true
         defer { checkingRemoval = false }
         if !SessionVerdicts.isOut(ended) { SessionVerdicts.suspend(ended) }
+        await PhotoCarrier.shared.pause()
         await settle(ended)
         sessionCheck = state == .signedIn && SessionVerdicts.of(ended) == .ended ? .kept : .none
     }

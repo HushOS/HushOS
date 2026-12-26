@@ -142,11 +142,17 @@ private final class Wire: URLProtocol, @unchecked Sendable {
             try await until("asked") { !questions.isEmpty && store.requests.count == 40 }
             try await Task.sleep(for: .milliseconds(200))
             #expect(questions.count == 1, "each part that failed asks again")
-            for _ in 0 ..< 10 {
-                #expect(await carrier.carried()["a"] == .going)
-                try await Task.sleep(for: .milliseconds(20))
+            // The app asks what became of them every few seconds. The server isn't asked each time, and less often the longer it is away.
+            nonisolated(unsafe) var later: TimeInterval = 0
+            carrier.now = { Date().addingTimeInterval(later) }
+            for (seconds, asked) in [(0, 1), (20, 2), (35, 2), (60, 3), (3600, 4)] {
+                later = TimeInterval(seconds)
+                for _ in 0 ..< 5 {
+                    #expect(await carrier.carried()["a"] == .going)
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                #expect(questions.count == asked, "after \(seconds) seconds")
             }
-            #expect(questions.count > 1, "never asked for again")
         }
         // One question for all of them.
         #expect(questions.first == Array(1 ... 40))
@@ -229,7 +235,11 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try await first.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
         try await until("on its way") { store.requests.count == 2 }
         store.who = nil
-        for name in await first.named() { await first.finished(name, from: store.url(Int(name.suffix(1))!), status: 403, etag: nil, error: nil) }
+        // One is on its way for days without an end to hear of, and the other's is heard.
+        let names = await first.named()
+        await first.pause()
+        try await until("stopped") { store.stopped == 2 }
+        for name in names { await first.finished(name, from: store.url(Int(name.suffix(1))!), status: 403, etag: nil, error: nil) }
         let next = store.carrier()
         #expect(await next.carried() == ["a": .going])
         try await Task.sleep(for: .milliseconds(100))
@@ -237,6 +247,56 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         store.who = "me"
         _ = await next.carried()
         try await until("asked") { questions == 1 }
+    }
+
+    /*
+     * Another account signed in and took the files of the one before with it, but iOS still has the parts. Fails if they go on: at
+     * the next sign-out, or, where the app wasn't there for it, as the new account asks what is on its way.
+     */
+    @Test(arguments: [true, false]) func partsNobodyKnowsOfAreStopped(ends: Bool) async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in nil }
+        try store.seal("a", 1 ... 2, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        try await until("on its way") { store.requests.count == 2 }
+        carrier.forgetRows()
+        try FileManager.default.removeItem(at: store.root)
+        store.who = "her"
+        if ends { await carrier.end() } else { #expect(await carrier.carried().isEmpty) }
+        try await until("stopped") { store.stopped == 2 }
+    }
+
+    /* The session is refused while iOS sends in the background. Fails if the part heard of next doesn't stop the others, or if what is there is lost. */
+    @Test func aPartHeardOfUnderASuspendedSessionStopsTheRest() async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in nil }
+        try store.seal("a", 1 ... 2, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        try await until("on its way") { store.requests.count == 2 }
+        let first = try #require(await carrier.named().first { $0.hasSuffix("|1") })
+        store.who = nil
+        await carrier.finished(first, from: store.url(1), status: 200, etag: "etag 1", error: nil)
+        try await until("stopped") { store.stopped == 2 }
+        store.who = "me"
+        store.answers = { _ in 200 }
+        try await until("sent") { await carrier.carried()["a"] == .sent(["etag 1", "etag 2"]) }
+        #expect(store.parts == ["1", "2", "2"])
+    }
+
+    /* The phone is full, and what the store said of a part can't be written down. Fails if its file goes all the same: the next start would have to seal everything anew. */
+    @Test func aPartThatCouldntBeNotedIsKept() async throws {
+        let store = Store(), carrier = store.carrier()
+        try store.seal("a", 1 ... 1, carrier)
+        store.answers = { _ in nil }
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await until("on its way") { store.requests.count == 1 }
+        carrier.store = { _, _ in throw CocoaError(.fileWriteOutOfSpace) }
+        store.release()
+        try await until("there") { await carrier.carried()["a"] == .sent(["etag 1"]) }
+        store.answers = { _ in 200 }
+        let next = store.carrier()
+        try await until("sent") { await next.carried()["a"] == .sent(["etag 1"]) }
+        #expect(store.requests.count == 2)
     }
 
     /* The app asks what became of an upload just as it is let go of. Fails if it is taken up again, and stays. */

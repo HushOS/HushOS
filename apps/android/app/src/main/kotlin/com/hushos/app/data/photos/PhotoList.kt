@@ -187,8 +187,8 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
         db.insertWithOnConflict("photos_waiting", null, ContentValues().apply { put("upload_id", photo.uploadId); put("record", photo.copy(left = left).record().toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
         Unit
     }
-    /* What is on its way from a picked folder that isn't one of `sources` (`PhotoLibrary.source`): the person took it off the list, and nothing goes on with it. */
-    fun onlyFrom(sources: Set<String>) = waiting().filter { !it.left && it.large?.era == PickedFolder.ERA && it.large.source !in sources }.forEach { wait(it.copy(left = true)) }
+    /* What is on its way, or waits to be finished, from a folder that isn't one of `sources` (`PhotoLibrary.source`): the person took it off the list, and nothing goes on with it. */
+    fun onlyFrom(sources: Set<String>) = waiting().filter { !it.left && it.source !in sources }.forEach { wait(it.copy(left = true)) }
     /*
      * Which choice of this folder it is: how often it was taken out of those the phone backs up to. Work of an earlier one never
      * becomes a file, also once the folder is chosen again.

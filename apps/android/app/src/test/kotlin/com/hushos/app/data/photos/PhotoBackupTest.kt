@@ -142,6 +142,62 @@ class PhotoBackupTest {
         onPut = { assertTrue(Shared.writePhotoBackup(app, server.userId, null)) }
         assertThrows(JobStopped::class.java) { pass() }
         assertTrue(puts < 60)
+        // Nothing was there to let go of as it was turned off, and now something is.
+        assertTrue(PhotoList.anyWaiting(app))
+        assertEquals("nobody tells the server", 1, jobs().size)
+    }
+
+    /*
+     * A photo whose bytes are all there, but that couldn't be finished, and then its folder is taken off the list. Fails if it still
+     * becomes a file, if the server keeps its room, or if one of a folder that is still picked is sent again.
+     */
+    @Test
+    fun aSentPhotoOfAFolderTakenOffTheListIsNotFinished() {
+        val routes = server.extraRoutes!!
+        var away = true
+        server.extraRoutes = { method, path, query, body -> if (away && path.last() == "complete-batch") 503 to JSONObject().put("message", "Down.") else routes(method, path, query, body) }
+        take("one", 1)
+        pass()
+        // Its folder is still picked: no byte of it goes twice.
+        away = false
+        val before = puts
+        pass()
+        assertEquals(setOf("one.jpg"), there())
+        assertEquals(before, puts)
+        away = true
+        take("two", 2)
+        pass()
+        assertEquals(1, server.uploadsHeld.size)
+        away = false
+        storage.entries[OTHER] = PickedFolderTest.Storage.Entry(null, Document.MIME_TYPE_DIR, "", null, 1)
+        assertTrue(Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(DocumentsContract.buildTreeDocumentUri("photos.test", OTHER)), true)))
+        pass()
+        assertEquals(setOf("one.jpg"), there())
+        assertEquals(emptySet<String>(), server.uploadsHeld)
+        assertFalse(PhotoList.anyWaiting(app))
+    }
+
+    /* The phone leaves its network halfway. Fails if a family's folder is still opened then, which reads the whole family over whatever is left. */
+    @Test
+    fun aFamilyIsNotOpenedWhereNothingMayGo() {
+        for (n in 1L..60L) take("photo $n", n)
+        val family = "44444444-0000-4000-8000-000000000001"
+        assertEquals(BackupSaved.Saved, vault.backup.choose("Phone") { listOf(BackupPlace(server.workspace, camera), BackupPlace(family, camera)) })
+        PhotoList(app, vault.mirror, server.userId).keepFamily(family, "group")
+        onPut = { shadowOf(app.getSystemService(ConnectivityManager::class.java)).setActiveNetworkInfo(null) }
+        assertEquals(PhotoBackup.Outcome.DONE, pass(vaultFor = { if (it) throw AssertionError("a family's vault") else Vault(app, vault.api) }))
+        assertTrue("$puts", puts in 1..40)
+    }
+
+    /* Signed in anew while a look still waits for Wi-Fi. Fails if the old session's, which does nothing any more, stands in the way of the new one's. */
+    @Test
+    fun anOldSessionsLookIsNotInTheWay() {
+        PhotoBackup.once(app, asked = false)
+        PhotoBackup.once(app, asked = false)
+        assertEquals(1, jobs().size)
+        Shared.writeSession(app, Shared.session(app)!!.copy(token = "another"))
+        PhotoBackup.once(app, asked = false)
+        assertEquals(2, jobs().size)
     }
 
     /*
@@ -152,7 +208,7 @@ class PhotoBackupTest {
     fun aFolderTakenOffTheListLetsGoOfItsVideos() {
         val list = PhotoList(app, vault.mirror, server.userId)
         fun video(id: String, source: String) = list.wait(BackupSent(id, server.workspace, camera, Copy("n$id", "v$id"), listOf("etag"), null, "sealed",
-            large = LargeSent("parts", PhotoRef(id), PickedFolder.ERA, null, false, 1, source)))
+            large = LargeSent("parts", PhotoRef(id), PickedFolder.ERA, null, false, 1, source), source = source))
         val routes = server.extraRoutes!!
         server.extraRoutes = { method, path, query, body -> if (path.last() == "abort") 200 to JSONObject().put("aborted", true) else routes(method, path, query, body) }
         video("one", "picked")
@@ -294,5 +350,5 @@ class PhotoBackupTest {
         assertTrue(phone.room!! > 0)
     }
 
-    private companion object { const val FOLDER = "primary:DCIM/Camera" }
+    private companion object { const val FOLDER = "primary:DCIM/Camera"; const val OTHER = "primary:DCIM/Other" }
 }

@@ -70,8 +70,9 @@ import org.json.JSONObject
 /*
  * One photo to send. `fingerprint`: what the caller found its bytes to be. With others it isn't sent (`BackupStop.AGAIN`).
  * `large`: it is sent by `holdLarge` and `sendLarge`, which compare every part, so it isn't read whole as it is begun.
+ * `source`: of the library it comes from (`PhotoLibrary.source`).
  */
-internal class BackupFile(val plain: Plain, val name: String, val mime: String?, val thumbnail: ByteArray? = null, val fingerprint: String? = null, val large: Boolean = false)
+internal class BackupFile(val plain: Plain, val name: String, val mime: String?, val thumbnail: ByteArray? = null, val fingerprint: String? = null, val large: Boolean = false, val source: String? = null)
 
 /*
  * A photo whose bytes are all at the server: what finishes it, also on another day. `print`: its fingerprint as the phone's list
@@ -79,17 +80,20 @@ internal class BackupFile(val plain: Plain, val name: String, val mime: String?,
  * (`waitingPhotoSeal`): what makes a file of the same bytes if the folder's keys change while it waits. `seed`: of `copy`'s id,
  * once it was given new keys, so that a second try is for the same file. `left`: let go of, and the server hasn't said so yet.
  * Nothing finishes it any more, whatever the person chooses since. `choice`: of its folder, as its run began (`PhotoList.choice`).
- * `large`: it is a large video, and only the parts in `etags` are there so far.
+ * `large`: it is a large video, and only the parts in `etags` are there so far. `source`: of the library it comes from, which the
+ * person may take off the list (`PhotoList.onlyFrom`).
  */
 internal data class BackupSent(val uploadId: String, val space: String, val folder: String, val copy: Copy, val etags: List<String>, val print: String?,
-                               val sealed: String, val seed: String? = null, val left: Boolean = false, val choice: Int = 0, val large: LargeSent? = null) {
+                               val sealed: String, val seed: String? = null, val left: Boolean = false, val choice: Int = 0, val large: LargeSent? = null,
+                               val source: String? = null) {
     fun record(): JSONObject = JSONObject().put("upload", uploadId).put("space", space).put("folder", folder).put("node", copy.id).put("version", copy.versionId)
-        .put("etags", JSONArray(etags)).put("print", print).put("sealed", sealed).put("seed", seed).put("left", if (left) true else null).put("choice", choice).put("large", large?.record())
+        .put("etags", JSONArray(etags)).put("print", print).put("sealed", sealed).put("seed", seed).put("left", if (left) true else null).put("choice", choice).put("large", large?.record()).put("source", source)
 
     companion object {
         fun from(record: JSONObject) = BackupSent(record.getString("upload"), record.getString("space"), record.getString("folder"),
             Copy(record.getString("node"), record.getString("version")), record.getJSONArray("etags").let { all -> List(all.length(), all::getString) },
-            if (record.has("print")) record.getString("print") else null, record.getString("sealed"), if (record.has("seed")) record.getString("seed") else null, record.optBoolean("left"), record.optInt("choice"), record.optJSONObject("large")?.let(LargeSent::from))
+            if (record.has("print")) record.getString("print") else null, record.getString("sealed"), if (record.has("seed")) record.getString("seed") else null, record.optBoolean("left"), record.optInt("choice"), record.optJSONObject("large")?.let(LargeSent::from),
+            if (record.has("source")) record.getString("source") else null)
     }
 }
 
@@ -285,7 +289,7 @@ internal fun Vault.sendBackup(photo: BackupBegun.Ready, before: () -> Unit = {},
     val etags = sendParts(photo.file.plain, photo.fingerprint, photo.space, photo.upload, photo.layout, photo.content, photo.file.thumbnail, before, progress)
     val list = waitingPhotos()
     BackupSent(photo.upload.uploadId, photo.space, photo.folder, photo.copy, (0 until etags.length()).map { etags.getJSONObject(it).getString("etag") },
-        photo.fingerprint?.let(list::keyed), photo.sealed, choice = photo.choice).also {
+        photo.fingerprint?.let(list::keyed), photo.sealed, choice = photo.choice, source = photo.file.source).also {
         // First here, and only then off the record of uploads to let go of: a sweep in between leaves what is on both alone.
         list.wait(it)
         Reservations.settled(context, it.uploadId)
@@ -306,7 +310,7 @@ internal fun Vault.holdLarge(photo: BackupBegun.Ready, hashes: ByteArray, from: 
     val at = waitingPlace(photo.space, photo.copy.versionId)
     val parts = LargeBackup(waitingPhotoOpen(unlockAccount(), at, base64urlDecode(photo.sealed)), hashes, photo.file.thumbnail).use { base64urlEncode(it.kept(unlockAccount(), at)) }
     val list = waitingPhotos()
-    BackupSent(photo.upload.uploadId, photo.space, photo.folder, photo.copy, emptyList(), photo.fingerprint?.let(list::keyed), photo.sealed, choice = photo.choice, large = from(parts)).also {
+    BackupSent(photo.upload.uploadId, photo.space, photo.folder, photo.copy, emptyList(), photo.fingerprint?.let(list::keyed), photo.sealed, choice = photo.choice, large = from(parts), source = photo.file.source).also {
         list.wait(it)
         Reservations.settled(context, it.uploadId)
         Reservations.idle(it.uploadId)

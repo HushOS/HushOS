@@ -122,9 +122,11 @@ object PhotoBackup {
 
     private fun network(choice: BackupChoice) = if (choice.mobileData) NetworkType.CONNECTED else NetworkType.UNMETERED
     private fun enqueue(context: Context, session: Shared.Session, asked: Boolean, policy: ExistingWorkPolicy, network: NetworkType) {
-        WorkManager.getInstance(context).enqueueUniqueWork(ONCE, policy, OneTimeWorkRequestBuilder<PhotoBackupWorker>()
+        val key = FamilyWalkWork.sessionKey(session)
+        // By its session: the one of an earlier session, which does nothing any more, would be kept in the place of this one.
+        WorkManager.getInstance(context).enqueueUniqueWork("$ONCE:$key", policy, OneTimeWorkRequestBuilder<PhotoBackupWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(network).build()).setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
-            .addTag(TAG).setInputData(workDataOf(SESSION to FamilyWalkWork.sessionKey(session), ASKED to asked)).build())
+            .addTag(TAG).setInputData(workDataOf(SESSION to key, ASKED to asked)).build())
     }
 
     /*
@@ -140,8 +142,19 @@ object PhotoBackup {
         val user = Shared.session(context)?.userId ?: return Outcome.DONE
         val choice = { Shared.photoBackup(context, user) }
         if (choice()?.folders.isNullOrEmpty()) return letGo(vaultFor(true))
+        return try { pass(context, user, choice, phone, vaultFor, checkStop) } finally {
+            // Turned off meanwhile, when there may have been nothing yet to let go of.
+            if (choice()?.folders.isNullOrEmpty()) follow(context)
+        }
+    }
+
+    private fun pass(
+        context: Context, user: String, choice: () -> BackupChoice?, phone: (choice: () -> BackupChoice?) -> BackupPhone,
+        vaultFor: (family: Boolean) -> Vault?, checkStop: () -> Unit,
+    ): Outcome {
+        fun held() = phone(choice).run { backupHeld(now(), mobileData) } != null
         // Before anything is asked of the server: a job's vault brings the whole tree up to date.
-        if (phone(choice).run { backupHeld(now(), mobileData) } != null) return Outcome.DONE
+        if (held()) return Outcome.DONE
         val own = vaultFor(false) ?: return Outcome.DONE
         val list = PhotoList(context, own.mirror, user)
         list.onlyFrom(choice()?.folders.orEmpty().mapTo(HashSet()) { PickedFolder(context.contentResolver, it, list::keyed).source })
@@ -151,8 +164,10 @@ object PhotoBackup {
             return if (endsBackup(error)) Outcome.DONE else Outcome.RETRY
         }
         if (places.isEmpty()) return letGo(own)
-        for (place in places) for (folder in choice()?.folders.orEmpty()) {
+        everywhere@ for (place in places) for (folder in choice()?.folders.orEmpty()) {
             checkStop()
+            // Asked anew, for the last folder may have ended with it: a family's is brought up to date as it is opened.
+            if (held()) break@everywhere
             try {
                 val vault = vaultOf(place, own, list, vaultFor) ?: continue
                 val from = PickedFolder(context.contentResolver, folder, list::keyed)

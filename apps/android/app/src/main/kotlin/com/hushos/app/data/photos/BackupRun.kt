@@ -331,12 +331,12 @@ class BackupRun internal constructor(
         var row = vault.largeBackups().firstOrNull { here(it) && it.print == list.keyed(one.fingerprint) }
         try {
             // Begun as another of the same bytes, which the library has twice, or read again since. The very same one stays of the folder it was begun from.
-            row?.large?.let { its -> large(its.parts, if (its.photo == one.photo) its.source else library.source).let { now -> if (now != its) row = row?.copy(large = now)?.also(list::wait) } }
+            row?.large?.let { its -> large(its.parts, if (its.photo == one.photo) its.source else library.source).let { now -> if (now != its) row = row?.copy(large = now, source = now.source)?.also(list::wait) } }
             if (row == null) {
                 // What was read of it was for one that was let go of: the next look reads its parts.
                 val parts = one.parts ?: return finder().forget(one.photo)
                 val name = named(one, photo)
-                val file = BackupFile(plain, name, photo.mime, VideoFrame.of(plain)?.let(vault::makeThumbnail), one.fingerprint, large = true)
+                val file = BackupFile(plain, name, photo.mime, VideoFrame.of(plain)?.let(vault::makeThumbnail), one.fingerprint, large = true, source = library.source)
                 when (val begun = vault.beginBackup(place, audience, listOf(file), choice).single()) {
                     is BackupBegun.Ready -> {
                         for (part in begun.upload.parts) urls[part.partNumber] = part.url
@@ -413,7 +413,7 @@ class BackupRun internal constructor(
                 val name = named(one, photo)
                 copied(photo, File(directory, "$taken"), check)?.let { file ->
                     bytes += one.size
-                    files += one to BackupFile(Plain.OnDisk(file), name, photo.mime, vault.makeThumbnail(file, name, photo.mime), one.fingerprint)
+                    files += one to BackupFile(Plain.OnDisk(file), name, photo.mime, vault.makeThumbnail(file, name, photo.mime), one.fingerprint, source = library.source)
                 }
             }
             if (files.isEmpty()) return taken
