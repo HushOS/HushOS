@@ -1,0 +1,90 @@
+crates/hushos-core/fuzz/Cargo.toml
+  s_4677cab5ae2f49::t_3466e90a3d3f03 164-170
+crates/hushos-core/fuzz/Cargo.lock
+  s_4677cab5ae2f49::t_eb5c295b2a4413 743
+apps/ios/Files/FileProviderExtension.swift
+  s_4677cab5ae2f49::t_c8107cd841b02c 591-593,599,603,606,619,622,626,628,642
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_7e6f60ec65011f 45
+Cargo.lock
+  s_666b2ce09199b4::t_16f793a258cae2 1438
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SealedChunk.swift
+  s_4677cab5ae2f49::t_a2fcf84b32bbed 1-42,44-45,50-65,68-82,87-89
+  s_4677cab5ae2f49::t_b0a886903ce0e7 43,46-49,66-67,83-86
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_442eaf6965004b 612
+crates/hushos-core/src/drive/chunk_opening.rs
+  s_4677cab5ae2f49::t_22db530044efb9 1-11,15-42,46-48,56-61,73-74,76-95,97-100,103-120,122-135,137-141,143-158,161,163-203,205-219,221-284,291-313,318-324,326-333,344-349
+  s_666b2ce09199b4::t_8883f3427a5276 101
+  s_4677cab5ae2f49::t_4734d3eac6d641 12-14,62-69,72,314-317
+  s_4677cab5ae2f49::t_7b939b4626b80a 43-45,49-55,70-71,75,96,102,121,136,142,159-160,162,204,220,285-290,325,334-343
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Resumable.swift
+  s_4677cab5ae2f49::t_b8c92b6d75a5e6 105,107,124,144-145
+packages/crypto/fuzz/seeds.ts
+  s_4677cab5ae2f49::t_135397f9193c36 924-934
+crates/hushos-core/src/drive/drive.rs
+  s_4677cab5ae2f49::t_e52b68651ad2b3 1421,1433
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_ac4ea9a08e08d9 43,73,1682-1733
+crates/hushos-core/fuzz/fuzz_targets/chunk.rs
+  s_4677cab5ae2f49::t_44a20d8ffb00c6 1-3
+packages/crypto/fuzz/arbitraries.ts
+  s_4677cab5ae2f49::t_7054117e76daae 430
+.github/workflows/fuzz.yml
+  s_4677cab5ae2f49::t_6be8ab144f152e 204
+crates/hushos-core/Cargo.toml
+  s_4677cab5ae2f49::t_15e855c8e9de71 35-36
+packages/crypto/fuzz/run.ts
+  s_4677cab5ae2f49::t_02ea1e836978ae 120-121
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_7be5df2df77ebf 1785
+crates/hushos-core/src/drive.rs
+  s_4677cab5ae2f49::t_018fbe4e1d2eea 12
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_82aabf8f22d78c 2106-2107
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_8603f883c2896f 498-503,508,524,838,844-845,852,854-855,863-866,896,903-905,908-916,922-923
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/Turns.swift
+  s_4677cab5ae2f49::t_6c04ffdaccbcc4 14,20-21
+  s_4677cab5ae2f49::t_37cb4a282e0378 1-12,16-19,22-52
+  s_4677cab5ae2f49::t_43e5ee487fa64f 13,15
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/LargeDownloadTests.swift
+  s_666b2ce09199b4::t_2886e63c2ca778 156,174
+  s_4677cab5ae2f49::t_c44d695c91e819 7,65-66,95-108,123,144-155,157,165-166,168,172-173,175,196,198,204-205,217
+  s_4677cab5ae2f49::t_3394c967d07106 178-185,187-189
+  s_4677cab5ae2f49::t_b352424091f61d 1-6,8-64,67-94,109-122,124-143,158-164,167,169-171,176-177,186,190-195,197,199-203,206-216,218-240
+packages/crypto/fuzz/verdicts.ts
+  s_4677cab5ae2f49::t_9e74dab0474024 73,213,2214-2215,2290-2325
+packages/crypto/fuzz/jazzer.ts
+  s_4677cab5ae2f49::t_6cd11107a9aca2 40
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SealedChunkTests.swift
+  s_666b2ce09199b4::t_312d9ebc2eacc4 142-151,168,170,172
+  s_4677cab5ae2f49::t_b63a7f75ee11aa 187-203
+  s_4677cab5ae2f49::t_e87ebedcad725a 1-141,152-167,169,171,173-186,204
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_f89e6409da43fe 411-414
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "26a3e0f9a14faa382848446aa70315ac8a447b99",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_666b2ce09199b4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad859ab7fa53e006d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
