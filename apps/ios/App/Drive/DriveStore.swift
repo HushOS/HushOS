@@ -240,6 +240,13 @@ final class DriveStore {
     @ObservationIgnored private var heldIntent: (@MainActor () -> Void)?
     @ObservationIgnored private var intentDropped: (@MainActor () -> Void)?
     @ObservationIgnored var editorOpen = false
+    /* The app lock: the editor whose work was put away for it, the one to open again, and that this store's session ended by it. */
+    /* `unsaved`: something of it is only here. `offered`: a draft whose offer wasn't answered, made again and never taken by itself. */
+    struct KeptEditor: Equatable { let ref: NodeRef, image: Bool, unsaved: Bool, offered: Bool, grant: String? }
+    @ObservationIgnored var keptAtLock: KeptEditor?
+    @ObservationIgnored var resumeEditor: KeptEditor?
+    @ObservationIgnored var lockedAway = false
+    private static weak var latest: DriveStore?
     /*
      * The open editor's work (EditorWork: its text view, baseline and state), held here rather than by the screens: an
      * unfold or a resize that tears the screens down leaves it, and the viewer presented again presents the editor with it.
@@ -247,6 +254,7 @@ final class DriveStore {
     @ObservationIgnored let editorWork = EditorParking<Vault, EditorWork>()
     /* The image editor's work (its source bytes, operations and session), held the same way for a rebuild of the screens. */
     @ObservationIgnored let imageWork = EditorParking<Vault, ImageEditorWork>()
+    var editorParked: Bool { imageWork.isAway || editorWork.isAway }
 
     /*
      * Whether the editor's held work may stay, and be saved (EditAccess), asked of the file being written, never of a
@@ -257,7 +265,9 @@ final class DriveStore {
      */
     func editAccess(_ work: EditorWork) -> EditAccess {
         // A draft still offered is unsaved text too.
-        editAccess(file: work.target, grant: work.grant, unsaved: work.state.map { $0.edited || $0.draft != nil } ?? false)
+        // And one that came back after the app lock and is still being read.
+        let comes = resumeEditor.map { $0.ref == work.target.ref && $0.unsaved } ?? false
+        return editAccess(file: work.target, grant: work.grant, unsaved: comes || work.state.map { $0.edited || $0.draft != nil } ?? false)
     }
 
     /* The same for the image editor's held work. */
@@ -265,7 +275,7 @@ final class DriveStore {
         editAccess(file: work.target, grant: work.grant, unsaved: work.state?.unsaved ?? false)
     }
 
-    private func editAccess(file: Opened, grant: String?, unsaved: Bool) -> EditAccess {
+    func editAccess(file: Opened, grant: String?, unsaved: Bool) -> EditAccess {
         if isFamily(file) { return .family(removed: familyRemoved(file), write: familyWrite(workspace: file.node.workspaceId)) }
         guard let own = myWorkspace else { return .uncertain }
         if own.lowercased() == file.node.workspaceId.lowercased() { return .allowed }
@@ -371,6 +381,7 @@ final class DriveStore {
     /* The editor's screen has gone (Discard, saved, nothing to lose, or its session ended): what was held goes on, once. */
     func editorClosed() {
         editorOpen = false
+        keptAtLock = nil
         let (link, intent) = (heldRoute, heldIntent)
         heldRoute = nil
         heldIntent = nil
@@ -802,8 +813,10 @@ final class DriveStore {
 
     /* What a stop left of them: each its row, and Retry. */
     private func findUnsent() {
+        guard !closed else { return }
+        let listed = Set((Array(pendingUploads.values) + Array(unbegun.values)).flatMap(\.copies))
         for kept in SharedUpload.kept(of: account) {
-            guard let upload = PendingUpload(kept.note, file: kept.file, video: kept.video) else { continue }
+            guard let upload = PendingUpload(kept.note, file: kept.file, video: kept.video), !upload.copies.contains(where: listed.contains) else { continue }
             let ticket = beginSending(upload)
             pendingUploads[ticket] = upload
             finish(ticket, failed: true, message: upload.copies.contains(where: SharedUpload.isUnsure) ? ErrorWords.say(UploadSetback.unsureWords) : nil)
@@ -847,7 +860,7 @@ final class DriveStore {
             pendingUploads[ticket] = nil
             dismiss(ticket)
             if let video { dismiss(video.ticket) }
-            upload.copies.forEach(SharedUpload.drop)
+            if !lockedAway { upload.copies.forEach(SharedUpload.drop) }
             return false
         }
         var why: String?, refused: Error?, videoRefused: Error?
@@ -1000,6 +1013,7 @@ final class DriveStore {
         listenToLandings()
         listenToMemory()
         findUnsent()
+        Self.latest = self
         // The offline line follows the network, not the next failed request: back online, the lists catch up at once.
         // The same process-wide watch the transfers wait on, so the line and the waits never disagree.
         if !NetworkWatch.shared.online { offline = true }
@@ -3838,9 +3852,11 @@ final class DriveStore {
         case .shared(let workspaceId):
             guard session.keeps(copies(groups.flatMap(\.items))) else { return }
             // Someone else's drive: uploaded here and now. The session over, it can't be.
-            if closed { return sayStopped(dropping: copies(groups.flatMap(\.items)), in: session) }
+            if closed, !lockedAway { return sayStopped(dropping: copies(groups.flatMap(\.items)), in: session) }
             // Every folder's are kept before the first of them is sent: a stop leaves each its row, and Retry.
             let kept = groups.flatMap { keepHere($0.items, in: $0.folder, workspaceId: workspaceId) }
+            // Locked while they were copied, and maybe open again: the drive on screen has their rows, or will as it opens.
+            if closed { Self.latest?.findUnsent(); return }
             Task { await sendHere(kept, in: session) }
             return
         }
@@ -3902,11 +3918,14 @@ final class DriveStore {
 
     /* Picked files whose session ended by itself before the queue could have them: said, as nothing else will. After a sign-out, nothing is. */
     func sayStopped(dropping copies: [URL], in session: QueueSession) {
-        copies.forEach(SharedUpload.drop)
-        if session.stands { notify(Self.stopped, untilRead: true) }
+        // Only locked: one kept with its note has its row again, with Retry, once HushOS is open (`findUnsent`).
+        let locked = lockedAway && session.stands, went = SharedUpload.stopped(copies, locked: locked)
+        if session.stands, !locked || went { notify(locked ? Self.stoppedByLock : Self.stopped, untilRead: true) }
     }
 
+    static let editorAway = "The file you were editing can’t be opened now. Your unsaved changes stay on this phone and come back with the file."
     static let stopped = "An upload stopped when you were signed out. Add it again."
+    static let stoppedByLock = "An upload stopped when HushOS locked. Add it again."
 
     /* Failed uploads into somebody's share, whose rows go with this store (the 401 that ends the session among what fails one): whether there were any. */
     func dropUnsent() -> Bool {

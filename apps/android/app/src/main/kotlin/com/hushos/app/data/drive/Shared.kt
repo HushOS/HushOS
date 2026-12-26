@@ -31,6 +31,7 @@ object Shared {
     private const val FILE = "hushos-files"
     private const val SESSION = "session"
     private const val DEVICE = "device"
+    private const val DEVICE_ROOM = "device-room"
     private const val CONFIG = "config"
     private const val DEVICE_IDENTITY = "device-identity"
     private const val PUSH = "push-registration"
@@ -176,12 +177,23 @@ object Shared {
     fun writeDevice(context: Context, memory: DeviceMemory, signsIn: Boolean = false): Boolean {
         val item = AppLock.shaped(context, memory, signsIn)
         val before = runCatching { prefs(context).getString(DEVICE, null) }
-        if (before.getOrNull() != null) return replaceDevice(context, item)
+        val stored = if (before.getOrNull() != null) replaceDevice(context, item) else storeDevice(context, item, unread = before.isFailure)
+        if (stored && signsIn) AppLock.signedIn(context)
+        return stored
+    }
+
+    /*
+     * `item` where there is none, or one that can't be read (`unread`: the person's own sign-in goes over it, `shaped`). That one can't
+     * be put back once this process has the new one in its place, and any later write would take the new one to the disk: so the disk
+     * is asked first, with as many random bytes under another name.
+     */
+    private fun storeDevice(context: Context, item: String, unread: Boolean): Boolean {
+        fun commit(edit: SharedPreferences.Editor.() -> Unit) = runCatching { prefs(context).edit().apply(edit).commit() }.getOrDefault(false)
+        if (unread && !commit { putString(DEVICE_ROOM, base64urlEncode(randomBytes(item.length.toUInt()))) }) { commit { remove(DEVICE_ROOM) }; return false }
         deviceWritten = true
-        if (runCatching { prefs(context).edit().putString(DEVICE, item).commit() }.getOrDefault(false)) return true
-        // None again, for this process too: read back, it would be taken for one that is stored. One that only couldn't be read (the
-        // person's own sign-in goes over it, `shaped`) isn't none, and stays on the disk.
-        if (before.isSuccess) runCatching { prefs(context).edit().remove(DEVICE).commit() }
+        if (commit { putString(DEVICE, item).remove(DEVICE_ROOM) }) return true
+        // None again, for this process too: read back, it would be taken for one that is stored.
+        if (!unread) commit { remove(DEVICE) }
         return false
     }
 

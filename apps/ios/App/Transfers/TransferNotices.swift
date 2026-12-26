@@ -100,6 +100,9 @@ final class TransferNotices: NSObject, UNUserNotificationCenterDelegate {
     /* Sign-out and account wipe: what was gathered, and any summary still naming the account's files. */
     func clear() {
         outcomes = []
+        // Nor does a tap that waits lead anybody else into it.
+        opening = nil
+        PhonePush.shared.opening = nil
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
     }
 

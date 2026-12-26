@@ -568,6 +568,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
             closing = false
             closeAfter = landed
         }
+        // A lock that waited for this goes on.
+        com.hushos.app.data.account.AppLock.putAwayAgain(context)
     }
 
     fun save() {

@@ -153,6 +153,51 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 @Composable
 fun HushOSApp(model: DriveViewModel = viewModel()) {
     val state by model.state.collectAsStateWithLifecycle()
+    // Locked: nothing else is composed, so every sheet, dialog and menu goes with it. What was open is there again after the unlock.
+    val lock by com.hushos.app.data.account.AppLock.state.collectAsStateWithLifecycle()
+    val loading: @Composable () -> Unit = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() } }
+    val cover: (@Composable () -> Unit)? = if (model.byPassword) {
+        // A second step on its way would sign in all the same, and turn the lock off.
+        BackHandler(model.recovery == null && model.signup == null && model.heldWords == null) { if (!model.stepBusy) model.backToLock() }
+        // The drive is still held for an editor: not a glimpse of it behind sign-in.
+        if (state.gate == Gate.SIGNED_IN || state.gate == Gate.CHECKING) ({ Noticed(model, state) { FormColumn { SignInScreen(model, state) } } }) else null
+    } else when (behindLock(lock, state.gate)) {
+        BehindLock.ASK -> ({ com.hushos.app.ui.account.LockScreen(model) })
+        BehindLock.WAIT -> loading
+        BehindLock.PASS -> null
+    }
+    KeptPlaces(state.gate, model.placesOf, cover) { Opened(model, state) }
+}
+
+/*
+ * Where the screens were (the tab, a typed search) is kept while `cover` stands in their place, for the account they are of
+ * (`owner`): it goes as that one ends, or another comes.
+ */
+@Composable
+internal fun KeptPlaces(gate: Gate, owner: String, cover: (@Composable () -> Unit)?, content: @Composable () -> Unit) {
+    val screens = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    val place = if (gate == Gate.SIGNED_IN) owner else ""
+    var kept by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(place, gate) {
+        if (kept.isNotEmpty() && (gate == Gate.SIGNED_OUT || place.isNotEmpty() && place != kept)) { screens.removeState(kept); kept = "" }
+        // And the sign-in that led to it: the address typed there isn't for whoever signs in next.
+        if (place.isNotEmpty()) { kept = place; screens.removeState("") }
+    }
+    if (cover != null) cover() else screens.SaveableStateProvider(place) { content() }
+}
+
+internal enum class BehindLock { ASK, WAIT, PASS }
+
+/* The lock screen asks while there is a session to open: signed out for certain, no check opens anything, and sign-in comes. Until that is known, neither. */
+internal fun behindLock(lock: com.hushos.app.data.account.AppLock.State, gate: Gate): BehindLock = when (lock) {
+    com.hushos.app.data.account.AppLock.State.OFF, com.hushos.app.data.account.AppLock.State.OPEN -> BehindLock.PASS
+    com.hushos.app.data.account.AppLock.State.UNKNOWN -> BehindLock.ASK
+    else -> when (gate) { Gate.SIGNED_OUT -> BehindLock.PASS; Gate.CHECKING -> BehindLock.WAIT; else -> BehindLock.ASK }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun Opened(model: DriveViewModel, state: DriveState) {
     // New recovery words held in memory (a rotation's before its sign-in, or a reset's whose sign-in didn't happen):
     // in place of everything, the tabs included, so no tap leaves them. Nothing else on this phone can show them again.
     model.heldWords?.let { held ->
@@ -185,6 +230,8 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
     if (signedInAs != null && waitingFor?.equals(signedInAs, ignoreCase = true) == true) { Noticed(model, state) { WordsWaiting(model) }; return }
     when (state.gate) {
         Gate.CHECKING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
+        // Behind the lock screen, which is up; this is its "Use your password".
+        Gate.LOCKED -> Noticed(model, state) { FormColumn { SignInScreen(model, state) } }
         Gate.SIGNED_OUT -> Noticed(model, state) { FormColumn { if (state.accountDeleted) AccountDeletedScreen(onDone = model::clearSignedOut) else SignInScreen(model, state) } }
         Gate.SIGNED_IN -> {
             // This version is no longer served (AppUpdate): asked again whenever the app comes to the front, and nothing else is.

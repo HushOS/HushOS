@@ -38,6 +38,10 @@ public struct NoticeStack<Notice: Identifiable> {
         return latest
     }
 
-    /* The account went from the screens, and what was said of it with it. */
-    public mutating func clear() { self = NoticeStack() }
+    /* The account went from the screens, and what was said of it with it; of what is unread, `kept` stays. */
+    public mutating func clear(kept: (Notice) -> Bool = { _ in false }) {
+        let left = unread.filter(kept)
+        self = NoticeStack()
+        left.forEach { show($0, stays: true) }
+    }
 }

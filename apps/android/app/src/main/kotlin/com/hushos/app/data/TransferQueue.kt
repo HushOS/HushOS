@@ -328,31 +328,37 @@ object TransferQueue {
     /*
      * Something taken that no upload has and nobody holds, its folder known to no one any more: in the queue as such a copy,
      * with a row (`adopt`), at once or when `session`'s account is signed in again. Refused by the disk, it stays where it is
-     * for the next sweep; it goes only with the account (`generation`).
+     * for the next sweep; it goes only with the account (`generation`). Whether the queue refused it: a file the disk won't delete is no sign of that.
      */
-    fun leaveTaken(context: Context, file: File, generation: Long, session: Shared.Session?, name: String = capturedName(file)) {
-        if (leave(context, file, generation, session, name)) FailedTransfers.changed()
+    fun leaveTaken(context: Context, file: File, generation: Long, session: Shared.Session?, name: String = capturedName(file)): Boolean {
+        val left = leave(context, file, generation, session, name)
+        if (left == Left.ROW) FailedTransfers.changed()
+        return left == Left.REFUSED
     }
 
-    /* Whether a row was written. */
-    private fun leave(context: Context, file: File, generation: Long, session: Shared.Session?, name: String): Boolean {
+    /* In the queue with a row, there or gone without one, or still only where it was. */
+    private enum class Left { ROW, DONE, REFUSED }
+
+    private fun leave(context: Context, file: File, generation: Long, session: Shared.Session?, name: String): Left {
         val dir = File(context.filesDir, "queue/${captureJob(file)}")
         var made = false
         return try {
             Reservations.whileAccount(generation) {
-                if (!file.isFile) return@whileAccount false
+                if (!file.isFile) return@whileAccount Left.DONE
                 // In the queue since an earlier look, and the disk didn't let go of this one.
-                if (WaitingCopies.copied(dir) == file.length()) return@whileAccount false.also { WaitingCopies.letGo(file) }
+                if (WaitingCopies.copied(dir) == file.length()) return@whileAccount Left.DONE.also { WaitingCopies.letGo(file) }
                 made = true
                 dir.mkdirs()
                 WaitingCopies.write(dir, WaitingCopies.Note(session?.let(::accountTag), name, file.length(), null, null, null, null))
                 WaitingCopies.moveIn(file, dir)
-                adopt(context, dir)
-            } ?: false.also { file.delete() }
+                if (adopt(context, dir)) Left.ROW else Left.DONE
+            } ?: Left.DONE.also { file.delete() }
         } catch (error: Exception) {
-            if (made && file.exists()) dir.deleteRecursively()
+            // Emptied, it is in the queue by now, where a sweep gives it its row.
+            val whole = file.length() > 0
+            if (made && whole) dir.deleteRecursively()
             android.util.Log.w("HushOS", "something taken here was left where it is", error)
-            false
+            if (whole) Left.REFUSED else Left.DONE
         }
     }
 
@@ -1135,7 +1141,7 @@ object TransferQueue {
             val whole = File(file.path.removeSuffix(PART))
             val queued = runCatching { WaitingCopies.copied(File(context.filesDir, "queue/${captureJob(file)}")) == file.length() }.getOrDefault(false)
             if ((file.lastModified() >= cutoff && !queued) || !WaitingCopies.claim(whole)) continue
-            if (file != whole || file.length() == 0L) file.delete() else if (leave(context, file, generation, session, capturedName(file))) listed = true
+            if (file != whole || file.length() == 0L) file.delete() else if (leave(context, file, generation, session, capturedName(file)) == Left.ROW) listed = true
             WaitingCopies.release(whole)
         }
         return listed

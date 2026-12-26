@@ -26,6 +26,8 @@ struct StagedFile: Sendable {
     var videoLeft = false
     /* Picked on Photos: what its bytes say, for whether it will be there. */
     var said: PhotoSaid?
+    /* A scan or a picture just taken: nowhere else. */
+    var onlyCopy = false
 
     var copies: [URL] { [url] + [video].compactMap { $0 } }
     func discard() { for copy in copies { try? FileManager.default.removeItem(at: copy) } }
@@ -237,6 +239,7 @@ private struct UploadFlow: ViewModifier {
      */
     @discardableResult private func queue(_ files: [StagedFile], into place: UploadPlace, in session: QueueSession, asks: Bool = true) async -> Int {
         guard !files.isEmpty, let folderId else { return 0 }
+        let files = asks ? files : files.map { var file = $0; file.onlyCopy = true; return file }
         // Told by a sign-out while the names are asked for.
         let count = files.reduce(0) { $0 + $1.copies.count }
         store.making(count)
@@ -248,7 +251,7 @@ private struct UploadFlow: ViewModifier {
         if !free.isEmpty { store.upload([(folderId, free)], into: place, in: session) }
         // The session ended while they were copied: there is no screen left to ask on.
         if store.closed, !clashing.isEmpty {
-            store.sayStopped(dropping: clashing.flatMap(\.file.copies), in: session)
+            leave(clashing, taken: [folderId: taken], into: place, in: session)
         } else {
             questions.start(clashing, taken: [folderId: taken], into: place, in: session)
         }
@@ -447,9 +450,20 @@ private struct UploadFlow: ViewModifier {
 
     /* The session ended by itself under an open question: its files can't be asked about any more. */
     private func leaveQuestions() {
-        guard store.closed, let session = questions.session else { return }
-        store.sayStopped(dropping: questions.clashes.flatMap(\.file.copies), in: session)
+        guard store.closed, let session = questions.session, let place = questions.place else { return }
+        leave(questions.clashes, taken: questions.claimed, into: place, in: session)
         questions.reset()
+    }
+
+    /* Where only the app was locked, what is nowhere else goes on under the next free name, as Keep both would. */
+    private func leave(_ clashes: [UploadClash], taken: [String: [String]], into place: UploadPlace, in session: QueueSession) {
+        var taken = taken
+        for clash in clashes where store.lockedAway && clash.file.onlyCopy {
+            let name = UploadNames.freeName(clash.file.name, live: clash.live, among: taken[clash.folderId] ?? [])
+            taken[clash.folderId, default: []] += UploadNames.both(name, clash.live)
+            store.upload([(clash.folderId, [DriveStore.Outgoing(file: clash.file, name: name)])], into: place, in: session)
+        }
+        store.sayStopped(dropping: clashes.filter { !store.lockedAway || !$0.file.onlyCopy }.flatMap(\.file.copies), in: session)
     }
 
     /* Cancel adds none of the files that were asked about; the ones with free names have gone already. */

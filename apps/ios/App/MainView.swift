@@ -16,6 +16,7 @@ struct MainView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var devicesAsked = false
     @State private var store: DriveStore?
     @State private var tab: MainTab = .home
     /* Settings is wanted on Home, once Home is on screen. */
@@ -78,7 +79,7 @@ struct MainView: View {
             .contains { !($0 is UISearchController) }
     }
 
-    var body: some View {
+    private var screen: some View {
         Group {
             if let store, updating {
                 UpdateView().environment(store).environment(model).modifier(ProblemAlerts(store: store, updateOwed: updateOwed))
@@ -185,7 +186,7 @@ struct MainView: View {
                 }
                 // A tap on a transfers notification: the list for a failure, else where the files are. With a text
                 // editor open, each waits for it (DriveStore.whenEditorAllows, as links do): Keep editing drops it.
-                .onChange(of: appeared ? TransferNotices.shared.opening : nil, initial: true) { _, target in
+                .onChange(of: now(TransferNotices.shared.opening), initial: true) { _, target in
                     guard let target else { return }
                     switch target {
                     case .transfers: TransferNotices.shared.opening = nil; store.whenEditorAllows { showingTransfers = true }
@@ -203,11 +204,15 @@ struct MainView: View {
                 }
                 // A tapped notice: Shared for a share, Settings for devices (pushed there), two-step sign-in and families, someone
                 // waiting to join their family's page with Let them in open, else as it was.
-                .onChange(of: appeared ? PhonePush.shared.opening : nil, initial: true) { _, target in
+                .onChange(of: now(PhonePush.shared.opening), initial: true) { _, target in
                     switch target {
                     case .shared: PhonePush.shared.opening = nil; store.route = .shared(byMe: false)
                     // Settings clears it once Devices is pushed; kept editing, it goes without being opened.
-                    case .devices: store.whenEditorAllows({ showSettings() }, dropped: { PhonePush.shared.opening = nil })
+                    // Asked once: the same tap is looked at again after an app lock.
+                    case .devices where devicesAsked: break
+                    case .devices:
+                        devicesAsked = store.editorOpen
+                        store.whenEditorAllows({ devicesAsked = false; showSettings() }, dropped: { devicesAsked = false; PhonePush.shared.opening = nil })
                     case .families, .account: PhonePush.shared.opening = nil; store.whenEditorAllows { showSettings() }
                     // The family's page is pushed in Settings (familyToOpen), and their Let them in opens once its list is read.
                     case let .letIn(groupId, waiting):
@@ -220,7 +225,7 @@ struct MainView: View {
                 }
                 // A Home Screen quick action (signed out, it waited for sign-in): Search, or the + menu's
                 // action in the folder last added to, or Files when that folder is gone.
-                .onChange(of: appeared ? QuickActions.shared.pending : nil, initial: true) { _, action in
+                .onChange(of: now(QuickActions.shared.pending), initial: true) { _, action in
                     guard let action else { return }
                     QuickActions.shared.pending = nil
                     if action == .search { store.whenEditorAllows { tab = .search }; return }
@@ -236,7 +241,7 @@ struct MainView: View {
                         store.route = .files(folder: folder == root ? nil : folder, preview: nil)
                     }
                 }
-                .onChange(of: appeared ? model.pendingLink : nil, initial: true) { _, url in
+                .onChange(of: now(model.pendingLink), initial: true) { _, url in
                     guard let url else { return }
                     model.pendingLink = nil
                     let tapped = model.linkTapped
@@ -280,6 +285,16 @@ struct MainView: View {
         .task { if let start = DebugStart.tab { tab = start } }
         #endif
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+
+    /* What a tap asked for, once it can be gone to: one that comes as the app locks waits for the unlock, and isn't dropped with the drive. */
+    private func now<Asked>(_ asked: Asked?) -> Asked? {
+        guard appeared, !model.shut, asked != nil, (try? AppLock.shared.requireOpen()) != nil else { return nil }
+        return asked
+    }
+
+    var body: some View {
+        screen
         // Notifications, asked once per account once this screen settles (after a sign-in, a sign-up's words, or the
         // first start of a build that asks), never over a sheet or dialog. Again for each session the screen shows. Not while an
         // update is owed: the question's alert is the tabs', and it would count as asked.
@@ -314,7 +329,27 @@ struct MainView: View {
             Task { await ApprovalInbox.shared.load() }
             // The session's ends (sign-out, deletion, a lost session) reset its families from the model, never from a view's lifecycle.
             model.driveStore = store
+            // Back from the app lock: the tab, and the editor that was open.
+            if let store, let resume = model.resume {
+                model.resume = nil
+                // Something tapped meanwhile goes first: it leads elsewhere.
+                let tapped = TransferNotices.shared.opening != nil || PhonePush.shared.opening != nil || QuickActions.shared.pending != nil || model.pendingLink != nil
+                if !tapped { tab = resume.tab }
+                resumeEditor(tapped ? nil : resume.editor, instead: resume.editor, in: store)
+            }
         }
+        // Its file, once the tabs are there to follow it.
+        .onChange(of: appeared) {
+            guard appeared, let store, let editor = store.resumeEditor else { return }
+            if store.route == nil { store.route = .node(id: editor.ref.nodeId) } else { resumeEditor(nil, instead: editor, in: store) }
+        }
+        .onChange(of: tab) { _, tab in model.tab = tab }
+    }
+
+    /* The editor to open again; none when something else was asked for, and what it had unsaved is said to be there. */
+    private func resumeEditor(_ editor: DriveStore.KeptEditor?, instead: DriveStore.KeptEditor?, in store: DriveStore) {
+        store.resumeEditor = editor
+        if editor == nil, instead?.unsaved == true { store.notify("Your unsaved changes stay on this phone and come back with the file.", untilRead: true) }
     }
 
     /* Settings: its tab, or its page on Home where Photos has that. */

@@ -2,6 +2,7 @@ package com.hushos.app.ui.account
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -120,6 +121,8 @@ fun SignInScreen(model: DriveViewModel, state: DriveState) {
     }
     // Self-hosting › Server address, from the gear: a screen of its own, as on iOS.
     if (editingOrigin) { SelfHostingScreen(model, state, signedIn = false) { editingOrigin = false }; return }
+    // In the lock screen's place, what is on its way would sign in all the same, and turn the lock off.
+    BackHandler(pending && model.byPassword) {}
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S6),
         verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3),
@@ -169,8 +172,9 @@ fun SignInScreen(model: DriveViewModel, state: DriveState) {
         }
         // Sign-up runs here in the app, against the server above (SignupScreen); nothing on the way names plans or prices.
         // From a file picker it and recovery run in the app's own screens, where their emailed links open and the new words are shown.
+        // Not in the lock screen's place: somebody is signed in, and its emailed link would be refused.
         val signUpInApp = LocalSignUpInApp.current
-        SecondButton(onClick = signUpInApp ?: model::startSignup, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        if (!model.byPassword) SecondButton(onClick = signUpInApp ?: model::startSignup, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text(if (signUpInApp == null) "Create an account" else "Create an account in the HushOS app")
         }
         val recoverInApp = LocalRecoverInApp.current

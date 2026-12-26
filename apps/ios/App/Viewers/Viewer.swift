@@ -344,8 +344,11 @@ struct FileViewer: View {
         // Presented again after an unfold or a resize tore the screens down (DriveStore.editorWork): the editor that was
         // open over this file comes back with its text, cursor and scroll.
         .onAppear {
-            if !presentHeldEditor() { presentHeldImageEditor() }
+            if !presentHeldEditor(), !presentHeldImageEditor() { resumeEditor() }
         }
+        .onChange(of: editable || imageEditable) { resumeEditor() }
+        // Or its file can't be changed any more, which only the shares' list or the family's check says.
+        .onChange(of: returning) { resumeEditor() }
         // What the editor held goes on when its own screen has gone (TextEditorScreen's onDisappear), never when
         // this viewer is covered by it: a link released then reaches .onChange(of: store.route) above.
         .onChange(of: editing == nil) { _, closed in
@@ -477,6 +480,33 @@ struct FileViewer: View {
         store.editorOpen = true
         editing = work.file
         return true
+    }
+
+    /* The editor that was open as the app locked, opened again over its file; it takes its draft by itself (TextEditorScreen.load). */
+    private func resumeEditor() {
+        guard editing == nil, imageEditing == nil, let at = store.resumeEditor, at.ref == current.ref else { return }
+        switch returning {
+        case .wait: return
+        case .open: break
+        case .say, .nothing:
+            store.resumeEditor = nil
+            if at.unsaved { store.notify(DriveStore.editorAway, untilRead: true) }
+            return
+        }
+        store.editorOpen = true
+        if at.image {
+            store.resumeEditor = nil
+            imageEditing = current
+        } else {
+            editing = current
+        }
+    }
+
+    /* What becomes of the editor that was open as the app locked, by what is known of its file now. */
+    private var returning: EditAccess.Return {
+        guard let at = store.resumeEditor, at.ref == current.ref else { return .wait }
+        return store.editAccess(file: current, grant: at.grant, unsaved: at.unsaved)
+            .returning(editable: at.image ? imageEditable : editable, fits: (current.size ?? 0) <= (at.image ? ImageEditing.maxBytes : TextEditing.limit), unsaved: at.unsaved)
     }
 
     /* The file an editor comes back over: one of these, or the photo of the timeline that was swiped to since the viewer opened. */

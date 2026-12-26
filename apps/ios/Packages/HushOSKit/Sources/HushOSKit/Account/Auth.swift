@@ -358,14 +358,7 @@ public enum Auth {
         let user = try JSONDecoder().decode(SessionUser.self, from: JSONSerialization.data(withJSONObject: userJson))
         guard let envelopeJson = reply.body["envelope"] as? [String: Any] else { throw AuthError.message("Signed in, but HushOS returned no account key.") }
         guard let token = reply.cookie else { throw AuthError.noSession }
-        let envelope = AccountKeyEnvelope(
-            envelopeVersion: UInt32((envelopeJson["envelopeVersion"] as? NSNumber)?.intValue ?? 0),
-            keyVersion: (envelopeJson["keyVersion"] as? NSNumber)?.uint64Value ?? 0,
-            credentialVersion: (envelopeJson["credentialVersion"] as? NSNumber)?.uint64Value ?? 0,
-            wrappingSalt: envelopeJson["wrappingSalt"] as? String ?? "",
-            wrappingNonce: envelopeJson["wrappingNonce"] as? String ?? "",
-            encryptedKey: envelopeJson["encryptedKey"] as? String ?? ""
-        )
+        let envelope = envelope(envelopeJson)
         // Made first and written with the session, in one step under the lock: written later, it could follow the account's wipe.
         let accountKey = try accountUnlock(userId: user.id, exportKey: exportKey, envelope: envelope)
         let memory = try deviceRemember(
@@ -404,6 +397,18 @@ public enum Auth {
             if Bundle.main.bundleURL.pathExtension == "appex" { _ = await registering.result }
         }
         return user
+    }
+
+    /* The account key as the password wraps it, from a sign-in's reply. */
+    static func envelope(_ json: [String: Any]) -> AccountKeyEnvelope {
+        AccountKeyEnvelope(
+            envelopeVersion: UInt32(clamping: (json["envelopeVersion"] as? NSNumber)?.intValue ?? 0),
+            keyVersion: (json["keyVersion"] as? NSNumber)?.uint64Value ?? 0,
+            credentialVersion: (json["credentialVersion"] as? NSNumber)?.uint64Value ?? 0,
+            wrappingSalt: json["wrappingSalt"] as? String ?? "",
+            wrappingNonce: json["wrappingNonce"] as? String ?? "",
+            encryptedKey: json["encryptedKey"] as? String ?? ""
+        )
     }
 
     /*

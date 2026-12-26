@@ -885,6 +885,8 @@ class TwoStepTest {
         val fresh = ended.take(challenge(token = "n".repeat(43)), keep = true)
         assertEquals("123456", fresh.draft.totp)
         assertEquals("n".repeat(43), (fresh.proved() as StepUp.Proof.Ready).answer.token)
+        // Taken, and what it was for didn't come (App lock's own check was cancelled): that code would count as a wrong one.
+        assertEquals("", ended.take(challenge(token = "s".repeat(43)), keep = true, spent = true).draft.totp)
     }
 
     @Test

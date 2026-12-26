@@ -2,9 +2,12 @@ package com.hushos.app.data.account
 
 import com.hushos.app.data.drive.Shared
 import com.hushos.core.LoginFinish
+import com.hushos.core.DeviceMemory
 import com.hushos.core.accountCreate
+import com.hushos.core.accountSeal
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
+import com.hushos.core.deviceRemember
 import com.hushos.core.opaqueStartRegistration
 import com.hushos.core.randomBytes
 import java.text.Normalizer
@@ -116,6 +119,31 @@ class TypedPasswordTest {
             assertEquals(com.hushos.core.StepRefusal.LAST_METHOD to said, refused.refusal to refused.message)
             assertEquals(false, TwoStep.removeMethod(session(server), "m", held, null, stepStays = false))
         }
+    }
+
+    /*
+     * Before App lock goes on: what a sign-in brings has to open to the account key this phone holds. Fails if a lock is turned on
+     * over the last copy of a key the password doesn't bring back, or on a server's bare yes.
+     */
+    @Test
+    fun appLockNeedsAPasswordThatBringsThisPhonesKey() {
+        val export = randomBytes(64u)
+        val key = randomBytes(32u)
+        opening(held, export)
+        val pair = deviceRemember(me, key, 1uL, 1uL, UUID.randomUUID().toString())
+        fun proves(answer: JSONObject, held: DeviceMemory? = pair) = ScriptedServer { path, _, nth ->
+            if (path == "/api/auth/two-step/reauth") ScriptedServer.ok(JSONObject().put("attemptToken", "attempt $nth").put("loginResponse", "$nth"))
+            else ScriptedServer.ok(answer)
+        }.use { server -> runCatching { TwoStep.proveSignIn(session(server), this.held, null, held) }.exceptionOrNull() }
+        fun answer(export: ByteArray, key: ByteArray) = accountSeal(me, export, key, 1uL, 1uL).let {
+            JSONObject().put("envelope", JSONObject().put("envelopeVersion", it.envelopeVersion.toInt()).put("keyVersion", 1).put("credentialVersion", 1)
+                .put("wrappingSalt", it.wrappingSalt).put("wrappingNonce", it.wrappingNonce).put("encryptedKey", it.encryptedKey))
+        }
+        assertEquals(null, proves(answer(export, key)))
+        assertEquals("another key", TwoStep.NOT_THE_KEY, proves(answer(export, randomBytes(32u)))?.message)
+        assertEquals("one the password doesn't open", TwoStep.NOT_THE_KEY, proves(answer(randomBytes(64u), key))?.message)
+        assertEquals("nothing to seal", TwoStep.NOT_THE_KEY, proves(answer(export, key), null)?.message)
+        assertEquals(LostReply::class.java, proves(JSONObject().put("success", true))?.javaClass)
     }
 
     /* The account of `held`, as `security/start` hands it over; `judge` sees what the server was sent. */

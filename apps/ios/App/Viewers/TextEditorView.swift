@@ -102,6 +102,7 @@ struct TextEditorScreen: View {
     @State private var tableFitsNow = false
     @State private var edited = false
     @State private var saving = false
+    @State private var underWay = SaveUnderWay()
     @State private var status: String?
     @State private var failure: String?
     @State private var stale: StaleVersion?
@@ -135,6 +136,9 @@ struct TextEditorScreen: View {
     /* The last draft couldn't be kept: one quiet line. */
     @State private var draftNotKept = false
     @State private var draftTimer = DraftTimer()
+    /* What the app lock asks before it takes the keys (AppLock.keepsWork). */
+    @State private var keeping: (() -> Void)?
+    @State private var typing = CellTyping()
     /*
      * Whether this session owns the stored draft (it wrote it, or the person restored it): only then does a close, a save
      * back to the baseline, Open theirs or a copy remove it. An editor that wrote nothing never removes another's draft.
@@ -246,8 +250,14 @@ struct TextEditorScreen: View {
             if changed() { confirmLeave = true } else { close() }
         }
         // Up: a link or a notification waits for this editor (DriveStore.route), whatever covers or uncovers the viewer.
-        .onAppear { store.editorOpen = true }
+        .onAppear {
+            store.editorOpen = true
+            keeping = AppLock.shared.keepsWork { await keepNow() }
+        }
         .onDisappear {
+            keeping?()
+            // Its draft was written before the lock.
+            if store.lockedAway { ending = true }
             // A save still on its way belongs to this screen's session: it stops with it.
             session.close()
             work?.cancel()
@@ -386,7 +396,7 @@ struct TextEditorScreen: View {
                     .hiddenWhile(showTable && tableShowable)
                     if showTable, tableShowable, let doc = tableDoc, let format {
                         TableGridView(doc: doc, revision: tableRevision, editable: draft == nil && access != .uncertain && !saving,
-                                      format: format, edit: { tableEdit($0) }, refused: { failure = TableEditing.moveTooLarge })
+                                      format: format, edit: { tableEdit($0) }, refused: { failure = TableEditing.moveTooLarge }, typing: typing)
                     }
                 }
             }
@@ -591,6 +601,7 @@ struct TextEditorScreen: View {
      * nothing is saved until access is confirmed again. Once the share ended or lets this person only view, what is
      * unsaved stays, to be copied out or let go by the person. Read from the store's observed shares and families.
      */
+    @State private var resumedGrant: String?
     private var access: EditAccess { heldWork().map { store.editAccess($0) } ?? .allowed }
     private var savable: Bool { access == .allowed || toMine }
     /*
@@ -683,7 +694,7 @@ struct TextEditorScreen: View {
                                 askingLeave: confirmLeave, draft: draft, draftSession: draftSession, textSource: textSource,
                                 table: table, showingTable: showTable)
         // The share that let this person edit, recorded once: a later listing says whether that grant itself went.
-        let work = heldWork() ?? EditorWork(file: item, box: editor, grant: store.editGrant(for: item))
+        let work = heldWork() ?? EditorWork(file: item, box: editor, grant: store.editGrant(for: item) ?? resumedGrant ?? store.resumeEditor.flatMap { $0.ref == item.ref ? $0.grant : nil })
         work.remember(state)
         store.editorWork.hold(work, key: item.ref, owner: store.vault)
     }
@@ -828,7 +839,14 @@ struct TextEditorScreen: View {
                 // Offered only now, the table and its dialect installed: a Restore answered while the table was still being
                 // read would be overwritten by the opened version's.
                 draft = found
-                offering = found != nil
+                // Back from the app lock: as it was, with nothing to answer.
+                if let at = store.resumeEditor, !at.image, at.ref == item.ref {
+                    (resumedGrant, store.resumeEditor) = (at.grant, nil)
+                    // An offer that wasn't answered is made again.
+                    if found != nil, at.unsaved, !at.offered { restoreDraft() } else { offering = found != nil }
+                } else {
+                    offering = found != nil
+                }
                 if sideBySide { render() }
             case .readOnly(let reason, let text):
                 saveState = nil
@@ -880,9 +898,10 @@ struct TextEditorScreen: View {
         let text = editor.text
         guard let state = saveState else { return }
         saving = true
+        underWay.began(over: true)
         failure = nil
         status = nil
-        defer { saving = false }
+        defer { saveSettled() }
         // In the file's encoding, byte order mark and line breaks; unchanged, the bytes it opened as.
         let bytes = await Self.encoded(text, in: state, table: table?.dialect)
         guard stillOn(token) else { return }
@@ -891,6 +910,7 @@ struct TextEditorScreen: View {
             guard stillOn(token) else { return }
             refused = found == nil
             guard let (folder, now) = found, let listed = now else {
+                underWay.known()
                 stale = StaleVersion(currentVersionId: nil)
                 choosing = true
                 return
@@ -903,6 +923,7 @@ struct TextEditorScreen: View {
                                                    start: TextSave.runs(vault), session: send,
                                                    stillOn: { @MainActor in stillOn(token) })
             guard stillOn(token) else { return }
+            underWay.known()
             switch saved {
             case .stale(let current):
                 stale = StaleVersion(currentVersionId: current)
@@ -945,8 +966,9 @@ struct TextEditorScreen: View {
         let text = editor.text
         guard let state = saveState else { return }
         saving = true
+        underWay.began(over: false)
         failure = nil
-        defer { saving = false }
+        defer { saveSettled() }
         // The copy keeps the file's encoding and line breaks too, written out off the main actor.
         let bytes = await Self.encoded(text, in: state, table: table?.dialect)
         guard stillOn(token) else { return }
@@ -972,6 +994,7 @@ struct TextEditorScreen: View {
             if TextEditing.same(editor.text, text) { removeDraft(of: file) }
             if mine { (destination, refused) = (EditDestination(in: folder), false) }
             source = TextEditing.signedAs(from, made: made.file, versionId: made.versionId, at: destination)
+            underWay.known()
             heldWork()?.moved(to: made.file, grant: store.editGrant(for: made.file))
             target = made.file
             startedFrom = destination?.holds(made.file) == true ? made.versionId : nil
@@ -1028,6 +1051,7 @@ struct TextEditorScreen: View {
         previewRevision += 1
         previewTooLong = false
         edited = false
+        underWay.known()
         status = nil
         failure = nil
         phase = .loading
@@ -1047,7 +1071,7 @@ extension TextEditorScreen {
         // A lookup that couldn't answer is asked again first: nothing is written over the draft it may have missed.
         if draftSession.unread { return lookAgain(file) }
         let step = DraftRules.step(editable: phase == .editing, offering: draft != nil, unread: draftSession.unread,
-                                   startedFrom: startedFrom, atBaseline: TextEditing.same(text, savedText))
+                                   startedFrom: startedFrom, atBaseline: underWay.atBaseline(text, savedText))
         switch step {
         case .none:
             return
@@ -1070,6 +1094,46 @@ extension TextEditorScreen {
             let asked = draftSession.asked()
             draftSession.write({ await vault.writeDraft(kept, of: file, asked: asked) }, kept: { draftNotKept = !$0 })
         }
+    }
+
+    /* The text as it is now is on the disk, sealed; false when it couldn't be put there. An offer still open is a draft already. */
+    fileprivate func keepNow() async -> Bool {
+        if let finish = typing.finish {
+            guard !saving, access != .uncertain else { return false }
+            typing.finish = nil
+            finish()
+        }
+        // Back from a lock and still being read: as it was then.
+        if let at = store.resumeEditor, !at.image, at.ref == (target ?? item).ref { store.keptAtLock = at; return true }
+        // Undone while a save was out that may have landed: no less.
+        let unsaved = changed() || underWay.unsure
+        store.keptAtLock = .init(ref: (target ?? item).ref, image: false, unsaved: unsaved || draft != nil, offered: draft != nil, grant: heldWork()?.grant ?? store.editGrant(for: target ?? item))
+        guard unsaved else { return !awaited() }
+        // The file may not open again to give these back: only from here do they go into a new one. And what was typed before an older
+        // draft was found (`lookAgain`) is in none: that one's answer comes first.
+        guard !toMine, draft == nil else { return false }
+        // Nor what no draft can be made of now (`draftTurn`).
+        guard target != nil, phase == .editing, startedFrom != nil, saveState != nil, !draftSession.unread else { return false }
+        editor.view?.unmarkText()
+        draftTimer.flush { draftTurn() }
+        await DraftLane.settled()
+        return !draftNotKept && !awaited()
+    }
+
+    /* A save is out and the lock still waits for it; it is asked for again when the save settles, or once it waited long enough. */
+    private func awaited() -> Bool {
+        guard let rest = underWay.holds() else { return false }
+        Task {
+            try? await Task.sleep(for: rest)
+            await AppLock.shared.settle()
+        }
+        return true
+    }
+
+    fileprivate func saveSettled() {
+        saving = false
+        // A lock that waited for this goes on.
+        if underWay.settled() { Task { await AppLock.shared.settle() } }
     }
 
     /*

@@ -790,6 +790,8 @@ object Auth {
         } == true
         fun memory() = deviceRemember(user.id, accountKey, envelope.keyVersion, envelope.credentialVersion, UUID.randomUUID().toString())
         val person = by === SignInBy.Person
+        // Of the lock this may be made in the place of, before there is a new drive to take for its.
+        AppLock.letGo()
         val session = runCatching { SessionGuard.storing {
             by.require(context)
             // The last account's sign-out first, if something of it was left: until then nobody is signed in here (Shared.session).
@@ -799,10 +801,7 @@ object Auth {
             val phone = AccountStore.of(context)
             if (!phone.isKnown()) throw AuthFailure(STILL_LEAVING)
             // Before anything is stored: an envelope this password doesn't open leaves no session for the next start.
-            envelope = AccountKeyEnvelope(
-                envelopeJson.getInt("envelopeVersion").toUInt(), envelopeJson.getLong("keyVersion").toULong(), envelopeJson.getLong("credentialVersion").toULong(),
-                envelopeJson.getString("wrappingSalt"), envelopeJson.getString("wrappingNonce"), envelopeJson.getString("encryptedKey"),
-            )
+            envelope = envelope(envelopeJson)
             accountKey = accountUnlock(user.id, exportKey, envelope)
             another = !phone.owner().equals(user.id, ignoreCase = true)
             if (another) Shared.clearSession(context)
@@ -811,24 +810,28 @@ object Auth {
             if (!person && !stands() && !Shared.writeDevice(context, memory())) throw AuthFailure(NOT_KEPT)
             Shared.writeOrigin(context, origin)
             Shared.Session(origin, token, user.id, user.email).also { Shared.writeSession(context, it) }
-        } }.getOrElse { refused ->
-            // Not kept, so ended, but for one that took over a device the stored session is on: ending it would remove that device.
-            val attached = finished.body.optJSONObject("device")?.optBoolean("attached") == true
-            if (!(attached && Shared.session(context) != null)) endSession(origin, token)
-            throw refused
+        } }.getOrElse { refused -> endUnkept(context, origin, token, finished); throw refused }
+        // Made in the check's place, it turns the app lock off.
+        if (person && !stands() && rememberDevice(context, session, memory(), signsIn = true) == false) {
+            // Behind this account's lock what was there may still open. Else it doesn't: this would be a session with no drive.
+            val dropped = SessionGuard.storing {
+                ((another || !AppLock.isOn(context)) && Shared.session(context) == session).also { if (it) Shared.clearSession(context) }
+            }
+            if (dropped) endUnkept(context, origin, token, finished)
+            throw AuthFailure(NOT_KEPT)
         }
         // A device the proof did not bring back describes itself and gets a key, while the drive opens. A key made for this
         // sign-in that could not be registered is dropped with the try: the next launch registers a fresh one.
         SessionDevice.from(finished.body.optJSONObject("device"))?.let { device ->
             DeviceRegistrations.begin(session) { registerDevice(context, device, user.id, user.email.ifEmpty { email }, made, session) }
         }
-        // Made in the check's place, it turns the app lock off.
-        if (person && !stands() && rememberDevice(context, session, memory(), signsIn = true) == false) {
-            // Behind this account's lock what was there may still open. Else it doesn't: this would be a session with no drive.
-            SessionGuard.storing { if ((another || !AppLock.isOn(context)) && Shared.session(context) == session) Shared.clearSession(context) }
-            throw AuthFailure(NOT_KEPT)
-        }
         return user
+    }
+
+    /* A new session this phone didn't keep ends, but for one that took over a device the stored session is on: ending it would remove that device. */
+    private fun endUnkept(context: Context, origin: String, token: String, finished: RawReply) {
+        val attached = finished.body.optJSONObject("device")?.optBoolean("attached") == true
+        if (!(attached && Shared.session(context) != null)) endSession(origin, token)
     }
 
     /*
@@ -1449,7 +1452,7 @@ object Auth {
     /* A family's plan as this member may see it (FamilyPlan); `groupId` a lowercase UUID, checked by the caller. */
     fun familyBilling(context: Context, groupId: String, session: Shared.Session): JSONObject = call(context, "/api/billing/groups/$groupId", `as` = session)
 
-    private fun envelope(json: JSONObject) = AccountKeyEnvelope(
+    internal fun envelope(json: JSONObject) = AccountKeyEnvelope(
         json.getInt("envelopeVersion").toUInt(), json.getLong("keyVersion").toULong(), json.getLong("credentialVersion").toULong(),
         json.getString("wrappingSalt"), json.getString("wrappingNonce"), json.getString("encryptedKey"),
     )

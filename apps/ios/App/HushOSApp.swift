@@ -74,6 +74,9 @@ struct RootView: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Alpine.ground)
             case .signedOut:
                 SignInView()
+            case .locked:
+                // Beneath the lock screen (LockWindow), or in its place.
+                if model.byPassword { SignInView() } else { Alpine.ground.ignoresSafeArea() }
             case .signedIn:
                 // A new account's words (or a recovery's) this phone made come first, until they are checked.
                 // Keyed by account: another account's sign-in (from Files) gets a new store, never the last one's rows and
@@ -107,7 +110,8 @@ struct RootView: View {
             if let url = activity.webpageURL { model.open(url) }
         }
         // Notices go in their own window, above any sheet that is open.
-        .onAppear { NoticeWindow.install() }
+        .onAppear { NoticeWindow.install(); LockWindow.install(model) }
+        .onChange(of: model.state) { LockWindow.look() }
         #if DEBUG
         // -HushOSForceRegular: iPhone Duo's inner display size and traits on any simulator (InnerDisplayHarness).
         .background { if InnerDisplayHarness.enabled { InnerDisplayHarnessHook() } }

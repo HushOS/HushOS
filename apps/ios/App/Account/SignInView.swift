@@ -55,7 +55,15 @@ struct SignInView: View {
                             Image("BrandMark").resizable().frame(width: 44, height: 44)
                                 .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous)).accessibilityHidden(true)
                             Spacer()
-                            gear
+                            // In the lock screen's place: back to it, and the server is this account's.
+                            if model.byPassword {
+                                Button("Cancel") { model.backToLock() }.font(.body.weight(.semibold)).foregroundStyle(pending ? Alpine.inkMuted : Alpine.primary).buttonStyle(.plain)
+                                    .frame(minHeight: Theme.control)
+                                    // What is on its way would sign in all the same, and turn the lock off.
+                                    .disabled(pending)
+                            } else {
+                                gear
+                            }
                         }
                         Text("Sign in to HushOS").font(Theme.Text.titleLarge).foregroundStyle(Alpine.ink).accessibilityAddTraits(.isHeader)
                     }
@@ -151,8 +159,11 @@ struct SignInView: View {
                         .buttonStyle(PrimaryCapsuleStyle(height: 52))
                         .disabled(pending)
                         // Sign-up runs here in the app, against the server above (SignupView); nothing on the way names plans or prices.
-                        Button { model.startSignup() } label: { Text("Create an account").frame(maxWidth: .infinity) }
-                            .buttonStyle(SecondaryCapsuleStyle(height: 52))
+                        // Not in the lock screen's place: somebody is signed in, and its emailed link would be refused.
+                        if !model.byPassword {
+                            Button { model.startSignup() } label: { Text("Create an account").frame(maxWidth: .infinity) }
+                                .buttonStyle(SecondaryCapsuleStyle(height: 52))
+                        }
                         Button("Forgot your password?") { model.startRecovery(email: email) }
                             .font(.body.weight(.semibold)).foregroundStyle(Alpine.primary).frame(minHeight: Theme.control)
                     }

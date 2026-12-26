@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -190,13 +191,15 @@ internal fun ProfileScreen(model: DriveViewModel, state: DriveState, onBack: () 
 }
 
 @Composable
-internal fun SecurityScreen(state: DriveState, onPassword: () -> Unit, onPhrase: () -> Unit, onTwoStep: () -> Unit, onBack: () -> Unit) {
+internal fun SecurityScreen(state: DriveState, onPassword: () -> Unit, onPhrase: () -> Unit, onTwoStep: () -> Unit, onAppLock: () -> Unit, onBack: () -> Unit) {
+    val lock by com.hushos.app.data.account.AppLock.state.collectAsState()
     AccountPage("Sign-in and security", onBack) {
         SettingsGroup {
             SettingsRow("Password", "Change", onClick = onPassword)
             SettingsRow("Recovery phrase", "24 words", onClick = onPhrase)
             // Where this server offers it: nothing shows on one that has two-step off, or before it has answered.
             state.twoStep?.let { SettingsRow("Two-step sign-in", if (it.on) "On" else "Off", onClick = onTwoStep) }
+            SettingsRow("App lock", if (lock == com.hushos.app.data.account.AppLock.State.OFF) "Off" else "On", onClick = onAppLock)
         }
     }
 }

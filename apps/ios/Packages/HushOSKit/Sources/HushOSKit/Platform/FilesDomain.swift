@@ -68,7 +68,7 @@ extension AppLock {
      * passes: HushOS stays listed, nothing is taken for deleted, and what waits to be sent is sent once the lock is off.
      */
     public func requireFilesAllowed() throws { if isOn { throw Self.filesOff } }
-    static let filesOff = NSFileProviderError(.cannotSynchronize, userInfo: [offKey: true])
+    static let filesOff = NSFileProviderError(.cannotSynchronize, userInfo: [offKey: true, NSLocalizedDescriptionKey: "App lock is on. Open this in HushOS."])
     private static let offKey = "HushOSAppLock"
 
     /*
@@ -76,6 +76,35 @@ extension AppLock {
      * file is changed once more. This one it holds on to, and sends as soon as it hears that it is over (`FilesDomain.lockOff`).
      */
     public static func changeRefused(_ error: Error) -> Error { (error as NSError).userInfo[offKey] != nil ? NSFileProviderError(.serverUnreachable) : error }
+}
+
+/*
+ * What Files only opened while the app lock was on (a last used date, a tag): the system holds on to it as to a change, and lists
+ * both alike. The extension notes it, so that nobody is told of a file that waits when none does.
+ */
+public struct FilesOpened: Sendable {
+    let file: URL
+    private static let turn = NSLock()
+
+    public static var shared: FilesOpened { FilesOpened(file: Unbacked.local.appendingPathComponent("files-opened.json")) }
+
+    func read() -> Set<String> { (try? JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: file))) ?? [] }
+
+    /* A change of `id` was refused for the lock. `changed`: its contents, name or place, which has to be sent. */
+    public func note(_ id: String, changed: Bool) {
+        Self.turn.withLock {
+            var ids = read()
+            guard changed ? ids.remove(id) != nil : ids.insert(id).inserted else { return }
+            try? JSONEncoder().encode(ids).write(to: file, options: .atomic)
+        }
+    }
+
+    /* Once the lock is off, and not before: what is told of the files that wait goes by it. */
+    func clear(after lock: AppLock) -> Bool {
+        guard !lock.isOn else { return false }
+        try? FileManager.default.removeItem(at: file)
+        return true
+    }
 }
 
 /*
@@ -337,8 +366,127 @@ public enum FilesDomain {
     }
     #endif
 
+    /*
+     * The app lock is on: the copies Files has of what is uploaded go, since Files opens one it has without asking anybody. Nothing
+     * still to be sent goes with them. One an app has open just now stays: tried again here, at each start and each time HushOS comes back.
+     * How many are left after the last try; nil when that can't be told. One pass at a time: two would count what the other took as left.
+     */
+    @discardableResult
+    public static func dropCopies(tries: [Duration] = [.zero, .seconds(3), .seconds(15)]) async -> Int? {
+        var left: Int? = 0
+        for wait in tries {
+            try? await Task.sleep(for: wait)
+            guard AppLock.shared.isOn else { return 0 }
+            left = await passes.join { await dropNow() }
+            if left == 0 { return 0 }
+        }
+        return left
+    }
+
+    private static let passes = Joined<Int?>()
+
+    private static func dropNow() async -> Int? {
+        let found = await managers()
+        // What can't be listed now is looked at again too.
+        var left: Int? = found == nil ? nil : 0
+        for manager in found ?? [] {
+            guard let copies = await items(manager.enumeratorForMaterializedItems()) else { left = nil; continue }
+            for item in copies where item.contentType != .folder {
+                do { try await manager.evictItem(identifier: item.itemIdentifier) } catch { left = left.map { $0 + 1 } }
+            }
+        }
+        return left
+    }
+
+    /* Whoever asks while a pass runs waits for that one, and has its answer. */
+    final class Joined<Answer: Sendable>: Sendable {
+        private let running = OSAllocatedUnfairLock<Task<Answer, Never>?>(initialState: nil)
+
+        func join(_ work: @escaping @Sendable () async -> Answer) async -> Answer {
+            await running.withLock { current in
+                if let current { return current }
+                let task = Task {
+                    let answer = await work()
+                    self.running.withLock { $0 = nil }
+                    return answer
+                }
+                current = task
+                return task
+            }.value
+        }
+    }
+
+    /* What is said once the lock is on, of the copies `dropCopies` had to leave; nothing where there are none. */
+    public static func stillOpens(_ left: Int?) -> String? {
+        switch left {
+        case 0?: nil
+        case 1?: "1 file can still be opened in the Files app."
+        case let left?: "\(left) files can still be opened in the Files app."
+        case nil: "Some files can still be opened in the Files app."
+        }
+    }
+
+    /*
+     * Files saved into HushOS from Files that aren't uploaded yet; nil when that can't be told. What was changed a moment ago is
+     * waited for first, a while: the list leaves it out. `sure`: nil too when Files couldn't say within that while. The drive's alone: a
+     * family's location takes nothing.
+     */
+    public static func waiting(sure: Bool) async -> Int? {
+        guard let domains = try? await NSFileProviderManager.domains() else { return nil }
+        guard domains.contains(where: { $0.identifier == identifier }) else { return 0 }
+        guard let manager = NSFileProviderManager(for: NSFileProviderDomain(identifier: identifier, displayName: name)) else { return nil }
+        let heard = OSAllocatedUnfairLock(initialState: false)
+        let said = await withCheckedContinuation { done in
+            let end = { @Sendable (said: Bool) in if heard.withLock({ defer { $0 = true }; return !$0 }) { done.resume(returning: said) } }
+            manager.waitForChanges(below: .rootContainer) { error in end(error == nil) }
+            Task { try? await Task.sleep(for: .seconds(5)); end(false) }
+        }
+        if sure, !said { return nil }
+        guard let found = await items(manager.enumeratorForPendingItems()) else { return nil }
+        let opened = FilesOpened.shared.read()
+        // The list has what is coming down too.
+        func comesDown(_ item: NSFileProviderItem) -> Bool {
+            (item.isDownloading == true || item.downloadingError != nil) && item.isUploading != true && item.uploadingError == nil
+        }
+        return found.count { !opened.contains($0.itemIdentifier.rawValue) && !comesDown($0) }
+    }
+
+    /* The drive's location and the families'; nil when the system doesn't say. */
+    private static func managers() async -> [NSFileProviderManager]? {
+        (try? await NSFileProviderManager.domains())?
+            .filter { $0.identifier == identifier || FamilyFileIds.group(ofDomain: $0.identifier.rawValue) != nil }.compactMap(NSFileProviderManager.init(for:))
+    }
+
+    /* All the system lists of one of its own sets; nil when it doesn't. */
+    private static func items(_ enumerator: NSFileProviderEnumerator) async -> [NSFileProviderItem]? {
+        defer { enumerator.invalidate() }
+        var all: [NSFileProviderItem] = []
+        var page: NSFileProviderPage? = NSFileProviderPage(NSFileProviderPage.initialPageSortedByName as Data)
+        while let at = page {
+            guard let got = try? await withCheckedThrowingContinuation({ enumerator.enumerateItems(for: ItemsRead($0), startingAt: at) }) else { return nil }
+            all += got.items
+            page = got.next
+        }
+        return all
+    }
+
+    private struct ItemPage: @unchecked Sendable { let items: [NSFileProviderItem], next: NSFileProviderPage? }
+
+    private final class ItemsRead: NSObject, NSFileProviderEnumerationObserver {
+        private let done: CheckedContinuation<ItemPage, Error>
+        private var items: [NSFileProviderItem] = []
+        init(_ done: CheckedContinuation<ItemPage, Error>) { self.done = done }
+        func didEnumerate(_ updatedItems: [NSFileProviderItemProtocol]) { items += updatedItems }
+        func finishEnumerating(upTo nextPage: NSFileProviderPage?) { done.resume(returning: ItemPage(items: items, next: nextPage)) }
+        func finishEnumeratingWithError(_ error: Error) { done.resume(throwing: error) }
+    }
+
     /* The app lock was turned off: what Files held on to goes on. */
-    public static func lockOff() async { await resume(after: [.serverUnreachable, .cannotSynchronize]) }
+    public static func lockOff() async {
+        // Asked at every sign-in and unlock too.
+        guard FilesOpened.shared.clear(after: .shared) else { return }
+        await resume(after: [.serverUnreachable, .cannotSynchronize])
+    }
 
     /*
      * Finder and Files stop trying when the server can't be reached or there is no room, until told that is over; what was asked

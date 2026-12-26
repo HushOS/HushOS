@@ -193,6 +193,44 @@ object DraftRules {
     }
 }
 
+/*
+ * A save or a copy on its way, as the drafts and the app lock see it. Until the answer the file may hold the text it had or the one
+ * sent, so what is on screen is kept as a draft, also back at the text as opened; opened again, the file's own text drops it.
+ */
+class SaveUnderWay(private val clock: () -> Long) {
+    companion object {
+        /* How long the app lock waits for the answer, HushOS covered and the keys held; then it goes by the draft. */
+        const val PATIENCE_MS = 10_000L
+    }
+
+    /* A text was sent over the file's, and nothing said yet whether it is there: also after a save that got no answer. */
+    var unsure = false; private set
+    private var out = false
+    private var asked: Long? = null
+
+    fun began(over: Boolean) {
+        out = true
+        asked = null
+        if (over) unsure = true
+    }
+
+    /* What the file holds is known again. */
+    fun known() { unsure = false }
+
+    /* Whether the lock waited for it: it is asked again then. */
+    fun settled(): Boolean {
+        out = false
+        return (asked != null).also { asked = null }
+    }
+
+    /* The lock asks: how much longer it waits (milliseconds), null when it needn't. */
+    fun holds(): Long? {
+        if (!out) return null
+        val since = asked ?: clock().also { asked = it }
+        return (since + PATIENCE_MS - clock()).takeIf { it > 0 }
+    }
+}
+
 /* Where this account keeps `file`'s draft. */
 fun Vault.draftPlace(file: Opened) = DraftPlace.of(api.session.userId, file)
 

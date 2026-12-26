@@ -156,8 +156,8 @@ struct BrowseView: View {
             path = NavigationPath([FollowingRoute()])
         }
         /* Nil: this time is over, or it can't be told or found, which the link's page says. */
-        func sought(_ id: String, in folder: Opened? = nil, opens: Bool = true) async -> Sought? {
-            let found = await store.seek(id, in: folder, since: link.since, looking: looking)
+        func sought(_ id: String, in folder: Opened? = nil, of drive: String? = nil, opens: Bool = true) async -> Sought? {
+            let found = await store.seek(id, in: folder, of: drive, since: link.since, looking: looking)
             guard stands else { return nil }
             switch found {
             case .unknown(let why): looking(); link.ended(why)
@@ -186,8 +186,10 @@ struct BrowseView: View {
                 }
             }
         case .node(let id):
-            guard let found = await sought(id) else { return }
-            guard case .here(let item, let above) = found else { return gone(link) }
+            // An editor opened again after a lock says which drive's: another may have an item of the same id.
+            let editor = store.resumeEditor.flatMap { $0.ref.nodeId == id ? $0 : nil }
+            guard let found = await sought(id, of: editor?.ref.workspaceId) else { return }
+            guard case .here(let item, let above) = found else { return gone(link, of: editor) }
             trail = above + (item.isFolder && item.id != store.rootId ? [item] : [])
             file = item.isFolder ? nil : item
         default: return
@@ -215,11 +217,14 @@ struct BrowseView: View {
         return !link.answered
     }
 
-    private func gone(_ link: Following) {
+    private func gone(_ link: Following, of editor: DriveStore.KeptEditor? = nil) {
+        // Not shown yet, it is looked for once more, and the editor with it.
         guard shown(link) else { return }
+        if editor != nil { store.resumeEditor = nil }
+        let unsaved = editor?.unsaved == true
         if link.paged { path = NavigationPath() }
         following = nil
-        store.notify("This isn’t available any more.")
+        store.notify(unsaved ? DriveStore.editorAway : "This isn’t available any more.", untilRead: unsaved)
     }
 }
 

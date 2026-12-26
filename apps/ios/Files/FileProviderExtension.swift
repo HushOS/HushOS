@@ -554,6 +554,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             } catch {
                 let said = Self.translateChange(await Self.said(error, of: item.itemIdentifier, admitted), rootId: rootId)
                 if changedFields.contains(.contents), let admitted { told(item, said, admitted) }
+                if AppLock.shared.isOn { FilesOpened.shared.note(item.itemIdentifier.rawValue, changed: !changedFields.isDisjoint(with: [.contents, .filename, .parentItemIdentifier])) }
                 completionHandler(nil, [], false, said)
             }
         }

@@ -187,6 +187,48 @@ public struct DraftStore: Sendable {
 }
 
 /*
+ * A save or a copy on its way, as the drafts and the app lock see it. Until the answer the file may hold the text it had or the one
+ * sent, so what is on screen is kept as a draft, also back at the text as opened; opened again, the file's own text drops it.
+ */
+public struct SaveUnderWay: Sendable {
+    /* How long the app lock waits for the answer, HushOS covered and the keys held; then it goes by the draft. */
+    public static let patience: Duration = .seconds(10)
+
+    /* A text was sent over the file's, and nothing said yet whether it is there: also after a save that got no answer. */
+    public private(set) var unsure = false
+    private var out = false
+    private var asked: ContinuousClock.Instant?
+
+    public init() {}
+
+    public mutating func began(over: Bool) {
+        (out, asked) = (true, nil)
+        if over { unsure = true }
+    }
+
+    /* What the file holds is known again. */
+    public mutating func known() { unsure = false }
+
+    /* Whether the lock waited for it: it is asked again then. */
+    public mutating func settled() -> Bool {
+        defer { (out, asked) = (false, nil) }
+        return asked != nil
+    }
+
+    /* The lock asks: how much longer it waits, nil when it needn't. */
+    public mutating func holds(now: ContinuousClock.Instant = .now) -> Duration? {
+        guard out else { return nil }
+        let since = asked ?? now
+        asked = since
+        let rest = since + Self.patience - now
+        return rest > .zero ? rest : nil
+    }
+
+    /* What a write turn goes by (`DraftRules.step`), and what the lock must not close over. */
+    public func atBaseline(_ text: String, _ saved: String) -> Bool { !unsure && TextEditing.same(text, saved) }
+}
+
+/*
  * The editor's rules for drafts, apart from the screen so they can be held to tests (DraftsTests) as the web's are
  * (lib/editor/drafts.ts createDraftWriter).
  */

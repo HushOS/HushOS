@@ -92,7 +92,7 @@ targets:
                 # France): no documents, so it said to say so here. docs/release/apple.md, section 8.
                 ITSAppUsesNonExemptEncryption: false
                 NSFileProviderDomainUsageDescription: HushOS keeps your encrypted files available in the Files app.
-                NSFaceIDUsageDescription: HushOS checks that it’s you before it shows your recovery phrase.
+                NSFaceIDUsageDescription: HushOS checks that it’s you before it opens with App lock on, and before it shows your recovery phrase.
                 NSCameraUsageDescription: HushOS uses the camera when you choose Take photo or Scan document, and to scan your recovery kit.
                 # Save Image in the share sheet of Send a copy; iOS ends the app if this is missing.
                 NSPhotoLibraryAddUsageDescription: HushOS saves the photo you chose to your library.

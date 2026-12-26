@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /*
  * An upload into somebody else's shared folder, which the app sends itself and not the queue: its file until it is there.
@@ -66,9 +67,16 @@ public struct SharedUpload: Codable, Sendable, Equatable {
             func back(_ from: URL, _ to: URL) -> URL { !files.fileExists(atPath: from.path) || (try? files.moveItem(at: from, to: to)) != nil ? to : from }
             let left = (file: back(here.file, file), video: video.map { back(here.video, $0) })
             if !Self.holdsFile(placing) { try? files.removeItem(at: placing) }
+            Self.refused.withLock { $0.append(Kept(note: self, file: left.file, video: left.video)) }
             return left
         }
     }
+
+    /*
+     * What the disk didn't take, while this process runs: a scan is nowhere else, and one whose drive closed under it is found by
+     * this alone.
+     */
+    private static let refused = OSAllocatedUnfairLock<[Kept]>(initialState: [])
 
     /* The extension of a folder still being filled. */
     static let placing = "placing"
@@ -77,10 +85,15 @@ public struct SharedUpload: Codable, Sendable, Equatable {
         [QueuedFile.url(in: folder), folder.appendingPathComponent(videoName)].contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    /* Those of `owner` a stop left, the oldest first; another account's, and a note whose files are gone, go. */
+    /* Those of `owner` a stop or a lock left, the oldest first; another account's, and a note whose files are gone, go. */
     public static func kept(of owner: AccountOwner, in root: URL = ShareHandoff.transfers) -> [Kept] {
         let files = FileManager.default
-        return ((try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []).compactMap { folder -> Kept? in
+        @Sendable func there(_ file: URL?) -> URL? { file.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil } }
+        let refused = refused.withLock { all in
+            all = all.map { Kept(note: $0.note, file: there($0.file), video: there($0.video)) }.filter { $0.file != nil || $0.video != nil }
+            return all.filter { $0.note.owner == owner }
+        }
+        let noted = ((try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []).compactMap { folder -> Kept? in
             guard folder.pathExtension != placing, let data = try? Data(contentsOf: folder.appendingPathComponent(note)) else { return nil }
             let video = folder.appendingPathComponent(videoName)
             let found = [QueuedFile.url(in: folder), video].map { files.fileExists(atPath: $0.path) ? $0 : nil }
@@ -90,7 +103,8 @@ public struct SharedUpload: Codable, Sendable, Equatable {
                 return nil
             }
             return Kept(note: note, file: found[0], video: found[1])
-        }.sorted { $0.note.addedAt < $1.note.addedAt }
+        }
+        return (noted + refused).sorted { $0.note.addedAt < $1.note.addedAt }
     }
 
     /* A file that is there, or given up: with the last of an upload its folder goes too. Any other file just goes. */
@@ -111,6 +125,17 @@ public struct SharedUpload: Codable, Sendable, Equatable {
     public static func isUnsure(_ file: URL) -> Bool { isKept(file) && FileManager.default.fileExists(atPath: asked(file).path) }
 
     private static func asked(_ file: URL) -> URL { file.appendingPathExtension("asked") }
+    /*
+     * Uploads that stopped with their drive: they go, but for those that only wait for the app to be unlocked (`locked`) and are
+     * found then (`kept`). Whether any went.
+     */
+    public static func stopped(_ copies: [URL], locked: Bool) -> Bool {
+        let going = locked ? copies.filter { !isKept($0) && !wasRefused($0) } : copies
+        going.forEach(drop)
+        return !going.isEmpty
+    }
+
+    private static func wasRefused(_ file: URL) -> Bool { refused.withLock { $0.contains { $0.file == file || $0.video == file } } }
     private static func isKept(_ file: URL) -> Bool { FileManager.default.fileExists(atPath: file.deletingLastPathComponent().appendingPathComponent(note).path) }
 }
 

@@ -104,9 +104,12 @@ object FamilyWalkWork {
         runCatching { WorkManager.getInstance(context).cancelAllWorkByTag(sessionTag(sessionKey(session))) }
     }
 
-    /* Whether `vault` is still the session signed in on this phone, and still open: nothing else is worked or stopped. */
+    /*
+     * Whether `vault` is still the session signed in on this phone, and still open: nothing else is worked or stopped. Nor is anything
+     * begun under the app lock, whose keys may be there for an editor alone: it stays owed until the unlock.
+     */
     fun current(context: Context, vault: Vault): Boolean =
-        !vault.closed && Shared.session(context)?.let { sessionKey(it) == sessionKey(vault.api.session) } == true
+        !vault.closed && !AppLock.isLocked(context) && Shared.session(context)?.let { sessionKey(it) == sessionKey(vault.api.session) } == true
 
     /*
      * One pass (the worker's body): route 2 with every family it no longer lists asked about (a removal wipes), each
@@ -173,7 +176,7 @@ object FamilyWalkWork {
                 } catch (_: Exception) {
                     again = true
                 }
-                if (rekeys && view != null) try {
+                if (rekeys && view != null && current(context, session)) try {
                     if (families.rekeyDue(summary, view, checkStop).any { it.second == com.hushos.app.data.families.Rekey.BUSY }) again = true
                 } catch (error: NotAuthenticated) {
                     throw error

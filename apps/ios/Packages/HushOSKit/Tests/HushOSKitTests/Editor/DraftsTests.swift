@@ -157,6 +157,44 @@ import Testing
         #expect(DraftRules.step(editable: true, offering: false, unread: false, startedFrom: Self.base, atBaseline: false) == .write)
     }
 
+    /*
+     * The text is undone back to what it was while its save is out, and the app locks. Fails if a write turn takes it for the file's
+     * own text and drops the draft (the server may have the version in between), if the lock doesn't wait for the answer, if it waits
+     * for ever for one that never comes, or if a draft stays once the file is known to hold the text.
+     */
+    @Test func aTextUndoneWhileItsSaveIsOutIsKeptAndTheLockWaitsForAWhile() {
+        let start = ContinuousClock.now
+        var save = SaveUnderWay()
+        var rest = save.holds(now: start)
+        #expect(save.atBaseline("mine", "mine") && rest == nil)
+
+        save.began(over: true)
+        #expect(!save.atBaseline("mine", "mine"))
+        rest = save.holds(now: start)
+        #expect(rest == SaveUnderWay.patience)
+        rest = save.holds(now: start + .seconds(4))
+        #expect(rest == SaveUnderWay.patience - .seconds(4))
+        rest = save.holds(now: start + SaveUnderWay.patience)
+        #expect(rest == nil)
+        // It failed without saying whether it landed: the text is still kept, and nothing waits any more.
+        var asked = save.settled()
+        rest = save.holds(now: start)
+        #expect(asked && save.unsure && rest == nil)
+        #expect(!save.atBaseline("mine", "mine"))
+
+        // The next one lands: weighed against the text it sent again. The lock didn't ask for it, and isn't told.
+        save.began(over: true)
+        save.known()
+        #expect(save.atBaseline("sent", "sent") && !save.atBaseline("mine", "sent"))
+        asked = save.settled()
+        #expect(!asked)
+
+        // A copy goes elsewhere: the file keeps the text it had, and the lock waits all the same.
+        save.began(over: false)
+        rest = save.holds(now: start)
+        #expect(save.atBaseline("mine", "mine") && rest != nil)
+    }
+
     @Test @MainActor func aRemovalDecidesAfterTheWritesBeforeItAndAnUntouchedSessionRemovesNothing() async {
         var removed = 0
         let untouched = DraftSession()

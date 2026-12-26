@@ -596,6 +596,7 @@ final class BackgroundTransfers {
                 land(id, opened: false)
             } catch {
                 if vault.isOver { continue }
+                if locked, LockedTransfers.waits(after: error) { refusedLocked.insert(id); continue }
                 await refused(id, error, asked: asked, vault)
             }
         }

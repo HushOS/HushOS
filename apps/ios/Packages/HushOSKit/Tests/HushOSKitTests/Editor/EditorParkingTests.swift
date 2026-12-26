@@ -51,6 +51,43 @@ import Testing
         #expect(parking.held(key: notes, owner: first) == nil)
     }
 
+    /*
+     * The app locks while the screens under an editor are being rebuilt. Fails if nobody answers for its work then, which the lock
+     * would throw away, or if the app can't lock with an editor on screen, which answers for itself, or after it closed.
+     */
+    @Test func workWithNoEditorOnScreenIsKnownToBeAway() {
+        let parking = EditorParking<Session, Work>(), session = Session()
+        #expect(!parking.isAway)
+        parking.hold(Work("a"), key: notes, owner: session)
+        #expect(!parking.isAway)
+        parking.park(key: notes)
+        #expect(parking.isAway)
+        parking.hold(Work("a"), key: notes, owner: session)
+        #expect(!parking.isAway)
+        parking.park(key: notes)
+        _ = parking.drop()
+        #expect(!parking.isAway)
+    }
+
+    /*
+     * The app is unlocked, and the file that was being edited may only be read by now. Fails if what was typed is left without a word or a way
+     * to save it, or if that is said before anybody knows.
+     */
+    @Test func whatWasTypedBeforeALockHasAWayOut() {
+        let shares = { (role: String) in [EditAccess.Grant(id: "g", role: role, opened: true)] }
+        func back(_ listing: [EditAccess.Grant]?, editable: Bool = false, fits: Bool = true, unsaved: Bool = true) -> EditAccess.Return {
+            EditAccess.share(grant: "g", listing: listing, unsaved: unsaved).returning(editable: editable, fits: fits, unsaved: unsaved)
+        }
+        #expect(back(nil) == .wait)
+        #expect(back(shares("editor")) == .wait, "Edit comes once the file is read")
+        #expect(back(shares("editor"), editable: true) == .open)
+        #expect(back(shares("viewer")) == .open, "Save to My files")
+        #expect(back([]) == .say, "its folder can't be opened any more")
+        #expect(back(shares("viewer"), unsaved: false) == .nothing)
+        #expect(back(shares("editor"), fits: false) == .say)
+        #expect(EditAccess.family(removed: true, write: nil).returning(editable: false, fits: true, unsaved: true) == .say)
+    }
+
     @Test func aCloseOrTheSessionsEndLeavesNothing() {
         let parking = EditorParking<Session, Work>()
         let session = Session()

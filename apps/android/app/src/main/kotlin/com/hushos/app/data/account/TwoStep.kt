@@ -21,6 +21,10 @@ import com.hushos.core.keyRegistrationJson
 import com.hushos.core.stepAnswerJson
 import com.hushos.core.stepChallengeReplyRead
 import com.hushos.core.stepChangeReplyRead
+import com.hushos.core.AccountKeyEnvelope
+import com.hushos.core.DeviceMemory
+import com.hushos.core.accountUnlock
+import com.hushos.core.deviceRestore
 import com.hushos.core.stepMethodsShown
 import com.hushos.core.twoStepPhraseSign
 import org.json.JSONObject
@@ -741,9 +745,10 @@ data class StepUp(
     /* The phrase's complaint is about whole words, and the one being typed isn't yet (`TypedPhrase.problem`): it goes until the next press. */
     fun typed(next: StepDraft) = copy(draft = next, error = "", tried = tried && next.shown(methods) != StepMethod.PHRASE)
 
-    fun take(next: StepChallenge?, keep: Boolean = false): StepUp {
+    /* `spent`: the last one was taken, and a code from an app counts as wrong a second time. */
+    fun take(next: StepChallenge?, keep: Boolean = false, spent: Boolean = false): StepUp {
         val offered = next?.methods.orEmpty()
-        val kept = if (keep && next != null) draft else StepDraft.of(offered)
+        val kept = if (keep && next != null) (if (spent) draft.copy(totp = "") else draft) else StepDraft.of(offered)
         // What was typed is kept for the new step; an approval is not: it was for the token before.
         return copy(challenge = next, methods = offered, tried = false, draft = if (kept.approved?.token != next?.token) kept.copy(approved = null) else kept)
     }
@@ -1116,10 +1121,12 @@ object TwoStep {
         JSONObject().put("purpose", purpose.wire).apply { methods?.let { put("twoStepMethods", org.json.JSONArray(it)) } }
 
     /* Changing the step proves the password again: an OPAQUE exchange bound to this session (`two-step/reauth`). */
-    private fun change(at: Shared.Session, password: String, twoStep: StepAnswer?): JSONObject =
+    private fun change(at: Shared.Session, password: String, twoStep: StepAnswer?): JSONObject = change(reauth(at, password), twoStep)
+    private fun change(opened: TypedPassword.Opened, twoStep: StepAnswer?): JSONObject = opened.proof().apply { twoStep?.let { put("twoStep", it.json()) } }
+    private fun reauth(at: Shared.Session, password: String): TypedPassword.Opened =
         TypedPassword.open(password, at, { AuthFailure("That password isn’t right. Check it and try again.") }) { _, request ->
             Auth.callAt(at, "/api/auth/two-step/reauth", JSONObject().put("startLoginRequest", request))
-        }.proof().apply { twoStep?.let { put("twoStep", it.json()) } }
+        }
 
     /* A pending authenticator app, good for ten minutes: the key to type and the address to open. `twoStep` once the step is on (replacing the app). */
     fun startAuthenticator(at: Shared.Session, password: String, twoStep: StepAnswer? = null): TotpEnrolment = Auth.passwordTurn {
@@ -1180,6 +1187,33 @@ object TwoStep {
             else -> throw LostReply(StepWords.LOST_APP_ADDED)
         }
     }
+
+    /*
+     * That the person could sign in again, before App lock is turned on: the password and, with it on, the step, and that what a
+     * sign-in brings opens to the account key of `pair`, which the lock is to seal. One that doesn't would leave this phone with the
+     * last key that works. A server from before it says so.
+     */
+    fun proveSignIn(at: Shared.Session, password: String, twoStep: StepAnswer?, pair: DeviceMemory?) = Auth.passwordTurn {
+        val opened = reauth(at, password)
+        val reply = Auth.requestAt(at, "/api/auth/two-step/check", change(opened, twoStep), "POST")
+        if (reply.status == 404) throw AuthFailure("This server needs an update first.")
+        when (val read = stepChangeReplyRead(status(reply.status), reply.text)) {
+            is StepReply.Done -> {
+                val envelope = reply.body.optJSONObject("envelope") ?: throw LostReply(StepWords.LOST_CHANGE)
+                if (pair == null || runCatching { opensTo(pair, at.userId, opened.finish.exportKey, Auth.envelope(envelope)) }.getOrDefault(false).not()) throw AuthFailure(NOT_THE_KEY)
+            }
+            is StepReply.Refused -> if (reply.status == 401) throw NotAuthenticated() else throw StepRefused(read.refusal, read.message, reply.status)
+            else -> throw LostReply(StepWords.LOST_CHANGE)
+        }
+    }
+
+    private fun opensTo(pair: DeviceMemory, userId: String, exportKey: ByteArray, envelope: AccountKeyEnvelope): Boolean {
+        val brought = accountUnlock(userId, exportKey, envelope)
+        val held = deviceRestore(pair.bundle, pair.deviceKey)
+        return java.security.MessageDigest.isEqual(brought, held).also { brought.fill(0); held.fill(0) }
+    }
+
+    internal const val NOT_THE_KEY = "We couldn’t confirm that your password opens your files, so App lock stays off."
 
     /*
      * Removes a method: the password and the step. Returns whether the step is still on; removing the last turns

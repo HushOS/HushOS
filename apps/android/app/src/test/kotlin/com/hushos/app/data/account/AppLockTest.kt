@@ -51,6 +51,7 @@ class AppLockTest {
     private val key = randomBytes(32u)
     private var now = 1_000_000L
     private val goesOn = AppLock.goOn
+    private val aside = AppLock.aside
 
     private fun store() = Shared::class.java.getDeclaredField("opened").apply { isAccessible = true }
 
@@ -61,6 +62,9 @@ class AppLockTest {
         AccountStore.of(app).adopt(Shared.session(app)!!.userId)
         AppLock.clock = { now }
         AppLock.goOn = {}
+        AppLock.aside = { it() }
+        // On screen, signed in: no absence of the test before goes on.
+        AppLock.entered(app)
     }
 
     @After
@@ -69,6 +73,7 @@ class AppLockTest {
         AppLock.entered(app)
         AppLock.clock = android.os.SystemClock::elapsedRealtime
         AppLock.goOn = goesOn
+        AppLock.aside = aside
         server.close()
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
     }
@@ -165,6 +170,22 @@ class AppLockTest {
         Shared.writeDevice(app, pair(server.accountKey), signsIn = true)
         assertEquals(AppLock.State.OFF, AppLock.look(app))
         assertArrayEquals(server.accountKey, accountKey())
+
+        // The same while the key is still held for what couldn't be put away; and the next lock isn't covered from its start.
+        assertTrue(AppLock.turnOn(app, Shared.session(app)!!, TWO, key))
+        val done = AppLock.keepsWork { false }
+        AppLock.lock(app)
+        assertEquals(AppLock.State.COVERED, AppLock.look(app))
+        Shared.writeDevice(app, pair(server.accountKey), signsIn = true)
+        done()
+        assertEquals(AppLock.State.OFF, AppLock.look(app))
+        assertArrayEquals(server.accountKey, accountKey())
+        assertTrue(AppLock.turnOn(app, Shared.session(app)!!, ONE, key))
+        assertEquals(AppLock.State.OPEN, AppLock.look(app))
+        // Signed in again with HushOS open: the lock stays on.
+        Shared.writeDevice(app, pair(next), signsIn = true)
+        assertEquals(AppLock.State.OPEN, AppLock.look(app))
+        assertArrayEquals(next, accountKey())
     }
 
     /*
@@ -198,11 +219,17 @@ class AppLockTest {
         // Refused by the disk, it isn't a sign-in: there would be a session whose drive never opens.
         Shared.writeDevice(app, com.hushos.core.DeviceMemory(randomBytes(32u), good.bundle))
         val real = store().get(null) as SharedPreferences
+        // Nor does it stay at the server, in the person's list of devices.
+        val asked = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        server.extraRoutes = { _, path, _, _ -> path.last().takeIf { it == "logout" || it == "devices" }?.let { asked += it; 200 to org.json.JSONObject() } }
+        answer.body.put("device", org.json.JSONObject().put("id", UUID.randomUUID().toString()).put("registered", false))
         try {
             store().set(null, Refusing(real, 1))
             org.junit.Assert.assertThrows(AuthFailure::class.java) { signIn() }
         } finally { store().set(null, real) }
         assertNull(Shared.session(app))
+        assertEquals(listOf("logout"), asked.toList())
+        answer.body.remove("device")
 
         // Nor over another account's lock: what is behind that one never opens for this session.
         signIn()
@@ -215,6 +242,7 @@ class AppLockTest {
             org.junit.Assert.assertThrows(AuthFailure::class.java) { signIn() }
         } finally { store().set(null, real) }
         assertNull(Shared.session(app))
+        assertEquals(listOf("logout", "logout"), asked.toList())
     }
 
     /*
@@ -266,14 +294,16 @@ class AppLockTest {
         try {
             store().set(null, object : SharedPreferences by unread { override fun edit() = throw SecurityException() })
             assertFalse(Shared.writeDevice(app, pair, signsIn = true))
+            // As Android does it: what the disk refused stands in this process, and the next write takes it along.
             store().set(null, object : SharedPreferences by unread {
                 override fun edit() = real.edit().let { edit -> object : SharedPreferences.Editor by edit {
-                    override fun putString(key: String?, value: String?) = this
+                    override fun putString(key: String?, value: String?) = apply { edit.putString(key, value) }
                     override fun remove(key: String?) = apply { edit.remove(key) }
                     override fun commit() = edit.commit() && false
                 } }
             })
-            assertFalse(Shared.writeDevice(app, pair, signsIn = true))
+            val other = deviceRemember(server.userId, randomBytes(32u), 1uL, 1uL, UUID.randomUUID().toString())
+            assertFalse(Shared.writeDevice(app, other, signsIn = true))
         } finally { store().set(null, real) }
         assertArrayEquals(pair.deviceKey, Shared.device(app)!!.deviceKey)
 
@@ -377,6 +407,44 @@ class AppLockTest {
     }
 
     /*
+     * An editor keeps the keys behind the lock screen while the hourly check runs with the open drive. Fails if it begins a family
+     * folder's key change then, if one begun before is left halfway, or if the unlock doesn't find what is still owed.
+     */
+    @Test
+    fun noKeyChangeBeginsBehindTheLockScreen() {
+        val family = FamilyFixture(server)
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val deep = server.file(server.folder(family.rootId, "Trips"), "Packing.txt", "deep".toByteArray())
+        val vault = vault()
+        assertTrue(vault.families.sync(family.summary) is com.hushos.app.data.families.FamilyState.Accepted)
+        vault.listChildren(family.rootId, family.workspaceId)
+        family.replaceKeys()
+        assertTrue(AppLock.turnOn(app, Shared.session(app)!!, ONE, key))
+        val done = AppLock.keepsWork { false }
+        val check = { com.hushos.app.data.FamilyWalkWork.run(app, vault, stop = {}) }
+        try {
+            server.beforeAnswer = { _, path -> if (path.startsWith("groups/")) AppLock.lock(app) }
+            check()
+            assertEquals(AppLock.State.COVERED, AppLock.look(app))
+            assertEquals("begun behind the lock screen", 0, server.rotationBatches.size)
+            assertTrue(server.running(family.rootId))
+
+            server.beforeAnswer = null
+            assertTrue(AppLock.unlock(app, ONE, key))
+            server.rotationBatch = 1
+            server.beforeRotationSend = { AppLock.lock(app) }
+            check()
+            assertEquals(AppLock.State.COVERED, AppLock.look(app))
+            assertFalse("left halfway", server.running(family.rootId))
+            assertEquals(100L, server.node(deep).keyEpoch)
+        } finally {
+            server.beforeAnswer = null
+            server.beforeRotationSend = null
+            done()
+        }
+    }
+
+    /*
      * Locked with the drive open. Fails if a vault from before still answers, if one made after does, if the kept files' list or a
      * readable copy stays, or if the lock ends the session or lets go of a family folder.
      */
@@ -410,6 +478,34 @@ class AppLockTest {
         assertTrue(vault().buildCatalogue())
         assertEquals("zebra.txt", vault().resolve(file).name)
         assertThrows(SessionEnded::class.java) { vault.resolve(file) }
+    }
+
+    /*
+     * On the main thread a lock leaves its closing and deleting to another, and the unlock comes before that ran. Fails if the main
+     * thread waits for it, if a drive from before is open beside the new one, or if what the unlock opened is let go of in its place.
+     */
+    @Test
+    fun anUnlockComesAfterAllOfTheLockBeforeIt() {
+        val later = ArrayList<() -> Unit>()
+        AppLock.aside = { later += it }
+        fun copy() = File(app.cacheDir, "opened/${UUID.randomUUID()}/zebra.txt").apply { parentFile!!.mkdirs(); writeText("one") }
+        assertTrue(AppLock.turnOn(app, Shared.session(app)!!, ONE, key))
+        val before = vault().also { it.unlockAccount() }
+        val read = copy()
+        AppLock.lock(app)
+        assertEquals(AppLock.State.LOCKED, AppLock.state.value)
+        assertThrows(AppLocked::class.java) { Vault.of(app, Shared.session(app)!!) }
+        assertTrue("on the main thread", read.exists())
+
+        assertTrue(AppLock.unlock(app, ONE, key))
+        assertThrows(SessionEnded::class.java) { before.unlockAccount() }
+        assertFalse(read.exists())
+        val after = vault()
+        val next = copy()
+        assertEquals(1, later.size)
+        later.forEach { it() }
+        assertArrayEquals(server.accountKey, after.unlockAccount())
+        assertTrue(next.exists())
     }
 
     /* Fails if anything goes on holding a drive that a lock ended: with a large one, a phone would run out of memory after a few locks. */
@@ -477,6 +573,32 @@ class AppLockTest {
             assertEquals(2, asked)
             assertEquals(AppLock.State.COVERED, AppLock.look(app))
         } finally { done() }
+    }
+
+    /*
+     * The app leaves while the lock is being turned on, which reads every kept file. Fails if that absence is forgotten, and whoever
+     * picks the phone up is let in; or if one that ended in a sign-in still counts.
+     */
+    @Test
+    fun leavingWhileItIsTurnedOnCounts() {
+        assertNull(AppLock.left(app))
+        now += 20_000
+        assertTrue(AppLock.turnOn(app, Shared.session(app)!!, ONE, key))
+        assertEquals("from when it began", 40_000L, AppLock.rest(app))
+        now += 40_000
+        assertEquals(AppLock.State.LOCKED, AppLock.entered(app))
+
+        val pair = deviceRemember(server.userId, server.accountKey, 1uL, 2uL, UUID.randomUUID().toString())
+        Shared.writeDevice(app, pair, signsIn = true)
+        assertTrue(AppLock.turnOn(app, Shared.session(app)!!, TWO, key))
+        assertEquals(AppLock.State.OPEN to null, AppLock.look(app) to AppLock.rest(app))
+
+        Shared.writeLockAfter(app, LockAfter.AT_ONCE)
+        AppLock.lock(app)
+        Shared.writeDevice(app, pair, signsIn = true)
+        AppLock.left(app)
+        assertTrue(AppLock.turnOn(app, Shared.session(app)!!, ONE, key))
+        assertEquals("at once", AppLock.State.LOCKED, AppLock.state.value)
     }
 
     /* Away for just under and just over each choice. Fails if it asks early, asks late, or a time set back gives it longer. */

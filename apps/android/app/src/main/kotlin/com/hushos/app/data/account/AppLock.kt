@@ -1,6 +1,7 @@
 package com.hushos.app.data.account
 
 import android.content.Context
+import android.os.Looper
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.drive.DecryptedCopies
 import com.hushos.app.data.drive.FamilyCopies
@@ -103,13 +104,16 @@ object AppLock {
         return away.remaining(Shared.lockAfter(context))
     }
 
+    /* Turned on with the app off the screen already: how long until it is to be looked at. */
+    fun rest(context: Context): Long? = if (look(context) == State.OPEN) away.remaining(Shared.lockAfter(context)) else null
+
     /* Back on screen, before anything is shown. */
     fun entered(context: Context): State {
         putAwayAgain(context)
         return look(context).also { if (it == State.OPEN || it == State.OFF) away.back() }
     }
 
-    private fun putAwayAgain(context: Context) { if (now(context) == State.COVERED) lock(context) }
+    fun putAwayAgain(context: Context) { if (now(context) == State.COVERED) lock(context) }
 
     /* HushOS opened a picker, the camera or the share sheet itself: the way there and back isn't leaving it, for a while. */
     fun goingOut() = away.goingOut()
@@ -117,8 +121,10 @@ object AppLock {
     /*
      * Locks: the lock screen first, then what is unsaved, then the keys and all that was opened with them. An editor whose work
      * can't be put away (no room) keeps the drive open behind the lock screen, and it is tried again as the app next leaves or comes back.
+     * `discarding`: the person said to let it go. On the main thread the keys go, and the rest is let go of aside: it waits for whoever
+     * is keeping a file, and deletes.
      */
-    fun lock(context: Context) {
+    fun lock(context: Context, discarding: Boolean = false) {
         val mine = synchronized(turn) {
             if (now(context).let { it == State.OFF || it == State.LOCKED }) return
             covered = true
@@ -126,25 +132,38 @@ object AppLock {
         }
         shown.value = State.COVERED
         val put = synchronized(keepers) { keepers.toList() }.map { runCatching(it).getOrDefault(false) }
-        if (false in put) return
+        if (false in put && !discarding) return
         synchronized(ending) {
             synchronized(turn) {
                 // Opened again while the text was written: the check was passed since, and a later lock puts away for itself.
                 if (!covered || attempt != mine || changing > 0) return
                 forgetKey()
             }
+            owed = context.applicationContext
             shown.value = State.LOCKED
-            // Whatever one of them does: the keys are gone, and it is locked.
-            runCatching { eachStep(listOf(
-                FamilySessions::lock,
-                // Under the lock it is read under: one being read just now with the key goes too.
-                { synchronized(FamilyCopies.LOCK) { KeptLists.clear() } },
-                { ArchiveSessions.shared.closeAll() },
-                { DecryptedCopies.dropAll(context.cacheDir) },
-                { FilesRoots.changed(context) },
-            )) }.onFailure { android.util.Log.w("HushOS", "something of the lock failed: ${it.javaClass.name}") }
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) aside(::letGo) else letGo()
     }
+
+    /*
+     * What the last lock has still to let go of, once: by the thread set aside for it, or before it by whoever opens a drive again (an
+     * unlock, a sign-in), whose own it would take otherwise.
+     */
+    internal fun letGo(): Unit = synchronized(ending) {
+        val context = owed ?: return
+        owed = null
+        // Whatever one of them does: the keys are gone, and it is locked.
+        runCatching { eachStep(listOf(
+            FamilySessions::lock,
+            // Under the lock it is read under: one being read just now with the key goes too.
+            { synchronized(FamilyCopies.LOCK) { KeptLists.clear() } },
+            { ArchiveSessions.shared.closeAll() },
+            { DecryptedCopies.dropAll(context.cacheDir) },
+            { FilesRoots.changed(context) },
+        )) }.onFailure { android.util.Log.w("HushOS", "something of the lock failed: ${it.javaClass.name}") }
+        Unit
+    }
+    private var owed: Context? = null
 
     /*
      * `change` brings a new pair with the server's answer: the lock screen comes as ever, and the key goes once the pair is
@@ -165,6 +184,7 @@ object AppLock {
     fun unlock(context: Context, lock: LockName, key: ByteArray): Boolean {
         // After a lock that is just letting go: it takes what was opened before, never what this opens.
         val opened = synchronized(ending) {
+            letGo()
             synchronized(turn) {
                 val item = Shared.lockedDevice(context)
                 val session = Shared.session(context)
@@ -187,6 +207,7 @@ object AppLock {
 
     /* Tests run it in place. */
     internal var goOn: (() -> Unit) -> Unit = { body -> Thread(body, "HushOSUnlocked").start() }
+    internal var aside: (() -> Unit) -> Unit = { body -> Thread(body, "HushOSLocked").start() }
 
     /*
      * Turned on for the account of `session`, read before the phone asked, with the lock key `lock`, which was made for this and read back through the phone's check. The one step that counts is
@@ -201,8 +222,8 @@ object AppLock {
                 val pair = Shared.openDevice(context)?.takeIf { it.bundle.userId.equals(session.userId, ignoreCase = true) } ?: return@storing false
                 val locked = runCatching { sealed(pair, lock, key) }.getOrNull() ?: return@storing false
                 Shared.replaceDevice(context, Shared.json(locked)).also {
-                    // Whoever turns it on is here: an absence that ended in a sign-in instead of the check is over.
-                    if (it) { held = Held(lock, key.copyOf()); away.back() }
+                    // An absence begun meanwhile goes on: it counts from when the app left (`rest`).
+                    if (it) held = Held(lock, key.copyOf())
                 }
             }
         }
@@ -254,9 +275,16 @@ object AppLock {
     internal fun shaped(context: Context, memory: DeviceMemory, signsIn: Boolean): String = synchronized(turn) {
         val item = Shared.lockedDevice(context) ?: if (signsIn || !isOn(context)) return Shared.json(memory) else throw AppLocked()
         // Another account's lock isn't this one's: it goes with that account's pair.
-        val held = held?.takeIf { it.lock == item.name && (!signsIn || runCatching { deviceUnlock(memory.bundle.userId, item, it.key) }.isSuccess) }
+        // And one made in the check's place, over a key still held for unsaved work, says the check can't be passed: the lock goes.
+        val held = held?.takeIf { it.lock == item.name && (!signsIn || !covered && !away.isOver(Shared.lockAfter(context)) && runCatching { deviceUnlock(memory.bundle.userId, item, it.key) }.isSuccess) }
             ?: if (signsIn) return Shared.json(memory) else throw AppLocked()
         Shared.json(sealed(memory, held.lock, held.key))
+    }
+
+    /* A sign-in's pair is stored: where that turned the lock off, its key goes, and the cover. */
+    internal fun signedIn(context: Context) {
+        // Whoever signs in is here, in the check's place: the absence that led to it is over.
+        synchronized(turn) { if (Shared.lockedDevice(context) == null) { forgetKey(); away.back() } }
     }
 
     /* The account left the phone. */

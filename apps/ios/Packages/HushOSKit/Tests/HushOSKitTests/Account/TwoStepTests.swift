@@ -368,6 +368,9 @@ private func challenge(_ methods: [StepMethod] = [.totp, .backup, .phrase], phra
         step.take(next, keep: true)
         #expect(step.draft.totp == "123456")
         #expect((try? step.prove()) == .ready(StepAnswer(token: next.token, proof: .totp(code: "123456"))))
+        // Taken, and what it was for didn't come (App lock's own check was cancelled): that code would count as a wrong one.
+        step.take(next, keep: true, spent: true)
+        #expect(step.draft.totp == "")
     }
 
     @Test func aPausedAppAndASpentBudgetNarrowWhatTheFormOffers() {

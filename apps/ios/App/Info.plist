@@ -52,7 +52,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>HushOS uses the camera when you choose Take photo or Scan document, and to scan your recovery kit.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>HushOS checks that it’s you before it shows your recovery phrase.</string>
+	<string>HushOS checks that it’s you before it opens with App lock on, and before it shows your recovery phrase.</string>
 	<key>NSFileProviderDomainUsageDescription</key>
 	<string>HushOS keeps your encrypted files available in the Files app.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

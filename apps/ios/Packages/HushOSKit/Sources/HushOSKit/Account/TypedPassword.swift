@@ -73,6 +73,11 @@ enum TypedPassword {
 
     /* The same for a session the caller names, whoever is signed in by now. */
     static func proof(_ typed: String, from path: String, as owner: SharedKeychain.Session, wrong: String) async throws -> [String: Any] {
+        try await proven(typed, from: path, as: owner, wrong: wrong).body
+    }
+
+    /* With what the password opened, for a change whose answer brings the account key it wraps. */
+    static func proven(_ typed: String, from path: String, as owner: SharedKeychain.Session, wrong: String) async throws -> (body: [String: Any], exportKey: Data) {
         let opened = try await open(typed, in: owner) { _, request in
             let started = try await Auth.call(path, method: "POST", body: ["startLoginRequest": request], as: owner)
             guard let attemptToken = started["attemptToken"] as? String, let loginResponse = started["loginResponse"] as? String else {
@@ -81,6 +86,6 @@ enum TypedPassword {
             return (loginResponse, attemptToken)
         }
         guard let opened else { throw AuthError.message(wrong) }
-        return ["attemptToken": opened.challenge, "finishLoginRequest": opened.finish.request]
+        return (["attemptToken": opened.challenge, "finishLoginRequest": opened.finish.request], opened.finish.exportKey)
     }
 }

@@ -110,6 +110,36 @@ extension OnFakeDrive {
             }
         }
 
+        /*
+         * Before App lock goes on: what a sign-in brings has to open to the account key this phone holds. Fails if a lock is turned on
+         * over the last copy of a key the password doesn't bring back, or on a server's bare yes.
+         */
+        @Test func appLockNeedsAPasswordThatBringsThisPhonesKey() async throws {
+            let export = try randomBytes(length: 64), key = try randomBytes(length: 32), asked = session()
+            let pair = try deviceRemember(userId: me, accountKey: key, keyVersion: 1, credentialVersion: 1, deviceKeyId: UUID().uuidString.lowercased())
+            func answer(_ export: Data, _ key: Data) throws -> [String: Any] {
+                let sealed = try accountSeal(userId: me, exportKey: export, accountKey: key, keyVersion: 1, credentialVersion: 1)
+                return ["envelope": ["envelopeVersion": sealed.envelopeVersion, "keyVersion": 1, "credentialVersion": 1, "wrappingSalt": sealed.wrappingSalt,
+                                     "wrappingNonce": sealed.wrappingNonce, "encryptedKey": sealed.encryptedKey] as [String: Any]]
+            }
+            func proves(_ answer: [String: Any], pair: DeviceMemory?) async -> Bool {
+                let server = ScriptedServer { path, _, nth in
+                    ScriptedServer.ok(path == "/api/auth/two-step/reauth" ? ["attemptToken": "attempt \(nth)", "loginResponse": "\(nth)"] : answer)
+                }
+                return await server.whileServing(as: asked) {
+                    await opening(Self.held, key: export) {
+                        (try? await TwoStep.proveSignIn(password: Self.held, twoStep: nil, as: asked, pair: pair)) == AccountOwner(asked)
+                    }
+                }
+            }
+            let (ours, another, unopened) = try (answer(export, key), answer(export, randomBytes(length: 32)), answer(randomBytes(length: 64), key))
+            #expect(await proves(ours, pair: pair))
+            #expect(await !proves(another, pair: pair), "another key")
+            #expect(await !proves(unopened, pair: pair), "one the password doesn't open")
+            #expect(await !proves(ours, pair: nil), "nothing to seal")
+            #expect(await !proves(["success": true], pair: pair))
+        }
+
         @Test func aWrongOneIsTriedAgainOnlyWhenTheWebWouldHaveCutIt() async throws {
             for (typed, tries) in [("not the password", 1), (String(repeating: "w", count: 128), 1), (String(repeating: "w", count: 129), 2)] {
                 let server = server()
