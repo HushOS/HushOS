@@ -481,7 +481,8 @@ class PhotoBackupTest {
         storage.entries["other"] = PickedFolderTest.Storage.Entry(null, Document.MIME_TYPE_DIR, "", null, 1)
         assertTrue(Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(tree, other), true)))
         for ((how, day) in listOf("new" to 1L, "edited" to 2L)) {
-            // By turns for the new ones alone and for all: neither kind may leave one of the folders to the other.
+            // New ones: by turns a pass for them alone and one for all, and neither kind may leave one of the folders to the other.
+            // Edits go only in one for all.
             val first = List(4) { turn ->
                 for (n in 1..3) for (folder in listOf(FOLDER, "other")) storage.entries["$folder/$turn $n.jpg"] =
                     PickedFolderTest.Storage.Entry(folder, "image/jpeg", "$how $turn $n of $folder", "$how $turn $n of $folder".length.toLong(), day)
@@ -491,7 +492,8 @@ class PhotoBackupTest {
                 assertThrows(JobStopped::class.java) { pass { if (stop) throw JobStopped() } }
                 storage.read[before].substringBeforeLast('/')
             }
-            for (kind in 0..1) assertEquals("$how $first", setOf(FOLDER, "other"), setOf(first[kind], first[kind + 2]))
+            val next = if (how == "new") 2 else 1
+            for (at in 0..1) assertEquals("$how $first", setOf(FOLDER, "other"), setOf(first[at], first[at + next]))
             onPut = {}
             pass()
         }
