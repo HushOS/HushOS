@@ -115,6 +115,14 @@ import Testing
         #expect(left(in: root).isEmpty)
     }
 
+    /* Somebody else signs in, and shared nothing yet. Fails if the last one's readable files stay for want of any to take in, or their own go too. */
+    @Test func anybodyElsesGoWithNoneToTakeIn() throws {
+        try leave(["a.pdf"], of: bob)
+        #expect(ShareWaiting.look(for: alice, in: root) == 0 && left(in: root).isEmpty)
+        try leave(["b.pdf"], of: alice)
+        #expect(ShareWaiting.look(for: alice, in: root) == 1)
+    }
+
     /* Fails if one file that can't be read now keeps every later one waiting for good. */
     @Test func oneThatCantBeReadHoldsUpNoOther() async throws {
         let bad = try shared("bad.pdf")

@@ -70,4 +70,21 @@ struct UploadNamesTests {
         let name = String(repeating: "😀", count: 251) + ".txt"
         #expect(UploadNames.freeName(name, among: [name]) == String(repeating: "😀", count: 247) + " (2).txt")
     }
+
+    /*
+     * Shared files are named one after another, and between two of them another upload starts, and lands. Fails if the next one gets
+     * that one's name, if another folder's counts, or if a pass that is over still holds names.
+     */
+    @Test func whatIsAddedDuringAPassIsTaken() {
+        var passes = NamePasses()
+        let names = passes.begin(in: "files", taken: ["a.pdf"])
+        names.hold(names: ["b.pdf"])
+        #expect(names.next(name: "c.pdf") == "c.pdf")
+        passes.added("d.pdf", to: "files")
+        passes.added("e.pdf", to: "elsewhere")
+        #expect(["a.pdf", "b.pdf", "c.pdf", "D.pdf", "e.pdf"].map { names.next(name: $0) } == ["a (2).pdf", "b (2).pdf", "c (2).pdf", "D (2).pdf", "e.pdf"])
+        passes.end(names)
+        passes.added("f.pdf", to: "files")
+        #expect(names.next(name: "f.pdf") == "f.pdf")
+    }
 }

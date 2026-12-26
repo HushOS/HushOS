@@ -3886,34 +3886,36 @@ final class DriveStore {
     @ObservationIgnored private lazy var sharedTakings = OneAtATime { [weak self] in await self?.takeSharedOnce() }
 
     private func takeSharedOnce() async {
-        ShareWaiting.sweep()
-        let waiting = ShareWaiting.count(of: account)
+        // Locked, nothing of it is this one's to look at; and whose the app is has to be certain before anybody else's goes.
+        guard takesShared else { return }
+        let waiting = ShareWaiting.look(for: account)
         guard waiting != 0 else { return }
         // Opened for this, and left again at once: until the queue has them, nothing else would go on with it.
         await inBackground { await takeShared(waiting) }
     }
 
+    private var takesShared: Bool { !closed && (try? AppLock.shared.requireOpen()) != nil && SharedKeychain.sessionInUse.map(AccountOwner.init) == account }
+
     private func takeShared(_ waiting: Int?) async {
         // Locked again, signed out, or its session refused meanwhile: they wait as they are.
-        func stands() -> Bool { !closed && (try? AppLock.shared.requireOpen()) != nil && SharedKeychain.sessionInUse.map(AccountOwner.init) == account }
+        func stands() -> Bool { takesShared }
         func sayWaiting() {
             guard stands(), let waiting else { return }
             notify(waiting == 1 ? "1 shared file is waiting to be added" : "\(waiting) shared files are waiting to be added")
         }
         let session = queueSession, queue = BackgroundTransfers.shared
         // The names as the server has them now: this phone may not have heard of another device's new file. And those on their way
-        // before it is asked: one that lands meanwhile may be in neither.
+        // before it is asked, and until this is through: one that lands meanwhile may be in neither.
         guard let root = await loadRoot() else { return sayWaiting() }
-        var coming = queue.coming(into: root)
+        let names = queue.beginNaming(into: root)
+        defer { queue.endNaming(names) }
         guard let folder = try? await vault.resolve(root), let listed = try? await vault.names(in: folder) else { return sayWaiting() }
+        names.hold(names: listed)
         guard stands(), session.stands else { return }
         let said = await ShareWaiting.take(for: account) { file, copy in
             guard stands(), session.stands else { return false }
             if queue.holds(file.id) { return true }
-            // Copying the one before took a while: something else may be on its way there since.
-            coming += queue.coming(into: root)
-            let item = Outgoing(file: StagedFile(url: copy, name: file.name, type: file.mime.flatMap { UTType(mimeType: $0) }), name: FreeNames(taken: listed + coming).next(name: file.name))
-            coming.append(item.name)
+            let item = Outgoing(file: StagedFile(url: copy, name: file.name, type: file.mime.flatMap { UTType(mimeType: $0) }), name: names.next(name: file.name))
             return enqueue(item, in: root, family: nil, session, shared: file.id)
         }
         guard stands() else { return }

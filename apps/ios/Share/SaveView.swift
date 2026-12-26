@@ -37,6 +37,9 @@ struct SaveView: View {
             }
         }
         .tint(Alpine.primary)
+        // The folder picker's names go with it, and its button.
+        .onChange(of: model.locked) { _, locked in if locked { path = [] } }
+        .onReceive(NotificationCenter.default.publisher(for: .NSExtensionHostWillEnterForeground)) { _ in model.back() }
     }
 
     private var saving: Bool { model.phase == .saving }

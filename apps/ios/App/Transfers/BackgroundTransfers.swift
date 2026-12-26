@@ -290,6 +290,11 @@ final class BackgroundTransfers {
     }
 
     func holds(_ id: UUID) -> Bool { record(id) != nil }
+    @ObservationIgnored private var naming = NamePasses()
+
+    /* Free names for files that go into `folder` one after another (`NamePasses`): what is on its way there, and what joins it until `endNaming`. */
+    func beginNaming(into folder: String) -> FreeNames { naming.begin(in: folder, taken: coming(into: folder)) }
+    func endNaming(_ names: FreeNames) { naming.end(names) }
 
     /* The names of files on their way into `folder` as new ones, which its list doesn't have yet. */
     func coming(into folder: String) -> [String] {
@@ -315,6 +320,7 @@ final class BackgroundTransfers {
         let mark = WriteMarks.begin(.uploadStart)
         uploadMarks[record.id] = mark
         records.append(record)
+        naming.added(record.name, to: folderId)
         update(record.id) { $0.size = (try? FileManager.default.attributesOfItem(atPath: content.path)[.size] as? Int64) ?? nil }
         return record.id
     }
@@ -1163,6 +1169,7 @@ final class BackgroundTransfers {
             record.etags = ShareHandoff.landedParts(note.id, upload: note.sealed.uploadId)
             if record.etags.count == note.sealed.partCount { record.state = .finishing }
             records.append(record)
+            if let into = record.folderId { naming.added(record.name, to: into) }
             taken[note.id] = (note.sealed.uploadId, Array(record.etags.keys))
             added = true
         }

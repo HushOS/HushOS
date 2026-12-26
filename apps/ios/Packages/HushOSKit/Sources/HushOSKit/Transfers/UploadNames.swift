@@ -72,6 +72,27 @@ public enum UploadNames {
     }
 }
 
+/*
+ * Names given out in a folder over a while, one file after another: whatever else is added to that folder meanwhile is taken too. One
+ * that starts and lands in between is in no list that is asked for afterwards.
+ */
+public struct NamePasses {
+    private var passes: [(folder: String, names: FreeNames)] = []
+    public init() {}
+
+    public mutating func begin(in folder: String, taken: [String]) -> FreeNames {
+        let names = FreeNames(taken: taken)
+        passes.append((folder, names))
+        return names
+    }
+
+    public func added(_ name: String, to folder: String) {
+        for pass in passes where pass.folder == folder { pass.names.hold(names: [name]) }
+    }
+
+    public mutating func end(_ names: FreeNames) { passes.removeAll { $0.names === names } }
+}
+
 extension FreeNames {
     /* The next free name, for a Live Photo one its video can have as well. */
     public func next(_ name: String, live: Bool) -> String { live ? nextWith(name: name, ending: LivePhoto.videoEnding) : next(name: name) }

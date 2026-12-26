@@ -198,6 +198,16 @@ public struct ShareWaiting: Codable, Sendable, Equatable {
     /* A file of its own: copying a link would keep the link, and not what it leads to. */
     public static func isFile(_ url: URL) -> Bool { (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true }
 
+    /*
+     * How many wait for `owner`, who is signed in here for certain: anybody else's go, whether or not one of `owner`'s is there to be
+     * taken in, and with them what nobody is filling any more.
+     */
+    public static func look(for owner: AccountOwner, in root: URL = folder, now: Date = Date()) -> Int? {
+        sweep(in: root, now: now)
+        for (note, place) in notes(in: root).notes where note.owner != owner { try? FileManager.default.removeItem(at: place) }
+        return count(of: owner, in: root)
+    }
+
     /* How many of `owner`'s files wait, for the sign-out question; nil when it can't be told. */
     public static func count(of owner: AccountOwner, in root: URL = folder) -> Int? {
         guard places(in: root) != nil else { return FileManager.default.fileExists(atPath: root.path) ? nil : 0 }

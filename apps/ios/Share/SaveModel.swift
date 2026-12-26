@@ -128,6 +128,11 @@ final class SaveModel {
         return try await targets.folders(in: target)
     }
 
+    /* Back in front: the lock may have been turned on in HushOS meanwhile. A save under way finds out for itself. */
+    func back() {
+        if vault != nil, phase == .ready, AppLock.shared.isOn { ended() }
+    }
+
     /* What this sheet opened is over: the lock was turned on meanwhile, and the files wait for HushOS, or nobody is signed in. */
     private func ended() {
         // The families' answer may still come after that.
