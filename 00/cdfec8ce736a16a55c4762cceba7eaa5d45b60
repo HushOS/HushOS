@@ -1,0 +1,28 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/BackupRun.kt
+  h_f7ba60a6997566 126,150,177,225,275,416,531-536,561-562,603,605-609,611,613
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoBackup.kt
+  h_f7ba60a6997566 100-102,109,115-117,127-129,135,150,166-172,174-178,182-184,190,208,210-217,220,237,243-244
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/BackupRunTest.kt
+  h_f7ba60a6997566 724-736,1166,1169,1176-1178
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoBackupTest.kt
+  h_f7ba60a6997566 180-231,253-266
+apps/ios/AGENTS.md
+  h_f7ba60a6997566 539-540
+apps/ios/App/AppModel.swift
+  h_f7ba60a6997566 434,599
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoCarrier.swift
+  h_f7ba60a6997566 55-56,155,169-170,172-175,179-180,228,230,236,247-251,270-271,278-279,311-313,315-316
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/PhotoCarrierTests.swift
+  h_f7ba60a6997566 21-22,57,76-78,81-86,247,276-277,284,293-342
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "00cdfec8ce736a16a55c4762cceba7eaa5d45b60",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
