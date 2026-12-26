@@ -170,7 +170,6 @@ import com.hushos.core.NodeKeyContext
 import com.hushos.core.NodeMetadata
 import com.hushos.core.PhotoDetails
 import com.hushos.core.PhotoKind
-import com.hushos.core.photoAttribute
 import com.hushos.core.withFolderColour
 import com.hushos.core.VersionContext
 import com.hushos.core.base64urlDecode
@@ -341,13 +340,17 @@ class Recents(items: List<Opened>, limit: Int, keep: (Opened) -> Boolean, parent
  */
 /* Its place among names is worked out here, off the main thread, so a list or a search of thousands sorts as it is drawn. */
 internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray, alike: Alike? = null) = sealedVersion(node, key).let {
-    Opened(if (alike == null) node.light() else node.light(alike), metadata.lean(alike), it?.plaintextSize?.toLong(), hasPicture = (it?.thumbnailBytes ?: 0u) > 0u)
+    Opened(if (alike == null) node.light() else node.light(alike), metadata.lean(node.isFolder, alike), it?.plaintextSize?.toLong(), hasPicture = (it?.thumbnailBytes ?: 0u) > 0u)
 }.also(com.hushos.app.data.drive.NameOrder::place)
 
-/* As the core opened it, with no map of its own for no attribute or one (a map to build in has room for more), and what many say alike once. */
-internal fun NodeMetadata.lean(alike: Alike?) = copy(mime = mime?.let { alike?.of(it) ?: it }, attributes = when (attributes.size) {
-    0 -> emptyMap()
-    1 -> attributes.entries.single().let { mapOf((alike?.of(it.key) ?: it.key) to it.value) }
+/*
+ * As the core opened it, with no map of its own for no attribute or one (a map to build in has room for more), what many say
+ * alike once, and a file's photo value left out.
+ */
+internal fun NodeMetadata.lean(folder: Boolean, alike: Alike?) = copy(mime = mime?.let { alike?.of(it) ?: it }, attributes = when {
+    !folder && PHOTO in attributes -> attributes.withoutPhoto()
+    attributes.isEmpty() -> emptyMap()
+    attributes.size == 1 -> attributes.entries.single().let { mapOf((alike?.of(it.key) ?: it.key) to it.value) }
     else -> attributes
 })
 
@@ -2991,7 +2994,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         checkSuite(node.envelopeSuite)
         // Where the row was before this answer, read before it is replaced: afterwards the row already names the new folder.
         val previous = nodes.row(node.workspaceId, node.id)?.node?.parentId
-        val result = openedRow(node, metadata, key, familyState.alike)
+        val result = openedRow(node, metadata.asSealedIn(node, key), key, familyState.alike)
         // A write's answer into a folder proven a family's is kept only when the write decided at its entry to write as
         // the family's (its key the ledger's): then as the ledger's own row. One begun on another path is not kept: the
         // ledger opens it when listed.
@@ -3684,7 +3687,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                         saysPhoto(item.node) == false || looksOnly(item) -> 0L
                         saysPhoto(item.node) == null -> OwedPhoto.GIVEN_UP_MS
                         else -> {
-                            if (item.metadata.attributes[photoAttribute()] != owed.value) reseal(item) { it.copy(attributes = it.attributes.withPhoto(owed.value)) }
+                            if (item.metadata.attributes.photoMark != PhotoMark.of(owed.value)) reseal(item) { it.copy(attributes = it.attributes.withPhoto(owed.value)) }
                             0L
                         }
                     }
@@ -3790,7 +3793,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val family = familyTarget(item.node.workspaceId)
         // In a family folder only the ledger's writable key, at the epoch it was opened at.
         val key = if (family) writableKey(item) else nodes.key(item) ?: throw ApiError(500, "Node not opened")
-        val metadata = change(item.metadata)
+        val metadata = change(wholeMetadata(item))
         val name = sealedName(item, metadata, key, family)
         sendingIntoFamily(item.node.workspaceId)
         val node = api.rename(id, item.node.workspaceId, name.metadataVersion, name.keyEpoch, name.metadataEnvelope, name.metadataSignature, name.changeSeq)
@@ -3905,7 +3908,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         if (!family) nodes.key(parent) ?: throw ApiError(500, "Open the containing folder first.")
         val newName = typedName(name ?: source.name)
         val checked = if (family) null else trust ?: trustForWrite()
-        val prior = if (checked != null) Prior.of(inFull(source).node, checked) else movePrior(source)
+        // Read back once, for who signed it, what is in it and what its record says.
+        val full = if (source.isFolder && checked == null) source else inFull(source)
+        val prior = if (checked != null) Prior.of(full.node, checked) else movePrior(full)
         if (source.isFolder) {
             val made = createFolder(parent.id, newName, prior, source.metadata.attributes, copyWithin = family)
             val listed = list(source.id, source.node.workspaceId.takeIf { family })
@@ -3914,7 +3919,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             return made
         }
         val version = source.node.currentVersion ?: throw NotFound("This file has no content yet.")
-        val opened = openVersion(source)
+        val opened = openVersion(full)
         val epoch = newEpoch(ws, family)
         val madeNode = IdField.NODE.mint(ws)
         val madeVersion = IdField.VERSION.mint(ws)
@@ -3923,7 +3928,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // A family node's key the ledger made (dropped if the server never takes the copy); elsewhere a fresh one under the parent's.
         val (key, keyEnvelope) = newNodeKey(newId, parent, epoch, family)
         try {
-            val metadata = source.metadata.copy(name = newName)
+            val metadata = wholeMetadata(full).copy(name = newName)
             val metadataEnvelope = metadataSeal(MetadataContext(ws, newId, 1uL), key, metadata)
             val contentKeyEnvelope = versionReseal(
                 VersionContext(ws, newId, versionId, version.objectId), version.contentSuite, key,
@@ -4658,7 +4663,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 finishLanded(node, ws, nodeId, versionId, nodeKey, metadata, replacing, null, mime, size, modified, keepName = true, landingName = landingName)
             } catch (error: Exception) {
                 if (node.workspaceId != ws || node.id != nodeId) throw ResultLanded(nodeId, error)
-                Opened(node, landingName?.takeIf { it.holds(node) }?.metadata ?: metadata)
+                Opened(node, (landingName?.takeIf { it.holds(node) }?.metadata ?: metadata).lean(folder = false, familyState.alike))
             }
         }
         if (job.isEmpty() && !moved) return finishLanded(node, ws, nodeId, versionId, nodeKey, metadata, replacing, keptName, mime, size, modified)
@@ -4758,7 +4763,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 // its own isn't this account's to list. The version has landed either way, so the row held answers for it then, and
                 // the name stays as it is.
                 try { list(node.parentId ?: ws, ws, fresh = true) } catch (error: Exception) { error.rethrowIfCancelled(); if (closed) throw error }
-                val served = nodes.row(ws, nodeId) ?: return Opened(node, final)
+                val served = nodes.row(ws, nodeId) ?: return Opened(node, final.lean(folder = false, familyState.alike))
                 if (!ours(served.node)) return served.also { SavedHere.note(it.node); foldersChanged(listOf(it.node.parentId)) }
                 node = served.wholeOrNull() ?: served.node
                 key = if (isFamilyWorkspace(ws)) writableKey(served) else nodes.key(served) ?: throw ApiError(500, "Node not opened")

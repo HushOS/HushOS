@@ -3,19 +3,23 @@ package com.hushos.app.data.photos
 import android.database.sqlite.SQLiteException
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.Mirror
+import com.hushos.app.data.drive.RowUnread
+import com.hushos.app.data.drive.atHand
 import com.hushos.app.data.drive.liveRule
 import com.hushos.app.data.drive.millisOf
 import com.hushos.app.data.drive.whole
+import com.hushos.app.data.drive.wholeOrNull
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.PHOTO
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.sealedPhoto
 import com.hushos.core.Photo
 import com.hushos.core.PhotoDue
 import com.hushos.core.PhotoIndex
 import com.hushos.core.PhotoOwner
 import com.hushos.core.PhotoRow
 import com.hushos.core.PhotoValue
-import com.hushos.core.photoAttribute
 import com.hushos.core.photoIndex
 import kotlinx.coroutines.CoroutineScope
 import org.json.JSONArray
@@ -33,7 +37,6 @@ internal class PhotoValues(val values: List<PhotoValue>, val gone: List<String>,
 /* What the vault holds for the photos. */
 internal class PhotosHere {
     val news = PhotoNews()
-    val name = photoAttribute()
     @Volatile var keeper: PhotoKeeper? = null
     /* The folders the account's devices back up to, once known. */
     @Volatile var backedUp: Set<String>? = null
@@ -206,11 +209,11 @@ internal fun Vault.photoValues(due: List<PhotoDue>, book: PhotoBook): PhotoValue
     val values = ArrayList<PhotoValue>()
     val gone = ArrayList<String>()
     val there = due.mapNotNull { ask -> look.at(ask.id, gone)?.let { ask.turn to it } }
-    // One whose envelopes can't be read back just now is asked for again: without its key it would count as damaged.
+    // A version that another row has the envelope of is read by itself. One whose envelopes can't be read back just now is asked for again: without its key it would count as damaged.
     for ((ask, node) in there.zip(there.map { (_, item) -> item.node }.whole())) {
-        val item = ask.second.copy(node = node ?: continue)
+        val item = ask.second.copy(node = (if (node?.atHand == false) node.wholeOrNull() else node) ?: continue)
         // Without a value now: it changed, and its row is on its way.
-        val value = item.metadata.attributes[photos.name] ?: continue
+        val value = try { sealedPhoto(item) } catch (_: RowUnread) { null } ?: continue
         val row = look.row(item) ?: continue
         val key = try { openVersion(item).content.key } catch (error: Exception) { error.rethrowIfCancelled(); null }
         values.add(PhotoValue(ask.first, row, item.node.currentVersion!!.objectId, value, key))
@@ -245,7 +248,7 @@ private class PhotoLook(private val vault: Vault, private val space: String) {
         return PhotoRow(
             id = item.id, versionId = version.id, detailsVersion = item.node.metadataVersion.coerceAtMost(UInt.MAX_VALUE.toULong()).toUInt(),
             name = item.name, mime = item.metadata.mime, folderId = folder, backedUp = isBackedUp(folder), changedAt = changed,
-            thumbnail = item.hasPicture, hasValue = vault.photos.name in item.metadata.attributes,
+            thumbnail = item.hasPicture, hasValue = PHOTO in item.metadata.attributes,
         )
     }
 

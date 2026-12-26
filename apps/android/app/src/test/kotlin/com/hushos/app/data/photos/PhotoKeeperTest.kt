@@ -7,9 +7,11 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.account.AccountStore
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.DriveApi
+import com.hushos.app.data.drive.KeptRows
 import com.hushos.app.data.drive.Mirror
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.buildCatalogue
+import com.hushos.app.data.drive.keptBy
 import com.hushos.app.data.drive.openFromDevice
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.vault.BackupSent
@@ -23,6 +25,7 @@ import com.hushos.core.BackupRow
 import com.hushos.core.DocumentContext
 import com.hushos.core.PhotoContext
 import com.hushos.core.PhotoDetails
+import com.hushos.core.PhotoDue
 import com.hushos.core.PhotoKind
 import com.hushos.core.PhotoPair
 import com.hushos.core.PhotoSpace
@@ -456,6 +459,23 @@ class PhotoKeeperTest {
         val three = picture("three.jpg", a, noon + day)
         vault.sync()
         settles(keeper, three, one, two)
+    }
+
+    /* A turn's photos are read from the disk together. Fails if each is read for itself: a first start would read a large drive once a photo. */
+    @Test
+    fun theValuesOfManyAreReadBackInOneGo() {
+        val all = listOf("one.jpg", "two.jpg", "three.jpg").map { picture(it, a, noon) }
+        val vault = start()
+        vault.photosAreOn()
+        vault.buildCatalogue()
+        val asked = ArrayList<Int>()
+        val counted = object : KeptRows {
+            override fun kept(workspaceId: String, ids: Collection<String>) = vault.mirror.unbound.kept(workspaceId, ids).also { asked.add(ids.size) }
+        }
+        for (id in all) vault.nodes.row(server.workspace, id)!!.let { vault.nodes.replace(it, it.copy(node = it.node.keptBy(counted))) }
+        val found = vault.photoValues(all.mapIndexed { at, id -> PhotoDue(id, at.toULong()) }, vault.openPhotoIndex(server.workspace))!!
+        assertEquals(all.map { server.record(it).attributes[photoAttribute()] }, found.values.map { it.value })
+        assertEquals(listOf(3), asked)
     }
 
     /* The newest can't be read back, and nothing changes in the drive: the older ones get their day all the same, and it gets its own once the disk answers. */
