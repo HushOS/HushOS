@@ -1,0 +1,35 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoBackup.kt
+  s_9f2eb8541ed5f8::t_9f66b510a4f080 7,29,31,35,62-64,105-111,119-126,140-144,153,163,173-174,180-192,203-206,208-209
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoList.kt
+  s_9f2eb8541ed5f8::t_2d52e07570a315 245-247
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoBackupTest.kt
+  s_9f2eb8541ed5f8::t_37f1c40030772b 5-6,24,27-28,54-55,110-112,162,164,166-230,285-292
+apps/ios/AGENTS.md
+  s_9f2eb8541ed5f8::t_6eb052ae917358 538
+apps/ios/App/HushOSApp.swift
+  s_9f2eb8541ed5f8::t_312d47f44943d0 160
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AccountStore.swift
+  s_9f2eb8541ed5f8::t_40722ad1da493a 45
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoCarrier.swift
+  s_9f2eb8541ed5f8::t_c40bbbdf85adab 2,32-41,44,55-57,60-62,81,84-85,107-108,117,129-133,143-147,154,156,158,171-175,214-216,233-234,239,242,245,287,291-293,296,298-300
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/AccountStoreTests.swift
+  s_9f2eb8541ed5f8::t_08edb8208fa05b 47-48
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/PhotoCarrierTests.swift
+  s_9f2eb8541ed5f8::t_e9435861c056c3 51,54,125,143-144,149,197-198,201-202,205-207,219-271,297,303
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "93c572984497e3f71e2bf08cde0afbd7ef18f4a0",
+  "prompts": {},
+  "sessions": {
+    "s_9f2eb8541ed5f8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2affe-4b73-7663-9d90-807ce6003ae1",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
