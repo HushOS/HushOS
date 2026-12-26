@@ -1,0 +1,67 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyCheck.kt
+  s_4677cab5ae2f49::t_60ab1407f9bea6 77
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRemoval.kt
+  s_4677cab5ae2f49::t_769c70332aa329 924
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_a17beac27e7773 252-253
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/GroupsApi.kt
+  s_4677cab5ae2f49::t_33f5b84fc5099c 276-278,304
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyCheck.swift
+  s_4677cab5ae2f49::t_84069328f26651 88-89
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyDue.swift
+  s_4677cab5ae2f49::t_05300d0c80026e 432
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_33c19bca33a84a 281-282
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/GroupsAPI.swift
+  s_4677cab5ae2f49::t_5648541a643e98 213-214,222,226-228,236,246,249-250,252
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyCheckTests.swift
+  s_4677cab5ae2f49::t_6fc5ec691d516e 395-437
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyDueTests.swift
+  s_4677cab5ae2f49::t_20117fa8a7ad75 504-572
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_3a7609de40947f 1009-1010
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/GrantSeenTests.swift
+  s_4677cab5ae2f49::t_69dbb9c4caa081 123-140
+apps/web/src/lib/api/auth-responses.server.ts
+  s_4677cab5ae2f49::t_c5bc8f7ae1350a 131-132
+apps/web/src/lib/api/groups-responses.test.ts
+  s_4677cab5ae2f49::t_bdf6139f27a91e 127,358-362
+apps/web/src/lib/families/family-trust.test.ts
+  s_4677cab5ae2f49::t_41f7d96547a43b 635-637,668-669,677,710-711,717-726,743-744,770-771
+apps/web/src/lib/families/family-trust.ts
+  s_4677cab5ae2f49::t_4872e8fc40abc2 3,131-132,141-142,154,156-162
+apps/web/src/lib/families/upgrade.db.test.ts
+  s_4677cab5ae2f49::t_afed6ca4b990ed 28-29,243-257,530-549
+apps/web/src/lib/groups/removal.ts
+  s_4677cab5ae2f49::t_513b006344aa09 986-1013,1051,1116,1142-1143,1149,1153-1154,1165
+crates/hushos-core/src/groups/roster_calls/tests/larger_key.rs
+  s_4677cab5ae2f49::t_51c0e3f10e7017 6,151-158,193-194,196-202,212-213,314-321,324-342
+crates/hushos-core/src/trust/contact_follow.rs
+  s_4677cab5ae2f49::t_72fec8814a2d3a 186-205
+crates/hushos-core/tests/contact_follow.rs
+  s_4677cab5ae2f49::t_4d52cb3fab8a61 229-243
+docs/groups-server.md
+  s_4677cab5ae2f49::t_db4c4bd742b3ea 82
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_dd5b15c3ac11df 2439-2443
+packages/groups/src/server.identity-v3.test.ts
+  s_4677cab5ae2f49::t_d4c3c146486cee 516-519
+packages/groups/src/server.ts
+  s_4677cab5ae2f49::t_7b43583d5fe6c3 24,1725-1738,1771
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2f867e7539b72b6bbc5fe353b7cdba86d8d1f3a4",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
