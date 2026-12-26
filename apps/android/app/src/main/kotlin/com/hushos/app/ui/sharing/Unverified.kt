@@ -43,24 +43,89 @@ import com.hushos.tokens.AlpineSpace
  */
 @Composable
 fun UnverifiedMark(model: DriveViewModel, state: DriveState, item: Opened, contentUnknown: Boolean = false) {
-    if (model.families.isFamilyItem(item) && !contentUnknown) { FamilyMarkLabel(model, item); return }
+    if (model.families.isFamilyItem(item) && !contentUnknown) { model.families.verdict(item)?.mark?.let { FamilyMarkLabel(model, item, it) }; return }
     val unverified = com.hushos.app.data.trust.Unverified.overRestored(model.unverified(item, state), contentUnknown) ?: return
-    var open by remember { mutableStateOf(false) }
-    val alpine = Alpine.colors
-    val label = if (unverified.integrity == Integrity.UNCHECKED) "Couldn’t check" else "Unverified"
-    Text(
-        label, style = MaterialTheme.typography.labelSmall, color = alpine.warning, maxLines = 1,
-        modifier = Modifier
-            .background(alpine.warningSoft, RoundedCornerShape(4.dp))
-            .clickable(role = Role.Button, onClickLabel = "Why") { open = true }
-            .semantics { contentDescription = "$label. Why" }
-            .padding(horizontal = 6.dp, vertical = 1.dp),
-    )
-    if (open) UnverifiedSheet(model, item, unverified) { open = false }
+    OwnMarkLabel(model, item, unverified)
+}
+
+/* What an earlier version carries, in the versions list and the viewer: judged as its file is, by this person's own contacts or by its family. */
+sealed interface VersionMark {
+    data class Own(val why: Unverified) : VersionMark
+    data class Family(val why: com.hushos.app.data.families.FamilyMark) : VersionMark
+    /* It is being judged: never shown as if nothing were wrong with it. */
+    data object Checking : VersionMark
+}
+
+/*
+ * What the versions of a file carry, in the list and over the viewer alike: whether any may say anything is `place`'s to decide, and
+ * then what each was found to carry, only as the record it was then, beside that row, by whom is trusted now (`trust`; `moves` for a
+ * family's, whose verdicts rest on nothing else).
+ */
+class VersionMarks(private val place: com.hushos.app.data.vault.VersionsOnScreen?, private val family: Boolean, private val trust: com.hushos.app.data.trust.TrustState,
+    private val moves: Long, private val judged: Judged? = null) {
+    class Judged(val shown: com.hushos.app.data.vault.ShownVersions, val trust: com.hushos.app.data.trust.TrustState, val moves: Long, val marks: Map<String, VersionMark>)
+
+    /* `version`'s; `first`: what one carries that was never judged. */
+    fun of(version: com.hushos.app.data.drive.VersionListView, first: VersionMark? = null): VersionMark? =
+        when (place?.standing(version) ?: com.hushos.app.data.vault.VersionsOnScreen.Standing.UNCHECKED) {
+            com.hushos.app.data.vault.VersionsOnScreen.Standing.UNCHECKED -> unchecked(version)
+            com.hushos.app.data.vault.VersionsOnScreen.Standing.CHECKING -> VersionMark.Checking
+            com.hushos.app.data.vault.VersionsOnScreen.Standing.COUNTS -> counted(version, first)
+        }
+
+    private fun counted(version: com.hushos.app.data.drive.VersionListView, first: VersionMark?): VersionMark? {
+        if (!family && trust == com.hushos.app.data.trust.TrustState.Failed) return unchecked(version)
+        val then = judged?.shown?.versions?.firstOrNull { it.id == version.id } ?: return first
+        val stands = (if (family) judged.moves == moves else judged.trust.sameAs(trust)) && judged.shown.item.node == place?.shown?.item?.node
+        return if (stands && then.judgedOn == place.listed(version)?.judgedOn) judged.marks[version.id] else VersionMark.Checking
+    }
+
+    private fun unchecked(version: com.hushos.app.data.drive.VersionListView): VersionMark =
+        (if (family) com.hushos.app.data.families.FamilyVerdict.unchecked.mark?.let { VersionMark.Family(it) } else null) ?: VersionMark.Own(Unverified.unchecked(version.signerId))
+}
+
+/* What the versions of `item` last read carry, judged again whenever whom this person or their family trusts moves. */
+@Composable
+fun versionMarks(model: DriveViewModel, state: DriveState, item: Opened): VersionMarks {
+    val place = state.versions?.takeIf { it.of(item) }?.saw(model.itemIn(item.node.workspaceId, item.id))
+    val shown = place?.shown
+    val (trust, moves) = state.trust to model.families.trustMoves
+    val judged by androidx.compose.runtime.produceState<VersionMarks.Judged?>(null, shown, trust, moves) {
+        if (shown != null) value = VersionMarks.Judged(shown, trust, moves, model.versionMarks(shown.item, shown.versions))
+    }
+    return VersionMarks(place, model.families.isFamilyItem(item), trust, moves, judged)
+}
+
+/* `again`: its Try again was pressed. `checking`: the check of its writer is about to be shown. */
+@Composable
+fun VersionMarkLabel(model: DriveViewModel, item: Opened, mark: VersionMark, again: () -> Unit = {}, checking: () -> Unit = {}) = when (mark) {
+    is VersionMark.Own -> OwnMarkLabel(model, item, mark.why, again, checking)
+    is VersionMark.Family -> FamilyMarkLabel(model, item, mark.why, again, checking)
+    VersionMark.Checking -> Text("Checking", style = MaterialTheme.typography.labelSmall, color = Alpine.colors.inkMuted, maxLines = 1, modifier = Modifier.padding(vertical = 1.dp))
 }
 
 @Composable
-fun UnverifiedSheet(model: DriveViewModel, item: Opened, unverified: Unverified, dismiss: () -> Unit) {
+private fun OwnMarkLabel(model: DriveViewModel, item: Opened, unverified: Unverified, again: () -> Unit = {}, checking: () -> Unit = {}) {
+    var open by remember { mutableStateOf(false) }
+    MarkLabel(if (unverified.integrity == Integrity.UNCHECKED) "Couldn’t check" else "Unverified", danger = false) { open = true }
+    if (open) UnverifiedSheet(model, item, unverified, again, checking) { open = false }
+}
+
+@Composable
+private fun MarkLabel(label: String, danger: Boolean, open: () -> Unit) {
+    val alpine = Alpine.colors
+    Text(
+        label, style = MaterialTheme.typography.labelSmall, color = if (danger) alpine.danger else alpine.warning, maxLines = 1,
+        modifier = Modifier
+            .background(if (danger) alpine.dangerSoft else alpine.warningSoft, RoundedCornerShape(4.dp))
+            .clickable(role = Role.Button, onClickLabel = "Why", onClick = open)
+            .semantics { contentDescription = "$label. Why" }
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+    )
+}
+
+@Composable
+fun UnverifiedSheet(model: DriveViewModel, item: Opened, unverified: Unverified, again: () -> Unit = {}, checking: () -> Unit = {}, dismiss: () -> Unit) {
     val alpine = Alpine.colors
     val target = unverified.checkTarget
     val unchecked = unverified.integrity == Integrity.UNCHECKED
@@ -73,8 +138,9 @@ fun UnverifiedSheet(model: DriveViewModel, item: Opened, unverified: Unverified,
             if (target != null) Button(onClick = {
                 model.contactStep = if (target.pinned) ContactStep.Check(target.email, target.name) else ContactStep.Add(writer = target.id)
                 dismiss()
+                checking()
             }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(if (target.pinned) "Check it’s ${firstNameOf(target.name.ifEmpty { target.email })}" else "Check who wrote this") }
-            if (unchecked) Button(onClick = { model.retryTrust(); dismiss() }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Try again") }
+            if (unchecked) Button(onClick = { model.retryTrust(); dismiss(); again() }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Try again") }
         }
     }
 }
@@ -84,18 +150,10 @@ fun UnverifiedSheet(model: DriveViewModel, item: Opened, unverified: Unverified,
  * check, or Keys don't match in the danger colour, as its words say. Tapping it says why, with Try again or a check.
  */
 @Composable
-private fun FamilyMarkLabel(model: DriveViewModel, item: Opened) {
-    val mark = model.families.verdict(item)?.mark ?: return
+private fun FamilyMarkLabel(model: DriveViewModel, item: Opened, mark: com.hushos.app.data.families.FamilyMark, again: () -> Unit = {}, checking: () -> Unit = {}) {
     var open by remember { mutableStateOf(false) }
     val alpine = Alpine.colors
-    Text(
-        mark.label, style = MaterialTheme.typography.labelSmall, color = if (mark.danger) alpine.danger else alpine.warning, maxLines = 1,
-        modifier = Modifier
-            .background(if (mark.danger) alpine.dangerSoft else alpine.warningSoft, RoundedCornerShape(4.dp))
-            .clickable(role = Role.Button, onClickLabel = "Why") { open = true }
-            .semantics { contentDescription = "${mark.label}. Why" }
-            .padding(horizontal = 6.dp, vertical = 1.dp),
-    )
+    MarkLabel(mark.label, mark.danger) { open = true }
     if (open) Sheet(onDismissRequest = { open = false }) {
         Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S6), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
             Text(mark.label, style = MaterialTheme.typography.titleLarge)
@@ -106,9 +164,10 @@ private fun FamilyMarkLabel(model: DriveViewModel, item: Opened) {
                 Button(onClick = {
                     model.contactStep = member?.email?.let { ContactStep.Check(it, member.name) } ?: ContactStep.Add(writer = writer)
                     open = false
+                    checking()
                 }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(member?.let { "Check it’s ${firstNameOf(it.name.ifEmpty { it.email.orEmpty() })}" } ?: "Check who wrote this") }
             }
-            if (mark.retry) Button(onClick = { model.families.rejudge(model.families.familyOf(item)); open = false }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Try again") }
+            if (mark.retry) Button(onClick = { model.families.rejudge(model.families.familyOf(item)); open = false; again() }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Try again") }
         }
     }
 }

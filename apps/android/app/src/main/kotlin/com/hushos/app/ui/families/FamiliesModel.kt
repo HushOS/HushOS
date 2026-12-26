@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.hushos.app.data.drive.areasRead
+import com.hushos.app.data.families.FamilyMark
 import com.hushos.app.data.families.FamilyRemovedNow
 import com.hushos.app.data.families.LIST_WAIT_MS
 import com.hushos.app.data.families.createFolder
@@ -1782,6 +1783,17 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         }
     }
 
+    /* What a family file's versions carry, by id. Couldn't check for each while its family isn't known here, or once the session moved on. */
+    suspend fun versionMarks(item: Opened, versions: List<com.hushos.app.data.drive.VersionListView>): Map<String, FamilyMark> {
+        val (groupId, s) = familyOf(item) to begin()
+        val judged = if (groupId != null && s != null) gate.run(s) { s.owner.families.verdicts(versions, item.node, groupId) }?.takeIf { gate.current(s) } else null
+        val verdicts = judged?.getOrElse { error -> error.rethrowIfCancelled(); null } ?: versions.map { FamilyVerdict.unchecked }
+        return versions.zip(verdicts).mapNotNull { (version, verdict) -> verdict.mark?.let { version.id to it } }.toMap()
+    }
+
+    /* Moves with what families' verdicts rest on, for what is judged on screen. */
+    val trustMoves: Long get() = verdicts.moves
+
     /* Every family mark judged again (a sync accepted, pins changed): what is on screen now, under a new trust generation. */
     fun rejudge(groupId: String? = null, session: FamilySession? = null) {
         verdicts.moved(groupId)
@@ -2310,6 +2322,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 recents = st.recents.filterNot(theirs), latest = st.latest.filterNot(theirs),
                 // A Markdown file of the family's open in the viewer closes with the rest; its copy is deleted below.
                 reading = st.reading?.takeUnless { r -> r.workspace in workspaces || r.node?.lowercase()?.let { it in items || it in ids } == true },
+                versions = st.versions?.takeUnless { it.workspaceId in workspaces || it.id.lowercase() in ids },
                 // The viewer too, when it pages through any of the family's files: what it read of them goes with it.
                 viewing = st.viewing?.takeUnless { com.hushos.app.ui.viewers.ViewerPages.inWorkspaces(it, workspaces) },
             )
@@ -2480,6 +2493,8 @@ class FamilyVerdicts(private val groupOfWorkspace: (String) -> String?) {
     private val byRow = mutableStateMapOf<String, Pair<NodeView, FamilyVerdict>>()
     private val generations = HashMap<String, Long>()
     private var epoch = 0L
+    var moves by androidx.compose.runtime.mutableLongStateOf(0L)
+        private set
     /*
      * The exact row the text editor holds (its key and records) and its own verdict: kept apart from the listing's row, so
      * another device's newer version judged meanwhile never takes the mark off the text on screen. Dropped with its family's
@@ -2505,6 +2520,7 @@ class FamilyVerdicts(private val groupOfWorkspace: (String) -> String?) {
 
     /* A family's trust moved (null: every family's): its verdicts are dropped and judgements begun before it never land. */
     fun moved(groupId: String?) {
+        moves++
         if (groupId == null) epoch++ else generations[groupId] = (generations[groupId] ?: 0L) + 1
         byRow.keys.filter { groupId == null || groupOfWorkspace(it.substringBefore('|')) == groupId }.forEach { byRow.remove(it) }
         held?.let { (key, _) -> if (groupId == null || groupOfWorkspace(key.substringBefore('|')) == groupId) heldVerdict = null }
@@ -2529,6 +2545,7 @@ class FamilyVerdicts(private val groupOfWorkspace: (String) -> String?) {
 
     fun reset() {
         epoch++
+        moves++
         byRow.clear()
         held = null
         heldVerdict = null

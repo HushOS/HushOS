@@ -69,6 +69,8 @@ import com.hushos.app.data.editor.MdAlign
 import com.hushos.app.data.editor.MdBlock
 import com.hushos.app.data.editor.MdInline
 import com.hushos.app.data.editor.MdRun
+import com.hushos.app.data.drive.VersionListView
+import com.hushos.app.data.vault.Opened
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.OfflineCapsule
@@ -82,7 +84,9 @@ import kotlinx.coroutines.withContext
  * A Markdown file opened in the app: its name, the decrypted copy, its type for another app, and the item and workspace
  * it came from, so a family's clear-out (FamiliesModel.clear) closes it with the rest of what the family showed.
  */
-data class Reading(val uri: Uri, val file: Leaving, val workspace: String? = null, val older: Boolean = false) {
+data class Reading(val uri: Uri, val file: Leaving, val workspace: String? = null, val older: Boolean = false,
+    /* An earlier version: its file and its record, as this copy was made. What it carries is the versions' on screen to say (DriveState.versions). */
+    val marked: Pair<Opened, VersionListView>? = null) {
     val name: String get() = file.name
     val mime: String? get() = file.mime
     val node: String? get() = file.id
@@ -96,7 +100,7 @@ data class Reading(val uri: Uri, val file: Leaving, val workspace: String? = nul
  * be selected; Open in another app hands the file on as before. iOS's MarkdownView draws the same.
  */
 @Composable
-fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Unit, updateOwed: Boolean = false) {
+fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Unit, updateOwed: Boolean = false, verdict: @Composable () -> Unit = {}) {
     val alpine = Alpine.colors
     val context = LocalContext.current
     var blocks by remember(reading.uri) { mutableStateOf<List<MdBlock>?>(null) }
@@ -120,7 +124,7 @@ fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Uni
             },
         ) { padding ->
             val shown = blocks
-            read?.let { Box(Modifier.fillMaxSize().padding(padding)) { ReaderShown(it) } } ?: if (shown == null) {
+            read?.let { Column(Modifier.fillMaxSize().padding(padding)) { verdict(); Box(Modifier.weight(1f)) { ReaderShown(it) } } } ?: if (shown == null) {
                 Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
                     CircularProgressIndicator(color = alpine.primary, modifier = Modifier.padding(top = 48.dp))
                 }
@@ -128,6 +132,7 @@ fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Uni
                 // Filling the readable width, not shrinking to its widest block: a file of short lines stays at the left.
                 Column(Modifier.fillMaxSize().padding(padding)) {
                     if (reading.older) OfflineCapsule(older = true, updateOwed = updateOwed)
+                    verdict()
                     LazyColumn(
                         modifier = Modifier.fillMaxSize().readableWidth(720.dp).fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 24.dp),

@@ -1518,7 +1518,8 @@ public actor FamilySync: FamilyJudge {
     /*
      * A family file's versions as the versions list shows them: each judged with the file's name record, as
      * the row's verdict is with its current version, so an earlier version is never judged by this person's
-     * own contacts alone (who would not know the family's members).
+     * own contacts alone (who would not know the family's members): under the key that opens it and at that key's epoch. One that
+     * isn't confirmed to have been there when its key ended couldn't be checked, whoever signed it.
      */
     public func verdicts(of versions: [VersionListView], in node: NodeView, groupId: String) async -> [FamilyVerdict] {
         guard let served = identities[groupId], let signers = try? await vault.signers(), let reader = try? await reader(),
@@ -1530,7 +1531,10 @@ public actor FamilySync: FamilyJudge {
         let checked = familyChecked(groupId)
         let name = judge(Self.metadataRecord(of: node), .metadata, groupId: groupId, reader: reader, writers: writers)
         return versions.map { version in
-            var judged = [name, judge(Self.versionRecord(version, of: node), .version, groupId: groupId, reader: reader, writers: writers)]
+            let row = version.toRead(of: node)
+            let read = try? ledger.versionRead(groupId: groupId, reader: reader, writers: writers, version: row, keyEpoch: node.keyEpoch, cache: nil)
+            let verdict = read.flatMap { version.unsure != true && $0.confirmed && $0.content != nil ? $0.verdict : nil }
+            var judged = [name, Self.judged(verdict, .version, signer: row.version.signer, origin: row.version.rekey?.origin.signerId)]
             if !checked { judged = judged.map { Self.asFirstUse($0, groupId: groupId) } }
             return Self.verdict(judged, names: names, groupId: groupId)
         }
@@ -1631,17 +1635,21 @@ public actor FamilySync: FamilyJudge {
     }
 
     private func judge(_ record: ServedRecord, _ kind: FamilyRecordKind, groupId: String, reader: RecordReader, writers: [GroupWriter]) -> FamilyJudged {
-        guard let verdict = try? ledger.recordVerdict(groupId: groupId, reader: reader, writers: writers, record: record, cache: nil) else {
-            return FamilyJudged(record: kind, verdict: .unchecked, via: nil, signer: record.signer, note: nil)
-        }
+        let verdict = try? ledger.recordVerdict(groupId: groupId, reader: reader, writers: writers, record: record, cache: nil)
+        return Self.judged(verdict, kind, signer: record.signer, origin: record.rekey?.origin.signerId)
+    }
+
+    /* `verdict`: nil where it couldn't be told. `origin`: who wrote it, where a key change signed it again. */
+    private static func judged(_ verdict: RecordVerdict?, _ kind: FamilyRecordKind, signer: String?, origin: String?) -> FamilyJudged {
         switch verdict {
+        case nil:
+            FamilyJudged(record: kind, verdict: .unchecked, via: nil, signer: signer, note: nil)
         case .signed(let integrity):
-            return FamilyJudged(record: kind, verdict: integrity.verdict, via: integrity.via, signer: record.signer, note: nil)
+            FamilyJudged(record: kind, verdict: integrity.verdict, via: integrity.via, signer: signer, note: nil)
         case .rekeyed(let rekeyed):
             // A re-keyed record's verdict is its origin's; its own signer is the re-keyer.
-            return FamilyJudged(record: kind, verdict: rekeyed.origin.verdict, via: rekeyed.origin.via, signer: record.signer,
-                                note: RekeyNote(writer: record.rekey?.origin.signerId, by: record.signer, integrity: rekeyed.rekeyer.verdict, bound: rekeyed.bound,
-                                                via: rekeyed.rekeyer.via))
+            FamilyJudged(record: kind, verdict: rekeyed.origin.verdict, via: rekeyed.origin.via, signer: signer,
+                         note: RekeyNote(writer: origin, by: signer, integrity: rekeyed.rekeyer.verdict, bound: rekeyed.bound, via: rekeyed.rekeyer.via))
         }
     }
 

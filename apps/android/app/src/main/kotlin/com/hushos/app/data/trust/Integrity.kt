@@ -2,6 +2,7 @@ package com.hushos.app.data.trust
 
 import com.hushos.app.data.account.AccountPartUnopened
 import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.VersionListView
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Unreachable
 import kotlinx.coroutines.async
@@ -21,6 +22,7 @@ import com.hushos.core.versionCopySign
 import com.hushos.core.versionIntegrity
 import com.hushos.core.versionResealSign
 import com.hushos.core.versionSign
+import org.json.JSONObject
 
 /*
  * The signing keys this person trusts, by account (docs/integrity-design.md, "Reading" and "Retired keys"): their own,
@@ -39,6 +41,14 @@ class Trust private constructor(
     /* The address of each contact whose keys count, to check them by (Info's "Check it’s Maya"). */
     private val emails: Map<String, String> = emptyMap(),
 ) {
+    /* Whether both say the same of everybody: each load makes a new one. */
+    fun sameAs(other: Trust): Boolean {
+        fun same(a: TrustedKeys, b: TrustedKeys) =
+            a.seen == b.seen && a.current.contentEquals(b.current) && a.retired.size == b.retired.size && a.retired.indices.all { a.retired[it].contentEquals(b.retired[it]) }
+        return this === other || userId == other.userId && names == other.names && unchecked == other.unchecked && emails == other.emails &&
+            same(own, other.own) && contacts.keys == other.contacts.keys && contacts.all { (id, keys) -> same(keys, other.contacts.getValue(id)) }
+    }
+
     fun emailOf(signerId: String): String? = emails[signerId.lowercase()]?.ifEmpty { null }
 
     fun keysFor(signerId: String?): TrustedKeys? = when {
@@ -313,6 +323,8 @@ sealed interface TrustState {
     data class Ready(val trust: Trust) : TrustState
     data object Failed : TrustState
 
+    fun sameAs(other: TrustState): Boolean = this == other || this is Ready && other is Ready && trust.sameAs(other.trust)
+
     /*
      * The state after a load. Without a network the trust set already loaded stays (it is what this person trusted a
      * moment ago, and offline nothing new arrives to check); any other failure (settings refused as rolled back, an
@@ -450,6 +462,23 @@ fun markOf(node: NodeView, state: TrustState): Unverified? = when (state) {
     TrustState.Loading -> null
     TrustState.Failed -> Unverified.unchecked(node.metadataSigner?.id)
     is TrustState.Ready -> try { unverifiedOf(node, state.trust) } catch (error: Exception) { Unverified.unchecked(node.metadataSigner?.id) }
+}
+
+/*
+ * The same for one version, in the versions list and the viewer: what it says of itself beside the file's name record, the worse
+ * of the two. One not `confirmed` (Versions.kt) couldn't be checked, whoever signed it.
+ */
+fun markOf(version: VersionListView, node: NodeView, state: TrustState, confirmed: (Trust) -> Boolean): Unverified? {
+    if (state == TrustState.Loading) return null
+    val trust = (state as? TrustState.Ready)?.trust ?: return Unverified.unchecked(version.signerId)
+    val signer = node.metadataSigner?.id
+    val signature = JSONObject(version.served).let { row -> if (row.isNull("signature")) null else row.optString("signature") }
+    val name = Unverified(metadataVerdict(node, trust), signer, trust.writer(signer))
+    val content = if (!confirmed(trust)) Unverified.unchecked(version.signerId) else Unverified(
+        versionVerdict(node.workspaceId, node.id, version.id, version.objectId, version.contentSuite, version.contentKeyEnvelope, version.signerId, signature, trust),
+        version.signerId, trust.writer(version.signerId),
+    )
+    return listOf(name, content).maxBy { severity(it.integrity) }.takeIf { !unmarked(it.integrity) }
 }
 
 /*

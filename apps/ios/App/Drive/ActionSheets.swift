@@ -381,15 +381,19 @@ struct VersionsSheet: View {
     @Environment(DriveStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let item: Opened
-    @State private var versions: [VersionListView] = []
-    @State private var sizes: [String: UInt64] = [:]
+    /* What was read last, for the list and for the one that is previewed. */
+    @State private var place = VersionsOnScreen()
     @State private var loaded = false
     @State private var failure: String?
     @State private var restoring: String?
     @State private var deleting: VersionListView?
-    @State private var previewing: VersionListView?
+    @State private var previewing: Preview?
     @State private var sending: VersionListView?
     @State private var shown: Opened
+    /* The list read again while a preview covers this. */
+    @State private var asking: Task<Void, Never>?
+    /* A family has said what it can of these versions: one it said nothing of isn't shown as if nothing were wrong with it. */
+    @State private var judged = false
 
     init(item: Opened) {
         self.item = item
@@ -398,16 +402,32 @@ struct VersionsSheet: View {
 
     static let retention = "Older versions stay here for 30 days."
 
+    private var versions: [VersionListView] { place.shown?.versions ?? [] }
+    private var sizes: [String: UInt64] { place.shown?.sizes ?? [:] }
     private var current: VersionListView? { versions.first(where: \.current) }
 
+    /* What the list rests on, asked for once for each: whose it is, the file's row, whole (also a key with no new epoch, or its name), and whom this person trusts. */
+    private struct Basis: Equatable {
+        let session: ObjectIdentifier
+        let node: NodeView
+        let trust: Int
+    }
+    private var basis: Basis { Basis(session: store.sessionKey, node: (live ?? place.seen ?? item).node, trust: store.trustGeneration) }
+
     /* The item as the drive has it now: the file can be replaced elsewhere while this is open. */
-    private var live: Opened { store.known(shown.id, in: shown.node.workspaceId) ?? store.known(shown.id) ?? shown }
+    private var live: Opened? { store.newestKnown(item.ref) }
+    private var now: VersionsOnScreen {
+        var now = place
+        now.saw(live)
+        return now
+    }
 
     /* Restore and Delete earlier version: changes to the file (FolderCapabilities.change). */
     private var changes: Bool { store.capabilities(of: shown).change }
     private var earlier: [VersionListView] { versions.filter { !$0.current && $0.status == "ready" } }
 
     var body: some View {
+        let now = now
         NavigationStack {
             List {
                 if let failure {
@@ -415,7 +435,7 @@ struct VersionsSheet: View {
                 }
                 if let current {
                     Section {
-                        versionRow(current, note: size(current))
+                        versionRow(current, in: now, note: size(current)).itemRow()
                     } header: {
                         SectionTitle("Current version")
                     }
@@ -429,7 +449,7 @@ struct VersionsSheet: View {
                         ForEach(earlier) { version in
                             Menu {
                                 Group {
-                                    Button("Preview", systemImage: "eye") { previewing = version }
+                                    Button("Preview", systemImage: "eye") { previewing = Preview(first: version) }
                                     // Restoring or deleting one is a change: only where this person may change the file.
                                     if changes { Button("Restore", systemImage: "arrow.uturn.backward") { restore(version) } }
                                     Button("Send a copy", systemImage: "square.and.arrow.up") { sending = version }
@@ -439,7 +459,7 @@ struct VersionsSheet: View {
                                     }
                                 }.menuItems()
                             } label: {
-                                versionRow(version, note: restoring == version.id ? "Restoring…" : earlierNote(version), menu: restoring == nil)
+                                versionRow(version, in: now, note: restoring == version.id ? "Restoring…" : earlierNote(version), menu: restoring == nil)
                             }
                             .disabled(restoring != nil)
                             .itemRow()
@@ -476,34 +496,49 @@ struct VersionsSheet: View {
                 if let deleting { Text("It’s deleted for good.") }
             }
             .sheet(item: $sending) { version in SendCopySheet(item: shown, version: version).environment(store) }
-            .fullScreenCover(item: $previewing) { version in
-                FileViewer(items: [shown], start: shown, version: version, versionNote: earlierBanner(version), onRestore: changes ? {
+            .fullScreenCover(item: $previewing) { preview in
+                let (item, version) = (place.shown?.item ?? shown, versions.first { $0.id == preview.id } ?? preview.first)
+                FileViewer(items: [item], start: item, version: version, versions: now, versionNote: earlierBanner(version), onRestore: changes ? {
                     previewing = nil
-                    restore(version)
-                } : nil)
+                    restore(preview.picked(version))
+                } : nil, onAsked: {
+                    let ask = place.asked()
+                    return { now in
+                        guard show(now, ask), let now else { return }
+                        Task { await store.judgeFamilyVersions(now.versions, of: now.item) }
+                    }
+                })
+                // The sheet's own judging may have ended when this covered it.
+                .task { if store.isUnjudged(version, of: item) { await store.judgeFamilyVersions(versions, of: item) } }
+                .onChange(of: basis) {
+                    asking?.cancel()
+                    asking = Task { await load() }
+                }
+                .id(Record(node: item.node, copy: version.copyName))
                 .environment(store)
             }
-            // Again when the current version changes; what is listed, previewed or asked stays meanwhile.
-            .task(id: "\(store.sessionKey) \(live.node.currentVersion?.id ?? "")") {
-                shown = live
-                await load()
-            }
+            // Again when the file's row is another one, and when whom this person trusts moves; what is listed,
+            // previewed or asked stays meanwhile.
+            .task(id: basis) { if previewing == nil { await load() } }
         }
     }
 
-    private func versionRow(_ version: VersionListView, note: String?, menu: Bool = false) -> some View {
-        HStack(spacing: Alpine.Space.s3) {
+    private func versionRow(_ version: VersionListView, in now: VersionsOnScreen, note: String?, menu: Bool = false) -> some View {
+        // Each version carries its own signature: an earlier one can be unverified when the current one is not.
+        let (provenance, rechecking) = store.said(of: version, in: now, unjudged: judged)
+        return HStack(spacing: Alpine.Space.s3) {
             FileMark(item: shown).opacity(version.current ? 1 : 0.7)
             VStack(alignment: .leading, spacing: 2) {
                 Text(changedLabel(parseDate(version.createdAt)) ?? version.createdAt).font(Theme.Text.body).foregroundStyle(Alpine.ink)
                 if let note { Text(note).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
-                // Each version carries its own signature: an earlier one can be unverified when the current one is not.
-                if let provenance = store.provenance(of: version, in: shown) {
+                if let provenance {
                     UnverifiedText.text(provenance).font(Theme.Text.footnote).lineLimit(1).accessibilityHint(provenance.explanation)
-                } else if store.familyVersions.isRechecking(shown.ref, version.id) {
+                } else if rechecking {
                     Text("Checking").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                 }
             }
+            // With a third line the text is taller than the row, and keeps off its edges.
+            .padding(.vertical, provenance != nil || rechecking ? Alpine.Space.s2 : 0)
             Spacer(minLength: 0)
             if restoring == version.id {
                 ProgressView().controlSize(.small)
@@ -523,8 +558,7 @@ struct VersionsSheet: View {
     /* Days left: 30 from when it was replaced (its supersededAt), as the server counts them. */
     private func daysLeft(_ version: VersionListView) -> Int? {
         guard let replaced = parseDate(version.supersededAt) else { return nil }
-        let gone = Calendar.current.date(byAdding: .day, value: 30, to: replaced) ?? replaced
-        return max(0, Calendar.current.dateComponents([.day], from: .now, to: gone).day ?? 0)
+        return max(0, 30 - Int(max(0, Date.now.timeIntervalSince(replaced)) / 86_400))
     }
 
     private func earlierNote(_ version: VersionListView) -> String {
@@ -550,22 +584,58 @@ struct VersionsSheet: View {
         }
     }
 
+    /* What was asked for as `ask` ended with `now`, or without an answer. False where a newer one was answered before it. */
+    @discardableResult private func show(_ now: ShownVersions?, _ ask: Int) -> Bool {
+        guard place.answered(ask, now) else { return false }
+        guard let now else { return true }
+        (shown, failure) = (now.item, nil)
+        // The one that is previewed is read again where its record is another, and where it isn't there any more it closes and it is said why.
+        if let open = previewing, !now.versions.contains(where: { $0.id == open.id }) {
+            previewing = nil
+            store.notify(now.missing)
+        }
+        return true
+    }
+
+    /* The version on screen, by its id: which record that is, and beside which row, is `place`'s to say. */
+    private struct Preview: Identifiable {
+        /* As it was picked: what is still drawn of it while it closes, and the version the person saw it beside as the present one (what Restore may take the place of). */
+        let first: VersionListView
+        var id: String { first.id }
+
+        func picked(_ version: VersionListView) -> VersionListView {
+            var version = version
+            version.shownOver = first.shownOver
+            return version
+        }
+    }
+
+    /* The file's row and the record a copy is read by, whole: what somebody shared has no count of its changes. */
+    private struct Record: Hashable {
+        let node: NodeView
+        let copy: String
+    }
+
     private func load() async {
+        place.saw(live)
+        let ask = place.asked()
         do {
-            versions = try await store.vault.versions(of: item.ref)
-            failure = nil
+            // Sizes are sealed in each version's envelope, which is opened for its own rather than read off the list.
+            let now = try await store.vault.shownVersions(of: item.ref)
+            // Whoever asks next is already on its way, and what it reads stands.
+            try Task.checkCancellation()
+            guard show(now, ask) else { return }
         } catch {
+            guard show(nil, ask) else { return }
             if let words = ErrorWords.say(error) { failure = words }
+            store.heard(error)
         }
         // The next load is already on its way.
         guard !Task.isCancelled else { return }
         loaded = true
         // A family folder's versions are judged by the family's member list, as its rows are.
-        await store.judgeFamilyVersions(versions, of: shown)
-        // Sizes are sealed in each version's envelope, so they are opened here rather than read off the list.
-        for version in versions where sizes[version.id] == nil {
-            if let opened = try? await store.vault.openVersion(shown, version: version) { sizes[version.id] = opened.content.plaintextSize }
-        }
+        await store.judgeFamilyVersions(versions, of: place.shown?.item ?? shown)
+        if !Task.isCancelled { judged = true }
     }
 }
 

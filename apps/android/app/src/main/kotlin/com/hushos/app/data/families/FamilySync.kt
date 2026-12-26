@@ -7,6 +7,7 @@ import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.FamilyRootsSignal
 import com.hushos.app.data.drive.KeptRemovals
 import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.VersionListView
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Offline
 import com.hushos.app.data.drive.Unreachable
@@ -19,6 +20,7 @@ import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.app.data.trust.GuardWords
 import com.hushos.app.data.trust.Trust
 import com.hushos.app.data.vault.ReplacedGround
+import com.hushos.app.data.vault.toRead
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.accountKeyVersion
 import com.hushos.app.data.vault.familyGuardKept
@@ -1042,19 +1044,41 @@ class FamilySync(
      * "Couldn't check", never clean.
      */
     fun verdicts(nodes: List<NodeView>, groupId: String): List<FamilyVerdict> {
-        val served = identities[groupId] ?: return nodes.map { FamilyVerdict.unchecked }
-        val (trust, pinList) = runCatching { vault.trustAndPins() }.getOrElse { return nodes.map { FamilyVerdict.unchecked } }
-        val reader = runCatching { reader() }.getOrElse { return nodes.map { FamilyVerdict.unchecked } }
-        val pins = pinList.associateBy { it.userId.lowercase() }
-        val writers = groupWriters(served, trust, pins, groupId)
-        val lineNames = familyNames(groupId, pins)
-        val checked = familyChecked(groupId)
+        val by = judging(groupId) ?: return nodes.map { FamilyVerdict.unchecked }
         return nodes.readInParts { node ->
-            var judged = listOf(judge(metadataRecord(node), FamilyRecordKind.METADATA, groupId, reader, writers))
-            node.currentVersion?.takeIf { !node.isFolder }?.let { judged = judged + judge(versionRecord(node), FamilyRecordKind.VERSION, groupId, reader, writers) }
-            if (!checked) judged = judged.map { FamilyLines.asFirstUse(it, groupId) }
-            FamilyLines.verdict(judged, lineNames, groupId)
+            by.said(listOfNotNull(
+                judge(metadataRecord(node), FamilyRecordKind.METADATA, groupId, by.reader, by.writers),
+                node.currentVersion?.takeIf { !node.isFolder }?.let { judge(versionRecord(node), FamilyRecordKind.VERSION, groupId, by.reader, by.writers) },
+            ))
         }.map { it ?: FamilyVerdict.unchecked }
+    }
+
+    /*
+     * A family file's versions as the versions list shows them, each judged with the file's name record, as the row's verdict is with
+     * its current version (iOS's verdicts(of:in:)): under the key that opens it and at that key's epoch. One that isn't confirmed
+     * to have been there when its key ended couldn't be checked, whoever signed it.
+     */
+    fun verdicts(versions: List<VersionListView>, node: NodeView, groupId: String): List<FamilyVerdict> {
+        val by = judging(groupId) ?: return versions.map { FamilyVerdict.unchecked }
+        val name = runCatching { judge(metadataRecord(node), FamilyRecordKind.METADATA, groupId, by.reader, by.writers) }.getOrElse { return versions.map { FamilyVerdict.unchecked } }
+        return versions.map { version ->
+            val row = version.toRead(node)
+            val read = runCatching { ledger.versionRead(groupId, by.reader, by.writers, row, node.keyEpoch, null) }.getOrNull()
+            by.said(listOf(name, judged(read?.takeIf { !version.unsure && it.confirmed && it.content != null }?.verdict, FamilyRecordKind.VERSION, row.version.signer, row.version.rekey?.origin?.signerId)))
+        }
+    }
+
+    /* Whom a family's records are judged by, as things stand now. */
+    private inner class Judging(val groupId: String, val reader: RecordReader, val writers: List<GroupWriter>, val names: FamilyNames, val checked: Boolean) {
+        fun said(judged: List<FamilyJudged>) = FamilyLines.verdict(if (checked) judged else judged.map { FamilyLines.asFirstUse(it, groupId) }, names, groupId)
+    }
+
+    private fun judging(groupId: String): Judging? {
+        val served = identities[groupId] ?: return null
+        val (trust, pinList) = runCatching { vault.trustAndPins() }.getOrElse { return null }
+        val reader = runCatching { reader() }.getOrElse { return null }
+        val pins = pinList.associateBy { it.userId.lowercase() }
+        return Judging(groupId, reader, groupWriters(served, trust, pins, groupId), familyNames(groupId, pins), familyChecked(groupId))
     }
 
     /*
@@ -1090,13 +1114,16 @@ class FamilySync(
 
     private fun judge(record: ServedRecord, kind: FamilyRecordKind, groupId: String, reader: RecordReader, writers: List<GroupWriter>): FamilyJudged {
         val verdict = runCatching { ledger.recordVerdict(groupId, reader, writers, record, null) }.getOrNull()
-            ?: return FamilyJudged(kind, GroupVerdict.UNCHECKED, null, record.signer, null)
-        return when (verdict) {
-            is RecordVerdict.Signed -> FamilyJudged(kind, verdict.verdict.verdict, verdict.verdict.via, record.signer, null)
-            // A re-keyed record's verdict is its origin's; its own signer is the re-keyer.
-            is RecordVerdict.Rekeyed -> FamilyJudged(kind, verdict.verdict.origin.verdict, verdict.verdict.origin.via, record.signer,
-                RekeyNote(record.rekey?.origin?.signerId, record.signer, verdict.verdict.rekeyer.verdict, verdict.verdict.bound, verdict.verdict.rekeyer.via))
-        }
+        return judged(verdict, kind, record.signer, record.rekey?.origin?.signerId)
+    }
+
+    /* `verdict`: null where it couldn't be told. `origin`: who wrote it, where a key change signed it again. */
+    private fun judged(verdict: RecordVerdict?, kind: FamilyRecordKind, signer: String?, origin: String?): FamilyJudged = when (verdict) {
+        null -> FamilyJudged(kind, GroupVerdict.UNCHECKED, null, signer, null)
+        is RecordVerdict.Signed -> FamilyJudged(kind, verdict.verdict.verdict, verdict.verdict.via, signer, null)
+        // A re-keyed record's verdict is its origin's; its own signer is the re-keyer.
+        is RecordVerdict.Rekeyed -> FamilyJudged(kind, verdict.verdict.origin.verdict, verdict.verdict.origin.via, signer,
+            RekeyNote(origin, signer, verdict.verdict.rekeyer.verdict, verdict.verdict.bound, verdict.verdict.rekeyer.via))
     }
 
     // Shapes
