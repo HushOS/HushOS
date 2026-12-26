@@ -53,6 +53,11 @@ struct ShareItemSheet: View {
      */
     @State private var clean = false
     @State private var cleanMode: ImageClean.Mode = .copy
+    /*
+     * The original, replaced for a share a changed account stopped: what the next share or link from here goes to, held to
+     * that version, until one is made or the option is touched.
+     */
+    @State private var held: ImageClean.Replaced?
     @State private var cleaning = false
     /* The version at which the server said every version of the item is this person's to delete. */
     @State private var allTheirs: String?
@@ -402,6 +407,7 @@ struct ShareItemSheet: View {
     @ViewBuilder private func cleanSection(_ plan: ImageClean.Plan?) -> some View {
         Section {
             Toggle("Remove location and camera details", isOn: $clean)
+                .onChange(of: clean) { if clean { held = nil } }
                 .tint(Alpine.primaryFill).foregroundStyle(Alpine.ink).disabled(busy)
                 .frame(minHeight: Theme.control).alpineRow()
             if clean && mayReplace(plan) {
@@ -491,6 +497,7 @@ struct ShareItemSheet: View {
             try await grant(checked, target, version)
         }
         // Done once: the next share from this sheet is of the item as it is now, unless asked again.
+        held = nil
         clean = false
         cleanMode = .copy
         if let parent = source.node.parentId { await store.refresh(folder: parent) }
@@ -500,11 +507,12 @@ struct ShareItemSheet: View {
     /* The sheet goes on as the copy's: its people and links are what was just made. */
     private func becomeCopy(_ copy: Opened) {
         guard copy.id != item.id else {
-            // The original replaced: the next act names it as it is now.
-            if copy.node.currentVersion?.id != item.node.currentVersion?.id { item = copy }
+            // The original replaced, or opened again under another key: the next act names it as it is now.
+            if copy.node.currentVersion?.id != item.node.currentVersion?.id || copy.node.keyEpoch > item.node.keyEpoch { item = copy }
             return
         }
         item = copy
+        held = nil
         clean = false
         cleanMode = .copy
         shares = []
@@ -632,6 +640,7 @@ struct ShareItemSheet: View {
         chosen = nil
         (error, loadError) = ("", "")
         // The photo's option, not the folder's.
+        held = nil
         clean = false
         cleanMode = .copy
         Task { await load() }
@@ -712,7 +721,8 @@ struct ShareItemSheet: View {
         interrupted = act(change, replaced)
         if let replaced {
             becomeCopy(replaced.item)
-            // Cleaned already: pressed again without Review, the sheet shares it as it is.
+            // Cleaned already: pressed again without Review, the sheet shares what it made.
+            held = replaced
             (clean, cleanMode) = (false, .copy)
         }
         step = .changed(change)
@@ -723,6 +733,7 @@ struct ShareItemSheet: View {
 
     private func share(with pin: ContactPin, choice: CleanChoice, confirmed: Bool = false, replaced: ImageClean.Replaced? = nil) {
         guard !busy else { return }
+        if replaced == nil, choice == .off, let held { return share(with: pin, choice: .replace, replaced: held) }
         if choice == .replace && !confirmed && replaced == nil { return askReplace(.share(pin, role: role)) }
         sharing = true
         error = ""
@@ -763,9 +774,11 @@ struct ShareItemSheet: View {
     }
 
     /* Someone new by their email (6.3): added as Add someone adds them, and shared with, in one step. `account`: whose address it has to be, after Review. */
-    private func shareWithNew(_ email: String, choice: CleanChoice, confirmed: Bool = false, account: String? = nil) {
+    private func shareWithNew(_ email: String, choice pressed: CleanChoice, confirmed: Bool = false, account: String? = nil) {
         guard !busy else { return }
-        if choice == .replace && !confirmed { return askReplace(.new(email: email, role: role, account: account)) }
+        let replaced = pressed == .off ? held : nil
+        let choice = replaced == nil ? pressed : .replace
+        if pressed == .replace && !confirmed { return askReplace(.new(email: email, role: role, account: account)) }
         sharing = true
         error = ""
         let role = role
@@ -779,7 +792,7 @@ struct ShareItemSheet: View {
                 var unrecorded: String?
                 // The file as the check of the family left it to be shared.
                 var opened: Opened?
-                let (kept, (pin, _), unlisted) = try await onTarget(source, choice, before: { () async throws -> (ContactPin, CheckedGrantee) in
+                let (kept, (pin, _), unlisted) = try await onTarget(source, choice, replaced: replaced, before: { () async throws -> (ContactPin, CheckedGrantee) in
                     // Nobody is added for a share the family's setting doesn't allow. A photo cleaned for it has just asked.
                     if choice == .off { opened = try await store.vault.openedToShareNow(source) }
                     // The sheet closed meanwhile: nobody is added, of a share that isn't a cleaning one either.
@@ -814,7 +827,7 @@ struct ShareItemSheet: View {
                 await load(people: false)
             } catch {
                 if !waits(error, { change, made in
-                    known.map { .share($0, role: role, choice: choice, replaced: made) } ?? .new(email: email, account: change.contactId, role: role, choice: choice)
+                    known.map { .share($0, role: role, choice: choice, replaced: made ?? replaced) } ?? .new(email: email, account: change.contactId, role: role, choice: pressed)
                 }) { say(error) }
             }
             sharing = false
@@ -828,13 +841,14 @@ struct ShareItemSheet: View {
         making = true
         error = ""
         let source = item
+        let replaced = choice == .off ? held : nil
         workCleans = choice != .off
         work = Task {
             do {
                 var made: (link: LinkView, url: URL)?
                 var unrecorded: String?
                 // Before anything is cleaned or replaced, as a person is checked for a share.
-                let (target, _, unlisted) = try await onTarget(source, choice, before: { try await store.vault.requireMayShare(source) }) { _, target, version in
+                let (target, _, unlisted) = try await onTarget(source, replaced == nil ? choice : .replace, replaced: replaced, before: { try await store.vault.requireMayShare(source) }) { _, target, version in
                     do {
                         made = try await store.vault.createLink(for: target, password: password, expiresAt: expiresAt, expectedVersionId: version)
                     } catch let link as GrantUnrecorded<MadeLink> {

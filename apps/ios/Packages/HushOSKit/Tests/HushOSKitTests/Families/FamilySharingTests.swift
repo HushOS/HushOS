@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import Synchronization
 import Testing
 @testable import HushOSKit
 
@@ -1022,12 +1023,12 @@ extension OnFakeDrive {
             defer { other.done() }
             #expect(try await FamilyManageTests.quickly { try await other.sync.changeSharing(m.summary, to: .off) } == .landed)
             let after = m.server.lock.withLock { m.server.chain }
-            m.server.lock.withLock {
-                m.server.chain.removeLast()
-                m.server.afterRosters = { m.server.serve(chain: after) }
-            }
+            let reads = Mutex(0)
+            m.server.lock.withLock { m.server.chain.removeLast() }
+            // Heard of only by the second look at the member list.
+            m.server.onRosters = { if reads.withLock({ $0 += 1; return $0 }) == 2 { m.server.serve(chain: after) } }
             await #expect { _ = try await m.phone.vault.openedToShareNow(file) } throws: { $0.localizedDescription == familySharingRefused }
-            #expect(m.server.lock.withLock { m.server.afterRosters == nil })
+            #expect(reads.withLock { $0 } >= 2)
         }
 
         /* Made, and off the family's list: it says what it found of whom to trust, as one on the list does. Fails if that is lost with the error. */

@@ -304,6 +304,9 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     // the original by default, or the original replaced once confirmed.
     var clean by retain { mutableStateOf(false) }
     var cleanMode by retain { mutableStateOf(ImageClean.Mode.COPY) }
+    // The original, replaced for a share a changed account stopped: what the next share or link from here goes to, held to that
+    // version, until one is made or the option is touched.
+    var held by retain { mutableStateOf<ImageClean.Cleaned?>(null) }
     var cleaning by remember { mutableStateOf(false) }
     var replacing by retain { mutableStateOf<ReplaceAct?>(null) }
     var making by remember { mutableStateOf(false) }
@@ -385,16 +388,17 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         }
         grant(cleaned.item, cleaned)
         // Done once: the next share from this sheet is of the item as it is now, unless asked again.
+        held = null
         clean = false; cleanMode = ImageClean.Mode.COPY
         return cleaned.item
     }
     /* The sheet goes on as the copy's: its people and links are what was just made. */
     fun becomeCopy(made: Opened) {
         if (made.id == target.id) return
-        target = made; clean = false; cleanMode = ImageClean.Mode.COPY; chosen = null
+        target = made; held = null; clean = false; cleanMode = ImageClean.Mode.COPY; chosen = null
     }
     /* Another place's sheet: the option starts off there. */
-    fun moveTo(folder: Opened) { target = folder; clean = false; cleanMode = ImageClean.Mode.COPY }
+    fun moveTo(folder: Opened) { target = folder; held = null; clean = false; cleanMode = ImageClean.Mode.COPY }
     /* `checked` given `asRole` on what onTarget says; what the sheet says of one made whose note in the settings failed. */
     suspend fun shareTo(current: Opened, cleaned: ImageClean.Cleaned?, checked: com.hushos.app.data.vault.CheckedGrantee, asRole: String, who: String): String? = try {
         if (cleaned == null) model.share(current, checked, asRole).getOrThrow()
@@ -408,13 +412,14 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     fun waits(failure: Throwable, act: (com.hushos.app.data.trust.AccountChange, ImageClean.Cleaned?) -> Interrupted): Boolean {
         val (change, replaced) = changedAccount(failure) ?: return false
         interrupted = act(change, replaced); step = ContactStep.Changed(change)
-        // Cleaned already: pressed again without Review, the sheet shares it as it is.
-        if (replaced != null) { clean = false; cleanMode = ImageClean.Mode.COPY }
+        // Cleaned already: pressed again without Review, the sheet shares what it made.
+        if (replaced != null) { held = replaced; clean = false; cleanMode = ImageClean.Mode.COPY }
         (failure as? ImageClean.NotShared)?.copy?.let { model.notifyUntilRead(it) }
         return true
     }
     fun share(pin: ContactPin, asRole: String, choice: ImageClean.Choice, confirmed: Boolean = false, replaced: ImageClean.Cleaned? = null) {
         if (busy) return
+        if (replaced == null && choice == ImageClean.Choice.OFF) held?.let { return share(pin, asRole, ImageClean.Choice.REPLACE, replaced = it) }
         if (replaced == null) cantClean(choice)?.let { error = it; return }
         if (choice == ImageClean.Choice.REPLACE && !confirmed && replaced == null) { replacing = ReplaceAct.Share(pin, asRole); return }
         pending = "share"; error = null
@@ -452,11 +457,12 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         if (choice == ImageClean.Choice.REPLACE && !confirmed) { replacing = ReplaceAct.Link; return }
         making = true; error = null
         val source = model.item(target.id) ?: target
+        val replaced = if (choice == ImageClean.Choice.OFF) held else null
         scope.launch {
             var url: String? = null
             var unrecorded: String? = null
             runCatching {
-                onTarget(source, choice) { current, cleaned ->
+                onTarget(source, if (replaced == null) choice else ImageClean.Choice.REPLACE, replaced?.let { model.openedToShare(it).getOrThrow() }) { current, cleaned ->
                     url = try {
                         (if (cleaned == null) model.createLink(current, password, expiresAt).getOrThrow() else model.linkCleaned(cleaned) { (_, made) ->
                             copyToClipboard(context.applicationContext, "HushOS link", made)
@@ -477,7 +483,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
                 model.refreshAccess()
             }.onFailure { failure ->
                 // A cleaned photo's may say what became of its copy: it stays until read.
-                cleanedFailure(failure, "Couldn’t make a link. Check your connection and try again.")?.let { if (choice.mode == null) model.notify(it) else model.notifyUntilRead(it) }
+                cleanedFailure(failure, "Couldn’t make a link. Check your connection and try again.")?.let { if (choice.mode == null && replaced == null) model.notify(it) else model.notifyUntilRead(it) }
             }
             making = false
         }
@@ -485,6 +491,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     /* Someone new by their email (6.3): added as Add someone adds them, and shared with, in one step. `account`: whose address it has to be, after Review. */
     fun shareWithNew(email: String, asRole: String, choice: ImageClean.Choice, confirmed: Boolean = false, replaced: ImageClean.Cleaned? = null, account: String? = null) {
         if (busy) return
+        if (replaced == null && choice == ImageClean.Choice.OFF) held?.let { return shareWithNew(email, asRole, ImageClean.Choice.REPLACE, replaced = it, account = account) }
         if (replaced == null) cantClean(choice)?.let { error = it; return }
         if (choice == ImageClean.Choice.REPLACE && !confirmed && replaced == null) { replacing = ReplaceAct.New(email, asRole, account); return }
         pending = "share"; error = null
@@ -548,7 +555,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         Column(Modifier.fillMaxWidth().heightIn(min = 560.dp).verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S6)) {
             ShareHeader(model, state, item)
             // Switched on, it stays to be switched off, whatever became of the file since.
-            if (offered != null || clean) CleanOption(item, offered, clean, cleanMode, cleaning, locked = busy, onClean = { clean = it }, onMode = { cleanMode = it })
+            if (offered != null || clean) CleanOption(item, offered, clean, cleanMode, cleaning, locked = busy, onClean = { clean = it; held = null }, onMode = { cleanMode = it })
             if (familyGroup != null) Text("Your family can see what you share.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted,
                 modifier = Modifier.padding(start = AlpineSpace.S6, end = AlpineSpace.S6, bottom = AlpineSpace.S3))
             val picked = chosen

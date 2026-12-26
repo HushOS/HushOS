@@ -210,6 +210,29 @@ class FamilySharingTest {
         assertEquals(100L, server.sharesMade.single().getLong("keyEpoch"))
     }
 
+    /*
+     * The same, and a manager stops all sharing between the first check and the listing that opens the file again. Fails if
+     * somebody is added for a share the family doesn't allow any more.
+     */
+    @Test
+    fun aFileOpenedAgainIsJudgedAgain() {
+        val (phone, _) = mayShare()
+        val file = phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
+        server.another("henry@example.org", "Henry")
+        family.replaceKeys()
+        server.rekeyedElsewhere(family.rootId, family.fileId)
+        assertEquals(PolicyEnd.Landed, family.phone().sync.setSharing(family.summary, SharingPolicy.OFF))
+        val after = family.chain
+        family.chain = after.dropLast(1)
+        // Heard of only by the second look at the member list.
+        var reads = 0
+        family.onRosters = { if (++reads == 2) family.chain = after }
+        assertThrows(Exception::class.java) { phone.vault.addForShare(file, "henry@example.org") }
+        family.onRosters = null
+        assertEquals(2, reads)
+        assertTrue(phone.vault.contacts().none { it.email == "henry@example.org" })
+    }
+
     /* The top folder is in no folder to list: its own listing brings its number. Fails if the row held stays, and Try again never goes. */
     @Test
     fun aTopFolderSharedByAnotherMemberMeanwhileIsStillShared() {
