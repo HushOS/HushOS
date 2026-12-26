@@ -313,10 +313,14 @@ tasks.withType<Test>().configureEach {
  * sandbox, and beside a plain JUnit class in one JVM it would take the callbacks from it.
  *
  * A test that keeps a file on the phone reads it back through the core, so it belongs there too: those named below stay
- * where they are and only run there. Left out, one passes alone and fails in the full run ("may be damaged").
+ * where they are and only run there. Left out, one passes alone and fails in the full run ("may be damaged"). So does a test
+ * whose large videos the core reads (BackupRunTest): what the core is done with is then let go of in the other loader's table,
+ * and the videos fill the heap. And AppLockTest, a Robolectric test that would run before every plain one: it changes whose
+ * table stands for all that come after it.
  */
 afterEvaluate {
     val foreign = listOf("com.hushos.app.foreign.*") + listOf(
+        "data.account.AppLockTest", "data.photos.BackupRunTest",
         "data.families.FamilyKeepsTest", "data.families.FamilySyncTest", "data.vault.DamagedItemTest", "data.vault.SessionEndTest", "files.ProviderFamiliesTest", "ui.drive.DriveViewModelTest", "ui.drive.SharesListedTest",
         "ui.families.FamiliesModelRacesTest"
     ).map { "com.hushos.app.$it" }

@@ -8,6 +8,7 @@ import com.hushos.app.data.drive.KeptLists
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.drive.sync
+import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
@@ -30,6 +31,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.UUID
 
 /*
@@ -48,6 +50,7 @@ class AppLockTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val key = randomBytes(32u)
     private var now = 1_000_000L
+    private val goesOn = AppLock.goOn
 
     private fun store() = Shared::class.java.getDeclaredField("opened").apply { isAccessible = true }
 
@@ -65,6 +68,7 @@ class AppLockTest {
         AppLock.forget()
         AppLock.entered(app)
         AppLock.clock = android.os.SystemClock::elapsedRealtime
+        AppLock.goOn = goesOn
         server.close()
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
     }
@@ -406,6 +410,29 @@ class AppLockTest {
         assertTrue(vault().buildCatalogue())
         assertEquals("zebra.txt", vault().resolve(file).name)
         assertThrows(SessionEnded::class.java) { vault.resolve(file) }
+    }
+
+    /* Fails if anything goes on holding a drive that a lock ended: with a large one, a phone would run out of memory after a few locks. */
+    @Test
+    fun aLockedDriveLeavesTheMemory() {
+        server.file(server.root, "zebra.txt", "one".toByteArray())
+        assertTrue(AppLock.turnOn(app, Shared.session(app)!!, ONE, key))
+        // In a call of its own, for this one's frame holds nothing of it then.
+        fun opened() = vault().let { vault ->
+            assertTrue(vault.buildCatalogue())
+            vault.sync()
+            FamilySync(vault)
+            WeakReference(vault)
+        }
+        val before = List(3) {
+            opened().also {
+                AppLock.lock(app)
+                assertTrue(AppLock.unlock(app, ONE, key))
+            }
+        }
+        val until = System.currentTimeMillis() + 10_000
+        while (before.any { it.get() != null } && System.currentTimeMillis() < until) { System.gc(); Thread.sleep(20) }
+        assertEquals("drives still held", 0, before.count { it.get() != null })
     }
 
     /*
