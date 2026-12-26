@@ -614,12 +614,12 @@ class UploadWorkerTest {
 
     /*
      * Locked while a file is being kept, and unlocked before WorkManager heard that the job ended. Fails if it is queued behind that
-     * job, with which it would fail, or not at all once it is over.
+     * job, with which it would fail, or not at all once it failed, or once more after the person stopped it.
      */
     @Test
-    fun aKeepGoesOnOnlyOnceItsJobIsOver() = withAppLock { key ->
-        val file = server.file(server.root, "zebra.txt", "one".toByteArray())
-        TransferQueue.keep(app, file, "zebra.txt", workspaceId = server.workspace)
+    fun aKeepGoesOnOnlyOnceItsJobIsOver() = withAppLock { key -> for (stopped in listOf(true, false)) {
+        val file = server.file(server.root, "zebra $stopped.txt", "one".toByteArray())
+        TransferQueue.keep(app, file, "zebra $stopped.txt", workspaceId = server.workspace)
         fun jobs() = WorkManager.getInstance(app).getWorkInfosByTag("node:$file").get()
         val first = jobs().single()
         val worker = androidx.work.testing.TestListenableWorkerBuilder<com.hushos.app.data.KeepWorker>(app).setId(first.id).setTags(first.tags.toList())
@@ -629,11 +629,16 @@ class UploadWorkerTest {
         assertTrue(AppLock.unlock(app, lockId, key))
         assertEquals(listOf(first.id), jobs().map { it.id })
         assertEquals(listOf(first.id.toString()), FailedTransfers.of(app).all().map { it.id })
-        WorkManager.getInstance(app).cancelWorkById(first.id).result.get()
+        if (stopped) WorkManager.getInstance(app).cancelWorkById(first.id).result.get()
+        else WorkManager.getInstance(app).let { work ->
+            // By name: WorkManager's own database isn't on this classpath.
+            val dao = work.javaClass.getMethod("getWorkDatabase").invoke(work).let { it.javaClass.getMethod("workSpecDao").apply { isAccessible = true }.invoke(it) }
+            dao.javaClass.getMethod("setState", WorkInfo.State::class.java, String::class.java).apply { isAccessible = true }.invoke(dao, WorkInfo.State.FAILED, first.id.toString())
+        }
         TransferQueue.goOn(app)
         assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
-        assertEquals(1, jobs().count { !it.state.isFinished })
-    }
+        assertEquals(if (stopped) 0 else 1, jobs().count { !it.state.isFinished })
+    } }
 
     /* The app locks as the first part of a file goes to the store. */
     private fun lockedOnTheWay(job: () -> ListenableWorker.Result): ListenableWorker.Result {

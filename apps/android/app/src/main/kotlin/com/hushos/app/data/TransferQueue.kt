@@ -907,6 +907,11 @@ object TransferQueue {
      * place: the app was stopped in between. How that job ended is this row's end then, and it goes on only if that one waits too.
      */
     private fun passedOn(context: Context, row: FailedTransfer, generation: Long): Boolean {
+        // A keep's own job ran again and got there, or was stopped by the person: nothing waits any more.
+        if (row.kind == KEEP && WorkManager.getInstance(context).getWorkInfoById(UUID.fromString(row.id)).get()?.state.let { it == WorkInfo.State.SUCCEEDED || it == WorkInfo.State.CANCELLED }) {
+            Reservations.whileAccount(generation) { FailedTransfers.of(context).forget(row.id) }
+            return true
+        }
         val next = WorkManager.getInstance(context).getWorkInfosByTag(AFTER + row.id).get()
             .firstOrNull { it.state == WorkInfo.State.FAILED || it.state == WorkInfo.State.CANCELLED } ?: return false
         val now = if (next.state == WorkInfo.State.CANCELLED) row.copy(reason = CANCELLED, waits = false) else row.endedWith(next)

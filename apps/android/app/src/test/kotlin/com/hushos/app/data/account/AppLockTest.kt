@@ -258,6 +258,19 @@ class AppLockTest {
             store().set(null, unread)
             assertThrows(AppLocked::class.java) { Shared.writeDevice(app, deviceRemember(server.userId, randomBytes(32u), 1uL, 1uL, UUID.randomUUID().toString())) }
         } finally { store().set(null, real) }
+        // The person's own sign-in goes over it, but a disk that refuses leaves what was there.
+        try {
+            store().set(null, object : SharedPreferences by unread { override fun edit() = throw SecurityException() })
+            assertFalse(Shared.writeDevice(app, pair, signsIn = true))
+            store().set(null, object : SharedPreferences by unread {
+                override fun edit() = real.edit().let { edit -> object : SharedPreferences.Editor by edit {
+                    override fun putString(key: String?, value: String?) = this
+                    override fun remove(key: String?) = apply { edit.remove(key) }
+                    override fun commit() = edit.commit() && false
+                } }
+            })
+            assertFalse(Shared.writeDevice(app, pair, signsIn = true))
+        } finally { store().set(null, real) }
         assertArrayEquals(pair.deviceKey, Shared.device(app)!!.deviceKey)
 
         real.edit().remove("device").commit()

@@ -325,7 +325,8 @@ fun SaveToHushOS(model: SaveViewModel, close: () -> Unit, openApp: () -> Unit) {
                 LaunchedEffect(access) { if (access.allSet) close() }
                 BackgroundAsk(access) { prefs.edit().putLong("background-not-now", System.currentTimeMillis()).apply(); close() }
             }
-            picking -> FolderPicker(model, onPick = { model.folder = it; picking = false }, onBack = { picking = false })
+            // Not once the app locked: the picker holds the folders it went through.
+            picking && model.root != null -> FolderPicker(model, onPick = { model.folder = it; picking = false }, onBack = { picking = false })
             else -> Items(model, change = { picking = true })
         }
     }

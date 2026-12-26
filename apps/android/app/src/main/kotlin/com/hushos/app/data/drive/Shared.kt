@@ -158,12 +158,13 @@ object Shared {
      */
     fun writeDevice(context: Context, memory: DeviceMemory, signsIn: Boolean = false): Boolean {
         val item = AppLock.shaped(context, memory, signsIn)
-        // One that can't be read isn't none (`shaped` refused all but the person's own sign-in).
-        if (runCatching { prefs(context).getString(DEVICE, null) }.getOrNull() != null) return replaceDevice(context, item)
+        val before = runCatching { prefs(context).getString(DEVICE, null) }
+        if (before.getOrNull() != null) return replaceDevice(context, item)
         deviceWritten = true
         if (runCatching { prefs(context).edit().putString(DEVICE, item).commit() }.getOrDefault(false)) return true
-        // None again, for this process too: read back, it would be taken for one that is stored.
-        runCatching { prefs(context).edit().remove(DEVICE).commit() }
+        // None again, for this process too: read back, it would be taken for one that is stored. One that only couldn't be read (the
+        // person's own sign-in goes over it, `shaped`) isn't none, and stays on the disk.
+        if (before.isSuccess) runCatching { prefs(context).edit().remove(DEVICE).commit() }
         return false
     }
 
