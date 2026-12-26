@@ -52,6 +52,7 @@ import {
     stepChallengeResponse,
     storageResponse,
     successionResponse,
+    signInProvedResponse,
     successResponse,
     totpConfirmedResponse,
     totpEnrolmentResponse,
@@ -627,6 +628,14 @@ const cases: Record<string, Case> = {
         },
         stray: (v) => v.envelope,
         required: ['a new device', (v) => delete v.device.attached],
+    },
+    'POST /auth/two-step/check': {
+        schema: signInProvedResponse,
+        samples: {
+            'a sign-in proved': { envelope: accountKey } satisfies Reply<typeof auth.proveSignIn>,
+        },
+        stray: (v) => v.envelope,
+        required: ['a sign-in proved', (v) => delete v.envelope.encryptedKey],
     },
     'POST /auth/two-step/challenge': {
         schema: stepChallengeResponse,
@@ -1320,6 +1329,7 @@ const expectedSchemas: Record<string, { 200: AnySchema }> = {
     'POST /api/auth/two-step/totp/:id/confirm': { 200: totpConfirmedResponse },
     'DELETE /api/auth/two-step/methods/:id': { 200: methodRemovedResponse },
     'POST /api/auth/two-step/backup-codes': { 200: backupCodesResponse },
+    'POST /api/auth/two-step/check': { 200: signInProvedResponse },
     'POST /api/auth/two-step/keys/options': { 200: keyOptionsResponse },
     'POST /api/auth/two-step/keys': { 200: keyAddedResponse },
     'PUT /api/auth/two-step/methods/:id': { 200: methodResponse },

@@ -289,6 +289,9 @@ const accountKeyEnvelope = t.Object({
     encryptedKey: t.String(),
 });
 
+/* POST /auth/two-step/check: what a sign-in would bring, for the phone to open against the key it holds. */
+export const signInProvedResponse = t.Object({ envelope: accountKeyEnvelope });
+
 /*
  * POST /auth/login/finish: the account, its wrapped key, and the session's device: whether a
  * device key's proof brought it back (`attached`) and whether it has described itself.

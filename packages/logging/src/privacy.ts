@@ -130,6 +130,7 @@ const authActions = new Set([
     'two-step/totp/:id/confirm',
     'two-step/methods/:id',
     'two-step/backup-codes',
+    'two-step/check',
     'two-step/keys/options',
     'two-step/keys',
     'two-step/default',

@@ -15,7 +15,7 @@ import {
     totpMatches,
     totpUri,
 } from '@hushos/crypto/two-step/server';
-import { authRepository, twoStepRepository } from '@hushos/db';
+import { accountKeysRepository, authRepository, twoStepRepository } from '@hushos/db';
 import type {
     DeviceKind,
     TwoStepDefaultKind,
@@ -1605,6 +1605,51 @@ export async function makeBackupCodes(sessionToken: string | null, input: TwoSte
     await record({ userId: user.id, kind: 'backup-codes-made' });
     notice(user.id, 'backup-codes-made');
     return { codes: fresh.codes };
+}
+
+/*
+ * The password and the step, checked as a sign-in would check them, with nothing changed: asked
+ * before a phone's app lock is turned on (docs/phone-lock-design.md 4), whose way back is a
+ * sign-in. It answers with what a sign-in brings, the password's envelope, and the phone opens it
+ * against the key it holds. Only an answer that can be given again counts: a backup code would be
+ * used up by proving it, another device may not be there the next time, and a paused app takes no
+ * code from a phone that proves no device. All of it is refused before anything is spent.
+ */
+export async function proveSignIn(sessionToken: string | null, input: TwoStepChange) {
+    const kind = input.twoStep?.proof.kind;
+    if (kind === 'backup' || kind === 'device')
+        throw new AuthError(
+            'Use a code from your app, a security key or your recovery phrase.',
+            409,
+            { code: 'step-method' },
+        );
+    const { user, token } = await requireChange(sessionToken, input);
+    const failure = () => new AuthError('Sign in to change two-step sign-in.', 401);
+    const held = await accountKeysRepository.getAccountKey(user.id, user.credentialVersion);
+    if (!held) throw failure();
+    const envelope = await envelopeFromStore(held);
+    if (kind === 'totp' && (await twoStepRepository.getTwoStep(user.id)).totpFrozen)
+        throw refusals.frozen();
+    const checked = await checkChangeStep({
+        userId: user.id,
+        sessionToken: token,
+        purpose: 'two-step',
+        step: input.twoStep,
+    });
+    const passed = await beforeSpending(checked, () =>
+        twoStepRepository.passSessionStep({
+            userId: user.id,
+            credentialVersion: user.credentialVersion,
+            sessionTokenHash: hash(token),
+            proof: checked?.proof,
+        }),
+    );
+    const spent = passed.status === 'ok' && passed.spent;
+    await settleChangeStep(checked, passed, spent);
+    if (passed.status !== 'ok') throw failure();
+    // The step went off meanwhile: its answer proved nothing, and without a step more is asked for.
+    if (input.twoStep && !spent) throw refusals.expired('change');
+    return { envelope };
 }
 
 /* Recent security activity: the last 90 days, newest first, for every session of the account. */

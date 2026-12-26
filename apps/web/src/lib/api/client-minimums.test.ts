@@ -20,6 +20,7 @@ beforeAll(async () => {
 /*
  * They hand out or take keys: this account's, or a contact's. The settings are among them: they hold the
  * contacts' keys as each device last saw them, moved on by the devices that are up to date.
+ * Or they say whether a sign-in would work, which one of these would refuse.
  */
 const ASKS = new Set([
     'POST /auth/setup',
@@ -31,6 +32,7 @@ const ASKS = new Set([
     'POST /auth/login/start',
     'POST /auth/login/finish',
     'POST /auth/login/two-step',
+    'POST /auth/two-step/check',
     'POST /auth/recover/email',
     'POST /auth/recover/start',
     'POST /auth/recover/finish',
