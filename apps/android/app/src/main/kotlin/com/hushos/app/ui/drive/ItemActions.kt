@@ -198,6 +198,17 @@ fun editsPicture(model: DriveViewModel, state: DriveState, item: Opened): Boolea
 /* A file the text editor opens: text by its name and type, no larger than the editor takes (TextEditing). */
 fun editsAsText(item: Opened) = com.hushos.app.data.editor.TextEditing.opens(item) && (item.size ?: 0L) <= com.hushos.app.data.editor.TextEditing.LIMIT
 
+/*
+ * The file of an open copy where Edit is offered over it, as its row is now, which is what the editor takes: for whoever may change the
+ * file (its menu's rule), and only while the copy is the version the file has. Never an earlier version, or a file behind a link.
+ */
+fun editsReading(model: DriveViewModel, state: DriveState, reading: com.hushos.app.ui.viewers.Reading): Opened? {
+    if (reading.older || reading.marked != null) return null
+    val row = model.liveItem(reading.node ?: return null, reading.workspace ?: return null) ?: return null
+    return row.takeIf { it.node.currentVersion != null && it.node.currentVersion.id == reading.file.version &&
+        !com.hushos.app.data.vault.SavedHere.maybeBehind(it.node) && capabilitiesOf(model, state, it).editTools && editsAsText(it) }
+}
+
 /* The share an item of someone else's drive came through: the mount whose root is the item or a folder above it. */
 fun receivedVia(model: DriveViewModel, state: DriveState, item: Opened): Vault.ShareMount? =
     // A parent is in its child's workspace: looked up there, never by id alone.
