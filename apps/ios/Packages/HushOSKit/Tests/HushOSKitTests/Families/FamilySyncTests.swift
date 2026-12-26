@@ -998,6 +998,17 @@ struct FamilyPerson {
                          "signature": next.signature, "consent": next.consent])
     }
 
+    /* Their upgrade to version 3 keys, with the link both identities signed. */
+    func upgrading() throws -> (person: FamilyPerson, link: [String: Any]) {
+        let next = try identityUpgradeV3(userId: userId, accountKey: root, envelope: envelope)
+        let person = FamilyPerson(userId: userId, root: root, keys: try identityOpenV3(userId: userId, accountKey: root, envelope: next.identity), envelope: next.identity)
+        let link = next.link
+        return (person, ["kind": "upgrade", "oldKeyVersion": link.oldKeyVersion, "newKeyVersion": link.newKeyVersion, "signingPublicKey": link.signingPublicKey,
+                         "oldEncryptionPublicKey": link.oldEncryptionPublicKey, "oldMlDsaPublicKey": link.oldMlDsaPublicKey,
+                         "newEncryptionPublicKey": link.newEncryptionPublicKey, "newMlDsaPublicKey": link.newMlDsaPublicKey,
+                         "newKemPublicKey": link.newKemPublicKey, "signature": link.signature])
+    }
+
     func entry(_ roles: [GroupRole], since: UInt64) throws -> RosterMember {
         RosterMember(userId: userId, keyVersion: keys.keyVersion, encryptionPublicKey: keys.encryptionPublicKey, signingPublicKey: keys.signingPublicKey,
                      mlDsaPublicKeyDigest: try digest(keys.mlDsaPublicKey!), kemPublicKeyDigest: try digest(keys.kemPublicKey!),
@@ -1728,7 +1739,7 @@ final class FamilyServer: @unchecked Sendable {
             looked.1?(looked.0)
             if lock.withLock({ detailFails }) { return (503, ["message": "HushOS is temporarily unavailable."]) }
             var detail: [String: Any] = ["members": lock.withLock { members.isEmpty ? activeMembers : members }, "seats": ["used": 2, "limit": 6],
-                          "head": lock.withLock { ["version": headVersion ?? chain.count, "revision": chain.count] },
+                          "head": lock.withLock { ["version": headVersion ?? chain.count, "revision": revision, "groupKeyVersion": manage.successions.count + 1] },
                           "due": ["grants": lock.withLock { dueGrants }, "markLeft": lock.withLock { dueMarkLeft }, "rotations": lock.withLock { dueRotations }, "foldIn": lock.withLock { dueFoldIn },
                                   "holds": lock.withLock { manage.holds }]]
             lock.withLock { detailRow }?(&detail)
@@ -1742,6 +1753,8 @@ final class FamilyServer: @unchecked Sendable {
             if let answer = lock.withLock({ historyAnswer }) { return answer }
             return (200, ["identities": lock.withLock { manage.renewed == nil ? [] : ([f.member] + manage.between).map { Auth.json($0.envelope) } }])
         case ("GET", "/api/groups/\(f.groupId)/identities"):
+            if notMember { return (404, ["code": "not-member", "message": "You are not in this group."]) }
+            if lock.withLock({ manage.identitiesFail }) { return (503, ["message": "Try again."]) }
             var creator = identity(f.creator)
             if lock.withLock({ granterGone }) { creator["identity"] = NSNull() }
             lock.withLock { creatorRow }?(&creator)

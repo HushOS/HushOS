@@ -8,7 +8,7 @@
 //! accepts as a chain of rosters, and what it shows for a record, is
 //! `group_trust.rs`.
 
-use crate::account::identity::{IdentityKeys, PinnedKeys, ServedKeys, SuccessionLink};
+use crate::account::identity::{IdentityKeys, PinnedKeys, ServedKeys};
 use crate::account::identity_v3::IdentityLink;
 use crate::drive::shares::{open_hybrid, open_hybrid_known, seal_hybrid, SealKind};
 use crate::groups::group_trust::{version_index, AcceptedRosters};
@@ -834,28 +834,14 @@ fn member_signer(roster: &Roster, user_id: &str, served_ml_dsa: &[u8]) -> CoreRe
     })
 }
 
-/// A member's served identity and every succession link they signed, as the
+/// A member's served identity and every link from their earlier ones, as the
 /// server serves them: what lets a seal or grant they made before their
 /// identity was folded in still open.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SignerHistory {
     pub served: ServedKeys,
-    pub links: Vec<SuccessionLink>,
-}
-
-/* The same with every kind of link: what the openers take, and the apps will hand them once people upgrade. */
-#[derive(Debug, Clone)]
-pub(crate) struct MemberHistory {
-    pub(crate) served: ServedKeys,
-    pub(crate) links: Vec<IdentityLink>,
-}
-
-impl From<SignerHistory> for MemberHistory {
-    fn from(history: SignerHistory) -> MemberHistory {
-        let links = history.links.into_iter().map(IdentityLink::from).collect();
-        MemberHistory { served: history.served, links }
-    }
+    pub links: Vec<IdentityLink>,
 }
 
 /*
@@ -876,7 +862,7 @@ fn signers_through(
     chain: &AcceptedRosters,
     user_id: &str,
     served_ml_dsa: Option<&[u8]>,
-    history: Option<&MemberHistory>,
+    history: Option<&SignerHistory>,
 ) -> CoreResult<Vec<HybridPublicKey>> {
     let entry =
         chain.roster.entry(user_id).ok_or_else(|| input("This person is not on the group’s member list."))?;
@@ -1436,17 +1422,14 @@ pub fn group_key_open(
     reader_key_version: u64,
     holder: IdentityKeys,
 ) -> CoreResult<SecretBytes> {
-    let sealer = SealedBy {
-        ml_dsa_public_key: &sealer_ml_dsa_public_key,
-        history: sealer_history.map(MemberHistory::from),
-    };
+    let sealer = SealedBy { ml_dsa_public_key: &sealer_ml_dsa_public_key, history: sealer_history };
     open_group_key(&envelope, &ctx, &chain, &sealer, (&reader, reader_key_version), &holder)
 }
 
 /* Who a seal says made it: their served ML-DSA key and, for one from before their entry's keys, their history. */
 pub(crate) struct SealedBy<'a> {
     pub(crate) ml_dsa_public_key: &'a [u8],
-    pub(crate) history: Option<MemberHistory>,
+    pub(crate) history: Option<SignerHistory>,
 }
 
 /* [`group_key_open`] with every kind of link in the sealer's history. `reader` is the account and its key version. */
@@ -1552,10 +1535,7 @@ pub fn area_grant_open(
     reader_key_version: u64,
     grantee: IdentityKeys,
 ) -> CoreResult<Vec<u8>> {
-    let granter = SealedBy {
-        ml_dsa_public_key: &granter_ml_dsa_public_key,
-        history: granter_history.map(MemberHistory::from),
-    };
+    let granter = SealedBy { ml_dsa_public_key: &granter_ml_dsa_public_key, history: granter_history };
     let reader = (reader.as_str(), reader_key_version);
     open_area_grant(&envelope, &ctx, &chain, &area_id_seed, &granter, reader, &grantee)
 }
@@ -1892,7 +1872,7 @@ pub(crate) fn live_areas(chain: &AcceptedRosters) -> Vec<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::account::identity::{identity_create, identity_open};
+    use crate::account::identity::{identity_create, identity_open, SuccessionLink};
     use crate::groups::group_trust::GroupAnchor;
     use crate::primitives::bytes::random;
     use crate::primitives::signatures::{sign_hybrid, verify_hybrid};
@@ -1904,6 +1884,11 @@ pub(crate) mod tests {
     pub(crate) const AREA_SEED: &str = "pMrxFz5ki7HY_iVLcpi_5Q";
     pub(crate) const OTHER_AREA: &str = "8479e412-cae8-8d7c-8357-63caa0c518a9";
     pub(crate) const OTHER_AREA_SEED: &str = "q9H4HkVskrngBi1TeqHH7g";
+
+    /* Links of version 2's kind, as a member's history takes them. */
+    fn signed(links: Vec<SuccessionLink>) -> Vec<IdentityLink> {
+        links.into_iter().map(IdentityLink::from).collect()
+    }
 
     /* A person with a fresh version 2 identity, and the parts a roster and a seal take of it. */
     #[derive(Clone)]
@@ -1966,7 +1951,7 @@ pub(crate) mod tests {
         }
 
         /* Their next identity, and the version 2 succession link the current one signs. */
-        pub(crate) fn succeed(&self) -> (Person, crate::account::identity::SuccessionLink) {
+        pub(crate) fn succeed(&self) -> (Person, SuccessionLink) {
             let next = crate::account::identity::identity_succeed(
                 self.user_id.clone(),
                 self.root.clone(),
@@ -1975,7 +1960,7 @@ pub(crate) mod tests {
             .unwrap();
             let (old, new) =
                 (self.served(), crate::account::identity::public_identity(next.identity.clone()).unwrap());
-            let link = crate::account::identity::SuccessionLink {
+            let link = SuccessionLink {
                 old_key_version: old.key_version,
                 new_key_version: new.key_version,
                 old_encryption_public_key: old.encryption_public_key,
@@ -2874,7 +2859,7 @@ pub(crate) mod tests {
         let by_planted =
             group_key_seal(seed.clone(), at_planted.clone(), planted, organizer.kem(), outsider.keys.clone())
                 .unwrap();
-        let history = SignerHistory { served: adult2.served_keys(), links: vec![link.clone()] };
+        let history = SignerHistory { served: adult2.served_keys(), links: signed(vec![link.clone()]) };
         let open = |envelope: &[u8], history: Option<SignerHistory>| {
             group_key_open(
                 envelope.to_vec(),
@@ -2903,7 +2888,7 @@ pub(crate) mod tests {
             signature: encode(&[0u8; 3373]),
             ..link.clone()
         };
-        let faked = SignerHistory { links: vec![fake, link.clone()], ..history.clone() };
+        let faked = SignerHistory { links: signed(vec![fake, link.clone()]), ..history.clone() };
         assert!(open(&by_planted, Some(faked)).is_err());
         // Nor does an unsigned link from the planted keys themselves: only links on a verified chain count.
         let from_planted = SuccessionLink {
@@ -2913,7 +2898,7 @@ pub(crate) mod tests {
             signature: encode(&[0u8; 3373]),
             ..link.clone()
         };
-        let planted_link = SignerHistory { links: vec![from_planted, link], ..history.clone() };
+        let planted_link = SignerHistory { links: signed(vec![from_planted, link]), ..history.clone() };
         assert!(open(&by_planted, Some(planted_link)).is_err());
         // The same for an area grant.
         let workspace_key = AREA_KEY.to_vec();
@@ -3006,7 +2991,7 @@ pub(crate) mod tests {
             roster_version: while_planted.roster.roster_version,
             roster_digest: while_planted.roster_digest.clone(),
         };
-        let history = SignerHistory { served: child.served_keys(), links: vec![planted_link] };
+        let history = SignerHistory { served: child.served_keys(), links: signed(vec![planted_link]) };
         let by_planted = area_grant_seal(
             AREA_KEY.to_vec(),
             grant_ctx.clone(),
@@ -3061,7 +3046,7 @@ pub(crate) mod tests {
             roster_version: members.roster.roster_version,
             roster_digest: members.roster_digest.clone(),
         };
-        let o_history = SignerHistory { served: o2.served_keys(), links: vec![link.clone()] };
+        let o_history = SignerHistory { served: o2.served_keys(), links: signed(vec![link.clone()]) };
         let seed = group_seed_at(1);
         assert!(group_key_seal(seed.clone(), key_ctx.clone(), members.clone(), g.kem(), o2.keys.clone())
             .unwrap_err()
@@ -3097,7 +3082,7 @@ pub(crate) mod tests {
             .contains("sealed on a member list this device does not have"));
         // Junk appended to the history changes nothing.
         let junk = SuccessionLink { signature: encode(&[0u8; 3373]), ..link.clone() };
-        let junked = SignerHistory { links: vec![link, junk], ..o_history };
+        let junked = SignerHistory { links: signed(vec![link, junk]), ..o_history };
         assert_eq!(open(&folded, Some(junked), &g.user_id, 1).unwrap().to_vec(), seed);
         // A key seal opens only for the holder it names, at their key version.
         assert!(open(&folded, None, &o.user_id, 1)
@@ -3180,7 +3165,7 @@ pub(crate) mod tests {
                 at,
                 on,
                 served.ml_dsa(),
-                Some(SignerHistory { served: served.served_keys(), links }),
+                Some(SignerHistory { served: served.served_keys(), links: signed(links) }),
                 o.user_id.clone(),
                 1,
                 o.keys.clone(),
@@ -3752,7 +3737,7 @@ pub(crate) mod tests {
                 after.clone(),
                 AREA_SEED.into(),
                 a2.ml_dsa(),
-                Some(SignerHistory { served: a3.served_keys(), links }),
+                Some(SignerHistory { served: a3.served_keys(), links: signed(links) }),
                 g.user_id.clone(),
                 1,
                 g.keys.clone(),

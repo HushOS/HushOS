@@ -785,7 +785,7 @@ extension Vault: FamilySharesLedger {
     func signList(_ workspaceId: String, current: FamilySharesRead, entries: [FamilyListEntry]) async throws -> FamilySharesSigned {
         try areaLedger.familySharesSign(workspaceId: workspaceId, current: current.json, documentVersion: current.number,
                                         rosters: try await servedRosters(of: workspaceId), entries: entries,
-                                        writer: try await identityKeys(), mark: try sharesMarks.read(workspaceId))
+                                        writer: try await listedKeys(workspaceId), mark: try sharesMarks.read(workspaceId))
     }
 
     /*
@@ -806,7 +806,7 @@ extension Vault: FamilySharesLedger {
             guard let repaired = try areaLedger.familySharesRepair(
                 workspaceId: workspaceId, current: json, documentVersion: number, rosters: try await servedRosters(of: workspaceId),
                 mark: try sharesMarks.read(workspaceId), live: live.compactMap(\.digest),
-                ended: owed.map { FamilyListEntry(digest: "", nodeId: $0.nodeId, grantee: $0.grantee) }, writer: try await identityKeys())
+                ended: owed.map { FamilyListEntry(digest: "", nodeId: $0.nodeId, grantee: $0.grantee) }, writer: try await listedKeys(workspaceId))
             else { return nil }
             do {
                 try await writeList(workspaceId, base: read.version, json: repaired.document)

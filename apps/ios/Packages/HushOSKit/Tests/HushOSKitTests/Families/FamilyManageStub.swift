@@ -44,6 +44,7 @@ final class ManageStub: @unchecked Sendable {
     var declined: [String] = []
     /* Runs as a request arrives (method, path), before it is answered. */
     var beforeAnswer: (@Sendable (String, String) -> Void)?
+    var identitiesFail = false
     /* Route 7 calls (a settings change), their bodies. */
     var rosterCalls: [Data] = []
     /* Links from the keys a member had to the ones they have, by user id, as route 6 serves them. */
@@ -55,6 +56,12 @@ final class ManageStub: @unchecked Sendable {
     /* The addresses the contact lookup was asked for, and what it answers for some of them instead. */
     var lookups: [String] = []
     var lookupAnswers: [String: Int] = [:]
+    /* Route 10: a new family key on the list there is, each call's body. */
+    var keySuccessions: [[String: Any]] = []
+    var successionAnswer: (Int, Any)?
+    /* Whether a member list is refused while a folder's key is owed to somebody it has none for (`dueGrants`), as the server does. */
+    var asksGrants = false
+    var standalone = 0
     /* Links made (POST /nodes/:id/links), their bodies. */
     var linkPosts: [[String: Any]] = []
     /* Shares and links ended: "DELETE <path>" and the workspace the body named. */
@@ -153,6 +160,9 @@ func onLargeStackNow<T>(_ body: () throws -> T) throws -> T {
 }
 
 extension FamilyServer {
+    /* The head's revision: each list, and each new family key that came without one. */
+    var revision: Int { chain.count + manage.standalone }
+
     /* The chain as the creator's device accepted it: what their next roster is built over. Under the lock. */
     func creatorChain(_ rosters: [SignedGroupStatement]? = nil, succession: SignedGroupStatement? = nil) throws -> AcceptedRosters {
         let f = family
@@ -174,9 +184,9 @@ extension FamilyServer {
     }
 
     /* Grace replaced her keys on her own device: route 6 serves them with the link, and route 3 tells managers. */
-    func replaceKeys(of email: String) throws -> FamilyPerson {
+    func replaceKeys(of email: String, upgrading: Bool = false) throws -> FamilyPerson {
         guard let held = lock.withLock({ manage.people[email] }) else { throw FamilyFailure(message: "nobody with that address") }
-        let (person, link) = try onLargeStackNow { try held.person.replacingKeys() }
+        let (person, link) = try onLargeStackNow { upgrading ? try held.person.upgrading() : try held.person.replacingKeys() }
         lock.withLock {
             manage.people[email] = (person, held.name)
             manage.links[person.userId.lowercased()] = [link]
@@ -186,9 +196,12 @@ extension FamilyServer {
     }
 
     /* The phone's own account did, on another device. */
-    func replaceOwnKeys() throws -> FamilyPerson {
+    func replaceOwnKeys(upgrading: Bool = false) throws -> FamilyPerson {
         let before = lock.withLock { manage.renewed }
-        let (person, link) = try onLargeStackNow { [family] in try (before ?? family.member).replacingKeys() }
+        let (person, link) = try onLargeStackNow { [family] in
+            let mine = before ?? family.member
+            return upgrading ? try mine.upgrading() : try mine.replacingKeys()
+        }
         lock.withLock {
             if let before { manage.between.append(before) }
             manage.renewed = person
@@ -350,7 +363,9 @@ extension FamilyServer {
                 return (404, ["message": "No HushOS account uses that email."])
             }
             let served = person.envelope
+            let link = lock.withLock { manage.links[person.userId.lowercased()]?.last }
             return (200, ["contact": [
+                "upgrade": link?["kind"] as? String == "upgrade" ? link as Any : NSNull(),
                 "userId": person.userId, "name": name, "email": email, "keyVersion": served.keyVersion, "identityVersion": Int(served.version),
                 "encryptionPublicKey": served.encryptionPublicKey, "signingPublicKey": served.signingPublicKey,
                 "mlDsaPublicKey": served.mlDsa?.publicKey as Any, "kemPublicKey": served.kem?.publicKey as Any, "keysSignature": served.keysSignature as Any,
@@ -365,6 +380,21 @@ extension FamilyServer {
             && !(parts.first == "areas" && parts.last != "grants")
         if handled, notMember { return (404, ["code": "not-member", "message": "You are not in this group."]) }
         switch (method, parts) {
+        case ("POST", ["key-successions"]):
+            return lock.withLock {
+                manage.keySuccessions.append(sent)
+                if let answer = manage.successionAnswer { return answer }
+                guard (sent["expectedRevision"] as? NSNumber)?.intValue == revision else {
+                    return (409, ["code": "stale", "message": "Another change to the family landed first."])
+                }
+                guard let succession = (sent["succession"] as? [String: Any]).flatMap(Self.signed), (try? creatorChain(succession: succession)) != nil else {
+                    return (400, ["code": "invalid", "message": "The change was refused."])
+                }
+                manage.successions.append(succession)
+                manage.standalone += 1
+                keepSeal(sent)
+                return (200, ["ok": true])
+            }
         case ("POST", ["rosters"]):
             let scripted = lock.withLock { () -> (@Sendable () -> (Int, Any)?)? in
                 manage.rosterCalls.append(body ?? Data())
@@ -583,12 +613,20 @@ extension FamilyServer {
         return nil
     }
 
+    /* The family's new key as sealed to the phone's account, a holder who stays: what route 8 serves from now on. Under the lock. */
+    private func keepSeal(_ body: [String: Any]) {
+        guard var seal = (body["seals"] as? [[String: Any]])?.first(where: { ($0["holderUserId"] as? String)?.lowercased() == family.member.userId.lowercased() }) else { return }
+        seal["holderUserId"] = nil
+        seal["sealerUserId"] = family.member.userId.lowercased()
+        manage.keySeal = seal
+    }
+
     /*
      * A roster call applied as the server applies it: `stale` unless built at the head's revision,
      * `invalid` unless its roster follows the chain, then appended and the person let in. Under the lock.
      */
     func apply(_ body: [String: Any], userId: String) -> (Int, Any) {
-        guard (body["expectedRevision"] as? NSNumber)?.intValue == chain.count else {
+        guard (body["expectedRevision"] as? NSNumber)?.intValue == revision else {
             return (409, ["code": "stale", "message": "Another change to the family landed first."])
         }
         let succession = (body["succession"] as? [String: Any]).flatMap(Self.signed)
@@ -601,17 +639,18 @@ extension FamilyServer {
         guard pending.isEmpty else {
             return (409, ["code": "left-due", "message": "Someone left the family and must be marked left first.", "data": ["userIds": pending]])
         }
+        if manage.asksGrants {
+            let given = Set((body["grants"] as? [[String: Any]] ?? []).compactMap { ($0["granteeUserId"] as? String)?.lowercased() })
+            let owed = dueGrants.filter { !given.contains($0["userId"] ?? "") }
+            guard owed.isEmpty else { return (409, ["code": "grants-due", "message": "Grants are due.", "data": ["missing": owed]]) }
+            dueGrants = []
+        }
         dueMarkLeft = []
         chain += [next]
         let served = Dictionary((manage.people.values.map(\.person) + [manage.renewed ?? family.member]).map { ($0.userId.lowercased(), $0.keys.keyVersion) }, uniquingKeysWith: { a, _ in a })
         dueFoldIn.removeAll { id in accepted.roster().members.contains { $0.userId.lowercased() == id && $0.keyVersion == served[id] } }
         if let succession { manage.successions.append(succession) }
-        // The family's new key as sealed to the phone's account, a holder who stays: what route 8 serves from now on.
-        if var seal = (body["seals"] as? [[String: Any]])?.first(where: { ($0["holderUserId"] as? String)?.lowercased() == family.member.userId.lowercased() }) {
-            seal["holderUserId"] = nil
-            seal["sealerUserId"] = family.member.userId.lowercased()
-            manage.keySeal = seal
-        }
+        keepSeal(body)
         if manage.landsKeys {
             let rotations = (body["rotations"] as? [[String: Any]] ?? []) + [body["rotation"] as? [String: Any]].compactMap { $0 }
             for rotation in rotations { landKeys(rotation, grants: body["grants"] as? [[String: Any]] ?? []) }

@@ -17,6 +17,7 @@ import com.hushos.app.data.trust.trustGranter
 import com.hushos.core.IdentityKeys
 import com.hushos.app.data.vault.familyOf
 import com.hushos.app.data.vault.isFamilyWorkspace
+import com.hushos.app.data.vault.listedKeys
 import com.hushos.app.data.vault.familyTarget
 import com.hushos.app.data.vault.writableKey
 import com.hushos.app.data.vault.writing
@@ -455,7 +456,7 @@ internal fun Vault.familySharesDoc(workspaceId: String, rosters: () -> List<Stri
         override fun open(version: Int, envelope: String) = areaLedger.openDocument(ws, FAMILY_SHARES_KIND, version.toULong(), base64urlDecode(envelope))
         override fun check(document: String?, number: ULong?, mark: FamilySharesMark?) = areaLedger.familySharesCheck(ws, document, number, served, mark)
         override fun sign(current: String?, number: ULong?, entries: List<FamilyListEntry>, mark: FamilySharesMark?) =
-            areaLedger.familySharesSign(ws, current, number, served, entries, identityKeys(), mark)
+            areaLedger.familySharesSign(ws, current, number, served, entries, listedKeys(ws), mark)
         override fun seal(version: Int, document: String) =
             areaLedger.sealDocument(ws, FAMILY_SHARES_KIND, version.toULong(), document).let { base64urlEncode(it.envelope) to it.keyVersion.toLong() }
         override fun put(base: Int, envelope: String, keyVersion: Long) = api.putDocument(ws, FAMILY_SHARES_KIND, base, envelope, keyVersion)
@@ -484,7 +485,7 @@ internal fun Vault.repairFamilyList(workspaceId: String, document: String, versi
         val here = store.readWhole(user, ws)
         val owed = here.pending.mapNotNull(Grant::of)
         val repaired = areaLedger.familySharesRepair(ws, document, version.toULong(), rosters, here.mark, live.mapNotNull { it.second },
-            owed.map { FamilyListEntry("", it.nodeId, it.grantee) }, identityKeys()) ?: return null
+            owed.map { FamilyListEntry("", it.nodeId, it.grantee) }, listedKeys(ws)) ?: return null
         try {
             writing {
                 if (!familyTarget(ws)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
@@ -898,7 +899,7 @@ internal fun Vault.replaceUnreadableList(workspaceId: String, walk: WalkCarry): 
     val ws = workspaceId.lowercase()
     // Numbered over the newest list this device saw, not the one it judged the walk by.
     val over = areaLedger.familyCarry(ws, walk.document, walk.served?.version, walk.rosters, familyShares.read(api.session.userId, ws).mark)
-    val signed = areaLedger.familySharesReplace(ws, over, walk.served, identityKeys()) ?: return true
+    val signed = areaLedger.familySharesReplace(ws, over, walk.served, listedKeys(ws)) ?: return true
     val base = walk.served?.version ?: 0uL
     val sealed = areaLedger.sealDocument(ws, FAMILY_SHARES_KIND, base + 1uL, signed.document)
     api.putDocument(ws, FAMILY_SHARES_KIND, base.toInt(), base64urlEncode(sealed.envelope), sealed.keyVersion.toLong())

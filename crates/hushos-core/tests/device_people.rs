@@ -395,7 +395,11 @@ fn the_checks_answer_replaces_the_devices_word_whichever_way_it_goes() {
     assert_eq!(online(as_kept.clone()), GroupVerdict::BadSignature);
     let (next, link) = succeed(&sam);
     assert_eq!(next.served.signing_public_key, moved.served.signing_public_key);
-    let followed = GroupWriter { served: Some(served_keys(&next)), links: Some(vec![link]), ..as_kept };
+    let followed = GroupWriter {
+        served: Some(served_keys(&next)),
+        links: Some(vec![IdentityLink::Succession(link)]),
+        ..as_kept
+    };
     assert_eq!(online(followed), GroupVerdict::Verified);
 }
 

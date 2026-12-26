@@ -226,7 +226,7 @@ fn the_web_s_seal_from_before_the_sealer_s_identity_was_folded_in_opens_here_thr
     let ctx = key_seal_ctx_of(&folded["ctx"]);
     let history = SignerHistory {
         served: served_keys(&adult2),
-        links: folded["links"].as_array().unwrap().iter().map(link_of).collect(),
+        links: folded["links"].as_array().unwrap().iter().map(link_of).map(IdentityLink::from).collect(),
     };
     let open = |history: Option<SignerHistory>| {
         group_key_open(

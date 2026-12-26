@@ -1275,6 +1275,38 @@ extension OnFakeDrive {
         }
 
         /*
+         * This account upgraded, and the member list still names the keys it had: what it shares from a family folder, a share
+         * or a link, is recorded and listed with those, so every member reads it as theirs, and with the new ones once the list
+         * names them. Fails if it is signed with keys the list doesn't know: it would end with the next key change.
+         */
+        @Test func aShareMadeBeforeTheListNamesMyNewKeysIsSignedWithTheOldOnes() async throws {
+            let (m, grace) = try await Self.sharing()
+            defer { m.phone.done() }
+            let own = try m.server.replaceOwnKeys(upgrading: true)
+            let phone = try await m.family.phone(m.server, renewed: own)
+            defer { phone.done() }
+            func file() async throws -> Opened {
+                guard case .accepted = await phone.sync.sync(m.summary) else { throw FamilyFailure(message: "not accepted") }
+                return try #require(try await phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            }
+            func signedAt(_ wire: Any?) throws -> UInt64 {
+                try shareRecordParse(statement: try #require((wire as? [String: Any])?["statement"] as? String)).granterKeyVersion
+            }
+            func listed() async throws -> Int { try await phone.vault.checkList(m.family.workspaceId, read: try await phone.vault.readList(m.family.workspaceId)).count }
+            let before = m.family.member.keys.keyVersion
+            let shares = "/api/drive/nodes/\(m.family.fileId)/shares"
+            _ = try await phone.vault.share(try await file(), with: grace, role: "viewer")
+            _ = try await phone.vault.createLink(for: try await file(), password: nil, expiresAt: nil)
+            #expect(try signedAt(m.server.sent(shares).last?["record"]) == before)
+            #expect(try signedAt(m.server.lock.withLock { m.server.manage.linkPosts }.last?["record"]) == before)
+            #expect(try await listed() == 2)
+            #expect(try await FamilyManageTests.quickly { try await phone.sync.runDue(m.summary) }.changed)
+            _ = try await phone.vault.share(try await file(), with: grace, role: "editor")
+            #expect(try signedAt(m.server.sent(shares).last?["record"]) == own.keys.keyVersion)
+            #expect(try await listed() == 2, "the link made before is still theirs")
+        }
+
+        /*
          * A listed link whose secret only a former key of its file opens (sealed by a phone that held a swapped key), in the
          * file's key change: the file opens by itself, and the link goes on under its new key. Fails if the link is sent as one
          * that can't be sealed again before what the server kept of the file was read: it ends for good, and nobody is told.

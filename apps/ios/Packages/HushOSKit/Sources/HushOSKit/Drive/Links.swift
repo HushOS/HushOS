@@ -241,12 +241,11 @@ extension Vault {
     private func createFamilyLink(for item: Opened, password: String?, expiresAt: Date?, expectedVersionId: String?) async throws -> (link: LinkView, url: URL) {
         let workspaceId = item.node.workspaceId
         try await requireFamilySharing(workspaceId)
-        let keys = try await identityKeys()
         // All that can fail comes before the link is made: after it, only the list is left, and that is said as unlisted.
         let (link, record, url, grantee) = try await writing { () async throws -> (LinkView, SignedShareRecord, URL, String) in
             guard try await familyTarget(workspaceId) else { throw FamilyWriteError.notOpen }
             let made = try mint(.link, in: workspaceId)
-            let record = try areaLedger.familyShareRecord(workspaceId: workspaceId, nodeId: item.id, grantee: .link(linkId: made.id), role: .viewer, granter: keys)
+            let record = try areaLedger.familyShareRecord(workspaceId: workspaceId, nodeId: item.id, grantee: .link(linkId: made.id), role: .viewer, granter: try await listedKeys(workspaceId))
             let nodeKey = try await writableKey(of: item)
             let ctx = LinkContext(workspaceId: workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, linkId: made.id)
             let created = try linkCreate(ctx: ctx, nodeKey: nodeKey, password: password)

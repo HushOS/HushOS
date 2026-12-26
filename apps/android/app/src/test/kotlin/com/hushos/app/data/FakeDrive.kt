@@ -103,12 +103,6 @@ class FakeDrive : AutoCloseable {
     /* "Replace keys", on Grace's device or the account's own: new keys the old ones signed for, and the link between them. */
     fun replaceGraceKeys(): Person = synchronized(lock) { replaced(grace, graceKey).also { grace = it; owners[graceWorkspace] = it } }
     fun replaceMyKeys(): Person = synchronized(lock) { myEarlier.add(me.envelope); replaced(me, accountKey).also { me = it } }
-    /* This account upgraded to larger keys on another device. */
-    fun upgradeMyKeys(): Person = synchronized(lock) {
-        myEarlier.add(me.envelope)
-        val next = com.hushos.core.identityUpgradeV3(me.id, accountKey, me.envelope).identity
-        Person(me.id, next, com.hushos.core.identityOpenV3(me.id, accountKey, next)).also { me = it }
-    }
     private fun replaced(from: Person, root: ByteArray): Person {
         val next = com.hushos.core.identitySucceed(from.id, root, from.envelope)
         val (old, new) = from.keys to identityOpen(from.id, root, next.identity)
@@ -117,6 +111,19 @@ class FakeDrive : AutoCloseable {
             .put("newEncryptionPublicKey", new.encryptionPublicKey).put("newSigningPublicKey", new.signingPublicKey).put("newMlDsaPublicKey", new.mlDsaPublicKey)
             .put("newKemPublicKey", new.kemPublicKey).put("signature", next.signature).put("consent", next.consent))
         return Person(from.id, next.identity, new)
+    }
+
+    /* An upgrade to version 3 keys, on Grace's device or the account's own, with the link both identities signed. */
+    fun upgradeGraceKeys(): Person = synchronized(lock) { upgraded(grace, graceKey).also { grace = it; owners[graceWorkspace] = it } }
+    fun upgradeMyKeys(): Person = synchronized(lock) { myEarlier.add(me.envelope); upgraded(me, accountKey).also { me = it } }
+    private fun upgraded(from: Person, root: ByteArray): Person {
+        val next = com.hushos.core.identityUpgradeV3(from.id, root, from.envelope)
+        val link = next.link
+        memberLinks.getOrPut(from.id.lowercase()) { JSONArray() }.put(JSONObject().put("kind", "upgrade").put("oldKeyVersion", link.oldKeyVersion.toLong())
+            .put("newKeyVersion", link.newKeyVersion.toLong()).put("signingPublicKey", link.signingPublicKey).put("oldEncryptionPublicKey", link.oldEncryptionPublicKey)
+            .put("oldMlDsaPublicKey", link.oldMlDsaPublicKey).put("newEncryptionPublicKey", link.newEncryptionPublicKey)
+            .put("newMlDsaPublicKey", link.newMlDsaPublicKey).put("newKemPublicKey", link.newKemPublicKey).put("signature", link.signature))
+        return Person(from.id, next.identity, com.hushos.core.identityOpenV3(from.id, root, next.identity))
     }
 
     /* Grace starts her account over (docs/devices-design.md 3): new keys the old ones never signed. */

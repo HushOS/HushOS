@@ -293,6 +293,17 @@ See `docs/optional-verification.md` 3.4, 7.2.
 - Once something landed, the family is read again. For 30 seconds (`dueRest`) after a landing or a refusal, checks leave what the server still says is due. A previous key that can't be put again is that folder's alone: what landed before it is still told.
 - Tests: `FamilyDueTests`.
 
+## Members with version 3 keys
+
+Between an account's upgrade and the member list that names its new keys:
+
+- **What this account signs for the family** counts under the keys the list names, so it is signed with those (`AreaLedger.listed_key_version`, the web's `asListed`). Only an upgrade allows it, which keeps the Ed25519 key. Keys replaced on purpose sign nothing for the family before Continue.
+- **Every other change to the family puts the new keys on the list first** (`listNewKeys`), this account's own in the first call, five a call. A removal, a departure and Continue carry them on their own list. An invitation the core refuses to sign lists this account's own keys and is signed again.
+- Whoever is owed a folder's key goes on the list in the same call as this account: the server takes no member list while one is owed, and it can be sealed to the listed keys alone. Where only Continue takes their new keys in, no other change is kept (`keepsWaiting`): it says so, and a removal that has to take somebody's managing first ends with it (`RemovalWords.continueFirst`).
+- **Someone whose words were compared stays Verified** along the upgrade their own keys signed (`entry_before_upgrade`).
+
+Then the family's own key: with nothing else due and no folder's key change running, the phone of a manager listed with version 3 keys makes the ML-DSA-87 one in a call of its own (route 10, `larger_key_body`). Of two devices one lands; the other reads the family again and makes none.
+
 ## Remove from family
 
 `Families/FamilyRemoval.swift`, the web's `removal.ts` and Android's `FamilyRemoval.kt`. All of it, `FamilySync.removeMember`, is one turn of the family.
@@ -303,7 +314,7 @@ See `docs/optional-verification.md` 3.4, 7.2.
 4. `demoteFirst` takes `members` from them (`callFor(.take)`). What that leaves is written with the removal before it is signed (`demoted`), so a landing nobody heard is still the one confirmed.
 5. The pause (route 27), again before each walk and each look at the folders. `held` names whoever paused this manager only when route 3's `due.holds` names exactly one.
 6. A key change running in a folder is finished by `walkToFinish`: on a wait it walks again with `endUnvouched`, ending what the folder's list can't vouch for and leaving the list and its marks alone. A kept call rebuilt after `rotating` uses it too.
-7. Up to three rounds: whoever left is marked left (`finishDepartures`; in the removal itself, with nothing counted as seen, when `due.foldIn` names the person removed), `seeShares` runs under a fresh pause, and `removal_body` is signed with every live folder's new keys (`liveRotations`) and everyone else's new keys (`takingKeys`). `Looked.changed` goes round again; `Looked.unknown` (no answer from route 3, or the lists read past the pause, `while:`) keeps no mark and goes on, as on the web and Android. No answer about who left or has new keys (`others`) leaves the removal pending. One that leaves out `due.markLeft` or `due.foldIn`, which every manager is told, or doesn't read, is no answer (`GroupsAPI.managersDue`). So is a 200 without this account's identity (`Auth.identity`). A pause by the person being removed offers "Stop managing, then remove", except when a departure and new keys of theirs wait: marking somebody left needs the folders the pause covers.
+7. Up to three rounds: whoever left is marked left (`finishDepartures`; in the removal itself, with nothing counted as seen, when `due.foldIn` names the person removed), `seeShares` runs under a fresh pause, and `removal_body` is signed with every live folder's new keys (`liveRotations`) and everyone else's new keys (`takingKeys`). `Looked.changed` goes round again; `Looked.unknown` (no answer from route 3, or the lists read past the pause, `while:`) keeps no mark and goes on, as on the web and Android. No answer about who left or has new keys (`others`) leaves the removal pending. One that leaves out `due.markLeft`, `due.foldIn` or `due.grants`, which every manager is told, or doesn't read, is no answer (`GroupsAPI.managersDue`). So is a 200 without this account's identity (`Auth.identity`). A pause by the person being removed offers "Stop managing, then remove", except when a departure and new keys of theirs wait: marking somebody left needs the folders the pause covers.
 
 - **What stops with no answer, on a "not yet", or while a call of it is unresolved is `pending`**, which the sheet says, and goes on at the end of `resumeOutbox` (`continueRemovals`, whoever has new keys first) when the family's page is opened, once no call is kept. How it ended is kept to be said (`UnsaidEnd` kind `said`) before the removal is let go of.
 - **Any other failure is `failed` and lets go of the removal** (`removeKept`), so after "Try again" only a new press removes anyone. One going on by itself was said to be kept: a family it can't check (`unsure`) or a lost session leaves it for the next opening. `removalStopped` gives the sheet's words for a turn that threw.

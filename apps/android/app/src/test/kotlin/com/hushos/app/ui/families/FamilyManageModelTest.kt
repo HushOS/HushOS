@@ -169,6 +169,35 @@ class FamilyManageModelTest {
         assertEquals("said again after it was read", emptyList<String>(), host.read())
     }
 
+    /*
+     * The server refuses the family key's own change to the larger size: nothing is said, and the checks right after make no
+     * other. One after the rest tries again. Fails if every check makes another key and sends it.
+     */
+    @Test
+    fun aRefusedChangeOfTheFamilyKeyRests() {
+        family.mayaUpgraded()
+        val served = server.extraRoutes
+        val sent = java.util.concurrent.atomic.AtomicInteger()
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments.lastOrNull() == "key-successions") {
+                sent.incrementAndGet()
+                400 to JSONObject().put("code", "invalid").put("message", "The change was refused.")
+            } else served?.invoke(method, segments, query, body)
+        }
+        // The first takes Maya's new keys, and the key's own change comes right after it.
+        settled { model.refreshFamilies(force = true) }
+        ahead = 31_000L
+        settled { model.refreshFamilies(force = true) }
+        val tried = sent.get()
+        assertTrue("never made", tried > 0)
+        repeat(2) { settled { model.refreshFamilies(force = true) } }
+        assertEquals("made again right after", tried, sent.get())
+        ahead = 62_000L
+        settled { model.refreshFamilies(force = true) }
+        assertTrue("never tried again", sent.get() > tried)
+        assertEquals(emptyList<String>(), host.read())
+    }
+
     /* `work`, then everything it left running in the families' scope. */
     private fun settled(work: suspend () -> Unit) = runBlocking {
         work()

@@ -403,9 +403,7 @@ fn is_cameras(name: &str, mime: &str) -> bool {
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn photo_left_out(name: String, mime: Option<String>, said: PhotoDetails) -> bool {
     let dated = !matches!(said.taken, PhotoTaken::Unknown | PhotoTaken::None);
-    said.kind == PhotoKind::Picture
-        && !dated
-        && !is_cameras(&name, &mime.unwrap_or_default().to_lowercase())
+    said.kind == PhotoKind::Picture && !dated && !is_cameras(&name, &mime.unwrap_or_default().to_lowercase())
 }
 
 /// That, of everything one upload from Photos added; `None` where nothing was left out.
