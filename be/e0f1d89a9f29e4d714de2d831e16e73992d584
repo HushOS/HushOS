@@ -1,0 +1,47 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_968a3c204e8065 962
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_29465d53a57166 1598,1600-1602,1608
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Shared.kt
+  s_4677cab5ae2f49::t_626fdca7729053 178
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/BackupRun.kt
+  s_4677cab5ae2f49::t_01199d347f5c09 336,341,418
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoBackup.kt
+  s_4677cab5ae2f49::t_e88beda4b7f785 37,47-49,51,53-56,59-60,174-176,180,184-190,196,202-204,221-227,261
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoLibrary.kt
+  s_4677cab5ae2f49::t_72ec906a2258ba 24-25
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoList.kt
+  s_4677cab5ae2f49::t_b474014efc4cf8 190
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PickedFolder.kt
+  s_4677cab5ae2f49::t_08b84a8529f642 28,30,34,40-41,53-54,75,95,99-107
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Backup.kt
+  s_4677cab5ae2f49::t_4b400c8c72fdec 115-116,118
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/BackupUploads.kt
+  s_4677cab5ae2f49::t_13415ec5b5b93f 73
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoBackupTest.kt
+  s_4677cab5ae2f49::t_79abf1dba384fe 30,220-269
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/BackupTest.kt
+  s_4677cab5ae2f49::t_d51a626a0e2a60 405-406
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_8413d90b01328a 555-556,607-608
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoCarrier.swift
+  s_4677cab5ae2f49::t_09c7ba82be6f11 53-56,60,75-76,116-117,138,150,251,263-265,267-269,274,278-280
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/PhotoCarrierTests.swift
+  s_4677cab5ae2f49::t_beca79071f3bd8 5-16,29-32,34-35,37-38,152,155,165,167,169-170,172,177,181-182,254,256,269,272,309-346,375-376,379,382,391,393
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bee0f1d89a9f29e4d714de2d831e16e73992d584",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
