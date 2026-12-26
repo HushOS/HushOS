@@ -1141,6 +1141,14 @@ extension OnFakeDrive {
         // A press on what was shown before says nothing of the edit.
         try await here.vault.backUpAnyway(asked, to: here.place, key: here.key)
         #expect(try await here.run().standing(.mayBeThere) == ["2", "4"])
+        // A look that finds nothing it could be leaves a yes to these very bytes, and takes back one that was for others.
+        let four = try #require(here.mirror().photosAsked(at: place).keys.first { $0.photo.id == "4" })
+        try await here.vault.backUpAnyway([four], to: here.place, key: here.key)
+        let list = try await PhotoList.open(for: here.vault, key: here.key), source = here.gallery.source
+        _ = try list.mayBeThere([], clear: [four], at: place, of: source)
+        #expect(try list.mayBeThere([four], clear: [], at: place, of: source) == [four.photo])
+        _ = try list.mayBeThere([], clear: [AskedPhoto(photo: four.photo, print: "edited since")], at: place, of: source)
+        #expect(try list.mayBeThere([four], clear: [], at: place, of: source).isEmpty)
     }
 
     /*
