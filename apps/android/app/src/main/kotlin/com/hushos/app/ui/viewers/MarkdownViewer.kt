@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -86,11 +87,18 @@ import kotlinx.coroutines.withContext
  */
 data class Reading(val uri: Uri, val file: Leaving, val workspace: String? = null, val older: Boolean = false,
     /* An earlier version: its file and its record, as this copy was made. What it carries is the versions' on screen to say (DriveState.versions). */
-    val marked: Pair<Opened, VersionListView>? = null) {
+    val marked: Pair<Opened, VersionListView>? = null,
+    /* `waiting`: a newer text is on its way, and this one isn't shown any more. `again`: it was read by itself, without a tap. */
+    val waiting: Boolean = false, val again: Boolean = false) {
     val name: String get() = file.name
     val mime: String? get() = file.mime
     val node: String? get() = file.id
 }
+
+private fun bytesOf(context: android.content.Context, uri: Uri): ByteArray? = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+
+/* A copy's text as the reader draws it: none for an empty file, null where the copy can't be read. */
+internal fun markdownOf(context: android.content.Context, uri: Uri): List<MdBlock>? = bytesOf(context, uri)?.let { MarkdownDocument.parse(it.decodeToString()) }
 
 /*
  * A file read from a copy already here: text, code or a table (Reader) as the viewer shows them, one that turns out not
@@ -100,18 +108,20 @@ data class Reading(val uri: Uri, val file: Leaving, val workspace: String? = nul
  * be selected; Open in another app hands the file on as before. iOS's MarkdownView draws the same.
  */
 @Composable
-fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Unit, updateOwed: Boolean = false, verdict: @Composable () -> Unit = {}) {
+fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Unit, unreadable: () -> Unit, edit: (() -> Unit)? = null, updateOwed: Boolean = false, verdict: @Composable () -> Unit = {}) {
     val alpine = Alpine.colors
     val context = LocalContext.current
     var blocks by remember(reading.uri) { mutableStateOf<List<MdBlock>?>(null) }
     var read by remember(reading.uri) { mutableStateOf<Reader.Shown?>(null) }
     LaunchedEffect(reading.uri) {
         // Read and parsed off the main thread: a long file shouldn't hold up the bar.
-        fun bytes() = runCatching { context.contentResolver.openInputStream(reading.uri)?.use { it.readBytes() } }.getOrNull()
-        if (MarkdownDocument.handles(reading.name, reading.mime)) blocks = withContext(Dispatchers.IO) { MarkdownDocument.parse(bytes()?.decodeToString().orEmpty()) }
+        if (MarkdownDocument.handles(reading.name, reading.mime)) {
+            blocks = withContext(Dispatchers.IO) { markdownOf(context, reading.uri) }
+            if (blocks == null) unreadable()
+        }
         else {
-            read = withContext(Dispatchers.IO) { bytes()?.let { Reader.read(reading.name, reading.mime, it) } }
-            if (read == null) openElsewhere()
+            read = withContext(Dispatchers.IO) { bytesOf(context, reading.uri)?.let { Reader.read(reading.name, reading.mime, it) } }
+            if (read == null) unreadable()
         }
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -119,12 +129,13 @@ fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Uni
             containerColor = alpine.ground,
             topBar = {
                 DestinationBar(reading.name, onBack = close) {
-                    IconButton(onClick = openElsewhere) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, com.hushos.app.ui.drive.OPEN_ELSEWHERE) }
+                    if (edit != null) IconButton(onClick = edit) { Icon(Icons.Outlined.Edit, EditorWords.EDIT) }
+                    if (!reading.waiting) IconButton(onClick = openElsewhere) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, com.hushos.app.ui.drive.OPEN_ELSEWHERE) }
                 }
             },
         ) { padding ->
-            val shown = blocks
-            read?.let { Column(Modifier.fillMaxSize().padding(padding)) { verdict(); Box(Modifier.weight(1f)) { ReaderShown(it) } } } ?: if (shown == null) {
+            val shown = blocks.takeUnless { reading.waiting }
+            read?.takeUnless { reading.waiting }?.let { Column(Modifier.fillMaxSize().padding(padding)) { verdict(); Box(Modifier.weight(1f)) { ReaderShown(it) } } } ?: if (shown == null) {
                 Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
                     CircularProgressIndicator(color = alpine.primary, modifier = Modifier.padding(top = 48.dp))
                 }
