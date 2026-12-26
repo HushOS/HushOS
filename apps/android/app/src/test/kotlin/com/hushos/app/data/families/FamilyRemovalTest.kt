@@ -475,7 +475,7 @@ class FamilyRemovalTest {
         assertThrows(FamilyFailure::class.java) { phone.sync.runDue(summary) }
         assertTrue(family.keySuccessions.isEmpty())
         family.samsRowUnread = false
-        assertNull(phone.sync.listNewKeys(summary, listOf(listOf(mayaId))))
+        assertNull(phone.sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
         assertTrue(phone.sync.largerKeyDue(view(phone)))
         // Not while a folder's key change is running.
         val running = com.hushos.app.data.families.SpaceRotation("run", family.rootId, 100uL)
@@ -587,8 +587,11 @@ class FamilyRemovalTest {
         family.mayaUpgraded()
         val phone = family.phone()
         graceIsOwed()
-        assertThrows(com.hushos.core.CoreException::class.java) { phone.sync.invite(summary, "ada@example.org", true) }
-        assertTrue(bodies("rosters").isEmpty() && kept(phone).isEmpty())
+        // The second time as well, where it is known by then.
+        repeat(2) {
+            assertThrows(com.hushos.core.CoreException::class.java) { phone.sync.invite(summary, "ada@example.org", true) }
+            assertTrue(bodies("rosters").isEmpty() && kept(phone).isEmpty())
+        }
         assertEquals(setOf(graceId), phone.sync.accountsChanged(summary.id))
     }
 
@@ -603,7 +606,7 @@ class FamilyRemovalTest {
         family.mayaUpgraded()
         val phone = family.phone()
         graceIsOwed()
-        phone.sync.removeMember(summary, samId, "Sam", view(phone).members.single { it.userId.equals(samId, ignoreCase = true) })
+        phone.sync.removeMember(summary, samId, "Sam", view(phone).members.single { it.userId.equals(samId, ignoreCase = true) }, demoteFirst = true)
         val listed = roster(bodies("rosters").first()).members.associate { it.userId to it.keyVersion }
         assertEquals(server.me.keys.keyVersion to server.grace.keys.keyVersion, listed[mayaId] to listed[graceId])
         assertTrue("nothing went on", family.rotatingCalls.size > 1)
@@ -636,7 +639,7 @@ class FamilyRemovalTest {
         phone()
         family.mayaUpgraded()
         val phone = family.phone()
-        assertNull(phone.sync.listNewKeys(summary, listOf(listOf(mayaId))))
+        assertNull(phone.sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
         val sent = bodies("rosters").size
         val back = familyRead { (status, json) -> status to JSONObject(json.toString()).apply { getJSONObject("head").remove("groupKeyVersion") } }
         assertTrue(phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.EVERYONE) != PolicyEnd.Landed)
@@ -656,7 +659,7 @@ class FamilyRemovalTest {
         phone()
         family.mayaUpgraded()
         val phone = family.phone()
-        assertNull(phone.sync.listNewKeys(summary, listOf(listOf(mayaId))))
+        assertNull(phone.sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
         val served = server.extraRoutes
         server.extraRoutes = { method, segments, query, body ->
             if (method == "GET" && segments.last() == "key-seal") server.failSettingsReads = true
@@ -692,7 +695,7 @@ class FamilyRemovalTest {
         val phone = phone()
         assertEquals(1, phone.vault.identities(strict = true).size)
         family.mayaUpgraded()
-        assertNull(family.phone().sync.listNewKeys(summary, listOf(listOf(mayaId))))
+        assertNull(family.phone().sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
         val lists = bodies("rosters").size
         phone.sync.invite(summary, "ada@example.org", true)
         assertEquals(1, family.invites.size)
@@ -708,7 +711,7 @@ class FamilyRemovalTest {
         phone()
         family.mayaUpgraded()
         val first = family.phone()
-        assertNull(first.sync.listNewKeys(summary, listOf(listOf(mayaId))))
+        assertNull(first.sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
         val made = largerKey(first)
         val phone = family.phone()
         val served = server.extraRoutes
@@ -741,7 +744,7 @@ class FamilyRemovalTest {
         phone()
         family.mayaUpgraded()
         val phone = family.phone()
-        assertNull(phone.sync.listNewKeys(summary, listOf(listOf(mayaId))))
+        assertNull(phone.sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
         val other = family.phone()
         val made = largerKey(other)
         family.callBodies.clear()
@@ -786,7 +789,7 @@ class FamilyRemovalTest {
     fun theFamilyKeysOwnChangeWaitsWithoutAWord() {
         phone()
         family.mayaUpgraded()
-        assertNull(family.phone().sync.listNewKeys(summary, listOf(listOf(mayaId))))
+        assertNull(family.phone().sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
         val phone = family.phone()
         val seal = family.keySeal
         family.keySeal = null
@@ -802,10 +805,10 @@ class FamilyRemovalTest {
     fun aSealThatDoesntOpenWaitsWithoutAWord() {
         phone()
         family.mayaUpgraded()
-        assertNull(family.phone().sync.listNewKeys(summary, listOf(listOf(mayaId))))
+        assertNull(family.phone().sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
         val phone = family.phone()
         val seal = family.keySeal!!
-        family.keySeal = JSONObject(seal.toString()).put("envelope", base64urlEncode(com.hushos.core.randomBytes(base64urlDecode(seal.getString("envelope")).size.toUInt())))
+        family.keySeal = JSONObject(seal.toString()).put("envelope", base64urlEncode(ByteArray(base64urlDecode(seal.getString("envelope")).size)))
         assertEquals(DueDone(), phone.sync.runDue(summary))
         family.keySeal = seal
         assertTrue(phone.sync.runDue(summary).largerKey)
@@ -820,7 +823,7 @@ class FamilyRemovalTest {
         phone()
         family.mayaUpgraded()
         val phone = family.phone()
-        assertNull(phone.sync.listNewKeys(summary, listOf(listOf(mayaId))))
+        assertNull(phone.sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
         val served = server.extraRoutes
         server.extraRoutes = { method, segments, query, body ->
             if (method == "POST" && segments.lastOrNull() == "key-successions") 400 to JSONObject().put("code", "invalid").put("message", "The change was refused.")

@@ -261,7 +261,7 @@ extension FamilySync {
      * from the keys the member list names; the same call has the family's key for the managers among them. One that didn't
      * land ends them. What the due work stops at, else nil. `check` hears each call before it is kept.
      */
-    func takeNewKeys(_ summary: GroupSummary, _ calls: [[String]], _ done: inout DueDone, check: ((StagedCall) throws -> Void)? = nil) async throws -> DueDone? {
+    func takeNewKeys(_ summary: GroupSummary, _ calls: [NewKeys], _ done: inout DueDone, check: ((StagedCall) throws -> Void)? = nil) async throws -> DueDone? {
         for some in calls {
             switch try await takeNewKeys(summary, of: some, check: check) {
             case .landed: done.changed = true
@@ -281,11 +281,16 @@ extension FamilySync {
     /* What one call taking new keys came to; `unlinked`: no signed link leads to somebody's; `waiting`: a change is kept unanswered. */
     private enum TakenKeys { case landed, unlinked, unchanged, waiting, wiped, overtaken, refused(String) }
 
-    private func takeNewKeys(_ summary: GroupSummary, of some: [String], check: ((StagedCall) throws -> Void)? = nil) async throws -> TakenKeys {
+    private func takeNewKeys(_ summary: GroupSummary, of some: NewKeys, check: ((StagedCall) throws -> Void)? = nil) async throws -> TakenKeys {
         let groupId = summary.id
         var unlinked = false
         let staged = try await stageOver(summary, listsKeys: true, check: check) { view, revision, identities in
-            let call = try await self.newKeysCall(groupId, view, revision, identities, some: some, left: [])
+            var call = try await self.newKeysCall(groupId, view, revision, identities, some: some.people, left: [])
+            // Made without somebody owed a folder's key, whom no link leads to, it could never land: asked for alone, they are named.
+            if case .staged(let made) = call {
+                let without = some.owed.subtracting(Self.grantees(made.body))
+                if !without.isEmpty { call = try await self.newKeysCall(groupId, view, revision, identities, some: without.sorted(), left: []) }
+            }
             if case .needsCheck(let people) = call {
                 self.keepForContinue(groupId, view, people)
                 unlinked = true
@@ -310,7 +315,7 @@ extension FamilySync {
         }
     }
 
-    /* `again`: the list there is by now, or whose keys can go on it, is another one than the calls were made for. */
+    /* `again`: the list there is by now is another one than the calls were made for. */
     enum ListingStop { case waiting, wiped, again }
 
     /*
@@ -319,12 +324,10 @@ extension FamilySync {
      * reaches stays as they are, and a refused call leaves the change to fail or go through over the list there is; one kept
      * unanswered holds it, and one another change got ahead of is worked out anew.
      */
-    func listNewKeys(_ summary: GroupSummary, _ calls: [[String]]) async throws -> ListingStop? {
+    func listNewKeys(_ summary: GroupSummary, _ calls: [NewKeys]) async throws -> ListingStop? {
         for some in calls {
             switch try await takeNewKeys(summary, of: some) {
-            case .landed, .unchanged: continue
-            // Without those no link leads to, whom the next look leaves out.
-            case .unlinked: return .again
+            case .landed, .unlinked, .unchanged: continue
             case .waiting: return .waiting
             case .wiped: return .wiped
             // A leaving the call met, finished in its place, may be the one kept.
@@ -357,11 +360,24 @@ extension FamilySync {
      * a folder's key is owed to somebody whose new keys can't be taken here (Continue, or a removal, comes first): the server
      * would take none of them.
      */
-    func newKeysCalls(_ groupId: String, _ due: GroupDetail.Due, only: Set<String>? = nil) -> [[String]] {
+    func newKeysCalls(_ groupId: String, _ due: GroupDetail.Due, only: Set<String>? = nil) -> [NewKeys] {
         let taken = newKeysDue(groupId, due)
         let owed = Set((due.grants ?? []).map { $0.userId.lowercased() })
         guard owed.intersection(Self.changedKeys(due)).isSubset(of: taken) else { return [] }
         return Self.newKeysCalls(taken.filter { only?.contains($0) ?? true || owed.contains($0) }, owed: owed, me: userId.lowercased())
+            .map { NewKeys(people: $0, owed: owed.intersection($0)) }
+    }
+
+    /* One call's: whose new keys it takes, and whoever of them is owed a folder's key, which it has to bring. */
+    struct NewKeys: Sendable {
+        let people: [String]
+        var owed: Set<String> = []
+    }
+
+    /* Whom a call's body has a folder's key for. */
+    private static func grantees(_ body: String) -> [String] {
+        let sent = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
+        return (sent?["grants"] as? [[String: Any]] ?? []).compactMap { ($0["granteeUserId"] as? String)?.lowercased() }
     }
 
     /*

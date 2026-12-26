@@ -290,7 +290,7 @@ extension OnFakeDrive {
             #expect(m.server.lock.withLock { m.server.manage.keySuccessions }.isEmpty)
             m.server.lock.withLock { m.server.creatorRow = nil }
             #expect(await phone.sync.hasDue(try await Self.view(m, on: phone), try await phone.sync.members(m.family.groupId)))
-            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [[own.userId.lowercased()]]) } == nil)
+            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [.init(people: [own.userId.lowercased()])]) } == nil)
             // Not while a folder's key change is running.
             var running = try await Self.view(m, on: phone)
             #expect(try await phone.sync.largerKeyDue(running))
@@ -405,11 +405,37 @@ extension OnFakeDrive {
                 m.server.manage.asksGrants = true
                 m.server.dueGrants = [["workspaceId": m.family.workspaceId, "userId": grace.userId.lowercased()]]
             }
-            await #expect(throws: (any Error).self) {
-                try await FamilyManageTests.quickly { try await phone.sync.invite(m.summary, email: "ada@example.com", manages: true) }
+            // The second time as well, where it is known by then.
+            for _ in 0 ..< 2 {
+                await #expect(throws: (any Error).self) {
+                    try await FamilyManageTests.quickly { try await phone.sync.invite(m.summary, email: "ada@example.com", manages: true) }
+                }
+                #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
             }
-            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
             #expect(await phone.sync.accountsChanged(m.family.groupId) == [grace.userId.lowercased()])
+        }
+
+        /*
+         * The same again, where this account removes the creator: its keys go on the list with Grace's before their managing is
+         * taken. Fails if the removal waits for ever behind a list that can't land.
+         */
+        @Test func whoeverIsOwedAKeyGoesOnTheListWithTheOneWhoRemoves() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            let grace = try m.server.replaceKeys(of: FamilyManageTests.graceEmail, upgrading: true)
+            let (own, phone) = try await Self.upgraded(m)
+            defer { phone.done() }
+            m.server.lock.withLock {
+                m.server.manage.rosterCalls = []
+                m.server.manage.asksGrants = true
+                m.server.dueGrants = [["workspaceId": m.family.workspaceId, "userId": grace.userId.lowercased()]]
+            }
+            let creator = try #require(try await Self.view(m, on: phone).members.first { $0.userId.lowercased() == m.family.creator.userId.lowercased() })
+            _ = try await FamilyManageTests.quickly { try await phone.sync.removeMember(m.summary, creator, first: "Sam", demoteFirst: true) }
+            #expect(try Self.lists(m, own.userId).first?.version == own.keys.keyVersion)
+            #expect(try Self.lists(m, grace.userId).first?.version == grace.keys.keyVersion)
+            #expect(m.server.lock.withLock { m.server.dueGrants }.isEmpty, "that list never landed")
         }
 
         /*
@@ -439,7 +465,7 @@ extension OnFakeDrive {
             defer { m.phone.done() }
             let (own, phone) = try await Self.upgraded(m)
             defer { phone.done() }
-            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [[own.userId.lowercased()]]) } == nil)
+            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [.init(people: [own.userId.lowercased()])]) } == nil)
             m.server.lock.withLock {
                 m.server.manage.rosterCalls = []
                 m.server.detailRow = { detail in
@@ -463,7 +489,7 @@ extension OnFakeDrive {
             defer { m.phone.done() }
             let (own, phone) = try await Self.upgraded(m)
             defer { phone.done() }
-            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [[own.userId.lowercased()]]) } == nil)
+            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [.init(people: [own.userId.lowercased()])]) } == nil)
             let server = m.server
             server.lock.withLock {
                 server.manage.beforeAnswer = { method, path in
@@ -487,7 +513,7 @@ extension OnFakeDrive {
             defer { m.phone.done() }
             let (own, phone) = try await Self.upgraded(m)
             defer { phone.done() }
-            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [[own.userId.lowercased()]]) } == nil)
+            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [.init(people: [own.userId.lowercased()])]) } == nil)
             m.server.lock.withLock { m.server.manage.successionAnswer = (400, ["code": "invalid", "message": "The change was refused."]) }
             #expect(try await Self.due(m, on: phone) == FamilySync.DueDone(refused: true))
             let view = try await Self.view(m, on: phone)
@@ -523,7 +549,7 @@ extension OnFakeDrive {
             _ = try await m.phone.vault.allIdentities()
             let (own, other) = try await Self.upgraded(m)
             defer { other.done() }
-            #expect(try await FamilyManageTests.quickly { try await other.sync.listNewKeys(m.summary, [[own.userId.lowercased()]]) } == nil)
+            #expect(try await FamilyManageTests.quickly { try await other.sync.listNewKeys(m.summary, [.init(people: [own.userId.lowercased()])]) } == nil)
             m.server.lock.withLock { m.server.manage.rosterCalls = [] }
             try await FamilyManageTests.quickly { try await m.phone.sync.invite(m.summary, email: "ada@example.com", manages: true) }
             #expect(m.server.lock.withLock { m.server.manage.invites.count } == 1)
@@ -567,7 +593,7 @@ extension OnFakeDrive {
             let (own, first) = try await Self.upgraded(m)
             defer { first.done() }
             let group = m.family.groupId
-            #expect(try await FamilyManageTests.quickly { try await first.sync.listNewKeys(m.summary, [[own.userId.lowercased()]]) } == nil)
+            #expect(try await FamilyManageTests.quickly { try await first.sync.listNewKeys(m.summary, [.init(people: [own.userId.lowercased()])]) } == nil)
             let made = try await Self.largerKey(m, on: first)
             let phone = try await m.family.phone(m.server, renewed: own)
             defer { phone.done() }
@@ -615,7 +641,7 @@ extension OnFakeDrive {
             let (own, phone) = try await Self.upgraded(m)
             defer { phone.done() }
             let group = m.family.groupId
-            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [[own.userId.lowercased()]]) } == nil)
+            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [.init(people: [own.userId.lowercased()])]) } == nil)
             let other = try await m.family.phone(m.server, renewed: own)
             defer { other.done() }
             let made = try await Self.largerKey(m, on: other)
