@@ -1,0 +1,21 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/PhotoValue.kt
+  s_00910605f6aaac::t_944d6a5c078c96 319,322,326,331-332
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_00910605f6aaac::t_2781538a80fc45 2997,3903-3905,3914,3923
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d9facdaa952101cfde14eb470baad06131b990c8",
+  "prompts": {},
+  "sessions": {
+    "s_00910605f6aaac": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afb6-995b-7c13-8179-089e15c8610c",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
