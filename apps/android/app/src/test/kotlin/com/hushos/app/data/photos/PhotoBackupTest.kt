@@ -161,8 +161,14 @@ class PhotoBackupTest {
         assertEquals("not of a folder that isn't asked about", listOf("3"), list.found(target, listOf("src"))!!.asked.map { it.photo.id })
         // The phone has another picture in its place, which can't go: not what others deleted.
         sent("1", lost = PhotoLoss.LOST_THERE)
-        watch().run { listed(all); told(mapOf(PhotoRef("1") to BackupStands.TOO_LARGE)) }
-        assertNull(list.found(target, listOf("src"))!!.seen.lost[PhotoLoss.LOST_THERE])
+        watch().run { listed(all); told(mapOf(PhotoRef("1") to BackupStands.TOO_LARGE, PhotoRef("2") to BackupStands.TOO_LARGE)) }
+        assertEquals(emptyMap<PhotoLoss, Int>(), list.found(target, listOf("src"))!!.seen.lost)
+        // What they are is known by the words for it, over all the folders.
+        val clip = PickedPhoto(PhotoRef("7"), "7.mp4", "video/mp4", 10, 1)
+        BackupWatch(list, target, "clips").run { listed(listOf(clip, photo("8"))); told(mapOf(clip.photo to BackupStands.TOO_LARGE, PhotoRef("8") to BackupStands.NO_ROOM)) }
+        list.found(target, listOf("src", "clips"))!!.seen.let {
+            assertEquals(3 to mapOf(BackupStands.TOO_LARGE to 1), it.of(BackupStands.TOO_LARGE) to it.videos)
+        }
         assertEquals("one no run has got to", false, list.found(target, listOf("src", "other"))!!.seen.whole)
         assertNull("none at all", list.found(target, listOf("other")))
     }

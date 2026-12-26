@@ -61,6 +61,9 @@ public struct BackupSeen: Codable, Equatable, Sendable {
     public var mayBeThere = 0
     public var tooLarge = 0
     public var noRoom = 0
+    /* How many of each are videos; a Live Photo is a photo. */
+    public var videosTooLarge = 0
+    public var videosNoRoom = 0
     /* Live Photos whose video says where they were taken, or can't be asked. */
     public var placeInVideo = 0
     public var placeUnread = 0
@@ -168,6 +171,7 @@ final class BackupWatch: Sendable {
         let stands: BackupStands
         let size: UInt64
         let looked: Bool
+        let video: Bool
     }
     private struct Now {
         var all: [PhotoRef: Its] = [:]
@@ -186,6 +190,10 @@ final class BackupWatch: Sendable {
         }
         private mutating func count(_ its: Its, _ by: Int) {
             seen.count(its.stands, by)
+            if its.video {
+                if its.stands == .tooLarge { seen.videosTooLarge += by }
+                if its.stands == .noRoom { seen.videosNoRoom += by }
+            }
             if its.stands == .waits || its.stands == .compares { seen.size = by > 0 ? seen.size + its.size : seen.size - its.size }
             if !its.looked { unlooked += by }
         }
@@ -209,7 +217,7 @@ final class BackupWatch: Sendable {
             for photo in now.all.keys where !here.contains(photo) { now.put(photo, nil) }
             for one in photos {
                 let was = now.all[one.photo]
-                now.put(one.photo, Its(stands: was?.stands ?? stood(one), size: one.size ?? 0, looked: was?.looked == true))
+                now.put(one.photo, Its(stands: was?.stands ?? stood(one), size: one.size ?? 0, looked: was?.looked == true, video: one.isVideo))
             }
             now.files = Set(photos.flatMap(\.files))
             now.listed = true
@@ -220,7 +228,7 @@ final class BackupWatch: Sendable {
         now.withLock { now in
             for (photo, stands) in some {
                 if stands == nil { now.files = now.files.filter { $0.id != photo.id } }
-                now.put(photo, stands.map { Its(stands: $0, size: now.all[photo]?.size ?? 0, looked: true) })
+                now.put(photo, stands.map { Its(stands: $0, size: now.all[photo]?.size ?? 0, looked: true, video: now.all[photo]?.video == true) })
             }
             keep(&now, nil)
         }

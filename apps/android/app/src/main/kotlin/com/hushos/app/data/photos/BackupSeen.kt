@@ -1,5 +1,6 @@
 package com.hushos.app.data.photos
 
+import com.hushos.app.data.drive.ItemKind
 import com.hushos.core.BackupHold
 import com.hushos.core.BackupStop
 import com.hushos.core.PhotoLoss
@@ -28,17 +29,18 @@ sealed interface BackupSays {
  * said while none goes on, and after the app was closed. Only numbers: no name and no photo. `size`: of those that wait.
  * `end`: null while a run goes on, and of one that was cut off. `lost`: of those that were there, how many the phone still has and
  * HushOS no longer as they were sent, and `unsound` those of them no run found missing yet. `whole`: every photo was looked at;
- * before that the others only stand where the phone's list has them, and nothing is called backed up.
+ * before that the others only stand where the phone's list has them, and nothing is called backed up. `videos`: how many of the
+ * too large ones, and of those the phone has no room for, are videos.
  */
 data class BackupSeen(val counts: Map<BackupStands, Int>, val size: Long, val last: Long?, val end: BackupEnd?, val lost: Map<PhotoLoss, Int> = emptyMap(),
-                      val unsound: Int = lost.values.sum(), val whole: Boolean = true) {
+                      val unsound: Int = lost.values.sum(), val whole: Boolean = true, val videos: Map<BackupStands, Int> = emptyMap()) {
     val photos get() = counts.values.sum()
     fun of(where: BackupStands) = counts[where] ?: 0
     /* Sent as soon as it can be. Every other one that isn't there has a reason of its own. */
     private val waiting get() = of(BackupStands.WAITS) + of(BackupStands.COMPARES)
     /* A run got to its end, and what it found stands until another finds something else. */
     internal val settled get() = end == BackupEnd.THROUGH && whole
-    internal fun nothingNew(since: BackupSeen) = waiting == 0 && lost == since.lost && counts - BackupStands.IN_HUSHOS == since.counts - BackupStands.IN_HUSHOS
+    internal fun nothingNew(since: BackupSeen) = waiting == 0 && lost == since.lost && videos == since.videos && counts - BackupStands.IN_HUSHOS == since.counts - BackupStands.IN_HUSHOS
 
     /* `allLost`: with those the phone has no more (`PhotoList.lost`). */
     fun says(allLost: Int = 0): BackupSays {
@@ -69,10 +71,12 @@ data class BackupSeen(val counts: Map<BackupStands, Int>, val size: Long, val la
         BackupStands.entries.associateWith { of(it) + other.of(it) }.filterValues { it > 0 }, size + other.size,
         listOfNotNull(last, other.last).maxOrNull(), null,
         (lost.keys + other.lost.keys).associateWith { (lost[it] ?: 0) + (other.lost[it] ?: 0) }, unsound + other.unsound, whole && other.whole,
+        (videos.keys + other.videos.keys).associateWith { (videos[it] ?: 0) + (other.videos[it] ?: 0) },
     )
 
     fun record(): String = JSONObject().put("counts", JSONObject(counts.mapKeys { it.key.name })).put("size", size).put("last", last).put("end", end?.name)
-        .put("lost", JSONObject(lost.mapKeys { it.key.name })).put("unsound", unsound).put("whole", whole).toString()
+        .put("lost", JSONObject(lost.mapKeys { it.key.name })).put("unsound", unsound).put("whole", whole)
+        .put("videos", JSONObject(videos.mapKeys { it.key.name })).toString()
 
     companion object {
         /* No run has looked there yet. */
@@ -90,9 +94,9 @@ data class BackupSeen(val counts: Map<BackupStands, Int>, val size: Long, val la
         fun from(record: String): BackupSeen? = runCatching {
             val its = JSONObject(record)
             fun numbers(name: String) = its.getJSONObject(name).let { all -> all.keys().asSequence().associateWith(all::getInt) }
-            val counts = numbers("counts").mapKeys { BackupStands.valueOf(it.key) }
-            BackupSeen(counts, its.getLong("size"), if (its.has("last")) its.getLong("last") else null, if (its.has("end")) BackupEnd.valueOf(its.getString("end")) else null,
-                numbers("lost").mapKeys { PhotoLoss.valueOf(it.key) }, its.getInt("unsound"), its.getBoolean("whole"))
+            fun stands(name: String) = numbers(name).mapKeys { BackupStands.valueOf(it.key) }
+            BackupSeen(stands("counts"), its.getLong("size"), if (its.has("last")) its.getLong("last") else null, if (its.has("end")) BackupEnd.valueOf(its.getString("end")) else null,
+                numbers("lost").mapKeys { PhotoLoss.valueOf(it.key) }, its.getInt("unsound"), its.getBoolean("whole"), stands("videos"))
         }.getOrNull()
 
         /* Null where nothing is backed up to that folder any more. */
@@ -139,9 +143,10 @@ data class BackupFound(val seen: BackupSeen, val asked: List<AskedPhoto>, val lo
  */
 internal class BackupWatch(private val list: PhotoList, private val place: PhotoTarget, private val source: String) {
     /* `looked`: by this run. */
-    private class Its(val stands: BackupStands, val size: Long, val looked: Boolean)
+    private class Its(val stands: BackupStands, val size: Long, val looked: Boolean, val video: Boolean)
     private val all = HashMap<PhotoRef, Its>()
     private val counts = HashMap<BackupStands, Int>()
+    private val videos = HashMap<BackupStands, Int>()
     private var size = 0L
     private var unlooked = 0
     private var listed = false
@@ -151,13 +156,13 @@ internal class BackupWatch(private val list: PhotoList, private val place: Photo
         val stood = list.stood(place)
         val here = photos.mapTo(HashSet()) { it.photo }
         all.keys.filter { it !in here }.forEach { put(it, null) }
-        for (one in photos) all[one.photo].let { was -> put(one.photo, Its(was?.stands ?: stood[one.photo] ?: BackupStands.WAITS, one.size ?: 0, was?.looked == true)) }
+        for (one in photos) all[one.photo].let { was -> put(one.photo, Its(was?.stands ?: stood[one.photo] ?: BackupStands.WAITS, one.size ?: 0, was?.looked == true, ItemKind.file(one.name, one.mime) == ItemKind.VIDEO)) }
         listed = true
         keep(null)
     }
 
     fun told(some: Map<PhotoRef, BackupStands?>) {
-        for ((photo, stands) in some) put(photo, stands?.let { Its(it, all[photo]?.size ?: 0, looked = true) })
+        for ((photo, stands) in some) put(photo, stands?.let { Its(it, all[photo]?.size ?: 0, looked = true, all[photo]?.video == true) })
         keep(null)
     }
 
@@ -169,6 +174,7 @@ internal class BackupWatch(private val list: PhotoList, private val place: Photo
     }
     private fun count(its: Its, by: Int) {
         counts.merge(its.stands, by, Int::plus)
+        if (its.video && its.stands in listOf(BackupStands.TOO_LARGE, BackupStands.NO_ROOM)) videos.merge(its.stands, by, Int::plus)
         if (its.stands == BackupStands.WAITS || its.stands == BackupStands.COMPARES) size += by * its.size
         if (!its.looked) unlooked += by
     }
@@ -186,7 +192,7 @@ internal class BackupWatch(private val list: PhotoList, private val place: Photo
                 }
             }
             BackupSeen(counts.filterValues { it > 0 }, size, list.lastLanded(place), end, lost.values.groupingBy { it }.eachCount(),
-                lost.keys.count { all.getValue(it).stands == BackupStands.IN_HUSHOS }, end == BackupEnd.THROUGH || unlooked == 0)
+                lost.keys.count { all.getValue(it).stands == BackupStands.IN_HUSHOS }, end == BackupEnd.THROUGH || unlooked == 0, videos.filterValues { it > 0 })
         }
         if (was.settled && now.nothingNew(was) && end in GOES_ON) return
         list.keepSeen(place, source, now)

@@ -100,15 +100,19 @@ class BackupSeenTest {
     /* Fails if photos wait and the card gives no reason, gives one a button that does nothing for it, or takes an unanswered question for trouble. */
     @Test
     fun eachReasonHasItsWordsAndOnlyOneAButton() {
-        fun card(vararg counts: Pair<BackupStands, Int>, asked: Int = 0, lost: Pair<Int, Int> = 0 to 0, large: BackupLarge? = null, end: BackupEnd = BackupEnd.THROUGH): BackupCard {
+        fun card(vararg counts: Pair<BackupStands, Int>, asked: Int = 0, videos: Map<BackupStands, Int> = emptyMap(), lost: Pair<Int, Int> = 0 to 0, large: BackupLarge? = null, end: BackupEnd = BackupEnd.THROUGH): BackupCard {
             fun of(photos: Int) = if (photos == 0) emptyMap() else mapOf(PhotoLoss.LOST_THERE to photos)
-            val found = BackupFound(seen(end, *counts).copy(lost = of(lost.first), unsound = lost.first), List(asked) { AskedPhoto(PhotoRef("$it"), "") }, of(lost.second), large)
+            val found = BackupFound(seen(end, *counts).copy(lost = of(lost.first), unsound = lost.first, videos = videos), List(asked) { AskedPhoto(PhotoRef("$it"), "") }, of(lost.second), large)
             return BackupWords.card(backupStatus(found, "Summer") { "Last photo today" }!!)
         }
-        val card = card(IN_HUSHOS to 3, MAY_BE_THERE to 2, NO_ROOM to 1, asked = 2)
+        val card = card(IN_HUSHOS to 3, MAY_BE_THERE to 2, NO_ROOM to 1, asked = 2, videos = mapOf(NO_ROOM to 1))
         assertEquals("3 of 6 backed up", card.title)
         assertEquals(listOf("2 photos may already be in HushOS, in files that can’t be opened here." to BackupWait.MAYBE,
             "1 video is waiting: this phone doesn’t have enough free space to get it ready." to null), card.reasons.map { it.words to it.anyway })
+        assertEquals(listOf("3 items are waiting: this phone doesn’t have enough free space to get them ready.", "2 photos are too large for this server."),
+            card(IN_HUSHOS to 3, NO_ROOM to 3, TOO_LARGE to 2, videos = mapOf(NO_ROOM to 1)).reasons.map { it.words })
+        assertEquals(listOf("1 photo is waiting: this phone doesn’t have enough free space to get it ready.", "2 videos are too large for this server."),
+            card(IN_HUSHOS to 3, NO_ROOM to 1, TOO_LARGE to 2, videos = mapOf(TOO_LARGE to 2)).reasons.map { it.words })
         assertEquals(listOf("1 photo couldn’t be sent. HushOS will try again."), card(IN_HUSHOS to 3, WAITS to 1).reasons.map { it.words })
         assertEquals("Last photo today · 3 photos and videos", card(IN_HUSHOS to 3).line)
         val gone = card(IN_HUSHOS to 5, lost = 2 to 3)

@@ -17,8 +17,8 @@ import java.text.NumberFormat
 sealed interface BackupStatus {
     /* Nothing is outstanding: said only then. */
     data class Done(val last: String?, val photos: Int) : BackupStatus
-    /* It ended, and some photos aren't in HushOS (`waits`), or no longer are. */
-    data class Partly(val done: Int, val photos: Int, val lost: List<BackupLoss>, val waits: Map<BackupWait, Int> = emptyMap()) : BackupStatus
+    /* It ended, and some photos aren't in HushOS (`waits`; `videos`: how many of them are), or no longer are. */
+    data class Partly(val done: Int, val photos: Int, val lost: List<BackupLoss>, val waits: Map<BackupWait, Int> = emptyMap(), val videos: Map<BackupWait, Int> = emptyMap()) : BackupStatus
     /* `reopened`: the last run was cut off and has just begun again, `last` being the day of the one before. */
     data class Sending(val done: Int, val photos: Int, val reopened: String? = null, val wasClosed: Boolean = false, val large: BackupLarge? = null) : BackupStatus
     /* The older photos on this phone are compared with HushOS; nothing of them is sent meanwhile. */
@@ -38,7 +38,7 @@ sealed interface BackupStatus {
 
 /*
  * Why some photos aren't sent while all the others are there. The iPhone has two more, of Live Photos.
- * MAYBE: a file there that doesn't open on this phone may be the very photo. ROOM: a video the phone has too little free to
+ * MAYBE: a file there that doesn't open on this phone may be the very photo. ROOM: one the phone has too little free to
  * get ready. TOO_LARGE: for this server. AGAIN: it couldn't be read or sent, and the next run tries once more.
  */
 enum class BackupWait(val anyway: Boolean = false) { MAYBE(anyway = true), ROOM, TOO_LARGE, AGAIN }
@@ -57,7 +57,7 @@ fun backupStatus(found: BackupFound, folder: String, day: (Long) -> String): Bac
         is BackupSays.Full -> BackupStatus.Full(says.photos)
         is BackupSays.Partly -> BackupStatus.Partly(says.done, says.photos, losses(found, folder), mapOf(
             BackupWait.MAYBE to asked.size, BackupWait.ROOM to seen.of(BackupStands.NO_ROOM), BackupWait.TOO_LARGE to seen.of(BackupStands.TOO_LARGE), BackupWait.AGAIN to seen.of(BackupStands.WAITS),
-        ).filterValues { it > 0 })
+        ).filterValues { it > 0 }, mapOf(BackupWait.ROOM to (seen.videos[BackupStands.NO_ROOM] ?: 0), BackupWait.TOO_LARGE to (seen.videos[BackupStands.TOO_LARGE] ?: 0)))
         is BackupSays.Stuck -> when (says.why) {
             BackupEnd.UNCHECKED -> BackupMatter.Unchecked
             BackupEnd.TRASH -> BackupMatter.InTrash
@@ -173,7 +173,7 @@ object BackupWords {
         is BackupStatus.Partly -> BackupCard(
             // Only photos that may be there already: nothing went wrong with them.
             if (status.lost.isEmpty() && status.waits.keys == setOf(BackupWait.MAYBE)) BackupMark.WAITING else BackupMark.PROBLEM, "${count(status.done)} of ${count(status.photos)} backed up",
-            reasons = status.lost.map { BackupReason(loss(it)) } + status.waits.map { (why, photos) -> BackupReason(waits(why, photos), why.takeIf { it.anyway }) },
+            reasons = status.lost.map { BackupReason(loss(it)) } + status.waits.map { (why, photos) -> BackupReason(waits(why, photos, status.videos[why] ?: 0), why.takeIf { it.anyway }) },
         )
         is BackupStatus.Sending -> BackupCard(BackupMark.SENDING, "Backing up", listOfNotNull(
             // None counted yet.
@@ -220,15 +220,21 @@ object BackupWords {
         is BackupLoss.Unreadable -> "HushOS can’t open ${if (loss.photos == 1) "1 backed-up photo" else "${count(loss.photos)} backed-up photos"}. ${still(loss.photos, loss.onPhone)}"
     }
 
-    private fun waits(why: BackupWait, photos: Int) = when (why) {
+    private fun waits(why: BackupWait, photos: Int, videos: Int) = when (why) {
         BackupWait.MAYBE ->
             if (photos == 1) "1 photo may already be in HushOS, in a file that can’t be opened here."
             else "${count(photos)} photos may already be in HushOS, in files that can’t be opened here."
         BackupWait.ROOM ->
-            if (photos == 1) "1 video is waiting: this phone doesn’t have enough free space to get it ready."
-            else "${count(photos)} videos are waiting: this phone doesn’t have enough free space to get them ready."
-        BackupWait.TOO_LARGE -> if (photos == 1) "1 video is too large for this server." else "${count(photos)} videos are too large for this server."
+            if (photos == 1) "${kind(1, videos)} is waiting: this phone doesn’t have enough free space to get it ready."
+            else "${kind(photos, videos)} are waiting: this phone doesn’t have enough free space to get them ready."
+        BackupWait.TOO_LARGE -> "${kind(photos, videos)} ${if (photos == 1) "is" else "are"} too large for this server."
         BackupWait.AGAIN -> if (photos == 1) "1 photo couldn’t be sent. HushOS will try again." else "${count(photos)} photos couldn’t be sent. HushOS will try again."
+    }
+
+    /* What they are, where the reason fits either. A Live Photo is a photo. */
+    private fun kind(all: Int, videos: Int): String {
+        val one = when (videos) { 0 -> "photo"; all -> "video"; else -> "item" }
+        return if (all == 1) "1 $one" else "${count(all)} ${one}s"
     }
 
     /* "1 video, 1.2 of 5 GB". */

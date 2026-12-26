@@ -1202,11 +1202,17 @@ extension OnFakeDrive {
         // One that is gone from the phone by the time it is read isn't said to be on it, nor is what an edit took the place of.
         for now in [nil, .tooLarge] as [BackupStands?] {
             one = watch()
-            one.listed([photo("3", live: true)])
-            #expect(try seen().lostThere == 1)
-            one.told([PhotoRef(id: "3"): now])
-            #expect(try seen().lostThere == 0)
+            one.listed([photo("2"), photo("3", live: true)])
+            #expect(try seen().lostThere == 1 && seen().unreadable == 1)
+            one.told([PhotoRef(id: "2"): now, PhotoRef(id: "3"): now])
+            #expect(try seen().lostThere == 0 && seen().unreadable == 0)
         }
+        // What they are is known by the words for it: a Live Photo is a photo.
+        let clips = ["7", "8"].map { PickedPhoto(photo: PhotoRef(id: $0), name: "\($0).mov", mime: "video/quicktime", size: 5, modified: nil) }
+        one = watch()
+        one.listed(clips + [photo("9"), photo("3", live: true)])
+        one.told([PhotoRef(id: "7"): .tooLarge, PhotoRef(id: "3"): .tooLarge, PhotoRef(id: "8"): .noRoom, PhotoRef(id: "9"): .noRoom])
+        #expect(try seen().tooLarge == 2 && seen().videosTooLarge == 1 && seen().noRoom == 2 && seen().videosNoRoom == 1)
         // Of a Live Photo that is a plain one by now, only the picture counts.
         try sent("3")
         watch().listed([photo("3")])

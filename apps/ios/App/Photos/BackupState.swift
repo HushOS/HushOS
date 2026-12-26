@@ -9,8 +9,8 @@ import HushOSKit
 enum BackupStatus {
     /* Nothing is outstanding: said only then. */
     case done(last: String?, photos: Int)
-    /* It ended, and some photos aren't in HushOS (`waits`), or no longer are. */
-    case partly(done: Int, photos: Int, lost: [BackupLoss], waits: [(why: BackupWait, photos: Int)] = [])
+    /* It ended, and some photos aren't in HushOS (`waits`; `videos`: how many of them are), or no longer are. */
+    case partly(done: Int, photos: Int, lost: [BackupLoss], waits: [(why: BackupWait, photos: Int, videos: Int)] = [])
     /* `reopened`: the last run was cut off and has just begun again, that being the day of the one before. */
     case sending(done: Int, photos: Int, reopened: String? = nil, wasClosed: Bool = false, large: BackupLarge? = nil)
     /* The older photos on this phone are compared with HushOS; nothing of them is sent meanwhile. */
@@ -34,7 +34,7 @@ enum BackupWait {
     case maybe
     /* A Live Photo whose video says where it was taken while its picture doesn't, or can't be asked. */
     case placeInVideo, placeUnread
-    /* A video or a Live Photo the phone has too little free to get ready. */
+    /* One the phone has too little free to get ready. */
     case room
     /* For this server. */
     case tooLarge
@@ -58,8 +58,11 @@ extension BackupStatus {
         case .held(let hold, let photos, let size): self = .held(hold, photos: photos, size: formatBytes(Int64(clamping: size)), large: found.large)
         case .full(let photos): self = .full(photos: photos)
         case .partly(let done, let photos):
-            let waits: [(why: BackupWait, photos: Int)] = [(.maybe, found.mayBeThere), (.placeInVideo, found.placeInVideo.count), (.placeUnread, found.placeUnread.count),
-                                                           (.room, found.seen.noRoom), (.tooLarge, found.seen.tooLarge), (.again, found.seen.waits)]
+            let seen = found.seen
+            let waits: [(why: BackupWait, photos: Int, videos: Int)] = [
+                (.maybe, found.mayBeThere, 0), (.placeInVideo, found.placeInVideo.count, 0), (.placeUnread, found.placeUnread.count, 0),
+                (.room, seen.noRoom, seen.videosNoRoom), (.tooLarge, seen.tooLarge, seen.videosTooLarge), (.again, seen.waits, 0),
+            ]
             self = .partly(done: done, photos: photos, lost: Self.losses(found, folder), waits: waits.filter { $0.photos > 0 })
         case .stuck(let why):
             let matter: BackupMatter? = switch why {
@@ -79,12 +82,13 @@ extension BackupStatus {
 
     /* Those somebody deleted or changed, and those whose files are lost or damaged; of each the ones this phone still has first. */
     private static func losses(_ found: BackupFound, _ folder: String) -> [BackupLoss] {
-        let there = found.lost[.lostThere] ?? 0, all = found.lost.values.reduce(0, +), seen = found.seen
-        return [
+        let there = found.lost[.lostThere] ?? 0, broken = found.lost.values.reduce(0, +) - there, seen = found.seen
+        let all: [(photos: Int, loss: BackupLoss)] = [
             (seen.lostThere, .removed(photos: seen.lostThere, folder: folder, onPhone: true)), (seen.unreadable, .unreadable(photos: seen.unreadable, onPhone: true)),
             (there - seen.lostThere, .removed(photos: there - seen.lostThere, folder: folder, onPhone: false)),
-            (all - there - seen.unreadable, .unreadable(photos: all - there - seen.unreadable, onPhone: false)),
-        ].filter { $0.0 > 0 }.map(\.1)
+            (broken - seen.unreadable, .unreadable(photos: broken - seen.unreadable, onPhone: false)),
+        ]
+        return all.filter { $0.photos > 0 }.map(\.loss)
     }
 }
 
@@ -242,7 +246,7 @@ enum BackupWords {
         case .partly(let done, let photos, let lost, let waits):
             // Only photos that may be there already: nothing went wrong with them.
             BackupCard(mark: lost.isEmpty && !waits.isEmpty && waits.allSatisfy { $0.why == .maybe } ? .waiting : .problem, title: "\(done.formatted()) of \(photos.formatted()) backed up",
-                       reasons: lost.map { BackupReason(words: loss($0)) } + waits.map { BackupReason(words: words($0.why, $0.photos), anyway: $0.why.anyway ? $0.why : nil) })
+                       reasons: lost.map { BackupReason(words: loss($0)) } + waits.map { BackupReason(words: words($0.why, $0.photos, $0.videos), anyway: $0.why.anyway ? $0.why : nil) })
         case .sending(let done, let photos, let reopened, let wasClosed, let large):
             BackupCard(mark: .sending, title: "Backing up", // None counted yet.
                        line: lines([photos == 0 ? nil : "\(done.formatted()) of \(photos.formatted()) · \(reopened.map { "last backed up \($0)" } ?? "newest first")",
@@ -291,7 +295,7 @@ enum BackupWords {
         }
     }
 
-    private static func words(_ why: BackupWait, _ photos: Int) -> String {
+    private static func words(_ why: BackupWait, _ photos: Int, _ videos: Int) -> String {
         let one = photos == 1, many = photos.formatted()
         return switch why {
         case .maybe: one ? "1 photo may already be in HushOS, in a file that can’t be opened here." : "\(many) photos may already be in HushOS, in files that can’t be opened here."
@@ -302,11 +306,17 @@ enum BackupWords {
             one ? "1 Live Photo is waiting: HushOS can’t tell whether its video says where it was taken."
                 : "\(many) Live Photos are waiting: HushOS can’t tell whether their videos say where they were taken."
         case .room:
-            one ? "1 video is waiting: this iPhone doesn’t have enough free space to get it ready."
-                : "\(many) videos are waiting: this iPhone doesn’t have enough free space to get them ready."
-        case .tooLarge: one ? "1 video is too large for this server." : "\(many) videos are too large for this server."
+            one ? "\(kind(1, videos)) is waiting: this iPhone doesn’t have enough free space to get it ready."
+                : "\(kind(photos, videos)) are waiting: this iPhone doesn’t have enough free space to get them ready."
+        case .tooLarge: "\(kind(photos, videos)) \(one ? "is" : "are") too large for this server."
         case .again: one ? "1 photo couldn’t be sent. HushOS will try again." : "\(many) photos couldn’t be sent. HushOS will try again."
         }
+    }
+
+    /* What they are, where the reason fits either. A Live Photo is a photo. */
+    private static func kind(_ all: Int, _ videos: Int) -> String {
+        let one = videos == 0 ? "photo" : videos == all ? "video" : "item"
+        return all == 1 ? "1 \(one)" : "\(all.formatted()) \(one)s"
     }
 
     /* "1 video, 1.2 of 5 GB". */

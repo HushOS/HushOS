@@ -473,7 +473,7 @@ public actor BackupRun {
 
     /* A video that may be too large to be copied before it is sent, by what the library says of it. A picture is copied whatever its size, and so is a Live Photo's video, which is a few seconds long. */
     private static func mayBeLarge(_ photo: PickedPhoto) -> Bool {
-        ItemKind.file(name: photo.name, mime: photo.mime) == .video && photo.video == nil && photo.size.map(backupIsLarge) != false
+        photo.isVideo && photo.video == nil && photo.size.map(backupIsLarge) != false
     }
     private static func isLarge(_ one: Going) -> Bool { mayBeLarge(one.photo) && backupIsLarge(size: one.size) }
 

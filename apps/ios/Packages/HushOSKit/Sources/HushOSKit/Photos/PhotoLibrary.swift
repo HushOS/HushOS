@@ -66,6 +66,8 @@ public struct PickedPhoto: Sendable {
     public init(photo: PhotoRef, name: String, mime: String?, size: UInt64?, modified: Date?, video: PickedVideo? = nil) {
         (self.photo, self.name, self.mime, self.size, self.modified, self.video) = (photo, name, mime, size, modified, video)
     }
+    /* A Live Photo is a photo. */
+    var isVideo: Bool { ItemKind.file(name: name, mime: mime) == .video }
     /* Its files: one, or both halves of a Live Photo, the picture first. */
     var files: [PhotoRef] {
         if case .beside = video { [photo, PhotoRef(id: photo.id, role: PhotoRef.video)] } else { [photo] }
