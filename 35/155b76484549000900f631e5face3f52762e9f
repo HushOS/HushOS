@@ -1,0 +1,33 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_85c8e732676d81 475-477,507
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_fb4b81043ebb45 294-296
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_de9aa4ede18b56 4985-4986,4992-5040,6015,6360-6361,6366-6367,6379,6384-6385,6390,6393,6427-6429,7321,7324-7325,7332,7367
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_3f47646d4458ed 201-211
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/MarkdownViewer.kt
+  s_4677cab5ae2f49::t_b3498331f9b7e5 31,90-92,98-102,111,118-121,123-124,132-133,137-138
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_77639dc743e12b 1761-1774
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/SharedTextEditTest.kt
+  s_4677cab5ae2f49::t_8e88f9ec8457fd 17,22,24,26,34,222-414
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_573a57de5b6dd5 15,2362,2380-2382,2396-2398,2403,2433-2437,2439,2466-2468,2470-2472,2474,2476-2477,2480-2482,2485-2486,2490-2503,2505,2512-2517,2519-2520,2524-2550,2559,2566-2567,2570
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "35155b76484549000900f631e5face3f52762e9f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
