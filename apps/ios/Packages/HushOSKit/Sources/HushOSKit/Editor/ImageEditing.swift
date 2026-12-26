@@ -744,12 +744,13 @@ public enum ImageSave {
     /*
      * A file's history as Replace and delete reads and deletes it: the versions listing, and one earlier version
      * deleted while the version named (`whileCurrent`) is still the current one (the server refuses with 409 `stale`
-     * in the deletion's own transaction otherwise).
+     * in the deletion's own transaction otherwise). No list where the server doesn't tell of every version: nothing is
+     * deleted by such a one, and nothing said to be.
      */
     public struct History: Sendable {
-        public let versions: @Sendable () async throws -> [VersionListView]
+        public let versions: @Sendable () async throws -> [VersionListView]?
         public let discard: @Sendable (_ version: VersionListView, _ whileCurrent: String) async throws -> Void
-        public init(versions: @escaping @Sendable () async throws -> [VersionListView],
+        public init(versions: @escaping @Sendable () async throws -> [VersionListView]?,
                     discard: @escaping @Sendable (_ version: VersionListView, _ whileCurrent: String) async throws -> Void) {
             self.versions = versions
             self.discard = discard
@@ -757,7 +758,7 @@ public enum ImageSave {
 
         /* Through the vault, as the Versions screen deletes: its family guard checked before every request. */
         public static func vault(_ vault: Vault, file: Opened) -> History {
-            History(versions: { try await vault.versions(of: file.ref) },
+            History(versions: { try await vault.versionsNow(of: file.ref) },
                     discard: { version, current in try await vault.discardVersion(version, of: file, whileCurrent: current) })
         }
     }

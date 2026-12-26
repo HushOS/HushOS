@@ -75,6 +75,7 @@ struct RotationWorkNode: Decodable, Sendable {
     }
     let node: NodeView
     let depth: Int
+    /* The versions whose records get the item's new key. */
     let versions: [Version]
     let shares: [Share]
     let links: [Link]
@@ -87,19 +88,26 @@ struct RotationWorkNode: Decodable, Sendable {
         var metadataRekey: RekeyView? = nil
     }
     var nameBefore: NameBefore? = nil
+    /* A file's past keys, in a change that carries them, and the earlier versions the server can't say the key of (`PastWork`). */
+    var past: PastWork? = nil
+    var unnamed: [Version] = []
     /*
      * Its name or a version is marked as one nothing opened: no key is tried on those (kept-cases.md, rule 9), and they go along
      * as they are where the item's key opens.
      */
     var marked: Bool { node.metadataUnopened == true || versions.contains { $0.unopened == true } }
 
-    private enum Keys: String, CodingKey { case depth, versions, shares, links, nameBefore }
+    private enum Keys: String, CodingKey { case depth, versions, shares, links, nameBefore, history }
 
     init(from decoder: Decoder) throws {
         node = try NodeView(from: decoder)
         let extras = try decoder.container(keyedBy: Keys.self)
         depth = try extras.decodeIfPresent(Int.self, forKey: .depth) ?? 0
-        versions = try extras.decodeIfPresent([Version].self, forKey: .versions) ?? []
+        past = try extras.decodeIfPresent(PastWork.self, forKey: .history)
+        let leftAsTheyAre = Set(past?.unnamed.map { $0.lowercased() } ?? [])
+        let all = try extras.decodeIfPresent([Version].self, forKey: .versions) ?? []
+        versions = all.filter { !leftAsTheyAre.contains($0.id.lowercased()) }
+        unnamed = all.filter { leftAsTheyAre.contains($0.id.lowercased()) }
         shares = try extras.decodeIfPresent([Share].self, forKey: .shares) ?? []
         links = try extras.decodeIfPresent([Link].self, forKey: .links) ?? []
         nameBefore = try extras.decodeIfPresent(NameBefore.self, forKey: .nameBefore)
@@ -420,13 +428,13 @@ extension DriveAPI {
     }
 
     func rotationWork(workspaceId: String, nodeId: String, after: String?) async throws -> RotationWork {
-        var query = [URLQueryItem(name: "workspaceId", value: workspaceId)]
+        var query = [URLQueryItem(name: "workspaceId", value: workspaceId), knowsPastKeys]
         if let after { query.append(URLQueryItem(name: "after", value: after)) }
         return try await performPublic(try requestPublic("/nodes/\(nodeId)/rotation/work", query: query), as: RotationWork.self)
     }
 
     func rotateNodes(workspaceId: String, nodeId: String, nodes: [[String: Any]]) async throws -> [RotationResults.Result] {
-        try await performPublic(try mutationPublic("/nodes/\(nodeId)/rotation/nodes", body: ["workspaceId": workspaceId, "nodes": nodes]), as: RotationResults.self).results
+        try await performPublic(try mutationPublic("/nodes/\(nodeId)/rotation/nodes", query: [knowsPastKeys], body: ["workspaceId": workspaceId, "nodes": nodes]), as: RotationResults.self).results
     }
 }
 
@@ -820,6 +828,8 @@ extension Vault {
                 let reads = node.keyEpoch < target
                 let looked = look.parts(of: node)
                 let fresh = try randomBytes(length: 32)
+                // The kept keys it was tried with.
+                var tried: [KeptKeys] = looked.map { [$0.keys] } ?? []
                 func opened(with kept: [KeptKeys]) -> OpenedWork? {
                     if let opened = OpenedWork(entry, workspaceId: ws, under: wrappedUnder, to: fresh, metadata: reads, parts: looked?.parts, kept: kept) { return opened }
                     // Under an earlier label than its folder's present key, that key is tried too: what an Android phone up to 1.15.1
@@ -841,6 +851,7 @@ extension Vault {
                     if look.failed(node) { continue }
                     guard let kept = spares.around(node) else { continue }
                     opens = opened(with: kept)
+                    tried = kept
                 }
                 guard let opens else { continue }
                 var wire: [String: Any] = ["id": node.id, "changeSeq": node.changeSeq ?? 0, "parentKeyEpoch": newParentEpoch]
@@ -972,6 +983,17 @@ extension Vault {
                     ])
                 }
                 if waits { continue }
+                // A past key, or the key of an earlier version, that isn't found with what is here: as a link's secret.
+                if let past = entry.past {
+                    let own = OwnPast(workspaceId: ws, userId: session.userId, target: target, trusted: trusted, walker: try await signingIdentity())
+                    var ring = own.ring(of: entry, past, old: opens.key, fresh: fresh, kept: tried)
+                    if !(ring.map { pastKeysWhole(ring: $0) } ?? false) {
+                        guard let kept = spares.of(node) else { continue }
+                        ring = own.ring(of: entry, past, old: opens.key, fresh: fresh, kept: tried + kept)
+                    }
+                    guard let ring else { continue }
+                    rotated["ring"] = ring.wire
+                }
                 wire["keyEnvelope"] = base64urlEncode(bytes: envelope)
                 if opens.hold { rotated["hold"] = true }
                 if let before = opens.before { rotated["prevKeyEnvelope"] = base64urlEncode(bytes: before) }

@@ -460,11 +460,15 @@ object PushNotifications {
      */
     private fun sender(context: Context, event: PushEvent, session: Shared.Session): String? {
         if (event.kind != PushEventKind.SHARED) return null
+        // Read over the lock screen, also once it locks: nobody is named while App lock is on.
+        if (com.hushos.app.data.account.AppLock.isOn(context)) return null
         val userId = event.granterUserId ?: return null
         return runCatching {
             val vault = Vault.fromShared(context)?.takeIf { it.api.session == session } ?: return null
             vault.loadSettings().contacts.values.firstOrNull { it.userId.equals(userId, ignoreCase = true) }
                 ?.takeIf { it.trustedVia == null && it.verified }?.name?.takeIf { it.isNotBlank() }
+                // Turned on while they were read.
+                ?.takeUnless { com.hushos.app.data.account.AppLock.isOn(context) }
         }.getOrNull()
     }
 }

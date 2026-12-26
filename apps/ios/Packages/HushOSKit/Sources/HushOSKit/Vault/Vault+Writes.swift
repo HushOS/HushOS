@@ -181,17 +181,22 @@ extension Vault {
 
     /*
      * The row `ref` names as the server has it now, wherever it went, after a `stale`: from the change feed of its drive, this
-     * account's own or a family's; in a share, its folder listed again. Nil when it isn't here any more.
+     * account's own or a family's; in a share, the shares, which bring its top's key, then the folder of what is
+     * below one, where that is here. Nil when it isn't here any more.
      */
-    private func readAgain(_ ref: NodeRef) async throws -> Opened? {
+    func readAgain(_ ref: NodeRef) async throws -> Opened? {
         if isFamilyWorkspace(ref.workspaceId) {
             try await outsideWriteTurn { await familyJudge?.recheck(ref.workspaceId) }
             _ = try await pullArea(ref.workspaceId.lowercased())
         } else if ref.workspaceId.lowercased() == workspace?.workspaceId.lowercased(), feedHasTree, mirror != nil {
             catalogueCaughtUp = false
             try await catchUpBeforeWriting()
-        } else if let folder = trustedRow(ref)?.node.parentId {
-            try await lookAgain(folder, in: ref.workspaceId)
+        } else {
+            let own = ref.workspaceId.lowercased() == workspace?.workspaceId.lowercased()
+            if !own { _ = try await outsideWriteTurn { try await mountShares() } }
+            if let folder = trustedRow(ref)?.node.parentId, own || (!sharedItself(ref) && trustedRow(NodeRef(workspaceId: ref.workspaceId, nodeId: folder)) != nil) {
+                try await lookAgain(folder, in: ref.workspaceId)
+            }
         }
         return trustedRow(ref)
     }
@@ -208,7 +213,7 @@ extension Vault {
     }
 
     /* The key this very row's envelope opens to; nil where that can't be told here. In a family folder, the ledger's, while it is this row's. */
-    private func rowKey(_ node: NodeView) -> Data? {
+    func rowKey(_ node: NodeView) -> Data? {
         if isFamilyWorkspace(node.workspaceId) {
             guard let served = try? node.servedKey(), areaLedger.holdsKeyOf(workspaceId: node.workspaceId, node: served) else { return nil }
             return areaLedger.nodeKey(workspaceId: node.workspaceId, nodeId: node.id)?.key
@@ -614,7 +619,7 @@ extension Vault {
                          "keyEnvelope": base64urlEncode(bytes: keyEnvelope), "metadataEnvelope": base64urlEncode(bytes: metadataEnvelope),
                          "metadataSignature": metadataSignature],
                 "versionId": versionId, "versionIdSeed": madeVersion.seed,
-                "contentKeyEnvelope": base64urlEncode(bytes: contentKeyEnvelope),
+                "contentKeyEnvelope": base64urlEncode(bytes: contentKeyEnvelope), "keyId": base64urlEncode(bytes: try historyKeyId(key: key)),
                 "versionSignature": versionSignature,
             ])
             progress(done + 1)
@@ -866,10 +871,7 @@ extension Vault {
         }
     }
 
-    /*
-     * An earlier version made current again. Nothing is sealed or signed: the version keeps its own
-     * record, and the node its key. A family folder takes it only while this device may write there.
-     */
+    /* An earlier version made the current one again, as a new one on top (`restored`, Versions.swift). A family folder takes it only while this device may write there. */
     public func restoreVersion(_ version: VersionListView, of nodeId: String) async throws -> Opened {
         return try await restoreVersion(version, of: try await resolve(nodeId).ref)
     }
@@ -877,12 +879,7 @@ extension Vault {
     /* As `rename(_ ref:)`: exactly the file `ref` names, never the own drive's of the same id. */
     public func restoreVersion(_ version: VersionListView, of ref: NodeRef) async throws -> Opened {
         return try await writing {
-            let item = try await exactRow(ref)
-            _ = try await familyTarget(item.node.workspaceId)
-            guard let key = nodeKey(of: item) else { throw notOpened() }
-            try await sendingIntoFamily(item.node.workspaceId)
-            let node = try await api.restoreVersion(version.id, workspaceId: item.node.workspaceId)
-            return try adopt(node, nodeKey: key, metadata: item.metadata, in: item.node.workspaceId)
+            try await restored(version, of: try await exactRow(ref))
         }
     }
 
@@ -1224,7 +1221,8 @@ extension Vault {
         try await sendingIntoFamily(workspace.workspaceId)
         var body: [String: Any] = [
             "node": nodeInput, "versionId": versionId, "versionIdSeed": madeVersion.seed, "objectId": objectId, "objectIdSeed": madeObject.seed,
-            "contentKeyEnvelope": base64urlEncode(bytes: version.envelope), "versionSignature": versionSignature,
+            "contentKeyEnvelope": base64urlEncode(bytes: version.envelope), "keyId": base64urlEncode(bytes: try historyKeyId(key: nodeKey)),
+            "versionSignature": versionSignature,
             "contentNonce": base64urlEncode(bytes: contentNonce),
             "contentSuite": Int(suite), "chunkCount": Int(layout.chunkCount), "ciphertextSize": String(layout.ciphertextSize),
         ]
@@ -1818,8 +1816,11 @@ extension Vault {
                                     thumbnailBytes: UInt32(thumbnail?.count ?? 0), signing: (.own, .own), waited: waited, drive: drive)
         do {
             // Sealed to disk under the upload's own content key, with the parts' addresses.
-            let urls = try await sealParts(of: fileURL, fingerprint: photo.fingerprint, as: begun.content, chunks: (begun.chunkCount, begun.chunkBytes),
-                                           thumbnail: thumbnail, into: directory, uploadId: begun.uploadId, urls: begun.urls.mapValues(\.url))
+            // It has all it needs by now, so the app locking meanwhile doesn't stop it.
+            let urls = try await SessionCalls.$outlasts.withValue(true) {
+                try await sealParts(of: fileURL, fingerprint: photo.fingerprint, as: begun.content, chunks: (begun.chunkCount, begun.chunkBytes),
+                                    thumbnail: thumbnail, into: directory, uploadId: begun.uploadId, urls: begun.urls.mapValues(\.url))
+            }
             return SealedUpload(
                 uploadId: begun.uploadId, workspaceId: begun.workspaceId, nodeId: begun.nodeId, parentId: begun.parentId,
                 partCount: Int(begun.chunkCount), replacing: begun.replacing,
@@ -1857,6 +1858,18 @@ extension Vault {
                 // A family's queue repairs the name for as long as it takes (`FamilyUploads`); any other has only this.
                 return try await repairOnce(landed, nodeId: sealed.nodeId, parentId: sealed.parentId, in: sealed.workspaceId, final: sealed.final)
             }
+        }
+    }
+
+    /*
+     * A new file of the own drive finished while the app is locked: the session alone does it, since every byte is at the server and
+     * nothing is signed after. Its row is read after the unlock.
+     */
+    public func finishLocked(_ sealed: SealedUpload, etags: [Int: String]) async throws {
+        let parts: [[String: Any]] = etags.keys.sorted().map { ["partNumber": $0, "etag": etags[$0]!] }
+        let completed = try await api.completeUpload(uploadId: sealed.uploadId, workspaceId: sealed.workspaceId, parts: parts, name: nil, sent: nil)
+        guard let node = completed.node, node.id == sealed.nodeId, node.workspaceId == sealed.workspaceId else {
+            throw DriveAPIError.server(502, "HushOS answered with a different item. Refresh to see what was saved.")
         }
     }
 

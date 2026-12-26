@@ -243,6 +243,7 @@ public struct AccountStore: Sendable {
             Places.forget()
             // The remembered device opens this account's key; the next account makes its own.
             SharedKeychain.delete(SharedKeychain.deviceAccount)
+            AppLock.shared.forget()
             // The device key belongs to this account's device row; another account makes its own.
             SharedKeychain.delete(SharedKeychain.deviceIdentityAccount)
             // What its list of photos was kept under (PhotoList): another account makes its own.

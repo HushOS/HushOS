@@ -468,6 +468,14 @@ final class FakeDrive: @unchecked Sendable {
             if version.unopened == true { row["unopened"] = true }
             entry["versions"] = [row]
         }
+        if let past = past?.history(node.id, before: node.prevKeyEpoch) {
+            entry["history"] = past.work
+            entry["versions"] = (entry["versions"] as? [Any] ?? []) + (try past.unnamed.map { version -> Any in
+                var row = try json(version) as? [String: Any] ?? [:]
+                row["plaintextSize"] = NSNull()
+                return row
+            })
+        }
         if let links = rotationLinks[node.id] { entry["links"] = links }
         return entry
     }
@@ -511,6 +519,15 @@ final class FakeDrive: @unchecked Sendable {
     private(set) var linksSealed: [String: (secret: String, epoch: UInt64)] = [:]
     /* Keeps what others' moves and renames replace, and numbers every change from the drive's one count, as the server does (KeptShelf.swift). */
     var shelf: KeptShelf?
+    /* Files' past keys and earlier versions, carried and served as the server does (PastShelf.swift); without it the server has none. */
+    var past: PastShelf?
+    static var unserved: (Int, Any) { (501, ["code": "unsupported", "message": "Not supported."]) }
+    /* `version` takes the place of the one there, under the key the file has now, named as an app that says so names it. */
+    private func putAside(_ id: String, for version: VersionView, key: String?, epoch: UInt64) {
+        guard let past else { return }
+        if let old = nodes[id]?.currentVersion { past.earlier[id, default: []].insert(old, at: 0) }
+        past.names[version.id] = key.map { PastShelf.Name(keyId: $0, epoch: epoch) }
+    }
     func bump(_ old: NodeView) -> Int { shelf?.next() ?? (old.changeSeq ?? 0) + 1 }
     /* Whether a write names the item's change number; nil (stale) for another. Only a drive that numbers as the server does holds a write to it. */
     private func seen(_ old: NodeView, _ sent: [String: Any]) -> Bool? {
@@ -535,6 +552,8 @@ final class FakeDrive: @unchecked Sendable {
      * A test's own answer before any route (a fault, or a route this fake doesn't serve), and its look after one: a throw
      * there drops the answer (the server acted, the reply lost). Both run outside the fake's lock; `locked` takes it.
      */
+    /* A new upload's answer brings no address: the parts' are asked for once it is sealed. */
+    var withholdsAddresses = false
     var intercept: ((_ method: String, _ parts: [String], _ body: [String: Any]) throws -> (Int, Any)?)?
     var afterAnswer: ((_ method: String, _ parts: [String]) throws -> Void)?
     /* Each request as it came, its query included, before any answer. */
@@ -710,6 +729,7 @@ final class FakeDrive: @unchecked Sendable {
         let version = VersionView(id: versionId, objectId: objectId, contentKeyEnvelope: base64urlEncode(bytes: sealed.envelope), status: "ready", contentSuite: 3,
                                   chunkCount: 1, contentNonce: base64urlEncode(bytes: try randomBytes(length: 16)), plaintextSize: nil, ciphertextSize: nil, readyAt: nil,
                                   signer: writer, signature: base64urlEncode(bytes: signature))
+        try putAside(id, for: version, key: base64urlEncode(bytes: historyKeyId(key: serverKey(id))), epoch: old.keyEpoch)
         nodes[id] = placed(old, under: old.parentId, parentEpoch: old.parentKeyEpoch, envelope: old.keyEnvelope, version: version)
         return versionId
     }
@@ -929,7 +949,7 @@ final class FakeDrive: @unchecked Sendable {
             let uploadId = UUID().uuidString.lowercased()
             uploads[uploadId] = sent
             let count = (sent["chunkCount"] as? Int) ?? 1
-            let urls = (1 ... max(count, 1)).map { ["partNumber": $0, "length": 0, "url": "https://drive.test/store/\(uploadId)/\($0)"] as [String: Any] }
+            let urls = (withholdsAddresses ? [] : Array(1 ... max(count, 1))).map { ["partNumber": $0, "length": 0, "url": "https://drive.test/store/\(uploadId)/\($0)"] as [String: Any] }
             return (200, ["upload": ["id": uploadId, "nodeId": nodeId, "versionId": versionId, "status": "pending", "chunkCount": count],
                           "parts": urls, "urlExpiresAt": "2099-01-01T00:00:00Z"])
         case ("POST", let rest) where rest.count == 3 && rest[0] == "uploads" && rest[2] == "abort":
@@ -990,6 +1010,7 @@ final class FakeDrive: @unchecked Sendable {
                                       contentNonce: begun["contentNonce"] as? String ?? "", plaintextSize: nil, ciphertextSize: begun["ciphertextSize"] as? String, readyAt: nil)
             version.signer = writer
             version.signature = begun["versionSignature"] as? String
+            putAside(nodeId, for: version, key: begun["keyId"] as? String, epoch: (wire["keyEpoch"] as? NSNumber)?.uint64Value ?? nodes[nodeId]?.keyEpoch ?? 1)
             if wire["existing"] as? Bool == true, let old = nodes[nodeId] {
                 // The version goes live under the record it brought, if the one there is still the one that replaces and it is this
                 // person's to replace (`nameToPublish`); else under the record as it was, which the client may re-sign next.
@@ -1042,6 +1063,44 @@ final class FakeDrive: @unchecked Sendable {
         return reply
     }
 
+    /* A server that keeps past keys gives the work of a key change only to an app that says it knows them. */
+    private static var tooOld: (Int, Any) { (426, ["code": "unsupported", "message": "Update HushOS to finish this."]) }
+    private func saysPastKeys(_ request: URLRequest) -> Bool {
+        URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "pastKeys" && $0.value == "1" } == true
+    }
+
+    /* As packages/db restoreAsNew: the same stored bytes, under the record sent. */
+    private func restoreAsNew(_ body: Data?) throws -> (Int, Any) {
+        guard let past, past.served else { return Self.unserved }
+        guard let file = ((try JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any])?["files"] as? [[String: Any]])?.first,
+              let id = file["nodeId"] as? String, let old = nodes[id], let versionId = file["versionId"] as? String else { return (400, ["message": "Bad restore"]) }
+        past.restores.append(file)
+        func refused(_ reason: String, _ message: String) -> (Int, Any) {
+            (200, ["results": [["id": id, "status": "refused", "reason": reason, "code": reason, "message": message]]])
+        }
+        if !past.refusals.isEmpty {
+            let refusal = past.refusals.removeFirst()
+            return refused(refusal.reason, refusal.message)
+        }
+        guard made(.version, versionId, file["versionIdSeed"]) else { return Self.notMade }
+        if file["keyEnvelope"] as? String != old.keyEnvelope || file["expectedVersionId"] as? String != old.currentVersion?.id { return refused("stale", "This file changed. Try again.") }
+        guard let from = ([old.currentVersion].compactMap(\.self) + (past.earlier[id] ?? [])).first(where: { $0.id == file["fromVersionId"] as? String }) else {
+            return refused("gone", "This version no longer exists.")
+        }
+        let envelope = file["contentKeyEnvelope"] as? String ?? ""
+        guard let kind = try statement(version: envelope, signature: file["versionSignature"] as? String,
+                                       statement: VersionStatement(workspaceId: workspace, nodeId: id, versionId: versionId, objectId: from.objectId, contentSuite: from.contentSuite))
+        else { return (400, ["message": "This change was not signed by your keys"]) }
+        statements["version:" + versionId] = kind
+        let version = VersionView(id: versionId, objectId: from.objectId, contentKeyEnvelope: envelope, status: "ready", contentSuite: from.contentSuite, chunkCount: from.chunkCount,
+                                  contentNonce: from.contentNonce, plaintextSize: nil, ciphertextSize: nil, readyAt: nil, signer: writer, signature: file["versionSignature"] as? String)
+        putAside(id, for: version, key: file["keyId"] as? String, epoch: old.keyEpoch)
+        // The row it was made of goes, the one whose place it takes stays (packages/db supersede).
+        past.earlier[id]?.removeAll { $0.id == from.id }
+        nodes[id] = placed(old, under: old.parentId, parentEpoch: old.parentKeyEpoch, envelope: old.keyEnvelope, version: version)
+        return (200, ["results": [["id": id, "status": "restored", "node": try json(nodes[id]!)] as [String: Any]]])
+    }
+
     /* A request the server takes up after its answer was lost: routed now, with no test hook in the way. */
     func answerLater(_ method: String, parts: [String], body: Data?) throws -> (Int, Any) {
         var request = URLRequest(url: URL(string: "https://fake.test/" + parts.joined(separator: "/"))!)
@@ -1075,6 +1134,13 @@ final class FakeDrive: @unchecked Sendable {
             // As a server without it says of a Drive route it doesn't define.
             return (501, ["code": "unsupported", "message": "This server needs an update first."])
         }
+        if parts.count == 6, parts[2] == "workspaces", Array(parts[4...]) == ["versions", "restore"] { return try restoreAsNew(body) }
+        if parts.count == 5, parts[2] == "versions", parts[4] == "restore", let (id, list) = past?.earlier.first(where: { $0.value.contains { $0.id == parts[3] } }),
+           let old = nodes[id], let from = list.first(where: { $0.id == parts[3] }) {
+            // The version itself back in the present one's place, as every release has it.
+            nodes[id] = placed(old, under: old.parentId, parentEpoch: old.parentKeyEpoch, envelope: old.keyEnvelope, version: from)
+            return (200, ["node": try json(nodes[id]!)])
+        }
         guard parts.count >= 5, parts[2] == "nodes" else { return (404, ["message": "Not here"]) }
         let id = parts[3]
         switch (request.httpMethod ?? "GET", Array(parts.dropFirst(4))) {
@@ -1100,13 +1166,20 @@ final class FakeDrive: @unchecked Sendable {
             let now = old.with(trashedAt: .some(goes ? "2026-12-01T00:00:00.000Z" : nil))
             nodes[id] = shelf == nil ? now : now.placed(now.parentId, parentKeyEpoch: now.parentKeyEpoch, keyEnvelope: now.keyEnvelope, changeSeq: bump(old))
             return (200, ["node": try json(nodes[id]!)])
+        case ("GET", ["history"]):
+            guard let past, past.served else { return Self.unserved }
+            guard let node = nodes[id] else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
+            let after = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "after" }?.value
+            return (200, try past.page(node, after: after, json: json))
         case ("GET", ["versions"]):
             // As packages/db's listVersions: there until it is purged, in the trash or not.
             guard let node = nodes[id] else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
-            guard shelf != nil, let version = node.currentVersion else { return (200, ["versions": [Any]()]) }
-            var row = try json(version) as? [String: Any] ?? [:]
-            (row["current"], row["createdAt"]) = (true, "2026-12-01T00:00:00.000Z")
-            return (200, ["versions": [row]])
+            guard shelf != nil || past != nil, let current = node.currentVersion else { return (200, ["versions": [Any]()]) }
+            return (200, ["versions": try ([current] + (past?.earlier[id] ?? [])).map { version -> [String: Any] in
+                var row = try json(version) as? [String: Any] ?? [:]
+                (row["current"], row["createdAt"]) = (version.id == current.id, "2026-12-01T00:00:00.000Z")
+                return row
+            }])
         case ("POST", ["parent"]):
             // A move: the node takes its new parent and envelope, unless the test made moves fail.
             if failMoves { return (409, ["message": "Not now"]) }
@@ -1136,6 +1209,7 @@ final class FakeDrive: @unchecked Sendable {
                                       plaintextSize: nil, ciphertextSize: nil, readyAt: nil)
             version.signer = writer
             version.signature = sent["versionSignature"] as? String
+            putAside(newId, for: version, key: sent["keyId"] as? String, epoch: (wire["keyEpoch"] as? NSNumber)?.uint64Value ?? 1)
             var copied = NodeView(id: newId, workspaceId: workspace, parentId: wire["parentId"] as? String, kind: source.kind,
                                   keyEpoch: (wire["keyEpoch"] as? NSNumber)?.uint64Value ?? 1, parentKeyEpoch: (wire["parentKeyEpoch"] as? NSNumber)?.uint64Value ?? 1,
                                   keyEnvelope: wire["keyEnvelope"] as? String ?? "", metadataVersion: 1, metadataEnvelope: metadataEnvelope,
@@ -1172,6 +1246,9 @@ final class FakeDrive: @unchecked Sendable {
             target = running[id] ?? (nodes[id]?.keyEpoch ?? 1) + 1
             running[id] = target
             return (200, ["rotation": ["nodeId": id, "targetEpoch": target]])
+        case (_, ["rotation", "work"]) where past != nil && !saysPastKeys(request),
+             (_, ["rotation", "items"]) where past != nil && !saysPastKeys(request):
+            return Self.tooOld
         case ("GET", ["rotation", "work"]):
             // What was set aside, and what is in it, is no work of a change that wasn't started for it.
             let thawed = thawing.contains(id) ? id : nil
@@ -1240,6 +1317,12 @@ final class FakeDrive: @unchecked Sendable {
                     continue
                 }
                 let rotated = wire["rotated"] as? [String: Any]
+                // A file with past keys only from an app that says it knows them.
+                if rotated != nil, let past, past.history(nodeId, before: nil) != nil,
+                   request.url?.query?.contains("pastKeys=1") != true || rotated?["ring"] == nil {
+                    results.append(["id": nodeId, "status": "unsupported"])
+                    continue
+                }
                 let fromKept = (rotated?["metadataFromKept"] as? NSNumber)?.uint64Value
                 let carriesName = rotated != nil && rotated?["metadataEnvelope"] is NSNull
                 let carried = Set((rotated?["versions"] as? [[String: Any]] ?? []).filter { $0["contentKeyEnvelope"] is NSNull }.compactMap { $0["id"] as? String })
@@ -1290,6 +1373,11 @@ final class FakeDrive: @unchecked Sendable {
                     for link in rotated["links"] as? [[String: Any]] ?? [] {
                         if let id = link["id"] as? String, let secret = link["secretEnvelope"] as? String { linksSealed[id] = (secret, target) }
                     }
+                }
+                // Its past goes with its key.
+                if let rotated, let refused = past?.take(old, rotated["ring"] as? [String: Any], fresh: target, by: session.userId, holder: holds) {
+                    results.append(["id": nodeId, "status": refused])
+                    continue
                 }
                 // Its key before, kept for what it holds that the walk hasn't reached: still wrapped under it.
                 // One whose envelope opens for nobody under its label has no key before to keep (the real server opens nothing).

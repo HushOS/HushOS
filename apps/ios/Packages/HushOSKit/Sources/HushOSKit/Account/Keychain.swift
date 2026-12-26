@@ -58,6 +58,36 @@ public enum SharedKeychain {
     }
 
     /*
+     * The `device` item, in one of two shapes: the pair as it is, or sealed as a whole under the app lock's key (AppLock), which its
+     * shape alone says.
+     */
+    public enum DeviceItem: Codable, Sendable, Equatable {
+        case open(Device)
+        case locked(LockedDevice)
+
+        private enum Keys: String, CodingKey { case lock, sealed }
+
+        public init(from decoder: any Decoder) throws {
+            if let device = try? Device(from: decoder) { self = .open(device); return }
+            let item = try decoder.container(keyedBy: Keys.self)
+            self = .locked(LockedDevice(lock: try item.decode(String.self, forKey: .lock), salt: nil, sealed: try item.decode(String.self, forKey: .sealed)))
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            switch self {
+            case .open(let device): try device.encode(to: encoder)
+            case .locked(let locked):
+                var item = encoder.container(keyedBy: Keys.self)
+                try item.encode(locked.lock, forKey: .lock)
+                try item.encode(locked.sealed, forKey: .sealed)
+            }
+        }
+
+        var open: Device? { if case .open(let device) = self { device } else { nil } }
+        var locked: LockedDevice? { if case .locked(let locked) = self { locked } else { nil } }
+    }
+
+    /*
      * This installation's device key: the seed the core made, the device row it belongs to,
      * the account, and the digest of the email it was made for (never the address). Kept as
      * the other items are (after first unlock, this device only), so a restored backup is a
@@ -193,7 +223,6 @@ public enum SharedKeychain {
         guard status == errSecSuccess, let data = result as? Data, let found = try? JSONDecoder().decode(type, from: data) else { return .failed }
         return .read(found)
     }
-    public static var device: Device? { read(deviceAccount, as: Device.self) }
     public static var config: Config? { read(configAccount, as: Config.self) }
     public static var deviceIdentity: DeviceIdentity? { read(deviceIdentityAccount, as: DeviceIdentity.self) }
 }

@@ -120,14 +120,17 @@ extension Vault {
      * key, either version or the keys statement differing is another identity. One served
      * with a lower key version than the one in use is not taken: `identityKeys` refuses it.
      */
-    private func signingSeed() async throws -> Data {
+    private func signingSeed() async throws -> Data { try await signingIdentity().signingSeed }
+
+    /* The identity in use, as `signingSeed` finds it. */
+    func signingIdentity() async throws -> IdentityKeys {
         if identity != nil, identityCheckedAt.map({ Date().timeIntervalSince($0) > 300 }) ?? true,
            let served = try? await Auth.identity(as: session) {
             identityCheckedAt = Date()
             if identityEnvelope.map({ !served.servesSameIdentity(as: $0) }) ?? true { forgetIdentity() }
         }
         do {
-            return try await identityKeys().signingSeed
+            return try await identityKeys()
         } catch let error as DriveAPIError {
             throw error
         } catch AuthError.message(let text) where [IdentityMarks.downgraded, MarksWords.unreadable, MarksWords.unsaved].contains(text) {

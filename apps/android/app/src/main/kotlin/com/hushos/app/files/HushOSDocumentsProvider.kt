@@ -14,6 +14,7 @@ import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
 import android.webkit.MimeTypeMap
+import com.hushos.app.data.account.AppLock
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.copyKept
 import com.hushos.app.data.drive.inPlace
@@ -137,8 +138,12 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         LiveVaults.of(vault.api.session)?.let { refused = java.lang.ref.WeakReference(it) }
     }
 
-    /* What is held for `session`, made where it isn't, with nothing left of the one before. */
+    /*
+     * What is held for `session`, made where it isn't, with nothing left of the one before. Every way to the drive or a family comes
+     * by here first. With App lock on it refuses, whether or not the app is open just now, an app that was let in before too.
+     */
     private fun serve(ctx: android.content.Context, session: Shared.Session?): Shared.Session {
+        if (session != null && AppLock.isOn(ctx)) throw FileNotFoundException(SHUT)
         fun served() = session != null && families?.vault?.let { it.api.session == session && !it.closed } == true
         if (!served()) synchronized(vaultLock) {
             if (served()) return@synchronized
@@ -181,6 +186,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     private fun askForAll() {
         val folders = synchronized(listed) { listed.toList() }
         val ctx = context ?: return
+        // Shut, no app is asked to list any of them again.
+        if (AppLock.isOn(ctx)) return
         for (folder in folders) ctx.contentResolver.notifyChange(DocumentsContract.buildChildDocumentsUri(authority, folder), null)
     }
 
@@ -212,9 +219,23 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         return AuthenticationRequiredException(NotAuthenticated(), pending)
     }
 
+    /* App lock turned on while `answer` was being got, which can take a download: it isn't handed over. */
+    private fun stillAllowed(answer: Any?) {
+        if (Shared.session(context!!) == null || !AppLock.isOn(context!!)) return
+        (answer as? AutoCloseable)?.close()
+        throw FileNotFoundException(SHUT)
+    }
+
+    /* The same of a copy to write in, which holds what the file had: nothing of it is saved. */
+    private fun stillAllowedEdit(edit: File) {
+        if (!AppLock.isOn(context!!)) return
+        WriteBacks.discardEdit(edit)
+        throw FileNotFoundException(SHUT)
+    }
+
     /* Errors the system can show: sign-in for a dead session, otherwise a file-not-found with the message. */
-    private fun <T> guarded(block: () -> T): T = try {
-        block()
+    private fun <T> guarded(reads: Boolean = false, block: () -> T): T = try {
+        block().also { if (reads) stillAllowed(it) }
     } catch (e: NotAuthenticated) {
         served.get()?.let(::refusedBy)
         dropVault(served.get())
@@ -277,6 +298,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     override fun queryRoots(projection: Array<out String>?): Cursor {
         val cursor = MatrixCursor(projection ?: rootColumns)
         val ctx = context ?: return cursor
+        // App lock is on: HushOS isn't in the pickers, and no address or family name is.
+        if (AppLock.isOn(ctx)) return cursor
         cursor.newRow()
             .add(Root.COLUMN_ROOT_ID, "hushos")
             .add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE or Root.FLAG_SUPPORTS_IS_CHILD or Root.FLAG_SUPPORTS_RECENTS)
@@ -293,7 +316,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             .add(Root.COLUMN_ICON, ctx.applicationInfo.icon)
             .add(Root.COLUMN_TITLE, family.name)
             .add(Root.COLUMN_DOCUMENT_ID, family.documentId)
-        return cursor
+        // Turned on while this was read: none of it is handed out.
+        return if (AppLock.isOn(ctx)) MatrixCursor(projection ?: rootColumns) else cursor
     }
 
     /* Family loads, off the binder thread, one queued at a time. */
@@ -338,8 +362,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         serve(ctx, Shared.session(ctx))
         return (heldFamilies() ?: throw FileNotFoundException(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN)).also { served.set(it.vault) }
     }
-    /* Those of the session signed in now, where they are held. */
-    private fun heldFamilies(): ProviderFamilies? = families?.takeIf { !it.vault.closed && it.vault.api.session == Shared.session(context!!) }
+    /* Those of the session signed in now, where they are held; none with App lock on. */
+    private fun heldFamilies(): ProviderFamilies? = families?.takeIf { !it.vault.closed && it.vault.api.session == Shared.session(context!!) && !AppLock.isOn(context!!) }
 
     private fun familyCursor(cursor: MatrixCursor, row: FamilyRow) {
         cursor.newRow()
@@ -401,7 +425,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             .add(Document.COLUMN_SUMMARY, if (item.id == vault.rootId) null else summary)
     }
 
-    override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor = guarded {
+    override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor = guarded(reads = true) {
         val cursor = MatrixCursor(projection ?: documentColumns)
         // Signed out, the root still answers as an empty folder; listing it is what asks for sign-in.
         if (documentId == "root" && Shared.session(context!!) == null) {
@@ -423,7 +447,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
 
     override fun queryChildDocuments(parentDocumentId: String, projection: Array<out String>?, sortOrder: String?): Cursor {
         // Each try is a request of its own: the drive it went by is let go of before the app's is waited for.
-        while (true) guarded { childrenOf(parentDocumentId, projection) }?.let { return it }
+        while (true) guarded(reads = true) { childrenOf(parentDocumentId, projection) }?.let { return it }
     }
 
     /* Whether requests go by another vault than `vault` by now. */
@@ -533,9 +557,10 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         )
     }.getOrDefault(false)
 
-    /* The vault while its session is still the one signed in: nothing is pulled for an account that has left. */
+    /* The vault while its session is still the one signed in: nothing is pulled for an account that has left, nor with App lock on. */
     private fun liveVault(): Vault? {
-        val session = Shared.session(context ?: return null) ?: return null
+        val ctx = context ?: return null
+        val session = Shared.session(ctx)?.takeUnless { AppLock.isOn(ctx) } ?: return null
         return LiveVaults.of(session) ?: vault?.takeIf { it.api.session == session }
     }
 
@@ -579,7 +604,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     /* The vault whose drive the server was last asked for, and until when that stands. */
     @Volatile private var looked: Pair<java.lang.ref.WeakReference<Vault>, Long>? = null
 
-    override fun queryRecentDocuments(rootId: String, projection: Array<out String>?): Cursor = guarded {
+    override fun queryRecentDocuments(rootId: String, projection: Array<out String>?): Cursor = guarded(reads = true) {
         val cursor = MatrixCursor(projection ?: documentColumns)
         // Recent is the personal drive's only, as on the web: a family root has none.
         if (rootId != "hushos") return@guarded cursor
@@ -662,7 +687,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     }
 
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
-        while (true) guarded { opened(documentId, mode) }?.let { return it }
+        while (true) guarded(reads = "r" in mode && "w" !in mode) { opened(documentId, mode) }?.let { return it }
     }
 
     /* Null when the app got its vault meanwhile: a read that went by that one may have settled what a save here left to be looked at. */
@@ -713,6 +738,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         val target = targetOf(item, vault)
         val generation = vault.ledgerGeneration
         return com.hushos.app.data.transfers.Reservations.whileAccount(generation) {
+            stillAllowedEdit(edit)
             ParcelFileDescriptor.open(edit, ParcelFileDescriptor.parseMode(mode), WriteBacks.closes) { error -> onEditClosed(error, edit, target, generation) }
         } ?: run { WriteBacks.discardEdit(edit); throw authenticationRequired() }
     }
@@ -836,6 +862,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         // On the saves' own thread (WriteBacks.closes), in close order, never the main one.
         // Opened only while the account it was made for is still here: a mode that creates would make it again after a sign-out.
         return com.hushos.app.data.transfers.Reservations.whileAccount(families.vault.ledgerGeneration) {
+            stillAllowedEdit(edit)
             ParcelFileDescriptor.open(edit, ParcelFileDescriptor.parseMode(mode), WriteBacks.closes) { error -> onFamilyEditClosed(error, families, doc, edit, opened, epoch) }
         } ?: run { WriteBacks.discardEdit(edit); throw FileNotFoundException(com.hushos.app.data.families.FamilyWords.OPEN_AGAIN) }
     }
@@ -867,7 +894,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     }
 
     /* Through a pipe, never a plaintext file in the cache: the decrypted JPEG exists only in memory and in transit. */
-    override fun openDocumentThumbnail(documentId: String, sizeHint: Point, signal: CancellationSignal?): AssetFileDescriptor = guarded {
+    override fun openDocumentThumbnail(documentId: String, sizeHint: Point, signal: CancellationSignal?): AssetFileDescriptor = guarded(reads = true) {
         val family = FamilyDoc.of(documentId)
         val bytes = if (family != null) (family as? FamilyDoc.Node)?.let { requireFamilies().thumbnail(it) } ?: throw FileNotFoundException("no thumbnail")
             else requireVault().let { it.thumbnail(nodeId(documentId, it), it.workspaceId) } ?: throw FileNotFoundException("no thumbnail")
@@ -937,6 +964,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     override fun removeDocument(documentId: String, parentDocumentId: String) = deleteDocument(documentId)
 
     companion object {
+        private const val SHUT = "HushOS files don’t open here while App lock is on."
+
         /* Where a download for the cache is written before it is kept (HushOSDocumentsProvider.cached); a start deletes what a dead process left. */
         const val INCOMING = "incoming"
 

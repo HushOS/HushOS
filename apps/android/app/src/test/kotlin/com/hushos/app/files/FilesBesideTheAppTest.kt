@@ -141,6 +141,38 @@ class FilesBesideTheAppTest {
         assertEquals(listOf("Notes.txt"), provider.names(trips))
     }
 
+    /*
+     * App lock on, with the drive open in the app, where Files would answer from the app's own. Fails if a folder is listed or a file
+     * read, if Files goes on asking the server, or if it is told of the folders it listed before as the app opens its drive again.
+     */
+    @Test
+    fun withAppLockOnTheOpenAppsDriveIsShutToFiles() {
+        val trips = server.folder(server.root, "Trips")
+        val notes = server.file(trips, "Notes.txt", "1".toByteArray())
+        val provider = provider()
+        LiveVaults.app = vault()
+        assertEquals(listOf("Notes.txt"), provider.names(trips))
+        val shown = android.provider.DocumentsContract.buildChildDocumentsUri(authority, trips)
+        fun told() = shadowOf(app.contentResolver).notifiedUris.count { it.uri == shown }
+        val lock = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val key = com.hushos.core.randomBytes(32u)
+        try {
+            // Turned on in the middle of a read: what was fetched for it isn't handed over.
+            provider.afterResolve = { provider.afterResolve = null; assertTrue(com.hushos.app.data.account.AppLock.turnOn(app, Shared.session(app)!!, lock, key)) }
+            assertThrows(FileNotFoundException::class.java) { provider.openDocument(notes, "r", null) }
+            assertTrue("the app's drive is open all the same", LiveVaults.of(Shared.session(app)!!) != null)
+            for (ask in listOf({ provider.names() }, { provider.names(trips) }, { provider.queryDocument(notes, null) }, { provider.queryRecentDocuments("hushos", null) },
+                { provider.openDocument(notes, "r", null) }, { provider.openDocument(notes, "w", null) }, { provider.isChildDocument("root", notes) }, { provider.deleteDocument(notes) }))
+                assertThrows(FileNotFoundException::class.java) { ask() }
+            assertTrue("Files goes on asking", !provider.pollOnce() && !provider.refresh(shown, null, null))
+            val before = told()
+            val leaving = HushOSDocumentsProvider::class.java.getDeclaredField("leaving").apply { isAccessible = true }.get(provider) as java.util.concurrent.ExecutorService
+            LiveVaults.app = vault()
+            leaving.submit {}.get()
+            assertEquals("told of a folder", before, told())
+        } finally { com.hushos.app.data.account.AppLock.forget() }
+    }
+
     /* The session ends under both: Files answers from neither. Fails if it goes on with the app's, or shows an empty drive. */
     @Test
     fun aSessionThatEndedAnswersNothingMore() {

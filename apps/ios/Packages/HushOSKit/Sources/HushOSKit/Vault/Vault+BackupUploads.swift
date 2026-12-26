@@ -228,7 +228,7 @@ extension Vault {
                 "node": ["id": node.id, "idSeed": node.seed, "keyEpoch": keyEpoch, "parentKeyEpoch": parent.node.keyEpoch,
                          "keyEnvelope": base64urlEncode(bytes: wrapped), "metadataEnvelope": base64urlEncode(bytes: named),
                          "metadataSignature": try await signMetadata(workspaceId: space, nodeId: node.id, kind: .file, version: 1, envelope: named, signing: .own)] as [String: Any],
-                "contentKeyEnvelope": base64urlEncode(bytes: sealed.envelope),
+                "contentKeyEnvelope": base64urlEncode(bytes: sealed.envelope), "keyId": base64urlEncode(bytes: try historyKeyId(key: key)),
                 "versionSignature": try await signVersion(workspaceId: space, nodeId: node.id, versionId: versionId, objectId: content.objectId, suite: content.suite,
                                                           envelope: sealed.envelope, signing: .own),
             ]

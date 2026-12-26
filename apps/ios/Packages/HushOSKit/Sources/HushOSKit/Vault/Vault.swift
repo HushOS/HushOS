@@ -287,6 +287,8 @@ public actor Vault {
     var keptLooksStore: KeptLooks?
     /* What key changes replaced in family folders (Vault+Replaced): how far the passes are, and how often each item was put right here. */
     var replacedWalks: [String: ReplacedWalk] = [:] { didSet { if emptied { replacedWalks = [:] } } }
+    /* When what this phone can open there was last found to be as it was. */
+    var replacedProbed: [String: Date] = [:]
     var replacedTries: [NodeRef: Int] = [:]
     var replacedLooks: KeptLooks {
         var looks = keptLooks
@@ -543,6 +545,9 @@ public actor Vault {
     /* Sign-out, deletion, a removed device: the session's vault is closed, and the keys it holds go. */
     public static func forgetCurrent() { current.forget() }
 
+    /* The app was locked: the session's vault holds nothing any more, and the next one made of it opens nothing before the unlock. */
+    static func lockCurrent() { current.forget(locked: true) }
+
     static let current = Current()
 
     /* The vault of `session` in this process (`fromKeychain`'s), for a caller that already admitted the session. */
@@ -588,9 +593,9 @@ public actor Vault {
             }
         }
 
-        func forget() {
+        func forget(locked: Bool = false) {
             lock.withLock {
-                held?.close()
+                held?.close(locked: locked)
                 held = nil
             }
         }
@@ -687,8 +692,8 @@ public actor Vault {
         // Over, the device's bundle may be the next person's.
         try standing()
         if let accountKey { return accountKey }
-        guard let device = try SharedKeychain.device?.open() else { throw DriveAPIError.notAuthenticated(session: api.session.tag) }
-        let key = try deviceRestore(bundle: device.bundle, deviceKey: device.key)
+        guard let device = try AppLock.shared.device() else { throw DriveAPIError.notAuthenticated(session: api.session.tag) }
+        let key = try deviceRestore(bundle: device.bundle, deviceKey: device.deviceKey)
         try standing()
         accountKey = key
         return key
@@ -1659,7 +1664,9 @@ public actor Vault {
             throw DriveAPIError.notFound("This file has no content yet.")
         }
         let opened = try Damage.ofRow {
-            try HushOSCore.versionOpen(
+            // One under a past key opens with that, which the file's present key holds.
+            if let version, version.pastKey != nil, let content = version.content(of: item.node, under: nodeKey) { return content }
+            return try HushOSCore.versionOpen(
                 ctx: VersionContext(workspaceId: item.node.workspaceId, nodeId: item.node.id, versionId: id, objectId: objectId),
                 suite: suite, nodeKey: nodeKey, envelope: try base64urlDecode(value: envelope), rowSize: rowSize.flatMap { UInt64($0) }
             )
@@ -1978,11 +1985,8 @@ public actor Vault {
         return Recents(items, limit: limit) { self.opened[$0]?.node.parentId ?? self.parents[$0] }
     }
 
-    /* Of exactly the file `ref` names, as `restoreVersion(_:of:)`: a share's file never answers with the own one's history of the same id. */
-    public func versions(of ref: NodeRef) async throws -> [VersionListView] {
-        let item = try await exactRow(ref)
-        return try await api.versions(of: item.id, workspaceId: item.node.workspaceId)
-    }
+    /* The versions this account is told of, for a screen to show (`versionsNow` for what is decided by one not being there). */
+    public func versions(of ref: NodeRef) async throws -> [VersionListView] { try await history(of: ref).versions }
 }
 
 /* What changed lately, two ways: as Home's Recent shows it, and as it is, for search. */

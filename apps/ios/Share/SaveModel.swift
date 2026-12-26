@@ -14,7 +14,7 @@ import UniformTypeIdentifiers
 @MainActor
 @Observable
 final class SaveModel {
-    enum Phase: Equatable { case opening, signedOut, ready, saving, done }
+    enum Phase: Equatable { case opening, signedOut, locked, ready, saving, done }
 
     struct Item: Identifiable {
         let id = UUID()
@@ -29,6 +29,7 @@ final class SaveModel {
     var canSave: Bool { StagedSave.ready(items.map(\.copy))?.isEmpty == false }
 
     var phase: Phase = .opening
+    private static var shut: Phase { AppLock.shared.isOn && SharedKeychain.session != nil ? .locked : .signedOut }
     var items: [Item] = []
     /* "Saves the link as a file." for a page or a link; "Saves the text as a file." for text. */
     var note: String?
@@ -59,7 +60,9 @@ final class SaveModel {
         // Suspended by a 401 somewhere: the server is asked before anyone is told to sign in.
         if let session = SharedKeychain.session, !SharedKeychain.isLeaving(session) { _ = await Auth.settled(session) }
         // The session's own family sync, none once that session ended: the gate every family call here goes through.
-        guard let vault = Vault.fromKeychain(), let sync = FamilySync.shared(for: vault) else { phase = .signedOut; return }
+        // The lock key is the app's alone: nothing can be sealed from here while the lock is on.
+        guard !AppLock.shared.isOn || SharedKeychain.session == nil else { phase = .locked; return }
+        guard let vault = Vault.fromKeychain(), let sync = FamilySync.shared(for: vault) else { phase = Self.shut; return }
         self.vault = vault
         targets = SaveTargets(vault: vault, families: sync)
         // Plaintext of what was shared, until it is sealed: never in a backup.
@@ -98,7 +101,7 @@ final class SaveModel {
     /* The families for the picker; none when they can't be listed (your own drive still is). */
     private func loadFamilies() async {
         guard let targets else { return }
-        do { families = try await targets.listFamilies() } catch is SaveTargets.SessionEnded { phase = .signedOut } catch {}
+        do { families = try await targets.listFamilies() } catch is SaveTargets.SessionEnded { phase = Self.shut } catch {}
     }
 
     /* The folders in a folder, for the picker: none in the trash, by name; a family folder's once its family is checked again. */
@@ -250,12 +253,12 @@ final class SaveModel {
         phase = .saving
         problem = nil
         // Signed out or another account mid-sheet: nothing is sealed, and nothing is offered.
-        guard targets.stands() else { phase = .signedOut; return }
+        guard targets.stands() else { phase = Self.shut; return }
         let listed: [Opened]
         if let family = target.family {
             // Checked again: a family that's gone or refused, or a folder that no longer opens, stops it in its own words.
             do { listed = try await targets.open(target) } catch {
-                if error is SaveTargets.SessionEnded { phase = .signedOut; return }
+                if error is SaveTargets.SessionEnded { phase = Self.shut; return }
                 if SaveTargets.notInFamily(error) { families.removeAll { $0.groupId.lowercased() == family.groupId.lowercased() } }
                 problem = StagedSave.words(error)
                 phase = .ready
