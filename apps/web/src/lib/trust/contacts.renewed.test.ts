@@ -44,7 +44,8 @@ vi.mock('@/lib/auth/auth-client', () => ({
 }));
 vi.mock('@/lib/drive/drive-api', () => ({ onStaleIdentity: () => {} }));
 
-const { openIdentity, ownFingerprintQueryOptions, renewIdentity } = await import('./contacts');
+const { identityInUse, openIdentity, ownFingerprintQueryOptions, renewIdentity } =
+    await import('./contacts');
 
 const wordsOf = (envelope: AnyIdentityEnvelope) => {
     const keys = publicIdentityOf(envelope);
@@ -94,9 +95,15 @@ test('a tab open while another device upgrades has the new keys once it asks, an
     // Nothing moved: nothing is opened again.
     expect(await renewIdentity(USER)).toBe(false);
     expect(opens).toEqual([2]);
+    const before = identityInUse(USER);
+    expect(before).toBeDefined();
 
     serve(upgraded, [first]);
-    expect(await renewIdentity(USER)).toBe(true);
+    // A refresh already under way: the one that asks beside it finds no news, and can tell all the same.
+    const under = openIdentity(USER, true);
+    expect(await renewIdentity(USER)).toBe(false);
+    await under;
+    expect(identityInUse(USER)).not.toBe(before);
     expect(await renewIdentity(USER)).toBe(false);
     expect(opens).toEqual([2, 3]);
     expect(await openIdentity(USER)).toMatchObject({

@@ -373,8 +373,13 @@ test('shares sealed to this account’s newer keys open once it has them', async
     } as unknown as DriveApi;
     const opens = new Set(['old']);
     const rpc = (async (operation: string, input: Record<string, unknown>) => {
-        if (operation === 'driveOpenShare' && !opens.has(input.shareEnvelope as string))
+        if (operation === 'driveOpenShare' && !opens.has(input.shareEnvelope as string)) {
+            if (elsewhere) {
+                inUse = 'second';
+                opens.add('new');
+            }
             throw new Error('This share could not be opened.');
+        }
         if (operation === 'driveOpenNodes')
             return {
                 nodes: (input.nodes as { id: string }[]).map(({ id }) => ({
@@ -386,6 +391,8 @@ test('shares sealed to this account’s newer keys open once it has them', async
     }) as unknown as Rpc;
     let asked = 0;
     let answers = false;
+    let elsewhere = false;
+    let inUse = 'first';
     const client = createDriveClient(rpc, api, {
         trustGranters: async (each) =>
             each.map(() => ({
@@ -395,9 +402,11 @@ test('shares sealed to this account’s newer keys open once it has them', async
         renewIdentity: async () => {
             asked++;
             if (!answers) throw new TypeError('Failed to fetch');
+            if (elsewhere) return false;
             opens.add('new').add('newer');
             return true;
         },
+        identityInUse: () => inUse,
     });
     await client.open('sam');
     const shut = async () =>
@@ -408,6 +417,10 @@ test('shares sealed to this account’s newer keys open once it has them', async
     answers = true;
     expect(await shut()).toEqual(['damaged']);
     expect(asked).toBe(2);
+    // Something else here opened the newer keys while one didn't open: there is no news to ask for.
+    opens.delete('new');
+    elsewhere = true;
+    expect(await shut()).toEqual(['damaged']);
 });
 
 test('what I share is named from the device, and only a row changed since is opened again', async () => {

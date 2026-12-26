@@ -15,6 +15,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { authClient } from '@/lib/auth/auth-client';
 import {
     marksKeyReady,
+    identityInUse,
     openIdentity,
     renewIdentity,
     resealAll,
@@ -105,6 +106,7 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
     signers: async () => trustedSigners(unlockedUser()),
     openIdentity: (userId) => openIdentity(userId),
     renewIdentity: (userId) => renewIdentity(userId),
+    identityInUse: (userId) => identityInUse(userId),
     resealPending: async () => resealPending(unlockedUser()),
     resealedTo: async (ids) => resealedTo(unlockedUser(), ids),
     resealAll: async () => resealAll(unlockedUser()),

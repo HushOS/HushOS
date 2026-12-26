@@ -71,6 +71,7 @@ function harness(
     options: {
         conflictOnce?: boolean;
         keyChangedOnce?: boolean;
+        renewIdentity?: () => Promise<boolean>;
         mine?: Entry;
         linkEnded?: boolean;
         /* The list is one written out of turn until a repair is stored: then what the repair kept. */
@@ -225,7 +226,10 @@ function harness(
         ...(options.repairs ? { live: async () => options.repairs!.live } : {}),
         onRepaired: (_ws, pairs) => void ending.push(pairs),
     };
-    const client = createDriveClient(rpc, api, { familyShares });
+    const client = createDriveClient(rpc, api, {
+        familyShares,
+        renewIdentity: options.renewIdentity,
+    });
     return {
         client,
         ending,
@@ -414,6 +418,14 @@ describe('ending a family share from the managers’ list', () => {
 });
 
 describe('new keys after a family share ends', () => {
+    /* Fails if the server is left holding a change nobody can go on with, which keeps the folder's others out. */
+    test('are not begun while the server can’t say which keys this account has', async () => {
+        const h = harness({ renewIdentity: () => Promise.reject(new TypeError('No answer')) });
+        h.client.open('me').catch(() => {});
+        await expect(h.client.rekeyItem(WS, N1)).rejects.toThrow('No answer');
+        expect(h.calls).not.toContain(`startRotation:${N1}`);
+    });
+
     test('the folder’s top folder is left to a manager’s Replace keys; a busy folder leaves it due', async () => {
         const h = harness();
         expect(await h.client.rekeyItem(WS, 'top')).toBe('top');

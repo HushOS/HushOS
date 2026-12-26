@@ -422,8 +422,11 @@ describe('an account another device gave new keys', () => {
         expect(w.renewIdentity).toHaveBeenCalledTimes(1);
     });
 
-    test('finishes a key change it was in the middle of', async () => {
-        const w = upgradedElsewhere();
+    test.each([
+        ['asked for', false],
+        ['opened by something else here', true],
+    ])('finishes a key change it was in the middle of, its keys %s', async (_how, opened) => {
+        const w = upgradedElsewhere({ identityInUse: () => w.account.here });
         const first = await w.api.rotationWork(WS, A, null);
         let landed = false;
         w.api.rotationWork = async () =>
@@ -432,6 +435,7 @@ describe('an account another device gave new keys', () => {
         w.api.rotateNodes = (async (_ws: string, _root: string, nodes: { id: string }[]) => {
             // The other device is through right before the first batch gets there.
             if (batches++ === 0) w.account.now = 'second';
+            if (opened) w.account.here = 'second';
             landed = w.sealedBy.at(-1) === w.account.now;
             return { results: nodes.map(({ id }) => ({ id, status: landed ? 'ok' : 'stale' })) };
         }) as unknown as DriveApi['rotateNodes'];

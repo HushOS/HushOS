@@ -662,6 +662,8 @@ export type DriveClientOptions = {
      * account no longer has. True if it was another one.
      */
     renewIdentity?: (userId: string) => Promise<boolean>;
+    /* Which identity the worker has open now, for telling whether what was sealed or opened went by another. */
+    identityInUse?: (userId: string) => string | undefined;
     /* Grantees whose pin followed a succession: what was shared with them waits to be sealed to their new keys. */
     resealPending?: () => Promise<string[]>;
     /* Called once every share to them was sealed again, so the pin can stop asking for it. */
@@ -1786,10 +1788,14 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         }
         return identity;
     }
-    /* Whether this account's identity was another one by now: opened again if so (`renewIdentity`). */
-    async function identityMoved() {
+    const identityUsed = () => (currentUserId ? options.identityInUse?.(currentUserId) : undefined);
+    /*
+     * Whether this account's identity is another one by now than the one `used`: opened again if so
+     * (`renewIdentity`), unless something else here did that since.
+     */
+    async function identityMoved(used = identityUsed()) {
         if (!currentUserId || !options.renewIdentity) return false;
-        return options.renewIdentity(currentUserId);
+        return (await options.renewIdentity(currentUserId)) || identityUsed() !== used;
     }
     /*
      * The copy this device kept, its grant opened in the worker; null without one, or when it won't
@@ -5073,19 +5079,26 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         role: ShareRole,
         bound: GrantOptions = {},
     ) {
+        let used: string | undefined;
         const grant = (to: TrustedGrantee) =>
-            grantSeen(node, (now, startedIn) =>
-                shareOnce(now, { ...to, userId: contact.userId }, role, bound, startedIn),
-            );
+            grantSeen(node, (now, startedIn) => {
+                used = identityUsed();
+                return shareOnce(now, { ...to, userId: contact.userId }, role, bound, startedIn);
+            });
         try {
             return await grant(contact);
         } catch (error) {
             // The item is as it was shown: then the keys may be what moved, by an upgrade just now,
             // this account's own or theirs. Both are asked for before anything is sealed again: the
             // server tells only the forms apart, so a share to keys they replaced would be taken.
-            if (!(error instanceof DriveApiError) || error.code !== 'stale') throw error;
-            const moved = await identityMoved();
-            const now = bound.keysAgain ? await bound.keysAgain() : contact;
+            // Without theirs asked again, or an answer about this account's own, the refusal stands.
+            if (!bound.keysAgain || !(error instanceof Error) || !stillAsShown.has(error))
+                throw error;
+            const moved = await identityMoved(used).catch(() => null);
+            if (moved === null) throw error;
+            const now = await bound.keysAgain().catch((cause: unknown) => {
+                throw markUnsent(cause);
+            });
             if (!moved && now.kemPublicKey === contact.kemPublicKey) throw error;
             return grant(now);
         }
@@ -5096,8 +5109,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * contents are still the ones shown: someone else sharing it, or a key change, moves the number
      * too. A key change of this tab's own is waited out first (`pastKeyChange`), so what is sealed
      * and what is named are the row it left. A refusal that looking again doesn't explain is the
-     * answer.
+     * answer (`stillAsShown`).
      */
+    const stillAsShown = new WeakSet<Error>();
     async function grantSeen<T>(
         node: DriveNode,
         send: (node: DriveNode, startedIn: number) => Promise<T>,
@@ -5117,7 +5131,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 const found = await lookAgain(now).catch(() => undefined);
                 if (!found || !sameAsShown(node, found)) throw error;
                 const same = found.changeSeq === now.changeSeq && found.keyEpoch === now.keyEpoch;
-                if (same && !held) throw error;
+                if (same && !held) {
+                    if (error instanceof DriveApiError) stillAsShown.add(error);
+                    throw error;
+                }
                 now = found;
             }
         }
@@ -5502,6 +5519,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         started: { frozen?: true; repair?: true } = {},
     ): Promise<'rekeyed' | 'top' | 'busy'> {
         let rotation: Awaited<ReturnType<DriveApi['startRotation']>>['rotation'];
+        await identityMoved(); // As in `rotate`.
         try {
             ({ rotation } = await api.startRotation(ws, nodeId, started));
         } catch (error) {
@@ -5514,7 +5532,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // where any member's device walks a running key change (lib/groups/walks.ts).
         if (workspace?.workspaceId !== ws) return 'busy';
         try {
-            await walkRotation({ nodeId, targetEpoch: rotation.targetEpoch });
+            await walkStarted({ nodeId, targetEpoch: rotation.targetEpoch });
         } catch (error) {
             // Still running, and taken up again as any key change left part way is.
             if (error instanceof RotationWaitsError) return 'busy';
@@ -7449,6 +7467,15 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     ) {
         if (!workspace) throw new Error('Open Drive first.');
         await identityMoved(); // As in `rotate`.
+        return walkStarted(pending, onProgress, walk);
+    }
+    /* The same for one this device started just now, its identity asked for before. */
+    async function walkStarted(
+        pending: { nodeId: string; targetEpoch: number },
+        onProgress?: (done: number) => void,
+        walk: WalkOptions = {},
+    ) {
+        if (!workspace) throw new Error('Open Drive first.');
         const root = await api
             .children(workspace.workspaceId, pending.nodeId)
             .then((listing) => listing.folder)
@@ -7689,11 +7716,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // Once a listing: one sealed to keys this account got on another device opens only with those.
             let moved: Promise<boolean> | undefined;
             const openedBy = async <T>(open: () => Promise<T>) => {
+                const used = identityUsed();
                 try {
                     return await open();
                 } catch (error) {
                     const renewed = await (moved ??= identityMoved().catch(() => false));
-                    if (!renewed) throw error;
+                    if (!renewed && identityUsed() === used) throw error;
                     return open();
                 }
             };

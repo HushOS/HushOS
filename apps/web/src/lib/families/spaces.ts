@@ -16,6 +16,7 @@ import {
     contactPins,
     familyCheckedOnAccount,
     marksKeyReady,
+    identityInUse,
     openIdentity,
     renewIdentity,
     trustedSigners,
@@ -218,6 +219,7 @@ export function areaClient(userId: string, groupId: string, state: AreaState): D
         familyShares: familySharing(userId, groupId, () => refreshFamily(userId, groupId)),
         openIdentity: (id) => openIdentity(id),
         renewIdentity: (id) => renewIdentity(id),
+        identityInUse: (id) => identityInUse(id),
         manages: () => areas.get(workspaceId)?.state.manager === true,
     });
     const area = { userId, groupId, state, client, gone };
