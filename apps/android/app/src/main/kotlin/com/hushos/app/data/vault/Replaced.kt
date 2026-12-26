@@ -13,6 +13,7 @@ import com.hushos.app.data.families.rekeyFamilyItem
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.trust.GuardUnreadable
 import com.hushos.app.data.trust.GuardUnsaved
+import com.hushos.core.AreaLedger
 import com.hushos.core.AskedFile
 import com.hushos.core.FileSaid
 import com.hushos.core.FileStep
@@ -42,7 +43,10 @@ import org.json.JSONObject
  */
 
 /* What the family's sync knows that a comparison needs: who may have written what is there, and the keys this account has or had, its present identity first. */
-internal class ReplacedGround(val groupId: String, val reader: RecordReader, val writers: List<GroupWriter>, val identities: List<IdentityKeys>)
+internal class ReplacedGround(val groupId: String, val reader: RecordReader, val writers: List<GroupWriter>, val identities: List<IdentityKeys>) {
+    /* What this device can open and judge in the folder: another than before, and everything left is worth another look. */
+    fun reach(workspaceId: String, ledger: AreaLedger): String = ledger.replacedReachBy(workspaceId, identities.first().keyVersion, writers)
+}
 
 /* Where the next pass goes on from: a page, or the first one. */
 internal class ReplacedWalk(val after: String?)
@@ -136,9 +140,14 @@ internal fun Vault.replacedDue(ws: String, said: KeptSaid): Boolean {
     // Nothing could go back, and a look would read the pages and the stored files for nothing: once the guard is stored.
     if (heldByGuardLeft(ws)) return false
     if (replacedWalks.containsKey(ws)) return true
-    // With more keys here, or another member list, what was out of reach may not be.
-    val reach = runCatching { areaLedger.replacedReach(ws, identityKeys().keyVersion) }.getOrNull()
-    return replacedLooks.due(ws, said.head, reach)
+    if (replacedLooks.rests(ws)) return false
+    if (replacedLooks.due(ws, said.head)) return true
+    // With more keys here, somebody's this device didn't know, or another member list, what was out of reach may not be.
+    // The server is asked whom to trust for that, and every sync comes by here: no oftener than a look.
+    val now = keptNow()
+    if (replacedProbed[ws]?.let { now - it in 0 until KeptLooks.LONG_REST } == true) return false
+    val due = runCatching { familyJudge?.replacedGround(ws)?.reach(ws, areaLedger) }.getOrNull()?.let { replacedLooks.due(ws, said.head, it) } == true
+    return due.also { if (!it) replacedProbed[ws] = now }
 }
 
 /* One pass over a family folder; whether it changed anything. `restored` hears of each item put right. */
@@ -149,7 +158,7 @@ internal fun Vault.checkReplaced(ws: String, restored: (RestoredItem) -> Unit): 
     var pass: Comparison? = null
     try {
         val ground = judge.replacedGround(ws)
-        val reach = areaLedger.replacedReach(ws, ground.identities.first().keyVersion)
+        val reach = ground.reach(ws, areaLedger)
         whileOpen { looks.reaches(ws, reach) }
         val now = Comparison(ws, ground, looks.left(ws)).also { pass = it }
         val from = replacedWalks[ws]?.after

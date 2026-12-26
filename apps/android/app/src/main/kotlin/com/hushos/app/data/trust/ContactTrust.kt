@@ -3,6 +3,11 @@ package com.hushos.app.data.trust
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.drive.ShareView
 import com.hushos.app.data.families.pending
+import com.hushos.app.data.families.FAMILY_UNLISTED
+import com.hushos.app.data.families.openedToShareNow
+import com.hushos.app.data.vault.GrantUnrecorded
+import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.ShareResult
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.GuardEntry
 import com.hushos.core.GuardState
@@ -394,6 +399,26 @@ fun Vault.addContact(email: String, writer: String? = null, firstSeen: String = 
     if (!contact.upgraded) throw ContactProblem.notUpgraded(contact.displayName)
     val added = GuardTurn.run { decidedAgain { addDecided(contact, firstSeen) } }
     return if (added is Added.Already) added.copy(trustChanged = memory.generation.get() != generation) else added
+}
+
+/*
+ * Somebody new added for a share of `item`, which comes back as it is to be shared (openedToShareNow): nobody is looked up or
+ * added for one its family doesn't allow this account now, whatever this phone last knew, nor once `wanted` throws (the sheet closed).
+ */
+fun Vault.addForShare(item: Opened, email: String, account: String? = null, wanted: () -> Unit = {}): Pair<Opened, Added> {
+    val now = openedToShareNow(item)
+    wanted()
+    return now to addContact(email, account = account)
+}
+
+/* A new role made: whether its checks moved whom this phone trusts, and what is left to say of it (null: nothing). */
+class RoleChanged(val trustChanged: Boolean, val left: String?)
+
+/* A new role is the share sealed again with it. The server's answer decides: made though its note failed, or off the family's list, it is made. */
+fun Vault.changeRole(item: Opened, pin: ContactPin, role: String): RoleChanged = try {
+    share(item, pin, role).let { RoleChanged(it.trustChanged, FAMILY_UNLISTED.takeIf { _ -> it.unlisted }) }
+} catch (made: GrantUnrecorded) {
+    RoleChanged((made.granted as? ShareResult)?.trustChanged == true, made.message)
 }
 
 private fun Vault.addDecided(contact: Contact, firstSeen: String): Added = when (val standing = stand(contact, act = true, follow = true)) {

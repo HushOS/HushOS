@@ -18,6 +18,7 @@ import com.hushos.core.IdentityKeys
 import com.hushos.app.data.vault.familyOf
 import com.hushos.app.data.vault.isFamilyWorkspace
 import com.hushos.app.data.vault.familyTarget
+import com.hushos.app.data.vault.writableKey
 import com.hushos.app.data.vault.writing
 import com.hushos.app.data.vault.ownIdentities
 import com.hushos.core.CoreException
@@ -1211,6 +1212,24 @@ fun Vault.requireShareableNow(item: Opened) {
     }
     shareableAsFamily(item)
 }
+
+/*
+ * The same, handing back `item` as it is to be shared: the check may bring a key another member gave the folder, under which
+ * it opens only from a listing of now. Held to the name and contents that were shown.
+ */
+fun Vault.openedToShareNow(item: Opened): Opened {
+    requireShareableNow(item)
+    if (!isFamilyWorkspace(item.node.workspaceId)) return item
+    try { writableKey(item) } catch (moved: Exception) {
+        return listedNow(item)?.takeIf { it.name == item.name && it.node.currentVersion?.id == item.node.currentVersion?.id }
+            // Asked again: a manager may have turned sharing off since the first check, and a key change under way may not have reached it yet.
+            ?.also { requireShareableNow(it); writableKey(it) } ?: throw moved
+    }
+    return item
+}
+
+/* A family share or link made whose digest the folder's list of shares didn't take: it stands, but a key change would end it. */
+internal const val FAMILY_UNLISTED = "Shared, but it may end by itself later. Share it again to fix that."
 
 /* A core refusal of a family share in the person's words (the core's SHARING_NOT_ALLOWED says itself). */
 internal fun familyShareRefused(error: CoreException): Exception = FamilyFailure(FamilyWords.keyChangeWords(error.message.orEmpty()))

@@ -157,7 +157,7 @@ class FilesWriteModesTest {
         vault.forget(opened.node.workspaceId, notes)
         vault.parents.remove(notes)
         assertTrue(runCatching { vault.resolve(notes) }.isFailure)
-        provider.onEditClosed(null, vault, edit, opened)
+        provider.onEditClosed(null, edit, provider.targetOf(opened, vault), vault.ledgerGeneration)
         val queued = androidx.work.WorkManager.getInstance(app).getWorkInfosByTag(TransferQueue.TAG).get().single()
         val slot = com.hushos.app.data.transfers.WriteBacks.slotOf(opened.node.workspaceId, notes)
         assertEquals("kept through a failed lookup", com.hushos.app.data.transfers.WriteBacks.contentOf(app, slot).readText())

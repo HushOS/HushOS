@@ -46,6 +46,7 @@ import com.hushos.core.contentLayout
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import com.hushos.core.contentSuite
+import com.hushos.core.historyKeyId
 import com.hushos.core.metadataSeal
 import com.hushos.core.photoAttribute
 import com.hushos.core.randomBytes
@@ -272,7 +273,7 @@ private fun Vault.sealFile(photo: WaitingPhoto, node: ScopedId, versionId: Strin
             .put("node", JSONObject().putId(node).put("keyEpoch", keyEpoch.toLong()).put("parentKeyEpoch", parent.node.keyEpoch.toLong())
                 .put("keyEnvelope", base64urlEncode(wrapped)).put("metadataEnvelope", base64urlEncode(named))
                 .put("metadataSignature", signMetadata(ws, node.id, NodeKind.FILE, 1uL, named)))
-            .put("contentKeyEnvelope", base64urlEncode(sealed.envelope))
+            .put("contentKeyEnvelope", base64urlEncode(sealed.envelope)).put("keyId", base64urlEncode(historyKeyId(key)))
             .put("versionSignature", signVersion(ws, node.id, versionId, content.objectId, content.suite, sealed.envelope)) to sealed.layout
     } catch (error: Exception) {
         if (family) areaLedger.forgetNodeKey(ws, node.id)

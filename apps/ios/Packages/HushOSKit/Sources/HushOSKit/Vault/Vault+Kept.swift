@@ -211,8 +211,14 @@ struct KeptLooks {
     /* Whether a drive whose change number is `head` is to be looked at. A clock set back never makes a rest longer than it is. */
     func due(_ workspaceId: String, at head: Int, reach: String? = nil) -> Bool {
         guard let drive = read()[workspaceId.lowercased()] else { return true }
-        if let until = drive.until, now() < until, until.timeIntervalSince(now()) <= Self.longRest { return false }
+        if rests(workspaceId) { return false }
         return drive.head != head || drive.left.values.contains { $0.until <= now() } || reach.map { $0 != drive.reach } ?? false
+    }
+
+    /* Whether a drive was looked at too short a time ago, whatever changed since. */
+    func rests(_ workspaceId: String) -> Bool {
+        guard let until = read()[workspaceId.lowercased()]?.until else { return false }
+        return now() < until && until.timeIntervalSince(now()) <= Self.longRest
     }
 
     /* What this device can open now: with another than before, everything left is looked at again. */
@@ -273,11 +279,14 @@ extension Vault {
     }
 
     /* The drives whose feed said something is kept, and that this device hasn't looked through as they are now: its own first. */
-    public func keptToCheck() -> [String] {
+    public func keptToCheck() async -> [String] {
         guard sessionEnded() == nil else { return [] }
+        var due: [String] = []
+        for (ws, said) in keptSaid {
+            if keptDue(ws, said) { due.append(ws) } else if await replacedDue(ws, said) { due.append(ws) }
+        }
         let own = workspace?.workspaceId.lowercased()
-        return keptSaid.filter { keptDue($0, $1) || replacedDue($0, $1) }
-            .keys.sorted { ($0 == own ? 0 : 1, $0) < ($1 == own ? 0 : 1, $1) }
+        return due.sorted { ($0 == own ? 0 : 1, $0) < ($1 == own ? 0 : 1, $1) }
     }
 
     /*

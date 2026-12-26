@@ -85,6 +85,13 @@ extension OnFakeDrive {
             if heard { _ = try await vault.listChildren(of: server.root) }
         }
 
+        /* Whether the version there now is on record under the key the file has. */
+        func namesItsKey(_ id: String) throws -> Bool {
+            let node = try #require(server.nodes[id])
+            return try server.past?.names[try #require(node.currentVersion).id]
+                == PastShelf.Name(keyId: base64urlEncode(bytes: historyKeyId(key: server.serverKeyForTests(id))), epoch: node.keyEpoch)
+        }
+
         /* What another device reads of a photo: its name, and its bytes as the store has them. */
         func read(_ copy: PhotoCopy) async throws -> String {
             let other = try await RotationTests().readyVault(server)
@@ -124,15 +131,18 @@ extension OnFakeDrive {
 
     /*
      * More photos than one request takes, and another device opens each. Fails if they go one at a time or through the routes
-     * that ask nobody who may open the folder, or if one is given another's name or bytes.
+     * that ask nobody who may open the folder, if one is given another's name or bytes, or if one doesn't name its key: the next
+     * key change would have to look for it.
      */
     @Test func aFolderOfPhotosGoesUpInBatches() async throws {
         let here = try await Here()
+        here.server.past = PastShelf()
         var photos: [BackupSent] = []
         for one in try await here.begin((1 ... 51).map { try here.photo("photo \($0)", "IMG_\($0).HEIC") }) { photos.append(try await here.send(one)) }
         let ends = try await here.finish(photos).map(Self.landed)
         for at in [1, 2, 50, 51] { #expect(try await here.read(ends[at - 1]) == "IMG_\(at).HEIC: photo \(at)") }
         #expect(here.there.isSuperset(of: ends.map(\.id)) && Set(ends).count == 51)
+        for end in ends { #expect(try here.namesItsKey(end.id)) }
         #expect(here.routes.count("begin-batch") == 2 && here.routes.count("complete-batch") == 2 && here.routes.alone == 0)
     }
 
@@ -505,10 +515,11 @@ extension OnFakeDrive {
     /*
      * The folder's keys change while photos wait, as when somebody is removed from it. Fails if one is sent a second time, is
      * given up because this phone hadn't heard of the change, or can't be opened by another device under its own name and bytes.
-     * The app was started anew meanwhile: what gives them new keys is on its list.
+     * The app was started anew meanwhile: what gives them new keys is on its list. Or if one goes on naming the key it had.
      */
     @Test func keysThatChangeCostNoByte() async throws {
         let here = try await Here()
+        here.server.past = PastShelf()
         let before = here.there
         let photos = try await here.sent(here.photo("one", "IMG_1.HEIC"), here.photo("two", "IMG_2.HEIC"))
         try await here.keysChange(heard: false)
@@ -519,6 +530,7 @@ extension OnFakeDrive {
         let ends = try await here.finish(list, by: next).map(Self.landed)
         #expect(try await here.read(ends[0]) == "IMG_1.HEIC: one")
         #expect(try await here.read(ends[1]) == "IMG_2.HEIC: two")
+        for end in ends { #expect(try here.namesItsKey(end.id)) }
         #expect(ends.map(\.versionId) == photos.map(\.upload.versionId), "the same versions")
         #expect(here.there == before.union(ends.map(\.id)) && here.routes.held.isEmpty)
         #expect(here.routes.count("begin-batch") == 1, "sent again")

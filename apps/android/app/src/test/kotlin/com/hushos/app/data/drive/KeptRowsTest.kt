@@ -5,8 +5,10 @@ import android.database.sqlite.SQLiteDatabase
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.trust.unverifiedOf
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.photoMark
 import com.hushos.core.Integrity
 import com.hushos.core.deviceRemember
+import com.hushos.core.photoAttribute
 import java.util.concurrent.CopyOnWriteArrayList
 import org.json.JSONObject
 import org.junit.After
@@ -99,6 +101,111 @@ class KeptRowsTest {
             assertNull(back, unverifiedOf(vault.item(id)!!.node, trust))
             assertEquals("nothing asked to check it", emptyList<String>(), server.requests.drop(asked))
         }
+    }
+
+    /*
+     * A file's photo value is left out of its row, and whatever seals its record again reads it back first: its name and the
+     * photo's details stay as they were. Where it can't be read nothing is sent. Fails if a rename, a move or a copy loses when
+     * and where a photo was taken, or writes something else in its place.
+     */
+    @Test
+    fun aRecordSealedAgainKeepsItsPhotoValue() {
+        val folder = server.folder(server.root, "Trips")
+        val value = "p".repeat(230)
+        val id = server.file(server.root, "one.jpg", "1".toByteArray(), attributes = mapOf(photoAttribute() to value, "x-other" to "1"))
+        val vault = vault()
+        vault.buildCatalogue()
+        val held = vault.item(id)!!.metadata
+        assertFalse("not in the row", held.toString().contains(value))
+        assertThrows("nor sealed from it", IllegalStateException::class.java) { held.attributes.toMap() }
+        fun said(id: String) = server.record(id).run { name to attributes }
+
+        onDisk("CREATE TABLE aside AS SELECT * FROM nodes", "DELETE FROM nodes WHERE id = '$id'")
+        val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
+        // The row's own two ways back, the feed and its folder's listing, get no answer.
+        var asked = 0
+        server.beforeAnswer = { method, path ->
+            if (method != "GET") { if (path.startsWith("drive/")) sent += path }
+            else if (path.endsWith("/changes") || path.endsWith("/children")) { asked++; throw java.io.IOException("dropped") }
+        }
+        assertThrows(Exception::class.java) { vault.rename(id, "lost.jpg") }
+        val once = asked
+        assertThrows(Exception::class.java) { vault.copy(id, folder, "lost.jpg") }
+        server.beforeAnswer = null
+        assertTrue("$once then $asked asked for", once > 0 && asked > once)
+        assertEquals("written without it", emptyList<String>(), sent)
+        assertEquals("one.jpg" to mapOf(photoAttribute() to value, "x-other" to "1"), said(id))
+        onDisk("INSERT INTO nodes SELECT * FROM aside WHERE id = '$id'")
+
+        val attributes = said(id).second
+        assertEquals("two.jpg", vault.rename(id, "two.jpg").name)
+        assertEquals("two.jpg" to attributes, said(id))
+        // From the row the rename answered with, which the mirror doesn't have.
+        vault.move(id, folder)
+        vault.rename(id, "three.jpg")
+        assertEquals("three.jpg" to attributes, said(id))
+        val copy = vault.copy(id, server.root, "copy.jpg")
+        assertEquals("copy.jpg" to attributes, said(copy.id))
+        vault.sync()
+        vault.rename(copy.id, "four.jpg")
+        assertEquals("four.jpg" to attributes, said(copy.id))
+    }
+
+    /*
+     * A photo's row can't be read back when its delete is undone, as when another part of the app has filed a later one: the
+     * server has put it back. Fails if the undo then says that it didn't.
+     */
+    @Test
+    fun aDeleteIsUndoneWithoutThePhotoValue() {
+        val id = server.file(server.root, "one.jpg", "1".toByteArray(), attributes = mapOf(photoAttribute() to "p".repeat(230)))
+        val vault = vault()
+        vault.buildCatalogue()
+        val photo = vault.resolve(id)
+        vault.trash(id)
+        onDisk("DELETE FROM nodes WHERE id = '$id'")
+        val back = kotlinx.coroutines.runBlocking { vault.restoreMany(listOf(photo)) }.single()
+        assertEquals("one.jpg", back.getOrThrow().name)
+        assertEquals(photo.metadata.attributes.photoMark, back.getOrThrow().metadata.attributes.photoMark)
+    }
+
+    /*
+     * Another device gave the photo another value before a version of it is restored here: the answer brings that record. Fails if
+     * the row keeps the mark of the one before: the file then couldn't be renamed or copied until it is read again.
+     */
+    @Test
+    fun aRestoredVersionTakesTheMarkOfTheRecordItCameWith() {
+        val theirs = mapOf(photoAttribute() to "q".repeat(230))
+        val before = listOf(mapOf(photoAttribute() to "p".repeat(230)), emptyMap())
+        val ids = before.map { server.file(server.root, "one.jpg", "1".toByteArray(), attributes = it) }
+        val vault = vault()
+        vault.buildCatalogue()
+        for (id in ids) {
+            val version = vault.versions(vault.resolve(id)).single()
+            server.renameAs(id, "one.jpg", theirs, mime = "image/jpeg")
+            server.extraRoutes = { _, segments, _, _ ->
+                val done = org.json.JSONObject().put("id", id).put("status", "restored").put("node", server.node(id).json())
+                if (segments.takeLast(1) == listOf("restore")) 200 to org.json.JSONObject().put("results", org.json.JSONArray().put(done)) else null
+            }
+            vault.restoreVersion(version, id)
+            vault.rename(id, "two.jpg")
+            assertEquals("two.jpg" to theirs, server.record(id).run { name to attributes })
+        }
+    }
+
+    /*
+     * A name so long that the record has no room for the photo value goes without it, and the file can be named again at once.
+     * Fails if the row still says it has the value: nothing could be written to the file until it is read again.
+     */
+    @Test
+    fun aRecordWithoutRoomForThePhotoValueCanBeSealedAgain() {
+        val others = mapOf("x-other" to "o".repeat(3_600))
+        val id = server.file(server.root, "one.jpg", "1".toByteArray(), attributes = others + (photoAttribute() to "p".repeat(230)))
+        val vault = vault()
+        vault.buildCatalogue()
+        vault.rename(id, "n".repeat(240) + ".jpg")
+        assertEquals("the value took the room", others, server.record(id).attributes)
+        vault.rename(id, "two.jpg")
+        assertEquals("two.jpg" to others, server.record(id).run { name to attributes })
     }
 
     /*
@@ -238,6 +345,21 @@ class KeptRowsTest {
         assertEquals(drawn.node.currentVersion!!.id, vault.openVersion(drawn).versionId)
         assertNull(unverifiedOf(vault.item(id)!!.node, trust))
         assertEquals("Kept.txt", vault.rename(id, "Kept.txt").name)
+    }
+
+    /* The same for an earlier version made the current one again. Fails if it is told that the file changed, for good. */
+    @Test
+    fun aVersionOfARowTheMirrorLostIsRestored() {
+        val folder = server.folder(server.root, "Trips")
+        val id = server.file(folder, "Plan.txt", "1".toByteArray())
+        val old = server.node(id).version!!.id
+        server.newVersion(id, "2".toByteArray())
+        val vault = vault()
+        vault.buildCatalogue()
+        val from = vault.versions(vault.item(id)!!).single { it.id == old }
+        onDisk("DELETE FROM nodes WHERE id = '$id'")
+        vault.restoreVersion(from, id)
+        assertEquals(old, server.node(id).version!!.id)
     }
 
     /*

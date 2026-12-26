@@ -187,6 +187,9 @@ extension Vault {
         return node.workspaceId.lowercased() == shownWorkspace?.workspaceId.lowercased()
     }
 
+    /* Whether the item is itself shared, as the shares were last listed: its folder's row here, if any, may be from a share that ended. */
+    func sharedItself(_ ref: NodeRef) -> Bool { shareRoles[ref.workspaceId.lowercased()]?[ref.nodeId] != nil }
+
     /* Whether the share nearest `item` lets this person only look, as the shares were last listed. */
     private func looksOnly(_ item: Opened) -> Bool {
         let space = item.node.workspaceId

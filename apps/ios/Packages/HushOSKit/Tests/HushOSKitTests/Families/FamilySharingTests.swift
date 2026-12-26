@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import Synchronization
 import Testing
 @testable import HushOSKit
 
@@ -990,6 +991,54 @@ extension OnFakeDrive {
             #expect(m.server.lock.withLock { m.server.manage.grantsNamed.count } == sent.count)
         }
 
+        /*
+         * The same, and somebody new's address is typed: this phone checks the family first, and has the new key by the time it
+         * shares. Fails if the file goes on as it was opened before, or as one with another name than was shown.
+         */
+        @Test func aShareToSomebodyNewAfterAnotherMembersKeyChangeGoesUnderTheNewKey() async throws {
+            let (m, grace) = try await Self.sharing()
+            defer { m.phone.done() }
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            try m.server.replaceKeys()
+            m.server.rekeyedElsewhere(m.family.rootId, m.family.fileId)
+            let shown = file.metadata
+            let renamed = Opened(node: file.node, metadata: NodeMetadata(name: "Other.txt", mime: shown.mime, size: shown.size, modified: shown.modified, attributes: shown.attributes), nodeKey: nil)
+            await #expect(throws: (any Error).self) { _ = try await m.phone.vault.openedToShareNow(renamed) }
+            let now = try await m.phone.vault.openedToShareNow(file)
+            _ = try await m.phone.vault.share(now, with: grace, role: "viewer")
+            #expect((m.server.sent("/api/drive/nodes/\(file.id)/shares").map { ($0["keyEpoch"] as? NSNumber)?.intValue }) == [100])
+        }
+
+        /*
+         * The folder has new keys, and the change of them hasn't reached the file: it opens, and can't be shared yet. Fails if it is
+         * handed back as one that can: somebody would be added for a share that is refused right after.
+         */
+        @Test func aFileItsKeyChangeHasntReachedIsNotHandedBack() async throws {
+            let (m, _) = try await Self.sharing()
+            defer { m.phone.done() }
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            try m.server.replaceKeys()
+            await #expect(throws: (any Error).self) { _ = try await m.phone.vault.openedToShareNow(file) }
+            #expect(try await m.phone.vault.children(of: m.family.rootId).contains { $0.id == m.family.fileId })
+        }
+
+        /*
+         * The same, and the family stops all sharing between this phone's check and the listing that opens the file again.
+         * Fails if the file is handed back to be shared by what the check had found.
+         */
+        @Test func aFileOpenedAgainIsJudgedAgain() async throws {
+            let (m, _) = try await Self.sharing()
+            defer { m.phone.done() }
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
+            try m.server.replaceKeys()
+            m.server.rekeyedElsewhere(m.family.rootId, m.family.fileId)
+            let looks = Mutex(0)
+            // The second look at the member list, whoever asks.
+            m.server.onRosters = { if looks.withLock({ $0 += 1; return $0 }) == 2 { try? m.server.creatorSetsSharing(.off) } }
+            await #expect { _ = try await m.phone.vault.openedToShareNow(file) } throws: { $0.localizedDescription == familySharingRefused }
+            #expect(looks.withLock { $0 } >= 2)
+        }
+
         /* Made, and off the family's list: it says what it found of whom to trust, as one on the list does. Fails if that is lost with the error. */
         @Test(arguments: [true, false]) func aShareOffTheListStillSaysWhetherTrustMoved(_ moved: Bool) async throws {
             let (m, grace) = try await Self.sharing()
@@ -1003,6 +1052,10 @@ extension OnFakeDrive {
             } catch let partly as FamilySharesUnlisted {
                 #expect(partly.trustChanged == moved)
             }
+            // A new role is made the same way: changed, with what to say of the list.
+            m.server.lock.withLock { m.server.manage.failDocumentPuts = 1 }
+            let changed = try await m.phone.vault.changeRole(of: CheckedGrantee(contact: checked.contact, keys: checked.keys, trustChanged: moved), on: file, to: "editor")
+            #expect(changed.trustChanged == moved && changed.left == "Shared, but it may end by itself later. Share it again to fix that.")
         }
 
         /*
@@ -2702,6 +2755,7 @@ extension OnFakeDrive {
                 try transform(ImageCleanTests.quadrants) {}
             }
             func requireMayShare(_ item: Opened) async throws { try await real.requireMayShare(item) }
+            func openedToShare(_ item: Opened) async throws -> Opened { try await real.openedToShare(item) }
             func removeCopy(_ copy: Opened, whileOnly versionId: String, savedInto folder: String) async -> CopyRemoval {
                 await real.removeCopy(copy, whileOnly: versionId, savedInto: folder)
             }
@@ -2709,7 +2763,7 @@ extension OnFakeDrive {
             func start(_ targets: [Opened], _ results: [PlannedResult]) async throws -> SaveRun {
                 try await SaveRun.start(writer: real.vault, targets: targets, results: results, journal: journal, pause: { _ in })
             }
-            func versions(of item: Opened) async throws -> [VersionListView] { try await real.versions(of: item) }
+            func versionsNow(of item: Opened) async throws -> [VersionListView]? { try await real.versionsNow(of: item) }
             func discard(_ version: VersionListView, of item: Opened, whileCurrent: String) async throws {
                 try await real.discard(version, of: item, whileCurrent: whileCurrent)
             }

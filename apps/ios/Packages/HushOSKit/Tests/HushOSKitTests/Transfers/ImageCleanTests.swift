@@ -64,6 +64,12 @@ import Testing
             mayShareAsked += 1
             if let refusesSharing, mayShareAsked >= refusesFrom { throw refusesSharing }
         }
+        /* The item under the key the family has now, once it was re-keyed meanwhile. */
+        var reopened: Opened?
+        func openedToShare(_ item: Opened) async throws -> Opened {
+            try await requireMayShare(item)
+            return reopened ?? item
+        }
         func removeCopy(_ copy: Opened, whileOnly versionId: String, savedInto folder: String) async -> CopyRemoval {
             removalsAsked.append("\(copy.id)/\(versionId)")
             #expect(folder == self.folder.id)
@@ -87,7 +93,7 @@ import Testing
         func start(_ targets: [Opened], _ results: [PlannedResult]) async throws -> SaveRun {
             try await SaveRun.start(writer: writer, targets: targets, results: results, journal: rows)
         }
-        func versions(of item: Opened) async throws -> [VersionListView] {
+        func versionsNow(of item: Opened) async throws -> [VersionListView]? {
             versions.enumerated().map { index, id in
                 VersionListView(id: id, objectId: "o-\(id)", contentKeyEnvelope: "", status: "ready", contentSuite: 3, contentNonce: "",
                                 plaintextSize: nil, ciphertextSize: nil, current: index == 0, supersededAt: index == 0 ? nil : "2026-12-01",
@@ -298,6 +304,54 @@ import Testing
         await #expect(throws: Refused.self) { _ = try await cleaned.granting { _, _ in throw Refused() } }
         await #expect(throws: DriveAPIError.self) { _ = try await cleaned.granting { _, _ in throw GrantUnknown(reason: DriveAPIError.transport("lost")) } }
         #expect(drive.removalsAsked.isEmpty)
+    }
+
+    /*
+     * The account turned out changed once the photo was cleaned: Review opens as for any share. A copy still there is said,
+     * and an original already replaced is what the next try shares. Fails if Review isn't offered, or the photo is cleaned
+     * and its version deleted a second time.
+     */
+    @Test(arguments: [CopyRemoval.gone, .left])
+    func aChangedAccountMetOnTheWayGoesToReviewWithWhatIsLeft(_ removal: CopyRemoval) async throws {
+        let change = AccountChange(contactId: "maya", name: "Maya Lind", email: "maya@example.com")
+        func met(_ drive: FakeDrive, _ mode: ImageClean.Mode) async throws -> (change: AccountChange, copy: String?, replaced: ImageClean.Replaced?) {
+            do {
+                _ = try await ImageClean.act(drive, item: drive.file, mode: mode, before: {}) { _, _, _ in throw AccountChangedError(change: change) }
+            } catch { return try #require(ImageClean.changedAccount(error)) }
+            throw Refused()
+        }
+        let copying = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants)
+        copying.removal = removal
+        let copied = try await met(copying, .copy)
+        #expect(copied.change == change && copied.replaced == nil)
+        #expect(copied.copy == (removal == .left ? "“quadrants (cleaned).jpg” is still in the folder." : nil))
+
+        let drive = await FakeDrive.make(file: Self.photo("quadrants.jpg"), bytes: Self.quadrants, versions: ["ver-1", "v-original"])
+        let first = try await met(drive, .replace)
+        let replaced = try #require(first.replaced)
+        #expect(first.copy == nil)
+        let (saves, deleted) = (await drive.writer.uploads.count, drive.discarded)
+        var granted: [String] = []
+        let made = try await ImageClean.act(drive, item: drive.file, mode: .replace, replaced: replaced, before: {}) { _, item, version in granted.append("\(item.id)/\(version)") }
+        #expect(granted == ["\(replaced.item.id)/\(replaced.versionId)"] && made.item == replaced.item)
+        #expect(await drive.writer.uploads.count == saves)
+        #expect(drive.discarded == deleted && drive.removalsAsked.isEmpty)
+        // Opened again under the folder's new key: shared as that, at the version it was replaced with.
+        drive.reopened = await FakeDrive.make(file: Self.photo("again.jpg"), bytes: Self.quadrants).file
+        let again = try await ImageClean.act(drive, item: drive.file, mode: .replace, replaced: replaced, before: {}) { _, item, version in granted.append("\(item.name)/\(version)") }
+        #expect(granted.last == "again.jpg/\(replaced.versionId)" && again.item.name == "again.jpg")
+        drive.reopened = nil
+        // Changed once more: it still goes to the one replaced.
+        do {
+            _ = try await ImageClean.act(drive, item: drive.file, mode: .replace, replaced: replaced, before: {}) { _, _, _ in throw AccountChangedError(change: change) }
+            Issue.record("shared")
+        } catch { #expect(ImageClean.changedAccount(error)?.replaced == replaced) }
+        #expect(ImageClean.changedAccount(Refused()) == nil)
+        // Nobody is looked up for a share the family stopped allowing during Review.
+        drive.refusesSharing = Refused()
+        await #expect(throws: Refused.self) {
+            _ = try await ImageClean.act(drive, item: drive.file, mode: .replace, replaced: replaced, before: { Issue.record("looked up") }) { _, _, _ in }
+        }
     }
 
     /*

@@ -137,8 +137,8 @@ extension Vault {
             }
         }
         let audience = family ? nil : try await answer { try await sharingNow(of: file, firstName: firstName) }
-        let listed = versions ? try await answer { try await api.versions(of: file.id, workspaceId: file.node.workspaceId) } : nil
-        return ImageDecisions.Now(audience: audience ?? .unknown, versions: listed?.map(\.id), mayReplace: listed.map(ImageClean.mayReplaceOriginal) ?? false)
+        let listed = versions ? try await answer { try await versionsNow(of: file.ref) } ?? nil : nil
+        return ImageDecisions.Now(audience: audience ?? .unknown, versions: listed?.map(\.id), mayReplace: ImageClean.mayReplaceOriginal(listed))
     }
 
     /*
