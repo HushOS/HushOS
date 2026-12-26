@@ -14,6 +14,8 @@ import com.hushos.app.data.movedBy
 import com.hushos.app.data.renamedBy
 import com.hushos.app.data.trust.TrustUnavailable
 import com.hushos.app.data.vault.KeptLooks
+import com.hushos.app.data.vault.KeptSaid
+import com.hushos.app.data.vault.replacedDue
 import com.hushos.app.data.vault.RestoredItem
 import com.hushos.app.data.vault.checkKept
 import com.hushos.app.data.vault.heardKept
@@ -373,6 +375,17 @@ class FamilyPastKeysTest {
         assertEquals(WalkEnd.WALKED, end)
         assertNotNull(past.entries.getValue(deep).getValue(ended).envelope)
         assertEquals(old.id, server.node(deep).versions.last().id)
+    }
+
+    /* Every sync comes by here: a folder looked at a moment ago isn't due, and nothing is asked of the server to say so. */
+    @Test
+    fun aFolderLookedAtJustNowCostsNoRequest() {
+        phone = open()
+        assertEquals(emptyList<RestoredItem>(), run { phone.vault.keptNow = { clock }; look() })
+        phone.vault.replacedLooks.ended(family.workspaceId.lowercase(), server.head, moved = true)
+        val before = server.requests.size
+        assertEquals(false, phone.vault.replacedDue(family.workspaceId.lowercase(), KeptSaid(false, server.head + 1, replaced = true)))
+        assertEquals(before, server.requests.size)
     }
 
     private var clock = 1_800_000_000_000L

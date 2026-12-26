@@ -135,6 +135,8 @@ extension Vault {
         // Nothing could go back, and a look would read the pages and the stored files for nothing: once the guard is stored.
         if heldByGuardLeft(ws) { return false }
         if replacedWalks[ws] != nil { return true }
+        // Before whom to trust is read, for which the server is asked: every sync comes by here.
+        if replacedLooks.rests(ws) { return false }
         // With more keys here, somebody's this device didn't know, or another member list, what was out of reach may not be.
         let reach = identity == nil ? nil : try? await familyJudge?.replacedGround(in: ws).reach(ws, areaLedger)
         return replacedLooks.due(ws, at: said.head, reach: reach)

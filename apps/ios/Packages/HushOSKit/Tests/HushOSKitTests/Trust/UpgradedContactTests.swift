@@ -346,6 +346,26 @@ extension OnFakeDrive {
             }
         }
 
+        /* And what is in it: the shares first, which bring the key its folder opens with after a change. Fails if the folder is listed alone. */
+        @Test func whatIsInAShareIsReadAgainAfterTheSharesAreListed() async throws {
+            defer { done() }
+            let vault = try await known()
+            #expect(try await opens(vault, sharedBy: "third", now: try contact("third"), upgrade: "upgrade", bytes: 5883))
+            let shared = try #require(try await vault.mountShares().first?.root)
+            let file = NodeView(id: UUID().uuidString.lowercased(), workspaceId: shared.node.workspaceId, parentId: shared.id, kind: "file", keyEpoch: 1, parentKeyEpoch: 1,
+                                keyEnvelope: "k", metadataVersion: 1, metadataEnvelope: "m", currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+            _ = try await vault.adopt(file, nodeKey: try randomBytes(length: 32), metadata: NodeMetadata(name: "Menu", mime: nil, size: nil, modified: nil, attributes: [:]),
+                                      in: file.workspaceId, fromShare: true)
+            let answer = try #require(server.routes)
+            let asked = OSAllocatedUnfairLock<[String]>(initialState: [])
+            server.routes = { method, path, body in
+                if path.contains("/drive/") { asked.withLock { $0.append(String(path.split(separator: "/").last ?? "")) } }
+                return answer(method, path, body)
+            }
+            _ = try? await vault.readAgain(file.ref)
+            #expect(asked.withLock { Array($0.prefix(2)) } == ["received", "children"])
+        }
+
         @Test func whatSheSharedBeforeHerUpgradeStillOpensByTheLinkAndByNothingElse() async throws {
             defer { done() }
             let vault = try await known()

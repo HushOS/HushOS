@@ -140,6 +140,8 @@ internal fun Vault.replacedDue(ws: String, said: KeptSaid): Boolean {
     // Nothing could go back, and a look would read the pages and the stored files for nothing: once the guard is stored.
     if (heldByGuardLeft(ws)) return false
     if (replacedWalks.containsKey(ws)) return true
+    // Before whom to trust is read, for which the server is asked: every sync comes by here.
+    if (replacedLooks.rests(ws)) return false
     // With more keys here, somebody's this device didn't know, or another member list, what was out of reach may not be.
     val reach = runCatching { familyJudge?.replacedGround(ws)?.reach(ws, areaLedger) }.getOrNull()
     return replacedLooks.due(ws, said.head, reach)

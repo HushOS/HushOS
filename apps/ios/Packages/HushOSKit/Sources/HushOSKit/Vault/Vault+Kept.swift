@@ -211,8 +211,14 @@ struct KeptLooks {
     /* Whether a drive whose change number is `head` is to be looked at. A clock set back never makes a rest longer than it is. */
     func due(_ workspaceId: String, at head: Int, reach: String? = nil) -> Bool {
         guard let drive = read()[workspaceId.lowercased()] else { return true }
-        if let until = drive.until, now() < until, until.timeIntervalSince(now()) <= Self.longRest { return false }
+        if rests(workspaceId) { return false }
         return drive.head != head || drive.left.values.contains { $0.until <= now() } || reach.map { $0 != drive.reach } ?? false
+    }
+
+    /* Whether a drive was looked at too short a time ago, whatever changed since. */
+    func rests(_ workspaceId: String) -> Bool {
+        guard let until = read()[workspaceId.lowercased()]?.until else { return false }
+        return now() < until && until.timeIntervalSince(now()) <= Self.longRest
     }
 
     /* What this device can open now: with another than before, everything left is looked at again. */

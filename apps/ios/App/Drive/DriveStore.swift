@@ -3742,7 +3742,11 @@ final class DriveStore {
         let top = isShareTop(item)
         var restored: Opened?
         // A file shared on its own sits in its owner's folder, which this account can't list: Shared reads it again instead.
-        guard await perform("Couldn’t restore that version. Try again.", in: top ? nil : item.node.parentId, { restored = try await vault.restoreVersion(version, of: item.ref) }) else { return nil }
+        guard await perform("Couldn’t restore that version. Try again.", in: top ? nil : item.node.parentId, { restored = try await vault.restoreVersion(version, of: item.ref) }) else {
+            // It may have listed the shares itself, and one that ended is settled by this list alone.
+            if isReceived(item) { await refreshMounts() }
+            return nil
+        }
         if top { await refreshMounts() }
         return restored
     }

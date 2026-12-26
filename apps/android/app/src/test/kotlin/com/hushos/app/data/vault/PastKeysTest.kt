@@ -321,6 +321,26 @@ class PastKeysTest {
         assertEquals(seen, server.restores.single().getString("expectedVersionId"))
     }
 
+    /*
+     * A file in a folder somebody shared, whose keys they changed since: its folder opens again only with the key the shares bring.
+     * Fails if the folder is listed alone, and the row read again is the old one under the key that ended.
+     */
+    @Test
+    fun aFileInASharedFolderIsReadAgainUnderItsNewKey() {
+        val trips = server.folder(server.graceRoot, "Trips")
+        val menu = server.file(trips, "Menu.txt", first)
+        server.shareWithMe(trips)
+        server.pinGrace()
+        vault = phone()
+        assertNotNull(vault.mountShares().single().root)
+        val held = vault.listChildren(trips, server.graceWorkspace).single()
+        server.startRun(trips, 900L)
+        for (id in listOf(trips, menu)) server.rekeyedElsewhere(trips, id)
+        for (id in listOf(trips, menu)) server.node(id).previous = null
+        server.shareRekeyed(trips, null)
+        assertEquals(server.node(menu).keyEpoch, vault.readAgain(held)!!.node.keyEpoch)
+    }
+
     /* Another device gave the account new signing keys: refused for the signature, the next try reads them. Fails if it signs with the ones from before again. */
     @Test
     fun aRestoreRefusedForItsSignatureReadsTheAccountsKeysAgain() {

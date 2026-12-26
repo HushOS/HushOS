@@ -5986,6 +5986,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val top = isShareTop(item)
         val ok = write(if (top) null else item.node.parentId, refused = "Couldn’t restore that version. Try again.") { it.restoreVersion(version, item.node.workspaceId, item.id) }
         if (ok && top) refreshShares().join()
+        // It may have listed the shares itself, and one that ended is settled by this list alone.
+        else if (!ok && received(item)) refreshShares()
         return ok
     }
 

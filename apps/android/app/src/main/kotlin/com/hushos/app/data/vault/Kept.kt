@@ -143,10 +143,12 @@ internal class KeptLooks(private val file: java.io.File, private val now: () -> 
      */
     fun due(workspaceId: String, head: Int, reach: String? = null): Boolean = synchronized(LOCK) {
         val drive = read().optJSONObject(workspaceId.lowercase()) ?: return true
-        val rest = drive.optLong("until") - now()
-        if (rest in 1..LONG_REST) return false
+        if (rests(workspaceId)) return false
         return drive.optInt("head", -1) != head || left(drive).values.any { it.getLong("until") <= now() } || (reach != null && reach != drive.optString("reach"))
     }
+
+    /* Whether a drive was looked at too short a time ago, whatever changed since. */
+    fun rests(workspaceId: String): Boolean = synchronized(LOCK) { read().optJSONObject(workspaceId.lowercase())?.let { it.optLong("until") - now() in 1..LONG_REST } == true }
 
     /* What this phone can open now: with another than before, everything left is looked at again. */
     fun reaches(workspaceId: String, reach: String) {
