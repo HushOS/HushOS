@@ -221,15 +221,13 @@ class FamilySharingTest {
         server.another("henry@example.org", "Henry")
         family.replaceKeys()
         server.rekeyedElsewhere(family.rootId, family.fileId)
-        assertEquals(PolicyEnd.Landed, family.phone().sync.setSharing(family.summary, SharingPolicy.OFF))
-        val after = family.chain
-        family.chain = after.dropLast(1)
-        // Heard of only by the second look at the member list.
-        var reads = 0
-        family.onRosters = { if (++reads == 2) family.chain = after }
-        assertThrows(Exception::class.java) { phone.vault.addForShare(file, "henry@example.org") }
+        // The second look at the member list, whoever asks.
+        var looks = 0
+        family.onRosters = { if (++looks == 2) family.samSetsSharing(SharingPolicy.OFF) }
+        val refused = assertThrows(Exception::class.java) { phone.vault.addForShare(file, "henry@example.org") }
         family.onRosters = null
-        assertEquals(2, reads)
+        assertEquals("Your family’s managers haven’t turned on sharing for you.", refused.message)
+        assertEquals(2, looks)
         assertTrue(phone.vault.contacts().none { it.email == "henry@example.org" })
     }
 

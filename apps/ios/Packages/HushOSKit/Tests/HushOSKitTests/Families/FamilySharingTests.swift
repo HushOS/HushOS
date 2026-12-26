@@ -1019,20 +1019,11 @@ extension OnFakeDrive {
             let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
             try m.server.replaceKeys()
             m.server.rekeyedElsewhere(m.family.rootId, m.family.fileId)
-            let other = try await m.family.phone(m.server)
-            defer { other.done() }
-            #expect(try await FamilyManageTests.quickly { try await other.sync.changeSharing(m.summary, to: .off) } == .landed)
-            let after = m.server.lock.withLock { m.server.chain }
-            let reads = Mutex(0)
-            m.server.lock.withLock { m.server.chain.removeLast() }
-            try await m.phone.vault.requireMayShareNow(file)
-            m.server.onRosters = { reads.withLock { $0 += 1 } }
-            try await m.phone.vault.requireMayShareNow(file)
-            let look = reads.withLock { $0 }
-            // Heard of only by the look after that one.
-            m.server.onRosters = { if reads.withLock({ $0 += 1; return $0 }) == 2 * look + 1 { m.server.serve(chain: after) } }
+            let looks = Mutex(0)
+            // The second look at the member list, whoever asks.
+            m.server.onRosters = { if looks.withLock({ $0 += 1; return $0 }) == 2 { try? m.server.creatorSetsSharing(.off) } }
             await #expect { _ = try await m.phone.vault.openedToShareNow(file) } throws: { $0.localizedDescription == familySharingRefused }
-            #expect(reads.withLock { $0 } > 2 * look)
+            #expect(looks.withLock { $0 } >= 2)
         }
 
         /* Made, and off the family's list: it says what it found of whom to trust, as one on the list does. Fails if that is lost with the error. */
