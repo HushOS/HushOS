@@ -750,8 +750,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Backup codes on screen, or a request out that may make them: they are shown this once. */
     private val codesAwaited: Boolean get() = twoStepFlow.pending || twoStepFlow.codes != null
 
-    /* What is unsaved put away, on the main thread; false when it can't be (a picture's changes have no draft). */
-    fun keepWork(): Boolean = textEdit?.keepNow() != false && imageEdit?.let { it.edited || it.saving } != true && !ownChange.mutesSessionEnd && !codesAwaited && heldWords == null
+    /* What is unsaved put away, on the main thread; false when it can't be. */
+    fun keepWork(): Boolean = textEdit?.keepNow() != false && imageEdit?.keepNow() != false && !ownChange.mutesSessionEnd && !codesAwaited && heldWords == null
 
     /* Covered, and something could not be put away: the lock waits for it. */
     val unsaved: Boolean get() = com.hushos.app.data.account.AppLock.state.value == com.hushos.app.data.account.AppLock.State.COVERED && !keepWork()
@@ -776,6 +776,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun backToLock() {
         byPassword = false
         _state.update { it.copy(step = null, stepNotice = null, signInEmail = null) }
+        // Unlocked meanwhile, by "Save to HushOS": nothing else says so again.
+        openAfterLock()
     }
 
     /* The phone asked, and HushOS opened if it said yes: where the drive went with the lock it is opened again, as a start opens it. */
@@ -1918,15 +1920,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun lockedAway() {
         val open = textEdit?.target ?: imageEdit?.target
         // An offer to restore that wasn't answered is made again.
-        resume = open?.let { Resume(ownerOf(vault), it.id, it.node.workspaceId, imageEdit != null, textEdit?.let { edit -> edit.offer == null && edit.unsaved } == true) } ?: resume
+        resume = open?.let { Resume(ownerOf(vault), it.id, it.node.workspaceId, imageEdit != null, textEdit?.let { edit -> edit.offer == null && edit.unsaved } == true || imageEdit?.edited == true) } ?: resume
         val user = state.value.user
+        // An invitation still on screen goes with the families: its link opens it again, and what was asked for since is asked for still.
+        val invited = routed?.takeIf { it.invitation != null && it.invitation == families.invitation }?.link
         letGoOfSession(locked = true)
         // What a notification or a shortcut asked for just now is gone to once this account is open again (`before`: only this one). A
         // link waits for the session to be looked at, as ever.
         val asked = state.value.request
-        val link = routed?.takeIf { asked != null && it.first == asked }?.second
+        val link = invited ?: routed?.takeIf { asked != null && it.request == asked }?.link
         if (link != null) pendingLink = link
-        _state.value = DriveState(gate = Gate.LOCKED, origin = state.value.origin, user = user, linkWaiting = pendingLink != null, request = asked.takeIf { link == null })
+        _state.value = DriveState(gate = Gate.LOCKED, origin = state.value.origin, user = user, linkWaiting = pendingLink != null, request = asked.takeIf { link == null || invited != null })
         // Unlocked before this ran.
         openAfterLock()
     }
@@ -1946,7 +1950,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 return@launch
             }
             if (state.value.editing != null || state.value.editingImage != null) return@launch
-            if (at.image) editImage(file) else edit(file, resumed = at.unsaved)
+            if (at.image) editImage(file, resumed = at.unsaved) else edit(file, resumed = at.unsaved)
         }
     }
 
@@ -3110,8 +3114,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* A link that waits, and when it was tapped. */
     private var pendingLink: Pair<String, Long>? = null
-    /* The request the last link became, and that link. */
-    private var routed: Pair<String?, Pair<String, Long>>? = null
+    /* What the last link became, a request or an invitation, and that link. */
+    private class Routed(val request: String?, val invitation: String?, val link: Pair<String, Long>)
+    private var routed: Routed? = null
 
     /*
      * A link the system handed the app (an https link to this server, or hushos://).
@@ -3148,7 +3153,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     private fun route(link: String, tapped: Long) {
         routeNow(link, tapped)
-        routed = state.value.request to (link to tapped)
+        val invites = (com.hushos.app.data.platform.AppLinks.parse(link, state.value.origin) as? com.hushos.app.data.platform.AppLinkResult.Open)?.link
+            .let { it is com.hushos.app.data.platform.AppLink.Join || it == com.hushos.app.data.platform.AppLink.IncompleteInvite }
+        routed = Routed(state.value.request, families.invitation.takeIf { invites }, link to tapped)
     }
 
     private fun routeNow(link: String, tapped: Long) {
@@ -5353,7 +5360,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         private set
 
     /* Edit: an image this person may change opens in the image editor, read afresh from the server into memory. */
-    fun editImage(item: Opened) {
+    fun editImage(item: Opened, resumed: Boolean = false) {
         // One editor at a time; the text editor's draft stays (its own close would remove it).
         textEdit?.end()
         textEdit = null
@@ -5362,12 +5369,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val opening = vault ?: return
         imageEdit = com.hushos.app.ui.viewers.ImageEdit(item, context, viewModelScope, opening, current = { vault },
             sharing = { asking, file -> com.hushos.app.ui.viewers.imageSharing(this, asking, file) },
-            saved = { parent -> parent?.let { refresh(it) } }, refused = ::archiveRefused).also { it.load() }
+            saved = { parent -> parent?.let { refresh(it) } }, refused = ::archiveRefused, resumed = resumed).also { it.load() }
         _state.update { it.copy(editingImage = item.id) }
     }
 
     /* The person closed the image editor (Discard, nothing to keep, saved), or the file's family cleared out. */
     fun closeImageEditor() {
+        imageEdit?.dropKept()
         imageEdit?.end()
         imageEdit = null
         _state.update { it.copy(editingImage = null) }
@@ -6860,10 +6868,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * A photo taken while the drive never opened (`intoFolder`), or whose screen or session went meanwhile: a row offers it, for
-     * `from`'s account.
+     * `from`'s account. Without one the app locked while the camera or the scanner was open: the account behind the lock's.
      */
     fun leaveTaken(file: File, from: Vault?, name: String? = null) {
-        val (session, generation) = (from ?: return).let { it.api.session to it.ledgerGeneration }
+        val (session, generation) = from?.let { it.api.session to it.ledgerGeneration }
+            ?: Shared.session(context).takeIf { state.value.gate == Gate.LOCKED }?.let { it to it.generation } ?: return
         Thread { com.hushos.app.data.TransferQueue.leaveTaken(context, file, generation, session, name ?: com.hushos.app.data.TransferQueue.capturedName(file)) }.start()
     }
 

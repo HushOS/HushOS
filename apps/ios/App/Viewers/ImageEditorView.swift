@@ -120,6 +120,19 @@ struct ImageEditorScreen: View {
     @State private var session = EditSession<Vault>()
     /* What the app lock asks before it takes the keys (AppLock.keepsWork). */
     @State private var keeping: (() -> Void)?
+    /* The drafts' generation as this editor opened: after a wipe since, nothing of it is kept. */
+    @State private var asked: UInt64?
+    /* The changes kept for the lock are given up: what is read next is the file. */
+    @State private var givenUp = false
+    /* The draft of these changes, made or taken back here. */
+    @State private var draft = KeptPicture()
+    /* The changes that came back from it: the notice that says so stays until they are touched. */
+    @State private var broughtBack: [ImageEditOp]?
+    /* The version the picture came from. After a lock `read` may be of another one, and nothing vouches for the picture then. */
+    @State private var pictureFrom: String?
+    private var contentUnknown: Bool { read != nil && pictureFrom != read?.node.currentVersion?.id }
+    /* The share it was edited through before the lock. */
+    @State private var resumedGrant: String?
 
     private var shown: Opened { target ?? item }
     private var edited: Bool { saveState.changed(marking.edit) }
@@ -141,9 +154,9 @@ struct ImageEditorScreen: View {
         }
         .interactiveDismissDisabled(edited || saving)
         .task(id: "\(attempt)-\(ObjectIdentifier(store.vault).hashValue)") { await load() }
-        .onChange(of: marking.list.operations) { _, _ in
+        .onChange(of: marking.list.operations) { _, now in
             revision += 1
-            status = nil
+            if now != broughtBack { status = nil }
             render()
         }
         .onChange(of: marking.selected) { _, _ in layer() }
@@ -155,6 +168,8 @@ struct ImageEditorScreen: View {
         .ignoresSafeArea(.keyboard)
         // Another session (a sign-out and in, another account): this image was the last one's.
         .onChange(of: ObjectIdentifier(store.vault)) { _, _ in end() }
+        // A lock that waited for the server's answer goes on.
+        .onChange(of: decisions.asking) { _, now in if !now { Task { await AppLock.shared.settle() } } }
         .onChange(of: leaveAsked) { _, _ in requestClose() }
         .onChange(of: saving) { _, now in
             guard !now, closing else { return }
@@ -163,7 +178,10 @@ struct ImageEditorScreen: View {
             closeStep()
         }
         // Its family removed, or its share ended with nothing unsaved: the editor ends, its work gone.
-        .onChange(of: store.imageEditorAccessEnded) { _, _ in end() }
+        .onChange(of: store.imageEditorAccessEnded) { _, _ in
+            dropKept(of: target ?? item)
+            end()
+        }
         // What the editor holds, kept current in the store (DriveStore.imageWork), so a rebuild of the screens (an
         // unfold, a resize) loses none of it.
         .onChange(of: remembered) { _, _ in remember() }
@@ -172,6 +190,7 @@ struct ImageEditorScreen: View {
         .task(id: "\(heldKey)-\(unjudged)") { if unjudged { await store.judgeFamilyItems([marked ?? shown]) } }
         .onAppear {
             store.editorOpen = true
+            if asked == nil { asked = DraftStore.shared.generation }
             keeping = AppLock.shared.keepsWork { await keepNow() }
         }
         .onDisappear {
@@ -238,6 +257,8 @@ struct ImageEditorScreen: View {
             Button(ImageWords.ok) {
                 saveState.acknowledged()
                 revision += 1
+                // A lock that waited for this goes on.
+                Task { await AppLock.shared.settle() }
                 if closeAfterNotice {
                     closeAfterNotice = false
                     closeStep()
@@ -265,7 +286,9 @@ struct ImageEditorScreen: View {
      * The verdict on the version read. It is of the row it was read from, moved on only by a save whose row lists the version
      * it published: an Unverified or unchecked image stays marked while it is edited and signed again.
      */
-    private var verdict: some View { FileVerdict(item: marked ?? shown) }
+    private var verdict: some View {
+        FileVerdict(item: marked ?? shown, contentKnown: !contentUnknown || (marked ?? shown).node.currentVersion?.id != read?.node.currentVersion?.id)
+    }
 
     /* The header's exact row, as the family verdicts know it. */
     private var heldKey: String {
@@ -531,6 +554,33 @@ struct ImageEditorScreen: View {
         guard let token = session.take(store.vault) else { return }
         let vault = token.owner
         let from = target ?? item
+        // Changes the app lock put away come back with the picture they were made on: nothing is asked of the server for them.
+        if givenUp, await !vault.removePicture(of: from) {
+            if session.live(token, current: store.vault) { phase = .failed(EditorWords.failed) }
+            return
+        }
+        givenUp = false
+        let looked = await vault.keptPicture(of: from)
+        guard session.live(token, current: store.vault) else { return }
+        let resumed = store.resumeEditor.flatMap { $0.image && $0.ref == item.ref ? $0 : nil }
+        defer { if let resumed, store.resumeEditor == resumed { (resumedGrant, store.resumeEditor) = (resumed.grant, nil) } }
+        switch looked {
+        case .absent: break
+        case .unavailable:
+            phase = .failed(EditorWords.failed)
+            return
+        case .found(let work, let data):
+            // It opened before: it is still there for the next try, and never given up for the file as it is now.
+            guard let opened = try? await Task.detached(priority: .userInitiated, operation: { try ImageEditing.open(data) }).value else {
+                if session.live(token, current: store.vault) { phase = .failed(EditorWords.failed) }
+                return
+            }
+            guard session.live(token, current: store.vault) else { return }
+            resumedGrant = resumed?.grant
+            begin(data, opened, file: from, at: EditDestination(of: from, parent: work.parent), kept: work)
+            if resumed == nil { status = ImageWords.restored }
+            return
+        }
         do {
             let at = destination ?? EditDestination(of: from)
             let (_, listed) = try await vault.editTarget(from, at: at)
@@ -557,29 +607,40 @@ struct ImageEditorScreen: View {
                 return
             }
             guard session.live(token, current: store.vault) else { return }
-            bytes = data
-            held.bytes = data
-            source = opened
-            preview = opened.preview
-            previewed = []
-            layers = nil
-            marking = ImageMarking(width: opened.width, height: opened.height)
-            saveState = ImageSaveState(apart: opened.savedApart, width: opened.width, height: opened.height,
-                                       hasLocation: opened.hasLocation, versionId: file.node.currentVersion?.id)
-            target = file
-            read = file
-            photo = file.name
-            marked = file
-            destination = at
-            startedFrom = file.node.currentVersion?.id
-            saveSession = SaveSession()
-            status = nil
-            failure = nil
-            phase = .editing
+            begin(data, opened, file: file, at: at)
         } catch where !ErrorWords.isCancellation(error) {
             if sessionRefused(error) { return }
             if session.live(token, current: store.vault) { phase = .failed(AppUpdate.needed(error) ? AppUpdate.words : EditorWords.failed) }
         } catch {}
+    }
+
+    /* The picture is open: as the server has it, or as the lock put it away (`kept`), with its changes. */
+    private func begin(_ data: Data, _ opened: ImageEditing.Source, file: Opened, at place: EditDestination?, kept: PictureWork? = nil) {
+        bytes = data
+        held.bytes = data
+        source = opened
+        // The picture as it was is not to be seen where something on it is hidden: `render` shows it.
+        preview = kept == nil ? opened.preview : nil
+        previewed = []
+        layers = nil
+        let base = kept?.base ?? file.node.currentVersion?.id
+        marking = kept.map { ImageMarking(width: opened.width, height: opened.height, kept: $0) } ?? ImageMarking(width: opened.width, height: opened.height)
+        saveState = kept.map { ImageSaveState($0, width: opened.width, height: opened.height, hasLocation: opened.hasLocation) }
+            ?? ImageSaveState(apart: opened.savedApart, width: opened.width, height: opened.height, hasLocation: opened.hasLocation, versionId: base)
+        target = file
+        read = file
+        photo = kept?.photo ?? file.name
+        marked = file
+        destination = place
+        startedFrom = base
+        pictureFrom = kept == nil ? base : kept?.source
+        draft = KeptPicture(owned: kept != nil)
+        broughtBack = kept?.changes.operations
+        saveSession = SaveSession()
+        status = nil
+        failure = nil
+        phase = .editing
+        if kept != nil { render() }
     }
 
     // MARK: Saving
@@ -748,7 +809,7 @@ struct ImageEditorScreen: View {
                 refused = true
                 return showStale(nil, .newFile(mark))
             }
-            let sources = try await vault.copySources(of: from, named: file)
+            let sources = try await vault.copySources(of: from, named: file, contentKnown: !contentUnknown)
             guard stillOn(token) else { return }
             let name = ImageEditing.copyName(photo: photo ?? file.name, target: file.name, kind: source.kind, mark: mark, first: saveState.apart)
             let made = try await ImageSave.file(rendered.edited, named: name, in: folder, sources: sources, start: TextSave.runs(vault),
@@ -767,6 +828,8 @@ struct ImageEditorScreen: View {
                 heldWork()?.moved(to: made.file, grant: store.editGrant(for: made.file))
                 target = made.file
                 startedFrom = versionId
+                if read?.ref == made.file.ref { pictureFrom = versionId }
+                dropKept(of: file)
                 saveSession = SaveSession()
                 saveState.landed(edit, as: versionId, .newFile)
                 revision += 1
@@ -822,6 +885,7 @@ struct ImageEditorScreen: View {
             target = landed
             startedFrom = versionId
             saveSession = using.saved(versionId, at: Date())
+            dropKept(of: landed)
             onSaved(landed)
         }
         saveState.landed(edit, as: versionId, how)
@@ -854,6 +918,7 @@ struct ImageEditorScreen: View {
     private func openTheirs() {
         session.reopened()
         work?.cancel()
+        givenUp = true
         forget()
         phase = .loading
         attempt += 1
@@ -879,6 +944,8 @@ struct ImageEditorScreen: View {
 
     private func close() {
         ending = true
+        store.resumeEditor = nil
+        dropKept(of: target ?? item)
         decisions.letGo()
         store.imageWork.release(key: item.ref)
         session.close()
@@ -888,10 +955,33 @@ struct ImageEditorScreen: View {
         dismiss()
     }
 
-    /* A picture's changes have no draft: with any, or a save on its way, HushOS stays covered and keeps them. */
-    private func keepNow() -> Bool {
-        store.keptAtLock = .init(ref: (target ?? item).ref, image: true, unsaved: false, offered: false, grant: nil)
-        return !edited && !busy
+    /*
+     * The changes and the picture they are made on are on the disk, sealed; false when they couldn't be put there, while a save is on its
+     * way, and where the file may not open again to give them back: HushOS stays covered then and keeps them.
+     */
+    private func keepNow() async -> Bool {
+        let file = target ?? item
+        // Back from a lock and still being read: as it was then.
+        if let at = store.resumeEditor, at.image, at.ref == file.ref { store.keptAtLock = at; return true }
+        store.keptAtLock = .init(ref: file.ref, image: true, unsaved: edited, offered: false, grant: heldWork()?.grant ?? store.editGrant(for: file) ?? resumedGrant)
+        guard !busy else { return false }
+        switch saveState.atLock(marking.edit) {
+        case .stay: return false
+        case .clear:
+            // Undone: what an earlier lock put away goes first, or it would come back.
+            return await dropKept(of: file).value
+        case .keep: break
+        }
+        guard !toMine, let bytes, let startedFrom else { return false }
+        let kept = saveState.kept(marking.edit, over: startedFrom, source: pictureFrom, in: destination, photo: photo ?? file.name)
+        let vault = store.vault, asked = asked
+        return await draft.keep { await vault.keepPicture(kept, of: bytes, for: file, asked: asked) }.value
+    }
+
+    /* What a lock put away of it goes: saved, given up, or undone. */
+    @discardableResult private func dropKept(of file: Opened) -> Task<Bool, Never> {
+        let vault = store.vault
+        return draft.drop { await vault.removePicture(of: file) }
     }
 
     private func end() {
@@ -922,8 +1012,8 @@ struct ImageEditorScreen: View {
         guard !ending, phase == .editing, let source, let target, let destination else { return }
         let state = ImageEditorState(source: source, marks: marking.saved, saveState: saveState, target: target,
                                      startedFrom: startedFrom, saveSession: saveSession, destination: destination, read: read, photo: photo,
-                                     status: status, askingLeave: confirmLeave, unsaved: edited)
-        let work = heldWork() ?? ImageEditorWork(file: item, box: held, grant: store.editGrant(for: item))
+                                     status: status, askingLeave: confirmLeave, unsaved: edited, pictureFrom: pictureFrom, draft: draft, resumedGrant: resumedGrant)
+        let work = heldWork() ?? ImageEditorWork(file: item, box: held, grant: store.editGrant(for: item) ?? resumedGrant)
         work.remember(state)
         store.imageWork.hold(work, key: item.ref, owner: store.vault)
     }
@@ -933,9 +1023,10 @@ struct ImageEditorScreen: View {
         held = work.box
         bytes = data
         source = state.source
-        preview = state.source.preview
         previewed = []
         marking = ImageMarking(width: state.source.width, height: state.source.height, from: state.marks)
+        preview = marking.list.operations.isEmpty ? state.source.preview : nil
+        (pictureFrom, draft, resumedGrant) = (state.pictureFrom, state.draft, state.resumedGrant)
         saveState = state.saveState
         target = state.target
         startedFrom = state.startedFrom
@@ -1014,6 +1105,9 @@ struct ImageEditorState {
     let askingLeave: Bool
     /* An edit no save has yet. */
     let unsaved: Bool
+    let pictureFrom: String?
+    let draft: KeptPicture
+    let resumedGrant: String?
 }
 
 typealias ImageEditorWork = ParkedEdit<ImageHeld, ImageEditorState>
@@ -1043,6 +1137,7 @@ extension ImageMarking.Tool {
 
 /* The image editor's words, the web's. */
 enum ImageWords {
+    static let restored = "Your unsaved changes are back."
     static let crop = "Crop"
     static let cropBox = "Crop box"
     static let ratio = "Ratio"

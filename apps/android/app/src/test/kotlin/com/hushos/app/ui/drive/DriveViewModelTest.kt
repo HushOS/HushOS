@@ -1773,6 +1773,48 @@ class DriveViewModelTest {
     }
 
     /*
+     * An invitation is opened as the app locks; and somebody at "Use your password" unlocks through "Save to HushOS" and then goes back.
+     * Fails if the invitation went with the drive, or if sign-in stays over a lock that is open.
+     */
+    @Test
+    fun anInvitationAndAnUnlockElsewhereOutliveTheLock() {
+        val app = RuntimeEnvironment.getApplication()
+        val lock = com.hushos.app.data.account.AppLock
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val token = "n".repeat(43)
+        try {
+            assertTrue(lock.turnOn(app, Shared.session(app)!!, name, key))
+            until(model, "looked at") { !model.state.value.sessionPending }
+            lock.lock(app)
+            model.openLink("hushos://join#invite=$token")
+            assertEquals(token, model.families.invitation)
+            // And something else after it.
+            model.openRequest("UPLOAD_FILES")
+            eventually("locked") { model.state.value.gate == Gate.LOCKED }
+            assertEquals("UPLOAD_FILES", model.state.value.request)
+            assertEquals(null, model.families.invitation)
+
+            model.signInInstead()
+            eventually("at the password") { model.state.value.signInEmail != null }
+            assertTrue(lock.unlock(app, name, key))
+            repeat(10) { main(); Thread.sleep(10) }
+            assertEquals("still at the password", Gate.LOCKED, model.state.value.gate)
+            model.backToLock()
+            eventually("open") { model.state.value.gate == Gate.SIGNED_IN }
+            eventually("the invitation is back") { model.families.invitation == token }
+
+            // Closed by the person, it stays closed.
+            model.families.invitation = null
+            lock.lock(app)
+            eventually("locked again") { model.state.value.gate == Gate.LOCKED }
+            assertTrue(lock.unlock(app, name, key))
+            eventually("open again") { model.state.value.gate == Gate.SIGNED_IN && !model.state.value.sessionPending }
+            assertEquals(null, model.families.invitation)
+        } finally { lock.forget() }
+    }
+
+    /*
      * The session ended, and the pair under the lock key is still there. Fails if the lock screen asks for a check that can open nothing
      * any more, or if it lets anybody past while there is a session, or while nobody knows.
      */

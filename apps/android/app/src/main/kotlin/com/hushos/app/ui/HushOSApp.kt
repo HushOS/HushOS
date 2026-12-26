@@ -322,7 +322,7 @@ private fun Opened(model: DriveViewModel, state: DriveState) {
         val may = mayChangeNow(model, state, edit.target)
         val why = if (may == false) whyUnchangeable(model, state, edit.target) else null
         LaunchedEffect(may, why, edit.target) { edit.mayChange(may, why) }
-        com.hushos.app.ui.viewers.ImageEditorScreen(edit, close = model::closeImageEditor, marks = { row -> EditorMarks(model, state, row) })
+        com.hushos.app.ui.viewers.ImageEditorScreen(edit, close = model::closeImageEditor, marks = { row -> EditorMarks(model, state, row, edit.markUnknown) })
     } }
     // After the viewers too: asked from one, it lies above it on a phone turned meanwhile.
     if (state.gate == Gate.SIGNED_IN) com.hushos.app.ui.sharing.RunQuestion(model)

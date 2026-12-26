@@ -459,6 +459,27 @@ class PickedNamesTest {
         } finally { lock.forget() }
     }
 
+    /*
+     * The app locked with Google's scanner open, and the scan is finished then. Fails if it is lost for want of an open drive: the
+     * scanner has it nowhere else.
+     */
+    @Test
+    fun aScanFinishedBehindTheLockIsThereAfterIt() {
+        val lock = com.hushos.app.data.account.AppLock
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val scan = java.io.File(app.cacheDir, "scanner/1.pdf").apply { parentFile!!.mkdirs(); writeText("receipt") }
+        try {
+            assertTrue(lock.turnOn(app, Shared.session(app)!!, name, key))
+            lock.lock(app)
+            eventually("locked") { model.state.value.gate == Gate.LOCKED && model.currentVault == null }
+            val upload = model.uploadScan(Uri.fromFile(scan), trips, name = "Scan 1.pdf")
+            eventually("kept") { upload.isCompleted && copies() == listOf("receipt") }
+            assertTrue(lock.unlock(app, name, key))
+            eventually("its row") { model.state.value.gate == Gate.SIGNED_IN && toRetry() == listOf("Scan 1.pdf") }
+        } finally { lock.forget() }
+    }
+
     /* Two scans the disk refused, of one name, retried at once. Fails if one takes the other's place, or its name. */
     @Test
     fun twoScansRetriedAtOnceBothArrive() {

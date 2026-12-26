@@ -135,6 +135,11 @@ class ImageMarking(val width: Int, val height: Int, private val textWidth: (Imag
     /* The last change was refused because an edit holds no more. */
     var full by mutableStateOf(false); private set
 
+    /* Changes that come back from a draft, over what was saved of them: one step, so Undo goes back to that. */
+    fun restore(work: PictureWork) {
+        list = EditList(work.saved.operations, removeDetails = work.changes.removeDetails).let { it.change(work.changes.operations) ?: it }
+    }
+
     private sealed interface Press {
         data class Grab(val index: Int, val handle: MarkHandle, val from: Spot, val list: List<ImageEditOp>, val at: Int, val width: Double) : Press
         data class Draw(val tool: Tool, val from: Spot) : Press

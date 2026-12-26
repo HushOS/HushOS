@@ -4,9 +4,18 @@ import android.content.Context
 import com.hushos.app.data.transfers.SaveSource
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
+import com.hushos.core.Content
+import com.hushos.core.CoreException
 import com.hushos.core.Draft
 import com.hushos.core.DraftEntry
 import com.hushos.core.DraftOffer
+import com.hushos.core.PictureChanges
+import com.hushos.core.PictureDraft
+import com.hushos.core.PictureVersion
+import com.hushos.core.chunkDecrypt
+import com.hushos.core.chunkEncrypt
+import com.hushos.core.contentLayout
+import com.hushos.core.contentNew
 import com.hushos.core.draftLimits
 import com.hushos.core.draftOffer
 import com.hushos.core.draftOpen
@@ -14,7 +23,10 @@ import com.hushos.core.draftSeal
 import com.hushos.core.draftSlot
 import com.hushos.core.draftWorkspaceTag
 import com.hushos.core.draftsToDrop
+import com.hushos.core.pictureDraftOpen
+import com.hushos.core.pictureDraftSeal
 import java.io.File
+import java.io.FileOutputStream
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
@@ -47,17 +59,34 @@ sealed class DraftLookup {
     val draft: Draft? get() = (this as? Found)?.found
 }
 
+/*
+ * A picture's unsaved changes, kept beside the texts' as the app lock takes the keys: `<slot>.picture`, the core's record
+ * (picture_drafts.rs) with what was done, and `<slot>.<object id>.object`, the picture it was done to, sealed under a key only that
+ * record holds. The file's own version may be gone by the time the editor opens again, and there may be no connection.
+ * `base`: the version a save goes over. `source`: the one the picture came from, which a copy is signed from. `parent`: the folder the
+ * file was opened in. `known`: what the versions this session knows show.
+ */
+data class PictureWork(val base: String, val source: String?, val parent: String?, val saved: PictureEdit, val changes: PictureEdit,
+                       val known: Map<String, ImageEditing.Shown>, val photo: String, val apart: Boolean)
+
+/* As DraftLookup: `Unavailable` is no answer, never "none". */
+sealed class PictureLookup {
+    object Absent : PictureLookup()
+    object Unavailable : PictureLookup()
+    class Found(val work: PictureWork, val bytes: ByteArray) : PictureLookup()
+}
+
 class DraftStore(private val folder: File, private val now: () -> Long = System::currentTimeMillis) {
     /*
      * Filed by workspace tag (a name only the unlocked account works out from the workspace), so a family's removal deletes
      * that family's drafts without opening any. Base64url: letters, digits, '-' and '_' only, so file names as they are.
      */
     private fun tag(place: DraftPlace, key: ByteArray) = draftWorkspaceTag(key, place.userId, place.workspaceId)
-    private fun file(place: DraftPlace, key: ByteArray) =
-        File(File(folder, tag(place, key)), "${draftSlot(key, place.userId, place.workspaceId, place.nodeId)}.json")
+    private fun file(place: DraftPlace, key: ByteArray, kind: String = "json") =
+        File(File(folder, tag(place, key)), "${draftSlot(key, place.userId, place.workspaceId, place.nodeId)}.$kind")
 
     /* Every record, by its file: the caps go by the files' own dates, never by reading one. */
-    private fun records() = folder.walkTopDown().filter { it.isFile && it.name.endsWith(".json") }.toList()
+    private fun records() = folder.walkTopDown().filter { it.isFile && it.extension in setOf("json", PICTURE) }.toList()
 
     /* Writes a kill or a full disk left half done: never read, never counted, never kept. */
     private fun sweepPartials() {
@@ -96,13 +125,127 @@ class DraftStore(private val folder: File, private val now: () -> Long = System:
         }
         // When it was written, as the file's own date: what the caps read.
         target.setLastModified(draft.frame.savedAt.toLong())
+        keepCaps(target)
+        return true
+    }
+
+    /* The oldest go past the caps, a text's and a picture's alike, never `written`; and with a picture's record its object. */
+    private fun keepCaps(written: File) {
         val entries = records().mapNotNull { record ->
             // A date that can't be read is no verdict on the draft: it is left alone.
             record.lastModified().takeIf { it > 0 }?.let { DraftEntry(record.path, it.toULong()) }
         }
-        for (gone in draftsToDrop(entries, now().toULong(), target.path)) File(gone).delete()
-        return true
+        for (gone in draftsToDrop(entries, now().toULong(), written.path)) File(gone).delete()
+        // Those no record is there for: it went just now, or the phone died before it was written.
+        folder.walkTopDown().filter { it.isFile && it.extension == OBJECT && !recordOf(it).exists() }.toList().forEach { it.delete() }
     }
+
+    /* Base64url has no point in it: what is before the first one is the slot. */
+    private fun recordOf(sealed: File) = File(sealed.parentFile, "${sealed.name.substringBefore('.')}.$PICTURE")
+    private fun objects(record: File) = record.parentFile?.listFiles { file -> file.extension == OBJECT && recordOf(file) == record }.orEmpty()
+    private fun objectOf(record: File, content: Content) = File(record.parentFile, "${record.nameWithoutExtension}.${content.objectId.lowercase()}.$OBJECT")
+
+    /* False when it couldn't be kept, as a text's; what was kept before stays then. */
+    fun writePicture(work: PictureWork, bytes: ByteArray, place: DraftPlace, key: ByteArray, asked: Long = generation): Boolean = synchronized(LOCK) {
+        if (asked != (MOVED[folder.absolutePath] ?: 0L)) return@synchronized false
+        sweepPartials()
+        runCatching {
+            val record = file(place, key, PICTURE)
+            val at = now()
+            val content = contentNew(place.workspaceId, bytes.size.toULong(), 0u)
+            val sealed = pictureDraftSeal(key, place.userId, place.workspaceId, place.nodeId,
+                PictureDraft(work.base, work.source, work.parent, at.toULong(), content, work.photo, work.apart, work.changes.changes(), work.saved.changes(),
+                    work.known.map { (id, shown) -> PictureVersion(id, shown.operations, shown.location) }))
+            val picture = objectOf(record, content)
+            val partial = File(record.parentFile, "${record.name}.partial")
+            var landed = false
+            try {
+                record.parentFile!!.mkdirs()
+                // Its picture first, whole and on the disk: the record never names one that isn't there.
+                seal(bytes, content, picture)
+                FileOutputStream(partial).use { it.write(sealed.toByteArray()); it.fd.sync() }
+                landed = partial.renameTo(record)
+            } finally {
+                partial.delete()
+                if (!landed) picture.delete()
+            }
+            if (!landed) return@runCatching false
+            record.setLastModified(at)
+            objects(record).forEach { if (it != picture) it.delete() }
+            keepCaps(record)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun readPicture(place: DraftPlace, key: ByteArray): PictureLookup = synchronized(LOCK) {
+        val record = runCatching { file(place, key, PICTURE) }.getOrNull() ?: return@synchronized PictureLookup.Unavailable
+        if (!record.exists()) return@synchronized PictureLookup.Absent
+        val sealed = runCatching { record.readText() }.getOrNull() ?: return@synchronized PictureLookup.Unavailable
+        val draft = try {
+            pictureDraftOpen(key, place.userId, place.workspaceId, place.nodeId, sealed)
+        } catch (_: CoreException.Sealed) {
+            null
+        } catch (_: Throwable) {
+            return@synchronized PictureLookup.Unavailable
+        }
+        val picture = draft?.takeIf { now().toULong() <= it.savedAt + draftLimits().maxAgeMs }?.let { objectOf(record, it.content) }?.takeIf { it.exists() }
+        if (draft != null && picture != null) {
+            val bytes = try {
+                open(picture, draft.content)
+            } catch (_: CoreException.Sealed) {
+                null
+            } catch (_: Throwable) {
+                // The disk or the memory, not the picture: it is there for the next try.
+                return@synchronized PictureLookup.Unavailable
+            }
+            if (bytes != null) return@synchronized PictureLookup.Found(PictureWork(draft.baseVersionId, draft.sourceVersionId, draft.parentId, draft.saved.edit(), draft.changes.edit(),
+                draft.known.associate { it.versionId to ImageEditing.Shown(it.operations, it.location) }, draft.photo, draft.apart), bytes)
+        }
+        // What doesn't open here, or is too old, is nobody's to show.
+        drop(record)
+        PictureLookup.Absent
+    }
+
+    /* Whether nothing of it is left to come back. */
+    fun removePicture(place: DraftPlace, key: ByteArray): Boolean = synchronized(LOCK) {
+        runCatching { file(place, key, PICTURE).let { record -> drop(record); !record.exists() } }.getOrDefault(false)
+    }
+
+    private fun drop(record: File) {
+        record.delete()
+        objects(record).forEach { it.delete() }
+    }
+
+    private fun seal(bytes: ByteArray, content: Content, to: File) {
+        val layout = contentLayout(content.suite, content.plaintextSize, 0u)
+        FileOutputStream(to).use { out ->
+            for (index in 0uL until layout.chunkCount) {
+                val from = minOf(bytes.size.toLong(), (index * layout.chunkBytes).toLong()).toInt()
+                val until = minOf(bytes.size.toLong(), from + layout.chunkBytes.toLong()).toInt()
+                out.write(chunkEncrypt(content, index, bytes.copyOfRange(from, until)))
+            }
+            out.fd.sync()
+        }
+    }
+
+    /* A piece at a time: the heap has room for the picture, not for it twice. */
+    private fun open(sealed: File, content: Content): ByteArray {
+        val layout = contentLayout(content.suite, content.plaintextSize, 0u)
+        if (sealed.length().toULong() != layout.ciphertextSize) throw CoreException.Sealed("cut short")
+        val out = ByteArray(content.plaintextSize.toInt())
+        var written = 0
+        java.io.DataInputStream(sealed.inputStream()).use { from ->
+            for (index in 0uL until layout.chunkCount) {
+                val piece = ByteArray((minOf(layout.chunkBytes, layout.contentLength - index * layout.chunkBytes) + layout.tagBytes).toInt())
+                from.readFully(piece)
+                written += chunkDecrypt(content, index, piece).also { it.copyInto(out, written) }.size
+            }
+        }
+        return out
+    }
+
+    private fun PictureEdit.changes() = PictureChanges(operations, removeDetails)
+    private fun PictureChanges.edit() = PictureEdit(operations, removeDetails)
 
     /*
      * The file's draft: Absent (none, or one that doesn't open here or is too old, deleted since nothing can show it),
@@ -137,6 +280,8 @@ class DraftStore(private val folder: File, private val now: () -> Long = System:
 
     companion object {
         const val DIR = "drafts"
+        private const val PICTURE = "picture"
+        private const val OBJECT = "object"
         private val LOCK = Any()
         /* Moved by every wipe of a folder, under LOCK. */
         private val MOVED = HashMap<String, Long>()
@@ -244,6 +389,16 @@ fun Vault.readDraft(store: DraftStore, file: Opened): DraftLookup =
 fun Vault.removeDraft(store: DraftStore, file: Opened) {
     runCatching { store.remove(draftPlace(file), unlockAccount()) }
 }
+
+/* `file`'s picture and the changes to it, kept on this phone only; false when it couldn't be. */
+fun Vault.keepPicture(store: DraftStore, work: PictureWork, bytes: ByteArray, file: Opened, asked: Long): Boolean =
+    runCatching { store.writePicture(work, bytes, draftPlace(file), unlockAccount(), asked) }.getOrDefault(false)
+
+fun Vault.keptPicture(store: DraftStore, file: Opened): PictureLookup =
+    runCatching { store.readPicture(draftPlace(file), unlockAccount()) }.getOrDefault(PictureLookup.Unavailable)
+
+fun Vault.removePicture(store: DraftStore, file: Opened): Boolean =
+    runCatching { store.removePicture(draftPlace(file), unlockAccount()) }.getOrDefault(false)
 
 /* A family let go of: its drafts on this phone, deleted. */
 fun Vault.removeWorkspaceDrafts(store: DraftStore, workspaceId: String) {

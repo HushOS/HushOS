@@ -88,6 +88,17 @@ public struct FilesOpened: Sendable {
 
     public static var shared: FilesOpened { FilesOpened(file: Unbacked.local.appendingPathComponent("files-opened.json")) }
 
+    /* The other half: what was saved or changed in Files and refused for the lock, for when the system's own list can't be had whole. */
+    public static var unsent: FilesOpened { FilesOpened(file: Unbacked.local.appendingPathComponent("files-unsent.json")) }
+
+    /* The files that wait, of `listed`, the system's list, which is `whole` once it said it had handed over every change. */
+    static func waiting(_ listed: Set<String>, whole: Bool, opened: Set<String>, unsent: Set<String>) -> Int {
+        listed.subtracting(opened).union(whole ? [] : unsent).count
+    }
+
+    /* The system gave no list at all: what is known to have been refused, at least. */
+    static func untold(_ unsent: Set<String>) -> Int? { unsent.isEmpty ? nil : unsent.count }
+
     func read() -> Set<String> { (try? JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: file))) ?? [] }
 
     /* A change of `id` was refused for the lock. `changed`: its contents, name or place, which has to be sent. */
@@ -442,13 +453,12 @@ public enum FilesDomain {
             Task { try? await Task.sleep(for: .seconds(5)); end(false) }
         }
         if sure, !said { return nil }
-        guard let found = await items(manager.enumeratorForPendingItems()) else { return nil }
-        let opened = FilesOpened.shared.read()
+        guard let found = await items(manager.enumeratorForPendingItems()) else { return sure ? nil : FilesOpened.untold(FilesOpened.unsent.read()) }
         // The list has what is coming down too.
         func comesDown(_ item: NSFileProviderItem) -> Bool {
             (item.isDownloading == true || item.downloadingError != nil) && item.isUploading != true && item.uploadingError == nil
         }
-        return found.count { !opened.contains($0.itemIdentifier.rawValue) && !comesDown($0) }
+        return FilesOpened.waiting(Set(found.filter { !comesDown($0) }.map(\.itemIdentifier.rawValue)), whole: said, opened: FilesOpened.shared.read(), unsent: FilesOpened.unsent.read())
     }
 
     /* The drive's location and the families'; nil when the system doesn't say. */
@@ -484,7 +494,7 @@ public enum FilesDomain {
     /* The app lock was turned off: what Files held on to goes on. */
     public static func lockOff() async {
         // Asked at every sign-in and unlock too.
-        guard FilesOpened.shared.clear(after: .shared) else { return }
+        guard FilesOpened.shared.clear(after: .shared), FilesOpened.unsent.clear(after: .shared) else { return }
         await resume(after: [.serverUnreachable, .cannotSynchronize])
     }
 

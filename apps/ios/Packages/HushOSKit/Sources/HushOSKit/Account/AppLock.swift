@@ -87,6 +87,18 @@ public final class AppLock: @unchecked Sendable {
         return { [weak self] in self?.turn.withLock { _ = self?.keepers.removeValue(forKey: id) } }
     }
 
+    /*
+     * Pages scanned, or a picture taken and not accepted yet, are the system's camera's alone: until what this gives back is called, the
+     * lock goes over them and closes nothing. One that waited for it goes on then.
+     */
+    public func holds() -> @Sendable () -> Void {
+        let done = keepsWork { false }
+        return { [weak self] in
+            done()
+            Task { await self?.settle() }
+        }
+    }
+
     /* On, or not to be told: for what has to stay shut while it is. */
     public var isOn: Bool { if case .read(let item) = place.read() { item?.locked != nil } else { true } }
 

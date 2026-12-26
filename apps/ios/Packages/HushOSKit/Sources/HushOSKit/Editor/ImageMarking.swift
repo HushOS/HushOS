@@ -103,6 +103,15 @@ import Observation
         .highlighter: Look(colour: 0xFFD60A, times: 1), .text: Look(colour: 0xE53935, times: 1),
     ]
 
+    /* Changes that come back from a draft, over what was saved of them: one step, so Undo goes back to that. */
+    public init(width: UInt32, height: UInt32, kept work: PictureWork) {
+        self.width = width
+        self.height = height
+        list = ImageEditList(operations: work.saved.operations, removeDetails: work.changes.removeDetails)
+        looks = Self.firstLooks
+        list.change(to: work.changes.operations)
+    }
+
     // MARK: What is shown
 
     /* The list with the text as typed so far in its place; none kept while it is blank. What Save and Close go by. */
