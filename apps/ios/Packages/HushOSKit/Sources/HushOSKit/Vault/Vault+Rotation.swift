@@ -575,10 +575,10 @@ extension Vault {
         // Every record is checked as it was before it is signed again: without whom to trust, nothing starts.
         // This account's own keys first, as the server has them now: an identity another device replaced or upgraded would seal
         // shares the server refuses, and what its keys signed is judged by the ones in use.
-        let (own, trusted): (IdentityKeys, TrustedSigners)
-        do {
-            (own, trusted) = (try await servedIdentityKeys(), try await signers())
-        } catch { throw AccountPartUnopened.words(error) == nil ? RotationError.untrusted : .unopened }
+        let own: IdentityKeys
+        do { own = try await servedIdentityKeys() } catch { throw AccountPartUnopened.words(error) == nil ? error : RotationError.unopened }
+        let trusted: TrustedSigners
+        do { trusted = try await signers() } catch { throw AccountPartUnopened.words(error) == nil ? RotationError.untrusted : .unopened }
         // Whether a change of this item runs already: one started before a stop may have given its key to the person stopped.
         // Without an answer it may, so the change started below answers for no stop but by its top sealed here.
         let standing = Set(owed(root).map(\.token))

@@ -604,6 +604,10 @@ class UpgradedContactTest {
         repeat(2) { assertTrue(vault.mountShares().none { it.root != null }) }
         assertEquals(early + 2, asked())
         server.extraRoutes = listed
+        // The connection gone at that question: only what doesn't open is said to be shut, and the listing stands.
+        server.dropReply = { _, path -> path == "auth/identity" }
+        assertEquals(2, vault.mountShares().count { it.root == null })
+        server.dropReply = null
         val before = asked()
         repeat(3) { assertTrue(vault.mountShares().none { it.root != null }) }
         assertEquals(before + 1, asked())

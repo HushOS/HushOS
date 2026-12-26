@@ -2817,7 +2817,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
                     val end = share.shareEnvelope.takeLast(64)
                     if (end in sharesShut) throw shut
                     val now = (renewed ?: runCatching { servedIdentityKeys(); identities() }.also { renewed = it }).getOrElse { error ->
-                        throw if (error is NotAuthenticated || error is Unreachable || error is SessionEnded) error else shut
+                        // No answer costs only what doesn't open: the rest is listed all the same.
+                        throw if (error is NotAuthenticated || error is SessionEnded) error else shut
                     }
                     // A later listing asks for itself.
                     asNewest(mine) {}

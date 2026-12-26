@@ -576,6 +576,21 @@ extension OnFakeDrive {
             await #expect { try await phone.vault.rotate(item) } throws: { OwedRetry.passes($0) }
         }
 
+        /*
+         * The question about this account's keys a key change begins with gets no answer, or says signed out: thrown as just that,
+         * and nothing begins. Fails if either is said as not knowing whom to trust, which no connection mends.
+         */
+        @Test(arguments: [503, 401])
+        func aKeyChangeThatCantAskAboutThisAccountsKeysSaysWhy(status: Int) async throws {
+            defer { done() }
+            let phone = try await knownPhone()
+            server.people["maya@example.com"] = (fixture.userId, "Maya Lind", try fixture.envelope("second"))
+            let (item, sent) = try await trust.sharedFile(phone, server, with: fixture.userId)
+            server.identityAnswer = (status, ["message": "Unavailable."])
+            await #expect { try await phone.vault.rotate(item) } throws: { status == 401 ? endsSession($0) : OwedRetry.passes($0) && !($0 is RotationError) }
+            #expect(sent.nodes.isEmpty)
+        }
+
         /* The same, and this phone has read its new keys for something else while the change's work was on its way. Fails if the change goes on with those it began with. */
         @Test func aKeyChangeThatMeetsNewKeysOfThisAccountBeginsAgainWithThem() async throws {
             defer { done() }
