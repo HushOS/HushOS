@@ -1,0 +1,21 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoCarrier.swift
+  s_b99b1ef51cf0fc::t_1c8191bcce966c 70-77,80-83,110-114,254,256,260-261,264,275,280,282
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/PhotoCarrierTests.swift
+  s_b99b1ef51cf0fc::t_4851cfb6372a79 31-39,384-434
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a05cd9d8f97f15a8e6b3092012ef5b080fdba8b3",
+  "prompts": {},
+  "sessions": {
+    "s_b99b1ef51cf0fc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b067-ce4f-7662-bbf0-9d4e887ce2d1",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
