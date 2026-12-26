@@ -361,6 +361,7 @@ class PastKeysTest {
             it.contentKeyEnvelope = base64urlEncode(sealed)
             it.signature = base64urlEncode(versionSign(server.grace.keys.signingSeed, VersionStatement(server.graceWorkspace, menu, it.id, it.objectId, it.suite), sealed))
         }
+        server.extraRoutes = { _, segments, _, _ -> if (trips in segments) 404 to JSONObject().put("message", "Not found") else null }
         vault.restoreVersion(from, menu)
         assertEquals(old, server.restores.last().getString("fromVersionId"))
         assertNotNull(vault.nodes.row(server.graceWorkspace, trips))
