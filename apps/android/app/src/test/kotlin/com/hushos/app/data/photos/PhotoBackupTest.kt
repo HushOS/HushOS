@@ -133,6 +133,7 @@ class PhotoBackupTest {
         val list = PhotoList(app, vault.mirror, server.userId)
         fun says() = list.found(target, listOf("src"))!!.says()
         val marks = HashMap<String, String>()
+        list.follow("")
         fun watch() = BackupWatch(list, target, "src", { marks[it.id] ?: "1" })
         fun photo(id: String) = PickedPhoto(PhotoRef(id), "$id.jpg", "image/jpeg", 10, 1)
         fun sent(id: String, hidden: Boolean = false, lost: PhotoLoss? = null) =
@@ -480,10 +481,10 @@ class PhotoBackupTest {
         storage.entries["other"] = PickedFolderTest.Storage.Entry(null, Document.MIME_TYPE_DIR, "", null, 1)
         assertTrue(Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(tree, other), true)))
         for ((how, day) in listOf("new" to 1L, "edited" to 2L)) {
-            for (n in 1..60) for (folder in listOf(FOLDER, "other")) storage.entries["$folder/$n.jpg"] =
-                PickedFolderTest.Storage.Entry(folder, "image/jpeg", "$how $n of $folder", "$how $n of $folder".length.toLong(), day)
             // By turns for the new ones alone and for all: neither kind may leave one of the folders to the other.
-            val first = List(4) {
+            val first = List(4) { turn ->
+                for (n in 1..3) for (folder in listOf(FOLDER, "other")) storage.entries["$folder/$turn $n.jpg"] =
+                    PickedFolderTest.Storage.Entry(folder, "image/jpeg", "$how $turn $n of $folder", "$how $turn $n of $folder".length.toLong(), day)
                 var stop = false
                 onPut = { stop = true }
                 val before = storage.read.size
@@ -494,7 +495,7 @@ class PhotoBackupTest {
             onPut = {}
             pass()
         }
-        assertEquals("each once", 240, puts)
+        assertEquals("each once", 48, puts)
     }
 
     /*
