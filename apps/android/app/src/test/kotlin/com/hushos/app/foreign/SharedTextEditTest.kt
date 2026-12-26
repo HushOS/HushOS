@@ -31,6 +31,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -256,6 +257,15 @@ class SharedTextEditTest {
         assertFalse("the text on screen isn't the file's any more", offered(open))
         val again = shows(file, folder)
         assertTrue(offered(again))
+        // Saved by another vault here (the upload worker's), before this one's lists have it.
+        val other = com.hushos.app.data.vault.Vault(RuntimeEnvironment.getApplication(), model.currentVault!!.api)
+        val byWorker = model.viewModelScope.async(kotlinx.coroutines.Dispatchers.IO) {
+            val row = other.listChildren(folder).single()
+            other.upload(java.io.File.createTempFile("worker", ".md").apply { writeText("by the worker") }, row.name, "text/markdown", folder, replacing = row)
+        }
+        eventually("the worker's save landed") { byWorker.isCompleted }
+        assertEquals("the row is from before", again.file.version, model.itemIn(server.workspace, file)?.node?.currentVersion?.id)
+        assertFalse(offered(again))
         // With the folder it is in.
         model.trash(model.itemIn(server.workspace, folder)!!)
         eventually("it is in the Trash") { model.liveItem(file, server.workspace) == null }
@@ -275,7 +285,8 @@ class SharedTextEditTest {
 
     /*
      * A Markdown file is edited over the reader. Saved and closed, the reader shows what was saved, and the text from before not for a moment;
-     * closed with nothing saved, it stays as it is. Renamed elsewhere meanwhile, it closes and says so, unread. Fails if any of that is otherwise.
+     * closed with nothing saved, it stays as it is. Renamed elsewhere as that comes down, or grown past
+     * what the reader takes, it closes and says so. Fails if any of that is otherwise.
      */
     @Test
     fun theReaderShowsWhatWasSavedOverIt() {
@@ -306,16 +317,71 @@ class SharedTextEditTest {
         eventually("the new text is there") { model.state.value.reading?.waiting != true }
         assertEquals("mine, and more", text(model.state.value.reading!!))
 
-        edited(", and yet more")
+        // Another device saves twice more as the first comes down: the last is what is read.
         val other = com.hushos.app.data.vault.Vault(RuntimeEnvironment.getApplication(), model.currentVault!!.api)
+        other.listChildren(server.root)
+        fun elsewhere(bytes: ByteArray) {
+            val before = server.node(file).versions.first().id
+            server.newVersion(file, bytes)
+            assertNotEquals(before, server.node(file).versions.first().id)
+            model.refresh(server.root)
+            eventually("it is listed") { model.itemIn(server.workspace, file)?.node?.currentVersion?.id == server.node(file).versions.first().id }
+        }
+        edited(" again")
+        val (asked, held) = java.util.concurrent.CountDownLatch(1) to java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { method, path ->
+            if (method == "GET" && "store/objects" in path) { asked.countDown(); check(held.await(60, java.util.concurrent.TimeUnit.SECONDS)) }
+        }
+        model.closeEditor()
+        eventually("its copy is asked for") { asked.count == 0L }
+        elsewhere("theirs".toByteArray())
+        held.countDown()
+        eventually("a text is there") { model.state.value.reading?.waiting != true }
+        server.beforeAnswer = null
+        assertEquals("theirs", text(model.state.value.reading!!))
+
+        // More than the reader takes: closed, and none of it fetched.
+        edited(null)
+        elsewhere(ByteArray(com.hushos.app.data.editor.MarkdownDocument.LIMIT.toInt() + 1) { 'a'.code.toByte() })
+        val fetched = java.util.concurrent.atomic.AtomicInteger()
+        server.beforeAnswer = { method, path -> if (method == "GET" && "store/objects" in path) fetched.incrementAndGet() }
+        model.closeEditor()
+        eventually("it closed, or was read") { model.state.value.reading?.waiting != true }
+        server.beforeAnswer = null
+        assertEquals(null, model.state.value.reading)
+        assertEquals("This file changed. Try again.", model.state.value.notice?.text)
+        assertEquals(0, fetched.get())
+
+        elsewhere("short".toByteArray())
+        shows(file)
+        edited(", and yet more")
+        val (wanted, let) = java.util.concurrent.CountDownLatch(1) to java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { method, path ->
+            if (method == "GET" && "store/objects" in path) { wanted.countDown(); check(let.await(60, java.util.concurrent.TimeUnit.SECONDS)) }
+        }
+        model.closeEditor()
+        eventually("its copy is asked for") { wanted.count == 0L }
         other.listChildren(server.root)
         other.rename(file, "Notes.exe")
         model.refresh(server.root)
         eventually("the new name is here") { model.itemIn(server.workspace, file)?.name == "Notes.exe" }
-        model.closeEditor()
+        let.countDown()
         eventually("it closed, or was read") { model.state.value.reading?.waiting != true }
+        server.beforeAnswer = null
         assertEquals(null, model.state.value.reading)
         assertEquals("This file changed. Try again.", model.state.value.notice?.text)
+    }
+
+    /* A copy that can't be read any more isn't an empty file, which the reader would show for it. Fails if the two are the same to it. */
+    @Test
+    fun aCopyThatIsGoneIsNotAnEmptyFile() {
+        val app = RuntimeEnvironment.getApplication()
+        val file = java.io.File.createTempFile("Notes", ".md")
+        val uri = android.net.Uri.fromFile(file)
+        shadowOf(app.contentResolver).registerInputStreamSupplier(uri) { file.inputStream() }
+        assertEquals(emptyList<Any>(), com.hushos.app.ui.viewers.markdownOf(app, uri))
+        assertTrue(file.delete())
+        assertEquals(null, com.hushos.app.ui.viewers.markdownOf(app, uri))
     }
 
     /* As above, opened from the reader: what was typed is there after the unlock, and the reader isn't, nor its text. Fails if either is otherwise. */

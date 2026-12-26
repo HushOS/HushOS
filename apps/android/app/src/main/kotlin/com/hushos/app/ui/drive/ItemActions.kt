@@ -193,7 +193,8 @@ fun editsAsText(item: Opened) = com.hushos.app.data.editor.TextEditing.opens(ite
 fun editsReading(model: DriveViewModel, state: DriveState, reading: com.hushos.app.ui.viewers.Reading): Opened? {
     if (reading.older || reading.marked != null) return null
     val row = model.liveItem(reading.node ?: return null, reading.workspace ?: return null) ?: return null
-    return row.takeIf { it.node.currentVersion != null && it.node.currentVersion.id == reading.file.version && capabilitiesOf(model, state, it).editTools && editsAsText(it) }
+    return row.takeIf { it.node.currentVersion != null && it.node.currentVersion.id == reading.file.version &&
+        !com.hushos.app.data.vault.SavedHere.maybeBehind(it.node) && capabilitiesOf(model, state, it).editTools && editsAsText(it) }
 }
 
 /* The share an item of someone else's drive came through: the mount whose root is the item or a folder above it. */

@@ -473,8 +473,8 @@ Design: `docs/devices-design.md` 5; as built: the same document, 13.
 - `openWith` in `ui/Screens.kt` routes them. Everything else goes through `openElsewhere`.
     - So does the viewer's Open in another app, which closes the viewer first so a no-app notice isn't hidden under it.
 - Edit in its bar (`editsReading`, `ui/drive/ItemActions.kt`): the viewer's rule, judged of the file's row as it is now, which is what the editor gets; only while the text on screen is the version the file has, never for an earlier version, a copy known to be older or a file behind a link.
-    - Once the editor closes, a version saved meanwhile is read in the text's place (`readEdited`), as on the iPhone; the old text isn't shown while it comes.
-- A copy read again by itself (that, or an earlier version's other record) goes nowhere: where the file has another name or type by then, or the reader can't show it, the reader closes with "This file changed. Try again." It is never fetched under another name, handed to another app, or asked about (`fetchAgain`, `closeRenamed`, `unreadable`). Tests: `DriveViewModelTest`, `SharedTextEditTest`.
+    - Once the editor closes, a version saved meanwhile is read in the text's place (`readEdited`), as on the iPhone; the old text isn't shown while it comes, and one replaced again meanwhile is read once more, then given up.
+- A copy read again by itself (that, or an earlier version's other record) goes nowhere: where the file has another name or type by then, is past the reader's size, or the reader can't show it, the reader closes with "This file changed. Try again." It is never fetched for that, handed to another app, or asked about (`fetchAgain`, `closeRenamed`, `unreadable`). Tests: `DriveViewModelTest`, `SharedTextEditTest`.
 - `data/editor/MarkdownDocument.kt` parses with commonmark-java under the web's rules, tested in `MarkdownDocumentTest`:
     - raw HTML dropped;
     - links to http, https or mailto only, and only on a tap;

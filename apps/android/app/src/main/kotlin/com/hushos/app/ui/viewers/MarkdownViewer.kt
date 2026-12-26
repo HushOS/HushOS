@@ -95,6 +95,11 @@ data class Reading(val uri: Uri, val file: Leaving, val workspace: String? = nul
     val node: String? get() = file.id
 }
 
+private fun bytesOf(context: android.content.Context, uri: Uri): ByteArray? = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+
+/* A copy's text as the reader draws it: none for an empty file, null where the copy can't be read. */
+internal fun markdownOf(context: android.content.Context, uri: Uri): List<MdBlock>? = bytesOf(context, uri)?.let { MarkdownDocument.parse(it.decodeToString()) }
+
 /*
  * A file read from a copy already here: text, code or a table (Reader) as the viewer shows them, one that turns out not
  * to be text on to another app by itself; and Markdown, drawn as a document rather than handed to whichever app claims text: the
@@ -110,10 +115,12 @@ fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Uni
     var read by remember(reading.uri) { mutableStateOf<Reader.Shown?>(null) }
     LaunchedEffect(reading.uri) {
         // Read and parsed off the main thread: a long file shouldn't hold up the bar.
-        fun bytes() = runCatching { context.contentResolver.openInputStream(reading.uri)?.use { it.readBytes() } }.getOrNull()
-        if (MarkdownDocument.handles(reading.name, reading.mime)) blocks = withContext(Dispatchers.IO) { MarkdownDocument.parse(bytes()?.decodeToString().orEmpty()) }
+        if (MarkdownDocument.handles(reading.name, reading.mime)) {
+            blocks = withContext(Dispatchers.IO) { markdownOf(context, reading.uri) }
+            if (blocks == null) unreadable()
+        }
         else {
-            read = withContext(Dispatchers.IO) { bytes()?.let { Reader.read(reading.name, reading.mime, it) } }
+            read = withContext(Dispatchers.IO) { bytesOf(context, reading.uri)?.let { Reader.read(reading.name, reading.mime, it) } }
             if (read == null) unreadable()
         }
     }

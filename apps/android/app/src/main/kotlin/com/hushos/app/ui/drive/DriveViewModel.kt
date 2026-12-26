@@ -4978,11 +4978,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun asOpen(open: Reading, now: Leaving): Boolean = now.name == open.file.name && now.mime == open.file.mime
 
     /*
-     * The file of an open copy read again by itself, nobody having asked: nothing is fetched where it goes by another name or type by now,
-     * and the question before a file leaves HushOS is never asked, since this one doesn't.
+     * The file of an open copy read again by itself, nobody having asked: nothing is fetched where it goes by another name or type by now, or is
+     * more than the reader shows (`unfit`), and the question before a file leaves HushOS is never asked, since this one doesn't.
      */
-    private suspend fun fetchAgain(open: Reading, row: Opened, version: VersionListView? = null): Fetched? =
-        downloadOpened(row, version, mayBeOlder = false, only = { asOpen(open, it) })
+    private suspend fun fetchAgain(open: Reading, row: Opened, version: VersionListView? = null, unfit: () -> Unit = {}): Fetched? =
+        downloadOpened(row, version, mayBeOlder = false, only = { now ->
+            (asOpen(open, now.leaving()) && (version != null || com.hushos.app.ui.readsHere(now.leaving(), now.size))).also { if (!it) unfit() }
+        })
 
     /* Closes the open copy, and says so, where its file goes by another name or type by now: `item`, or the row held here where that is newer. */
     private fun closeRenamed(open: Reading, item: Opened): Boolean {
@@ -4994,20 +4996,24 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * The editor closed over the reader: what the file holds now takes the place of the text from before, as on the iPhone. The old
-     * text isn't shown meanwhile, and where the new one can't be, the reader closes.
+     * text isn't shown meanwhile, and where the new one can't be, the reader closes. `looks`: how many versions may be read for it, where yet
+     * another comes while one comes down.
      */
-    private fun readEdited() {
+    private fun readEdited(looks: Int = 2) {
         val open = state.value.reading?.takeIf { it.marked == null && !it.older } ?: return
         val row = itemIn(open.workspace ?: return, open.node ?: return) ?: return
-        if (row.node.currentVersion?.id == open.file.version) return
-        _state.update { it.copy(reading = open.copy(waiting = true)) }
+        if (!open.waiting && row.node.currentVersion?.id == open.file.version) return
+        val waiting = open.copy(waiting = true)
+        _state.update { it.copy(reading = waiting) }
         viewModelScope.launch {
-            val copy = fetchAgain(open, row)
-            if (state.value.reading != open.copy(waiting = true) || closeRenamed(open, copy?.row ?: row)) return@launch
-            if (copy != null && com.hushos.app.ui.readsHere(copy.file, copy.row.size)) return@launch read(copy.uri, copy.file, copy.row.node.workspaceId, again = true)
+            var unfit = false
+            val copy = fetchAgain(open, row) { unfit = true }
+            if (state.value.reading != waiting || closeRenamed(open, copy?.row ?: row)) return@launch
+            if (copy != null && newest(copy.row).node.currentVersion?.id == copy.file.version) return@launch read(copy.uri, copy.file, copy.row.node.workspaceId, again = true)
+            if (copy != null && looks > 1) return@launch readEdited(looks - 1)
             closeReading()
             // Why a copy didn't come was said as it failed.
-            if (copy != null) notify(com.hushos.app.data.vault.VersionWords.CHANGED)
+            if (copy != null || unfit) notify(com.hushos.app.data.vault.VersionWords.CHANGED)
         }
     }
 
@@ -7276,7 +7282,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * itself goes nowhere. `stays`: the answer was no. `only`: what the file must be by then, or nothing is fetched.
      */
     suspend fun downloadOpened(tapped: Opened, version: VersionListView? = null, quiet: Boolean = false, mayBeOlder: Boolean = !quiet && version == null,
-        way: com.hushos.app.ui.sharing.RunAsk.Way? = null, unlessRead: Boolean = false, only: (Leaving) -> Boolean = { true }, stays: () -> Unit = {}): Fetched? = try {
+        way: com.hushos.app.ui.sharing.RunAsk.Way? = null, unlessRead: Boolean = false, only: (Opened) -> Boolean = { true }, stays: () -> Unit = {}): Fetched? = try {
         fetchOpened(tapped, version, quiet, mayBeOlder, way, unlessRead, stays, only)
     } catch (_: com.hushos.app.data.vault.SessionEnded) {
         // Signed out as it came down: nobody waits for it, and a screen's own scope has nothing to say either.
@@ -7284,7 +7290,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     private suspend fun fetchOpened(tapped: Opened, picked: VersionListView?, quiet: Boolean, mayBeOlder: Boolean, way: com.hushos.app.ui.sharing.RunAsk.Way?,
-        unlessRead: Boolean, stays: () -> Unit, only: (Leaving) -> Boolean): Fetched? {
+        unlessRead: Boolean, stays: () -> Unit, only: (Opened) -> Boolean): Fetched? {
         // Never the version before one saved here, though a list still shows it.
         var lost: String? = null
         var now = picked
@@ -7319,7 +7325,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // A received share's goes in its workspace's own (opened/share/<workspace>), which a proof deletes whole.
         val folder = opening.openedCopyFolder(item) ?: return null
         val going = item.leaving(versionId)
-        if (!only(going)) return null
+        if (!only(item)) return null
         if (way != null && going.asks) {
             // An earlier version's size is in its sealed envelope, as the Versions sheet reads it.
             val size = if (version == null) item.size else quietly { it.openVersion(item, version).content.plaintextSize.toLong() }
