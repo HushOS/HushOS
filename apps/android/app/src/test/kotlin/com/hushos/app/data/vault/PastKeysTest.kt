@@ -338,7 +338,7 @@ class PastKeysTest {
         for (id in listOf(trips, menu)) server.rekeyedElsewhere(trips, id)
         for (id in listOf(trips, menu)) server.node(id).previous = null
         server.shareRekeyed(trips, null)
-        assertEquals(server.node(menu).keyEpoch, vault.readAgain(held)!!.node.keyEpoch)
+        assertEquals(server.node(menu).keyEpoch.toULong(), vault.readAgain(held)!!.node.keyEpoch)
     }
 
     /* Another device gave the account new signing keys: refused for the signature, the next try reads them. Fails if it signs with the ones from before again. */

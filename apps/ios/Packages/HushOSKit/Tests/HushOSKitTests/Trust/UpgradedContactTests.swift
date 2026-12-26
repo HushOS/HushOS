@@ -352,10 +352,12 @@ extension OnFakeDrive {
             let vault = try await known()
             #expect(try await opens(vault, sharedBy: "third", now: try contact("third"), upgrade: "upgrade", bytes: 5883))
             let shared = try #require(try await vault.mountShares().first?.root)
-            let file = NodeView(id: UUID().uuidString.lowercased(), workspaceId: shared.node.workspaceId, parentId: shared.id, kind: "file", keyEpoch: 1, parentKeyEpoch: 1,
-                                keyEnvelope: "k", metadataVersion: 1, metadataEnvelope: "m", currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
-            _ = try await vault.adopt(file, nodeKey: try randomBytes(length: 32), metadata: NodeMetadata(name: "Menu", mime: nil, size: nil, modified: nil, attributes: [:]),
-                                      in: file.workspaceId, fromShare: true)
+            let (id, key) = (UUID().uuidString.lowercased(), try randomBytes(length: 32))
+            let menu = NodeMetadata(name: "Menu", mime: nil, size: nil, modified: nil, attributes: [:])
+            let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: shared.node.workspaceId, nodeId: id, metadataVersion: 1), nodeKey: key, metadata: menu)
+            let file = NodeView(id: id, workspaceId: shared.node.workspaceId, parentId: shared.id, kind: "file", keyEpoch: 1, parentKeyEpoch: 1,
+                                keyEnvelope: "k", metadataVersion: 1, metadataEnvelope: base64urlEncode(bytes: sealed), currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+            _ = try await vault.adopt(file, nodeKey: key, metadata: menu, in: file.workspaceId, fromShare: true)
             let answer = try #require(server.routes)
             let asked = OSAllocatedUnfairLock<[String]>(initialState: [])
             server.routes = { method, path, body in

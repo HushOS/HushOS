@@ -16,6 +16,7 @@ import com.hushos.app.data.trust.TrustUnavailable
 import com.hushos.app.data.vault.KeptLooks
 import com.hushos.app.data.vault.KeptSaid
 import com.hushos.app.data.vault.replacedDue
+import com.hushos.app.data.vault.replacedLooks
 import com.hushos.app.data.vault.RestoredItem
 import com.hushos.app.data.vault.checkKept
 import com.hushos.app.data.vault.heardKept
