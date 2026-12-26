@@ -390,6 +390,8 @@ struct VersionsSheet: View {
     @State private var previewing: Preview?
     @State private var sending: VersionListView?
     @State private var shown: Opened
+    /* The list read again while a preview covers this. */
+    @State private var asking: Task<Void, Never>?
 
     init(item: Opened) {
         self.item = item
@@ -400,7 +402,10 @@ struct VersionsSheet: View {
 
     private var current: VersionListView? { versions.first(where: \.current) }
 
-    /* The item as the drive has it now: the file can be replaced elsewhere while this is open. */
+    /* What the list and what is said of it rest on: whose it is, the file's present version and keys, and whom this person trusts. */
+    private var basis: String { "\(store.sessionKey) \(live.node.currentVersion?.id ?? "") \(live.node.keyEpoch) \(store.trustGeneration)" }
+
+    /* The item as the drive has it now: the file can be replaced elsewhere while this is open. The versions stay beside the row they were read with. */
     private var live: Opened { store.known(shown.id, in: shown.node.workspaceId) ?? store.known(shown.id) ?? shown }
 
     /* Restore and Delete earlier version: changes to the file (FolderCapabilities.change). */
@@ -487,15 +492,16 @@ struct VersionsSheet: View {
                 })
                 // The sheet's own judging may have ended when this covered it.
                 .task { if store.isUnjudged(version, of: preview.item) { await store.judgeFamilyVersions(versions, of: shown) } }
+                .onChange(of: basis) {
+                    asking?.cancel()
+                    asking = Task { await load() }
+                }
                 .id(preview.record)
                 .environment(store)
             }
             // Again when the current version or the file's keys change, and when whom this person trusts moves; what is listed,
             // previewed or asked stays meanwhile.
-            .task(id: "\(store.sessionKey) \(live.node.currentVersion?.id ?? "") \(live.node.keyEpoch) \(store.trustGeneration)") {
-                shown = live
-                await load()
-            }
+            .task(id: basis) { if previewing == nil { await load() } }
         }
     }
 

@@ -214,7 +214,7 @@ extension Vault {
     public func shownVersions(of ref: NodeRef) async throws -> ShownVersions {
         let item = try await exactRow(ref)
         var shown = opened(item, try await versions(of: ref))
-        if shown.versions.contains(where: { $0.status == "ready" && $0.unopened != true && shown.sizes[$0.id] == nil }), let (row, listed) = try await lookedAgain(item) {
+        if shown.versions.contains(where: { $0.status == "ready" && $0.unopened != true && shown.sizes[$0.id] == nil }), let (row, listed) = try await orNil({ try await lookedAgain(item) }) {
             shown = opened(row, listed.versions)
         }
         return try await confirmed(shown)
@@ -258,12 +258,10 @@ extension Vault {
         return shown
     }
 
-    /* The file and its versions as the server has them now; nil where they can't be had. */
+    /* The file and its versions as the server has them now; nil where the file isn't there. */
     private func lookedAgain(_ item: Opened) async throws -> (Opened, FileVersions)? {
-        try await orNil {
-            guard let row = try await writing({ try await readAgain(item.ref) }) else { return nil }
-            return (row, try await history(of: row.ref))
-        }
+        guard let row = try await writing({ try await readAgain(item.ref) }) else { return nil }
+        return (row, try await history(of: row.ref))
     }
 
     /* Nil for whatever stopped it, but the end of the session and of whoever asked. */

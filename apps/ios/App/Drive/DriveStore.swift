@@ -3948,12 +3948,13 @@ final class DriveStore {
     }
 
     /* What `fetch` reads: the file as it is now, or an earlier version, which may be under another key by now and is read as it is then, with the file. */
-    private func readable(_ asked: Opened, _ picked: VersionListView?, _ renewed: ((ShownVersions) -> Void)?) async throws -> (Opened, VersionListView?) {
+    private func readable(_ asked: Opened, _ picked: VersionListView?, _ gate: FamilyCopyGate, _ renewed: ((ShownVersions) -> Void)?) async throws -> (Opened, VersionListView?) {
         guard let picked else { return (await newest(asked), nil) }
         do {
             // A session that began meanwhile may not hold the file yet.
             try await vault.holdForCopy(asked)
             guard let now = try await vault.renewed(asked, picked) else { return (asked, picked) }
+            try gate.check()
             renewed?(now)
             return (now.item, now.versions.first { $0.id == picked.id })
         } catch {
@@ -3969,11 +3970,11 @@ final class DriveStore {
      * rather than a refusal on every Try again.
      */
     func fetch(_ asked: Opened, version picked: VersionListView? = nil, renewed: ((ShownVersions) -> Void)? = nil, adopted: ((Opened) -> Void)? = nil) async throws -> URL {
-        let (item, version) = try await readable(asked, picked, renewed)
+        // A family file's copy is kept to the family as it stands now: a wipe while it comes down leaves nothing.
+        let gate = copyGate(asked)
+        let (item, version) = try await readable(asked, picked, gate, renewed)
         if item.node != asked.node { adopted?(item) }
         guard let directory = openedFolder(item, version: version) else { throw CocoaError(.fileWriteInvalidFileName) }
-        // A family file's copy is kept to the family as it stands now: a wipe while it comes down leaves nothing.
-        let gate = copyGate(item)
         try gate.perform { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
         let file = directory.appendingPathComponent(item.name)
         if FileManager.default.fileExists(atPath: file.path) {

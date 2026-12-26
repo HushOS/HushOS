@@ -547,7 +547,7 @@ class PastKeysTest {
     fun aVersionOpensAfterAKeyChangeThisPhoneHasntHeardOf() {
         server.newVersion(f, second)
         vault = phone()
-        val behind = listOf(phone(), phone())
+        val behind = listOf(phone(), phone(), phone())
         changeKeys()
         savedBetweenTwoChanges(second)
         assertEquals(listOf(3L, second.size.toLong(), second.size.toLong(), first.size.toLong()), behind[0].let { it.shownVersions(it.file()) }.let { shown -> shown.versions.map { shown.sizes[it.id] } })
@@ -557,6 +557,10 @@ class PastKeysTest {
         val now = late.renewed(held, from.copy(unopened = true))!!
         assertTrue(from.id in now.sizes && late.confirms(now.versions.single { it.id == from.id }, now.item, late.trust()))
         assertNull(late.renewed(now.item, now.versions.single { it.id == from.id }))
+        // Not to be had just now: that is what is said, not that it doesn't open.
+        server.extraRoutes = { _, segments, _, _ -> if (segments.lastOrNull() == "history") 503 to JSONObject().put("message", "Busy.") else null }
+        assertEquals(503, assertThrows(ApiError::class.java) { behind[2].let { it.renewed(it.file(), from) } }.status)
+        server.extraRoutes = null
         assertArrayEquals(second, bytes(late, from.id))
         version(1).contentKeyEnvelope = base64urlEncode(ByteArray(80) { 7 })
         val fresh = phone()

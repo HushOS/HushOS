@@ -365,7 +365,7 @@ extension OnFakeDrive {
      */
     @Test func aVersionOpensAfterAKeyChangeThisPhoneHasntHeardOf() async throws {
         try server.locked { try server.savedElsewhere(server.g) }
-        let (lists, looks) = (try await phone(), try await phone())
+        let (lists, looks, cut) = (try await phone(), try await phone(), try await phone())
         let (old, content) = try await savedBetweenTwoChanges()
         let shown = try await lists.vault.shownVersions(of: lists.file.ref)
         #expect(shown.versions.count == 4 && shown.sizes.count == 4)
@@ -378,6 +378,13 @@ extension OnFakeDrive {
         #expect(version.confirmed != nil)
         #expect(try await looks.vault.openVersion(now.item, version: version).content.key == content)
         #expect(try await looks.vault.renewed(now.item, version) == nil)
+        // No connection for it: that is what is said, not that it doesn't open.
+        past.away = true
+        do {
+            _ = try await cut.vault.renewed(cut.file, from)
+            Issue.record("a version was read again without a connection")
+        } catch DriveAPIError.transport {}
+        past.away = false
         try server.locked {
             var row = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(past.earlier[server.g]![0])) as? [String: Any])
             row["contentKeyEnvelope"] = base64urlEncode(bytes: Data(repeating: 7, count: 80))

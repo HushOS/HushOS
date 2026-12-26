@@ -101,7 +101,7 @@ fun Vault.latest(item: Opened): Opened = nodes.row(item.node.workspaceId, item.i
 fun Vault.shownVersions(item: Opened): ShownVersions {
     val shown = opened(item, versions(item))
     val shut = shown.versions.any { it.status == "ready" && !it.unopened && it.id !in shown.sizes }
-    return toCheck(if (shut) lookedAgain(item)?.let { (row, listed) -> opened(row, listed.versions) } ?: shown else shown)
+    return toCheck(if (shut) orNull { lookedAgain(item) }?.let { (row, listed) -> opened(row, listed.versions) } ?: shown else shown)
 }
 
 /*
@@ -127,7 +127,7 @@ private fun Vault.opened(item: Opened, listed: List<VersionListView>) = ShownVer
  * keys asked for again. Where another record goes by its id by now, or none does, it stays as it was.
  */
 fun Vault.toCheck(item: Opened, version: VersionListView): Pair<Opened, VersionListView> {
-    val now = lookedAgain(item)?.let { (row, listed) -> listed.versions.firstOrNull { it.record == version.record }?.let { row to it } } ?: (item to version)
+    val now = orNull { lookedAgain(item) }?.let { (row, listed) -> listed.versions.firstOrNull { it.record == version.record }?.let { row to it } } ?: (item to version)
     return now.first to toCheck(ShownVersions(now.first, listOf(now.second), emptyMap())).versions.single()
 }
 
@@ -155,10 +155,8 @@ fun Vault.confirms(version: VersionListView, item: Opened, trust: com.hushos.app
 private fun Vault.closer(ws: String): String =
     if (ws.equals(workspaceId, ignoreCase = true)) api.session.userId else api.sharedWithMe().firstOrNull { it.workspaceId.equals(ws, ignoreCase = true) }?.granterId.orEmpty()
 
-/* The file and its versions as the server has them now; null where they can't be had. */
-private fun Vault.lookedAgain(item: Opened): Pair<Opened, FileVersions>? = orNull {
-    writing { readAgain(item) }?.let { it to api.history(it.id, it.node.workspaceId) }
-}
+/* The file and its versions as the server has them now; null where the file isn't there. */
+private fun Vault.lookedAgain(item: Opened): Pair<Opened, FileVersions>? = writing { readAgain(item) }?.let { it to api.history(it.id, it.node.workspaceId) }
 
 /* Null for whatever stopped it, but the end of the session, which is the app's to say. */
 private fun <T> orNull(read: () -> T): T? = try { read() } catch (error: Exception) {

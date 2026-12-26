@@ -6047,7 +6047,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val (uri, marked) = state.value.reading?.let { it.uri to (it.marked ?: return) } ?: return
         viewModelScope.launch {
             val now = io { it.toCheck(marked.first, marked.second) } ?: return@launch
-            _state.update { if (it.reading?.uri == uri) it.copy(reading = it.reading.copy(marked = now)) else it }
+            _state.update { if (it.reading?.uri == uri) it.copy(reading = it.reading.copy(file = now.first.leaving(now.second.id), marked = now)) else it }
         }
     }
 
@@ -6939,7 +6939,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Never the version before one saved here, though a list still shows it.
         var lost: String? = null
         var now = picked
-        val asked = io({ lost = it }) { vault ->
+        // An earlier version may be waited for: it is read by this vault, and only while its family stays as it is.
+        val began = (currentVault ?: return null).let { it to it.familyEpoch(tapped.node.workspaceId) }
+        val asked = ioOn(began.first, { lost = it }) { vault ->
             if (picked == null) vault.asSaved(newest(tapped))
             // An earlier version may be under another key by now: it is read as it is then, and so is the file.
             else vault.renewed(tapped, picked)?.let { all -> now = all.versions.first { it.id == picked.id }; all.item } ?: vault.latest(tapped)
@@ -6959,11 +6961,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // Keyed by the version itself, so a file replaced elsewhere is fetched again rather than served from an old copy.
         // A family file's copy goes in its family folder's own, which a removal deletes whole (none without one).
         val versionId = version?.id ?: item.node.currentVersion?.id ?: "current"
-        val opening = currentVault ?: return null
+        val opening = if (version != null) began.first else currentVault ?: return null
         val familyVault = opening.takeIf { it.isFamilyWorkspace(item.node.workspaceId) }
         // A folder let go of meanwhile (a removal) hands nothing to another app, nor is anything of it written: held to this
         // vault and this count, taken before anything is waited for.
-        val epoch = opening.familyEpoch(item.node.workspaceId)
+        val epoch = if (version != null) began.second else opening.familyEpoch(item.node.workspaceId)
         // A received share's goes in its workspace's own (opened/share/<workspace>), which a proof deletes whole.
         val folder = opening.openedCopyFolder(item) ?: return null
         val going = item.leaving(versionId)
