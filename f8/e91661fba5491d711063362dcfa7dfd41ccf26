@@ -1,0 +1,33 @@
+apps/web/src/lib/families/family-trust.test.ts
+  s_4677cab5ae2f49::t_e09ece4784fbf2 317-325
+apps/web/src/lib/families/family-trust.ts
+  s_cdfdf119442220::t_6fba7d64c093ab 69,71,346-348
+apps/web/src/lib/families/upgrade.db.test.ts
+  s_4677cab5ae2f49::t_7a8fcc54ec5a5e 87-99,172-187
+apps/web/src/lib/groups/outbox.ts
+  s_cdfdf119442220::t_7828353a93f721 972-977
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f8e91661fba5491d711063362dcfa7dfd41ccf26",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_cdfdf119442220": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b09f-21ad-7053-ad19-30c42f75ef62",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
