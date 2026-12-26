@@ -1,0 +1,57 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/AppLock.kt
+  s_4677cab5ae2f49::t_545ce82a1bec71 213-214,220
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/PushNotifications.kt
+  s_4677cab5ae2f49::t_10e4bc4675b865 470-471
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/AppLockTest.kt
+  s_4677cab5ae2f49::t_8f7451f83c74af 85-87,201-212
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/KeptReadableTest.kt
+  s_4677cab5ae2f49::t_2171ea48aca0f3 140-145
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_d17fd0046daa49 567
+apps/ios/Files/FamilyFileProvider.swift
+  s_4677cab5ae2f49::t_4857c540a0a878 169
+apps/ios/Files/FileProviderEnumerator.swift
+  s_4677cab5ae2f49::t_ef31f07e04c9f8 68
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/UploadSetback.swift
+  s_4677cab5ae2f49::t_4f45eaf4300c5b 35-40
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/KeptReadableTests.swift
+  s_4677cab5ae2f49::t_dacfbcc684b6a1 57-60
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/VaultCloseTests.swift
+  s_4677cab5ae2f49::t_edd302ef1e87fa 378-380
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_6d2ca79e9688f0::t_b5b6bb747693d7 785,800-801,823-824
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_caf660b16ea6e9::t_6ec4fff16f64e8 349-350,356
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "55dec2fddd7c7023203ba98ec942e448e1e28268",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_6d2ca79e9688f0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a400d9ad64d5966b3",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_caf660b16ea6e9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b002-0975-7950-af5d-1bc9f6b27faa",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
