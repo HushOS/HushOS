@@ -7,12 +7,84 @@ import Testing
 /* Where photos stand (PhotoPlaces): a mistake draws a gap, two photos on one place, or goes to another year than the handle said. */
 @Suite struct PhotoPlacesTests {
     /* `counts`: photos a month, newest first, from December 2026 back. */
-    private func places(_ counts: [Int], width: CGFloat = 390, heading: CGFloat = 48) -> PhotoPlaces {
+    private func months(_ counts: [Int]) -> [PhotoMonth] {
         var first = 0
-        return PhotoPlaces(counts.enumerated().map { at, count in
+        return counts.enumerated().map { at, count in
             defer { first += count }
             return PhotoMonth(year: Int32(2026 - at / 12), month: UInt8(12 - at % 12), first: UInt32(first), count: UInt32(count))
-        }, width: width, heading: heading)
+        }
+    }
+    private func places(_ counts: [Int], width: CGFloat = 390, heading: CGFloat = 48, size: PhotoSize = .three) -> PhotoPlaces {
+        PhotoPlaces(months(counts), width: width, heading: heading, size: size)
+    }
+
+    @Test func aPhoneHasTwoThreeFiveOrEightInARowAndAWiderScreenMoreOfTheSameSize() {
+        for width in stride(from: CGFloat(320), through: 440, by: 1) {
+            #expect(PhotoSize.allCases.map { places([1], width: width, size: $0).columns } == [2, 3, 5, 8], "at \(width)")
+        }
+        let (phone, wide) = (CGFloat(402), CGFloat(1024))
+        for size in PhotoSize.allCases {
+            #expect(size.columns(width: wide) > size.rawValue)
+            #expect(abs(size.tile(width: wide) / size.tile(width: phone) - 1) < 0.1, "\(size)")
+            // To the page's edge at every size, the last photo of a full row and the next one a row further.
+            let all = places([100], width: wide, size: size)
+            #expect(abs(all.frame(of: all.columns - 1).maxX - wide) < 0.001)
+            #expect(all.frame(of: all.columns).minX == 0)
+        }
+        #expect(PhotoSize.two.larger == nil && PhotoSize.two.smaller == .three)
+        #expect(PhotoSize.eight.larger == .five && PhotoSize.eight.smaller == nil)
+    }
+
+    /* A mistake here is a photo that slips from under the fingers, or a page that ends beside its rows. */
+    @Test func whatTheFingersHoldStaysUnderThemAtAnySize() {
+        let counts = [1, 9, 40, 700, 2], width: CGFloat = 402
+        let begun = places(counts, width: width)
+        // The first photo, the last, both sides of a month's edge, and one in the middle of many.
+        for photo in [0, 1, 9, 10, 300, 751] {
+            let frame = begun.frame(of: photo)
+            let finger = CGPoint(x: frame.minX + 0.3 * frame.width, y: frame.minY + 0.8 * frame.height)
+            let grip = begun.grip(at: finger)
+            #expect(grip.photo == photo)
+            for tile in stride(from: CGFloat(20), through: 260, by: 7) {
+                var now = PhotoPlaces(months(counts), width: width, heading: 48, pinchedTo: tile)
+                let page = now.hold(grip, at: CGPoint(x: finger.x, y: 333))
+                let held = now.frame(of: photo)
+                #expect(abs(held.minY + 0.8 * held.height - page - 333) < 0.001, "\(photo) at \(tile)")
+                // As far sideways as there are photos to show beside it.
+                let first = now.frame(of: 10), rowEnd = first.minX + CGFloat(now.columns) * (now.tile + 2) - 2
+                #expect(first.minX <= 0.001 && rowEnd >= width - 0.001, "\(photo) at \(tile)")
+                let aside = held.minX + 0.3 * held.width - finger.x
+                #expect(abs(aside) < 0.001 || (aside > 0 ? abs(rowEnd - width) : abs(first.minX)) < 0.001, "\(photo) at \(tile)")
+            }
+        }
+    }
+
+    @Test func heldAtASizesOwnTileTheyStandAsThatSizeDoes() {
+        for size in PhotoSize.allCases {
+            let own = places([3, 41, 7], width: 402, size: size)
+            let held = PhotoPlaces(months([3, 41, 7]), width: 402, heading: 48, pinchedTo: own.tile)
+            #expect(held == own)
+            #expect(PhotoSize.nearest(to: own.tile * 1.1, width: 402) == size)
+            #expect(PhotoSize.nearest(to: own.tile / 1.1, width: 402) == size)
+        }
+        // No larger than the largest, however far the fingers go, and no smaller than the smallest.
+        for (tile, size) in [(9_000, PhotoSize.two), (1, .eight)] as [(CGFloat, PhotoSize)] {
+            #expect(PhotoPlaces(months([9]), width: 402, heading: 48, pinchedTo: tile).tile == size.tile(width: 402))
+        }
+        // Between two it is as far from the one as from the other, by how many times.
+        let (three, five) = (PhotoSize.three.tile(width: 402), PhotoSize.five.tile(width: 402))
+        #expect(PhotoSize.nearest(to: (three * five).squareRoot() + 0.5, width: 402) == .three)
+        #expect(PhotoSize.nearest(to: (three * five).squareRoot() - 0.5, width: 402) == .five)
+    }
+
+    @Test func aFingerOnAHeadingOrBesideALastRowHoldsTheNearestPhoto() {
+        let all = places([1, 4, 5], width: 402)
+        #expect(all.grip(at: CGPoint(x: 200, y: all.months[1].top + 4)).photo == 2)
+        #expect(all.grip(at: CGPoint(x: 390, y: all.frame(of: 4).midY)).photo == 4)
+        #expect(all.grip(at: CGPoint(x: 390, y: all.height + 500)).photo == 9)
+        #expect(all.grip(at: CGPoint(x: 0, y: -50)).photo == 0)
+        // Beside a row, not the last of the row above.
+        #expect(all.grip(at: CGPoint(x: -3, y: all.frame(of: 8).midY)).photo == 8)
     }
 
     @Test func threeColumnsOnAPhoneAndMoreWhereThereIsRoom() {
@@ -174,6 +246,43 @@ import Testing
         #expect(asks.begin(now: now) { _ in false } == [1])
     }
 
+    /* Fails if a page flying by asks the server for everything on it, or if what wasn't here is never asked for. */
+    @Test func whatIsntHereIsFetchedOnceThePageRests() {
+        var asks = PhotoAsks<Int>(atOnce: 3)
+        asks.fetching = false
+        asks.want([1, 2, 3, 4])
+        #expect(asks.begin(now: start) { _ in false } == [1, 2, 3])
+        asks.isAway(1)
+        asks.came(2)
+        #expect(asks.begin(now: start) { $0 == 2 } == [4])
+        // Still flying by: not looked for again, and no time is set for it.
+        asks.want([1, 4, 5])
+        #expect(asks.begin(now: start) { _ in false } == [5])
+        #expect(asks.due == nil)
+        // It rests while one is still being looked for: that one is due at once, not lost.
+        asks.fetching = true
+        asks.isAway(5)
+        asks.came(3)
+        #expect(asks.begin(now: start) { _ in false } == [1, 5])
+    }
+
+    /* Fails if the page looks again at once, over and over, for one that isn't on this phone or is there already. */
+    @Test func whatIsAwayOrThereIsDueNoMore() {
+        var asks = PhotoAsks<Int>(atOnce: 3)
+        asks.want([1, 2])
+        #expect(asks.begin(now: start) { _ in false } == [1, 2])
+        asks.notYet(1, now: start)
+        asks.failed(2, now: start)
+        asks.fetching = false
+        #expect(asks.begin(now: start + .milliseconds(500)) { $0 == 2 } == [1])
+        asks.isAway(1)
+        #expect(asks.begin(now: start + .milliseconds(600)) { $0 == 2 }.isEmpty)
+        #expect(asks.due == nil)
+        // It rests: what is away is asked for at once.
+        asks.fetching = true
+        #expect(asks.begin(now: start + .milliseconds(600)) { $0 == 2 } == [1])
+    }
+
     @Test func aRowThatIsStillOpeningIsNoFailure() {
         var asks = PhotoAsks<Int>(atOnce: 3)
         asks.want([1])
@@ -220,13 +329,23 @@ import Testing
      * for another that is wanted too, which would be fetched again without end, or if what is far away stays.
      */
     @Test func whatIsWantedStaysHoweverMuchItIs() {
-        var held = PhotosHeld<Int>(limit: 10)
-        held.show([0, 1], beside: Array(2 ..< 50))
+        var held = PhotosHeld<Int>()
+        held.show([0, 1], beside: Array(2 ..< 50), fewest: 10)
         var here: Set<Int> = []
         for key in 0 ..< 50 { here.insert(key); here.subtract(held.came(key)) }
         #expect(here == Set(0 ..< 50))
         // Scrolled on: what is neither there nor beside it any more goes.
-        held.show([100, 101], beside: [102])
+        held.show([100, 101], beside: [102], fewest: 10)
+        for key in 100 ..< 103 { here.insert(key); here.subtract(held.came(key)) }
+        #expect(here.isSuperset(of: [100, 101, 102]) && here.count <= 10)
+        // Many small ones, then a few large ones in their place: not as many of these.
+        held.show(Array(200 ..< 300), beside: [], fewest: 10)
+        for key in 200 ..< 300 { here.insert(key); here.subtract(held.came(key)) }
+        // A screen further on, those before it are still there for the way back.
+        held.show(Array(300 ..< 400), beside: [], fewest: 10)
+        for key in 300 ..< 400 { here.insert(key); here.subtract(held.came(key)) }
+        #expect(here.isSuperset(of: 200 ..< 400))
+        held.show([100, 101], beside: [102], fewest: 10)
         for key in 100 ..< 103 { here.insert(key); here.subtract(held.came(key)) }
         #expect(here.isSuperset(of: [100, 101, 102]) && here.count <= 10)
         here.subtract(held.onlyShown())

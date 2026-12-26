@@ -38,6 +38,7 @@ import com.hushos.core.photoAttribute
 import com.hushos.core.photoSeal
 import com.hushos.core.photoTimeline
 import com.hushos.core.versionOpen
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -635,6 +636,28 @@ class PhotoKeeperTest {
         assertNotNull(runCatching { vault.sync() }.exceptionOrNull())
         assertNull(eventually({ it == null }) { page.drawn })
         assertEquals(0, page.now?.count ?: 0)
+    }
+
+    /*
+     * The size chosen last stays, and only for its account. Fails if an earlier choice is written after a later one, or if one made
+     * as the account leaves is there for the next.
+     */
+    @Test
+    fun theSizeChosenLastStaysUntilTheAccountLeaves() {
+        val vault = start()
+        val main = Dispatchers.Default.limitedParallelism(1)
+        val writes = SupervisorJob()
+        fun written() = runBlocking { writes.children.forEach { it.join() } }
+        val page = PhotosHolder(context, CoroutineScope(writes + main)).also { it.pictures.vault = { vault } }
+        val file = File(context.filesDir, PhotoSize.FILE)
+        repeat(100) { runBlocking(main) { PhotoSize.entries.forEach(page::show) } }
+        written()
+        assertEquals(PhotoSize.entries.last(), PhotoSize.kept(context.filesDir))
+        AccountStore(context.filesDir, context.cacheDir, context.noBackupFilesDir) { Mirror.shared(context).clear() }.wipe()
+        assertFalse(file.exists())
+        runBlocking(main) { page.show(PhotoSize.TWO) }
+        written()
+        assertFalse(file.exists())
     }
 
     /*

@@ -30,7 +30,7 @@ struct PhotosView: View {
             page
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Alpine.ground)
-                .screenChrome(title: "Photos", root: true) { if shows == .photos { add } }
+                .screenChrome(title: "Photos", root: true) { if shows == .photos { add; sizes } }
                 .uploadFlow(into: store.rootId, fromPhotos: true, importer: $showingImporter, photos: $showingPhotos)
                 .fileViewer($viewing, of: among?.photos, at: among?.at ?? 0, store: store)
         }
@@ -45,7 +45,7 @@ struct PhotosView: View {
         switch shows {
         case .photos:
             if let now = photos.now {
-                PhotoGrid(now: now, pictures: photos.pictures, covered: viewing != nil, onOpen: open) {
+                PhotoGrid(now: now, pictures: photos.pictures, size: Binding { photos.size } set: { photos.size = $0 }, covered: viewing != nil, onOpen: open, onWhole: { photos.whole = $0 }) {
                     if store.offline { OfflineCapsule().padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2) }
                 }
                 .ignoresSafeArea()
@@ -72,6 +72,14 @@ struct PhotosView: View {
             }
             .padding(.horizontal, Alpine.Space.s4)
         }
+    }
+
+    private var sizes: some View {
+        Menu {
+            Button { photos.size.larger.map { photos.size = $0 } } label: { Label("Larger photos", systemImage: "plus.magnifyingglass") }.disabled(photos.size.larger == nil)
+            Button { photos.size.smaller.map { photos.size = $0 } } label: { Label("Smaller photos", systemImage: "minus.magnifyingglass") }.disabled(photos.size.smaller == nil)
+        } label: { HeaderIcon(symbol: "ellipsis") }
+            .accessibilityLabel("More")
     }
 
     private var add: some View {
