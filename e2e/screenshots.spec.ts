@@ -638,6 +638,7 @@ async function wideShots(p: Page, suffix: string, scale: Scale) {
         await expect(links).toHaveCount(before - 1, { timeout: 30_000 });
     }
     await dialog(p).getByRole('button', { name: 'New link' }).click();
+    await dialog(p).getByRole('button', { name: 'Make link' }).click();
     await expect(dialog(p).locator('button[data-url]')).toBeVisible();
     // The link carries this page's origin; the picture should show the hosted one.
     await p.evaluate(() => {

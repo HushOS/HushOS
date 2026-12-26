@@ -1727,6 +1727,7 @@ Browsers upload to and download from the bucket directly, through presigned URLs
 | `STORAGE_FORCE_PATH_STYLE`                                                                                                                                                               | `true` for Garage and most self-hosted stores, `false` for R2, B2 and S3                                                                                                                                  |
 | `DRIVE_MAX_FILE_BYTES`                                                                                                                                                                   | Per-file upload limit; default 32 GiB, ceiling just under 80 GiB                                                                                                                                          |
 | `DRIVE_CLIENT_MINIMUMS`                                                                                                                                                                  | Optional. The oldest client version the Drive API still serves, per client name, as product versions. See [Client minimums](#client-minimums).                                                            |
+| `DRIVE_ADD_LINKS_ENABLED`                                                                                                                                                                | Default `true`. Set `false` to offer no links that let people add files to a folder. See [Links that add files](#links-that-add-files).                                                                   |
 | `DRIVE_PAST_KEYS_ENABLED`                                                                                                                                                                | Optional, off by default. Leave it off: not every app is ready for it, and it stays on once it was on. See [Earlier versions in a key change](#earlier-versions-in-a-key-change).                         |
 | `STORAGE_REPLICA_ENDPOINT`, `STORAGE_REPLICA_REGION`, `STORAGE_REPLICA_BUCKET`, `STORAGE_REPLICA_ACCESS_KEY_ID`, `STORAGE_REPLICA_SECRET_ACCESS_KEY`, `STORAGE_REPLICA_FORCE_PATH_STYLE` | Optional second bucket the worker copies every object to; set all or none. Only the worker receives these settings                                                                                        |
 | `STORAGE_COLD_CLASS`                                                                                                                                                                     | Optional. The provider's infrequent-access storage class as the S3 API spells it (`STANDARD_IA` on R2 and AWS). Worker only. See [Cold storage](#cold-storage).                                           |
@@ -1770,6 +1771,22 @@ When someone loses access to a folder, the folder and all in it get new keys. As
     ```sql
     select count(distinct node_id) from drive_history_keys;
     ```
+
+#### Links that add files
+
+A person can make a link to a folder that lets anyone who has it send files there, without an account and without seeing what is in it ([the design](editable-links-design.md)). What is sent takes up the maker's or the family's space from when it arrives, and one of the maker's devices adds it to the folder.
+
+- Such a link's address starts with `/add/`. Treat it in a proxy or a log as you treat `/s/`: neither path holds the secret, which stands after the `#`.
+- The worker ends links whose date has passed, and lets go of uploads that ran out (`drive.end-add-links`, once a minute). While it is down, the web service refuses such a link all the same.
+
+With `DRIVE_ADD_LINKS_ENABLED=false`:
+
+- The routes aren't there. Nobody can make such a link, change it or turn it off, and one made before says it no longer works.
+- Files added to a folder before stay as they are.
+- Files that were sent and not added yet wait, and keep taking up space, until it is on again. They go when the folder they were sent to is deleted for good.
+- A link from before still ends on its date. One that hasn't ended works again once it is on.
+
+**Going back to a release from before 2.0.0** once people have used such links: the schema can stay, and what was added to a folder stays. That release knows none of the links, so what waits stays until you go forward again. If a folder is deleted for good meanwhile, what waited for it goes with it, but its space isn't given back.
 
 #### Cold storage
 
@@ -2187,6 +2204,14 @@ From a deployment that still runs a separate API service:
 - `GROUPS_ENABLED` used to default to `false`, and now defaults to `true`.
 - A deployment that never set it starts offering families to every account once the new web containers are up.
 - To keep families off, set `GROUPS_ENABLED=false` before upgrading.
+
+### Links that add files, on by default
+
+**Upgrading to 2.0.0 changes behaviour.**
+
+- From the web, everyone can make links that let people without an account add files to a folder.
+- To offer none, set `DRIVE_ADD_LINKS_ENABLED=false` before upgrading. The worker doesn't read it.
+- With a `compose.yaml` from before 2.0.0 the setting doesn't reach the web service: take the new one.
 
 ### Notifications on by default
 
@@ -2677,46 +2702,46 @@ To roll back to the previous release:
 
 #### Reports of a link's page (`20261223002032_report_pages`)
 
-- Adds the column `page_title` to `drive_reports`, empty for every report there is, lets `node_id`, `node_kind` and `key_epoch` be empty, and adds a check that a report is of an item or of a page. No report of a page can be filed unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app offers this yet.
+- Adds the column `page_title` to `drive_reports`, empty for every report there is, lets `node_id`, `node_kind` and `key_epoch` be empty, and adds a check that a report is of an item or of a page. No report of a page can be filed with `DRIVE_ADD_LINKS_ENABLED=false`.
 - Reports filed or read meanwhile wait while the check reads the table once: milliseconds. The lock is waited for at most five seconds (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
-- Rolling back can leave all of it while the switch was never on.
+- Rolling back can leave all of it. The previous release can't show a list with a report of a page in it, so resolve those first, and look at open reports only.
 
 #### Reports of what came through a link (`20261222232724_report_links`)
 
-- Adds three columns to `drive_report_items`, and an index. Items reported before say nothing in them: no link that adds files was offered yet.
+- Adds three columns to `drive_report_items`, and an index. Items reported before say nothing in them: no link that adds files could be made yet.
 - An operator now removes the items they pick, or the whole of what was reported once they were told how many items people put there would go with it ([Triage](#triage)). A review page open since before the upgrade can't remove anything until it is loaded again.
 - Reports filed or read meanwhile wait while the index is made: milliseconds, up to seconds with many reports. Each lock is waited for at most five seconds (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
 - Rolling back can leave the columns.
 
-#### Notices about links that aren't offered yet (`20261222230828_link_notices`)
+#### Notices about links that add files (`20261222230828_link_notices`)
 
-- Adds three columns to `drive_add_links`, empty, with an index, and lets `notification_events.kind` be `link-files`, `link-quarter`, `link-half` or `link-full`. No such event is made unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app offers this yet.
+- Adds three columns to `drive_add_links`, empty, with an index, and lets `notification_events.kind` be `link-files`, `link-quarter`, `link-half` or `link-full`. No such event is made with `DRIVE_ADD_LINKS_ENABLED=false`.
 - Notifications recorded or fetched meanwhile wait while the check on `notification_events` reads it once (30 days of events at most): milliseconds. Each lock is waited for at most five seconds (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
-- Rolling back can leave all of it while the switch was never on.
+- Rolling back can leave all of it: the previous release hands out no event of a kind it doesn't know.
 
 #### What a link brought, undone (`20261222221158_others_seq`)
 
-- Adds the columns `created_link` and `others_seq` to `drive_nodes`, empty for every item there is, two functions, and triggers on `drive_nodes`, `drive_shares` and `drive_links`. Nothing writes to the columns unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app offers this yet.
+- Adds the columns `created_link` and `others_seq` to `drive_nodes`, empty for every item there is, two functions, and triggers on `drive_nodes`, `drive_shares` and `drive_links`. Only a file that a link brought has them filled.
 - No row is read or rewritten. It waits at most five seconds for its locks (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
-- Rolling back can leave the columns and the triggers: they do nothing to an item no link brought.
+- Rolling back can leave the columns and the triggers: on an item no link brought they do nothing, and on the others they count.
 
 #### Which link a file came through (`20261222203957_taken_in`)
 
-- Adds the column `writer_link` to `file_versions`, empty for every version there is, with an index of those that have one, and an index on `drive_add_links`. Nothing writes to the column unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: no app takes in what is sent yet.
+- Adds the column `writer_link` to `file_versions`, empty for every version there is, with an index of those that have one, and an index on `drive_add_links`. Only a version that a link brought has it filled.
 - **Nothing can list, open or save a file until the run commits**, the whole build of the index included. Drizzle applies all pending migrations in one transaction, where an index can't be built while the table is in use. That reads `file_versions` once and rewrites nothing. A million versions (a table of 313 MB, in memory) took 0.17 seconds at most, in five runs on an Apple laptop. A table that isn't in memory takes as long as your disk needs to read it: `SELECT pg_size_pretty(pg_table_size('file_versions'));` says how much that is.
 - It waits at most five seconds for its locks (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
 - Rolling back can leave the column: the previous release doesn't read it.
 
-#### Files sent through links that aren't offered yet (`20261222194603_sent_files`)
+#### Files sent through links that add files (`20261222194603_sent_files`)
 
-- Adds the table `drive_sent_files`, a count of them on `drive_add_links`, and two triggers' functions. Nothing writes to the table unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset: what is sent can't be taken in yet.
+- Adds the table `drive_sent_files`, a count of them on `drive_add_links`, and two triggers' functions. Nothing writes to the table with `DRIVE_ADD_LINKS_ENABLED=false`.
 - The new table's foreign keys hold off writes to `workspaces`, `drive_objects` and `drive_add_links` until the migration commits: milliseconds, since the table is empty. Each waits at most five seconds (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
 - The worker's `drive.end-add-links`, once a minute, now also lets go of uploads through such links that ran out.
-- Rolling back can leave the table while the switch was never on: the previous release doesn't read it.
+- Rolling back can leave the table: the previous release doesn't read it. See [Links that add files](#links-that-add-files).
 
-#### A table for links that aren't offered yet (`20261222191505_add_links`)
+#### A table for links that add files (`20261222191505_add_links`)
 
-- Adds the table `drive_add_links`, with a trigger that empties a row as it ends. Nothing writes to it: the routes that would are not served unless `DRIVE_ADD_LINKS_ENABLED=true`. Leave it unset. What such a link brings in can't be received yet.
+- Adds the table `drive_add_links`, with a trigger that empties a row as it ends. Nothing writes to it with `DRIVE_ADD_LINKS_ENABLED=false`. See [Links that add files](#links-that-add-files).
 - The new table's foreign keys hold off writes to `workspaces`, `drive_nodes` and `users` until the migration commits: milliseconds, since the table is empty. Each waits at most five seconds (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
 - The worker is what empties such a link once its end date has passed: it looks once a minute (`drive.end-add-links`). The web server only refuses it, so while the worker is down the row keeps what it held.
 - Rolling back can leave the table: the previous release never reads it.

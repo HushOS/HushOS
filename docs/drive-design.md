@@ -1553,7 +1553,7 @@ Revocation ends the feed with 410. A sync client mounts each share as a root of 
 - The path token, hashed, finds the share; the fragment never leaves the browser.
 - `GET /api/drive/links/:token` returns the shared node with its envelopes and, for a file, a presigned URL, with no session.
 - The browser derives the key and decrypts in the crypto worker under an ephemeral session.
-- Links are viewer-only in the sharing release, with an optional password and expiry.
+- These links are viewer-only, with an optional password and expiry. Links that let people add files to a folder are another kind, with an address, keys and routes of their own: `docs/editable-links-design.md`.
 - They are rate-limited per token and per address, because the token is the only secret the server ever sees.
 
 ### Revocation stops the server; rotation shuts the door
