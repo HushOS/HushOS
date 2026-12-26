@@ -113,9 +113,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         if (due()) synchronized(app.syncLock) {
             // Another request may have asked while this one waited.
             if (due()) try {
-                // Never built whole yet: a sync would take the few folders it opened first for all there was, and tell of every other.
-                val answered = if (app.catalogueUnder == -1) app.buildCatalogue().also { if (it) stands(app, FRESH_MS) } else app.pull()
-                if (answered && refused?.get() === app) refused = null
+                if (app.pull() && refused?.get() === app) refused = null
             } catch (refusal: NotAuthenticated) {
                 served.set(app)
                 throw refusal
@@ -537,7 +535,11 @@ class HushOSDocumentsProvider : DocumentsProvider() {
 
     /* The drive brought to the feed's head; false without an answer. What this brings the app's vault, its screens are still to be told (`pullForWrite`). */
     private fun Vault.pull(): Boolean = try {
-        (if (this === LiveVaults.app) pullForWrite() != null else sync() != null).also { if (it) stands(this, FRESH_MS) }
+        val answered = if (this !== LiveVaults.app) sync() != null else synchronized(syncLock) {
+            // Never built whole yet: a sync would take the few folders it opened first for all there was, and tell of every other.
+            if (catalogueUnder == -1) buildCatalogue() else pullForWrite() != null
+        }
+        answered.also { if (it) stands(this, FRESH_MS) }
     } catch (refusal: NotAuthenticated) {
         refusedBy(this)
         throw refusal
@@ -678,9 +680,13 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             // The row is looked up again after the landing is read: a read that refreshed for it and cleared it meanwhile
             // left the fresh row here, so a row taken before that is never served.
             val landing = WriteBacks.landing(context!!, slot)
-            if (landing == null && replaced(vault)) return null
+            if (replaced(vault)) return null
             val item = if (landing == null) vault.asSaved(own(id, vault)) else {
-                runCatching { currentVersion(vault, id) }.getOrNull()?.also { WriteBacks.caughtUp(context!!, slot, landing.id, vault.ledgerGeneration) } ?: run {
+                runCatching { currentVersion(vault, id) }.getOrNull()?.also {
+                    // The landing stays to be looked at until the vault that is asked from now on has caught up with it.
+                    if (replaced(vault)) return null
+                    WriteBacks.caughtUp(context!!, slot, landing.id, vault.ledgerGeneration)
+                } ?: run {
                     val landed = landing.version?.let { cacheFile(id, it) }?.takeIf { it.isFile }
                         ?: throw FileNotFoundException(com.hushos.app.data.families.GroupsApiError.NO_ANSWER)
                     return ParcelFileDescriptor.open(landed, ParcelFileDescriptor.MODE_READ_ONLY)

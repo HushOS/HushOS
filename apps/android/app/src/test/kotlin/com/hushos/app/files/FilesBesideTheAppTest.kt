@@ -202,6 +202,28 @@ class FilesBesideTheAppTest {
     }
 
     /*
+     * A save landed that no vault here has read yet, and the app opens in the middle of a read of it. Fails if that read says the
+     * landing is dealt with: the app's vault still has the version before, and offline the next read would answer with it.
+     */
+    @Test
+    fun aLandingIsLookedAtUntilTheAppsDriveHasIt() {
+        fun HushOSDocumentsProvider.read(id: String) =
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(openDocument(id, "r", null)).use { it.readBytes().decodeToString() }
+        val notes = server.file(server.root, "Notes.txt", "1".toByteArray())
+        val provider = provider()
+        assertEquals("1", provider.read(notes))
+        val open = vault().also { it.buildCatalogue() }
+        server.newVersion(notes, "2".toByteArray())
+        val writes = com.hushos.app.data.transfers.WriteBacks
+        writes.noteLanding(app, writes.slotOf(open.workspaceId, notes), server.node(notes).version!!.id)
+        provider.afterResolve = { provider.afterResolve = null; LiveVaults.app = open }
+        assertEquals("2", provider.read(notes))
+        server.beforeAnswer = { _, _ -> throw java.io.IOException("dropped") }
+        assertEquals("2", provider.read(notes))
+        server.beforeAnswer = null
+    }
+
+    /*
      * The server ended the session, as from another device, and the app hasn't asked it anything since. Fails if Files goes on
      * handing out the drive from the app's vault once it was told.
      */
