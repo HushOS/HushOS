@@ -140,9 +140,10 @@ class BackupRun internal constructor(
      * `photos`: those of the phone, read anew at each round. `newer`: whether some came since; the round begins again then, for
      * they go before the old ones. `told`: after every step, where those stand now that stood elsewhere before; null for a photo
      * that is gone from the phone. `check`: throws to stop. `first`: before anything an earlier run left is finished, with no other
-     * run beside it. Null while another run goes on.
+     * run beside it. `onlyNew`: no large video, and nothing is compared with HushOS, so that another folder's new photos go before
+     * any of that; it ends then as if it were through. Null while another run goes on.
      */
-    fun run(photos: () -> List<PickedPhoto>, newer: () -> Boolean = { false }, told: (Map<PhotoRef, BackupStands?>) -> Unit = {}, check: () -> Unit = {}, first: () -> Unit = {}): BackupRan? {
+    fun run(photos: () -> List<PickedPhoto>, newer: () -> Boolean = { false }, told: (Map<PhotoRef, BackupStands?>) -> Unit = {}, check: () -> Unit = {}, first: () -> Unit = {}, onlyNew: Boolean = false): BackupRan? {
         if (!ONE.tryLock()) return null
         try {
             failed = 0
@@ -151,7 +152,7 @@ class BackupRun internal constructor(
             this.check = check
             val ends = try {
                 first()
-                through(photos, newer, told, check)
+                through(photos, newer, told, check, onlyNew)
                 BackupEnds.Through
             } catch (stop: Stop) {
                 stop.ends
@@ -167,7 +168,7 @@ class BackupRun internal constructor(
         }
     }
 
-    private fun through(photos: () -> List<PickedPhoto>, newer: () -> Boolean, told: (Map<PhotoRef, BackupStands?>) -> Unit, check: () -> Unit) {
+    private fun through(photos: () -> List<PickedPhoto>, newer: () -> Boolean, told: (Map<PhotoRef, BackupStands?>) -> Unit, check: () -> Unit, onlyNew: Boolean) {
         choice = list.choice(place)
         this.newer = newer
         held()
@@ -185,6 +186,7 @@ class BackupRun internal constructor(
             val all = photos().distinctBy { it.photo }.sortedByDescending { it.modified ?: Long.MIN_VALUE }
             val listed = all.mapTo(HashSet()) { it.photo }
             for (photo in stands.keys.filter { it !in listed }) stand(photo, null)
+            list.onlyAsked(target, library.source, listed)
             // Of another picked folder nothing is known here.
             for (one in largeHere()) if (one.large!!.source == library.source && one.large.photo !in listed) letGo(one)
             larges = false
@@ -204,6 +206,7 @@ class BackupRun internal constructor(
             }
             fun standing(vararg where: BackupStands) = all.filter { stands[it.photo] in where }
             if (!step(all)) continue
+            if (onlyNew) return
             if (!readAgain(all.filterNot(::isLarge), library.source, AT_ONCE) { step(it, compareAll = true) }) continue
             // Once more: the second of a photo the library has twice is there by now, and the copies that held the phone's room are gone.
             // The large videos go only now.
@@ -237,7 +240,7 @@ class BackupRun internal constructor(
     private fun stand(photo: PhotoRef, now: BackupStands?) {
         // What went before says nothing of the photo as the last look found it.
         looked -= photo
-        if (now == null) { if (stands.remove(photo) != null) untold[photo] = null } else if (stands.put(photo, now) != now) untold[photo] = now
+        if (now == null) { stands.remove(photo); untold[photo] = null } else if (stands.put(photo, now) != now) untold[photo] = now
     }
     private fun tell(told: (Map<PhotoRef, BackupStands?>) -> Unit) {
         if (untold.isNotEmpty()) untold.also { untold = HashMap() }.let(told)
@@ -508,6 +511,7 @@ class BackupRun internal constructor(
         vault.finishBackup(here, { agreed(); audience }) { one, end ->
             when (end) {
                 is BackupEnd.Landed -> {
+                    list.landed(target, now())
                     // Stopped before this, the next run finds the photo in HushOS by its fingerprint.
                     going.remove(one.uploadId)?.let {
                         finder().landed(it, end.copy)

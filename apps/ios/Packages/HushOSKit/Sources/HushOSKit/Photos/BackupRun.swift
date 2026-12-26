@@ -257,6 +257,7 @@ public actor BackupRun {
             let all = try await photos().filter { seen.insert($0.photo).inserted }.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
             let listed = Set(all.map(\.photo))
             for photo in stands.keys where !listed.contains(photo) { stand(photo, nil) }
+            try await list().only(Set(all.flatMap(\.files)), at: target)
             // Of another picked folder nothing is known here.
             let source = await library.source
             for one in try await waiting() where isHere(one) && one.large.map({ $0.source == source && !listed.contains($0.photo) }) == true { try await drop(one) }
@@ -312,7 +313,8 @@ public actor BackupRun {
 
     private func stand(_ photo: PhotoRef, _ now: BackupStands?) {
         if now == nil { looked[photo] = nil }
-        if stands[photo] == now { return }
+        // One that is gone is always said: a screen may count it, though no look of this run got to it.
+        if let now, stands[photo] == now { return }
         stands[photo] = now
         untold[photo] = .some(now)
     }
@@ -972,6 +974,7 @@ public actor BackupRun {
         let list = try await list(), id = one.upload.id
         switch end {
         case .landed(let copy):
+            try list.landed(at: target, now())
             // Stopped before this, the next run finds the photo in HushOS by its fingerprint.
             if let its = going.removeValue(forKey: id) {
                 try await finder().landed(its.goes, as: copy)

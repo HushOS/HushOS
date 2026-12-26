@@ -554,7 +554,7 @@ extension OnFakeDrive {
      * A save the server refuses, its note written. Fails if the server is asked again after it let go of the upload, or if a save
      * run isn't told that nobody knows whether it did. The note goes with the server's word, also where this person may no longer ask.
      */
-    @Test(arguments: [[200], [403, 403], [503, 503], [503, 200]]) func aRefusedSaveLetsGoOfItsUpload(answers: [Int]) async throws {
+    @Test(arguments: [[200], [403, 403], [503, 503], [503, 200], [503, 403]]) func aRefusedSaveLetsGoOfItsUpload(answers: [Int]) async throws {
         let (server, vault, photo) = try await keeping()
         await vault.forgetSigners()
         nonisolated(unsafe) var aborts = 0
@@ -575,6 +575,34 @@ extension OnFakeDrive {
         }
         #expect(aborts == answers.count)
         #expect(await vault.owedPhotos().isEmpty == (answers.last != 503))
+    }
+
+    /*
+     * Nobody could say what became of a refused save's upload, and the save run asks again as it cleans up. Fails if the note stays
+     * once the server let go of it, or has none it refused; or if it goes though the save may have landed.
+     */
+    @Test(arguments: [("stale", 200, false), ("stale", 403, false), ("stale", 503, true), ("Bad gateway", 200, false), ("Bad gateway", 403, true)])
+    func aCleanUpThatHearsOfTheReleaseTakesTheNote(complete: String, abort: Int, stays: Bool) async throws {
+        let (server, vault, photo) = try await keeping()
+        await vault.forgetSigners()
+        nonisolated(unsafe) var later = false
+        nonisolated(unsafe) var upload: String?
+        server.intercept = { _, path, _ in
+            if path.last == "abort" {
+                let answer = later ? abort : 503
+                return answer == 200 ? nil : (answer, answer == 403 ? ["code": "forbidden", "message": "You can only view this."] : ["message": "Down."])
+            }
+            return path.last == "complete" ? complete == "stale" ? (409, ["code": "stale", "message": "This item changed."]) : (502, ["message": complete]) : nil
+        }
+        let bytes = try Data(contentsOf: Self.photo) + Data([0])
+        await #expect(throws: (any Error).self) {
+            _ = try await vault.uploadResult(bytes, name: photo.name, mime: "image/jpeg", in: server.b, replacing: photo, startedFrom: photo.node.currentVersion?.id,
+                                             signing: (.own, .own), onCompleting: { upload = $0 })
+        }
+        #expect(await vault.owedPhotos().count == 1)
+        later = true
+        _ = await vault.abortUpload(try #require(upload), in: server.workspace) { true }
+        #expect(await vault.owedPhotos().isEmpty != stays)
     }
 
     /* Another session has taken this one's place, and the phone's database didn't open. Fails if a sync still asks the server anything. */

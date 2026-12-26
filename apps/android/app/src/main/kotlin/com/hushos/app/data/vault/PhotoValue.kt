@@ -1,6 +1,8 @@
 package com.hushos.app.data.vault
 
 import com.hushos.app.data.transfers.FileLocalSource
+import com.hushos.app.data.transfers.Reservations
+import com.hushos.app.data.transfers.SaveAbortFate
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotAuthenticated
@@ -188,8 +190,10 @@ private val PhotoDetails.hasTime get() = taken != PhotoTaken.Unknown && taken !=
 /*
  * What a tool's new version is owed where it may land without its record, since the phone couldn't tell right then whose
  * signatures count, or the server leaves it: the value, sealed for that version. Until then the record has that of the bytes before.
+ * `upload`: whose version it is. `refused`: the server itself refused each completion of it, and only the upload may still be there.
  */
-internal data class OwedPhoto(val workspaceId: String, val nodeId: String, val versionId: String, val value: String, val at: Long) {
+internal data class OwedPhoto(val workspaceId: String, val nodeId: String, val versionId: String, val value: String, val at: Long,
+                              val upload: String? = null, val refused: Boolean = false) {
     fun of(workspaceId: String, nodeId: String) = this.workspaceId.equals(workspaceId, ignoreCase = true) && this.nodeId.equals(nodeId, ignoreCase = true)
 
     companion object {
@@ -233,10 +237,26 @@ internal class OwedPhotos(private val vault: Vault) {
         }
     }
 
+    fun refused(upload: String) = ended(upload) { it.copy(refused = true) }
+    /* The server let go of the upload, or has none after it refused it: its version never lands. */
+    fun aborted(upload: String, fate: SaveAbortFate) = when (fate) {
+        SaveAbortFate.ABORTED -> ended(upload) { null }
+        SaveAbortFate.GONE, SaveAbortFate.DENIED -> ended(upload) { it.takeUnless(OwedPhoto::refused) }
+        else -> Unit
+    }
+    private fun ended(upload: String, to: (OwedPhoto) -> OwedPhoto?) {
+        try {
+            if (all().any { it.upload == upload }) change { owed -> owed.mapNotNull { if (it.upload == upload) to(it) else it } }
+        } catch (error: Exception) {
+            error.rethrowIfCancelled()
+        }
+    }
+
     private fun read(json: String?): List<OwedPhoto> = json?.let {
         val rows = JSONArray(it)
         (0 until rows.length()).map(rows::getJSONObject).map { row ->
-            OwedPhoto(row.getString("space"), row.getString("node"), row.getString("version"), row.getString("value"), row.optLong("at"))
+            OwedPhoto(row.getString("space"), row.getString("node"), row.getString("version"), row.getString("value"), row.optLong("at"),
+                if (row.has("upload")) row.getString("upload") else null, row.optBoolean("refused"))
         }
     }.orEmpty()
 
@@ -246,6 +266,7 @@ internal class OwedPhotos(private val vault: Vault) {
             vault.mirror.changeDocument(key) { kept ->
                 JSONArray(to(read(kept)).map {
                     JSONObject().put("space", it.workspaceId).put("node", it.nodeId).put("version", it.versionId).put("value", it.value).put("at", it.at)
+                        .put("upload", it.upload).put("refused", if (it.refused) true else null)
                 }).toString()
             }
         } catch (_: NotAuthenticated) {
@@ -332,3 +353,9 @@ internal fun NodeMetadata.asSealedIn(node: NodeView, key: ByteArray): NodeMetada
 
 /* `item`'s photo value; null when it has none. Throws as `wholeMetadata`. */
 internal fun Vault.sealedPhoto(item: Opened): String? = wholeMetadata(item).attributes[PHOTO]
+
+/* An upload some earlier write left, let go of at the server (`Reservations.settleAll`): what was owed for its photo goes with it. */
+internal fun Vault.settleUpload(uploadId: String, workspaceId: String): Reservations.Abort = api.abortUpload(uploadId, workspaceId).also {
+    if (it == Reservations.Abort.RELEASED) owedPhotos.aborted(uploadId, SaveAbortFate.ABORTED)
+    if (it == Reservations.Abort.GONE) owedPhotos.aborted(uploadId, SaveAbortFate.GONE)
+}

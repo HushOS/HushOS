@@ -345,6 +345,17 @@ extension Vault {
         try await PhotoList.open(for: self, key: key).anyway(photos, at: PhotoTarget(space: place.space, folder: place.folder, open: false))
     }
 
+    /* The same for photos that may already be in HushOS, as `backupFound` counted them. */
+    public func backUpAnyway(_ photos: [AskedPhoto], to place: BackupPlace) async throws { try await backUpAnyway(photos, to: place, key: nil) }
+    func backUpAnyway(_ photos: [AskedPhoto], to place: BackupPlace, key: Data?) async throws {
+        try await PhotoList.open(for: self, key: key).anyway(photos, at: PhotoTarget(space: place.space, folder: place.folder, open: false))
+    }
+    /* How backup to a folder stands; nil before its first run. */
+    public func backupFound(at place: BackupPlace) async throws -> BackupFound? { try await backupFound(at: place, key: nil) }
+    func backupFound(at place: BackupPlace, key: Data?) async throws -> BackupFound? {
+        try await BackupFound(PhotoList.open(for: self, key: key), at: PhotoTarget(space: place.space, folder: place.folder, open: false))
+    }
+
     // MARK: Who can open it
 
     /*

@@ -1187,14 +1187,17 @@ class DriveApi(val session: Shared.Session) : RootApi {
      * 409 "finishing" (completing: its bytes stay reserved until it completes or the expiry sweep settles it), any other
      * answer, no answer and an ended session are PENDING, asked again later.
      */
+    /* The uploads the server said it let go of: a clean-up that comes after doesn't ask again, and takes no worse answer for it. */
+    private val letGo: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     /*
      * The save path's reading of an abort's answer (SaveRuns.kt): `FINISHING` while the server is still completing it
      * (`data.upload` "completing"), to be asked about again.
      */
-    fun abortUploadFate(uploadId: String, workspaceId: String, before: () -> Unit = {}): SaveAbortFate = try {
+    fun abortUploadFate(uploadId: String, workspaceId: String, before: () -> Unit = {}): SaveAbortFate = if (uploadId in letGo) SaveAbortFate.ABORTED else try {
         val answer = againOnce { before(); send("/uploads/$uploadId/abort", JSONObject().put("workspaceId", workspaceId)) }
         // Here and below only in the server's own words: something in front of it answers with the same statuses.
-        if (answer.opt("aborted") == true) SaveAbortFate.ABORTED else SaveAbortFate.UNKNOWN
+        if (answer.opt("aborted") == true) SaveAbortFate.ABORTED.also { letGo += uploadId } else SaveAbortFate.UNKNOWN
     } catch (gone: NotFound) {
         if (gone.said) SaveAbortFate.GONE else SaveAbortFate.UNKNOWN
     } catch (error: ApiError) {
@@ -1222,7 +1225,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
     fun abortUpload(uploadId: String, workspaceId: String, afterTheEnd: Boolean = false): Reservations.Abort = try {
         val from = if (afterTheEnd) DriveApi(session) else this
         val answer = againOnce { from.send("/uploads/$uploadId/abort", JSONObject().put("workspaceId", workspaceId)) }
-        if (answer.opt("aborted") == true) Reservations.Abort.RELEASED else Reservations.Abort.PENDING
+        if (answer.opt("aborted") == true) Reservations.Abort.RELEASED.also { letGo += uploadId } else Reservations.Abort.PENDING
     } catch (gone: NotFound) {
         if (gone.said) Reservations.Abort.GONE else Reservations.Abort.PENDING
     } catch (error: ApiError) {

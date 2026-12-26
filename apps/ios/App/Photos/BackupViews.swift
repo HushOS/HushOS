@@ -80,6 +80,7 @@ struct BackupStatusView: View {
     let rows: BackupRows
     let press: BackupPresses
     var actions: [BackupAction] = []
+    var onAnyway: (BackupWait) -> Void = { _ in }
     var onClose: () -> Void = {}
     /* Grows with the mark, which grows with the text. */
     @ScaledMetric(relativeTo: .title3) private var mark = 30
@@ -100,7 +101,13 @@ struct BackupStatusView: View {
                 if let folder = card.folder {
                     Button(action: press.onFolder) { SettingsRow(title: folder.name, note: folder.who, end: .opens) }.alpineRow()
                 }
-                ForEach(card.reasons, id: \.self) { Text($0).foregroundStyle(Alpine.ink).alpineRow() }
+                ForEach(card.reasons) { reason in
+                    VStack(alignment: .leading, spacing: Alpine.Space.s2) {
+                        Text(reason.words).foregroundStyle(Alpine.ink)
+                        if let which = reason.anyway { Button("Back up anyway") { onAnyway(which) }.buttonStyle(SecondaryCapsuleStyle()) }
+                    }
+                    .alpineRow()
+                }
             }
             // What to do about it stands close under its card, and further from the settings below.
             .listSectionSpacing(actions.isEmpty ? .default : .custom(Alpine.Space.s3))

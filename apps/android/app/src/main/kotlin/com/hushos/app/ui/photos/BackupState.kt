@@ -1,6 +1,13 @@
 package com.hushos.app.ui.photos
 
+import com.hushos.app.data.photos.BackupEnd
+import com.hushos.app.data.photos.BackupFound
+import com.hushos.app.data.photos.BackupLarge
+import com.hushos.app.data.photos.BackupSays
+import com.hushos.app.data.photos.BackupStands
+import com.hushos.app.ui.drive.formatBytes
 import com.hushos.core.BackupHold
+import com.hushos.core.PhotoLoss
 import java.text.NumberFormat
 
 /*
@@ -9,20 +16,17 @@ import java.text.NumberFormat
  */
 sealed interface BackupStatus {
     /* Nothing is outstanding: said only then. */
-    data class Done(val last: String, val photos: Int) : BackupStatus
-    /*
-     * It ended, and some photos aren't in HushOS or no longer are. `maybe`: not sent, since a file there that doesn't open on this
-     * phone may be the very photo.
-     */
-    data class Partly(val done: Int, val photos: Int, val lost: List<BackupLoss>, val maybe: Int = 0) : BackupStatus
+    data class Done(val last: String?, val photos: Int) : BackupStatus
+    /* It ended, and some photos aren't in HushOS (`waits`), or no longer are. */
+    data class Partly(val done: Int, val photos: Int, val lost: List<BackupLoss>, val waits: Map<BackupWait, Int> = emptyMap()) : BackupStatus
     /* `reopened`: the last run was cut off and has just begun again, `last` being the day of the one before. */
-    data class Sending(val done: Int, val photos: Int, val reopened: String? = null, val wasClosed: Boolean = false) : BackupStatus
+    data class Sending(val done: Int, val photos: Int, val reopened: String? = null, val wasClosed: Boolean = false, val large: BackupLarge? = null) : BackupStatus
     /* The older photos on this phone are compared with HushOS; nothing of them is sent meanwhile. */
     data class Checking(val done: Int, val photos: Int) : BackupStatus
     /* The older ones that aren't in HushOS, once that is known, and the question about them was put away. */
     data class Older(val photos: Int) : BackupStatus
     /* Nothing is sent or compared for now (the core's `backupHeld`). */
-    data class Held(val hold: BackupHold, val photos: Int, val size: String) : BackupStatus
+    data class Held(val hold: BackupHold, val photos: Int, val size: String, val large: BackupLarge? = null) : BackupStatus
     /* App lock is on, and HushOS is locked. */
     data object Locked : BackupStatus
     data class Full(val photos: Int) : BackupStatus
@@ -30,6 +34,50 @@ sealed interface BackupStatus {
     data class SomePhotos(val photos: Int) : BackupStatus
     /* The folder new photos go to needs an answer, or word of who can open it. */
     data class Folder(val name: String, val matter: BackupMatter) : BackupStatus
+}
+
+/*
+ * Why some photos aren't sent while all the others are there. The iPhone has two more, of Live Photos.
+ * MAYBE: a file there that doesn't open on this phone may be the very photo. ROOM: a video the phone has too little free to
+ * get ready. TOO_LARGE: for this server.
+ */
+enum class BackupWait(val anyway: Boolean = false) { MAYBE(anyway = true), ROOM, TOO_LARGE }
+
+/*
+ * What the runs found, as the card says it. `day`: a time as words, "Last photo today, 09:12". Null where a question has to be
+ * named first, which whoever holds it does.
+ */
+fun backupStatus(found: BackupFound, folder: String, day: (Long) -> String): BackupStatus? {
+    val (seen, asked, _, large) = found
+    return when (val says = found.says()) {
+        is BackupSays.Done -> BackupStatus.Done(says.last?.let(day), says.photos)
+        is BackupSays.Going -> BackupStatus.Sending(says.done, says.photos, large = large)
+        is BackupSays.Checking -> BackupStatus.Checking(says.done, says.photos)
+        is BackupSays.Held -> BackupStatus.Held(says.hold, says.photos, formatBytes(says.size), large)
+        is BackupSays.Full -> BackupStatus.Full(says.photos)
+        is BackupSays.Partly -> BackupStatus.Partly(says.done, says.photos, losses(found, folder), mapOf(
+            BackupWait.MAYBE to asked.size, BackupWait.ROOM to seen.of(BackupStands.NO_ROOM), BackupWait.TOO_LARGE to seen.of(BackupStands.TOO_LARGE),
+        ).filterValues { it > 0 })
+        is BackupSays.Stuck -> when (says.why) {
+            BackupEnd.UNCHECKED -> BackupMatter.Unchecked
+            BackupEnd.TRASH -> BackupMatter.InTrash
+            BackupEnd.GONE -> BackupMatter.Gone
+            BackupEnd.SET_ASIDE -> BackupMatter.CannotAdd
+            BackupEnd.PAUSED -> BackupMatter.Paused
+            BackupEnd.APP -> BackupMatter.NeedsUpdate
+            BackupEnd.SERVER -> BackupMatter.OldServer
+            else -> null
+        }?.let { BackupStatus.Folder(folder, it) }
+    }
+}
+
+/* Those somebody deleted or changed, and those whose files are lost or damaged; of each the ones this phone still has first. */
+private fun losses(found: BackupFound, folder: String): List<BackupLoss> {
+    fun of(theirs: Boolean, onPhone: Boolean): Int {
+        fun sum(all: Map<PhotoLoss, Int>) = all.filterKeys { (it == PhotoLoss.LOST_THERE) == theirs }.values.sum()
+        return sum(found.seen.lost).let { if (onPhone) it else sum(found.lost) - it }
+    }
+    return listOf(true, false).flatMap { onPhone -> listOf(BackupLoss.Removed(of(true, onPhone), folder, onPhone), BackupLoss.Unreadable(of(false, onPhone), onPhone)) }.filter { it.photos > 0 }
 }
 
 /* Why new photos for the folder wait; all but `Joined`, which only tells. */
@@ -48,14 +96,22 @@ sealed interface BackupMatter {
     data object Unchecked : BackupMatter
     /* The person's other devices keep it in a form this version can't read. */
     data object NeedsUpdate : BackupMatter
+    /* A server of the person's own that can't take photos this way yet. */
+    data object OldServer : BackupMatter
+    /* Another manager of the family paused this person's changes. */
+    data object Paused : BackupMatter
 }
 
 /* Photos that were in HushOS and no longer are as they were sent. `onPhone`: this phone still has them. */
 sealed interface BackupLoss {
-    data class Removed(val photos: Int, val folder: String, val onPhone: Boolean) : BackupLoss
+    val photos: Int
+    data class Removed(override val photos: Int, val folder: String, val onPhone: Boolean) : BackupLoss
     /* Their files are lost or damaged there. */
-    data class Unreadable(val photos: Int, val onPhone: Boolean) : BackupLoss
+    data class Unreadable(override val photos: Int, val onPhone: Boolean) : BackupLoss
 }
+
+/* One line under a card. `anyway`: "Back up anyway" stands under it, for these photos. */
+data class BackupReason(val words: String, val anyway: BackupWait? = null)
 
 enum class BackupMark { DONE, SENDING, WAITING, PEOPLE, TRASH, PROBLEM, FULL }
 
@@ -63,7 +119,7 @@ data class BackupCard(
     val mark: BackupMark, val title: String, val line: String? = null, val progress: Float? = null,
     /* The folder a question is about, and who can open it. */
     val folder: Pair<String, String>? = null,
-    val reasons: List<String> = emptyList(),
+    val reasons: List<BackupReason> = emptyList(),
     /* Only tells: it stays until the person closes it. */
     val closes: Boolean = false,
     /* Whether anything can be said now of who sees new photos: the row that says so goes when not. */
@@ -113,14 +169,16 @@ object BackupWords {
     fun older(photos: Int) = if (photos == 1) "1 photo isn’t in HushOS" else "${count(photos)} photos aren’t in HushOS"
 
     fun card(status: BackupStatus): BackupCard = when (status) {
-        is BackupStatus.Done -> BackupCard(BackupMark.DONE, "Backed up", "${status.last} · ${items(status.photos)}")
+        is BackupStatus.Done -> BackupCard(BackupMark.DONE, "Backed up", listOfNotNull(status.last, items(status.photos)).joinToString(" · "))
         is BackupStatus.Partly -> BackupCard(
             // Only photos that may be there already: nothing went wrong with them.
-            if (status.lost.isEmpty() && status.maybe > 0) BackupMark.WAITING else BackupMark.PROBLEM, "${count(status.done)} of ${count(status.photos)} backed up",
-            reasons = status.lost.map(::loss) + listOfNotNull(status.maybe.takeIf { it > 0 }?.let(::maybe)),
+            if (status.lost.isEmpty() && status.waits.keys == setOf(BackupWait.MAYBE)) BackupMark.WAITING else BackupMark.PROBLEM, "${count(status.done)} of ${count(status.photos)} backed up",
+            reasons = status.lost.map { BackupReason(loss(it)) } + status.waits.map { (why, photos) -> BackupReason(waits(why, photos), why.takeIf { it.anyway }) },
         )
         is BackupStatus.Sending -> BackupCard(BackupMark.SENDING, "Backing up", listOfNotNull(
-            "${count(status.done)} of ${count(status.photos)} · " + (status.reopened?.let { "last backed up $it" } ?: "newest first"),
+            // None counted yet.
+            ("${count(status.done)} of ${count(status.photos)} · " + (status.reopened?.let { "last backed up $it" } ?: "newest first")).takeIf { status.photos > 0 },
+            status.large?.let(::large),
             "HushOS was closed. Open it now and then.".takeIf { status.wasClosed },
         ).joinToString("\n"), part(status.done, status.photos))
         is BackupStatus.Checking -> BackupCard(BackupMark.SENDING, "Checking older photos", "${count(status.done)} of ${count(status.photos)}", part(status.done, status.photos))
@@ -129,7 +187,7 @@ object BackupWords {
             BackupHold.OFFLINE -> "Waiting for a connection"
             BackupHold.COSTLY -> "Waiting for Wi-Fi"
             BackupHold.BATTERY -> "Waiting for more battery"
-        }, "${count(status.photos)} waiting, ${status.size}")
+        }, listOfNotNull("${count(status.photos)} waiting, ${status.size}".takeIf { status.photos > 0 }, status.large?.let(::large)).joinToString("\n"))
         BackupStatus.Locked -> BackupCard(BackupMark.WAITING, "Waiting until you unlock HushOS")
         is BackupStatus.Full -> BackupCard(BackupMark.FULL, "HushOS is full", if (status.photos == 1) "1 photo or video isn’t backed up." else "${items(status.photos)} aren’t backed up.")
         is BackupStatus.SomePhotos -> BackupCard(BackupMark.PROBLEM, "Only the photos you chose", "New photos won’t be backed up.")
@@ -153,6 +211,8 @@ object BackupWords {
         BackupMatter.CannotOpen -> BackupCard(BackupMark.PROBLEM, "You can’t open $name any more", WAITING, whoKnown = false)
         BackupMatter.Unchecked -> BackupCard(BackupMark.WAITING, "Couldn’t check who can open $name", "New photos wait until HushOS can.", whoKnown = false)
         BackupMatter.NeedsUpdate -> BackupCard(BackupMark.WAITING, "Update HushOS", "To keep backing up to $name.")
+        BackupMatter.OldServer -> BackupCard(BackupMark.WAITING, "This server needs an update", WAITING)
+        BackupMatter.Paused -> BackupCard(BackupMark.WAITING, "New photos are waiting", "Another manager paused your changes in this family for now.")
     }
 
     private fun loss(loss: BackupLoss): String = when (loss) {
@@ -160,9 +220,22 @@ object BackupWords {
         is BackupLoss.Unreadable -> "HushOS can’t open ${if (loss.photos == 1) "1 backed-up photo" else "${count(loss.photos)} backed-up photos"}. ${still(loss.photos, loss.onPhone)}"
     }
 
-    private fun maybe(photos: Int) =
-        if (photos == 1) "1 photo may already be in HushOS, in a file that can’t be opened here."
-        else "${count(photos)} photos may already be in HushOS, in files that can’t be opened here."
+    private fun waits(why: BackupWait, photos: Int) = when (why) {
+        BackupWait.MAYBE ->
+            if (photos == 1) "1 photo may already be in HushOS, in a file that can’t be opened here."
+            else "${count(photos)} photos may already be in HushOS, in files that can’t be opened here."
+        BackupWait.ROOM ->
+            if (photos == 1) "1 video is waiting: this phone doesn’t have enough free space to get it ready."
+            else "${count(photos)} videos are waiting: this phone doesn’t have enough free space to get them ready."
+        BackupWait.TOO_LARGE -> if (photos == 1) "1 video is too large for this server." else "${count(photos)} videos are too large for this server."
+    }
+
+    /* "1 video, 1.2 of 5 GB". */
+    private fun large(its: BackupLarge): String {
+        val (sent, size) = listOf(its.sent, its.size).map { formatBytes(it).replace(".0 ", " ") }
+        val of = if (sent.substringAfterLast(' ') == size.substringAfterLast(' ')) sent.substringBeforeLast(' ') else sent
+        return "${if (its.videos == 1) "1 video" else "${count(its.videos)} videos"}, $of of $size"
+    }
 
     private fun still(photos: Int, onPhone: Boolean) =
         if (onPhone) if (photos == 1) "It’s still on this phone." else "They’re still on this phone."

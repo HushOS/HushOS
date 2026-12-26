@@ -21,6 +21,7 @@ import com.hushos.core.BackupHold
 import com.hushos.core.BackupNow
 import com.hushos.core.BackupPlace
 import com.hushos.core.BackupStop
+import com.hushos.core.PhotoLoss
 import com.hushos.core.PhotoSent
 import java.io.ByteArrayInputStream
 import java.io.IOException
@@ -528,6 +529,50 @@ class BackupRunTest {
         assertEquals(ran.photos, seen.filterValues { it != null })
         assertEquals(59, ran.photos.size)
         assertEquals("fifty, the one that is gone with the next, and the rest", listOf(50, 2, 9), told.map { it.size })
+    }
+
+    /*
+     * A file that doesn't open here may be any of these photos, and the person wants them sent all the same. Fails if one goes
+     * before she says so, if her yes is for one that was edited or came after she was asked, if a restart loses it, or if it
+     * outlives the photo's landing.
+     */
+    @Test
+    fun aYesIsForThePhotosThatWereCounted() {
+        val target = PhotoTarget(place.space, place.folder, open = false)
+        fun list() = PhotoList(app, vault.mirror, server.userId)
+        fun counted() = list().asked(target)
+        server.damage(server.file(camera, "IMG_0.HEIC", "a photo, 0".toByteArray()))
+        for (id in listOf("1", "2", "3")) gallery.take(id, "a photo, $id", 1)
+        assertEquals(setOf("1", "2", "3"), run().standing(BackupStands.MAY_BE_THERE))
+        val asked = counted()
+        assertEquals(setOf("1", "2", "3"), asked.map { it.photo.id }.toSet())
+        gallery.take("4", "a photo, 4", 2)
+        gallery.photos["2"] = gallery.photos.getValue("2").copy(first = "a photo. 2".toByteArray(), second = "2")
+        gallery.photos.remove("3")
+        list().anyway(target, asked)
+        assertEquals("every one has its yes", emptyList<AskedPhoto>(), counted())
+        away = 503 to JSONObject().put("message", "down")
+        run()
+        away = null
+        vault = launched()
+        val ran = run()
+        assertEquals(setOf("1") to setOf("2", "4"), ran.standing(BackupStands.IN_HUSHOS) to ran.standing(BackupStands.MAY_BE_THERE))
+        assertEquals("what a screen counts now", setOf("2", "4"), counted().map { it.photo.id }.toSet())
+        // A press on what was shown before says nothing of the edit.
+        list().anyway(target, asked)
+        assertEquals(setOf("2", "4"), run().standing(BackupStands.MAY_BE_THERE))
+        // Nor does the one that was meant for "1" stay, now that it is in HushOS.
+        val kept = vault.mirror.photosRead { db -> db.rawQuery("SELECT photo FROM photos_asked ORDER BY photo", null).use { rows -> generateSequence { if (rows.moveToNext()) rows.getString(0) else null }.toList() } }
+        assertEquals(listOf("2", "4"), kept)
+        // One that is noted as being in HushOS isn't asked about from then on, also when the look that found it goes no further.
+        val two = counted().single { it.photo.id == "2" }
+        list().change(target, two.photo, "") { ListedPhoto(PhotoSent("2", two.print, false, false, null, emptyList()), Copy("n", "v"), 0, false) }
+        assertEquals(setOf("4"), counted().map { it.photo.id }.toSet())
+        // One that is lost goes up again, and is still asked about.
+        list().change(target, asked.single { it.photo.id == "1" }.photo, "") { it!!.copy(sent = it.sent.copy(lost = PhotoLoss.MISSING)) }
+        list().mayBeThere(target, "", listOf(asked.single { it.photo.id == "1" }), emptyList())
+        list().change(target, asked.single { it.photo.id == "1" }.photo, "") { it!!.copy(shared = true) }
+        assertEquals(setOf("1", "4"), counted().map { it.photo.id }.toSet())
     }
 
     /*

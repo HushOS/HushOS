@@ -109,6 +109,12 @@ struct HeldPhoto: Codable, Equatable, Sendable {
 /* A Live Photo as a run held it back and a screen counted it: "Back up anyway" is a yes to these very files (`Vault.backUpAnyway`). */
 public struct HeldBackup: Hashable, Sendable { let what: [String] }
 
+/* A file of a photo as a look found it, and a screen counted it: `print` is of its bytes, as `PhotoList.keyed` has it. "Back up anyway" is a yes to those. */
+public struct AskedPhoto: Hashable, Sendable {
+    public let photo: PhotoRef
+    let print: String
+}
+
 /*
  * This phone's list of what it sent (docs/photos-design.md 3.5), a table of the mirror: it goes with the account, and a write
  * after a wipe is refused there. The library's ids and marks are in the clear, and no name: they mean something only beside
@@ -182,6 +188,21 @@ struct PhotoList {
     private static func held(_ record: String) -> HeldPhoto? { try? JSONDecoder().decode(HeldPhoto.self, from: Data(record.utf8)) }
 
     /*
+     * "Back up anyway": photos that may already be in HushOS, in a file that doesn't open here. `may`: those the last look found
+     * so. What it gives back goes up all the same: the person said yes to those very bytes. `clear`: the others it looked at. A
+     * yes among them stays for as long as the photo hasn't landed (`changePhoto`), for the next look may find it so again.
+     */
+    func mayBeThere(_ may: [AskedPhoto], clear: [AskedPhoto], at place: PhotoTarget) throws -> Set<PhotoRef> {
+        try mirror.photosMayBeThere(may, clear: clear, at: place, gate: gate)
+    }
+    /* Those a screen counts, and may ask about: none with a yes. */
+    func asked(at place: PhotoTarget) throws -> [AskedPhoto] { try mirror.photosAsked(at: place).filter { !$0.value }.map(\.key) }
+    /* The person's yes, to these as they were counted. One that was edited since, or isn't asked about any more, isn't meant. */
+    func anyway(_ photos: [AskedPhoto], at place: PhotoTarget) throws { try mirror.photosAnyway(photos, at: place, gate: gate) }
+    /* Nothing is asked about these any more: they are settled, or gone from the phone. */
+    func notAsked(_ photos: [PhotoRef], at place: PhotoTarget) throws { try mirror.notAskPhotos(photos, at: place, gate: gate) }
+
+    /*
      * The month's reading of every photo of a library whose marks prove little (`source`), for one place: when the last one ended,
      * and how far one that has begun is.
      */
@@ -191,6 +212,44 @@ struct PhotoList {
     }
     func keepReading(at place: PhotoTarget, of source: String, ended: Date, upTo: String?) throws {
         try mirror.putPhotosReading(["\(ended.timeIntervalSince1970)", upTo].compactMap(\.self).joined(separator: " "), at: place, of: source, gate: gate)
+    }
+
+    /* What the runs to a place found (`BackupWatch`); nil: nothing is said of it any more, or a later version wrote it. */
+    func seen(at place: PhotoTarget) throws -> BackupSeen? { try mirror.photosSeen(at: place).flatMap { try? JSONDecoder().decode(BackupSeen.self, from: Data($0.utf8)) } }
+    func keepSeen(_ seen: BackupSeen?, at place: PhotoTarget) throws {
+        try mirror.putPhotosSeen(seen.map { try String(decoding: JSONEncoder().encode($0), as: UTF8.self) }, at: place, gate: gate)
+    }
+    /* Those the phone lists by these ids that no longer are there as they were sent. One edited since is not among them: HushOS lacks an earlier picture of it. */
+    func lostOnes(at place: PhotoTarget) throws -> [PhotoRef: PhotoLoss] { try mirror.photosLostOnes(at: place, edited: false) }
+    /* Where the photos of this place stand by what the phone knows, before anybody looks. One that is new, or goes up again, waits. */
+    func stood(at place: PhotoTarget) throws -> (PickedPhoto) -> BackupStands {
+        let sent = try mirror.photosSentOnes(at: place), held = try Dictionary(mirror.photosHeld(at: place).compactMap { id, its in Self.held(its).map { (id, $0) } }) { first, _ in first }
+        // An edit too: its row is of the picture before.
+        let asked = try Dictionary(mirror.photosAsked(at: place).map { ($0.photo, $1 ? BackupStands.waits : .mayBeThere) }) { first, _ in first }
+        return { photo in
+            let files = photo.files
+            if files.count == 2, let its = held[photo.photo.id] { return its.anyway ? .waits : its.unread ? .placeUnread(its.asks) : .placeInVideo(its.asks) }
+            let stands = files.map { asked[$0] ?? sent[$0].map { $0 ? .hidden : .inHushOS } ?? .waits }
+            return [.mayBeThere, .waits, .hidden].first(where: stands.contains) ?? .inHushOS
+        }
+    }
+    /* When the last photo landed there, sent by this phone. */
+    func lastLanded(at place: PhotoTarget) throws -> Date? { try mirror.photosLanded(at: place).flatMap(Double.init).map(Date.init(timeIntervalSince1970:)) }
+    func landed(at place: PhotoTarget, _ at: Date) throws { try mirror.putPhotosLanded("\(at.timeIntervalSince1970)", at: place, gate: gate) }
+    /* Its large videos on their way, by the parts the server has. */
+    func large(at place: PhotoTarget) throws -> BackupLarge? {
+        let all = try waiting().filter { $0.left != true && $0.large != nil && $0.upload.space.lowercased() == place.space && $0.upload.folder.lowercased() == place.folder }
+        return all.isEmpty ? nil : BackupLarge(videos: all.count, sent: all.reduce(0) { $0 + min(UInt64($1.large?.etags.count ?? 0) * PhotoParts.bytes, $1.size) }, size: all.reduce(0) { $0 + $1.size })
+    }
+    /* The Live Photos held back that nobody said yes to yet: by which of the two doubts there is. */
+    func heldBack(at place: PhotoTarget, unread: Bool) throws -> [PhotoRef: HeldBackup] {
+        let all = try mirror.photosHeld(at: place).compactMap { id, record in Self.held(record).map { (PhotoRef(id: id), $0) } }
+        return Dictionary(all.filter { !$1.anyway && $1.unread == unread }.map { ($0, $1.asks) }) { first, _ in first }
+    }
+    /* What is held back or asked about of files the phone has no more. A Live Photo made a still has lost its video, and is held no longer. */
+    func only(_ files: Set<PhotoRef>, at place: PhotoTarget) throws {
+        try notAsked(mirror.photosAsked(at: place).keys.map(\.photo).filter { !files.contains($0) }, at: place)
+        for (id, _) in try mirror.photosHeld(at: place) where !files.contains(PhotoRef(id: id, role: PhotoRef.video)) { try notHeld(id, at: place) }
     }
 
     /* A fingerprint as this phone keeps and compares it. */

@@ -174,6 +174,19 @@ extension Vault {
         if owedPhotos().contains(where: over) { try? change { $0.filter { !over($0) } } }
     }
 
+    /* The upload was asked to go. Let go of, or not there after the server refused it, its version never lands; else that refusal is noted. */
+    func aborted(_ upload: String, _ fate: DriveAPI.AbortFate, refused: Bool = false) {
+        guard owedPhotos().contains(where: { $0.upload == upload }) else { return }
+        try? change { owed in
+            owed.compactMap { one in
+                guard one.upload == upload else { return one }
+                var one = one
+                if refused { one.refused = true }
+                return fate == .aborted || one.refused == true && (fate == .gone || fate == .denied) ? nil : one
+            }
+        }
+    }
+
     /*
      * Whether this account's word on a file's photo goes into its record, as the server takes one that comes with a new version
      * (nameToPublish in packages/db/src/drive.ts) and as the web asks: it owns the drive, manages the family, or sealed the name
@@ -235,6 +248,9 @@ struct OwedPhoto: Codable, Equatable {
     let versionId: String
     let value: String
     let at: Date
+    /* Whose version it is, and whether the server itself refused each completion of it, so that only the upload may still be there. */
+    var upload: String? = nil
+    var refused: Bool? = nil
     var ref: NodeRef { NodeRef(workspaceId: workspaceId, nodeId: nodeId) }
 
     /* The most files noted at once. */

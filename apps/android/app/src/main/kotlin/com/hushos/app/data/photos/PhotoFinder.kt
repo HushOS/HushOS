@@ -71,7 +71,7 @@ sealed interface PhotoFound {
     data class Compares(override val photo: PhotoRef) : PhotoFound
     /*
      * It would go up, but HushOS has a file that doesn't open on this phone and may be this very photo. Not sent for as long as
-     * that lasts, which may be for good: a screen has to say so.
+     * that lasts, which may be for good, unless the person says "Back up anyway" (`PhotoList.asked`).
      */
     data class MayBeThere(override val photo: PhotoRef) : PhotoFound
     /* No longer on the phone, or not the app's to see. */
@@ -199,6 +199,7 @@ class PhotoFinder internal constructor(
                 if (again) begun[photo] = era to reading else begun.remove(photo)
             }
         }
+        list.notAsked(place, found.filterValues { it is PhotoFound.Settled || it is PhotoFound.Gone }.keys)
         // The library has one photo twice: the second is found there once the first has landed.
         val going = HashSet<String>()
         return photos.map { photo ->
@@ -266,12 +267,15 @@ class PhotoFinder internal constructor(
         // Asked of the core once for all of them: a first backup has thousands, and each file here is read only once for it.
         val going = looks.filter { found[it.photo] is PhotoFound.Goes }
         if (going.any { (found[it.photo] as PhotoFound.Goes).step == PhotoStep.EDITED }) names = there.all.filter { it.node.parentId.equals(place.folder, ignoreCase = true) }.map { it.name }
-        if (going.isEmpty() || shut.isEmpty()) return
+        fun asked(look: Look) = AskedPhoto(look.photo, look.reading.read.fingerprint)
+        if (going.isEmpty() || shut.isEmpty()) { list.mayBeThere(place, library.source, emptyList(), going.map(::asked)); return }
         val lengths = shut.readInParts(::length)
         // Of one that can't be read back just now not even its length is known, and it may be any of them.
         if (null in lengths) return going.forEach { found[it.photo] = PhotoFound.Waits(it.photo) }
-        photosMayBe(going.map { it.reading.size.toULong() }, lengths.filterNotNull().distinct())
-            .forEachIndexed { at, mayBe -> if (mayBe) found[going[at].photo] = PhotoFound.MayBeThere(going[at].photo) }
+        val mayBe = photosMayBe(going.map { it.reading.size.toULong() }, lengths.filterNotNull().distinct())
+        val (may, clear) = going.withIndex().partition { mayBe[it.index] }
+        val anyway = list.mayBeThere(place, library.source, may.map { asked(it.value) }, clear.map { asked(it.value) })
+        for ((_, look) in may) if (look.photo !in anyway) found[look.photo] = PhotoFound.MayBeThere(look.photo)
     }
 
     private fun compare(look: Look, matched: Boolean) = photoCompare(look.listed?.sent, look.reading.read, matched)

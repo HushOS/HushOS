@@ -39,11 +39,15 @@ import com.hushos.app.data.vault.BackupSent
 import com.hushos.app.data.vault.LargeSent
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.BackupPlace
+import com.hushos.core.BackupHold
+import com.hushos.core.BackupNow
+import com.hushos.core.BackupStop
+import com.hushos.core.PhotoLoss
+import com.hushos.core.PhotoSent
 import com.hushos.core.randomBytes
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
-import com.hushos.core.BackupNow
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -119,6 +123,56 @@ class PhotoBackupTest {
     private fun job() = TestListenableWorkerBuilder<PhotoBackupWorker>(app).setInputData(workDataOf(PhotoBackup.SESSION to FamilyWalkWork.sessionKey(Shared.session(app)!!))).build()
     private fun there() = Vault(app, vault.api).also { it.listChildren(server.root) }.listChildren(camera).map { it.name }.toSet()
 
+    /*
+     * All are there, and the next look ends early. Fails if the screen says anything less than before, if one that needs the person
+     * is hidden behind it, or if a photo nobody looked at yet is called backed up though the phone knows better.
+     */
+    @Test
+    fun aLookThatEndsEarlyTakesNothingBack() {
+        val target = PhotoTarget(server.workspace, camera, open = false)
+        val list = PhotoList(app, vault.mirror, server.userId)
+        fun says() = list.found(target, listOf("src"))!!.says()
+        fun watch() = BackupWatch(list, target, "src")
+        fun photo(id: String) = PickedPhoto(PhotoRef(id), "$id.jpg", "image/jpeg", 10, 1)
+        fun sent(id: String, hidden: Boolean = false, lost: PhotoLoss? = null) =
+            list.change(target, PhotoRef(id), "") { ListedPhoto(PhotoSent("1", "print $id", false, hidden, lost, emptyList()), Copy(id, "v"), 0, false) }
+        val all = listOf("1", "2", "3").map(::photo)
+        all.forEach { sent(it.photo.id) }
+        watch().run { listed(all); told(mapOf(PhotoRef("1") to BackupStands.IN_HUSHOS)); assertTrue("two nobody looked at", says() is BackupSays.Going); ended(BackupEnds.Through) }
+        val done = says()
+        assertTrue("$done", done is BackupSays.Done)
+        for (end in listOf(BackupEnds.Held(BackupHold.OFFLINE), BackupEnds.Stopped(BackupStop.LATER))) {
+            watch().ended(end)
+            assertEquals("before anything was listed", done, says())
+            watch().run { listed(all); assertEquals(done, says()); told(mapOf(PhotoRef("1") to BackupStands.IN_HUSHOS)); ended(end) }
+            assertEquals(done, says())
+        }
+        watch().ended(BackupEnds.Stopped(BackupStop.TRASH))
+        assertEquals(BackupSays.Stuck(BackupEnd.TRASH), says())
+        assertEquals("with what the last one found", 3, list.found(target, listOf("src"))!!.seen.photos)
+        // What the phone knows of the others counts before they are looked at.
+        sent("1", hidden = true)
+        sent("2", lost = PhotoLoss.MISSING)
+        list.mayBeThere(target, "src", listOf(AskedPhoto(PhotoRef("3"), "new print"), AskedPhoto(PhotoRef("4"), "print")), emptyList())
+        list.anyway(target, listOf(AskedPhoto(PhotoRef("4"), "print")))
+        watch().listed(all + photo("4") + photo("5"))
+        assertEquals(mapOf(BackupStands.HIDDEN to 1, BackupStands.WAITS to 3, BackupStands.MAY_BE_THERE to 1), list.found(target, listOf("src"))!!.seen.counts)
+        assertEquals("one no run has got to", false, list.found(target, listOf("src", "other"))!!.seen.whole)
+        assertNull("none at all", list.found(target, listOf("other")))
+    }
+
+    /* A folder is picked, and one inside it. Fails if its photos are counted and read twice, or if one beside it with a longer name goes. */
+    @Test
+    fun aFolderInsideAnotherIsBackedUpWithIt() {
+        val (all, inside, beside) = listOf("primary:DCIM", "primary:DCIM/Camera", "primary:DCIM 2").map { DocumentsContract.buildTreeDocumentUri("photos.test", it) }
+        val elsewhere = DocumentsContract.buildTreeDocumentUri("others.test", "primary:DCIM/Camera")
+        assertTrue(Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(inside, all, beside, elsewhere), true)))
+        assertEquals(listOf(all, beside, elsewhere), Shared.photoBackup(app, server.userId)!!.folders)
+        val whole = DocumentsContract.buildTreeDocumentUri("photos.test", "primary:")
+        assertTrue(Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(all, whole), true)))
+        assertEquals(listOf(whole), Shared.photoBackup(app, server.userId)!!.folders)
+    }
+
     /* Two passes over a picked folder. Fails if a photo is left out, or if the second pass, with a vault of its own, sends one again. */
     @Test
     fun aPassSendsWhatIsNewOnly() {
@@ -131,6 +185,39 @@ class PhotoBackupTest {
         assertEquals(PhotoBackup.Outcome.DONE, pass())
         assertEquals(1, puts - before)
         assertEquals(setOf("one.jpg", "two.jpg", "three.jpg"), there())
+    }
+
+    /*
+     * The screen follows a pass, and is asked about it afterwards. Fails if it begins at nothing though all is there, if what is
+     * still to come is left out, if a photo others deleted counts as backed up, or if it says when the last one landed by one
+     * that was there already.
+     */
+    @Test
+    fun whatAPassFoundIsKept() {
+        val target = PhotoTarget(server.workspace, camera, open = false)
+        fun list() = PhotoList(app, vault.mirror, server.userId)
+        val from = PickedFolder(app.contentResolver, tree, list()::keyed)
+        fun found() = list().found(target, listOf(from.source))
+        assertNull(found())
+        for (n in 1L..60L) take("photo $n", n)
+        val steps = ArrayList<BackupSays>()
+        onPut = { found()?.let { steps += it.says() } }
+        pass()
+        val done = found()!!.says() as BackupSays.Done
+        assertEquals(60, done.photos)
+        assertEquals(BackupSays.Going(0, 60), steps.first())
+        assertTrue("$steps", steps.any { it is BackupSays.Going && it.done > 0 })
+        BackupWatch(list(), target, from.source).listed(from.photos {})
+        assertEquals("before any is looked at", done, found()!!.says())
+        pass()
+        assertEquals(done, found()!!.says())
+        val ids = list().stood(target).keys.take(2)
+        for (one in ids) list().change(target, one, PickedFolder.ERA) { it!!.copy(sent = it.sent.copy(lost = PhotoLoss.LOST_THERE)) }
+        storage.entries.remove("$FOLDER/${from.photos {}.first { it.photo == ids[1] }.name}")
+        pass()
+        assertEquals(BackupSays.Partly(58, 59), found()!!.says())
+        assertEquals(mapOf(PhotoLoss.LOST_THERE to 1) to mapOf(PhotoLoss.LOST_THERE to 2), found()!!.run { seen.lost to lost })
+        assertEquals(done.last, found()!!.seen.last)
     }
 
     /* The person takes mobile data back, or the folder off the list, while a pass goes on. Fails if anything of the next batch is still sent. */
@@ -372,6 +459,35 @@ class PhotoBackupTest {
         val asked = ArrayList<String>()
         Reservations.settleAll(app) { upload, _ -> asked += upload; Reservations.Abort.RELEASED }
         assertEquals((1..5).map { "b$it" }, asked.sorted())
+    }
+
+    /*
+     * Two picked folders, the first with a video that takes days, and a photo comes to the second as the video goes. Fails if a
+     * photo of the second waits for the video, or if a part of the video is sent twice for it.
+     */
+    @Test
+    fun noFoldersPhotosWaitForAnothersLargeVideo() {
+        val other = DocumentsContract.buildTreeDocumentUri("photos.test", "other")
+        fun there(day: Long) { storage.entries["other"] = PickedFolderTest.Storage.Entry(null, Document.MIME_TYPE_DIR, "", null, day) }
+        fun photo(name: String, day: Long) { storage.entries["other/$name.jpg"] = PickedFolderTest.Storage.Entry("other", "image/jpeg", "photo $name", 6L + name.length, day) }
+        there(1)
+        photo("late", 1)
+        val video = "v".repeat(66 shl 20)
+        storage.entries["$FOLDER/long.mp4"] = PickedFolderTest.Storage.Entry(FOLDER, "video/mp4", video, video.length.toLong(), 5)
+        assertTrue(Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(tree, other), true)))
+        val files = ArrayList<Int>()
+        PhotoBackup.betweenLooks = 0
+        try {
+            onPut = {
+                files += synchronized(server.requests) { server.requests.count { it.endsWith("complete-batch") } }
+                if (puts == 4) { photo("later", 2); there(2) }
+            }
+            assertEquals(PhotoBackup.Outcome.DONE, pass())
+        } finally { PhotoBackup.betweenLooks = 10_000_000_000L }
+        assertEquals(setOf("late.jpg", "later.jpg", "long.mp4"), there())
+        // The first is there before a part of the video goes, and the one that came meanwhile before its last.
+        assertEquals("$files", listOf(0, 1) to 2, files.take(2) to files.last())
+        assertEquals("nine parts and two photos", 11, puts)
     }
 
     /* A photo is taken while a pass goes on. Fails if it waits for the next pass, an hour later. */

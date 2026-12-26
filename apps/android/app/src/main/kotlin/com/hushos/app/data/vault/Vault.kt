@@ -4665,7 +4665,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             owedBefore = if (result && replacing != null) owedPhotos.to(ws, nodeId).map { it.versionId }.toSet() else emptySet()
             // On record before it can land, so an app that ends right after still pays it. Where the disk refuses the note, nothing
             // lands: the record would go on speaking of the bytes before, and nobody would know.
-            owedPhoto?.let(owedPhotos::add)
+            owedPhoto?.let { owedPhotos.add(it.copy(upload = begun.uploadId)) }
             onCompleting(begun.uploadId)
         } catch (error: Exception) {
             neverLands()
@@ -4695,6 +4695,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 // Its note goes only where it can't land: nothing went out, the server says that it let go of the upload, or the server
                 // itself refused each one and has no such upload. One that landed, is finishing or can't be asked about keeps it.
                 if (!went || said == Reservations.Abort.RELEASED || !inDoubt && said == Reservations.Abort.GONE) neverLands()
+                else if (!inDoubt && owedPhoto != null) owedPhotos.refused(begun.uploadId)
             },
                 // A queued job and a move have a row that says they are on their way: they wait a manager's pause out.
                 heldFor = if (job.isNotEmpty() || moved) UploadFinish.HELD_WAIT_MS else 0)

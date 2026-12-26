@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -37,6 +38,7 @@ import com.hushos.core.backupHeld
 import java.time.LocalTime
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -52,7 +54,13 @@ import org.json.JSONObject
 data class BackupChoice(val folders: List<Uri>, val mobileData: Boolean, val turns: Map<Uri, String> = emptyMap()) {
     fun record(): JSONObject = JSONObject().put("folders", JSONArray(folders.map(Uri::toString))).put("mobileData", mobileData)
         .put("turns", JSONObject().also { all -> for ((folder, turn) in turns) all.put(folder.toString(), turn) })
-    internal fun after(last: BackupChoice?) = copy(turns = folders.associateWith { last?.turns?.get(it) ?: UUID.randomUUID().toString() })
+    /* As it is kept. A folder inside another one is backed up with it, and would be counted twice. */
+    internal fun after(last: BackupChoice?): BackupChoice = folders.filterNot { one -> folders.any { it != one && it.holds(one) } }.let { folders -> copy(folders = folders, turns = folders.associateWith { last?.turns?.get(it) ?: UUID.randomUUID().toString() }) }
+    private fun Uri.holds(other: Uri): Boolean {
+        if (authority != other.authority) return false
+        val (mine, its) = DocumentsContract.getTreeDocumentId(this) to DocumentsContract.getTreeDocumentId(other)
+        return its.startsWith(if (mine.endsWith(":")) mine else "$mine/")
+    }
     /* Whether each folder of `last` is on the list, and was all the time. */
     internal fun keeps(last: BackupChoice) = last.folders.all { it in folders && turns[it] == last.turns[it] }
 
@@ -204,7 +212,8 @@ object PhotoBackup {
             checkStop()
             // One look for both, or a folder taken off between two would go on.
             seen = standing()
-            list.onlyFrom(seen.folders.mapTo(HashSet()) { library(it, seen).picking })
+            val here = seen.folders.map { library(it, seen) }
+            list.onlyFrom(here.mapTo(HashSet()) { it.picking }, here.mapTo(HashSet()) { it.source })
             own.dropLeft(::check)
         }
         var again = false
@@ -217,32 +226,49 @@ object PhotoBackup {
             return if (endsBackup(error)) Outcome.DONE else Outcome.RETRY
         }
         if (places.isEmpty()) return letGo(own, checkStop) { own.backup.places().isEmpty() }
-        everywhere@ for (place in places) for (folder in picked.folders) {
-            check()
-            // Asked anew, for the last folder may have ended with it: a family's is brought up to date as it is opened.
-            if (held()) break@everywhere
-            try {
-                val vault = vaultOf(place, own, list, vaultFor) ?: continue
-                val from = library(folder, picked)
-                val newer = seldom { from.changed() }
-                val ran = BackupRun(vault, from, place, phone(choice)).run({ from.photos(checkStop) }, newer, check = ::check, first = ::settle) ?: return Outcome.RETRY // Another one goes on still, perhaps the one this took the place of.
-                when (val ends = ran.ends) {
-                    // Also where the word on mobile data couldn't be read: that is nothing to wait for Wi-Fi for.
-                    is BackupEnds.Held -> choice()
-                    is BackupEnds.Stopped -> if (ends.why == BackupStop.LATER) again = true
-                    BackupEnds.Unchecked -> again = true
-                    else -> Unit
+        // Every folder's new photos go before any folder's large videos and before anything is compared, which may take days: a
+        // round for those alone, and then one for the rest. Not where there is only one: a run keeps to that order by itself.
+        val all = places.flatMap { place -> picked.folders.map { place to library(it, picked) } }
+        val over = HashSet<PickedFolder>()
+        var onlyNew = all.size > 1
+        var at = 0
+        while (at < all.size) {
+            val (place, from) = all[at++]
+            if (from !in over) try {
+                check()
+                // Asked anew, for the last folder may have ended with it: a family's is brought up to date as it is opened.
+                if (held()) break
+                val vault = vaultOf(place, own, list, vaultFor)
+                if (vault == null) over += from else {
+                    val others = if (onlyNew) null else seldom { all.any { (_, it) -> it !== from && it !in over && it.changed() } }
+                    val watch = BackupWatch(list, PhotoTarget(place.space, place.folder, open = false), from.source)
+                    // Null: another one goes on still, perhaps the one this took the place of.
+                    val ran = BackupRun(vault, from, place, phone(choice)).run({ from.photos(checkStop).also(watch::listed) }, seldom { from.changed() }, watch::told,
+                        { check(); if (others?.invoke() == true) throw NewElsewhere() }, ::settle, onlyNew) ?: return Outcome.RETRY
+                    // Where the word on mobile data couldn't be read, that is nothing to wait for Wi-Fi for.
+                    if (ran.ends is BackupEnds.Held) choice()
+                    if (!onlyNew || ran.ends != BackupEnds.Through) watch.ended(ran.ends)
+                    if (ran.ends != BackupEnds.Through) over += from
+                    if (ran.ends == BackupEnds.Unchecked || (ran.ends as? BackupEnds.Stopped)?.why == BackupStop.LATER) again = true
                 }
+            } catch (_: NewElsewhere) {
+                onlyNew = true
+                at = 0
             } catch (error: Exception) {
                 error.rethrowIfCancelled()
                 // The session is over, or this app too old.
                 if (endsBackup(error)) return Outcome.DONE
+                over += from
                 // Out of the family, or the folder is gone: the next hour asks again, and nothing before it.
                 if (!FamilyUploads.removed(error) && !FamilyUploads.folderGone(error)) again = true
             }
+            if (at == all.size && onlyNew) { onlyNew = false; at = 0 }
         }
         return if (again) Outcome.RETRY else Outcome.DONE
     }
+
+    /* New photos came to another picked folder: they go before what goes on in this one. It stops as a job that is stopped does. */
+    private class NewElsewhere : CancellationException("New photos came to another folder.")
 
     /* How long nobody looks whether new photos came. */
     @Volatile internal var betweenLooks = 10_000_000_000L

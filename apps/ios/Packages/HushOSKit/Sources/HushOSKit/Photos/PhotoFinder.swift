@@ -17,7 +17,7 @@ public enum PhotoFound: Sendable, Equatable {
     case compares(PhotoRef)
     /*
      * It would go up, but HushOS has a file that doesn't open on this phone and may be this very photo. Not sent for as long as
-     * that lasts, which may be for good: a screen has to say so.
+     * that lasts, which may be for good, unless the person says "Back up anyway" (`PhotoList.asked`).
      */
     case mayBeThere(PhotoRef)
     /* No longer on the phone, or not the app's to see. */
@@ -251,6 +251,12 @@ public actor PhotoFinder {
                 begun[photo] = again ? (era, reading) : nil
             }
         }
+        try list.notAsked(found.filter {
+            switch $1 {
+            case .settled, .gone: true
+            default: false
+            }
+        }.map(\.key), at: place)
         return photos.map { found[$0] ?? .waits($0) }
     }
 
@@ -319,10 +325,12 @@ public actor PhotoFinder {
             names = tree.all.filter { $0.node.parentId?.lowercased() == place.folder }.map(\.name)
         }
         // Asked of the core once for all of them: a first backup has thousands, and each file here is read only once for it.
-        guard !going.isEmpty, !shut.isEmpty else { return }
-        for (look, mayBe) in zip(going, photosMayBe(photos: going.map(\.reading.size), shut: Array(Set(shut.map(Self.length))))) where mayBe {
-            found[look.photo] = .mayBeThere(look.photo)
+        let mayBe = going.isEmpty || shut.isEmpty ? going.map { _ in false } : photosMayBe(photos: going.map(\.reading.size), shut: Array(Set(shut.map(Self.length))))
+        func asked(_ mayBeThere: Bool) -> [AskedPhoto] {
+            zip(going, mayBe).filter { $1 == mayBeThere }.map { look, _ in AskedPhoto(photo: look.photo, print: look.reading.read.fingerprint) }
         }
+        let anyway = try list.mayBeThere(asked(true), clear: asked(false), at: place)
+        for one in asked(true) where !anyway.contains(one.photo) { found[one.photo] = .mayBeThere(one.photo) }
     }
 
     /* Whether these copies settle the photo without another being looked at: one is there, or nobody could say. */

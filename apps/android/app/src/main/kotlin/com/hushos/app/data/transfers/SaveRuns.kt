@@ -1882,7 +1882,7 @@ class VaultSaveWriter(private val vault: Vault, private val epoch: SaveRunJourna
         repeat(5) { asked ->
             if (!stillOn()) return SaveAbortFate.UNKNOWN
             val fate = vault.api.abortUploadFate(uploadId, workspaceId, sessionCheck)
-            if (fate != SaveAbortFate.FINISHING) return fate
+            if (fate != SaveAbortFate.FINISHING) return fate.also { vault.owedPhotos.aborted(uploadId, it) }
             if (asked < 4) Thread.sleep(pauseMs)
         }
         return SaveAbortFate.UNKNOWN

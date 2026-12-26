@@ -1,0 +1,182 @@
+package com.hushos.app.data.photos
+
+import com.hushos.core.BackupHold
+import com.hushos.core.BackupStop
+import com.hushos.core.PhotoLoss
+import org.json.JSONObject
+
+/* How the last run to a folder ended, those a screen says more of first. Kept by its name. */
+enum class BackupEnd { ASKS, UNSURE, UNCHECKED, TRASH, GONE, PAUSED, SET_ASIDE, APP, SERVER, FULL, PHOTOS_CLOSED, OFFLINE, COSTLY, BATTERY, LATER, THROUGH }
+
+/* What a screen says of backup as a whole. The folder's name, and who can open it, it asks elsewhere. */
+sealed interface BackupSays {
+    /* `last`: when the last photo landed, null where this phone found all of them there. */
+    data class Done(val photos: Int, val last: Long?) : BackupSays
+    data class Going(val done: Int, val photos: Int) : BackupSays
+    /* Nothing is left to send, and some older photos still have to be compared. */
+    data class Checking(val done: Int, val photos: Int) : BackupSays
+    data class Held(val hold: BackupHold, val photos: Int, val size: Long) : BackupSays
+    data class Full(val photos: Int) : BackupSays
+    /* It got to every photo, and some aren't in HushOS. */
+    data class Partly(val done: Int, val photos: Int) : BackupSays
+    /* Nothing goes on before something is done about it. */
+    data class Stuck(val why: BackupEnd) : BackupSays
+}
+
+/*
+ * What the runs to one folder found, for its screens (docs/photos-design.md 3.6). It is kept after every step, so that it can be
+ * said while none goes on, and after the app was closed. Only numbers: no name and no photo. `size`: of those that wait.
+ * `end`: null while a run goes on, and of one that was cut off. `lost`: of those that were there, how many the phone still has and
+ * HushOS no longer as they were sent, and `unsound` those of them no run found missing yet. `whole`: every photo was looked at;
+ * before that the others only stand where the phone's list has them, and nothing is called backed up.
+ */
+data class BackupSeen(val counts: Map<BackupStands, Int>, val size: Long, val last: Long?, val end: BackupEnd?, val lost: Map<PhotoLoss, Int> = emptyMap(),
+                      val unsound: Int = lost.values.sum(), val whole: Boolean = true) {
+    val photos get() = counts.values.sum()
+    fun of(where: BackupStands) = counts[where] ?: 0
+    /* Sent as soon as it can be. Every other one that isn't there has a reason of its own. */
+    private val waiting get() = of(BackupStands.WAITS) + of(BackupStands.COMPARES)
+    /* A run got to its end, and what it found stands until another finds something else. */
+    internal val settled get() = end == BackupEnd.THROUGH && whole
+    internal fun nothingNew(since: BackupSeen) = waiting == 0 && lost == since.lost && counts - BackupStands.IN_HUSHOS == since.counts - BackupStands.IN_HUSHOS
+
+    /* `allLost`: with those the phone has no more (`PhotoList.lost`). */
+    fun says(allLost: Int = 0): BackupSays {
+        val done = of(BackupStands.IN_HUSHOS) - unsound
+        fun going() = if (of(BackupStands.WAITS) == 0 && of(BackupStands.COMPARES) > 0) BackupSays.Checking(done, photos) else BackupSays.Going(done, photos)
+        fun over() = when {
+            allLost > 0 -> BackupSays.Partly(done, photos)
+            done == photos -> if (whole) BackupSays.Done(photos, last) else BackupSays.Going(done, photos)
+            // Nothing else is left, and a file that broke off each time is only read again at night.
+            done + of(BackupStands.COMPARES) == photos -> BackupSays.Checking(done, photos)
+            else -> BackupSays.Partly(done, photos)
+        }
+        fun held(hold: BackupHold) = if (waiting == 0 && whole) over() else BackupSays.Held(hold, waiting, size)
+        return when (end) {
+            // It goes on by itself in a moment.
+            null, BackupEnd.LATER -> if (waiting == 0) over() else going()
+            BackupEnd.THROUGH -> over()
+            BackupEnd.OFFLINE -> held(BackupHold.OFFLINE)
+            BackupEnd.COSTLY -> held(BackupHold.COSTLY)
+            BackupEnd.BATTERY -> held(BackupHold.BATTERY)
+            BackupEnd.FULL -> if (waiting == 0) over() else BackupSays.Full(waiting)
+            else -> BackupSays.Stuck(end)
+        }
+    }
+
+    /* Two picked folders that go to the same one: what holds up either is said. */
+    operator fun plus(other: BackupSeen) = BackupSeen(
+        BackupStands.entries.associateWith { of(it) + other.of(it) }.filterValues { it > 0 }, size + other.size,
+        listOfNotNull(last, other.last).maxOrNull(), if (end == null || other.end == null) null else minOf(end, other.end),
+        (lost.keys + other.lost.keys).associateWith { (lost[it] ?: 0) + (other.lost[it] ?: 0) }, unsound + other.unsound, whole && other.whole,
+    )
+
+    fun record(): String = JSONObject().put("counts", JSONObject(counts.mapKeys { it.key.name })).put("size", size).put("last", last).put("end", end?.name)
+        .put("lost", JSONObject(lost.mapKeys { it.key.name })).put("unsound", unsound).put("whole", whole).toString()
+
+    companion object {
+        /* No run has looked there yet. */
+        val UNSEEN = BackupSeen(emptyMap(), 0, null, null, whole = false)
+
+        /* Null for one a later version wrote: the next run says it anew. */
+        fun from(record: String): BackupSeen? = runCatching {
+            val its = JSONObject(record)
+            fun numbers(name: String) = its.getJSONObject(name).let { all -> all.keys().asSequence().associateWith(all::getInt) }
+            val counts = numbers("counts").mapKeys { BackupStands.valueOf(it.key) }
+            BackupSeen(counts, its.getLong("size"), if (its.has("last")) its.getLong("last") else null, if (its.has("end")) BackupEnd.valueOf(its.getString("end")) else null,
+                numbers("lost").mapKeys { PhotoLoss.valueOf(it.key) }, its.getInt("unsound"), its.getBoolean("whole"))
+        }.getOrNull()
+
+        /* Null where nothing is backed up to that folder any more. */
+        fun end(ends: BackupEnds): BackupEnd? = when (ends) {
+            BackupEnds.Through -> BackupEnd.THROUGH
+            is BackupEnds.Held -> when (ends.hold) { BackupHold.OFFLINE -> BackupEnd.OFFLINE; BackupHold.COSTLY -> BackupEnd.COSTLY; BackupHold.BATTERY -> BackupEnd.BATTERY }
+            is BackupEnds.Asks -> BackupEnd.ASKS
+            is BackupEnds.Unsure -> BackupEnd.UNSURE
+            BackupEnds.NotChosen -> null
+            BackupEnds.Unchecked -> BackupEnd.UNCHECKED
+            BackupEnds.PhotosClosed -> BackupEnd.PHOTOS_CLOSED
+            is BackupEnds.Stopped -> when (ends.why) {
+                BackupStop.TRASH -> BackupEnd.TRASH
+                BackupStop.FOLDER_GONE -> BackupEnd.GONE
+                BackupStop.PAUSED -> BackupEnd.PAUSED
+                BackupStop.SET_ASIDE -> BackupEnd.SET_ASIDE
+                BackupStop.FULL -> BackupEnd.FULL
+                BackupStop.APP -> BackupEnd.APP
+                BackupStop.SERVER -> BackupEnd.SERVER
+                else -> BackupEnd.LATER
+            }
+        }
+    }
+}
+
+/* The large videos that are partly there, which may take days. `sent`: of their `size`. */
+data class BackupLarge(val videos: Int, val sent: Long, val size: Long)
+
+/*
+ * All a screen needs to say how backup to one folder stands, and to ask about what waits for the person's yes. `asked`: what
+ * "Back up anyway" is for now (`PhotoList.anyway`).
+ */
+data class BackupFound(val seen: BackupSeen, val asked: List<AskedPhoto>, val lost: Map<PhotoLoss, Int>, val large: BackupLarge?) {
+    fun says() = seen.says(lost.values.sum())
+}
+
+/*
+ * Follows one run (`BackupRun.run`: `listed` with the photos of each round, then `told`, then `ended`) and keeps what it found.
+ * A photo the run hasn't looked at yet stands where the phone's list has it, or every hour the screen would begin at nothing. As
+ * long as it finds nothing new, what the last whole run found stays: that one looked at every photo.
+ */
+internal class BackupWatch(private val list: PhotoList, private val place: PhotoTarget, private val source: String) {
+    /* `looked`: by this run. */
+    private class Its(val stands: BackupStands, val size: Long, val looked: Boolean)
+    private val all = HashMap<PhotoRef, Its>()
+    private val counts = HashMap<BackupStands, Int>()
+    private var size = 0L
+    private var unlooked = 0
+    private var listed = false
+    private var kept = list.seen(place, source)
+
+    fun listed(photos: List<PickedPhoto>) {
+        val stood = list.stood(place)
+        val here = photos.mapTo(HashSet()) { it.photo }
+        all.keys.filter { it !in here }.forEach { put(it, null) }
+        for (one in photos) all[one.photo].let { was -> put(one.photo, Its(was?.stands ?: stood[one.photo] ?: BackupStands.WAITS, one.size ?: 0, was?.looked == true)) }
+        listed = true
+        keep(null)
+    }
+
+    fun told(some: Map<PhotoRef, BackupStands?>) {
+        for ((photo, stands) in some) put(photo, stands?.let { Its(it, all[photo]?.size ?: 0, looked = true) })
+        keep(null)
+    }
+
+    fun ended(ends: BackupEnds) = BackupSeen.end(ends).let { if (it == null) list.keepSeen(place, source, null) else keep(it) }
+
+    private fun put(photo: PhotoRef, its: Its?) {
+        all.remove(photo)?.let { count(it, -1) }
+        if (its != null) { all[photo] = its; count(its, 1) }
+    }
+    private fun count(its: Its, by: Int) {
+        counts.merge(its.stands, by, Int::plus)
+        if (its.stands == BackupStands.WAITS || its.stands == BackupStands.COMPARES) size += by * its.size
+        if (!its.looked) unlooked += by
+    }
+
+    private fun keep(end: BackupEnd?) {
+        val was = kept ?: BackupSeen.UNSEEN
+        // One that stops before it could list anything knows only why.
+        val now = if (!listed) was.copy(end = end) else {
+            val lost = list.lostOnes(place).filterKeys(all::containsKey)
+            BackupSeen(counts.filterValues { it > 0 }, size, list.lastLanded(place), end, lost.values.groupingBy { it }.eachCount(),
+                lost.keys.count { all.getValue(it).stands == BackupStands.IN_HUSHOS }, end == BackupEnd.THROUGH || unlooked == 0)
+        }
+        if (was.settled && now.nothingNew(was) && end in GOES_ON) return
+        list.keepSeen(place, source, now)
+        kept = now
+    }
+
+    private companion object {
+        /* Whatever these leave undone, the next run does by itself. */
+        val GOES_ON = setOf(null, BackupEnd.LATER, BackupEnd.OFFLINE, BackupEnd.COSTLY, BackupEnd.BATTERY)
+    }
+}

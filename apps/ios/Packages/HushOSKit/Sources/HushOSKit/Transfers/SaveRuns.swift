@@ -2170,7 +2170,10 @@ extension Vault: SaveRunWriter {
             // Signed out since: no next try.
             guard stillOn() else { return .unknown }
             let fate = await api.abortUploadFate(uploadId: uploadId, workspaceId: workspaceId)
-            guard fate == .finishing else { return fate }
+            guard fate == .finishing else {
+                aborted(uploadId, fate)
+                return fate
+            }
             if asked < 5 { try? await Task.sleep(for: pause) }
         }
         return .unknown

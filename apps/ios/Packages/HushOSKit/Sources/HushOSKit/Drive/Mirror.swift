@@ -87,6 +87,10 @@ final class Mirror: AccountDatabase {
         "photos_tried": "(version_id TEXT PRIMARY KEY, tries INTEGER NOT NULL)",
         "photos_waiting": "(upload_id TEXT PRIMARY KEY, record TEXT NOT NULL)",
         "photos_held": "(space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (space, folder, photo))",
+        "photos_asked": """
+            (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL, print TEXT NOT NULL,
+            anyway INTEGER NOT NULL, PRIMARY KEY (space, folder, photo, role))
+            """,
         "photos_state": "(name TEXT PRIMARY KEY, value TEXT NOT NULL)",
         "photo_index": "(space TEXT NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (space, part))",
     ]
@@ -112,7 +116,7 @@ final class Mirror: AccountDatabase {
     /* `key`: what this phone's key makes of a word of its own; another, and no fingerprint here can be compared. */
     func photosBegin(key: String, gate: FamilyCopyGate) throws {
         guard try photoState("key") != key else { return }
-        try keepingPhotos(gate) { exec("UPDATE photos_sent SET print = NULL, owed = NULL") && exec("DELETE FROM photos_read") && exec("DELETE FROM photos_waiting") && exec("DELETE FROM photos_held") && says("key", key) }
+        try keepingPhotos(gate) { exec("UPDATE photos_sent SET print = NULL, owed = NULL") && exec("DELETE FROM photos_read") && exec("DELETE FROM photos_waiting") && exec("DELETE FROM photos_held") && exec("DELETE FROM photos_asked") && says("key", key) }
     }
 
     /*
@@ -163,6 +167,8 @@ final class Mirror: AccountDatabase {
                 row.sent.blanked ? 1 : 0, row.sent.hidden ? 1 : 0, row.copy.id, row.copy.versionId,
                 Int(row.askedAt.timeIntervalSince1970), row.shared ? 1 : 0, row.sent.lost.map { Self.losses[$0]! } ?? NSNull(), Self.owed(row.sent.owed),
             ])
+                // It is there: what was asked about it is over, and so is a yes. Not where only something else is noted of one that is lost.
+                && (row.sent.lost != nil || run("DELETE FROM photos_asked WHERE \(Self.onePhoto) AND print = ?", bind: Self.one(photo, place) + [row.sent.fingerprint ?? ""]))
         }
     }
 
@@ -189,9 +195,18 @@ final class Mirror: AccountDatabase {
     }
 
     /* The photos of this place that aren't backed up any more, and why: each once, one that goes up again among `notBackedUp`. */
-    func photosLost(at place: PhotoTarget) throws -> [PhotoLoss: Int] {
-        let rows = try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND (lost IS NOT NULL OR owed IS NOT NULL)", bind: [place.space, place.folder]) { listed($0).1.sent }
-        return Dictionary(rows.compactMap { ($0.lost ?? $0.owed.first?.loss).map { ($0 == .missing ? .notBackedUp : $0, 1) } }, uniquingKeysWith: +)
+    func photosLost(at place: PhotoTarget) throws -> [PhotoLoss: Int] { try Dictionary(photosLostOnes(at: place, edited: true).map { ($1, 1) }, uniquingKeysWith: +) }
+    /* A Live Photo is one of them, by its picture: what is lost of it as it is goes before what is of an earlier edit (`edited`), and what others did before the rest. */
+    func photosLostOnes(at place: PhotoTarget, edited: Bool) throws -> [PhotoRef: PhotoLoss] {
+        let rows = try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND (lost IS NOT NULL OR owed IS NOT NULL)", bind: [place.space, place.folder]) { listed($0) }
+        var all: [PhotoRef: (now: Bool, loss: PhotoLoss)] = [:]
+        for (photo, row) in rows where edited || row.sent.lost != nil {
+            guard let why = row.sent.lost ?? row.sent.owed.first?.loss else { continue }
+            let its = (now: row.sent.lost != nil, loss: why == .missing ? .notBackedUp : why), id = PhotoRef(id: photo.id)
+            if let was = all[id], was.now && !its.now || was.now == its.now && was.loss == .lostThere { continue }
+            all[id] = its
+        }
+        return all.mapValues(\.loss)
     }
 
     private static func owed(_ owed: [PhotoOwed]) -> Any {
@@ -293,10 +308,57 @@ final class Mirror: AccountDatabase {
         }
     }
 
+    /* The photos that may be there already (`PhotoList.mayBeThere`), and whether the person wants each sent all the same. */
+    func photosAsked(at place: PhotoTarget) throws -> [AskedPhoto: Bool] {
+        let rows = try photos("SELECT photo, role, print, anyway FROM photos_asked WHERE space = ? AND folder = ?", bind: [place.space, place.folder]) {
+            (AskedPhoto(photo: PhotoRef(id: text($0, 0), role: text($0, 1)), print: text($0, 2)), sqlite3_column_int($0, 3) != 0)
+        }
+        return Dictionary(rows) { first, _ in first }
+    }
+    /* Those of `may` with a yes to their very bytes. In one step: the person may say it in the middle of it. */
+    func photosMayBeThere(_ may: [AskedPhoto], clear: [AskedPhoto], at place: PhotoTarget, gate: FamilyCopyGate) throws -> Set<PhotoRef> {
+        guard try !may.isEmpty || asksAnyPhoto() else { return [] }
+        var yes: Set<PhotoRef> = []
+        try keepingPhotos(gate) {
+            clear.allSatisfy { run("DELETE FROM photos_asked WHERE \(Self.onePhoto) AND (anyway = 0 OR print != ?)", bind: Self.one($0.photo, place) + [$0.print]) } && may.allSatisfy { one in
+                guard let before = checkedQuery("SELECT anyway FROM photos_asked WHERE \(Self.onePhoto) AND print = ?", bind: Self.one(one.photo, place) + [one.print], row: { sqlite3_column_int($0, 0) != 0 }) else { return false }
+                if before.first == true { yes.insert(one.photo) }
+                return before.first != nil
+                    || run("INSERT OR REPLACE INTO photos_asked (space, folder, photo, role, print, anyway) VALUES (?, ?, ?, ?, ?, 0)", bind: Self.one(one.photo, place) + [one.print])
+            }
+        }
+        return yes
+    }
+    func notAskPhotos(_ photos: [PhotoRef], at place: PhotoTarget, gate: FamilyCopyGate) throws {
+        guard try !photos.isEmpty && asksAnyPhoto() else { return }
+        try keepingPhotos(gate) { photos.allSatisfy { run("DELETE FROM photos_asked WHERE \(Self.onePhoto)", bind: Self.one($0, place)) } }
+    }
+    private func asksAnyPhoto() throws -> Bool { try !photos("SELECT 1 FROM photos_asked LIMIT 1", bind: []) { _ in true }.isEmpty }
+    func photosAnyway(_ photos: [AskedPhoto], at place: PhotoTarget, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { photos.allSatisfy { run("UPDATE photos_asked SET anyway = 1 WHERE \(Self.onePhoto) AND print = ?", bind: Self.one($0.photo, place) + [$0.print]) } }
+    }
+
     /* How far the month's reading of a place's photos is, as `PhotoList` puts it. */
     func photosReading(at place: PhotoTarget, of source: String) throws -> String? { try photoState("reading \(place.space) \(place.folder) \(source)") }
     func putPhotosReading(_ value: String, at place: PhotoTarget, of source: String, gate: FamilyCopyGate) throws {
         try keepingPhotos(gate) { says("reading \(place.space) \(place.folder) \(source)", value) }
+    }
+
+    /* What the last run to a place found, as `PhotoList` puts it; nil takes it off. */
+    func photosSeen(at place: PhotoTarget) throws -> String? { try photoState("seen \(place.space) \(place.folder)") }
+    func putPhotosSeen(_ value: String?, at place: PhotoTarget, gate: FamilyCopyGate) throws {
+        let name = "seen \(place.space) \(place.folder)"
+        try keepingPhotos(gate) { if let value { says(name, value) } else { run("DELETE FROM photos_state WHERE name = ?", bind: [name]) } }
+    }
+    /* When the last one this phone sent there landed, as `PhotoList` puts it. */
+    func photosLanded(at place: PhotoTarget) throws -> String? { try photoState("landed \(place.space) \(place.folder)") }
+    func putPhotosLanded(_ value: String, at place: PhotoTarget, gate: FamilyCopyGate) throws { try keepingPhotos(gate) { says("landed \(place.space) \(place.folder)", value) } }
+    /* The files of a place that were sent or found, and don't go up again, as far as the phone knows; and whether each is hidden. */
+    func photosSentOnes(at place: PhotoTarget) throws -> [PhotoRef: Bool] {
+        let rows = try photos("SELECT photo, role, hidden FROM photos_sent WHERE space = ? AND folder = ? AND COALESCE(lost, '') != ?", bind: [place.space, place.folder, Self.losses[.missing]!]) {
+            (PhotoRef(id: text($0, 0), role: text($0, 1)), sqlite3_column_int($0, 2) != 0)
+        }
+        return Dictionary(rows) { first, _ in first }
     }
 
     /* How many readings of this version from HushOS were begun and never came to their end. */
