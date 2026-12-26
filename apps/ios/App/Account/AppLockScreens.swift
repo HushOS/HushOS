@@ -327,13 +327,15 @@ private struct TurnOnLockSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                SheetIntro(text: "If you turn off this \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "phone")’s passcode, your password is the only way back in.")
+                SheetIntro(text: "If you turn off this \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "phone")’s passcode, your password is the only way back in.", closer: 7)
                 ConfirmPassword(password: $password, tried: tried)
                 StepUpSections(step: step, disabled: pending)
                 FormProblem(text: error)
                 primaryRow(pending ? "Turning on" : "Turn on", disabled: pending) { submit() }
             }
             .alpineGrouped()
+            // 16pt between the sentence, the field and the button: the list adds 4 of its own.
+            .listSectionSpacing(Alpine.Space.s3)
             .scrollDismissesKeyboard(.interactively)
             .stepSheetTitle("Turn on App lock")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(pending) } }

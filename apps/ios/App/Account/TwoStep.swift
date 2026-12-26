@@ -608,9 +608,11 @@ struct FormProblem: View {
 /* A sheet's opening words, as the other account sheets say theirs. */
 struct SheetIntro: View {
     let text: String
+    /* How much of the list's own space under a heading to take away. */
+    var closer: CGFloat = 0
     var body: some View {
         // A sheet whose title says it all has no opening words, and no empty section in their place.
-        if !text.isEmpty { Section {} header: { Text(text).font(Theme.Text.callout).foregroundStyle(Alpine.ink).textCase(nil) } }
+        if !text.isEmpty { Section {} header: { Text(text).font(Theme.Text.callout).foregroundStyle(Alpine.ink).textCase(nil).padding(.bottom, -closer) } }
     }
 }
 
