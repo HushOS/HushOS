@@ -780,6 +780,9 @@ object Auth {
         val user = finished.body.optJSONObject("user")?.let(SessionUser::from) ?: throw AuthFailure("Signed in, but the session was not returned.")
         val envelopeJson = finished.body.optJSONObject("envelope") ?: throw AuthFailure("Signed in, but the session was not returned.")
         val token = finished.cookie ?: throw AuthFailure("Signed in, but the session was not returned.")
+        lateinit var envelope: AccountKeyEnvelope
+        lateinit var accountKey: ByteArray
+        var another = false
         val session = runCatching { SessionGuard.storing {
             by.require(context)
             // The last account's sign-out first, if something of it was left: until then nobody is signed in here (Shared.session).
@@ -788,7 +791,14 @@ object Auth {
             // first, so nothing still at work for it (a rollback mark) writes after the wipe.
             val phone = AccountStore.of(context)
             if (!phone.isKnown()) throw AuthFailure(STILL_LEAVING)
-            if (!phone.owner().equals(user.id, ignoreCase = true)) Shared.clearSession(context)
+            // Before anything is stored: an envelope this password doesn't open leaves no session for the next start.
+            envelope = AccountKeyEnvelope(
+                envelopeJson.getInt("envelopeVersion").toUInt(), envelopeJson.getLong("keyVersion").toULong(), envelopeJson.getLong("credentialVersion").toULong(),
+                envelopeJson.getString("wrappingSalt"), envelopeJson.getString("wrappingNonce"), envelopeJson.getString("encryptedKey"),
+            )
+            accountKey = accountUnlock(user.id, exportKey, envelope)
+            another = !phone.owner().equals(user.id, ignoreCase = true)
+            if (another) Shared.clearSession(context)
             if (!phone.claim(user.id)) throw AuthFailure(STILL_LEAVING)
             Shared.writeOrigin(context, origin)
             Shared.Session(origin, token, user.id, user.email).also { Shared.writeSession(context, it) }
@@ -803,15 +813,17 @@ object Auth {
         SessionDevice.from(finished.body.optJSONObject("device"))?.let { device ->
             DeviceRegistrations.begin(session) { registerDevice(context, device, user.id, user.email.ifEmpty { email }, made, session) }
         }
-        val envelope = AccountKeyEnvelope(
-            envelopeJson.getInt("envelopeVersion").toUInt(), envelopeJson.getLong("keyVersion").toULong(), envelopeJson.getLong("credentialVersion").toULong(),
-            envelopeJson.getString("wrappingSalt"), envelopeJson.getString("wrappingNonce"), envelopeJson.getString("encryptedKey"),
-        )
-        val existing = Shared.device(context)
-        if (existing != null && existing.bundle.userId.equals(user.id, ignoreCase = true) && existing.bundle.credentialVersion == envelope.credentialVersion) return user
-        val accountKey = accountUnlock(user.id, exportKey, envelope)
+        // Kept only when it opens to this very account key: one that doesn't would outlive every sign-in. Behind the app lock, or
+        // another account's, it can't be asked, and this sign-in, made in the check's place, turns the lock off.
+        val existing = try { Shared.device(context) } catch (_: Exception) { null }
+        if (existing != null && com.hushos.core.deviceStillOpens(existing.deviceKey, existing.bundle, user.id, envelope.keyVersion, envelope.credentialVersion, accountKey)) return user
         val memory = deviceRemember(user.id, accountKey, envelope.keyVersion, envelope.credentialVersion, UUID.randomUUID().toString())
-        rememberDevice(context, session, memory)
+        val kept = rememberDevice(context, session, memory, signsIn = by === SignInBy.Person)
+        if (kept == false) {
+            // Behind this account's lock what was there may still open. Else it doesn't: this would be a session with no drive.
+            if (by === SignInBy.Person) SessionGuard.storing { if ((another || !AppLock.isOn(context)) && Shared.session(context) == session) Shared.clearSession(context) }
+            throw AuthFailure("This phone couldn’t save your sign-in. Free up some space, then try again.")
+        }
         return user
     }
 
@@ -1272,7 +1284,7 @@ object Auth {
     // `session`: the one it was asked under, read by the caller before anything waits: one read later could be another
     // account's, signed in meanwhile, and rotating that one would be rotating the wrong account.
     fun rotateKeysKit(context: Context, session: Shared.Session, email: String, password: String, twoStep: StepAnswer? = null): RotatedKeys =
-        passwordTurn { rotateKeysFor(context, session, email, password, twoStep) }
+        passwordTurn { AppLock.changingPair(context) { rotateKeysFor(context, session, email, password, twoStep) } }
 
     private fun rotateKeysFor(context: Context, session: Shared.Session, email: String, password: String, twoStep: StepAnswer?): RotatedKeys {
         val by = SignInBy.change(session)
@@ -1443,7 +1455,7 @@ object Auth {
      * (`keepSession`): this phone signs in again, and is asked for the step.
      */
     fun changePassword(context: Context, session: Shared.Session, current: String, new: String, twoStep: StepAnswer? = null) {
-        rememberDevice(context, session, changePasswordAt(session, current, new, twoStep))
+        AppLock.changingPair(context) { rememberDevice(context, session, changePasswordAt(session, current, new, twoStep)) }
     }
 
     /* Under the session named, in its turn; returns what this phone remembers from now on. */
@@ -1572,8 +1584,8 @@ object Auth {
     }
 
     /* The key that opens `session`'s account here, after a server's answer: not kept if the person signed out while it was awaited. */
-    internal fun rememberDevice(context: Context, session: Shared.Session, memory: com.hushos.core.DeviceMemory) =
-        SessionGuard.storing { if (stillHere(context, session)) Shared.writeDevice(context, memory) }
+    internal fun rememberDevice(context: Context, session: Shared.Session, memory: com.hushos.core.DeviceMemory, signsIn: Boolean = false): Boolean? =
+        SessionGuard.storing { if (stillHere(context, session)) Shared.writeDevice(context, memory, signsIn) else null }
 
     /*
      * The server says this phone was removed from the account: everything of the account on the phone

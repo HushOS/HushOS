@@ -1630,6 +1630,37 @@ class DriveViewModelTest {
     }
 
     /*
+     * A phone removed from the account starts with the app locked: what it kept for the account goes, as with the lock off.
+     * Fails if a locked start never asks, or takes a session that stands for a removal.
+     */
+    @Test
+    fun aLockedPhoneStillLearnsThatItWasRemoved() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        val lock = com.hushos.app.data.account.AppLock
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        try {
+            assertTrue(lock.turnOn(app, Shared.session(app)!!, name, key))
+            lock.lock(app)
+            for (removed in listOf(false, true)) {
+                val asked = java.util.concurrent.CountDownLatch(1)
+                server.extraRoutes = { _, segments, _, _ ->
+                    if (segments != listOf("auth", "session")) null
+                    else 200 to org.json.JSONObject("""{"user":null,"device":null,"removed":$removed}""").also { asked.countDown() }
+                }
+                val next = DriveViewModel(app)
+                try {
+                    until(next, "asked") { asked.count == 0L }
+                    if (removed) until(next, "what it kept went") { Shared.session(app) == null && next.state.value.removed }
+                    else { org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); assertTrue(Shared.session(app) != null) }
+                    assertNotEquals(Gate.SIGNED_IN, next.state.value.gate)
+                } finally { next.viewModelScope.cancel() }
+            }
+        } finally { lock.forget(); server.extraRoutes = null }
+    }
+
+    /*
      * A link followed as the app starts, while the stored session is still being checked, waits for the answer. Confirmed,
      * it opens; ended, nothing of it opens and it waits for the next sign-in. Fails if a link is acted on under a session the
      * server hasn't confirmed (an invitation taken up, a share opened, under one that has ended), or if a confirmed start

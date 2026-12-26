@@ -16,6 +16,8 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.hushos.app.data.account.AppLock
+import com.hushos.app.data.account.AppLocked
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.CatalogueState
 import com.hushos.app.data.drive.FamilyCopies
@@ -770,8 +772,10 @@ object TransferQueue {
                     val state = FamilySessions.of(session)
                     var revoked = false
                     fun letGo(): Boolean {
-                        val now = state.epochs[target.familyWorkspace.lowercase()]?.first ?: 0L
-                        revoked = state.closed || !edit.isFile || now > (WriteBacks.stagedEpoch(failed.stage) ?: 0L)
+                        // The app being locked meanwhile lets go of nothing: the session goes on in the state that came after.
+                        val here = if (state.locked) FamilySessions.of(session) else state
+                        val now = here.epochs[target.familyWorkspace.lowercase()]?.first ?: 0L
+                        revoked = here.closed || !edit.isFile || now > (WriteBacks.stagedEpoch(failed.stage) ?: 0L)
                         if (revoked) WriteBacks.discardEdit(edit)
                         return revoked
                     }
@@ -885,6 +889,7 @@ object TransferQueue {
         val records = FailedTransfers.of(context)
         val waited = records.all().filter { it.waits }.ifEmpty { return }
         val session = Shared.session(context) ?: return
+        if (AppLock.isLocked(context)) return
         if (com.hushos.app.data.platform.AppUpdate.owed(session.origin)) return
         for (transfer in waited) {
             if (Reservations.generation != generation) return
@@ -1597,6 +1602,8 @@ object TransferQueue {
  * own, for its own check of the family (Vault.jobFamilies), and without the drive's tree: it finds everything in the family's folder.
  */
 private fun jobVault(context: Context, family: Boolean): Vault? {
+    // Locked, no job opens a drive of its own either: it ends as one that waits, and goes on at the unlock.
+    AppLock.requireOpen(context)
     if (family) return Vault.fromShared(context)?.also { runCatching { it.loadWorkspace() } }
     val open = Shared.session(context)?.let(LiveVaults::of)
     if (open != null) {
@@ -1620,6 +1627,8 @@ internal fun CoroutineWorker.forItsAccount(generation: Long, body: () -> Unit): 
     Reservations.whileAccount(generation) { if (TransferQueue.sessionCurrent(applicationContext, tags)) { body(); true } else false } == true
 
 private fun CoroutineWorker.outcome(error: Exception, inputs: androidx.work.Data = androidx.work.Data.EMPTY, generation: Long): androidx.work.ListenableWorker.Result = when {
+    // What this run had opened went as the app was locked, or there was nothing to open: as if it had been stopped, until the unlock.
+    error is SessionEnded && AppLock.isLocked(applicationContext) -> waits(inputs, generation, WAITS_FOR_UNLOCK)
     // A manager's pause (`held`) is said, as on the iPhone: it may last for days, and the person can press Retry.
     Resumable.retryable(error) && error !is NotAuthenticated && !(error is ApiError && error.held) -> androidx.work.ListenableWorker.Result.retry()
     // Whom this person trusts didn't load, so a replaced file's name couldn't be checked: tried again a few times, then said.
@@ -1656,7 +1665,9 @@ private fun CoroutineWorker.failed(message: String, inputs: androidx.work.Data =
 }
 
 /* An upload kept until the app is updated: no failure of its own (TransferQueue.goOn sends it then). */
-private fun CoroutineWorker.waits(inputs: androidx.work.Data = inputData, generation: Long) = failed(Problems.UPDATE, inputs, generation, waits = true)
+private fun CoroutineWorker.waits(inputs: androidx.work.Data = inputData, generation: Long, words: String = Problems.UPDATE) = failed(words, inputs, generation, waits = true)
+
+internal const val WAITS_FOR_UNLOCK = "Waiting until you unlock HushOS"
 
 private fun CoroutineWorker.recordFailure(kind: String, message: String, file: String? = null, waits: Boolean = false) {
     // Its wait is over, before its row can be retried: a Retry has its half hour afresh, over the same version.
@@ -1687,7 +1698,9 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     // dispatcher: a job waits for WorkManager's list (its notification's count), which is read there, and as many jobs as the
     // phone has cores would wait for good.
     override suspend fun doWork(): Result = Reservations.generation.let { generation ->
-        withContext(Dispatchers.IO) { untilUpdated(JobLocks.run(id.toString()) { work() }, generation) }
+        withContext(Dispatchers.IO) {
+            untilUpdated(try { JobLocks.run(id.toString()) { work() } } catch (_: AppLocked) { waitsAsKept(WAITS_FOR_UNLOCK, generation) ?: Result.retry() }, generation)
+        }
     }.also { result ->
         // A queued upload's span (WriteMarks) ends with the job, however it ends; a retry keeps it open. Not a slot's save.
         if (inputData.getString("slot") == null) when (result) {
@@ -1846,10 +1859,15 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     private fun untilUpdated(result: Result, generation: Long): Result {
         val origin = Shared.session(applicationContext)?.origin
         if (result !is Result.Retry || isStopped || origin == null || !com.hushos.app.data.platform.AppUpdate.owed(origin) || !TransferQueue.sessionCurrent(applicationContext, tags)) return result
-        val slot = inputData.getString("slot") ?: return waits(inputData, generation)
-        val kept = WriteBacks.pending(applicationContext, slot) ?: return result
+        return waitsAsKept(Problems.UPDATE, generation) ?: result
+    }
+
+    /* It waits with what it holds to send; null where its slot holds nothing (any more). */
+    private fun waitsAsKept(words: String, generation: Long): Result? {
+        val slot = inputData.getString("slot") ?: return waits(inputData, generation, words)
+        val kept = WriteBacks.pending(applicationContext, slot) ?: return null
         return waits(androidx.work.Data.Builder().putAll(inputData)
-            .putString("file", java.io.File(WriteBacks.dir(applicationContext, slot), kept.id + ".bin").path).build(), generation)
+            .putString("file", java.io.File(WriteBacks.dir(applicationContext, slot), kept.id + ".bin").path).build(), generation, words)
     }
 
     private suspend fun work(): Result {
@@ -1961,7 +1979,9 @@ class KeepWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     override suspend fun getForegroundInfo() = TransferQueue.foreground(applicationContext, id.hashCode(), 0f, keeping = true)
 
     // Off the default dispatcher, as an upload's job.
-    override suspend fun doWork(): Result = JobLocks.run(id.toString()) { withContext(Dispatchers.IO) { work() } }
+    override suspend fun doWork(): Result = Reservations.generation.let { generation ->
+        JobLocks.run(id.toString()) { withContext(Dispatchers.IO) { try { work() } catch (_: AppLocked) { waits(inputData, generation, WAITS_FOR_UNLOCK) } } }
+    }
 
     private suspend fun work(): Result {
         // A rerun of a run that kept the item after its stop: done already. The next keep queued behind it runs as usual.

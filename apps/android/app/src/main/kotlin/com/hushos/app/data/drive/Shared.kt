@@ -4,11 +4,15 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.hushos.app.data.account.AppLock
+import com.hushos.app.data.account.LockAfter
 import com.hushos.core.DeviceMemory
-import com.hushos.core.RememberedDevice
+import com.hushos.core.LockedDevice
 import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import com.hushos.core.randomBytes
+import com.hushos.core.lockedDeviceFromJson
+import com.hushos.core.lockedDeviceToJson
 import com.hushos.core.rememberedDeviceFromJson
 import com.hushos.core.rememberedDeviceToJson
 import org.json.JSONArray
@@ -31,6 +35,7 @@ object Shared {
     private const val STEP_ADVERTS = "step-adverts"
     private const val UPDATES_OWED = "updates-owed"
     private const val PHOTO_LIST = "photo-list"
+    private const val LOCK_AFTER = "lock-after"
 
     /*
      * `email`: for the Files app's root, which names the account; empty for a session saved before it was kept.
@@ -40,7 +45,6 @@ object Shared {
      */
     data class Session(val origin: String, val token: String, val userId: String, val email: String = "",
                        val generation: Long = com.hushos.app.data.transfers.Reservations.generation)
-    data class Device(val bundle: RememberedDevice, val deviceKey: ByteArray)
 
     /*
      * This installation's device key (docs/devices-design.md): the seed the core made, the device
@@ -118,14 +122,83 @@ object Shared {
         FilesRoots.changed(context)
     }
 
-    fun device(context: Context): Device? = readAccount(context, DEVICE)?.let {
-        runCatching { Device(rememberedDeviceFromJson(it.getString("bundle")), base64urlDecode(it.getString("deviceKey"))) }.getOrNull()
+    /*
+     * The pair that opens the account. One item, in one of two shapes: as it is, or sealed as a whole under the app lock's key
+     * (AppLock), which its shape alone says. Throws AppLocked while that key isn't held: a pair is there, and nobody is signed out.
+     */
+    fun device(context: Context): DeviceMemory? = openDevice(context) ?: lockedDevice(context)?.let { item ->
+        val userId = readAccount(context, SESSION)?.optString("userId") ?: return null
+        AppLock.open(context, item, userId)
     }
 
-    fun writeDevice(context: Context, memory: DeviceMemory) = write(
-        context, DEVICE,
-        JSONObject().put("bundle", rememberedDeviceToJson(memory.bundle)).put("deviceKey", base64urlEncode(memory.deviceKey)),
-    )
+    /* The pair in the open shape: the app lock is off. */
+    internal fun openDevice(context: Context): DeviceMemory? = readAccount(context, DEVICE)?.let {
+        runCatching { DeviceMemory(base64urlDecode(it.getString("deviceKey")), rememberedDeviceFromJson(it.getString("bundle"))) }.getOrNull()
+    }
+
+    /*
+     * Whether the app lock is on, or that can't be told: the store doesn't answer, or the item is neither shape (garbled, or a later
+     * version's). For what has to stay shut while it is on, and before anything is written over it.
+     */
+    internal fun mayBeLocked(context: Context): Boolean {
+        val stored = runCatching { prefs(context).getString(DEVICE, null) }.getOrElse { return true } ?: return false
+        return lockedDeviceFromJson(stored) != null || openDevice(context) == null && !com.hushos.app.data.account.AccountStore.leaving(context)
+    }
+
+    /* The pair in the sealed shape: the app lock is on. */
+    fun lockedDevice(context: Context): LockedDevice? = readAccount(context, DEVICE)?.let { lockedDeviceFromJson(it.toString()) }
+
+    internal fun json(memory: DeviceMemory): String =
+        JSONObject().put("bundle", rememberedDeviceToJson(memory.bundle)).put("deviceKey", base64urlEncode(memory.deviceKey)).toString()
+    internal fun json(locked: LockedDevice): String = lockedDeviceToJson(locked)
+
+    /*
+     * A new pair (a password changed, a new account key, a sign-in), sealed where the app lock is open (AppLock.shaped). False when
+     * the disk refused it: then the one before is what this process reads again too, as the next start will.
+     */
+    fun writeDevice(context: Context, memory: DeviceMemory, signsIn: Boolean = false): Boolean {
+        val item = AppLock.shaped(context, memory, signsIn)
+        if (runCatching { prefs(context).getString(DEVICE, null) }.getOrNull() != null) return replaceDevice(context, item)
+        deviceWritten = true
+        return prefs(context).edit().putString(DEVICE, item).commit()
+    }
+
+    /*
+     * `item` in place of the one there, in one step. False when the disk refused it: what this process reads is then what was there
+     * before again, as the disk may have it, and the key of either shape is kept (AppLock.sweep).
+     */
+    internal fun replaceDevice(context: Context, item: String): Boolean {
+        deviceWritten = true
+        val before = runCatching { prefs(context).getString(DEVICE, null) }.getOrNull() ?: return false
+        if (runCatching { prefs(context).edit().putString(DEVICE, item).commit() }.getOrDefault(false)) return true
+        runCatching { prefs(context).edit().putString(DEVICE, before).commit() }
+        return false
+    }
+
+    /* Whether this process wrote the pair: from then on what the store says may not be what the disk has. */
+    @Volatile internal var deviceWritten = false
+
+    /* The pair as the disk has it, or null where that can't be told: the store doesn't open, holds none, or this process wrote one. */
+    internal fun deviceOnDisk(context: Context): com.hushos.app.data.account.DeviceOnDisk? {
+        val stored = runCatching { prefs(context).getString(DEVICE, null) }.getOrNull() ?: return null
+        if (deviceWritten) return null
+        // One that is neither shape (garbled, or a later version's) says nothing of any key.
+        return lockedDeviceFromJson(stored)?.let { com.hushos.app.data.account.DeviceOnDisk(it.lock) }
+            ?: openDevice(context)?.let { com.hushos.app.data.account.DeviceOnDisk(null) }
+    }
+
+    /* How long HushOS may be away before the app lock asks: a minute until this account's person chose. One that is there and can't be read never gives more time than was chosen. */
+    fun lockAfter(context: Context): LockAfter {
+        val stored = try { prefs(context).getString(LOCK_AFTER, null) } catch (_: Exception) { return LockAfter.AT_ONCE } ?: return LockAfter.ONE
+        val chosen = runCatching { JSONObject(stored) }.getOrNull() ?: return LockAfter.AT_ONCE
+        val whose = chosen.optString("userId").ifEmpty { return LockAfter.AT_ONCE }
+        val here = read(context, SESSION)?.optString("userId")?.ifEmpty { null } ?: return LockAfter.AT_ONCE
+        if (!whose.equals(here, ignoreCase = true)) return LockAfter.ONE
+        return LockAfter.entries.firstOrNull { it.name == chosen.optString("after") } ?: LockAfter.AT_ONCE
+    }
+
+    fun writeLockAfter(context: Context, after: LockAfter) =
+        write(context, LOCK_AFTER, JSONObject().put("after", after.name).put("userId", read(context, SESSION)?.optString("userId")))
 
     fun deviceIdentity(context: Context): DeviceIdentity? = readAccount(context, DEVICE_IDENTITY)?.let {
         runCatching { DeviceIdentity(it.getString("userId"), it.getString("emailHash"), it.getString("deviceId"), base64urlDecode(it.getString("seed"))) }.getOrNull()
@@ -147,7 +220,8 @@ object Shared {
      */
     fun clearAccount(context: Context): Boolean {
         com.hushos.app.data.vault.SavedHere.forget()
-        val gone = runCatching { prefs(context).edit().remove(SESSION).remove(DEVICE).remove(DEVICE_IDENTITY).remove(PHOTO_LIST).commit() }.getOrDefault(false)
+        val gone = runCatching { prefs(context).edit().remove(SESSION).remove(DEVICE).remove(DEVICE_IDENTITY).remove(PHOTO_LIST).remove(LOCK_AFTER).commit() }.getOrDefault(false)
+        AppLock.forget()
         FilesRoots.changed(context)
         return gone
     }

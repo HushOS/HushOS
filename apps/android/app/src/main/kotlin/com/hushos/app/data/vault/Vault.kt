@@ -675,6 +675,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val familyCopiesLock: Any get() = FamilyCopies.LOCK
     /* Set once this vault's session ended (close, by this vault or another of the session): nothing it downloads is written after. */
     internal val closed: Boolean get() = familyState.closed
+    /* It holds nothing any more because the app was locked, not because its session ended. */
+    internal val locked: Boolean get() = familyState.locked
     /* Tells whoever this vault serves that its session ended, whoever ended it (at once, if it has already): on that thread, so it only passes it on. */
     @Volatile internal var onEnded: (() -> Unit)? = null
         private set
@@ -771,8 +773,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
         /* Asks for what is shared with an account (listShares), one after another in this process. */
         private val sharesAsked = java.util.concurrent.atomic.AtomicInteger()
 
-        /* The vault of `session`, or null when the account was wiped since that snapshot was read. */
+        /*
+         * The vault of `session`, or null when the account was wiped since that snapshot was read. Throws AppLocked while the app is
+         * locked: an account is signed in, and nothing of it opens.
+         */
         fun of(context: Context, session: Shared.Session): Vault? = try {
+            com.hushos.app.data.account.AppLock.requireOpen(context)
             Vault(context, DriveApi(session))
         } catch (_: NotAuthenticated) {
             null
@@ -3370,7 +3376,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         eachStep(allHeld.map { { it.drop() } } + listOf(
             { latestSettings.set(null) }, { sentAsked.clear() }, { sentProven.clear() }, { nodes.shut() }, { rotatedKeys.clear() },
             { ownIdentities.shut() }, { areaLedger.clear() }, { areaIndexes.clear() }, { catalogueDevice = null; catalogueRecent = null },
-            { closePhotos() }, { memory.letGo() }, { api.calls.end() },
+            { closePhotos() }, { memory.letGo() }, { api.calls.end(locked) },
         ))
     }
 
@@ -4559,8 +4565,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 madeKey?.let { areaLedger.forgetNodeKey(ws, it) }
                 throw error
             }
-            return uploadReserved(plain, photo.fingerprint, mime, ws, nodeId, versionId, nodeKey, metadata, landingName, owedPhoto, replacing, keptName, madeKey, begun, layout, content, thumbnail, thumbnailBytes, size, modified,
+            fun send() = uploadReserved(plain, photo.fingerprint, mime, ws, nodeId, versionId, nodeKey, metadata, landingName, owedPhoto, replacing, keptName, madeKey, begun, layout, content, thumbnail, thumbnailBytes, size, modified,
                 family, job, moveOf != null, progress, result, onCompleting)
+            // A queued new file of the own drive holds all it needs by now, so it is finished though the app locks meanwhile, and what
+            // follows its landing (its row here) is the next vault's to read. A family's asks its family again, and a new version
+            // signs its name again, for which the lock leaves no key: those are cut off, and begin again at the unlock.
+            return if (job.isNotEmpty() && !family && replacing == null) api.calls.overALock(::send) else send()
         } finally {
             Reservations.idle(begun.uploadId)
         }
@@ -4941,7 +4951,7 @@ class CopiedInPart(name: String, count: Int) : Refused(
 )
 
 /* A download whose session ended while it ran: nothing more of it is written. */
-class SessionEnded : java.io.IOException("You signed out.")
+open class SessionEnded(words: String = "You signed out.") : java.io.IOException(words)
 
 /*
  * What a screen reads of what this phone holds, as it is drawn: null once the session is over, as with no vault at all. The

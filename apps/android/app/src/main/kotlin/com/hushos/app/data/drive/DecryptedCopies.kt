@@ -36,6 +36,17 @@ object DecryptedCopies {
     }
 
     /*
+     * The app locks: nothing readable of it stays. What another app has open it reads on, and what it writes back is in the edits
+     * beside the saves, not here. A folder of the camera's goes too, since nothing is on its way from there while the app is locked.
+     */
+    fun dropAll(cache: File) {
+        for (name in FOLDERS) File(cache, name).listFiles()?.forEach { it.deleteRecursively() }
+        // The 24 words, where another app was given them to save.
+        File(cache, "kit").deleteRecursively()
+        for (left in cache.listFiles { file -> file.isDirectory && file.name.startsWith(COPY_PREFIX) }.orEmpty()) left.deleteRecursively()
+    }
+
+    /*
      * Every such copy written before `since`, or in the future (the clock was set back): `now` is asked at each, after when it was
      * written, since this process may be making one meanwhile.
      */

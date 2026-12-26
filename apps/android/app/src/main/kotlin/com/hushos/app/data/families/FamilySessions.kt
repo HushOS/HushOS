@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.update
  * is seen by all, so a job's vault never keeps, downloads or writes what the app's vault already let go of. Every
  * change and every check that must agree with it is made under FamilyCopies.LOCK.
  */
-class FamilySessionState internal constructor(val userId: String) {
+class FamilySessionState internal constructor(val userId: String, before: FamilySessionState? = null) {
     /* Each family folder route 25 named this session (or a device record kept from an earlier one), lowercase, to its family. */
     val areas = ConcurrentHashMap<String, String>()
     /* The write barrier's hold: each folder an accepted member list named, to every family that named it. */
@@ -20,9 +20,9 @@ class FamilySessionState internal constructor(val userId: String) {
     /*
      * Each family folder's revocation: a count and the family's words, moved by every forget that lets the folder go (a
      * removal, a refusal, a fork, a family no longer accepted, the session's end). What gates every plaintext kept of it:
-     * reads, pending reads, edits and saves.
+     * reads, pending reads, edits and saves. One count over the app lock (`before`): an edit opened before it is asked about after.
      */
-    val epochs = ConcurrentHashMap<String, Pair<Long, String>>()
+    val epochs: ConcurrentHashMap<String, Pair<Long, String>> = before?.epochs ?: ConcurrentHashMap()
     /*
      * Each family folder's read copies swept (the allowlist sweep, a cache clean that revokes nothing): moved only so a
      * download running as its folder is deleted writes nothing after. Never gates edits or saves.
@@ -49,7 +49,7 @@ class FamilySessionState internal constructor(val userId: String) {
     internal fun noneChecked() = accepted.clear()
     internal fun acceptedCheck(groupId: String): Long? = accepted[groupId.lowercase()]
     /* Family folders refused whose count and mark the mirror couldn't move yet (`refusalsKept`): their sealed rows stay. Under FamilyCopies.LOCK. */
-    internal val refusalsOwed = HashSet<String>()
+    internal val refusalsOwed: HashSet<String> = before?.refusalsOwed ?: HashSet()
     /* Families this account is leaving now: a check that still finds it a member says nothing about a leave on its way. */
     internal val leaving: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /* Ids whose copies a family's proof deleted, until the screens drop them. */
@@ -58,6 +58,9 @@ class FamilySessionState internal constructor(val userId: String) {
     val archivePurged: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /* The session ended (a sign-out, a lost session, another sign-in): nothing of it is written again, by any of its vaults. */
     @Volatile var closed = false
+        private set
+    /* It ended for its vaults alone: the app was locked (AppLock). The session stands, and the unlock opens a new vault of it. */
+    @Volatile var locked = false
         private set
     /* The vaults of the session in this process, each told of its end (`Vault.letGo`); one nobody holds any more goes by itself. */
     private val vaults = java.util.Collections.newSetFromMap(java.util.WeakHashMap<Vault, Boolean>())
@@ -76,7 +79,9 @@ class FamilySessionState internal constructor(val userId: String) {
     /* What the session's rows say alike, one copy for all its vaults. */
     internal val alike = com.hushos.app.data.drive.Alike()
     /* The end, under FamilyCopies.LOCK: every vault refuses first, then lets go of what it opened. One that fails keeps no other from it. */
-    internal fun close() {
+    internal fun close(locked: Boolean = false) {
+        // Before `closed`, so nobody hears of an end without its kind. A session that ends after a lock has ended for good.
+        this.locked = locked && (this.locked || !closed)
         closed = true
         val told = synchronized(vaults) { vaults.stillHeld() }
         eachStep(listOf({ alike.shut() }) + told.map { { it.letGo() } } + told.map { { it.onEnded?.invoke() } })
@@ -109,7 +114,17 @@ object FamilySessions {
     fun of(session: Shared.Session): FamilySessionState = synchronized(FamilyCopies.LOCK) {
         val held = current[key(session)]
         if (held != null && !held.closed) return held
-        FamilySessionState(session.userId.lowercase()).also { current[key(session)] = it }
+        FamilySessionState(session.userId.lowercase(), held?.takeIf { it.locked }).also { current[key(session)] = it }
+    }
+
+    /*
+     * The app was locked: every vault of the session refuses from here on and holds nothing, and what is on the disk stays. No
+     * family folder is let go of, so what another app still writes back is kept as with the lock open. Of whichever session is
+     * open here: the store may not answer just now.
+     */
+    fun lock() {
+        val open = synchronized(FamilyCopies.LOCK) { current.values.filter { !it.closed } }
+        eachStep(open.flatMap { state -> listOf({ synchronized(FamilyCopies.LOCK) { state.close(locked = true) } }, { state.revoked() }) })
     }
 }
 

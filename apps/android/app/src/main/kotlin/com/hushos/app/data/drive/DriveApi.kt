@@ -10,7 +10,6 @@ import com.hushos.app.data.vault.RotationWorkNode
 import com.hushos.core.ByteRange
 import com.hushos.core.CopySaid
 import com.hushos.core.ItemAt
-import com.hushos.app.data.families.stillHeld
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -83,12 +82,27 @@ class Unreachable : Exception("Couldn’t reach HushOS. Check your connection an
  */
 class SessionCalls {
     /* Asked between two reads of an answer that comes in pieces: a store that trickles its own holds the connection's lock (RangeCall). */
-    @Volatile var over = false
-        private set
-    private val open = java.util.Collections.newSetFromMap(java.util.WeakHashMap<HttpURLConnection, Boolean>())
+    val over: Boolean get() = ended || locked && !outlasting
+    /* Whether what this thread asks goes on over a lock (`overALock`). */
+    val outlasting: Boolean get() = outlasts.get() == true
+    @Volatile private var ended = false
+    @Volatile private var locked = false
+    /* Each to whether a lock leaves it be. */
+    private val open = java.util.WeakHashMap<HttpURLConnection, Boolean>()
+    private val outlasts = ThreadLocal<Boolean>()
+
+    /*
+     * What this thread asks in `body` goes on over a lock of the app: a file being sealed then is sent to its end, which needs
+     * nothing the lock took.
+     */
+    fun <T> overALock(body: () -> T): T {
+        val before = outlasts.get()
+        outlasts.set(true)
+        try { return body() } finally { if (before == null) outlasts.remove() else outlasts.set(before) }
+    }
 
     fun <T : HttpURLConnection> begun(connection: T): T {
-        synchronized(open) { if (!over) open.add(connection) }
+        synchronized(open) { if (!over) open[connection] = outlasting }
         if (over) throw com.hushos.app.data.vault.SessionEnded()
         return connection
     }
@@ -107,9 +121,10 @@ class SessionCalls {
         throw if (over || call?.isCut == true) java.io.IOException("Cut off.", error) else error
     }
 
-    fun end() {
-        over = true
-        for (connection in synchronized(open) { open.stillHeld().also { open.clear() } }) RangeCall(connection).cut()
+    fun end(locked: Boolean = false) {
+        if (locked) this.locked = true else ended = true
+        val cut = synchronized(open) { open.entries.mapNotNull { (call, outlasts) -> call.takeUnless { locked && outlasts } }.also { open.keys.removeAll(it.toSet()) } }
+        for (connection in cut) RangeCall(connection).cut()
     }
 }
 

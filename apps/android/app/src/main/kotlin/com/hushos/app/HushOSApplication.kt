@@ -22,6 +22,8 @@ class HushOSApplication : Application() {
         Thread({
             // First: a sign-out the app was stopped in the middle of. Nothing below looks at an account that is leaving.
             runCatching { com.hushos.app.data.account.Auth.finishSignOut(this) }
+            // Before anything here writes the pair: keys of an app lock that was turned off, or never came to be on.
+            runCatching { com.hushos.app.data.account.AppLock.sweep(this) }
             // Kept files of the last account that the disk wouldn't let go of.
             runCatching { com.hushos.app.data.drive.Offline.dropOwed(this) }
             runCatching { DecryptedCopies.sweep(cache) }
