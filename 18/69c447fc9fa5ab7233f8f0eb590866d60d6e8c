@@ -1,0 +1,21 @@
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_29213a598bbbd3 500-502,505
+apps/ios/App/MainView.swift
+  s_4677cab5ae2f49::t_fdf79db41b21f7 188,206,223,239,285-290
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1869c447fc9fa5ab7233f8f0eb590866d60d6e8c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
