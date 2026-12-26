@@ -1,0 +1,47 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_0fd73ff698643f 972
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Shared.kt
+  s_4677cab5ae2f49::t_266807bf7c7ac4 171-177,182
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoBackup.kt
+  s_4677cab5ae2f49::t_da1672fc598732 64-66,78,118,134-136,162-168,185-186
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoBackupTest.kt
+  s_4677cab5ae2f49::t_4537fce87117d1 4,208-218,220-248,366-378
+  s_4677cab5ae2f49::t_04b54a40d56133 219
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoCarrier.swift
+  s_b99b1ef51cf0fc::t_1c8191bcce966c 70-77,80-83,110-114,254,256,260-261,264,275,280,282
+  s_9ed304099a1ee9::t_7e19f7509a6a17 160,162
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/PhotoCarrierTests.swift
+  s_b99b1ef51cf0fc::t_4851cfb6372a79 31-39,384-434
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c563c1994bf099f3e7a7bbe87369b4ef0a95abcd",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_9ed304099a1ee9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-af58b8f71d0ee375d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_b99b1ef51cf0fc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b067-ce4f-7662-bbf0-9d4e887ce2d1",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
