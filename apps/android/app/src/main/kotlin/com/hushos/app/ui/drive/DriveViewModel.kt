@@ -6052,9 +6052,10 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * The earlier version that is open, held against the versions as they were read last: one that isn't there any more closes, and it
-     * is said why. Where another record goes by its id by now, that one is read, and takes its place with its copy.
+     * is said why. Where another record goes by its id by now, that one is read, and takes its place with its copy. `looks`: how many of them may
+     * still be read; the server can always have yet another.
      */
-    private fun settleReading() {
+    private fun settleReading(looks: Int = 2) {
         val open = state.value.reading ?: return
         val (row, version) = open.marked ?: return
         val place = state.value.versions?.takeIf { it.of(row) } ?: return
@@ -6063,10 +6064,22 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (now == null) {
             closeReading()
             notify(shown.missing)
-        } else if (place.listed(version) == null && reread?.isActive != true) reread = viewModelScope.launch {
-            val copy = fetchToOpen(shown.item, now) ?: return@launch
-            val with = copy.version ?: return@launch
-            _state.update { if (it.reading?.uri == open.uri) it.copy(reading = Reading(copy.uri, copy.file, copy.row.node.workspaceId, marked = copy.row to with)) else it }
+        } else if (place.listed(version) == null && looks > 0 && reread?.isActive != true) reread = viewModelScope.launch {
+            val copy = fetchToOpen(shown.item, now)
+            reread = null
+            if (state.value.reading?.uri != open.uri) return@launch
+            val with = copy?.version
+            val latest = state.value.versions?.takeIf { it.of(row) }
+            if (latest?.listed(with ?: now) == null) {
+                // Yet another record goes by its id by now, or none: nothing is shown or said by the one that was tried.
+                settleReading(looks - 1)
+            } else if (with != null && com.hushos.app.ui.readsHere(copy.file, latest.shown?.sizes?.get(with.id))) {
+                read(copy.uri, copy.file, copy.row.node.workspaceId, copy.row to with)
+            } else if (with != null) {
+                // By its new name it is another app's to show, which nobody asked for now.
+                closeReading()
+                notify("This file changed. Try again.")
+            }
         }
     }
 
