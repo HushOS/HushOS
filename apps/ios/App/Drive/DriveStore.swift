@@ -1767,8 +1767,13 @@ final class DriveStore {
         return isFamily(item) ? familyVerdict(of: item)?.maker : trust.maker(of: item.node)
     }
 
+    /* A family's version nobody judged yet, or not beside this very row. */
+    func isUnjudged(_ version: VersionListView, of item: Opened) -> Bool {
+        isFamily(item) && familyVersions.verdict(of: item.ref, node: item.node, version: version) == nil
+    }
+
     func savedCopy(of version: VersionListView, in item: Opened) -> SavedCopy? {
-        trust.savedCopy(of: version, in: item.node)
+        trust.savedCopy(of: version, in: item.node, family: isFamily(item))
     }
 
     /* The nearest folder, from `folderId` up, that is shared: the one the access banner speaks for. */
@@ -2436,7 +2441,7 @@ final class DriveStore {
      * the request was out) ends nothing here. Every "signed out" goes through this.
      */
     /* What a file that didn't come down says of the network and the session. */
-    private func heard(_ error: Error) {
+    func heard(_ error: Error) {
         if case DriveAPIError.transport = error { offline = true }
         if endsThisSession(error) { self.error = Self.sessionEnded }
     }
@@ -3928,7 +3933,7 @@ final class DriveStore {
         // account's own counts as a share's until it is).
         let own = myWorkspace?.lowercased()
         let share = !isFamily(item) && item.node.workspaceId.lowercased() != own ? item.node.workspaceId : nil
-        return TemporaryCopies.openedFolder(itemId: item.id, version: version?.id ?? item.node.currentVersion?.id ?? "current",
+        return TemporaryCopies.openedFolder(itemId: item.id, version: version?.copyName ?? item.node.currentVersion?.id ?? "current",
                                             familyWorkspace: isFamily(item) ? item.node.workspaceId : nil, shareWorkspace: share)
     }
 
@@ -3942,6 +3947,21 @@ final class DriveStore {
         return directory.appendingPathComponent(row.name)
     }
 
+    /* What `fetch` reads: the file as it is now, or an earlier version, which may be under another key by now and is read as it is then, with the file. */
+    private func readable(_ asked: Opened, _ picked: VersionListView?, _ renewed: ((ShownVersions) -> Void)?) async throws -> (Opened, VersionListView?) {
+        guard let picked else { return (await newest(asked), nil) }
+        do {
+            // A session that began meanwhile may not hold the file yet.
+            try await vault.holdForCopy(asked)
+            guard let now = try await vault.renewed(asked, picked) else { return (asked, picked) }
+            renewed?(now)
+            return (now.item, now.versions.first { $0.id == picked.id })
+        } catch {
+            heard(error)
+            throw error
+        }
+    }
+
     /*
      * As `download`, but the failure comes back to the caller (the viewer and Send a copy say it in
      * place). When the vault learned a newer version than `item` shows, that version comes down
@@ -3949,23 +3969,7 @@ final class DriveStore {
      * rather than a refusal on every Try again.
      */
     func fetch(_ asked: Opened, version picked: VersionListView? = nil, renewed: ((ShownVersions) -> Void)? = nil, adopted: ((Opened) -> Void)? = nil) async throws -> URL {
-        var (item, version) = (asked, picked)
-        if let picked {
-            // An earlier version may be under another key by now: it is read as it is then, and so is the file.
-            do {
-                // A session that began meanwhile may not hold the file yet.
-                try await vault.holdForCopy(asked)
-                if let now = try await vault.renewed(asked, picked) {
-                    (item, version) = (now.item, now.versions.first { $0.id == picked.id })
-                    renewed?(now)
-                }
-            } catch {
-                heard(error)
-                throw error
-            }
-        } else {
-            item = await newest(asked)
-        }
+        let (item, version) = try await readable(asked, picked, renewed)
         if item.node != asked.node { adopted?(item) }
         guard let directory = openedFolder(item, version: version) else { throw CocoaError(.fileWriteInvalidFileName) }
         // A family file's copy is kept to the family as it stands now: a wipe while it comes down leaves nothing.

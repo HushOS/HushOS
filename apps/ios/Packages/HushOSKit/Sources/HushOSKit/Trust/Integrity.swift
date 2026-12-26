@@ -307,10 +307,9 @@ public struct TrustedSigners: Sendable, Equatable {
         }
     }
 
-    /* The same for one version in the versions list or the viewer. */
-    public func savedCopy(of version: VersionListView, in node: NodeView) -> SavedCopy? {
-        // Whether a family's version counts is its family's to say, which is asked before this.
-        guard version.confirmed != false, said(of: version, in: node) == nil else { return nil }
+    /* The same for one version in the versions list or the viewer. `family`: whether it counts is its family's to say, which was asked before this. */
+    public func savedCopy(of version: VersionListView, in node: NodeView, family: Bool = false) -> SavedCopy? {
+        guard family || counts(version), said(of: version, in: node) == nil else { return nil }
         return saved(self.version(version, of: node), signer: version.signer) ?? saved(metadata(of: node), signer: node.metadataSigner)
     }
 
@@ -340,11 +339,17 @@ public struct TrustedSigners: Sendable, Equatable {
     }
 
     /*
-     * An earlier (or the current) version in the versions list: its own signature, beside the node's metadata. One that
-     * `shownVersions` couldn't confirm couldn't be checked, whoever signed it.
+     * An earlier (or the current) version in the versions list: its own signature, beside the node's metadata. One
+     * that isn't confirmed, by somebody trusted now as they were then, couldn't be checked, whoever signed it.
      */
     public func provenance(of version: VersionListView, in node: NodeView) -> Provenance? {
-        version.confirmed == true ? said(of: version, in: node) : Provenance.worst(provenance(metadata(of: node), signer: node.metadataSigner), .unchecked)
+        counts(version) ? said(of: version, in: node) : Provenance.worst(provenance(metadata(of: node), signer: node.metadataSigner), .unchecked)
+    }
+
+    private func counts(_ version: VersionListView) -> Bool {
+        guard let by = version.confirmed else { return false }
+        guard let closer = by.closer else { return version.pastKey == nil }
+        return by.keys == trusted(Signer(id: closer))?.all
     }
 
     private func said(of version: VersionListView, in node: NodeView) -> Provenance? {
@@ -428,7 +433,7 @@ extension TrustState {
 
     public func maker(of node: NodeView) -> String? { signers?.maker(of: node) }
 
-    public func savedCopy(of version: VersionListView, in node: NodeView) -> SavedCopy? { signers?.savedCopy(of: version, in: node) }
+    public func savedCopy(of version: VersionListView, in node: NodeView, family: Bool) -> SavedCopy? { signers?.savedCopy(of: version, in: node, family: family) }
 }
 
 /*

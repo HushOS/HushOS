@@ -250,6 +250,12 @@ public struct ThumbnailUrls: Codable, Sendable {
     public let urls: [Entry]
 }
 
+/* Who ended the key an earlier version is under, and the keys they were trusted by then: it counts while they still are. `closer`: nil for one under the file's present key. */
+public struct ConfirmedBy: Codable, Sendable, Hashable {
+    let closer: String?
+    let keys: [Data]
+}
+
 public struct VersionListView: Codable, Sendable, Identifiable, Hashable {
     @RowId public var id: String
     public let objectId: String
@@ -276,10 +282,12 @@ public struct VersionListView: Codable, Sendable, Identifiable, Hashable {
     public var pastKey: PastKeyView? = nil
     /* The current version of the list this row came in: what the person saw one made of it take the place of. */
     public var shownOver: String? = nil
-    /* Whether what its signature says counts, as the versions list read it (`shownVersions`); a family's says so with its verdict. */
-    public var confirmed: Bool? = nil
+    /* By whom what its signature says counts, as the versions list read it (`shownVersions`); nil where it doesn't. A family's says so with its verdict. */
+    public var confirmed: ConfirmedBy? = nil
 
     public var deletable: Bool { mayDelete != false }
+    /* The folder its readable copy is in: this record's own, so what is said of one is never shown over a copy made from another. */
+    public var copyName: String { "\(id)-\(contentKeyEnvelope.suffix(22))" }
 }
 
 public struct VersionsResponse: Codable, Sendable { public let versions: [VersionListView] }

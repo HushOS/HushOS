@@ -1,6 +1,7 @@
 package com.hushos.app.ui.drive
 
 import com.hushos.app.data.vault.shownVersions
+import com.hushos.app.data.vault.toCheck
 import com.hushos.app.data.vault.confirms
 import com.hushos.app.data.vault.latest
 import com.hushos.app.data.vault.renewed
@@ -6032,17 +6033,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val vault = vault ?: return emptyMap()
         // The name's record may have to be read back from the phone's storage.
         return withContext(Dispatchers.IO) {
-            versions.mapNotNull { version -> com.hushos.app.data.trust.markOf(version, item.node, trust) { vault.confirms(version, item, it) }?.let { version.id to com.hushos.app.ui.sharing.VersionMark.Own(it) } }.toMap()
+            versions.mapNotNull { version ->
+                val mark = try { com.hushos.app.data.trust.markOf(version, item.node, trust) { vault.confirms(version, item, it) } }
+                catch (_: com.hushos.app.data.vault.SessionEnded) { return@withContext emptyMap() }
+                catch (error: Exception) { error.rethrowIfCancelled(); com.hushos.app.data.trust.Unverified.unchecked(version.signerId) }
+                mark?.let { version.id to com.hushos.app.ui.sharing.VersionMark.Own(it) }
+            }.toMap()
         }
     }
 
-    /* The mark's Try again over an earlier version on screen: checked anew, whatever it is under by now. */
+    /* The mark's Try again over an earlier version on screen: the very one that is shown is checked again. */
     fun checkReading() {
         val (uri, marked) = state.value.reading?.let { it.uri to (it.marked ?: return) } ?: return
         viewModelScope.launch {
-            val now = versions(marked.first) ?: return@launch
-            val version = now.versions.firstOrNull { it.id == marked.second.id } ?: return@launch
-            _state.update { if (it.reading?.uri == uri) it.copy(reading = it.reading.copy(marked = now.item to version)) else it }
+            val version = io { it.toCheck(marked.first, marked.second) } ?: return@launch
+            _state.update { if (it.reading?.uri == uri) it.copy(reading = it.reading.copy(marked = marked.first to version)) else it }
         }
     }
 
@@ -6972,7 +6977,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
         }
         val held = kept
-        val file = withContext(Dispatchers.IO) { opening.inPlace(held) } ?: File(folder, "${item.id}/$versionId/${item.name}")
+        val file = withContext(Dispatchers.IO) { opening.inPlace(held) } ?: File(folder, "${item.id}/${version?.copyName ?: versionId}/${item.name}")
         // Opening a file is not a transfer to announce: the row shows a small ring while it comes down.
         _state.update { it.copy(opening = it.opening + (item.id to 0f)) }
         var reason: String? = null

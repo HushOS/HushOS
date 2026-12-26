@@ -110,6 +110,8 @@ fun Vault.shownVersions(item: Opened): ShownVersions {
  * returned, to be checked anew, with it among them. What is said of it is then said of what is read.
  */
 fun Vault.renewed(item: Opened, version: VersionListView): ShownVersions? {
+    // Reading it finds the file first.
+    if (nodes.row(item.node.workspaceId, item.id) == null) return null
     val shut = try { openVersion(item, version); return null } catch (error: CoreException) { error }
     if (version.unopened) throw shut
     val (row, listed) = lookedAgain(item) ?: throw shut
@@ -120,6 +122,9 @@ fun Vault.renewed(item: Opened, version: VersionListView): ShownVersions? {
 private fun Vault.opened(item: Opened, listed: List<VersionListView>) = ShownVersions(item, listed, listed.mapNotNull { version ->
     runCatching { version.id to openVersion(item, version).content.plaintextSize.toLong() }.getOrNull()
 }.toMap())
+
+/* The very version `version`, with who ends its drive's keys asked for again. */
+fun Vault.toCheck(item: Opened, version: VersionListView): VersionListView = toCheck(ShownVersions(item, listOf(version), emptyMap())).versions.single()
 
 private fun Vault.toCheck(shown: ShownVersions): ShownVersions {
     val ws = shown.item.node.workspaceId

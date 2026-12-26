@@ -315,6 +315,12 @@ extension OnFakeDrive {
         try server.locked { try server.savedElsewhere(server.g) }
         try await changeKeys()
         #expect(try await marks() == [nil, nil])
+        // By whom this account trusts now: the same list, closed by keys that aren't trusted any more.
+        let (vault, file) = try await phone()
+        let (shown, signers) = (try await vault.shownVersions(of: file.ref), try await vault.signers())
+        var ended = try #require(shown.versions.last)
+        ended.confirmed = ConfirmedBy(closer: ended.confirmed?.closer, keys: [Data(repeating: 1, count: 32)])
+        #expect(ended.confirmed?.closer != nil && signers.provenance(of: ended, in: shown.item.node) == .unchecked)
         try sealedOnceMore(old)
         #expect(try await marks() == [nil, .unchecked])
     }
@@ -344,7 +350,7 @@ extension OnFakeDrive {
         #expect(from.confirmed == nil)
         let now = try #require(try await looks.vault.renewed(looks.file, from))
         let version = try #require(now.versions.first { $0.id == old })
-        #expect(version.confirmed == true)
+        #expect(version.confirmed != nil)
         #expect(try await looks.vault.openVersion(now.item, version: version).content.key == content)
         #expect(try await looks.vault.renewed(now.item, version) == nil)
         try server.locked {

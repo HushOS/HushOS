@@ -355,6 +355,9 @@ data class VersionListView(
     /* Under a past key: who ends the keys of its drive, as the versions list was told (`shownVersions`); null while that isn't known. */
     val closer: String? = null,
 ) {
+    /* The folder its readable copy is in: this record's own, so what is said of one is never shown over a copy made from another. */
+    val copyName: String get() = "$id-${contentKeyEnvelope.takeLast(22)}"
+
     companion object {
         fun from(row: JSONObject, pastKey: JSONObject? = null) =
             VersionListView(row.rowId("id"), row.getString("objectId"), row.getString("contentKeyEnvelope"), row.getString("status"),

@@ -59,6 +59,10 @@ public struct ShownVersions: Sendable {
     public let sizes: [String: UInt64]
 }
 
+extension TrustedKeys {
+    var all: [Data] { [current] + retired }
+}
+
 struct HistoryPage: Decodable, Sendable {
     let versions: [VersionListView]
     let pastKeys: [PastKeyView]
@@ -181,23 +185,26 @@ extension Vault {
      * Versions of a file opened and checked, each on its own, in the order given: with the keys its past ones are under, and whether
      * they were there when those ended. A version whose check `confirmed` nothing "couldn't be checked".
      */
-    public func read(_ versions: [VersionListView], of item: Opened) async throws -> [VersionRead] {
+    public func read(_ versions: [VersionListView], of item: Opened) async throws -> [VersionRead] { try await judged(versions, of: item).reads }
+
+    /* `closer`: by whose lists, in a drive that is no family's; nil where none was asked for. */
+    private func judged(_ versions: [VersionListView], of item: Opened) async throws -> (reads: [VersionRead], closer: DriveOwner?) {
         let ws = item.node.workspaceId
         if isFamilyWorkspace(ws) {
             guard let judge = familyJudge else { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
             let ground = try await judge.replacedGround(in: ws)
-            return try versions.map {
+            return (try versions.map {
                 try areaLedger.versionRead(groupId: ground.groupId, reader: ground.reader, writers: ground.writers, version: $0.toRead(of: item.node),
                                            keyEpoch: item.node.keyEpoch, cache: nil)
-            }
+            }, nil)
         }
         guard let key = nodeKey(of: item) else { throw DriveAPIError.server(500, "Node not opened") }
-        let owner = versions.contains { $0.pastKey != nil } ? try await driveOwner(of: ws) : DriveOwner(userId: "", keys: nil, whole: false)
+        let closer = versions.contains { $0.pastKey != nil } ? try await driveOwner(of: ws) : nil
         // Asked last: somebody removed while the rest was waited for vouches for nothing.
         let signers = try await signers()
-        return versions.map { version in
-            versionRead(version: version.toRead(of: item.node), nodeKey: key, signer: signers.trusted(version.signer), owner: owner)
-        }
+        return (versions.map { version in
+            versionRead(version: version.toRead(of: item.node), nodeKey: key, signer: signers.trusted(version.signer), owner: closer ?? DriveOwner(userId: "", keys: nil, whole: false))
+        }, closer)
     }
 
     /*
@@ -214,11 +221,13 @@ extension Vault {
     }
 
     /*
-     * An earlier version about to be read, asked for as a list on screen had it: nil where it opens so. Where nothing here opens it,
+     * An earlier version about to be read, asked for as a list on screen had it: nil where it opens so, or where this vault doesn't
+     * hold the file yet, which reading it finds. Where nothing here opens it,
      * the file's key or that list may be from before a key change: both are read again, once, and the versions as they are now are
      * returned, checked anew, with it among them. What is said of it is then said of what is read.
      */
     public func renewed(_ item: Opened, _ version: VersionListView) async throws -> ShownVersions? {
+        guard opened[item.ref] != nil else { return nil }
         do {
             _ = try openVersion(item, version: version)
             return nil
@@ -236,8 +245,11 @@ extension Vault {
     private func confirmed(_ shown: ShownVersions) async throws -> ShownVersions {
         if isFamilyWorkspace(shown.item.node.workspaceId) { return shown }
         var shown = shown
-        let read = try await orNil { try await read(shown.versions, of: shown.item) }
-        for at in shown.versions.indices { shown.versions[at].confirmed = read?[at].confirmed ?? (shown.versions[at].pastKey == nil) }
+        let judged = try await orNil { try await judged(shown.versions, of: shown.item) }
+        for at in shown.versions.indices {
+            let ended = shown.versions[at].pastKey != nil
+            shown.versions[at].confirmed = judged?.reads[at].confirmed ?? !ended ? ConfirmedBy(closer: ended ? judged?.closer?.userId : nil, keys: ended ? judged?.closer?.keys?.all ?? [] : []) : nil
+        }
         return shown
     }
 

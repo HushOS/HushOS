@@ -387,7 +387,7 @@ struct VersionsSheet: View {
     @State private var failure: String?
     @State private var restoring: String?
     @State private var deleting: VersionListView?
-    @State private var previewing: VersionListView?
+    @State private var previewing: Preview?
     @State private var sending: VersionListView?
     @State private var shown: Opened
 
@@ -429,7 +429,7 @@ struct VersionsSheet: View {
                         ForEach(earlier) { version in
                             Menu {
                                 Group {
-                                    Button("Preview", systemImage: "eye") { previewing = version }
+                                    Button("Preview", systemImage: "eye") { previewing = Preview(item: shown, version: version) }
                                     // Restoring or deleting one is a change: only where this person may change the file.
                                     if changes { Button("Restore", systemImage: "arrow.uturn.backward") { restore(version) } }
                                     Button("Send a copy", systemImage: "square.and.arrow.up") { sending = version }
@@ -476,14 +476,16 @@ struct VersionsSheet: View {
                 if let deleting { Text("It’s deleted for good.") }
             }
             .sheet(item: $sending) { version in SendCopySheet(item: shown, version: version).environment(store) }
-            .fullScreenCover(item: $previewing) { version in
-                FileViewer(items: [shown], start: shown, version: versions.first { $0.id == version.id } ?? version, versionNote: earlierBanner(version), onRestore: changes ? {
+            .fullScreenCover(item: $previewing) { preview in
+                let version = preview.version
+                FileViewer(items: [preview.item], start: preview.item, version: version, versionNote: earlierBanner(version), onRestore: changes ? {
                     previewing = nil
                     restore(version)
                 } : nil, onRenewed: { now in
                     show(now)
                     Task { await store.judgeFamilyVersions(now.versions, of: now.item) }
                 })
+                .id(preview.record)
                 .environment(store)
             }
             // Again when the current version or the file's keys change, and when whom this person trusts moves; what is listed,
@@ -554,7 +556,19 @@ struct VersionsSheet: View {
         }
     }
 
-    private func show(_ now: ShownVersions) { (versions, sizes, shown, failure) = (now.versions, now.sizes, now.item, nil) }
+    private func show(_ now: ShownVersions) {
+        (versions, sizes, shown, failure) = (now.versions, now.sizes, now.item, nil)
+        // The one on screen with them: as it is now, and read again where its record is another.
+        if let id = previewing?.id, let version = now.versions.first(where: { $0.id == id }) { previewing = Preview(item: now.item, version: version) }
+    }
+
+    /* A version on screen and the file it was listed with, which are judged together. */
+    private struct Preview: Identifiable {
+        let item: Opened
+        let version: VersionListView
+        var id: String { version.id }
+        var record: String { "\(item.node.changeSeq ?? 0) \(version.copyName)" }
+    }
 
     private func load() async {
         do {
@@ -565,8 +579,7 @@ struct VersionsSheet: View {
             show(now)
         } catch {
             if let words = ErrorWords.say(error) { failure = words }
-            // What counted under a key that ended did by whom this person trusted then.
-            if !Task.isCancelled { for at in versions.indices where versions[at].pastKey != nil && versions[at].confirmed == true { versions[at].confirmed = false } }
+            store.heard(error)
         }
         // The next load is already on its way.
         guard !Task.isCancelled else { return }
