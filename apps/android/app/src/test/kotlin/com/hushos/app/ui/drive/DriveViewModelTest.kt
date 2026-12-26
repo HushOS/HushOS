@@ -2099,7 +2099,7 @@ class DriveViewModelTest {
     /*
      * A file renamed elsewhere while an earlier version of it is open: Try again checks it beside the new row, and the copy goes to another app
      * under the name it has. Once the version is deleted, Try again closes it and says so. Fails if the name moves without the copy, if
-     * another record of it is left unread, if one that was deleted while it came down opens, or if the viewer waits for a verdict of its own.
+     * another record of it is left unread, if one that another record or none took the place of while it came down opens, or if the viewer waits for a verdict of its own.
      */
     @Test
     fun anOpenVersionKeepsItsCopysNameAndClosesOnceItIsGone() {
@@ -2133,6 +2133,37 @@ class DriveViewModelTest {
         assertNull(com.hushos.app.ui.sharing.VersionMarks(model.state.value.versions, false, trust, 0, model.state.value.versionsJudged)
             .of(shown.versions.single { !it.current }, first = com.hushos.app.ui.sharing.VersionMark.Checking))
         // Another record by its id is read with its copy, and takes the place of the one that is open.
+        sealedAgain(file)
+        val before = model.state.value.reading!!
+        model.checkReading()
+        eventually("the other record is open") { model.state.value.reading?.marked?.second?.contentKeyEnvelope == server.node(file).versions[1].contentKeyEnvelope }
+        assertTrue(model.state.value.reading!!.let { it.uri != before.uri && it.file.name == "Other.txt" })
+        // And yet another one while that copy comes down: the last one the list has is the one that ends up open.
+        sealedAgain(file)
+        val (asked, held) = java.util.concurrent.CountDownLatch(1) to java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { method, path ->
+            if (method == "GET" && "store/objects" in path) { asked.countDown(); check(held.await(60, java.util.concurrent.TimeUnit.SECONDS)) }
+        }
+        model.checkReading()
+        eventually("its copy is asked for") { asked.count == 0L }
+        sealedAgain(file)
+        val last = server.node(file).versions[1].contentKeyEnvelope
+        model.checkReading()
+        eventually("the list has the last one") { model.state.value.versions?.shown?.versions?.any { it.contentKeyEnvelope == last } == true }
+        held.countDown()
+        eventually("the last one is open") { model.state.value.reading?.marked?.second?.contentKeyEnvelope == last }
+        server.beforeAnswer = null
+        val after = model.state.value.reading!!
+        server.node(file).versions.removeAt(1)
+        model.checkReading()
+        eventually("it closed") { model.state.value.reading == null }
+        // Deleted while its copy came down: it doesn't open.
+        model.read(after.uri, after.file, after.workspace, after.marked)
+        assertNull(model.state.value.reading)
+    }
+
+    /* The first version of `file` sealed and signed once more, as a repair does it: another record by the same id. */
+    private fun sealedAgain(file: String) {
         server.node(file).versions[1].let {
             val at = com.hushos.core.VersionContext(server.workspace, file, it.id, it.objectId)
             val key = server.keyOf(file)
@@ -2140,17 +2171,37 @@ class DriveViewModelTest {
             it.contentKeyEnvelope = com.hushos.core.base64urlEncode(again)
             it.signature = com.hushos.core.base64urlEncode(com.hushos.core.versionSign(server.me.keys.signingSeed, com.hushos.core.VersionStatement(server.workspace, file, it.id, it.objectId, it.suite), again))
         }
-        val before = model.state.value.reading!!
+    }
+
+    /*
+     * An open version is sealed again under a file that by now is called something this app hands to another one (Markdown past its
+     * limit): it closes and says so. Fails if the reader is given it all the same.
+     */
+    @Test
+    fun aVersionTheReaderDoesntTakeByItsNewNameCloses() {
+        servesFiles()
+        val file = server.file(trips, "Long.txt", ByteArray(com.hushos.app.data.editor.MarkdownDocument.LIMIT.toInt() + 1) { 'a'.code.toByte() })
+        server.newVersion(file, "second".toByteArray())
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 2 }
+        val row = model.state.value.folders.getValue(trips).single { it.id == file }
+        val listed = model.viewModelScope.async { model.versions(row) }
+        eventually("the versions are listed") { listed.isCompleted }
+        val fetched = model.viewModelScope.async { model.fetchToOpen(row, listed.getCompleted()!!.versions.single { !it.current }) }
+        eventually("it came down") { fetched.isCompleted }
+        fetched.getCompleted()!!.let { model.read(it.uri, it.file, it.row.node.workspaceId, it.row to it.version!!) }
+        com.hushos.app.data.vault.Vault(RuntimeEnvironment.getApplication(), com.hushos.app.data.drive.DriveApi(com.hushos.app.data.drive.Shared.session(RuntimeEnvironment.getApplication())!!)).let { other ->
+            other.listChildren(server.root); other.listChildren(trips)
+            other.rename(file, "Long.md")
+        }
+        model.refresh(trips)
+        eventually("the new name is here") { model.itemIn(server.workspace, file)?.name == "Long.md" }
+        sealedAgain(file)
+        val sealed = server.node(file).versions[1].contentKeyEnvelope
         model.checkReading()
-        eventually("the other record is open") { model.state.value.reading?.marked?.second?.contentKeyEnvelope == server.node(file).versions[1].contentKeyEnvelope }
-        val after = model.state.value.reading!!
-        assertTrue(after.uri != before.uri && after.file.name == "Other.txt")
-        server.node(file).versions.removeAt(1)
-        model.checkReading()
-        eventually("it closed") { model.state.value.reading == null }
-        // Deleted while its copy came down: it doesn't open.
-        model.read(after.uri, after.file, after.workspace, after.marked)
+        eventually("it closed, or was read") { model.state.value.reading.let { it == null || it.marked?.second?.contentKeyEnvelope == sealed } }
         assertNull(model.state.value.reading)
+        assertEquals("This file changed. Try again.", model.state.value.notice?.text)
     }
 
     /*

@@ -6064,20 +6064,38 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             closeReading()
             notify(shown.missing)
         } else if (place.listed(version) == null && reread?.isActive != true) reread = viewModelScope.launch {
-            val copy = fetchToOpen(shown.item, now) ?: return@launch
-            val with = copy.version ?: return@launch
-            _state.update { if (it.reading?.uri == open.uri) it.copy(reading = Reading(copy.uri, copy.file, copy.row.node.workspaceId, marked = copy.row to with)) else it }
+            val copy = fetchToOpen(shown.item, now)
+            reread = null
+            if (state.value.reading?.uri != open.uri) return@launch
+            val with = copy?.version
+            val latest = state.value.versions?.takeIf { it.of(row) }?.shown
+            if (with == null) {
+                if (latest !== shown) settleReading()
+            } else if (com.hushos.app.ui.readsHere(copy.file, (latest ?: shown).sizes[with.id])) {
+                // Which holds it against the versions as they are by now: they may have yet another record of it, or none.
+                read(copy.uri, copy.file, copy.row.node.workspaceId, copy.row to with)
+            } else {
+                // By its new name it is another app's to show, which nobody asked for now.
+                closeReading()
+                notify("This file changed. Try again.")
+            }
         }
     }
 
     /* The versions list closed. */
     fun closeVersions() = _state.update { it.copy(versions = null, versionsJudged = null) }
 
-    /* Judged once for the list and the viewer, whichever asks. */
+    private class Judging(val shown: com.hushos.app.data.vault.ShownVersions, val trust: com.hushos.app.data.trust.TrustState, val moves: Long, val job: kotlinx.coroutines.Job)
+    private var judging: Judging? = null
+
+    /* Judged once for the list and the viewer, whichever asks, and while it is still being done too: whoever leaves doesn't end it for the other. */
     suspend fun judgeVersions(shown: com.hushos.app.data.vault.ShownVersions, trust: com.hushos.app.data.trust.TrustState, moves: Long) {
         if (state.value.versionsJudged?.let { it.shown === shown && it.trust === trust && it.moves == moves } == true) return
-        val judged = com.hushos.app.ui.sharing.VersionMarks.Judged(shown, trust, moves, versionMarks(shown.item, shown.versions))
-        _state.update { if (it.versions?.shown === shown) it.copy(versionsJudged = judged) else it }
+        val now = judging?.takeIf { it.shown === shown && it.trust === trust && it.moves == moves && it.job.isActive } ?: Judging(shown, trust, moves, viewModelScope.launch {
+            val judged = com.hushos.app.ui.sharing.VersionMarks.Judged(shown, trust, moves, versionMarks(shown.item, shown.versions))
+            _state.update { if (it.versions?.shown === shown) it.copy(versionsJudged = judged) else it }
+        }).also { judging = it }
+        now.job.join()
     }
 
     /* What each of them carries, by id: none for a version nothing is wrong with, or while whom to trust loads. */

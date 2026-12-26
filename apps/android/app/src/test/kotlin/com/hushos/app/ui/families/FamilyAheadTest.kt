@@ -6,9 +6,13 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.families.FamilyState
+import com.hushos.app.data.trust.TrustState
 import com.hushos.app.data.vault.Opened
+import com.hushos.app.data.vault.ShownVersions
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.VersionsOnScreen
 import com.hushos.app.ui.drive.DriveState
+import com.hushos.app.ui.sharing.VersionMarks
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
@@ -78,5 +82,32 @@ class FamilyAheadTest {
         assertEquals(FamilyState.Wiped, model.states[family.groupId])
         assertEquals(emptyMap<String, List<DriveState.Ahead>>(), host.state.value.ahead)
         assertFalse("an answer after the clear isn't drawn", model.drawsAnswer(family.rootId, made))
+    }
+
+    /*
+     * What the versions of a file were found to carry goes with that file's family. Fails if the family's stays in the state, or if a
+     * file of this account's own loses its warning because some family was cleared.
+     */
+    @Test
+    fun aClearedFamilyTakesOnlyItsOwnFilesVersionMarks() {
+        val vault = RuntimeEnvironment.getApplication().let { Vault(it, DriveApi(Shared.session(it)!!)) }
+        val own = server.file(server.root, "own.txt", "own".toByteArray()).let { id -> vault.listChildren(server.root).single { it.id == id } }
+        fun after(item: (Vault) -> Opened): DriveState {
+            val host = Host(vault)
+            val model = FamiliesModel(host)
+            family.notMember = false
+            runBlocking { model.refreshFamilies() }
+            val shown = ShownVersions(item(vault), emptyList(), emptyMap())
+            host.state.update {
+                it.copy(versions = VersionsOnScreen(shown.item.node.workspaceId, shown.item.id).asked(1).answered(1, shown),
+                    versionsJudged = VersionMarks.Judged(shown, TrustState.Loading, 0, emptyMap()))
+            }
+            family.notMember = true
+            runBlocking { model.refreshFamily(family.summary) }
+            assertEquals(FamilyState.Wiped, model.states[family.groupId])
+            return host.state.value
+        }
+        assertEquals(listOf(true, true), after { own }.let { listOf(it.versions != null, it.versionsJudged != null) })
+        assertEquals(listOf(false, false), after { it.listChildren(family.rootId, family.workspaceId).first() }.let { listOf(it.versions != null, it.versionsJudged != null) })
     }
 }
