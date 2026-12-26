@@ -1164,6 +1164,7 @@ extension OnFakeDrive {
             }
         }
         // The library has them as they were read last.
+        try list.mirror.photosFollow(era: "", gate: list.gate)
         let same = Dictionary(uniqueKeysWithValues: ["1", "2", "3"].flatMap { [(PhotoRef(id: $0), "1"), (PhotoRef(id: $0, role: PhotoRef.video), "1")] })
         let all = ["1", "2", "3"].map { photo($0) }
         for one in all { try sent(one.photo.id) }
