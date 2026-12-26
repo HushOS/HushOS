@@ -1,0 +1,27 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoBackup.kt
+  s_25269ec13bd90c::t_58b33b62524160 179-180,184-186
+apps/ios/App/AppModel.swift
+  s_25269ec13bd90c::t_6b6333f257598c 157-159,400-401
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Keychain.swift
+  s_25269ec13bd90c::t_8b08d2499866a1 139-140
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoCarrier.swift
+  s_25269ec13bd90c::t_db5a7875d3691b 104,151-152
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/PhotoCarrierTests.swift
+  s_25269ec13bd90c::t_47cdce226b7bef 356,365
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f4724b9b63a5119b0760833363fbcb029f0130ef",
+  "prompts": {},
+  "sessions": {
+    "s_25269ec13bd90c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b054-31d7-7532-b382-ff4b9f8e4103",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
