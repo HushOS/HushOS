@@ -1,0 +1,21 @@
+apps/android/app/src/main/kotlin/com/hushos/app/files/HushOSDocumentsProvider.kt
+  s_4677cab5ae2f49::t_9e236dbf22f953 171-175,360-362,441
+apps/android/app/src/test/kotlin/com/hushos/app/files/FilesBesideTheAppTest.kt
+  s_4677cab5ae2f49::t_6c42389cecda7d 170-184
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "36d606f7f71369c57c225a88127737eef53b7cbd",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
