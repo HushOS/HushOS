@@ -1,0 +1,49 @@
+.github/workflows/fuzz.yml
+  s_4677cab5ae2f49::t_6be8ab144f152e 204
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/Turns.swift
+  s_4677cab5ae2f49::t_6c04ffdaccbcc4 14,20-21
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SealedChunk.swift
+  s_4677cab5ae2f49::t_b0a886903ce0e7 43,46-49,66-67,83-86
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/LargeDownloadTests.swift
+  s_4677cab5ae2f49::t_3394c967d07106 178-185,187-189
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SealedChunkTests.swift
+  s_4677cab5ae2f49::t_b63a7f75ee11aa 187-203
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_442eaf6965004b 612
+crates/hushos-core/fuzz/Cargo.lock
+  s_4677cab5ae2f49::t_eb5c295b2a4413 743
+crates/hushos-core/fuzz/Cargo.toml
+  s_4677cab5ae2f49::t_3466e90a3d3f03 164-170
+crates/hushos-core/fuzz/fuzz_targets/chunk.rs
+  s_4677cab5ae2f49::t_44a20d8ffb00c6 1-3
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_ac4ea9a08e08d9 43,73,1682-1733
+crates/hushos-core/src/drive/chunk_opening.rs
+  s_4677cab5ae2f49::t_7b939b4626b80a 43-45,49-55,70-71,75,96,102,121,136,142,159-160,162,204,220,285-290,325,334-343
+packages/crypto/fuzz/arbitraries.ts
+  s_4677cab5ae2f49::t_7054117e76daae 430
+packages/crypto/fuzz/jazzer.ts
+  s_4677cab5ae2f49::t_6cd11107a9aca2 40
+packages/crypto/fuzz/run.ts
+  s_4677cab5ae2f49::t_02ea1e836978ae 120-121
+packages/crypto/fuzz/seeds.ts
+  s_4677cab5ae2f49::t_135397f9193c36 924-934
+packages/crypto/fuzz/verdicts.ts
+  s_4677cab5ae2f49::t_9e74dab0474024 73,213,2214-2215,2290-2325
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e5da89c952211038820896bad1032287847e5b1f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
