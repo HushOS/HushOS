@@ -1,0 +1,31 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_6d2ca79e9688f0::t_921edb8e96408f 575-576
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_6d2ca79e9688f0::t_c79a91f496f14f 1325-1326
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/PastKeysTest.kt
+  s_6d2ca79e9688f0::t_3d1b885af1b22c 202-203,229,250-257
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Versions.swift
+  s_6d2ca79e9688f0::t_b120c016642182 41-42
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/AttributesTests.swift
+  s_6d2ca79e9688f0::t_8cac1eabc28453 121-122
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/PastKeysTests.swift
+  s_6d2ca79e9688f0::t_e92364c5b2ff03 138-140,163,189-195
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/RotationTests.swift
+  s_6d2ca79e9688f0::t_4c6db6231a7b82 1096-1097
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d9b84791f1e7bcd11193cd64d0ecb274bbba2770",
+  "prompts": {},
+  "sessions": {
+    "s_6d2ca79e9688f0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a400d9ad64d5966b3",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
