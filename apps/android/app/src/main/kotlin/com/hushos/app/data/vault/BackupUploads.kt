@@ -70,7 +70,7 @@ import org.json.JSONObject
 /*
  * One photo to send. `fingerprint`: what the caller found its bytes to be. With others it isn't sent (`BackupStop.AGAIN`).
  * `large`: it is sent by `holdLarge` and `sendLarge`, which compare every part, so it isn't read whole as it is begun.
- * `source`: of the library it comes from (`PhotoLibrary.source`).
+ * `source`: of the library it comes from (`PhotoLibrary.picking`).
  */
 internal class BackupFile(val plain: Plain, val name: String, val mime: String?, val thumbnail: ByteArray? = null, val fingerprint: String? = null, val large: Boolean = false, val source: String? = null)
 

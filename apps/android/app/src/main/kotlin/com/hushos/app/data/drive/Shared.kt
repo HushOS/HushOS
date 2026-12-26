@@ -175,7 +175,7 @@ object Shared {
     /* Null turns it off. False when it wasn't written, or the account left meanwhile. */
     fun writePhotoBackup(context: Context, userId: String, choice: com.hushos.app.data.photos.BackupChoice?): Boolean = com.hushos.app.data.account.SessionGuard.storing {
         if (!readAccount(context, SESSION)?.optString("userId").equals(userId, ignoreCase = true)) return@storing false
-        runCatching { prefs(context).edit().putString(PHOTO_BACKUP, choice?.record()?.put("userId", userId)?.toString()).commit() }.getOrDefault(false)
+        runCatching { prefs(context).edit().putString(PHOTO_BACKUP, choice?.after(photoBackup(context, userId))?.record()?.put("userId", userId)?.toString()).commit() }.getOrDefault(false)
     }
 
     /* What this phone keeps of photo backup outside the mirror. */

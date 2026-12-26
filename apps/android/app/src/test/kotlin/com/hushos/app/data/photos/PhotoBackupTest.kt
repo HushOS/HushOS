@@ -27,7 +27,9 @@ import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.freshMirror
+import com.hushos.app.data.jobVault
 import com.hushos.app.data.transfers.JobStopped
+import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.vault.BackupSaved
 import com.hushos.app.data.vault.BackupSent
@@ -177,6 +179,148 @@ class PhotoBackupTest {
         assertFalse(PhotoList.anyWaiting(app))
     }
 
+    /*
+     * The folder is taken off the list, or backup turned off, as the last byte goes up and as the server is asked who may see the
+     * photo. Fails if the photo becomes a file all the same.
+     */
+    @Test
+    fun aFolderTakenOffAtTheLastByteMakesNoFile() {
+        val other = BackupChoice(listOf(DocumentsContract.buildTreeDocumentUri("photos.test", OTHER)), true)
+        storage.entries[OTHER] = PickedFolderTest.Storage.Entry(null, Document.MIME_TYPE_DIR, "", null, 1)
+        for ((n, change) in listOf(null, other).withIndex()) {
+            choose(true)
+            take("photo $n", n + 1L)
+            onPut = { assertTrue(Shared.writePhotoBackup(app, server.userId, change)) }
+            assertThrows(JobStopped::class.java) { pass() }
+            onPut = {}
+            pass()
+            assertEquals(emptySet<String>() to emptySet<String>(), there() to server.uploadsHeld)
+            storage.entries.keys.removeAll { it.endsWith(".jpg") }
+        }
+        // And the job comes again, for the folders that are left.
+        choose(true)
+        take("again", 9)
+        onPut = { assertTrue(Shared.writePhotoBackup(app, server.userId, other)) }
+        assertEquals(ListenableWorker.Result.retry(), runBlocking { job().doWork() })
+    }
+
+    /* Backup is turned on again while a clean-up of what was left still opens the drive. Fails if it lets go of the new run's photos. */
+    @Test
+    fun aCleanUpThatComesLateTakesNothing() {
+        val list = PhotoList(app, vault.mirror, server.userId)
+        assertTrue(Shared.writePhotoBackup(app, server.userId, null))
+        assertEquals(PhotoBackup.Outcome.RETRY, pass(vaultFor = {
+            choose(true)
+            list.wait(BackupSent("new", server.workspace, camera, Copy("n", "v"), listOf("etag"), null, "sealed", source = "picked"))
+            Vault(app, vault.api)
+        }))
+        assertFalse(list.waiting().single().left)
+        list.waited("new")
+    }
+
+    /*
+     * A photo waits to be finished, its folder is taken off the list and the photo deleted on the phone, and then the folder is
+     * picked again. Fails if the photo becomes a file all the same.
+     */
+    @Test
+    fun aFolderPickedAgainBeginsAnew() {
+        val routes = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body -> if (path.last() == "complete-batch") 503 to JSONObject().put("message", "Down.") else routes(method, path, query, body) }
+        take("one", 1)
+        pass()
+        assertEquals(1, server.uploadsHeld.size)
+        server.extraRoutes = routes
+        assertTrue(Shared.writePhotoBackup(app, server.userId, null))
+        storage.entries.remove("$FOLDER/one.jpg")
+        choose(true)
+        take("two", 2)
+        pass()
+        assertEquals(setOf("two.jpg") to emptySet<String>(), there() to server.uploadsHeld)
+        // Mobile data changed, and it is the same choice still: nothing on its way is lost by that.
+        val before = Shared.photoBackup(app, server.userId)!!
+        choose(false)
+        assertTrue(Shared.photoBackup(app, server.userId)!!.keeps(before))
+    }
+
+    /*
+     * Another pass sent a photo of a folder this one never knew of, which was taken off the list since, and it is this one's turn
+     * now. Fails if the photo becomes a file.
+     */
+    @Test
+    fun aPassFinishesNothingOfAFolderThatIsOff() {
+        take("one", 1)
+        val list = PhotoList(app, vault.mirror, server.userId)
+        var looks = 0
+        server.beforeAnswer = { method, path ->
+            if (method == "GET" && path.endsWith("documents/backup") && looks++ == 0) list.wait(BackupSent("b", server.workspace, camera, Copy("n", "v"), listOf("etag"), null, "sealed", source = "b"))
+        }
+        val asked = ArrayList<String>()
+        val routes = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body ->
+            if (path.last() == "complete-batch") asked += body.toString()
+            if (path.last() == "abort") 200 to JSONObject().put("aborted", true) else routes(method, path, query, body)
+        }
+        pass()
+        server.beforeAnswer = null
+        assertTrue(looks > 0)
+        assertTrue("$asked", asked.size == 1 && "\"b\"" !in asked.single())
+        assertEquals(setOf("one.jpg") to emptyList<BackupSent>(), there() to list.waiting())
+    }
+
+    /* The server is silent as fifty photos are let go of. Fails if each waits for an answer of its own, or if one is forgotten. */
+    @Test
+    fun aSilentServerIsAskedOnce() {
+        val list = PhotoList(app, vault.mirror, server.userId)
+        val routes = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body -> if (path.last() == "abort") 503 to JSONObject().put("message", "Down.") else routes(method, path, query, body) }
+        for (n in 1..5) list.wait(BackupSent("b$n", server.workspace, camera, Copy("n", "v"), listOf("etag"), null, "sealed", source = "b"))
+        pass()
+        assertEquals(1, server.requests.filter { it.endsWith("/abort") }.distinct().size)
+        assertEquals(emptyList<BackupSent>(), list.waiting())
+        val asked = ArrayList<String>()
+        Reservations.settleAll(app) { upload, _ -> asked += upload; Reservations.Abort.RELEASED }
+        assertEquals((1..5).map { "b$it" }, asked.sorted())
+    }
+
+    /* A photo is taken while a pass goes on. Fails if it waits for the next pass, an hour later. */
+    @Test
+    fun aPhotoTakenMeanwhileGoesToo() {
+        for (n in 1L..60L) take("photo $n", n)
+        PhotoBackup.betweenLooks = 0
+        try {
+            onPut = {
+                onPut = {}
+                take("new", 99)
+                storage.entries[FOLDER] = PickedFolderTest.Storage.Entry(null, Document.MIME_TYPE_DIR, "", null, 2)
+            }
+            pass()
+        } finally { PhotoBackup.betweenLooks = 10_000_000_000L }
+        assertTrue("new.jpg" in there())
+        assertEquals(61, puts)
+    }
+
+    /* Fails if a job of a session that is over asks the server anything for the one signed in now. */
+    @Test
+    fun aVaultIsOnlyForItsOwnSession() {
+        val asked = server.requests.size
+        assertNull(jobVault(app, false) { false })
+        assertNull(jobVault(app, true) { false })
+        assertEquals(asked, server.requests.size)
+    }
+
+    /* What is left of a folder that is picked no more, and the only place in HushOS is gone. Fails if the server keeps its room because no run begins. */
+    @Test
+    fun whatIsLeftGoesWithoutARun() {
+        val family = "44444444-0000-4000-8000-000000000001"
+        val routes = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body -> if (path.last() == "abort") 200 to JSONObject().put("aborted", true) else routes(method, path, query, body) }
+        assertEquals(BackupSaved.Saved, vault.backup.choose("Phone") { listOf(BackupPlace(family, camera)) })
+        val list = PhotoList(app, vault.mirror, server.userId).apply { keepFamily(family, "group") }
+        list.wait(BackupSent("one", family, camera, Copy("n", "v"), listOf("etag"), null, "sealed", source = "off"))
+        assertEquals(PhotoBackup.Outcome.DONE, pass(vaultFor = { if (it) throw FamilyFailure.notInFamily else Vault(app, vault.api) }))
+        assertEquals(emptyList<BackupSent>(), list.waiting())
+    }
+
     /* The phone leaves its network halfway. Fails if a family's folder is still opened then, which reads the whole family over whatever is left. */
     @Test
     fun aFamilyIsNotOpenedWhereNothingMayGo() {
@@ -198,6 +342,20 @@ class PhotoBackupTest {
         Shared.writeSession(app, Shared.session(app)!!.copy(token = "another"))
         PhotoBackup.once(app, asked = false)
         assertEquals(2, jobs().size)
+        WorkManager.getInstance(app).cancelAllWork()
+
+        // Nor is its hourly look taken for the new one's, nor do they cancel each other's.
+        val before = job()
+        PhotoBackup.follow(app)
+        Shared.writeSession(app, Shared.session(app)!!.copy(token = "a third"))
+        PhotoBackup.follow(app)
+        assertEquals(2, jobs().size)
+        assertTrue(Shared.writePhotoBackup(app, server.userId, null))
+        PhotoBackup.follow(app)
+        assertEquals(1, jobs().size)
+        // The old one ends itself the next time it comes.
+        assertEquals(ListenableWorker.Result.success(), runBlocking { before.doWork() })
+        assertEquals(emptyList<WorkInfo>(), jobs())
     }
 
     /*

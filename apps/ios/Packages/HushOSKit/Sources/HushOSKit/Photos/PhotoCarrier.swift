@@ -50,10 +50,14 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     private var rows: [String: Row] = [:]
     /* The tasks this process gave iOS and hasn't heard the end of: one that ended is no longer among iOS's own a moment before. */
     private var given: Set<String> = []
-    /* Asked for new addresses right now. */
-    private var asking: Set<String> = []
+    /* The turns asked for new addresses right now. */
+    private var asking: Set<UUID> = []
+    /* The person's word on mobile data, once it was said to this process (`use`). */
+    private var mayUseMobileData: Bool?
+    /* Each after the one before, and beside what iOS says: nothing that was sent waits until the server has answered. */
+    private var renewals: Task<Void, Never>?
     /* Nobody answered the question for theirs: asked again when the app asks what became of them (`carried`), and not at once each time. */
-    private var unanswered: [String: (times: Int, until: Date)] = [:]
+    private var unanswered: [UUID: (times: Int, until: Date)] = [:]
     /* A test's own clock. */
     var now: () -> Date = Date.init
     private let wake: Wake
@@ -68,7 +72,8 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         while let from = parts.first(where: { fresh[$0] == nil }) {
             let more: PartUrls
             do { more = try await api.partUrls(uploadId: id, workspaceId: space, from: from, count: 64, certain: true) } catch DriveAPIError.notFound { throw UploadOver() }
-            guard more.parts.contains(where: { $0.partNumber == from }) else { throw UploadOver() }
+            // That the upload is over only the server can say, and in so many words.
+            guard more.parts.contains(where: { $0.partNumber == from }) else { throw URLError(.badServerResponse) }
             for one in more.parts { fresh[one.partNumber] = one.url }
         }
         return fresh
@@ -96,7 +101,11 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
      */
     private func read() -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).filter { id in
-            if rows[id] == nil { rows[id] = try? JSONDecoder().decode(Row.self, from: Data(contentsOf: Self.list(directory(for: id)))) }
+            if rows[id] == nil {
+                rows[id] = try? JSONDecoder().decode(Row.self, from: Data(contentsOf: Self.list(directory(for: id))))
+                // Taken back before this could be read.
+                if mayUseMobileData == false, rows[id]?.mobileData == true { allow(id, false) }
+            }
             return rows[id] == nil
         }
     }
@@ -108,7 +117,8 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         try lock.withLock {
             // In one step with taking it: a session that ended isn't in use any more, and then `end` comes. It is refused, or let go of.
             guard signedIn() == tag else { throw SessionOver() }
-            let row = Row(session: tag, space: space, mobileData: mobileData, turn: UUID(), urls: urls)
+            // Taken back while this was on its way here, it counts too.
+            let row = Row(session: tag, space: space, mobileData: mobileData && mayUseMobileData != false, turn: UUID(), urls: urls)
             try write(row, uploadId)
             rows[uploadId] = row
         }
@@ -129,8 +139,7 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
 
     public func forget(_ uploadId: String) async {
         lock.withLock {
-            _ = rows.removeValue(forKey: uploadId)
-            unanswered[uploadId] = nil
+            if let row = rows.removeValue(forKey: uploadId) { unanswered[row.turn] = nil }
             // Or `read` takes it up again while its tasks are stopped.
             try? FileManager.default.removeItem(at: Self.list(directory(for: uploadId)))
         }
@@ -142,38 +151,51 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     /* The person's setting, for everything it has: what may no longer go over mobile data stops at once, and goes on over Wi-Fi. */
     public func use(mobileData: Bool) async {
         let changed = lock.withLock {
+            mayUseMobileData = mobileData
             let changed = rows.filter { $0.value.mobileData != mobileData }.map(\.key)
-            for id in changed where !change(id, { ($0.mobileData, $0.turn) = (mobileData, UUID()) }) && !mobileData {
-                // The next start would read that it may: it goes from its beginning instead.
-                rows[id]?.lost = true
-                try? FileManager.default.removeItem(at: Self.list(directory(for: id)))
-            }
+            for id in changed { allow(id, mobileData) }
             return changed
         }
-        await cancelOld()
+        await stopOthers()
         for id in changed { await send(id) }
+    }
+
+    /* With the lock held. */
+    private func allow(_ id: String, _ mobileData: Bool) {
+        if !change(id, { ($0.mobileData, $0.turn) = (mobileData, UUID()) }), !mobileData {
+            // The next start would read that it may: it goes from its beginning instead.
+            rows[id]?.lost = true
+            try? FileManager.default.removeItem(at: Self.list(directory(for: id)))
+        }
     }
 
     /* A sign-out, or another account signed in: everything goes, also what was sealed and never given. */
     public func end() async {
         lock.withLock { _ = read() }
         await letGo { _ in true }
-        lock.withLock { for id in read() { try? FileManager.default.removeItem(at: directory(for: id)) } }
+        lock.withLock {
+            for id in read() { try? FileManager.default.removeItem(at: directory(for: id)) }
+            // That was this account's word.
+            mayUseMobileData = nil
+        }
         // Also those whose files another account's sign-in took already (`AccountStore.claim`): nobody knows of them any more.
         await cancel { _ in true }
     }
 
     /*
-     * The session was refused, and until the server says otherwise nothing goes out under it. What is there of each upload is kept,
-     * and it goes on from there (`carried`).
+     * Stops what iOS has and may not send, or needn't: under a session that was refused or replaced, of an earlier turn, or of an
+     * upload that is lost or nobody knows of any more. What is there of each is kept, and goes on once its session is good again
+     * (`carried`).
      */
-    public func pause() async { await cancel { _ in signedIn() == nil } }
+    public func stopOthers() async {
+        let now = signedIn()
+        await cancel { name in lock.withLock { rows[name.upload].map { $0.lost || $0.turn != name.turn || $0.session != now } ?? true } }
+    }
 
     /* What another session left, whose sign-out this process didn't see. */
     private func endOthers() async {
-        guard let now = signedIn() else { return await pause() }
-        await letGo { $0.session != now }
-        await cancelOld()
+        if let now = signedIn() { await letGo { $0.session != now } }
+        await stopOthers()
     }
     private func letGo(where goes: (Row) -> Bool) async {
         for id in lock.withLock({ rows.filter { goes($0.value) }.map(\.key) }) { await forget(id) }
@@ -208,10 +230,6 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     private func cancel(_ which: (Name) -> Bool) async {
         for task in await session.allTasks { if let name = Name(task.taskDescription), which(name) { task.cancel() } }
     }
-    /* The tasks of a turn that is over. */
-    private func cancelOld() async {
-        await cancel { name in lock.withLock { rows[name.upload]?.turn != name.turn } }
-    }
 
     /* A test's own: this process never knew of any. */
     func forgetRows() { lock.withLock { (rows, given) = ([:], []) } }
@@ -225,15 +243,15 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     /* Gives iOS every part of it that is neither there nor on its way. */
     private func send(_ id: String, _ known: Set<String>? = nil, after delay: TimeInterval = 0) async {
         let running = if let known { known } else { await running() }
-        let ask = lock.withLock { () -> (Row, [Int])? in
+        lock.withLock {
             // Of a session that isn't the one in use now, nothing goes out: it waits, or `endOthers` lets go of it.
-            guard let row = rows[id], !row.lost, row.session == signedIn() else { return nil }
+            guard let row = rows[id], !row.lost, row.session == signedIn() else { return }
             for part in row.missing where !row.expired.contains(part) {
                 let name = Name(id, row.turn, part).text, file = directory(for: id).appendingPathComponent("part-\(part)")
                 if running.contains(name) || given.contains(name) { continue }
                 guard let url = row.urls[part].flatMap(URL.init(string:)), FileManager.default.fileExists(atPath: file.path) else {
                     change(id) { $0.lost = true }
-                    return nil
+                    return
                 }
                 var request = URLRequest(url: url)
                 request.httpMethod = "PUT"
@@ -244,34 +262,46 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
                 if delay > 0 { task.earliestBeginDate = Date().addingTimeInterval(delay) }
                 task.resume()
             }
-            guard !row.expired.isEmpty, unanswered[id].map({ now() >= $0.until }) ?? true, asking.insert(id).inserted else { return nil }
-            return (row, row.expired.sorted())
+            guard !row.expired.isEmpty, unanswered[row.turn].map({ now() >= $0.until }) ?? true, asking.insert(row.turn).inserted else { return }
+            renewals = Task { [renewals] in
+                await renewals?.value
+                await renew(id, row, row.expired.sorted())
+            }
         }
-        if let ask { await renew(id, ask.0, ask.1) }
+        if lock.withLock({ rows[id]?.lost == true }) { await stopOthers() }
     }
 
     private func renew(_ id: String, _ its: Row, _ parts: [Int]) async {
+        // Let go of, or given anew, while the ones before it were asked about: the question alone would hold its room at the server.
+        guard lock.withLock({ if rows[id]?.turn == its.turn { return true } else { asking.remove(its.turn); return false } }) else { return }
         var fresh: [Int: String]?, gone = false
         // Without an answer they wait: for the next time the app is awake, and asks what became of them.
         do { fresh = try await addresses(id, its.space, parts, its.session) } catch is UploadOver { gone = true } catch {}
-        lock.withLock {
-            asking.remove(id)
+        let mine = lock.withLock {
+            // Let go of meanwhile, or given anew: the answer isn't about those parts.
+            guard rows[id]?.turn == its.turn else { return false }
             if fresh == nil {
-                let times = (unanswered[id]?.times ?? 0) + 1
-                unanswered[id] = (times, now().addingTimeInterval(min(900, 15 * pow(2, Double(times - 1)))))
-            } else { unanswered[id] = nil }
+                let times = (unanswered[its.turn]?.times ?? 0) + 1
+                unanswered[its.turn] = (times, now().addingTimeInterval(min(900, 15 * pow(2, Double(times - 1)))))
+            } else { unanswered[its.turn] = nil }
             change(id) { row in
                 if gone { row.lost = true }
                 for part in parts { if let url = fresh?[part], row.expired.remove(part) != nil { row.urls[part] = url } }
             }
+            return true
         }
-        if fresh != nil { await send(id) }
+        // The answer may have been that the session is no good, and the parts of others are on their way.
+        if gone || signedIn() != its.session { await stopOthers() }
+        if mine, fresh != nil { await send(id) }
+        // Only now, with iOS in charge of them again, may it hear that the app is through (`allHeard`).
+        lock.withLock { _ = asking.remove(its.turn) }
     }
 
     func finished(_ description: String?, from url: String?, status: Int, etag: String?, error: (any Error)?) async {
         guard let name = Name(description) else { return }
         // The app may be awake for this alone, and hear of it here first.
-        if signedIn() == nil { await pause() }
+        let its = lock.withLock { rows[name.upload]?.session }
+        if its == nil || its != signedIn() { await stopOthers() }
         // One pause for every upload would hold up those whose parts do land.
         let next = lock.withLock { () -> TimeInterval? in
             given.remove(name.text)
@@ -303,7 +333,12 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         if let next { await send(name.upload, after: next) }
     }
 
+    /* How long iOS is kept waiting for new addresses: it gives the app about half a minute. */
+    var patience: TimeInterval = 10
+
     func allHeard() async {
+        let end = Date().addingTimeInterval(patience)
+        while lock.withLock({ !asking.isEmpty }), Date() < end { try? await Task.sleep(for: .milliseconds(50)) }
         await whenHeard?()
         wake.take()?()
     }

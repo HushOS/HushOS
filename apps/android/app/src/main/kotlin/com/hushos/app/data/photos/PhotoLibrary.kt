@@ -21,6 +21,8 @@ interface PhotoLibrary {
     val era: String
     /* Which of the libraries with that `era` it is: the person may have picked several folders. No name of anything. */
     val source: String
+    /* The same, for as long as the person hasn't taken it off the list: picked again it is another, and nothing on its way from before becomes a file. */
+    val picking: String get() = source
     /* Every change moves the mark. Not in a picked folder, whose size and date an edit can keep. */
     val exact: Boolean
 

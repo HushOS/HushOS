@@ -2,6 +2,18 @@ import Foundation
 import Testing
 @testable import HushOSKit
 
+/* What a test and the carrier's own tasks both read and write. */
+private final class Kept<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var its: Value
+    init(_ value: Value) { its = value }
+    var value: Value {
+        get { lock.withLock { its } }
+        set { lock.withLock { its = newValue } }
+    }
+    func change(_ how: (inout Value) -> Void) { lock.withLock { how(&its) } }
+}
+
 /* The store parts are sent to: each test its own, by the host of its addresses. */
 private final class Store: @unchecked Sendable {
     let host = UUID().uuidString.lowercased() + ".test"
@@ -14,10 +26,16 @@ private final class Store: @unchecked Sendable {
     var stopped: Int { lock.withLock { cut } }
     fileprivate func stop() { lock.withLock { cut += 1 } }
     /* What it answers to an address; nil: it is held until `release`, or for good. */
-    var answers: (URL) -> Int? = { _ in 200 }
-    var who: String? = "me"
+    var answers: (URL) -> Int? { get { says.value } set { says.value = newValue } }
+    private let says = Kept<(URL) -> Int?> { _ in 200 }
+    var who: String? { get { session.value } set { session.value = newValue } }
+    private let session = Kept<String?>("me")
     /* What the server says to a question for new addresses. */
-    var renews: ([Int]) throws -> [Int: String]? = { _ in nil }
+    var renews: ([Int]) throws -> [Int: String]? { get { server.value } set { server.value = newValue } }
+    private let server = Kept<([Int]) throws -> [Int: String]?> { _ in nil }
+    /* It takes its time over them for as long as this is true. */
+    var slow: Bool { get { waits.value } set { waits.value = newValue } }
+    private let waits = Kept(false)
 
     static let all = Mutexed()
     final class Mutexed: @unchecked Sendable {
@@ -52,6 +70,7 @@ private final class Store: @unchecked Sendable {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [Wire.self]
         return PhotoCarrier(root: root, configuration: configuration, signedIn: { [unowned self] in who }, wake: wake) { [unowned self] _, _, parts, _ in
+            while slow { try await Task.sleep(for: .milliseconds(10)) }
             guard let fresh = try renews(parts) else { throw URLError(.notConnectedToInternet) }
             return fresh
         }
@@ -70,12 +89,16 @@ private final class Wire: URLProtocol, @unchecked Sendable {
     private var stopped = false
     override func startLoading() {
         guard let store = Store.all[request.url!.host()!] else { return }
-        store.take(request) { [self] status in
-            // From here on it is answered, and what stops it is its end.
-            if lock.withLock({ defer { stopped = true }; return stopped }) { return }
-            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["ETag": "etag \(request.url!.lastPathComponent)"])!, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocolDidFinishLoading(self)
+        // Also from the test: answered on the loading thread, as the system's own loads are.
+        store.take(request) { [self, thread = Thread.current] status in
+            perform(#selector(answer(_:)), on: thread, with: NSNumber(value: status), waitUntilDone: false, modes: [RunLoop.Mode.common.rawValue])
         }
+    }
+    @objc private func answer(_ status: NSNumber) {
+        // From here on it is answered, and what stops it is its end.
+        if lock.withLock({ defer { stopped = true }; return stopped }) { return }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status.intValue, httpVersion: nil, headerFields: ["ETag": "etag \(request.url!.lastPathComponent)"])!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {
         if lock.withLock({ defer { stopped = true }; return !stopped }) { Store.all[request.url!.host()!]?.stop() }
@@ -126,10 +149,10 @@ private final class Wire: URLProtocol, @unchecked Sendable {
      */
     @Test(arguments: ["fresh", "no answer", "gone"]) func anAddressThatRanOutIsAskedForAnew(answer: String) async throws {
         let store = Store(), carrier = store.carrier()
-        nonisolated(unsafe) var questions: [[Int]] = []
+        let questions = Kept<[[Int]]>([])
         store.answers = { $0.path.contains("new") ? 200 : 403 }
         store.renews = { parts in
-            questions.append(parts)
+            questions.change { $0.append(parts) }
             if answer == "gone" { throw UploadOver() }
             return answer == "fresh" ? Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0, "new/")) }) : nil
         }
@@ -139,24 +162,24 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         case "fresh": try await until("sent") { if case .sent(let etags) = await carrier.carried()["a"] { etags.count == 40 } else { false } }
         case "gone": try await until("lost") { await carrier.carried()["a"] == .lost }
         default:
-            try await until("asked") { !questions.isEmpty && store.requests.count == 40 }
+            try await until("asked") { !questions.value.isEmpty && store.requests.count == 40 }
             try await Task.sleep(for: .milliseconds(200))
-            #expect(questions.count == 1, "each part that failed asks again")
+            #expect(questions.value.count == 1, "each part that failed asks again")
             // The app asks what became of them every few seconds. The server isn't asked each time, and less often the longer it is away.
-            nonisolated(unsafe) var later: TimeInterval = 0
-            carrier.now = { Date().addingTimeInterval(later) }
+            let later = Kept<TimeInterval>(0)
+            carrier.now = { Date().addingTimeInterval(later.value) }
             for (seconds, asked) in [(0, 1), (20, 2), (35, 2), (60, 3), (3600, 4)] {
-                later = TimeInterval(seconds)
+                later.value = TimeInterval(seconds)
                 for _ in 0 ..< 5 {
                     #expect(await carrier.carried()["a"] == .going)
                     try await Task.sleep(for: .milliseconds(10))
                 }
-                #expect(questions.count == asked, "after \(seconds) seconds")
+                #expect(questions.value.count == asked, "after \(seconds) seconds")
             }
         }
         // One question for all of them.
-        #expect(questions.first == Array(1 ... 40))
-        if answer != "no answer" { #expect(questions.count == 1) }
+        #expect(questions.value.first == Array(1 ... 40))
+        if answer != "no answer" { #expect(questions.value.count == 1) }
     }
 
     /* An address that never works. Fails if it is asked for anew without end. */
@@ -228,25 +251,25 @@ private final class Wire: URLProtocol, @unchecked Sendable {
      */
     @Test func aSuspendedSessionSendsNothing() async throws {
         let store = Store(), first = store.carrier()
-        nonisolated(unsafe) var questions = 0
+        let questions = Kept(0)
         store.answers = { _ in nil }
-        store.renews = { _ in questions += 1; return nil }
+        store.renews = { _ in questions.change { $0 += 1 }; return nil }
         try store.seal("a", 1 ... 2, first)
         try await first.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
         try await until("on its way") { store.requests.count == 2 }
         store.who = nil
         // One is on its way for days without an end to hear of, and the other's is heard.
         let names = await first.named()
-        await first.pause()
+        await first.stopOthers()
         try await until("stopped") { store.stopped == 2 }
         for name in names { await first.finished(name, from: store.url(Int(name.suffix(1))!), status: 403, etag: nil, error: nil) }
         let next = store.carrier()
         #expect(await next.carried() == ["a": .going])
         try await Task.sleep(for: .milliseconds(100))
-        #expect(store.requests.count == 2 && questions == 0)
+        #expect(store.requests.count == 2 && questions.value == 0)
         store.who = "me"
         _ = await next.carried()
-        try await until("asked") { questions == 1 }
+        try await until("asked") { questions.value == 1 }
     }
 
     /*
@@ -266,21 +289,166 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try await until("stopped") { store.stopped == 2 }
     }
 
-    /* The session is refused while iOS sends in the background. Fails if the part heard of next doesn't stop the others, or if what is there is lost. */
-    @Test func aPartHeardOfUnderASuspendedSessionStopsTheRest() async throws {
+    /* The session is refused, or another takes its place, while iOS sends in the background. Fails if the part heard of next doesn't stop the others, or if what is there is lost. */
+    @Test(arguments: [nil, "another"]) func aPartHeardOfUnderAnotherSessionStopsTheRest(who: String?) async throws {
         let store = Store(), carrier = store.carrier()
         store.answers = { _ in nil }
         try store.seal("a", 1 ... 2, carrier)
         try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
         try await until("on its way") { store.requests.count == 2 }
         let first = try #require(await carrier.named().first { $0.hasSuffix("|1") })
-        store.who = nil
+        store.who = who
         await carrier.finished(first, from: store.url(1), status: 200, etag: "etag 1", error: nil)
         try await until("stopped") { store.stopped == 2 }
         store.who = "me"
         store.answers = { _ in 200 }
         try await until("sent") { await carrier.carried()["a"] == .sent(["etag 1", "etag 2"]) }
         #expect(store.parts == ["1", "2", "2"])
+    }
+
+    /*
+     * The next parts of a video are given under the same id while the server still thinks about addresses for the last ones. Fails
+     * if its answer to those is taken for the new ones.
+     */
+    @Test func anOldAnswerOnAddressesSaysNothingOfTheNextParts() async throws {
+        let store = Store(), carrier = store.carrier(), asked = Kept(0)
+        store.slow = true
+        store.answers = { $0.path.contains("old") ? 403 : 200 }
+        store.renews = { _ in asked.change { $0 += 1 }; throw UploadOver() }
+        try store.seal("a", 1 ... 1, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1, "old/"), mobileData: false, for: "me")
+        try await until("refused") { store.requests.count == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        await carrier.forget("a")
+        try store.seal("a", 1 ... 1, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await until("sent") { await carrier.carried()["a"] == .sent(["etag 1"]) }
+        store.slow = false
+        try await until("answered") { asked.value == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await carrier.carried()["a"] == .sent(["etag 1"]))
+    }
+
+    /* The person turns mobile data off as the next photo is being handed over. Fails if that one still goes over it. */
+    @Test func mobileDataTakenBackCountsForTheNextToo() async throws {
+        let store = Store(), carrier = store.carrier()
+        try store.seal("a", 1 ... 1, carrier)
+        await carrier.use(mobileData: false)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me")
+        try await until("on its way") { store.requests.count == 1 }
+        #expect(!store.requests[0].allowsCellularAccess)
+        await carrier.use(mobileData: true)
+        try store.seal("b", 1 ... 1, carrier)
+        try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me")
+        try await until("on its way") { store.requests.count == 2 }
+        #expect(store.requests[1].allowsCellularAccess)
+
+        // The next account hasn't said anything of it.
+        await carrier.use(mobileData: false)
+        await carrier.end()
+        store.who = "her"
+        try store.seal("c", 1 ... 1, carrier)
+        try await carrier.carry("c", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "her")
+        try await until("on its way") { store.requests.count == 3 }
+        #expect(store.requests[2].allowsCellularAccess)
+    }
+
+    /* Mobile data is turned off before the phone's first unlock, when what is on its way can't be read. Fails if it goes over it once it can. */
+    @Test func mobileDataTakenBackCountsForWhatIsReadLater() async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in nil }
+        try store.seal("a", 1 ... 1, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me")
+        try await until("on its way") { store.requests.count == 1 }
+        carrier.forgetRows()
+        await carrier.use(mobileData: false)
+        #expect(await carrier.carried() == ["a": .going])
+        try await until("asked again") { store.requests.count == 2 && store.stopped == 1 }
+        #expect(!store.requests[1].allowsCellularAccess)
+        // And so the next start reads it.
+        let next = store.carrier()
+        _ = await next.carried()
+        try await until("asked again") { store.requests.count == 3 }
+        #expect(!store.requests[2].allowsCellularAccess)
+    }
+
+    /* One part's file is gone. Fails if the others still go up, for an upload that is given up. */
+    @Test func whatIsLostIsNotSentOn() async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in nil }
+        try store.seal("a", 1 ... 1, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        #expect(await carrier.named().isEmpty || store.stopped == 1)
+        try await until("stopped") { await carrier.named().isEmpty }
+        #expect(await carrier.carried() == ["a": .lost])
+    }
+
+    /* Two uploads need new addresses, and one is let go of while the other is asked about. Fails if the server is asked for it all the same, which would hold its room there. */
+    @Test func nobodyAsksForWhatWasLetGoOf() async throws {
+        let store = Store(), carrier = store.carrier(), asked = Kept<[[Int]]>([])
+        store.slow = true
+        store.answers = { $0.path.contains("old") ? 403 : nil }
+        store.renews = { parts in asked.change { $0.append(parts) }; return Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0)) }) }
+        for (n, id) in [(1, "a"), (2, "b"), (3, "c")] {
+            try store.seal(id, n ... n, carrier)
+            try await carrier.carry(id, in: "s", urls: store.urls(n ... n, "old/"), mobileData: false, for: "me")
+            try await until("refused") { store.requests.count == n }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        await carrier.forget("b")
+        store.slow = false
+        try await until("on their way") { store.requests.count == 5 }
+        #expect(asked.value == [[1], [3]])
+    }
+
+    /* The server refuses the session as it is asked for new addresses. Fails if what iOS has of other photos goes on. */
+    @Test func aQuestionThatIsRefusedStopsTheRest() async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { $0.path.contains("old") ? 403 : nil }
+        store.renews = { _ in store.who = nil; return nil }
+        for id in ["a", "b"] { try store.seal(id, 1 ... 1, carrier) }
+        try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await until("on its way") { store.requests.count == 1 }
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1, "old/"), mobileData: false, for: "me")
+        try await until("stopped") { store.stopped == 1 }
+        #expect(await carrier.carried() == ["a": .going, "b": .going])
+    }
+
+    /*
+     * The server is slow to give new addresses. Fails if what the store says of other parts waits for it, or if iOS puts the app to
+     * sleep before the answer, or is never told that the app is through.
+     */
+    @Test func aSlowServerHoldsUpNothingElse() async throws {
+        let store = Store(), wake = PhotoCarrier.Wake(), carrier = store.carrier(wake)
+        store.slow = true
+        store.answers = { $0.path.contains("old") ? 403 : 200 }
+        store.renews = { parts in Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0)) }) }
+        for id in ["a", "b"] { try store.seal(id, 1 ... 1, carrier) }
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1, "old/"), mobileData: false, for: "me")
+        try await until("refused") { store.requests.count == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await until("b sent") { await carrier.carried() == ["a": .going, "b": .sent(["etag 1"])] }
+        let said = Kept(0)
+        wake.put { said.change { $0 += 1 } }
+        async let first: Void = carrier.allHeard()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(said.value == 0)
+        store.slow = false
+        await first
+        #expect(said.value == 1)
+        try await until("a sent") { await carrier.carried()["a"] == .sent(["etag 1"]) }
+
+        try store.seal("c", 1 ... 1, carrier)
+        store.slow = true
+        carrier.patience = 0.2
+        try await carrier.carry("c", in: "s", urls: store.urls(1 ... 1, "old/"), mobileData: false, for: "me")
+        try await until("refused") { store.requests.count == 4 }
+        try await Task.sleep(for: .milliseconds(100))
+        wake.put { said.change { $0 += 1 } }
+        await carrier.allHeard()
+        #expect(said.value == 2)
+        store.slow = false
     }
 
     /* The phone is full, and what the store said of a part can't be written down. Fails if its file goes all the same: the next start would have to seal everything anew. */

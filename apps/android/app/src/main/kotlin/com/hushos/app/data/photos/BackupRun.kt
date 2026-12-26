@@ -123,6 +123,7 @@ class BackupRun internal constructor(
     /* Whether the large videos go now: they may take days, so every other photo of a round goes before them. */
     private var larges = false
     private var newer: () -> Boolean = { false }
+    private var check: () -> Unit = {}
     /* Of this round, what may be too large to be sent in one go. */
     private var videos = emptyList<PickedPhoto>()
     /* Missed one after another, by the photo or the store. */
@@ -138,15 +139,18 @@ class BackupRun internal constructor(
     /*
      * `photos`: those of the phone, read anew at each round. `newer`: whether some came since; the round begins again then, for
      * they go before the old ones. `told`: after every step, where those stand now that stood elsewhere before; null for a photo
-     * that is gone from the phone. `check`: throws to stop. Null while another run goes on.
+     * that is gone from the phone. `check`: throws to stop. `first`: before anything an earlier run left is finished, with no other
+     * run beside it. Null while another run goes on.
      */
-    fun run(photos: () -> List<PickedPhoto>, newer: () -> Boolean = { false }, told: (Map<PhotoRef, BackupStands?>) -> Unit = {}, check: () -> Unit = {}): BackupRan? {
+    fun run(photos: () -> List<PickedPhoto>, newer: () -> Boolean = { false }, told: (Map<PhotoRef, BackupStands?>) -> Unit = {}, check: () -> Unit = {}, first: () -> Unit = {}): BackupRan? {
         if (!ONE.tryLock()) return null
         try {
             failed = 0
             silent = false
             finder = null
+            this.check = check
             val ends = try {
+                first()
                 through(photos, newer, told, check)
                 BackupEnds.Through
             } catch (stop: Stop) {
@@ -172,7 +176,7 @@ class BackupRun internal constructor(
         // Those of an earlier run first: their bytes are there, and they hold room.
         finish()
         val began = now()
-        finder().recheck(since = began, check = check)
+        finder().recheck(since = began, check = seldom(check))
         // Before the first is sent: a first round may take many runs, and what it sent may be edited before its end.
         val largeOnes = "${library.source} large"
         if (!library.exact) for (of in listOf(library.source, largeOnes)) if (list.reading(target, of) == null) list.keepReading(target, of, began, null)
@@ -220,7 +224,7 @@ class BackupRun internal constructor(
                 // It may say so only once.
                 var came = false
                 val finder = finder()
-                finder.recheck(since = began, more = { phone.charging && !newer().also { came = it } }, check = check)
+                finder.recheck(since = began, more = { phone.charging && !newer().also { came = it } }, check = seldom(check))
                 if (came || newer()) continue
                 // Those HushOS hasn't got any more were called backed up by this run, and go up again.
                 if (!step(all.filter { it.photo in finder.missed })) continue
@@ -270,7 +274,7 @@ class BackupRun internal constructor(
         for (one in some) begun[one.photo]?.let { row ->
             vault.largeFingerprint(row)?.let { finder.remember(row.large!!, it) }
         }
-        val all = finder.find(some.map { it.photo }, compareAll, some.filter(::isLarge).associate { it.photo to it.size }, later = !larges, check)
+        val all = finder.find(some.map { it.photo }, compareAll, some.filter(::isLarge).associate { it.photo to it.size }, later = !larges, seldom(check))
         // Changed, gone, or there by now: nobody needs the rest of it.
         for (found in all) begun[found.photo]?.let { row ->
             when (found) {
@@ -331,12 +335,12 @@ class BackupRun internal constructor(
         var row = vault.largeBackups().firstOrNull { here(it) && it.print == list.keyed(one.fingerprint) }
         try {
             // Begun as another of the same bytes, which the library has twice, or read again since. The very same one stays of the folder it was begun from.
-            row?.large?.let { its -> large(its.parts, if (its.photo == one.photo) its.source else library.source).let { now -> if (now != its) row = row?.copy(large = now, source = now.source)?.also(list::wait) } }
+            row?.large?.let { its -> large(its.parts, if (its.photo == one.photo) its.source else library.source).let { now -> if (now != its) row = row?.copy(large = now, source = if (now.source == library.source) library.picking else row?.source)?.also(list::wait) } }
             if (row == null) {
                 // What was read of it was for one that was let go of: the next look reads its parts.
                 val parts = one.parts ?: return finder().forget(one.photo)
                 val name = named(one, photo)
-                val file = BackupFile(plain, name, photo.mime, VideoFrame.of(plain)?.let(vault::makeThumbnail), one.fingerprint, large = true, source = library.source)
+                val file = BackupFile(plain, name, photo.mime, VideoFrame.of(plain)?.let(vault::makeThumbnail), one.fingerprint, large = true, source = library.picking)
                 when (val begun = vault.beginBackup(place, audience, listOf(file), choice).single()) {
                     is BackupBegun.Ready -> {
                         for (part in begun.upload.parts) urls[part.partNumber] = part.url
@@ -411,9 +415,9 @@ class BackupRun internal constructor(
                 check()
                 taken++
                 val name = named(one, photo)
-                copied(photo, File(directory, "$taken"), check)?.let { file ->
+                copied(photo, File(directory, "$taken"), seldom(check))?.let { file ->
                     bytes += one.size
-                    files += one to BackupFile(Plain.OnDisk(file), name, photo.mime, vault.makeThumbnail(file, name, photo.mime), one.fingerprint, source = library.source)
+                    files += one to BackupFile(Plain.OnDisk(file), name, photo.mime, vault.makeThumbnail(file, name, photo.mime), one.fingerprint, source = library.picking)
                 }
             }
             if (files.isEmpty()) return taken
@@ -526,6 +530,12 @@ class BackupRun internal constructor(
         whys.firstOrNull { it !in listOf(BackupStop.TOO_LARGE, BackupStop.AGAIN, BackupStop.LATER, BackupStop.NEW_KEYS) }
             ?: BackupStop.LATER.takeIf { whys.size == all && it in whys }
 
+    /* For what goes over thousands of files: `check` reads what the phone stores, so here it is asked at most once a second. */
+    private fun seldom(check: () -> Unit): () -> Unit {
+        var last: Long? = null
+        return { System.nanoTime().let { now -> if (last.let { it == null || now - it >= 1_000_000_000 }) { last = now; check() } } }
+    }
+
     private fun held() { backupHeld(phone.now(), phone.mobileData)?.let { throw Stop(BackupEnds.Held(it)) } }
 
     /* Who may open the folder, as the person agreed to it by now, if it is still the one they chose. Nothing is begun or finished without. */
@@ -550,6 +560,8 @@ class BackupRun internal constructor(
             BackupDecision.Ask -> throw Stop(BackupEnds.Asks(said.question))
             is BackupDecision.Wait, BackupDecision.WaitUnknown -> throw Stop(BackupEnds.Unsure(decision))
         }
+        // Last, for the answer takes its time: what the person stopped by now becomes no file.
+        check()
     }
 
     /* The same for what a look found. Open to others only since then: what counts as there was found by the other rule. */
@@ -590,13 +602,16 @@ class BackupRun internal constructor(
         null
     }
 
-    private companion object {
+    internal companion object {
         /* One run at a time in the app, whoever asked for it. */
-        val ONE = ReentrantLock()
-        const val AT_ONCE = 50
+        private val ONE = ReentrantLock()
+        /* `body` while no run goes on, and none begins; null where one does. */
+        fun <T> alone(body: () -> T): T? = if (!ONE.tryLock()) null else try { body() } finally { ONE.unlock() }
+
+        private const val AT_ONCE = 50
         /* How much of the phone the copies may take while they are sent; a larger video goes alone. */
-        const val COPIES = 500L shl 20
+        private const val COPIES = 500L shl 20
         /* What stays free on the phone, whatever is sent. */
-        const val SPARE = 100L shl 20
+        private const val SPARE = 100L shl 20
     }
 }

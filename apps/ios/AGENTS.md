@@ -536,6 +536,8 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - A task is named after its upload, a turn and its part. The turn changes when an upload is given anew or the mobile data setting changes, and an answer from an earlier one counts for nothing.
 - The addresses of one upload run out together: that is one miss, and one question for all of them. After 30 misses an upload is `lost`.
 - `cancelAll` ends it with every other transfer. A tag that was ended is never taken again, and nothing goes out for a session that isn't the one in use now.
+    - A session that is refused or replaced stops what iOS still has at once (`stopOthers`), and what is there of each upload is kept until that session is good again.
+- New addresses are asked for one upload after another, beside what iOS says of the parts. A question nobody answered is asked again after 15 seconds, then after twice as long each time, a quarter of an hour at most.
 - iOS is told that the app is through (`woke`) only after `whenHeard`, where the next wave is to be made.
 - Not seen on a device yet: the tests use an ordinary session with answers of their own (`PhotoCarrierTests`).
 

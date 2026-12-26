@@ -402,6 +402,8 @@ class BackupTest {
         store(unread.change(listOf(BackupChange.Start(tablet), BackupChange.Device("Tablet", listOf(BackupPlace(server.workspace, b))))).document!!)
         // Photos looked at its folders first: that says nothing to anybody, and leaves it to be said.
         assertEquals(setOf(b), vault.backup.folders())
+        // Nor does a pass of photo backup that plans by it, and may be stopped before its run asks.
+        assertEquals(listOf(summer), vault.backup.places(noting = false))
         val check = vault.backup.check(listOf(BackupSpot(summer)))
         assertEquals("Tablet" to listOf<BackupDecision>(BackupDecision.Ask), check.restartedBy to check.decisions.values.toList())
         assertEquals(listOf(summer), reading().devices().single { it.id == phone }.to)

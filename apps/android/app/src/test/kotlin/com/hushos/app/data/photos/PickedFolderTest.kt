@@ -286,7 +286,7 @@ class PickedFolderTest {
         file("$camera/IMG_1.jpg")
         folder("$camera/Burst", camera)
         val listed = storage.entries
-        val folder = PickedFolder(RuntimeEnvironment.getApplication().contentResolver, DocumentsContract.buildTreeDocumentUri("photos.test", camera)) { it }
+        val folder = PickedFolder(RuntimeEnvironment.getApplication().contentResolver, DocumentsContract.buildTreeDocumentUri("photos.test", camera), { it })
         var looked = 0
         for (said in listOf<(Bundle) -> Unit>({ it.putBoolean(DocumentsContract.EXTRA_LOADING, true) }, { it.putString(DocumentsContract.EXTRA_ERROR, "Offline") })) {
             storage.extras.clear()

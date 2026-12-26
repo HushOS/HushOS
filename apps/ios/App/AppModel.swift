@@ -154,6 +154,7 @@ final class AppModel {
     @ObservationIgnored private var sessionWatch: SessionWatch!
 
     init() {
+        SharedKeychain.sessionMoved.withLock { $0 = { Task { await PhotoCarrier.shared.stopOthers() } } }
         sessionWatch = SessionWatch(.init(
             check: { try await Auth.checkSession($0, within: SessionVerdicts.of($0) == .suspended ? SessionLaunch.patience : 20) },
             stored: { SharedKeychain.session },
@@ -431,6 +432,7 @@ final class AppModel {
             if SharedKeychain.sessionInUse == nil { break }
             if case let .signedIn(fresh, _)? = check { setUser(fresh) } else { sessionWatch.keep(next.api.session) }
             vault = next
+            await PhotoCarrier.shared.stopOthers()
             if let owner { await FilesDomain.register(for: owner) }
             return
         case .another:
@@ -595,13 +597,14 @@ final class AppModel {
         checkingRemoval = true
         defer { checkingRemoval = false }
         if !SessionVerdicts.isOut(ended) { SessionVerdicts.suspend(ended) }
-        await PhotoCarrier.shared.pause()
         await settle(ended)
         sessionCheck = state == .signedIn && SessionVerdicts.of(ended) == .ended ? .kept : .none
     }
 
     /* A suspended session whose drive shows, asked about: without an answer its drive closes (as the editor over it leaves). */
     private func settle(_ session: SharedKeychain.Session) async {
+        // Refused, and Files may have heard it: nothing goes out under it until the answer.
+        await PhotoCarrier.shared.stopOthers()
         await sessionWatch.ask(session)
         if state == .signedIn, SharedKeychain.session == session, SessionVerdicts.of(session) == .suspended { sessionWatch.end(session) }
     }
