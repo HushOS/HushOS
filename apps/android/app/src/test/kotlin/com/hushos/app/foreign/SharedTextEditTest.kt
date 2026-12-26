@@ -203,8 +203,12 @@ class SharedTextEditTest {
             // Fails if the late answer opens the drive a second time: what is being written goes with the first.
             model.edit(model.state.value.folders.getValue(server.root).single { it.id == file })
             val written = model.textEdit
+            val me = model.state.value.user!!.id
+            server.extraRoutes = { _, segments, _, _ ->
+                if (segments == listOf("auth", "session")) 200 to JSONObject("""{"user":{"id":"$me","name":"Late","email":"","credentialVersion":1},"device":null}""") else null
+            }
             late.countDown()
-            repeat(40) { main(); Thread.sleep(20) }
+            eventually("the late answer landed") { model.state.value.user?.name == "Late" }
             assertTrue(written != null && model.textEdit === written)
         } finally { AppLock.forget(); server.extraRoutes = null }
     }
