@@ -261,10 +261,10 @@ object Shared {
         prefs(context).getString(PHOTO_BACKUP, null)?.let(::JSONObject)?.takeIf { it.getString("userId").equals(userId, ignoreCase = true) }?.let(com.hushos.app.data.photos.BackupChoice::from)
     } catch (_: Exception) { throw com.hushos.app.data.photos.ChoiceUnread() }
 
-    /* Null turns it off. False when it wasn't written, or the account left meanwhile. */
+    /* Null turns it off. False when it wasn't written, the account left meanwhile, or the one before can't be read: every folder would count as picked anew. */
     fun writePhotoBackup(context: Context, userId: String, choice: com.hushos.app.data.photos.BackupChoice?): Boolean = com.hushos.app.data.account.SessionGuard.storing {
         if (!readAccount(context, SESSION)?.optString("userId").equals(userId, ignoreCase = true)) return@storing false
-        runCatching { prefs(context).edit().putString(PHOTO_BACKUP, choice?.after(runCatching { photoBackup(context, userId) }.getOrNull())?.record()?.put("userId", userId)?.toString()).commit() }.getOrDefault(false)
+        runCatching { prefs(context).edit().putString(PHOTO_BACKUP, choice?.after(photoBackup(context, userId))?.record()?.put("userId", userId)?.toString()).commit() }.getOrDefault(false)
     }
 
     /* What this phone keeps of photo backup outside the mirror. */

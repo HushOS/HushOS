@@ -252,8 +252,8 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     private func send(_ id: String, _ known: Set<String>? = nil, after delay: TimeInterval = 0) async {
         let running = if let known { known } else { await running() }
         let moved = lock.withLock { () -> Bool in
-            // Of a session that isn't the one in use now, nothing goes out: it waits, or `endOthers` lets go of it.
-            guard let row = rows[id], !row.lost, row.session == signedIn() else { return rows[id]?.lost == true }
+            // Of a session that isn't the one in use now, nothing goes out: it waits, or `endOthers` lets go of it. What went out of it before stops.
+            guard let row = rows[id], !row.lost, row.session == signedIn() else { return rows[id] != nil }
             for part in row.missing where !row.expired.contains(part) {
                 let name = Name(id, row.turn, part).text, file = directory(for: id).appendingPathComponent("part-\(part)")
                 if running.contains(name) || given.contains(name) { continue }

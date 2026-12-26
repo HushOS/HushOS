@@ -395,6 +395,18 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         #expect(await carrier.carried() == ["a": .going], "it goes on once its session is good again")
     }
 
+    /* Another process signs somebody else in while the app asks what became of its parts. Fails if those on their way go on. */
+    @Test(arguments: 1 ... 3) func aSessionReplacedAsItIsAskedStopsWhatIsOnItsWay(looks: Int) async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in nil }
+        try store.seal("a", 1 ... 1, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await until("on its way") { store.requests.count == 1 }
+        store.moves = Store.Moves(after: looks)
+        _ = await carrier.carried()
+        try await until("stopped") { await carrier.named().isEmpty }
+    }
+
     /* What was on its way can't be read as the person turns mobile data off. Fails if it goes over it once it can, or at the next start. */
     @Test func mobileDataTakenBackCountsForWhatCouldntBeRead() async throws {
         let store = Store(), carrier = store.carrier()

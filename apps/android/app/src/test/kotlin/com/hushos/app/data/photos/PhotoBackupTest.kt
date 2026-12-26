@@ -231,6 +231,7 @@ class PhotoBackupTest {
 
         PhotoBackup.follow(app)
         assertEquals("the hourly look stays", listOf(hourly), jobs().map { it.id })
+        assertEquals("a folder would count as picked anew", false, Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(tree), false)))
         assertEquals(PhotoBackup.Outcome.RETRY, pass())
         assertEquals(ListenableWorker.Result.retry(), runBlocking { job().doWork() })
         assertEquals(listOf("mine") to 0, waiting() to puts)
@@ -421,7 +422,7 @@ class PhotoBackupTest {
         val from = PickedFolder(app.contentResolver, tree, list::keyed, Shared.photoBackup(app, server.userId)!!.turns[tree]).picking
         assertEquals(BackupSaved.Saved, vault.backup.choose("Phone") { emptyList() })
         // One that a pass still had in hand as the choice was made.
-        list.wait(BackupSent("one", server.workspace, camera, Copy("n", "v"), listOf("etag"), null, "sealed", source = from))
+        list.wait(BackupSent("one", server.workspace, camera, Copy("n", "v"), listOf("etag"), null, "sealed", source = from, choice = list.choice(BackupPlace(server.workspace, camera))))
         assertEquals(PhotoBackup.Outcome.DONE, pass())
         assertEquals(emptyList<BackupSent>(), list.waiting())
     }
