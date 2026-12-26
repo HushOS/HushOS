@@ -252,7 +252,7 @@ extension Vault {
     /* Nil for whatever stopped it, but the end of the session and of whoever asked. */
     private func orNil<T>(_ read: () async throws -> T?) async throws -> T? {
         do { return try await read() } catch {
-            if case DriveAPIError.notAuthenticated = error { throw error }
+            if endsSession(error) { throw error }
             try standing()
             try Task.checkCancellation()
             return nil

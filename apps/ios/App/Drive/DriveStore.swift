@@ -3953,6 +3953,8 @@ final class DriveStore {
         if let picked {
             // An earlier version may be under another key by now: it is read as it is then, and so is the file.
             do {
+                // A session that began meanwhile may not hold the file yet.
+                try await vault.holdForCopy(asked)
                 if let now = try await vault.renewed(asked, picked) {
                     (item, version) = (now.item, now.versions.first { $0.id == picked.id })
                     renewed?(now)

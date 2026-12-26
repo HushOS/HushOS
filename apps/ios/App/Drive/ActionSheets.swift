@@ -565,6 +565,8 @@ struct VersionsSheet: View {
             show(now)
         } catch {
             if let words = ErrorWords.say(error) { failure = words }
+            // What counted under a key that ended did by whom this person trusted then.
+            if !Task.isCancelled { for at in versions.indices where versions[at].pastKey != nil && versions[at].confirmed == true { versions[at].confirmed = false } }
         }
         // The next load is already on its way.
         guard !Task.isCancelled else { return }

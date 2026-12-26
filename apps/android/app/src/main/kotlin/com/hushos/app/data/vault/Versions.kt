@@ -80,13 +80,9 @@ fun Vault.read(versions: List<VersionListView>, item: Opened): List<VersionRead>
     }
     val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
     val closed = versions.any { it.pastKey != null }
-    // Who ends the keys of a drive that is no family's: its owner. Of somebody else's, the earlier keys may not all be known here.
+    // Of somebody else's drive, its owner's earlier keys may not all be known here.
     val own = ws.equals(workspaceId, ignoreCase = true)
-    val owner = when {
-        !closed -> ""
-        own -> api.session.userId
-        else -> api.sharedWithMe().firstOrNull { it.workspaceId.equals(ws, ignoreCase = true) }?.granterId.orEmpty()
-    }
+    val owner = if (closed) closer(ws) else ""
     // Asked last: somebody removed while the rest was waited for vouches for nothing.
     val trust = trustForWrite()
     val closer = DriveOwner(owner, if (closed) trust.keysFor(owner) else null, own)
@@ -95,39 +91,57 @@ fun Vault.read(versions: List<VersionListView>, item: Opened): List<VersionRead>
 
 /*
  * A file's versions as the versions list shows them, each opened for its size: `item` is the row they opened under, and one that
- * doesn't open has no size. In a drive that is no family's they say what of them counts, and where that can't be told now, none
- * under a past key does.
+ * doesn't open has no size. Whether what the signature of one says counts is `confirms`' to say, or its family's.
  */
 class ShownVersions(val item: Opened, val versions: List<VersionListView>, val sizes: Map<String, Long>)
+
+/* The row as this phone holds it now: its key is the one that opens what is read of it. */
+fun Vault.latest(item: Opened): Opened = nodes.row(item.node.workspaceId, item.id) ?: item
 
 fun Vault.shownVersions(item: Opened): ShownVersions {
     val shown = opened(item, versions(item))
     val shut = shown.versions.any { it.status == "ready" && !it.unopened && it.id !in shown.sizes }
-    return confirmed(if (shut) lookedAgain(item)?.let { (row, listed) -> opened(row, listed.versions) } ?: shown else shown)
+    return toCheck(if (shut) lookedAgain(item)?.let { (row, listed) -> opened(row, listed.versions) } ?: shown else shown)
 }
 
 /*
  * An earlier version about to be read, asked for as a list on screen had it: null where it opens so. Where nothing here opens it,
  * the file's key or that list may be from before a key change: both are read again, once, and the versions as they are now are
- * returned, checked anew, with it among them. What is said of it is then said of what is read.
+ * returned, to be checked anew, with it among them. What is said of it is then said of what is read.
  */
 fun Vault.renewed(item: Opened, version: VersionListView): ShownVersions? {
     val shut = try { openVersion(item, version); return null } catch (error: CoreException) { error }
     if (version.unopened) throw shut
     val (row, listed) = lookedAgain(item) ?: throw shut
     if (listed.versions.none { it.id == version.id }) throw missing(listed)
-    return confirmed(opened(row, listed.versions))
+    return toCheck(opened(row, listed.versions))
 }
 
 private fun Vault.opened(item: Opened, listed: List<VersionListView>) = ShownVersions(item, listed, listed.mapNotNull { version ->
     runCatching { version.id to openVersion(item, version).content.plaintextSize.toLong() }.getOrNull()
 }.toMap())
 
-private fun Vault.confirmed(shown: ShownVersions): ShownVersions {
-    if (isFamilyWorkspace(shown.item.node.workspaceId)) return shown
-    val read = orNull { read(shown.versions, shown.item) }
-    return ShownVersions(shown.item, shown.versions.mapIndexed { at, version -> version.copy(confirmed = read?.get(at)?.confirmed ?: (version.pastKey == null)) }, shown.sizes)
+private fun Vault.toCheck(shown: ShownVersions): ShownVersions {
+    val ws = shown.item.node.workspaceId
+    if (isFamilyWorkspace(ws) || shown.versions.none { it.pastKey != null }) return shown
+    val closer = orNull { closer(ws) }
+    return ShownVersions(shown.item, shown.versions.map { it.copy(closer = closer) }, shown.sizes)
 }
+
+/*
+ * Whether what the signature of a version in no family's drive says counts, by whom this person trusts now: under a key that ended,
+ * only one the list of that key names, closed by who ends that drive's keys. Asks nobody.
+ */
+fun Vault.confirms(version: VersionListView, item: Opened, trust: com.hushos.app.data.trust.Trust): Boolean {
+    val key = nodes.key(item) ?: return false
+    val closer = version.closer ?: if (version.pastKey == null) "" else return false
+    val own = item.node.workspaceId.equals(workspaceId, ignoreCase = true)
+    return versionRead(version.toRead(item.node), key, trust.keysFor(version.signerId), DriveOwner(closer, trust.keysFor(closer), own)).confirmed
+}
+
+/* Who ends the keys of a drive that is no family's: its owner; "" where nobody is known to share it. */
+private fun Vault.closer(ws: String): String =
+    if (ws.equals(workspaceId, ignoreCase = true)) api.session.userId else api.sharedWithMe().firstOrNull { it.workspaceId.equals(ws, ignoreCase = true) }?.granterId.orEmpty()
 
 /* The file and its versions as the server has them now; null where they can't be had. */
 private fun Vault.lookedAgain(item: Opened): Pair<Opened, FileVersions>? = orNull {

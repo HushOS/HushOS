@@ -18,6 +18,7 @@ import com.hushos.app.data.editor.Purged
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.movedBy
 import com.hushos.app.data.transfers.ImageClean
+import com.hushos.app.data.trust.Trust
 import com.hushos.app.data.trust.TrustState
 import com.hushos.app.data.trust.markOf
 import com.hushos.core.GroupIntegrity
@@ -441,26 +442,41 @@ class PastKeysTest {
         fun marks() = phone().let { fresh ->
             val shown = fresh.shownVersions(fresh.file())
             assertEquals(listOf(second.size.toLong(), first.size.toLong()), shown.versions.map { shown.sizes[it.id] })
-            shown.versions.map { markOf(it, shown.item.node, TrustState.Ready(fresh.trust()))?.integrity }
+            shown.versions.map { version -> markOf(version, shown.item.node, TrustState.Ready(fresh.trust())) { fresh.confirms(version, shown.item, it) }?.integrity }
         }
         assertEquals(listOf(null, null), marks())
         sealedOnceMore(ended)
         assertEquals(listOf(null, Integrity.UNCHECKED), marks())
     }
 
-    /* Whom this account trusts can't be had now: a version under a key that ended couldn't be checked. Fails if it reads as one that was. */
+    /*
+     * Who ends the keys of a file's drive isn't known: a version under a key that ended couldn't be checked, and the current one is as
+     * ever. So too where it is somebody this person no longer trusts, by the same list. Fails if one that once counted always does.
+     */
     @Test
-    fun nothingUnderAnEndedKeyIsConfirmedWithoutTheAccountsKeys() {
+    fun aVersionCountsByWhomThisPersonTrustsNow() {
         server.newVersion(f, second)
         vault = phone()
         changeKeys()
         val fresh = phone()
-        server.extraRoutes = { method, segments, _, _ -> if (method == "GET" && segments.take(2) == listOf("auth", "identity")) 500 to JSONObject().put("message", "Not now.") else null }
         val shown = fresh.shownVersions(fresh.file())
-        assertEquals(listOf(true to true, false to true), shown.versions.map { it.confirmed to (it.id in shown.sizes) })
-        // Signed out meanwhile: said, and no list is made of it.
-        server.extraRoutes = { method, segments, _, _ -> if (method == "GET" && segments.take(2) == listOf("auth", "identity")) 401 to JSONObject().put("message", "Sign in.") else null }
-        phone().let { last -> assertThrows(NotAuthenticated::class.java) { last.shownVersions(last.file()) } }
+        fun count(closer: String?, trust: Trust = fresh.trust()) = shown.versions.map { fresh.confirms(it.copy(closer = closer), shown.item, trust) }
+        assertEquals(listOf(true, true), count(shown.versions[1].closer))
+        assertEquals(listOf(true, false), count(null))
+        val others = Trust.of(server.grace.id, server.grace.keys.signingPublicKey, emptyList(), emptyList())
+        assertEquals(listOf(true, false), count(shown.versions[1].closer, others))
+    }
+
+    /* Signed out between the list and the second look: said. Fails if it passes for a file that can't be had. */
+    @Test
+    fun theEndOfTheSessionIsSaid() {
+        server.newVersion(f, second)
+        vault = phone()
+        val late = phone()
+        changeKeys()
+        var asked = 0
+        server.extraRoutes = { _, segments, _, _ -> if (segments.lastOrNull() == "history" && ++asked == 2) 401 to JSONObject().put("message", "Sign in.") else null }
+        assertThrows(NotAuthenticated::class.java) { late.shownVersions(late.file()) }
     }
 
     /* A version under a key that a phone which read the file before the last change never had, with another key change and a save after it. */
@@ -485,9 +501,8 @@ class PastKeysTest {
         assertEquals(listOf(3L, second.size.toLong(), second.size.toLong(), first.size.toLong()), behind[0].let { it.shownVersions(it.file()) }.let { shown -> shown.versions.map { shown.sizes[it.id] } })
         val (late, held) = behind[1] to behind[1].file()
         val from = late.versions(held).single { it.id == version(1).id }
-        assertEquals(false, from.confirmed)
         val now = late.renewed(held, from)!!
-        assertEquals(true to true, now.versions.single { it.id == from.id }.confirmed to (from.id in now.sizes))
+        assertTrue(from.id in now.sizes && late.confirms(now.versions.single { it.id == from.id }, now.item, late.trust()))
         assertNull(late.renewed(now.item, now.versions.single { it.id == from.id }))
         assertArrayEquals(second, bytes(late, from.id))
         version(1).contentKeyEnvelope = base64urlEncode(ByteArray(80) { 7 })

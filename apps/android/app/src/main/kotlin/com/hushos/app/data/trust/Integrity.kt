@@ -456,15 +456,15 @@ fun markOf(node: NodeView, state: TrustState): Unverified? = when (state) {
 
 /*
  * The same for one version, in the versions list and the viewer: what it says of itself beside the file's name record, the worse
- * of the two. One that `shownVersions` couldn't confirm couldn't be checked, whoever signed it.
+ * of the two. One not `confirmed` (Versions.kt) couldn't be checked, whoever signed it.
  */
-fun markOf(version: VersionListView, node: NodeView, state: TrustState): Unverified? {
+fun markOf(version: VersionListView, node: NodeView, state: TrustState, confirmed: (Trust) -> Boolean): Unverified? {
     if (state == TrustState.Loading) return null
     val trust = (state as? TrustState.Ready)?.trust ?: return Unverified.unchecked(version.signerId)
     val signer = node.metadataSigner?.id
     val signature = JSONObject(version.served).let { row -> if (row.isNull("signature")) null else row.optString("signature") }
     val name = Unverified(metadataVerdict(node, trust), signer, trust.writer(signer))
-    val content = if (!version.confirmed) Unverified.unchecked(version.signerId) else Unverified(
+    val content = if (!confirmed(trust)) Unverified.unchecked(version.signerId) else Unverified(
         versionVerdict(node.workspaceId, node.id, version.id, version.objectId, version.contentSuite, version.contentKeyEnvelope, version.signerId, signature, trust),
         version.signerId, trust.writer(version.signerId),
     )

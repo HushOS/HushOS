@@ -1,6 +1,8 @@
 package com.hushos.app.ui.drive
 
 import com.hushos.app.data.vault.shownVersions
+import com.hushos.app.data.vault.confirms
+import com.hushos.app.data.vault.latest
 import com.hushos.app.data.vault.renewed
 import com.hushos.app.data.vault.sentBy
 import com.hushos.app.data.vault.KeysNeedUpdate
@@ -6021,15 +6023,16 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun reportsGoTo(state: DriveState): String = if (state.origin.removePrefix("https://").removePrefix("www.").startsWith("hushos.com")) "the HushOS team" else "the people who run this server"
 
     /* A file's versions for the versions list, and whom this person trusts as of now: what each carries follows from both (`versionMarks`). */
-    suspend fun versions(item: Opened): com.hushos.app.data.vault.ShownVersions? = io { it.shownVersions(item) }?.also { refreshTrust() }
+    suspend fun versions(item: Opened): com.hushos.app.data.vault.ShownVersions? = io { it.shownVersions(it.latest(item)) }?.also { refreshTrust() }
 
     /* What each of them carries, by id: none for a version nothing is wrong with, or while whom to trust loads. */
     suspend fun versionMarks(item: Opened, versions: List<VersionListView>): Map<String, com.hushos.app.ui.sharing.VersionMark> {
         if (families.isFamilyItem(item)) return families.versionMarks(item, versions).mapValues { com.hushos.app.ui.sharing.VersionMark.Family(it.value) }
         val trust = state.value.trust
+        val vault = vault ?: return emptyMap()
         // The name's record may have to be read back from the phone's storage.
         return withContext(Dispatchers.IO) {
-            versions.mapNotNull { version -> com.hushos.app.data.trust.markOf(version, item.node, trust)?.let { version.id to com.hushos.app.ui.sharing.VersionMark.Own(it) } }.toMap()
+            versions.mapNotNull { version -> com.hushos.app.data.trust.markOf(version, item.node, trust) { vault.confirms(version, item, it) }?.let { version.id to com.hushos.app.ui.sharing.VersionMark.Own(it) } }.toMap()
         }
     }
 
@@ -6934,7 +6937,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val asked = io({ lost = it }) { vault ->
             if (picked == null) vault.asSaved(newest(tapped))
             // An earlier version may be under another key by now: it is read as it is then, and so is the file.
-            else vault.renewed(tapped, picked)?.let { all -> now = all.versions.first { it.id == picked.id }; all.item } ?: tapped
+            else vault.renewed(tapped, picked)?.let { all -> now = all.versions.first { it.id == picked.id }; all.item } ?: vault.latest(tapped)
         } ?: run {
             if (!quiet && currentVault?.closed == false) notify("Couldn’t open “${tapped.name}”. ${lost ?: "Try again."}")
             return null

@@ -352,8 +352,8 @@ data class VersionListView(
     val served: String = "{}", val pastKey: String? = null,
     /* The current version of the list this row came in: what the person saw one made of it take the place of. */
     val shownOver: String? = null,
-    /* Whether what its signature says counts, as the versions list read it (`shownVersions`); a family's says so with its verdict. */
-    val confirmed: Boolean = false,
+    /* Under a past key: who ends the keys of its drive, as the versions list was told (`shownVersions`); null while that isn't known. */
+    val closer: String? = null,
 ) {
     companion object {
         fun from(row: JSONObject, pastKey: JSONObject? = null) =
