@@ -81,7 +81,9 @@ data class BackupSeen(val counts: Map<BackupStands, Int>, val size: Long, val la
         /* Several picked folders that go to the same one: what holds up any of them is said, also while no run has got to another yet. */
         fun together(all: List<BackupSeen>): BackupSeen {
             val ends = all.filter { it != UNSEEN }.map { it.end }
-            return all.reduce(BackupSeen::plus).copy(end = if (null in ends) null else ends.filterNotNull().minOrNull()?.takeIf { it != BackupEnd.THROUGH || ends.size == all.size })
+            // What needs the person, or its folder back, comes before what goes on by itself.
+            val stuck = ends.filterNotNull().filter { it != BackupEnd.THROUGH && it !in BackupWatch.GOES_ON }.minOrNull()
+            return all.reduce(BackupSeen::plus).copy(end = if (stuck != null) stuck else if (null in ends) null else ends.filterNotNull().minOrNull()?.takeIf { it != BackupEnd.THROUGH || ends.size == all.size })
         }
 
         /* Null for one a later version wrote: the next run says it anew. */
@@ -124,8 +126,10 @@ data class BackupLarge(val videos: Int, val sent: Long, val size: Long)
  * "Back up anyway" is for now (`PhotoList.anyway`).
  */
 data class BackupFound(val seen: BackupSeen, val asked: List<AskedPhoto>, val lost: Map<PhotoLoss, Int>, val large: BackupLarge?) {
-    /* A file may be left out for now while its app fetches it anew. With a part of it on its way, not all is there. */
-    fun says() = seen.says(lost.values.sum()).let { if (it is BackupSays.Done && large != null) BackupSays.Going(it.photos, it.photos) else it }
+    /* A file may be left out for now while its app fetches it anew. With a part of it on its way, or a question about it, not all is there. */
+    fun says() = seen.says(lost.values.sum()).let {
+        if (it !is BackupSays.Done) it else if (large != null) BackupSays.Going(it.photos, it.photos) else if (asked.isNotEmpty()) BackupSays.Partly(it.photos, it.photos + asked.size) else it
+    }
 }
 
 /*
@@ -173,7 +177,14 @@ internal class BackupWatch(private val list: PhotoList, private val place: Photo
         val was = kept ?: BackupSeen.UNSEEN
         // One that stops before it could list anything knows only why.
         val now = if (!listed) was.copy(end = end) else {
-            val lost = list.lostOnes(place).filterKeys(all::containsKey)
+            // Of one that was edited since, the phone hasn't what is lost.
+            val lost = list.lostOnes(place).filter { (photo, how) ->
+                when (all[photo]?.stands) {
+                    null, BackupStands.TOO_LARGE -> false
+                    BackupStands.IN_HUSHOS, BackupStands.HIDDEN -> true
+                    else -> how == PhotoLoss.MISSING
+                }
+            }
             BackupSeen(counts.filterValues { it > 0 }, size, list.lastLanded(place), end, lost.values.groupingBy { it }.eachCount(),
                 lost.keys.count { all.getValue(it).stands == BackupStands.IN_HUSHOS }, end == BackupEnd.THROUGH || unlooked == 0)
         }
@@ -182,8 +193,8 @@ internal class BackupWatch(private val list: PhotoList, private val place: Photo
         kept = now
     }
 
-    private companion object {
+    companion object {
         /* Whatever these leave undone, the next run does by itself. */
-        val GOES_ON = setOf(null, BackupEnd.LATER, BackupEnd.OFFLINE, BackupEnd.COSTLY, BackupEnd.BATTERY)
+        internal val GOES_ON = setOf(null, BackupEnd.LATER, BackupEnd.OFFLINE, BackupEnd.COSTLY, BackupEnd.BATTERY)
     }
 }

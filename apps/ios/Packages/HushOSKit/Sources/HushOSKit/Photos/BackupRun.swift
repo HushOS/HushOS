@@ -227,12 +227,18 @@ public actor BackupRun {
         guard Self.begins() else { return nil }
         defer { Self.ended() }
         (silent, failed, made, withoutVideo, twins, unsaid) = (false, 0, nil, 0, [], [])
-        let ends: BackupEnds
+        let ends: BackupEnds, watch = BackupWatch(try await list(), at: target)
+        let told: @Sendable ([PhotoRef: BackupStands?]) -> Void = { watch.told($0); told($0) }
         do {
-            try await through(photos, newer, told)
+            try await through({
+                let all = try await photos()
+                watch.listed(all)
+                return all
+            }, newer, told)
             ends = .through
         } catch let stop as Stop { ends = stop.ends } catch is PhotosClosed { ends = .photosClosed } catch is PhotoPlaceClosed { ends = .stopped(.folderGone) }
         tell(told)
+        watch.ended(ends)
         return BackupRan(ends: ends, photos: stands, restartedBy: restartedBy, withoutVideo: withoutVideo)
     }
 

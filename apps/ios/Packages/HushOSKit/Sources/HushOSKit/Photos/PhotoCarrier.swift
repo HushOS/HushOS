@@ -148,12 +148,15 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
             let row = Row(session: tag, space: space, mobileData: mobileData && mayUseMobileData != false, turn: UUID(), urls: urls)
             try write(row, uploadId)
             rows[uploadId] = row
+            // Or the next start, which nobody has told yet, would take it back.
+            if row.mobileData { say(mobileData: true) }
         }
         await send(uploadId)
     }
 
     public func carried() async -> [String: BackupCarried]? {
-        guard let there = lock.withLock({ read() }) else { return nil }
+        // What it doesn't know may be another session's: iOS stops with it, and is given again what is this one's.
+        guard let there = lock.withLock({ read() }) else { await stopOthers(); return nil }
         await endOthers()
         let running = await running()
         for id in lock.withLock({ Array(rows.keys) }) { await send(id, running) }

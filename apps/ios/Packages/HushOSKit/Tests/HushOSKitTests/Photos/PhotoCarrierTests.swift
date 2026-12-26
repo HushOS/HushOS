@@ -434,11 +434,11 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         #expect(!store.requests[before].allowsCellularAccess)
     }
 
-    /* The app starts anew. Fails if it forgets that the person allows mobile data, or if the next account goes by their word. */
-    @Test func mobileDataStaysAllowed() async throws {
+    /* The app starts anew. Fails if it forgets that the person allows mobile data, also where only the upload said so, or if the next account goes by their word. */
+    @Test(arguments: [true, false]) func mobileDataStaysAllowed(said: Bool) async throws {
         let store = Store(), carrier = store.carrier()
         store.answers = { _ in nil }
-        await carrier.use(mobileData: true)
+        if said { await carrier.use(mobileData: true) }
         try store.seal("a", 1 ... 1, carrier)
         try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me")
         try await until("on its way") { store.requests.count == 1 }
@@ -464,15 +464,22 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         #expect(await next.carried() == ["a": .sent(["etag 1"])])
     }
 
-    /* Another process signs somebody else in while iOS says what it has. Fails if the parts of the one before go on. */
-    @Test func aSessionReplacedAsIOSAnswersStopsWhatIsOnItsWay() async throws {
+    /* Another process signs somebody else in while iOS says what it has. Fails if the parts of the one before go on, also where the phone can't say what it has. */
+    @Test(arguments: [true, false]) func aSessionReplacedAsIOSAnswersStopsWhatIsOnItsWay(readable: Bool) async throws {
         let store = Store(), carrier = store.carrier()
         store.answers = { _ in nil }
         try store.seal("a", 1 ... 1, carrier)
         try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
         try await until("on its way") { store.requests.count == 1 }
-        carrier.whileListed = { store.who = "her" }
-        await carrier.stopOthers()
+        if readable {
+            carrier.whileListed = { store.who = "her" }
+            await carrier.stopOthers()
+        } else {
+            store.who = "her"
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: store.root.path)
+            #expect(await carrier.carried() == nil)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: store.root.path)
+        }
         try await until("stopped") { await carrier.named().isEmpty }
     }
 

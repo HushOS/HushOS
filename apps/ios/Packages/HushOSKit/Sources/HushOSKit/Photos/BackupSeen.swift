@@ -218,7 +218,10 @@ final class BackupWatch: Sendable {
     }
     func told(_ some: [PhotoRef: BackupStands?]) {
         now.withLock { now in
-            for (photo, stands) in some { now.put(photo, stands.map { Its(stands: $0, size: now.all[photo]?.size ?? 0, looked: true) }) }
+            for (photo, stands) in some {
+                if stands == nil { now.files = now.files.filter { $0.id != photo.id } }
+                now.put(photo, stands.map { Its(stands: $0, size: now.all[photo]?.size ?? 0, looked: true) })
+            }
             keep(&now, nil)
         }
     }
@@ -235,7 +238,16 @@ final class BackupWatch: Sendable {
         // One that stops before it could list anything knows only why.
         if now.listed {
             // Without them it would say that all is well.
-            guard let lost = try? list.lostOnes(at: place, among: now.files) else { return }
+            guard let all = try? list.lostOnes(at: place, among: now.files) else { return }
+            // Of one that was edited since, the phone hasn't what is lost.
+            let lost = all.filter { file, how in
+                switch now.all[PhotoRef(id: file.id)]?.stands {
+                case nil, .tooLarge: false
+                case .inHushOS, .hidden: true
+                // It goes up again as it was; what others deleted never does.
+                default: how != .lostThere
+                }
+            }
             seen = now.seen
             seen.lostThere = lost.values.count { $0 == .lostThere }
             seen.unreadable = lost.count - seen.lostThere

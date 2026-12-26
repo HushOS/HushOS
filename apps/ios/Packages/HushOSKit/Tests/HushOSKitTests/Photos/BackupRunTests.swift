@@ -1111,17 +1111,11 @@ extension OnFakeDrive {
         nonisolated(unsafe) var steps: [BackupSeen] = []
         func pass(days: Double) async throws -> BackupFound {
             here.later(days: days)
-            let list = try await PhotoList.open(for: here.vault, key: here.key)
-            let watch = BackupWatch(list, at: place)
             nonisolated(unsafe) let mirror = try here.mirror()
             @Sendable func note() { if let its = try? mirror.photosSeen(at: place), let seen = try? JSONDecoder().decode(BackupSeen.self, from: Data(its.utf8)) { steps.append(seen) } }
-            let run = try await here.made(), ends = try await run.run({ [gallery = here.gallery] in
-                let all = gallery.listed()
-                watch.listed(all)
-                note()
-                return all
-            }, told: { watch.told($0); note() })?.ends
-            watch.ended(try #require(ends))
+            // As an app calls it: nobody else follows the run.
+            let run = try await here.made(), ran = try await run.run({ [gallery = here.gallery] in gallery.listed() }, told: { _ in note() })
+            #expect(ran != nil)
             try await here.launch()
             return try #require(try await here.vault.backupFound(at: here.place, key: here.key))
         }
@@ -1129,7 +1123,7 @@ extension OnFakeDrive {
         for day in 1 ... 60 { here.gallery.take("\(day)", "photo \(day)", day) }
         let done = try await pass(days: 0).says()
         guard case .done(60, let first?) = done else { Issue.record("\(done)"); return }
-        #expect(steps.first?.says() == .going(done: 0, photos: 60) && steps[0].size > 0)
+        #expect(steps.first?.photos == 60 && steps[0].size > 0)
         #expect(steps.contains { $0.inHushOS > 0 && $0.waits > 0 })
         steps = []
         #expect(try await pass(days: 1).says() == done)
@@ -1205,6 +1199,14 @@ extension OnFakeDrive {
         one.ended(.through)
         #expect(list.mirror.exec("ALTER TABLE photos_sent RENAME COLUMN away TO lost"))
         #expect(try seen() == kept)
+        // One that is gone from the phone by the time it is read isn't said to be on it, nor is what an edit took the place of.
+        for now in [nil, .tooLarge] as [BackupStands?] {
+            one = watch()
+            one.listed([photo("3", live: true)])
+            #expect(try seen().lostThere == 1)
+            one.told([PhotoRef(id: "3"): now])
+            #expect(try seen().lostThere == 0)
+        }
         // Of a Live Photo that is a plain one by now, only the picture counts.
         try sent("3")
         watch().listed([photo("3")])

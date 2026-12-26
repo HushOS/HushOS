@@ -69,6 +69,7 @@ class BackupSeenTest {
         assertEquals(BackupSays.Full(2), BackupSeen.together(listOf(some, all)).says())
         assertEquals(BackupSays.Going(4, 6), BackupSeen.together(listOf(all, some.copy(end = null))).says())
         val trash = seen(BackupEnd.TRASH, IN_HUSHOS to 1)
+        assertEquals("the other was cut short", BackupSays.Stuck(BackupEnd.TRASH), BackupSeen.together(listOf(all.copy(end = null), trash)).says())
         for (order in listOf(listOf(all, trash, BackupSeen.UNSEEN), listOf(BackupSeen.UNSEEN, all, trash), listOf(all, BackupSeen.UNSEEN, trash))) assertEquals("one no run has got to", BackupSays.Stuck(BackupEnd.TRASH), BackupSeen.together(order).says())
     }
 
@@ -78,6 +79,7 @@ class BackupSeenTest {
         val found = BackupFound(seen(BackupEnd.THROUGH, IN_HUSHOS to 3), emptyList(), emptyMap(), BackupLarge(1, 5, 10))
         assertEquals(BackupSays.Going(3, 3), found.says())
         assertEquals(BackupSays.Done(3, 5), found.copy(large = null).says())
+        assertEquals("one is asked about", BackupSays.Partly(3, 4), found.copy(large = null, asked = listOf(AskedPhoto(PhotoRef("4"), ""))).says())
     }
 
     /* Fails if the app, closed and opened, forgets what a run found, or trips over what a later version wrote. */
