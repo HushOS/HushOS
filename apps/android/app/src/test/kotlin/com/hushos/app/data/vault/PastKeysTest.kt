@@ -289,7 +289,15 @@ class PastKeysTest {
         assertEquals(theirs, server.node(f).version!!.id)
         vault = phone()
         val again = vault.versions(vault.file()).single { it.id == old }
+        val before = server.keyOf(f)
         phone().let { it.rotate(it.item(plans)!!) }
+        // Such a server has every version sealed again with the file, which the test's own leaves out.
+        server.node(f).versions.single { it.id == old }.let {
+            val at = VersionContext(server.workspace, f, it.id, it.objectId)
+            val sealed = versionReseal(at, it.suite, server.keyOf(f), versionOpen(at, it.suite, before, base64urlDecode(it.contentKeyEnvelope), null))
+            it.contentKeyEnvelope = base64urlEncode(sealed)
+            it.signature = base64urlEncode(versionSign(server.me.keys.signingSeed, VersionStatement(server.workspace, f, it.id, it.objectId, it.suite), sealed))
+        }
         vault.restoreVersion(again, f)
         assertEquals(old, server.node(f).version!!.id)
     }

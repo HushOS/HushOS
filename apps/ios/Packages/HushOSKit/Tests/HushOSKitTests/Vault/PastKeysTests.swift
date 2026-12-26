@@ -225,7 +225,20 @@ extension OnFakeDrive {
         #expect(current.id == theirs)
         let (later, now) = try await phone()
         let again = try await listed(old, later, now)
+        let before = try server.serverKeyForTests(server.g)
         try await changeKeys()
+        // Such a server has every version sealed again with the file, which the test's own leaves out.
+        let at = try #require(past.earlier[server.g]?.firstIndex { $0.id == old })
+        let there = past.earlier[server.g]![at]
+        let context = VersionContext(workspaceId: server.workspace, nodeId: server.g, versionId: there.id, objectId: there.objectId)
+        let content = try versionOpen(ctx: context, suite: there.contentSuite, nodeKey: before, envelope: try base64urlDecode(value: there.contentKeyEnvelope), rowSize: nil)
+        let sealed = try versionReseal(ctx: context, suite: there.contentSuite, nodeKey: try server.serverKeyForTests(server.g), content: content)
+        let signature = try versionSign(signingSeed: server.identity.signingSeed,
+                                        statement: VersionStatement(workspaceId: server.workspace, nodeId: server.g, versionId: there.id, objectId: there.objectId,
+                                                                    contentSuite: there.contentSuite), contentKeyEnvelope: sealed)
+        past.earlier[server.g]![at] = VersionView(id: there.id, objectId: there.objectId, contentKeyEnvelope: base64urlEncode(bytes: sealed), status: there.status,
+                                                  contentSuite: there.contentSuite, chunkCount: there.chunkCount, contentNonce: there.contentNonce, plaintextSize: nil,
+                                                  ciphertextSize: nil, readyAt: nil, signer: server.writer, signature: base64urlEncode(bytes: signature))
         _ = try await later.restoreVersion(again, of: now.ref)
         #expect(current.id == old)
     }
