@@ -1596,7 +1596,7 @@ object TransferQueue {
  * that may be behind. A family's job always has one of its
  * own, for its own check of the family (Vault.jobFamilies), and without the drive's tree: it finds everything in the family's folder.
  */
-private fun jobVault(context: Context, family: Boolean): Vault? {
+internal fun jobVault(context: Context, family: Boolean): Vault? {
     if (family) return Vault.fromShared(context)?.also { runCatching { it.loadWorkspace() } }
     val open = Shared.session(context)?.let(LiveVaults::of)
     if (open != null) {

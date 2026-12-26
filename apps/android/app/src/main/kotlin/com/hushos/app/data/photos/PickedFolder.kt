@@ -28,7 +28,7 @@ data class PickedPhoto(val photo: PhotoRef, val name: String, val mime: String, 
  */
 class PickedFolder internal constructor(private val resolver: ContentResolver, private val tree: Uri, private val keyed: (String) -> String) : PhotoLibrary {
     /* Paths aren't ids of the system's library, nor sizes and dates its marks: a phone that goes over to that one starts anew. */
-    override val era = "picked-1"
+    override val era = ERA
     override val source by lazy { keyed(tree.toString()) }
     override val exact = false
     override fun whole() = true
@@ -133,6 +133,7 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
     private fun Cursor.said(column: Int): Long? = if (isNull(column)) null else getLong(column).takeIf { it > 0 }
 
     companion object {
+        const val ERA = "picked-1"
         private val COLUMNS = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS)
     }
 }

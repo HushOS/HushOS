@@ -462,6 +462,7 @@ final class BackgroundTransfers {
         for task in await shareSession?.allTasks ?? [] { task.cancel() }
         vault = nil
         pause.end()
+        await PhotoCarrier.shared.end()
         // What landed with no drive on screen names this account's files.
         landings.clear()
     }

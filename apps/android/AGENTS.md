@@ -91,8 +91,9 @@ Paths are under `app/src/main/kotlin/com/hushos/app/`. Packages follow the folde
 | `data/drive/KeptReadable.kt`                               | What an earlier HushOS kept readable: opening it by its entry, and sealing it                         |
 | `data/photos/PhotoFinder.kt`, `data/photos/PhotoList.kt`   | Which photos still have to go up, and this phone's list of what it sent; nothing calls it yet         |
 | `data/vault/BackupUploads.kt`                              | Photos sent in batches, held to who may open the folder; nothing calls it yet                         |
-| `data/photos/BackupRun.kt`                                 | One run of photo backup to one folder, from the first look to the last photo; nothing starts it yet   |
-| `data/photos/PickedFolder.kt`                              | The photos in a folder picked with Android’s own picker, without a permission; nothing calls it yet   |
+| `data/photos/BackupRun.kt`                                 | One run of photo backup to one folder, from the first look to the last photo                          |
+| `data/photos/PhotoBackup.kt`                               | Photo backup's job, what the phone allows it, and the person's choice; no screen writes that yet      |
+| `data/photos/PickedFolder.kt`                              | The photos in a folder picked with Android’s own picker, without a permission                         |
 | `data/drive/FamilyKeeps.kt`                                | Keep on this phone for family folders: the job, and what a folder's feed says of a kept copy          |
 | `data/drive/KeptRemovals.kt`                               | What must leave the phone of a family's kept copies, on disk until it has                             |
 | `data/drive/Links.kt`                                      | Owner link views, `PublicApi` without a cookie, `LinkVault` for a visitor, `Reports`                  |

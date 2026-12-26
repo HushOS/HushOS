@@ -187,6 +187,7 @@ class AccountStore(
             androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag(TransferQueue.TAG)
             // The family walks too: the next account's session would run them.
             androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag(FamilyWalkWork.TAG)
+            androidx.work.WorkManager.getInstance(context).cancelAllWorkByTag(com.hushos.app.data.photos.PhotoBackup.TAG)
             // Finished jobs keep their names in WorkManager's records; failed ones stay on the panel until dealt with,
             // so they go here too, or the next account would see them.
             androidx.work.WorkManager.getInstance(context).pruneWork()
@@ -199,7 +200,7 @@ class AccountStore(
             // The device key belongs to this account's device row; another account makes its own.
             Shared.clearDeviceIdentity(context)
             // What its list of photos was kept under (PhotoList): another account makes its own.
-            Shared.clearPhotoListKey(context)
+            Shared.clearPhotos(context)
             // The push registration was this account's: forgotten here, deleted at the relay with its secret, and the
             // notices it posted (which may name a contact) taken down.
             PushNotifications.forget(context)

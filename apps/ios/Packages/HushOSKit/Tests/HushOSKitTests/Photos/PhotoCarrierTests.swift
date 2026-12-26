@@ -1,0 +1,255 @@
+import Foundation
+import Testing
+@testable import HushOSKit
+
+/* The store parts are sent to: each test its own, by the host of its addresses. */
+private final class Store: @unchecked Sendable {
+    let host = UUID().uuidString.lowercased() + ".test"
+    let root = AppGroup.temporary.appendingPathComponent("carrier-\(UUID().uuidString)", isDirectory: true)
+    private let lock = NSLock()
+    private var asked: [URLRequest] = []
+    private var held: [() -> Void] = []
+    private var cut = 0
+    /* How many iOS stopped before they were answered. */
+    var stopped: Int { lock.withLock { cut } }
+    fileprivate func stop() { lock.withLock { cut += 1 } }
+    /* What it answers to an address; nil: it is held until `release`, or for good. */
+    var answers: (URL) -> Int? = { _ in 200 }
+    var who: String? = "me"
+    /* What the server says to a question for new addresses. */
+    var renews: ([Int]) throws -> [Int: String]? = { _ in nil }
+
+    static let all = Mutexed()
+    final class Mutexed: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stores: [String: Store] = [:]
+        subscript(_ host: String) -> Store? {
+            get { lock.withLock { stores[host] } }
+            set { lock.withLock { stores[host] = newValue } }
+        }
+    }
+    init() { Self.all[host] = self }
+    deinit { try? FileManager.default.removeItem(at: root) }
+
+    var requests: [URLRequest] { lock.withLock { asked } }
+    /* The parts it was sent, in the order of their numbers. */
+    var parts: [String] { requests.map { $0.url!.lastPathComponent }.sorted() }
+    func url(_ part: Int, _ more: String = "") -> String { "https://\(host)/\(more)\(part)" }
+    func urls(_ parts: ClosedRange<Int>, _ more: String = "") -> [Int: String] { Dictionary(uniqueKeysWithValues: parts.map { ($0, url($0, more)) }) }
+
+    fileprivate func take(_ request: URLRequest, _ answer: @escaping (Int) -> Void) {
+        lock.lock()
+        asked.append(request)
+        let status = answers(request.url!)
+        if status == nil { held.append { answer(200) } }
+        lock.unlock()
+        if let status { answer(status) }
+    }
+    func release() { for one in lock.withLock({ defer { held = [] }; return held }) { one() } }
+
+    /* As the app makes it when it starts. */
+    func carrier() -> PhotoCarrier {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [Wire.self]
+        return PhotoCarrier(root: root, configuration: configuration, signedIn: { [unowned self] in who }) { [unowned self] _, _, parts in
+            guard let fresh = try renews(parts) else { throw URLError(.notConnectedToInternet) }
+            return fresh
+        }
+    }
+    func seal(_ id: String, _ parts: ClosedRange<Int>, _ carrier: PhotoCarrier) throws {
+        try FileManager.default.createDirectory(at: carrier.directory(for: id), withIntermediateDirectories: true)
+        for part in parts { try Data("\(id) \(part)".utf8).write(to: carrier.directory(for: id).appendingPathComponent("part-\(part)")) }
+    }
+    func left(_ id: String) -> Bool { FileManager.default.fileExists(atPath: root.appendingPathComponent(id).path) }
+}
+
+private final class Wire: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    private let lock = NSLock()
+    private var stopped = false
+    override func startLoading() {
+        guard let store = Store.all[request.url!.host()!] else { return }
+        store.take(request) { [self] status in
+            // From here on it is answered, and what stops it is its end.
+            if lock.withLock({ defer { stopped = true }; return stopped }) { return }
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["ETag": "etag \(request.url!.lastPathComponent)"])!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+    override func stopLoading() {
+        if lock.withLock({ defer { stopped = true }; return !stopped }) { Store.all[request.url!.host()!]?.stop() }
+    }
+}
+
+@Suite struct PhotoCarrierTests {
+    private func until(_ what: String, _ holds: () async -> Bool) async throws {
+        for _ in 0 ..< 400 {
+            if await holds() { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        Issue.record("it never came to: \(what)")
+    }
+
+    /* Some parts in the middle of a large video. Fails if their etags come in another order, or if a file that was sent stays on the phone. */
+    @Test func whatWasSentIsSaidByItsParts() async throws {
+        let store = Store(), carrier = store.carrier()
+        try store.seal("a", 9 ... 12, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(9 ... 12), mobileData: false, for: "me")
+        try await until("sent") { await carrier.carried()["a"] == .sent((9 ... 12).map { "etag \($0)" }) }
+        #expect(store.parts == ["10", "11", "12", "9"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: carrier.directory(for: "a").path).filter { $0.hasPrefix("part-") }.isEmpty)
+        await carrier.forget("a")
+        #expect(await carrier.carried().isEmpty)
+        #expect(!store.left("a"))
+    }
+
+    /*
+     * The app was closed after the first part, which takes everything from iOS. Fails if the next start doesn't know the upload,
+     * sends again what is there already, or leaves the rest unsent.
+     */
+    @Test func theNextStartGoesOn() async throws {
+        let store = Store(), first = store.carrier()
+        store.answers = { $0.lastPathComponent == "1" ? 200 : nil }
+        try store.seal("a", 1 ... 3, first)
+        try await first.carry("a", in: "s", urls: store.urls(1 ... 3), mobileData: true, for: "me")
+        try await until("one there") { !FileManager.default.fileExists(atPath: first.directory(for: "a").appendingPathComponent("part-1").path) }
+        store.answers = { _ in 200 }
+        let next = store.carrier()
+        try await until("sent") { await next.carried()["a"] == .sent(["etag 1", "etag 2", "etag 3"]) }
+        #expect(store.parts.filter { $0 == "1" }.count == 1)
+    }
+
+    /*
+     * Its addresses ran out while the phone was away from Wi-Fi. Fails if the upload is given up, or asked about once a part. And
+     * where nobody answers the question, it waits; where the server has it no longer, it is lost.
+     */
+    @Test(arguments: ["fresh", "no answer", "gone"]) func anAddressThatRanOutIsAskedForAnew(answer: String) async throws {
+        let store = Store(), carrier = store.carrier()
+        nonisolated(unsafe) var questions: [[Int]] = []
+        store.answers = { $0.path.contains("new") ? 200 : 403 }
+        store.renews = { parts in
+            questions.append(parts)
+            if answer == "gone" { throw UploadOver() }
+            return answer == "fresh" ? Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0, "new/")) }) : nil
+        }
+        try store.seal("a", 1 ... 40, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 40), mobileData: false, for: "me")
+        switch answer {
+        case "fresh": try await until("sent") { if case .sent(let etags) = await carrier.carried()["a"] { etags.count == 40 } else { false } }
+        case "gone": try await until("lost") { await carrier.carried()["a"] == .lost }
+        default:
+            try await until("asked") { !questions.isEmpty && store.requests.count == 40 }
+            for _ in 0 ..< 10 {
+                #expect(await carrier.carried()["a"] == .going)
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        // One question for all of them.
+        #expect(questions.first == Array(1 ... 40))
+        if answer != "no answer" { #expect(questions.count == 1) }
+    }
+
+    /* An address that never works. Fails if it is asked for anew without end. */
+    @Test func anAddressThatIsRefusedForGoodEnds() async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in 403 }
+        store.renews = { parts in Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0)) }) }
+        try store.seal("a", 1 ... 1, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await until("lost") { await carrier.carried()["a"] == .lost }
+        #expect(store.requests.count <= QueuePause.limit + 1)
+    }
+
+    /*
+     * The person turns mobile data off while a part is on its way over it. Fails if that one goes on, if what follows may use
+     * mobile data, or if a part that is there already is sent again.
+     */
+    @Test func mobileDataIsTakenBackAtOnce() async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { $0.lastPathComponent == "1" ? 200 : nil }
+        try store.seal("a", 1 ... 2, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: true, for: "me")
+        try await until("on its way") { store.requests.count == 2 && !FileManager.default.fileExists(atPath: carrier.directory(for: "a").appendingPathComponent("part-1").path) }
+        #expect(store.requests.allSatisfy { $0.allowsCellularAccess && $0.allowsExpensiveNetworkAccess && $0.allowsConstrainedNetworkAccess })
+        await carrier.use(mobileData: false)
+        try await until("asked again") { store.requests.count == 3 }
+        try await until("stopped") { store.stopped == 1 }
+        let again = try #require(store.requests.last)
+        #expect(again.url?.lastPathComponent == "2")
+        #expect(!again.allowsCellularAccess && !again.allowsExpensiveNetworkAccess && !again.allowsConstrainedNetworkAccess)
+        store.release()
+        try await until("sent") { await carrier.carried()["a"] == .sent(["etag 1", "etag 2"]) }
+    }
+
+    /*
+     * A sign-out, and somebody else signs in. Fails if anything of the first account is still sent or left on the phone, if what
+     * was sealed for it is taken after that, or if the other's goes with it.
+     */
+    @Test func aSignOutTakesWhatIsOnItsWay() async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in nil }
+        for id in ["a", "b"] { try store.seal(id, 1 ... 1, carrier) }
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        await carrier.end()
+        #expect(!store.left("a"))
+        // Before anything says that nobody is signed in.
+        await #expect(throws: SessionOver.self) { try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me") }
+        store.who = "her"
+        await #expect(throws: SessionOver.self) { try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "another") }
+        try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "her")
+        #expect(await carrier.carried() == ["b": .going])
+
+        // Her sign-out came while the app wasn't running.
+        store.who = "me again"
+        let next = store.carrier()
+        #expect(await next.carried().isEmpty)
+        #expect(!store.left("b"))
+    }
+
+    /* The next parts of a video, given under the same id. Fails if what the store still says of the last ones is taken for theirs. */
+    @Test func anOldAnswerSaysNothingOfTheNextParts() async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in nil }
+        try store.seal("a", 1 ... 1, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await until("on its way") { store.requests.count == 1 }
+        let old = try #require(await carrier.named().first)
+        await carrier.forget("a")
+        try store.seal("a", 1 ... 1, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        await carrier.finished(old, from: store.url(1), status: 200, etag: "old", error: nil)
+        #expect(await carrier.carried()["a"] == .going)
+    }
+
+    /* Sealed, and the app was stopped before iOS had it. Fails if nobody hears of it: its files would stay for good. */
+    @Test func whatWasNeverGivenIsLost() async throws {
+        let store = Store()
+        try store.seal("a", 1 ... 1, store.carrier())
+        let next = store.carrier()
+        #expect(await next.carried() == ["a": .lost])
+    }
+
+    /* iOS woke the app. Fails if it is told that the app is through before what it had to say was dealt with. */
+    @Test func iOSIsToldLast() async throws {
+        let store = Store(), carrier = store.carrier()
+        nonisolated(unsafe) var said: [String] = []
+        carrier.whenHeard = {
+            try? await Task.sleep(for: .milliseconds(50))
+            said.append("heard")
+        }
+        carrier.woke { said.append("done") }
+        await carrier.allHeard()
+        #expect(said == ["heard", "done"])
+        await carrier.allHeard()
+        #expect(said == ["heard", "done", "heard"])
+    }
+
+    /* Fails if a phone on power counts as low, one that doesn't say does, or one at a fifth doesn't. */
+    @Test func aLowBatteryIsOneThatIsUsed() {
+        #expect(BatteryState(level: 0.2).low)
+        #expect(!BatteryState(level: 0.21).low)
+        #expect(!BatteryState(level: 0.05, plugged: true).low && BatteryState(level: 0.05, plugged: true).charging)
+        #expect(!BatteryState(level: -1).low)
+    }
+}
