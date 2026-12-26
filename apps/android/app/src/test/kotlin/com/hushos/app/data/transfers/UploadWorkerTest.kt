@@ -598,6 +598,43 @@ class UploadWorkerTest {
         org.junit.Assert.assertNotNull(server.child(server.root, "Notes.txt").version)
     }
 
+    /* An upload waiting for a key change is locked and unlocked. Fails if that gives it its half hour afresh, or if a failure's Retry has none. */
+    @Test
+    fun aLockLeavesTheKeyChangesHalfHourAsItWas() = withAppLock { key ->
+        val worker = ownWorker(server.root)
+        val file = File(app.filesDir, "queue/${worker.id}/content")
+        SaveRecord.of(file).waitsSince(7L)
+        AppLock.lock(app)
+        assertTrue(run(worker) is ListenableWorker.Result.Failure)
+        assertEquals(7L, SaveRecord.of(file).keyChangeSince)
+        assertTrue(AppLock.unlock(app, lockId, key))
+        assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
+        assertEquals(7L, SaveRecord.of(file).keyChangeSince)
+    }
+
+    /*
+     * Locked while a file is being kept, and unlocked before WorkManager heard that the job ended. Fails if it is queued behind that
+     * job, with which it would fail, or not at all once it is over.
+     */
+    @Test
+    fun aKeepGoesOnOnlyOnceItsJobIsOver() = withAppLock { key ->
+        val file = server.file(server.root, "zebra.txt", "one".toByteArray())
+        TransferQueue.keep(app, file, "zebra.txt", workspaceId = server.workspace)
+        fun jobs() = WorkManager.getInstance(app).getWorkInfosByTag("node:$file").get()
+        val first = jobs().single()
+        val worker = androidx.work.testing.TestListenableWorkerBuilder<com.hushos.app.data.KeepWorker>(app).setId(first.id).setTags(first.tags.toList())
+            .setInputData(TransferQueue.keepRequest(file, false, null, workspaceId = server.workspace).workSpec.input).build()
+        AppLock.lock(app)
+        assertTrue(runBlocking { worker.doWork() } is ListenableWorker.Result.Failure)
+        assertTrue(AppLock.unlock(app, lockId, key))
+        assertEquals(listOf(first.id), jobs().map { it.id })
+        assertEquals(listOf(first.id.toString()), FailedTransfers.of(app).all().map { it.id })
+        WorkManager.getInstance(app).cancelWorkById(first.id).result.get()
+        TransferQueue.goOn(app)
+        assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
+        assertEquals(1, jobs().count { !it.state.isFinished })
+    }
+
     /* The app locks as the first part of a file goes to the store. */
     private fun lockedOnTheWay(job: () -> ListenableWorker.Result): ListenableWorker.Result {
         server.beforeAnswer = { method, path -> if (method == "PUT" && "/parts/" in path) AppLock.lock(app) }

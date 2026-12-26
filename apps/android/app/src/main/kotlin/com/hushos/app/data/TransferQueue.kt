@@ -542,9 +542,10 @@ object TransferQueue {
 
     /*
      * Whether the row's own job is still waiting or running: the app stopped after the row was written and before WorkManager
-     * heard that it failed, so it runs again under the same id. No other job goes beside it; how it ends settles the row.
+     * heard that it failed, so it runs again under the same id. No other job goes beside it; how it ends settles the row. A keep's too:
+     * one queued behind it would fail with it.
      */
-    private fun underWay(context: Context, row: FailedTransfer): Boolean = row.kind == UPLOAD && row.slot == null && row.stage == null &&
+    private fun underWay(context: Context, row: FailedTransfer): Boolean = (row.kind == KEEP || row.kind == UPLOAD && row.slot == null && row.stage == null) &&
         runCatching { UUID.fromString(row.id) }.getOrNull()?.let { WorkManager.getInstance(context).getWorkInfoById(it).get() }?.state?.isFinished == false
 
     /* The failed jobs whose work a Retry took on in this process: a list of WorkManager's from before that makes no row of them again. */
@@ -720,7 +721,8 @@ object TransferQueue {
             return Retry.UNDER_WAY
         }
         // A failure ended its wait for a key change (`recordFailure`), or couldn't write that: ended here then, so it has its half hour.
-        if (failed.kind == UPLOAD && failed.stage == null) failed.file?.let { runCatching { SaveRecord.of(File(it)).waitEnded() } }
+        // One that waited for the unlock goes on in the half hour it had.
+        if (failed.kind == UPLOAD && failed.stage == null && failed.reason != WAITS_FOR_UNLOCK) failed.file?.let { runCatching { SaveRecord.of(File(it)).waitEnded() } }
         when (failed.kind) {
             // A save that couldn't be kept in its slot: kept now (its edit as it was left), then sent. Not kept again: the row stays.
             UPLOAD -> if (failed.stage != null) {
@@ -1670,8 +1672,8 @@ private fun CoroutineWorker.waits(inputs: androidx.work.Data = inputData, genera
 internal const val WAITS_FOR_UNLOCK = "Waiting until you unlock HushOS"
 
 private fun CoroutineWorker.recordFailure(kind: String, message: String, file: String? = null, waits: Boolean = false) {
-    // Its wait is over, before its row can be retried: a Retry has its half hour afresh, over the same version.
-    (file ?: inputData.getString("file"))?.let { runCatching { SaveRecord.of(File(it)).waitEnded() } }
+    // Its wait is over, before its row can be retried: a Retry has its half hour afresh, over the same version. Not where only the app lock stopped it.
+    if (message != WAITS_FOR_UNLOCK) (file ?: inputData.getString("file"))?.let { runCatching { SaveRecord.of(File(it)).waitEnded() } }
     FailedTransfers.of(applicationContext).record(FailedTransfer(
         id = id.toString(), kind = kind, name = jobName(), reason = message, at = System.currentTimeMillis(),
         file = file ?: inputData.getString("file"), mime = inputData.getString("mime"), folder = inputData.getString("folder"), replacing = inputData.getString("replacing"),

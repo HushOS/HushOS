@@ -158,9 +158,13 @@ object Shared {
      */
     fun writeDevice(context: Context, memory: DeviceMemory, signsIn: Boolean = false): Boolean {
         val item = AppLock.shaped(context, memory, signsIn)
+        // One that can't be read isn't none (`shaped` refused all but the person's own sign-in).
         if (runCatching { prefs(context).getString(DEVICE, null) }.getOrNull() != null) return replaceDevice(context, item)
         deviceWritten = true
-        return prefs(context).edit().putString(DEVICE, item).commit()
+        if (runCatching { prefs(context).edit().putString(DEVICE, item).commit() }.getOrDefault(false)) return true
+        // None again, for this process too: read back, it would be taken for one that is stored.
+        runCatching { prefs(context).edit().remove(DEVICE).commit() }
+        return false
     }
 
     /*
@@ -197,8 +201,14 @@ object Shared {
         return LockAfter.entries.firstOrNull { it.name == chosen.optString("after") } ?: LockAfter.AT_ONCE
     }
 
-    fun writeLockAfter(context: Context, after: LockAfter) =
-        write(context, LOCK_AFTER, JSONObject().put("after", after.name).put("userId", read(context, SESSION)?.optString("userId")))
+    /* False when the disk didn't take it: what was chosen before stands, for this process too. */
+    fun writeLockAfter(context: Context, after: LockAfter): Boolean {
+        val before = runCatching { prefs(context).getString(LOCK_AFTER, null) }.getOrElse { return false }
+        val chosen = JSONObject().put("after", after.name).put("userId", read(context, SESSION)?.optString("userId")).toString()
+        if (runCatching { prefs(context).edit().putString(LOCK_AFTER, chosen).commit() }.getOrDefault(false)) return true
+        runCatching { prefs(context).edit().apply { if (before == null) remove(LOCK_AFTER) else putString(LOCK_AFTER, before) }.commit() }
+        return false
+    }
 
     fun deviceIdentity(context: Context): DeviceIdentity? = readAccount(context, DEVICE_IDENTITY)?.let {
         runCatching { DeviceIdentity(it.getString("userId"), it.getString("emailHash"), it.getString("deviceId"), base64urlDecode(it.getString("seed"))) }.getOrNull()

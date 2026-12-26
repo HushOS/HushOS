@@ -78,12 +78,13 @@ class AppLockTest {
         Shared.deviceWritten = false
     }
 
-    /* The disk refuses to write the pair: Android then answers with what was to be written all the same. */
-    private class Refusing(private val real: SharedPreferences, private var refusals: Int) : SharedPreferences by real {
+    /* The disk refuses to write `item`: Android then answers with what was to be written all the same. */
+    private class Refusing(private val real: SharedPreferences, private var refusals: Int, private val item: String = "device") : SharedPreferences by real {
         override fun edit(): SharedPreferences.Editor = real.edit().let { edit ->
             object : SharedPreferences.Editor by edit {
                 private var pair = false
-                override fun putString(key: String?, value: String?) = apply { pair = pair || key == "device"; edit.putString(key, value) }
+                override fun putString(key: String?, value: String?) = apply { pair = pair || key == item; edit.putString(key, value) }
+                override fun remove(key: String?) = apply { edit.remove(key) }
                 override fun commit() = edit.commit() && !(pair && refusals-- > 0)
             }
         }
@@ -210,6 +211,67 @@ class AppLockTest {
             org.junit.Assert.assertThrows(AuthFailure::class.java) { signIn() }
         } finally { store().set(null, real) }
         assertNull(Shared.session(app))
+    }
+
+    /*
+     * The app signs in by itself after a change of the account key, and the disk refuses the new pair, with the lock on and without it.
+     * Fails if the new session is stored beside the old pair, which never opens the account again, or if the pair can't be stored a
+     * moment later.
+     */
+    @Test
+    fun aChangesOwnSignInBringsNoSessionWithoutItsPair() {
+        val exportKey = randomBytes(64u)
+        for (locks in listOf(false, true)) {
+            if (locks) assertTrue(AppLock.turnOn(app, Shared.session(app)!!, ONE, key))
+            val next = randomBytes(32u)
+            val version = if (locks) 3uL else 2uL
+            val before = Shared.session(app)!!
+            val had = accountKey()
+            val sealed = accountSeal(server.userId, exportKey, next, version, version)
+            val answer = Auth.RawReply(200, "", org.json.JSONObject()
+                .put("user", org.json.JSONObject().put("id", server.userId).put("email", "me@example.org").put("name", "Maya"))
+                .put("envelope", org.json.JSONObject().put("envelopeVersion", sealed.envelopeVersion.toInt()).put("keyVersion", version.toLong()).put("credentialVersion", version.toLong())
+                    .put("wrappingSalt", sealed.wrappingSalt).put("wrappingNonce", sealed.wrappingNonce).put("encryptedKey", sealed.encryptedKey)), "after-the-change-$locks", null)
+            fun signIn() = Auth.openSession(app, server.origin, "me@example.org", exportKey, answer, SignInBy.change(before))
+            val real = store().get(null) as SharedPreferences
+            try {
+                store().set(null, Refusing(real, 1))
+                assertThrows(AuthFailure::class.java) { signIn() }
+            } finally { store().set(null, real) }
+            assertEquals("the lock $locks", before, Shared.session(app))
+            assertArrayEquals(had, accountKey())
+            assertEquals(true, Auth.rememberDevice(app, before, deviceRemember(server.userId, next, version, version, UUID.randomUUID().toString())))
+            assertArrayEquals(next, accountKey())
+            signIn()
+            assertEquals("after-the-change-$locks", Shared.session(app)!!.token)
+            assertEquals(locks, AppLock.isOn(app))
+        }
+    }
+
+    /* A phone with no pair. Fails if one the disk refused is read back as stored, or if a pair that only can't be read just now is written over. */
+    @Test
+    fun aFirstPairTheDiskRefusedIsNotThere() {
+        val real = store().get(null) as SharedPreferences
+        val pair = Shared.device(app)!!
+        val unread = object : SharedPreferences by real { override fun getString(key: String?, default: String?): String? = if (key == "device") throw SecurityException() else real.getString(key, default) }
+        try {
+            store().set(null, unread)
+            assertThrows(AppLocked::class.java) { Shared.writeDevice(app, deviceRemember(server.userId, randomBytes(32u), 1uL, 1uL, UUID.randomUUID().toString())) }
+        } finally { store().set(null, real) }
+        assertArrayEquals(pair.deviceKey, Shared.device(app)!!.deviceKey)
+
+        real.edit().remove("device").commit()
+        try { store().set(null, Refusing(real, 1)); assertFalse(Shared.writeDevice(app, pair, signsIn = true)) } finally { store().set(null, real) }
+        assertNull(Shared.device(app))
+    }
+
+    /* A stricter choice the disk refused. Fails if it is taken for made: the next start would give the old fifteen minutes. */
+    @Test
+    fun aRefusedChoiceOfTimeIsSaid() {
+        assertTrue(Shared.writeLockAfter(app, LockAfter.FIFTEEN))
+        val real = store().get(null) as SharedPreferences
+        try { store().set(null, Refusing(real, 1, "lock-after")); assertFalse(Shared.writeLockAfter(app, LockAfter.AT_ONCE)) } finally { store().set(null, real) }
+        assertEquals(LockAfter.FIFTEEN, Shared.lockAfter(app))
     }
 
     private class Keys(vararg ids: String) : LockKeys {

@@ -40,7 +40,8 @@ object DecryptedCopies {
      * beside the saves, not here. A folder of the camera's goes too, since nothing is on its way from there while the app is locked.
      */
     fun dropAll(cache: File) {
-        for (name in FOLDERS) File(cache, name).listFiles()?.forEach { it.deleteRecursively() }
+        // What another app shares is on its way in, and stays for the sheet that holds it (SaveToHushOS).
+        for (name in FOLDERS - "share") File(cache, name).listFiles()?.forEach { it.deleteRecursively() }
         // The 24 words, where another app was given them to save.
         File(cache, "kit").deleteRecursively()
         for (left in cache.listFiles { file -> file.isDirectory && file.name.startsWith(COPY_PREFIX) }.orEmpty()) left.deleteRecursively()

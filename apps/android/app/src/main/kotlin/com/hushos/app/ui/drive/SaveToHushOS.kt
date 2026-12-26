@@ -45,6 +45,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.hushos.app.data.account.AppLock
+import com.hushos.app.data.account.AppLocked
 import com.hushos.app.data.transfers.Background
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.vault.Opened
@@ -188,6 +190,8 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
      * again here (SaveTargets.open); otherwise Files. Then the families are listed for the picker.
      */
     private suspend fun chooseFolder() {
+        // Asked before anything of the drive is shown.
+        if (withContext(Dispatchers.IO) { AppLock.isLocked(context) }) return locked()
         val last = Places.last(context)
         val result = withContext(Dispatchers.IO) {
             // attempt, not runCatching: the block suspends (withContext), and a cancelled screen is not "no folder".
@@ -207,17 +211,31 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         result.onSuccess { folder = it; problem = null }.onFailure { error ->
+            // Locked meanwhile: not a phone that is offline.
+            if (error is AppLocked || over(error)) return ended()
             // Offline: your own last folder is used as it was (the queue waits for a connection); a family's never unchecked.
             if (last != null && last.family == null) folder = last else problem = Problems.of(error).alone
         }
         loadFamilies()
     }
 
+    /* The app is locked: no folder is offered, and nothing can be saved. */
+    private fun locked() {
+        folder = null
+        root = null
+        families.clear()
+        problem = "Unlock HushOS first."
+        phase = Phase.READY
+    }
+
+    /* What this sheet opened is gone: the app locked meanwhile, or the session is over. */
+    private suspend fun ended() { if (withContext(Dispatchers.IO) { AppLock.isLocked(context) }) locked() else phase = Phase.SIGNED_OUT }
+
     /* The families for the picker; none when they can't be listed (your own drive still is). */
     private suspend fun loadFamilies() {
         val saving = targets ?: return
         val found = withContext(Dispatchers.IO) { com.hushos.app.data.transfers.attempt { saving.families() } }
-        found.onSuccess { families.clear(); families.addAll(it) }.onFailure { if (over(it)) phase = Phase.SIGNED_OUT }
+        found.onSuccess { families.clear(); families.addAll(it) }.onFailure { if (it is AppLocked || over(it)) ended() }
     }
 
     /* The folders in a folder, for the picker: none in the trash, by name; a family folder's once its family is checked again. */
@@ -259,7 +277,7 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
             }
             saved.exceptionOrNull()?.let { error ->
                 // Signed out or another account mid-sheet: nothing was queued, and nothing is offered.
-                if (over(error)) { phase = Phase.SIGNED_OUT; return@launch }
+                if (error is AppLocked || over(error)) { ended(); return@launch }
                 // A family that's gone or refused: nothing queued, said in its words, and it isn't offered again.
                 if (error is com.hushos.app.data.families.FamilyFailure && error.message == com.hushos.app.data.families.FamilyWords.NOT_IN_FAMILY) {
                     families.removeAll { it.groupId.equals(target.groupId, ignoreCase = true) }

@@ -783,6 +783,13 @@ object Auth {
         lateinit var envelope: AccountKeyEnvelope
         lateinit var accountKey: ByteArray
         var another = false
+        // Kept only when it opens to this very account key: one that doesn't would outlive every sign-in. Behind the app lock, or
+        // another account's, it can't be asked.
+        fun stands() = (try { Shared.device(context) } catch (_: Exception) { null })?.let {
+            com.hushos.core.deviceStillOpens(it.deviceKey, it.bundle, user.id, envelope.keyVersion, envelope.credentialVersion, accountKey)
+        } == true
+        fun memory() = deviceRemember(user.id, accountKey, envelope.keyVersion, envelope.credentialVersion, UUID.randomUUID().toString())
+        val person = by === SignInBy.Person
         val session = runCatching { SessionGuard.storing {
             by.require(context)
             // The last account's sign-out first, if something of it was left: until then nobody is signed in here (Shared.session).
@@ -800,6 +807,8 @@ object Auth {
             another = !phone.owner().equals(user.id, ignoreCase = true)
             if (another) Shared.clearSession(context)
             if (!phone.claim(user.id)) throw AuthFailure(STILL_LEAVING)
+            // The app's own sign-in, after a change: its pair first. Refused, the session before stays, under which it is tried again (rotated).
+            if (!person && !stands() && !Shared.writeDevice(context, memory())) throw AuthFailure(NOT_KEPT)
             Shared.writeOrigin(context, origin)
             Shared.Session(origin, token, user.id, user.email).also { Shared.writeSession(context, it) }
         } }.getOrElse { refused ->
@@ -813,16 +822,11 @@ object Auth {
         SessionDevice.from(finished.body.optJSONObject("device"))?.let { device ->
             DeviceRegistrations.begin(session) { registerDevice(context, device, user.id, user.email.ifEmpty { email }, made, session) }
         }
-        // Kept only when it opens to this very account key: one that doesn't would outlive every sign-in. Behind the app lock, or
-        // another account's, it can't be asked, and this sign-in, made in the check's place, turns the lock off.
-        val existing = try { Shared.device(context) } catch (_: Exception) { null }
-        if (existing != null && com.hushos.core.deviceStillOpens(existing.deviceKey, existing.bundle, user.id, envelope.keyVersion, envelope.credentialVersion, accountKey)) return user
-        val memory = deviceRemember(user.id, accountKey, envelope.keyVersion, envelope.credentialVersion, UUID.randomUUID().toString())
-        val kept = rememberDevice(context, session, memory, signsIn = by === SignInBy.Person)
-        if (kept == false) {
+        // Made in the check's place, it turns the app lock off.
+        if (person && !stands() && rememberDevice(context, session, memory(), signsIn = true) == false) {
             // Behind this account's lock what was there may still open. Else it doesn't: this would be a session with no drive.
-            if (by === SignInBy.Person) SessionGuard.storing { if ((another || !AppLock.isOn(context)) && Shared.session(context) == session) Shared.clearSession(context) }
-            throw AuthFailure("This phone couldn’t save your sign-in. Free up some space, then try again.")
+            SessionGuard.storing { if ((another || !AppLock.isOn(context)) && Shared.session(context) == session) Shared.clearSession(context) }
+            throw AuthFailure(NOT_KEPT)
         }
         return user
     }
@@ -1301,6 +1305,8 @@ object Auth {
 
     /* Said when the last account's session couldn't be cleared from this phone, so nobody else can sign in yet: iOS's words (SessionBusy). */
     internal const val STILL_LEAVING = "HushOS is still finishing. Try again in a moment."
+
+    private const val NOT_KEPT = "This phone couldn’t save your sign-in. Free up some space, then try again."
 
     /* Whether the session stored now is still the one a change was asked under. */
     internal fun stillSignedIn(now: Shared.Session?, asked: Shared.Session) = now != null && now.userId == asked.userId && now.token == asked.token && now.origin == asked.origin
