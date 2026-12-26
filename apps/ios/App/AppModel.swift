@@ -385,6 +385,7 @@ final class AppModel {
             byPassword = false
             // One that came while it was locked (`start` isn't on this way).
             if let url = deferredSignup { deferredSignup = nil; open(url) }
+            NoticeCenter.shared.lockOff()
             NoticeCenter.shared.show("App lock is off now. Turn it on again in Settings.")
         }
         return true
@@ -564,7 +565,7 @@ final class AppModel {
         driveStore?.close()
         driveStore?.resetFamilies()
         // What was said of its files and people, notices that stay until read included.
-        NoticeCenter.shared.clear()
+        NoticeCenter.shared.clear(locked: locked)
         // What lands from here on waits for the next drive on screen.
         if let driveStore { BackgroundTransfers.shared.landings.leave(driveStore) }
         // Last, whoever still holds them: the vault answers nobody any more, and the store keeps no name.

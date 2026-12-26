@@ -856,8 +856,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // Locked, the password is what opens it, until there is a screen that asks the phone. Whether this phone was removed
             // from the account is asked all the same: then what it kept goes, locked or not.
             // Asked behind the lock, it opens nothing, unlocked meanwhile or not: the unlock asks for itself.
-            val locked = stored != null && (behindLock || com.hushos.app.data.account.AppLock.isLocked(context))
-            if (locked) stayShut()
+            val shut = stored != null && com.hushos.app.data.account.AppLock.isLocked(context)
+            val locked = shut || stored != null && behindLock
+            if (shut) stayShut()
             val opened = !locked && stored != null && state.value.gate == Gate.CHECKING
             if (opened) {
                 // Read again here, on the main thread every view model's verdict runs on: another one (a file picker's) may
@@ -6728,8 +6729,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val copy = Unkept(file, name, ownerOf(from), from.api.session, from.ledgerGeneration, again)
         val ticket = java.util.UUID.randomUUID().toString()
         stagedCopies[ticket] = copy
-        // Locked meanwhile: the row comes with the unlock (`showCopies`).
-        if (vault != null) copyRow(ticket, copy)
+        // Locked meanwhile: the queue is asked for this one too, and what it refuses has its row with the unlock (`showCopies`).
+        if (vault != null) copyRow(ticket, copy) else handOverCopies()
     }
 
     private fun copyRow(ticket: String, copy: Unkept) {

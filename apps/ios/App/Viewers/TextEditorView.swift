@@ -842,7 +842,7 @@ struct TextEditorScreen: View {
                 if let at = store.resumeEditor, !at.image, at.ref == item.ref {
                     (resumedGrant, store.resumeEditor) = (at.grant, nil)
                     // An offer that wasn't answered is made again.
-                    if found != nil, at.unsaved { restoreDraft() } else { offering = found != nil }
+                    if found != nil, at.unsaved, !at.offered { restoreDraft() } else { offering = found != nil }
                 } else {
                     offering = found != nil
                 }
@@ -1096,8 +1096,10 @@ extension TextEditorScreen {
             typing.finish = nil
             finish()
         }
+        // Back from a lock and still being read: as it was then.
+        if let at = store.resumeEditor, !at.image, at.ref == (target ?? item).ref { store.keptAtLock = at; return true }
         let unsaved = changed()
-        store.keptAtLock = .init(ref: (target ?? item).ref, image: false, unsaved: unsaved, grant: heldWork()?.grant ?? store.editGrant(for: target ?? item))
+        store.keptAtLock = .init(ref: (target ?? item).ref, image: false, unsaved: unsaved || draft != nil, offered: draft != nil, grant: heldWork()?.grant ?? store.editGrant(for: target ?? item))
         guard unsaved else { return true }
         // The file may not open again to give these back: only from here do they go into a new one. And what was typed before an older
         // draft was found (`lookAgain`) is in none: that one's answer comes first.

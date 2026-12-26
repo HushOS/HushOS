@@ -375,6 +375,20 @@ import Testing
         #expect(await atOnce.settle() == .locked)
     }
 
+    /* Two ask for Files' copies to go at once. Fails if both take them, each counting what the other took as left, or if a later pass finds the old answer. */
+    @Test func onePassOverFilesAtATime() async {
+        let passes = FilesDomain.Joined<Int>(), runs = Mutex(0)
+        let run: @Sendable () async -> Int = {
+            let run = runs.withLock { $0 += 1; return $0 }
+            try? await Task.sleep(for: .milliseconds(300))
+            return run
+        }
+        async let first = passes.join(run)
+        async let second = passes.join(run)
+        #expect(await [first, second] == [1, 1])
+        #expect(await passes.join(run) == 2)
+    }
+
     /* Fails if files that can still be opened go unsaid, or a lock that left none says there are some. */
     @Test func whatFilesCanStillOpenIsSaid() {
         #expect(FilesDomain.stillOpens(0) == nil)

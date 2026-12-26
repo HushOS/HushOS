@@ -369,7 +369,7 @@ public enum FilesDomain {
     /*
      * The app lock is on: the copies Files has of what is uploaded go, since Files opens one it has without asking anybody. Nothing
      * still to be sent goes with them. One an app has open just now stays: tried again here, at each start and each time HushOS comes back.
-     * How many are left after the last try; nil when that can't be told.
+     * How many are left after the last try; nil when that can't be told. One pass at a time: two would count what the other took as left.
      */
     @discardableResult
     public static func dropCopies(tries: [Duration] = [.zero, .seconds(3), .seconds(15)]) async -> Int? {
@@ -377,18 +377,43 @@ public enum FilesDomain {
         for wait in tries {
             try? await Task.sleep(for: wait)
             guard AppLock.shared.isOn else { return 0 }
-            let found = await managers()
-            // What can't be listed now is looked at again too.
-            left = found == nil ? nil : 0
-            for manager in found ?? [] {
-                guard let copies = await items(manager.enumeratorForMaterializedItems()) else { left = nil; continue }
-                for item in copies where item.contentType != .folder {
-                    do { try await manager.evictItem(identifier: item.itemIdentifier) } catch { left = left.map { $0 + 1 } }
-                }
-            }
+            left = await passes.join { await dropNow() }
             if left == 0 { return 0 }
         }
         return left
+    }
+
+    private static let passes = Joined<Int?>()
+
+    private static func dropNow() async -> Int? {
+        let found = await managers()
+        // What can't be listed now is looked at again too.
+        var left: Int? = found == nil ? nil : 0
+        for manager in found ?? [] {
+            guard let copies = await items(manager.enumeratorForMaterializedItems()) else { left = nil; continue }
+            for item in copies where item.contentType != .folder {
+                do { try await manager.evictItem(identifier: item.itemIdentifier) } catch { left = left.map { $0 + 1 } }
+            }
+        }
+        return left
+    }
+
+    /* Whoever asks while a pass runs waits for that one, and has its answer. */
+    final class Joined<Answer: Sendable>: Sendable {
+        private let running = OSAllocatedUnfairLock<Task<Answer, Never>?>(initialState: nil)
+
+        func join(_ work: @escaping @Sendable () async -> Answer) async -> Answer {
+            await running.withLock { current in
+                if let current { return current }
+                let task = Task {
+                    let answer = await work()
+                    self.running.withLock { $0 = nil }
+                    return answer
+                }
+                current = task
+                return task
+            }.value
+        }
     }
 
     /* What is said once the lock is on, of the copies `dropCopies` had to leave; nothing where there are none. */

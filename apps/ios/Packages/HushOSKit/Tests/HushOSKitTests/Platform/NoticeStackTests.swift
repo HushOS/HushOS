@@ -61,4 +61,16 @@ import Testing
         stack.end("signed out")
         #expect(stack.current == nil)
     }
+
+    /* The app locks before somebody read how many files Files can still open. Fails if that is never said again, or if a name is. */
+    @Test func whatNamesNothingIsBackAfterALock() {
+        var stack = NoticeStack<Notice>()
+        stack.show(Notice(id: "files"), stays: true)
+        stack.show(Notice(id: "maya"), stays: true)
+        stack.show(Notice(id: "copied"), stays: false)
+        stack.clear { $0.id == "files" }
+        #expect(stack.current?.id == "files")
+        stack.end("files")
+        #expect(stack.current == nil)
+    }
 }

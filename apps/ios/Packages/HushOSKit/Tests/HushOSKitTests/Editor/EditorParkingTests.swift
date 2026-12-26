@@ -82,7 +82,7 @@ import Testing
         #expect(back(shares("editor")) == .wait, "Edit comes once the file is read")
         #expect(back(shares("editor"), editable: true) == .open)
         #expect(back(shares("viewer")) == .open, "Save to My files")
-        #expect(back([]) == .open)
+        #expect(back([]) == .say, "its folder can't be opened any more")
         #expect(back(shares("viewer"), unsaved: false) == .nothing)
         #expect(back(shares("editor"), fits: false) == .say)
         #expect(EditAccess.family(removed: true, write: nil).returning(editable: false, fits: true, unsaved: true) == .say)

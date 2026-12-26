@@ -1695,6 +1695,40 @@ class DriveViewModelTest {
     }
 
     /*
+     * The same, but that check goes on before the unlock's own has read what is stored. Fails if it puts the drive back behind the lock,
+     * so that the unlock waits for the server.
+     */
+    @Test
+    fun theCheckBehindTheLockShutsNothingAgain() {
+        val app = RuntimeEnvironment.getApplication()
+        val lock = com.hushos.app.data.account.AppLock
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val held = List(2) { java.util.concurrent.CountDownLatch(1) }
+        val (reads, answers) = List(2) { java.util.concurrent.atomic.AtomicInteger() }
+        try {
+            assertTrue(lock.turnOn(app, Shared.session(app)!!, name, key))
+            lock.lock(app)
+            until(model, "locked") { model.state.value.gate == Gate.LOCKED }
+            server.extraRoutes = { _, segments, _, _ ->
+                if (segments != listOf("auth", "session")) null
+                else 200 to org.json.JSONObject().put("user", org.json.JSONObject().put("id", server.userId).put("name", "").put("email", "")).also { answers.incrementAndGet() }
+            }
+            StartHooks.afterSessionRead = { held.getOrNull(reads.getAndIncrement())?.await(15, java.util.concurrent.TimeUnit.SECONDS) }
+            model.resumed()
+            until(model, "the check reads") { reads.get() == 1 }
+            assertTrue(lock.unlock(app, name, key))
+            until(model, "the unlock reads") { reads.get() == 2 }
+            held[0].countDown()
+            until(model, "answered") { answers.get() == 1 }
+            repeat(10) { main(); Thread.sleep(20) }
+            assertEquals(Gate.CHECKING, model.state.value.gate)
+            held[1].countDown()
+            until(model, "open") { model.state.value.gate == Gate.SIGNED_IN }
+        } finally { held.forEach { it.countDown() }; StartHooks.afterSessionRead = null; lock.forget(); server.extraRoutes = null }
+    }
+
+    /*
      * The session ended, and the pair under the lock key is still there. Fails if the lock screen asks for a check that can open nothing
      * any more, or if it lets anybody past while there is a session, or while nobody knows.
      */
@@ -1749,6 +1783,17 @@ class DriveViewModelTest {
         assertEquals("another account", "", over(Gate.LOCKED, "bert"))
         assertEquals("signed out between", "", over(Gate.SIGNED_OUT, "bert"))
         assertEquals("nor when the first one is back", "", over(Gate.LOCKED, "anna").let { typed!!.value })
+
+        // An address typed at sign-in. Fails if the next one to sign in finds it.
+        gate.value = Gate.SIGNED_OUT
+        settle()
+        typed!!.value = "anna@example.org"
+        settle()
+        gate.value = Gate.SIGNED_IN
+        settle()
+        gate.value = Gate.SIGNED_OUT
+        settle()
+        assertEquals("", typed!!.value)
     }
 
     /*

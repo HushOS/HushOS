@@ -376,8 +376,8 @@ private struct TurnOnLockSheet: View {
                 NoticeCenter.shared.show("App lock is on")
                 // The app left while this was going on: its time runs from then.
                 if AppLock.shared.isAway { LockWindow.left() }
-                // Beside the lock's own look at them, for what is to be said of it. An app may have one open just now.
-                Task { if let words = FilesDomain.stillOpens(await FilesDomain.dropCopies()) { NoticeCenter.shared.show(words, untilRead: true) } }
+                // The lock's own look at them, for what is to be said of it. An app may have one open just now.
+                Task { if let words = FilesDomain.stillOpens(await FilesDomain.dropCopies()) { NoticeCenter.shared.show(words, untilRead: true, overLock: true) } }
                 dismiss()
             case .refused: break
             case .gone: error = Self.notOn

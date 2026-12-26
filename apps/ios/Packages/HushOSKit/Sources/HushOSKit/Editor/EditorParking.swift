@@ -194,16 +194,17 @@ public enum EditAccess: Sendable, Equatable {
     public enum Return: Sendable, Equatable { case open, wait, say, nothing }
 
     /*
-     * `editable`: the viewer offers Edit. `fits`: the file is still one the editor takes. A file that may certainly not be changed any more
-     * opens all the same for what is unsaved, whose Save then makes a new file ("Save to My files").
+     * `editable`: the viewer offers Edit. `fits`: the file is still one the editor takes. A file that may certainly only be viewed by now
+     * opens all the same for what is unsaved, whose Save then makes a new file ("Save to My files"). One whose share ended has no folder
+     * left to open it from, even where it is shared by itself.
      */
     public func returning(editable: Bool, fits: Bool, unsaved: Bool) -> Return {
         if editable { return .open }
         guard fits else { return unsaved ? .say : .nothing }
         switch self {
         case .allowed, .uncertain: return .wait
-        case .ended, .viewOnly: return unsaved ? .open : .nothing
-        case .lost: return unsaved ? .say : .nothing
+        case .viewOnly: return unsaved ? .open : .nothing
+        case .ended, .lost: return unsaved ? .say : .nothing
         }
     }
 

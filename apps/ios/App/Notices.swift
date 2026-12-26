@@ -23,6 +23,8 @@ final class NoticeCenter {
         var important = false
         /* Too long to read in a few seconds (what an extraction left out): every line shown, until its OK. */
         var untilRead = false
+        /* It names nothing of the account, and is there again after an app lock. */
+        var overLock = false
         /* What makes it untrue, when something to come does. */
         var trueUntil: TrueUntil? = nil
     }
@@ -38,10 +40,10 @@ final class NoticeCenter {
     var frame: CGRect?
 
     func show(_ text: String, undo: (() -> Void)? = nil, actionLabel: String = "Undo", important: Bool = false, untilRead: Bool = false,
-              trueUntil: TrueUntil? = nil) {
+              overLock: Bool = false, trueUntil: TrueUntil? = nil) {
         // Uploads that stop at a sign-out each say so, in the same words: one to read says it. What counts something never waits for another.
         if text == DriveStore.stopped, stack.unread.contains(where: { $0.text == text }) { return }
-        let notice = Notice(text: text, undo: undo, actionLabel: actionLabel, important: important, untilRead: untilRead, trueUntil: trueUntil)
+        let notice = Notice(text: text, undo: undo, actionLabel: actionLabel, important: important, untilRead: untilRead, overLock: overLock, trueUntil: trueUntil)
         withAnimation(.snappy) { stack.show(notice, stays: untilRead) }
         if untilRead { return }
         Task { @MainActor in
@@ -63,10 +65,15 @@ final class NoticeCenter {
     }
 
     /* The account went from the screens: nothing said of it, or of what is in it, stays on them. */
-    func clear() {
-        frame = nil
-        stack.clear()
+    func clear(locked: Bool = false) {
+        let shown = current?.id
+        stack.clear { locked && $0.overLock }
+        // One still on screen isn't measured again.
+        if current?.id != shown || shown == nil { frame = nil }
     }
+
+    /* The lock went off by a sign-in: what was said of Files under it isn't true any more. */
+    func lockOff() { _ = stack.withdraw { $0.overLock } }
 }
 
 @MainActor

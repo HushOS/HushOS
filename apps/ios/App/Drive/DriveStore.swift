@@ -241,7 +241,8 @@ final class DriveStore {
     @ObservationIgnored private var intentDropped: (@MainActor () -> Void)?
     @ObservationIgnored var editorOpen = false
     /* The app lock: the editor whose work was put away for it, the one to open again, and that this store's session ended by it. */
-    struct KeptEditor: Equatable { let ref: NodeRef, image: Bool, unsaved: Bool, grant: String? }
+    /* `unsaved`: something of it is only here. `offered`: a draft whose offer wasn't answered, made again and never taken by itself. */
+    struct KeptEditor: Equatable { let ref: NodeRef, image: Bool, unsaved: Bool, offered: Bool, grant: String? }
     @ObservationIgnored var keptAtLock: KeptEditor?
     @ObservationIgnored var resumeEditor: KeptEditor?
     @ObservationIgnored var lockedAway = false

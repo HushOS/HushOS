@@ -180,7 +180,8 @@ internal fun KeptPlaces(gate: Gate, owner: String, cover: (@Composable () -> Uni
     var kept by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(place, gate) {
         if (kept.isNotEmpty() && (gate == Gate.SIGNED_OUT || place.isNotEmpty() && place != kept)) { screens.removeState(kept); kept = "" }
-        if (place.isNotEmpty()) kept = place
+        // And the sign-in that led to it: the address typed there isn't for whoever signs in next.
+        if (place.isNotEmpty()) { kept = place; screens.removeState("") }
     }
     if (cover != null) cover() else screens.SaveableStateProvider(place) { content() }
 }

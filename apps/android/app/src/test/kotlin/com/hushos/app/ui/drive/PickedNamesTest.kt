@@ -407,6 +407,58 @@ class PickedNamesTest {
         } finally { lock.forget() }
     }
 
+    /*
+     * There is room again as the app locks, but the disk doesn't let go of the scanner's file. Fails if the scan, safe in the queue by
+     * then, has a second row over an empty file.
+     */
+    @Test
+    fun aScanTheLockHandedOverHasOneRow() {
+        val lock = com.hushos.app.data.account.AppLock
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val folder = java.io.File(app.cacheDir, "scanner").apply { mkdirs() }
+        val scan = java.io.File(folder, "1.pdf").apply { writeText("receipt") }
+        val inTheWay = TransferQueue.taken(app).apply { deleteRecursively(); writeText("") }
+        try {
+            onAFullDisk { model.uploadScan(Uri.fromFile(scan), trips, name = "Scan 1.pdf").let { eventually("tried") { it.isCompleted } } }
+            inTheWay.delete()
+            assertTrue(folder.setWritable(false))
+            assertTrue(lock.turnOn(app, Shared.session(app)!!, name, key))
+            lock.lock(app)
+            eventually("handed over") { model.state.value.gate == Gate.LOCKED && copies() == listOf("receipt") && scan.length() == 0L }
+            assertTrue(lock.unlock(app, name, key))
+            eventually("open") { model.state.value.gate == Gate.SIGNED_IN }
+            repeat(20) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(20) }
+            assertEquals(emptyList<String>() to 1, failed().map { it.name } to unsent())
+        } finally { folder.setWritable(true); lock.forget() }
+    }
+
+    /*
+     * The app locks while a scan is being copied, and only then the disk refuses it. Fails if nobody asks the queue for it any more: with
+     * the app stopped before the unlock, nothing would know of it.
+     */
+    @Test
+    fun aScanRefusedAfterTheLockIsHandedOverToo() {
+        val lock = com.hushos.app.data.account.AppLock
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val scan = java.io.File(app.cacheDir, "scanner/1.pdf").apply { parentFile!!.mkdirs(); writeText("receipt") }
+        TransferQueue.taken(app).apply { deleteRecursively(); writeText("") }
+        val (copying, go) = CountDownLatch(1) to CountDownLatch(1)
+        shadowOf(app.contentResolver).registerInputStreamSupplier(Uri.fromFile(scan)) { copying.countDown(); go.await(20, TimeUnit.SECONDS); scan.inputStream() }
+        try {
+            assertTrue(lock.turnOn(app, Shared.session(app)!!, name, key))
+            val upload = model.uploadScan(Uri.fromFile(scan), trips, name = "Scan 1.pdf")
+            eventually("copying") { copying.count == 0L }
+            lock.lock(app)
+            eventually("locked") { model.state.value.gate == Gate.LOCKED }
+            repeat(10) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(20) }
+            go.countDown()
+            eventually("handed over, still locked") { upload.isCompleted && copies() == listOf("receipt") }
+            assertEquals(Gate.LOCKED, model.state.value.gate)
+        } finally { lock.forget() }
+    }
+
     /* Two scans the disk refused, of one name, retried at once. Fails if one takes the other's place, or its name. */
     @Test
     fun twoScansRetriedAtOnceBothArrive() {
