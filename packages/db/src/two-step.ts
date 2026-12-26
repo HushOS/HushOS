@@ -980,6 +980,29 @@ export async function replaceBackupCodes(
 }
 
 /*
+ * A sign-in proven for nothing but the answer: the step, if it is on, is spent for the session, which
+ * must still stand on the account's current credential.
+ */
+export async function passSessionStep(input: {
+    userId: string;
+    credentialVersion: number;
+    sessionTokenHash: Buffer;
+    proof?: StepProof;
+}) {
+    return gated<{ status: 'ok'; spent: boolean } | { status: 'gone' }>(async (tx) => {
+        if (!(await lockAccount(tx, input.userId)) || !(await sessionIsCurrent(tx, input)))
+            return { status: 'gone' };
+        const passed = await passStepIfOn(tx, {
+            userId: input.userId,
+            purpose: 'two-step',
+            sessionTokenHash: input.sessionTokenHash,
+            proof: input.proof,
+        });
+        return { status: 'ok', spent: passed !== null };
+    });
+}
+
+/*
  * What a typed backup code is checked against: the account's salt, and its unused codes with
  * the key each was hashed under. Null for an account that has no state yet: its salt is made
  * the first time it is needed.

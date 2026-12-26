@@ -331,6 +331,8 @@ object ImageClean {
      */
     class Cleaned(val item: Opened, val versionId: String, private val remove: (() -> com.hushos.app.data.vault.CopyRemoval)?) {
         val isCopy: Boolean get() = remove != null
+        /* The same version, `item` opened again since. */
+        fun opened(item: Opened) = Cleaned(item, versionId, remove)
         /* The share or link wasn't made: the copy goes, unless someone changed or shared it since. What to say of one that stays. */
         fun drop(): String? = when (remove?.let { it() }) {
             null, com.hushos.app.data.vault.CopyRemoval.REMOVED -> null

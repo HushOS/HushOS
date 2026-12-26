@@ -1436,7 +1436,7 @@ class FakeDrive : AutoCloseable {
                 uploads.remove(segments[2]) != null || segments[2] in abortedUploads -> { abortedUploads.add(segments[2]); ok(JSONObject().put("aborted", true)) }
                 segments[2] in completedUploads -> 409 to JSONObject().put("message", DriveApi.ALREADY_FINISHED).put("code", "conflict")
                     .put("data", JSONObject().put("upload", "completed"))
-                else -> 404 to JSONObject().put("message", "This upload no longer exists.")
+                else -> 404 to JSONObject().put("code", "not-found").put("message", "This upload no longer exists.")
             }
             post && at("drive", "uploads", "*", "complete") -> {
                 if (segments[2] in batched) return 409 to JSONObject().put("code", "invalid").put("message", "This upload can’t be finished this way.")

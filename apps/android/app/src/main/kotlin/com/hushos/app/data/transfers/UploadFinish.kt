@@ -42,6 +42,20 @@ object UploadFinish {
         (error is ApiError && !error.held && error.status in 400..499 && error.status != 408 && error.status != 429)
 
     /*
+     * A `definite` one known to be the server's own word, by its codes (packages/drive/src/protocol.ts), or this device's: a page in
+     * front of the server answers with the same statuses. A code added since isn't known here: nothing is given up on it.
+     */
+    fun refused(error: Throwable): Boolean = when (error) {
+        is NotFound -> error.said
+        is ApiError -> definite(error) && (error.notServed || error.code in REFUSALS)
+        else -> definite(error)
+    }
+    private val REFUSALS = setOf(
+        "conflict", "stale", "parent-trashed", "trashed", "over-quota", "too-large", "unsupported", "invalid", "expired", "rotating",
+        "frozen", "key-changed", "bad-signature", "family-sharing", "policy", "audience-changed",
+    )
+
+    /*
      * `sleep`: how a retry waits (Resumable.pause, which a test failing the network on purpose sets to not wait). `heldFor`: how
      * long a manager's pause is waited out, the parts already up, before it is thrown on; 0 where nobody can be kept waiting.
      */

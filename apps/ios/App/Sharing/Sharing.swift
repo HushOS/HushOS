@@ -53,6 +53,11 @@ struct ShareItemSheet: View {
      */
     @State private var clean = false
     @State private var cleanMode: ImageClean.Mode = .copy
+    /*
+     * The original, replaced for a share a changed account stopped: what the next share or link from here goes to, held to
+     * that version, until one is made or the option is touched.
+     */
+    @State private var held: ImageClean.Replaced?
     @State private var cleaning = false
     /* The version at which the server said every version of the item is this person's to delete. */
     @State private var allTheirs: String?
@@ -79,10 +84,10 @@ struct ShareItemSheet: View {
 
     /*
      * It goes on with the account Review was about, whoever the address belongs to by then: by the pin, or with nobody
-     * pinned, only while it is `account`'s.
+     * pinned, only while it is `account`'s. `replaced`: its original, already replaced for it.
      */
     enum Interrupted: Equatable {
-        case share(ContactPin, role: String, choice: CleanChoice)
+        case share(ContactPin, role: String, choice: CleanChoice, replaced: ImageClean.Replaced?)
         case new(email: String, account: String, role: String, choice: CleanChoice)
     }
 
@@ -402,6 +407,7 @@ struct ShareItemSheet: View {
     @ViewBuilder private func cleanSection(_ plan: ImageClean.Plan?) -> some View {
         Section {
             Toggle("Remove location and camera details", isOn: $clean)
+                .onChange(of: clean) { if clean { held = nil } }
                 .tint(Alpine.primaryFill).foregroundStyle(Alpine.ink).disabled(busy)
                 .frame(minHeight: Theme.control).alpineRow()
             if clean && mayReplace(plan) {
@@ -471,9 +477,9 @@ struct ShareItemSheet: View {
      * What a share or a new link goes to: `source` (the item as it was when the act was pressed), or as `choice` says its
      * cleaned copy or the original replaced, on top of the version the sheet had then (ImageClean.act). `before` looks up who
      * it is for; `grant` runs with the cleaned version, which the server holds the grant to. A family folder's share made but
-     * not on its list is made: what it went to is handed back with what to say.
+     * not on its list is made: what it went to is handed back with what to say. `replaced`: as ImageClean.act's.
      */
-    private func onTarget<Checked: Sendable>(_ source: Opened, _ choice: CleanChoice, before: () async throws -> Checked,
+    private func onTarget<Checked: Sendable>(_ source: Opened, _ choice: CleanChoice, replaced: ImageClean.Replaced? = nil, before: () async throws -> Checked,
                                    _ grant: (Checked, Opened, String?) async throws -> Void) async throws
         -> (item: Opened, checked: Checked, unlisted: FamilySharesUnlisted?) {
         try Task.checkCancellation()
@@ -487,10 +493,11 @@ struct ShareItemSheet: View {
                 return (source, checked, unlisted)
             }
         }
-        let made = try await ImageClean.act(vault: store.vault, item: source, mode: mode, cleaning: { cleaning = $0 }, before: before) { checked, target, version in
+        let made = try await ImageClean.act(vault: store.vault, item: source, mode: mode, replaced: replaced, cleaning: { cleaning = $0 }, before: before) { checked, target, version in
             try await grant(checked, target, version)
         }
         // Done once: the next share from this sheet is of the item as it is now, unless asked again.
+        held = nil
         clean = false
         cleanMode = .copy
         if let parent = source.node.parentId { await store.refresh(folder: parent) }
@@ -499,8 +506,13 @@ struct ShareItemSheet: View {
 
     /* The sheet goes on as the copy's: its people and links are what was just made. */
     private func becomeCopy(_ copy: Opened) {
-        guard copy.id != item.id else { return }
+        guard copy.id != item.id else {
+            // The original replaced, or opened again under another key: the next act names it as it is now.
+            if copy.node.currentVersion?.id != item.node.currentVersion?.id || copy.node.keyEpoch > item.node.keyEpoch { item = copy }
+            return
+        }
         item = copy
+        held = nil
         clean = false
         cleanMode = .copy
         shares = []
@@ -611,14 +623,15 @@ struct ShareItemSheet: View {
         interrupted = nil
         Task { await load() }
         switch act {
-        case .share(let pin, let role, let choice)?: self.role = role; share(with: pin, choice: choice)
+        case .share(let pin, let role, let choice, let replaced)?: self.role = role; share(with: pin, choice: choice, replaced: replaced)
         case .new(let email, let account, let role, let choice)?: self.role = role; shareWithNew(email, choice: choice, account: account)
         case nil: break
         }
     }
 
-    /* The same sheet, for the folder whose link or people reach this item. */
+    /* The same sheet, for the folder whose link or people reach this item. Not under a share or link on its way, whose Review comes back to this one. */
     private func retarget(to folder: Opened) {
+        guard !busy else { return }
         item = folder
         shares = []
         links = []
@@ -628,6 +641,7 @@ struct ShareItemSheet: View {
         chosen = nil
         (error, loadError) = ("", "")
         // The photo's option, not the folder's.
+        held = nil
         clean = false
         cleanMode = .copy
         Task { await load() }
@@ -701,9 +715,27 @@ struct ShareItemSheet: View {
         return (moved, failure)
     }
 
-    private func share(with pin: ContactPin, choice: CleanChoice, confirmed: Bool = false) {
+    /* A share that met a changed account waits for Review, in the sheet's place, and runs again once it settled, with the choice it was pressed with. */
+    private func waits(_ error: any Error, _ act: (AccountChange, ImageClean.Replaced?) -> Interrupted) -> Bool {
+        // The sheet closed meanwhile: there is no Review to open, so all of it is said.
+        guard !closed.now, let (change, copy, replaced) = ImageClean.changedAccount(error) else { return false }
+        interrupted = act(change, replaced)
+        if let replaced {
+            becomeCopy(replaced.item)
+            // Cleaned already: pressed again without Review, the sheet shares what it made.
+            held = replaced
+            (clean, cleanMode) = (false, .copy)
+        }
+        step = .changed(change)
+        // The sheet's own line goes with the load after Review.
+        if let copy { store.notify(copy, important: true) }
+        return true
+    }
+
+    private func share(with pin: ContactPin, choice: CleanChoice, confirmed: Bool = false, replaced: ImageClean.Replaced? = nil) {
         guard !busy else { return }
-        if choice == .replace && !confirmed { return askReplace(.share(pin, role: role)) }
+        if replaced == nil, choice == .off, let held { return share(with: pin, choice: .replace, replaced: held) }
+        if choice == .replace && !confirmed && replaced == nil { return askReplace(.share(pin, role: role)) }
         sharing = true
         error = ""
         let role = role
@@ -715,7 +747,7 @@ struct ShareItemSheet: View {
                 var trustMoved = false
                 var unrecorded: String?
                 // Who it is for is checked before anything is cleaned or replaced: a changed account stops it before anything changes.
-                let (target, _, unlisted) = try await onTarget(source, choice, before: { try await store.vault.checkGrantee(pin, for: source) }) { checked, target, version in
+                let (target, _, unlisted) = try await onTarget(source, choice, replaced: replaced, before: { try await store.vault.checkGrantee(pin, for: source) }) { checked, target, version in
                     // Shared though its note failed: what it went to is kept, and the failure is said after.
                     (trustMoved, unrecorded) = try await store.vault.shareSaying(target, to: checked, role: role, expectedVersionId: version)
                 }
@@ -735,21 +767,19 @@ struct ShareItemSheet: View {
                 if let unrecorded { store.notify(unrecorded, important: true) }
                 // This sheet's own share: the person was just checked by it, so nobody is looked up again.
                 await load(people: false)
-            } catch let changed as AccountChangedError {
-                // Waits for Review, in the sheet's place; runs again once it settled, with the choice it was pressed with.
-                interrupted = .share(pin, role: role, choice: choice)
-                step = .changed(changed.change)
             } catch {
-                say(error)
+                if !waits(error, { _, made in .share(pin, role: role, choice: choice, replaced: made ?? replaced) }) { say(error) }
             }
             sharing = false
         }
     }
 
     /* Someone new by their email (6.3): added as Add someone adds them, and shared with, in one step. `account`: whose address it has to be, after Review. */
-    private func shareWithNew(_ email: String, choice: CleanChoice, confirmed: Bool = false, account: String? = nil) {
+    private func shareWithNew(_ email: String, choice pressed: CleanChoice, confirmed: Bool = false, account: String? = nil) {
         guard !busy else { return }
-        if choice == .replace && !confirmed { return askReplace(.new(email: email, role: role, account: account)) }
+        let replaced = pressed == .off ? held : nil
+        let choice = replaced == nil ? pressed : .replace
+        if pressed == .replace && !confirmed { return askReplace(.new(email: email, role: role, account: account)) }
         sharing = true
         error = ""
         let role = role
@@ -761,9 +791,13 @@ struct ShareItemSheet: View {
             do {
                 var trustMoved = false
                 var unrecorded: String?
-                let (target, (pin, _), unlisted) = try await onTarget(source, choice, before: { () async throws -> (ContactPin, CheckedGrantee) in
-                    // Nobody is added for a share the family's setting doesn't allow.
-                    try await store.vault.requireMayShare(source)
+                // The file as the check of the family left it to be shared.
+                var opened: Opened?
+                let (kept, (pin, _), unlisted) = try await onTarget(source, choice, replaced: replaced, before: { () async throws -> (ContactPin, CheckedGrantee) in
+                    // Nobody is added for a share the family's setting doesn't allow. A photo cleaned for it has just asked.
+                    if choice == .off { opened = try await store.vault.openedToShareNow(source) }
+                    // The sheet closed meanwhile: nobody is added, of a share that isn't a cleaning one either.
+                    if closed.now { throw CancellationError() }
                     let pin: ContactPin
                     switch try await store.vault.addContact(email: email, account: account) {
                     case .added(let added):
@@ -777,27 +811,25 @@ struct ShareItemSheet: View {
                     }
                     known = pin
                     try Task.checkCancellation()
-                    return (pin, try await store.vault.checkGrantee(pin, for: source))
+                    return (pin, try await store.vault.checkGrantee(pin, for: opened ?? source))
                 }) { person, target, version in
                     let checked = person.1
-                    (trustMoved, unrecorded) = try await store.vault.shareSaying(target, to: checked, role: role, expectedVersionId: version)
+                    (trustMoved, unrecorded) = try await store.vault.shareSaying(opened ?? target, to: checked, role: role, expectedVersionId: version)
                 }
                 // A check moved trust (a legacy pin made first-seen, a succession followed): judged again.
                 if trustMoved || unlisted?.trustChanged == true { Task { await store.refreshSigners(); await store.refreshMounts() } }
                 store.notify(unlisted?.localizedDescription ?? "Shared with \(pin.firstName)", important: unlisted != nil)
-                becomeCopy(target)
+                becomeCopy(opened ?? kept)
                 if query == typed { query = "" }
                 self.role = "viewer"
                 // A notice: the sheet's own line goes with the reload below, and the sheet may be closed.
                 if let unrecorded { store.notify(unrecorded, important: true) }
                 // This sheet's own share: the person was just checked by it, so nobody is looked up again.
                 await load(people: false)
-            } catch let changed as AccountChangedError {
-                interrupted = known.map { .share($0, role: role, choice: choice) }
-                    ?? .new(email: email, account: changed.change.contactId, role: role, choice: choice)
-                step = .changed(changed.change)
             } catch {
-                say(error)
+                if !waits(error, { change, made in
+                    known.map { .share($0, role: role, choice: choice, replaced: made ?? replaced) } ?? .new(email: email, account: change.contactId, role: role, choice: pressed)
+                }) { say(error) }
             }
             sharing = false
         }
@@ -810,13 +842,14 @@ struct ShareItemSheet: View {
         making = true
         error = ""
         let source = item
-        workCleans = choice != .off
+        let replaced = choice == .off ? held : nil
+        workCleans = choice != .off || replaced != nil
         work = Task {
             do {
                 var made: (link: LinkView, url: URL)?
                 var unrecorded: String?
                 // Before anything is cleaned or replaced, as a person is checked for a share.
-                let (target, _, unlisted) = try await onTarget(source, choice, before: { try await store.vault.requireMayShare(source) }) { _, target, version in
+                let (target, _, unlisted) = try await onTarget(source, replaced == nil ? choice : .replace, replaced: replaced, before: { try await store.vault.requireMayShare(source) }) { _, target, version in
                     do {
                         made = try await store.vault.createLink(for: target, password: password, expiresAt: expiresAt, expectedVersionId: version)
                     } catch let link as GrantUnrecorded<MadeLink> {
@@ -1184,9 +1217,11 @@ private struct PersonAccessSheet: View {
         Task {
             do {
                 guard let pin = try await store.vault.contacts().first(where: { $0.userId.lowercased() == share.grantee.id.lowercased() }) else { return }
-                let shared = try await store.vault.share(item, with: pin, role: value)
+                let shared = try await store.vault.changeRole(of: try await store.vault.checkGrantee(pin, for: item), on: item, to: value)
                 if shared.trustChanged { Task { await store.refreshSigners(); await store.refreshMounts() } }
-                store.notify("\(first) \(value == "editor" ? "can edit" : "can view") “\(item.name)” now")
+                let now = "\(first) \(value == "editor" ? "can edit" : "can view") “\(item.name)” now"
+                // In one: a second notice would take the first one's place.
+                if let left = shared.left { store.notify("\(now). \(left)", untilRead: true) } else { store.notify(now) }
                 await reload()
                 dismiss()
             } catch let change as AccountChangedError {

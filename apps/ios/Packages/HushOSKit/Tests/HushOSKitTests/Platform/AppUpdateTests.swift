@@ -21,14 +21,15 @@ import Testing
      * anything about another. A family's write, or something in front of the server, never takes the app away.
      */
     @Test func onlyTheServersOwnRefusalOfTheVersionRaisesIt() async {
-        let drive = origin(), family = origin(), write = origin(), proxy = origin()
-        for each in [drive, family, write] { AnswerProtocol.answers.set(each, Self.refusal) }
+        let drive = origin(), abort = origin(), family = origin(), write = origin(), proxy = origin()
+        for each in [drive, abort, family, write] { AnswerProtocol.answers.set(each, Self.refusal) }
         AnswerProtocol.answers.set(proxy, (426, "<html>Upgrade required</html>"))
         _ = try? await api(drive).workspace()
+        await api(abort).abortUpload(uploadId: "up", workspaceId: "w")
         _ = try? await GroupsAPI(drive: api(family)).listGroups()
         _ = try? await GroupsAPI(drive: api(write)).acceptInvitation(String(repeating: "A", count: 43))
         _ = try? await api(proxy).workspace()
-        #expect([drive, family, write, proxy].map(AppUpdate.owed) == [true, true, false, false])
+        #expect([drive, abort, family, write, proxy].map(AppUpdate.owed) == [true, true, true, false, false])
     }
 
     /*

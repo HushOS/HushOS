@@ -154,7 +154,7 @@ test('real audio plays, as a blob and past 16 MB through the worker', async () =
 test('an image and an SVG still show', async () => {
     for (const name of ['coast.jpg', 'mark.svg']) {
         await open(name);
-        const image = dialog(page).locator('img').first();
+        const image = dialog(page).locator('[data-viewer-body] img');
         await expect
             .poll(() => image.evaluate((i: HTMLImageElement) => i.complete && i.naturalWidth), {
                 timeout: 30_000,
@@ -162,6 +162,35 @@ test('an image and an SVG still show', async () => {
             .toBeGreaterThan(0);
         await close();
     }
+});
+
+/* Fails if the row of small pictures comes before Photos is switched on: it is part of it. */
+test('small pictures stand under a photo only where the server has Photos', async () => {
+    const slider = dialog(page).getByRole('slider', { name: 'Photos' });
+    const capabilities = '**/api/drive/capabilities';
+    const answer = await page.request.get('/api/drive/capabilities', {
+        headers: { 'HushOS-Client': 'web/1' },
+    });
+    const { photos } = (await answer.json()) as { photos?: boolean };
+    await open('coast.jpg');
+    await expect(slider).toHaveCount(photos ? 1 : 0);
+    await close();
+
+    await page.route(capabilities, async (route) => {
+        const { photos: _, ...rest } = await answer.json();
+        await route.fulfill({ json: rest });
+    });
+    const told = page.waitForResponse(capabilities);
+    await page.reload();
+    await told;
+    await open('coast.jpg');
+    await expect(dialog(page).locator('[data-viewer-body] img')).toBeVisible();
+    // The photo alone, as before there was a row.
+    await expect(dialog(page).locator('img')).toHaveCount(1);
+    await expect(slider).toHaveCount(0);
+    await close();
+    await page.unroute(capabilities);
+    await page.reload();
 });
 
 test('a small file recorded as a page is handed over as neither', async ({ browserName }) => {

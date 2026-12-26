@@ -15,9 +15,12 @@ import com.hushos.app.data.transfers.SaveUnchecked
 import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.transfers.Resumable
+import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.app.data.vault.OwedPhoto
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.ownPhoto
+import com.hushos.app.data.vault.sealedPhoto
+import com.hushos.app.data.drive.sync
 import com.hushos.core.OpenedPhoto
 import com.hushos.core.PhotoContext
 import com.hushos.core.PhotoDetails
@@ -108,7 +111,7 @@ class PhotoValueTest {
         for ((name, bytes) in listOf("empty" to ByteArray(0), "notes.pdf" to "%PDF".toByteArray(), "long.bin" to ByteArray((3 shl 20) or 1) { 7 })) {
             val other = vault.upload(file(name, bytes), name, "application/pdf".takeIf { name == "notes.pdf" }, server.root, null)
             assertEquals(name, hash(bytes), vault.ownPhoto(other)?.fingerprint)
-            assertEquals(name, made.metadata.attributes[photoAttribute()]!!.length, other.metadata.attributes[photoAttribute()]?.length)
+            assertEquals(name, vault.sealedPhoto(made)!!.length, vault.sealedPhoto(other)?.length)
         }
     }
 
@@ -314,8 +317,8 @@ class PhotoValueTest {
             for (landed in listOf(false, true)) {
                 var sent = 0
                 server.extraRoutes = { _, segments, _, _ ->
-                    // Nor does the abort say that it landed.
-                    if (segments.last() == "abort" && landed) 503 to JSONObject().put("message", "Down.")
+                    // Nor does the abort say that it landed: this person may no longer ask.
+                    if (segments.last() == "abort" && landed) 403 to JSONObject().put("code", "forbidden").put("message", "You can only view this.")
                     else if (segments.last() != "complete" || ++sent == 1 && landed) null
                     else if (sent == 1) 503 to JSONObject().put("message", "Down.")
                     else 403 to JSONObject().put("code", "forbidden").put("message", "You can only view this.")
@@ -339,24 +342,60 @@ class PhotoValueTest {
     }
 
     /*
-     * A page in front of the server answers a completion that landed, and the abort says that it did. Fails if the note is
-     * taken for one of a save the server refused.
+     * A completion lands and is answered by a page in front of the server, or with a no of the server's, and the abort says that
+     * it landed or is finishing, or is answered by that page too. Fails if the note is taken for one of a save that never lands.
      */
     @Test
     fun aSaveThatLandedUnheardIsStillPaid() {
-        val item = vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
+        vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
         vault = withoutTrust()
         val turned = photo.readBytes() + ByteArray(1)
-        server.falseReply = { _, path -> if (path.endsWith("/complete")) 404 to JSONObject() else null }
-        assertTrue(runCatching { save(vault.resolve(g), turned) }.isFailure)
-        server.falseReply = null
-        val landed = server.node(g).version!!.id
-        assertNotEquals(item.node.currentVersion!!.id, landed)
-        assertEquals(listOf(landed), versions())
+        val page = 404 to JSONObject()
+        val finishing = 409 to JSONObject().put("code", "conflict").put("message", "This upload is finishing.").put("data", JSONObject().put("upload", "completing"))
+        val no = 403 to JSONObject().put("code", "forbidden").put("message", "You can only view this.")
+        for ((name, complete, abort) in listOf(Triple("landed", page, null), Triple("pages", page, page), Triple("a 200", page, 200 to JSONObject()),
+            Triple("a 400", 400 to JSONObject().put("code", "BadRequest").put("message", "Bad request."), no),
+            Triple("a page and a no", page, no), Triple("a no", no, null), Triple("a no and a page", no, page), Triple("a no and a bare 403", no, 403 to JSONObject()), Triple("finishing", no, finishing))) {
+            val before = server.node(g).version!!.id
+            server.falseReply = { _, path -> if (path.endsWith("/complete")) complete else if (path.endsWith("/abort")) abort else null }
+            assertTrue(name, runCatching { save(vault.resolve(g), turned) }.isFailure)
+            server.falseReply = null
+            val landed = server.node(g).version!!.id
+            assertNotEquals(name, before, landed)
+            assertTrue(name, landed in versions())
+            // The next save starts from what landed.
+            vault.list(server.root, server.workspace, fresh = true)
+        }
         server.failSettingsReads = false
         vault.list(server.root, server.workspace, fresh = true)
         vault.payOwedPhotos()
         assertEquals(hash(turned), said(g)?.fingerprint)
+    }
+
+    /* This person may no longer write there: the server refuses a save and what is asked of its upload. Fails if the note stays. */
+    @Test
+    fun aSaveRefusedForGoodLeavesNoNote() {
+        vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
+        vault = withoutTrust()
+        server.extraRoutes = { _, segments, _, _ ->
+            if (segments.last() in listOf("complete", "abort")) 403 to JSONObject().put("code", "forbidden").put("message", "You can only view this.") else null
+        }
+        assertTrue(runCatching { save(vault.resolve(g), photo.readBytes() + ByteArray(1)) }.isFailure)
+        assertEquals(emptyList<String>(), versions())
+    }
+
+    /* The last look on this phone refuses the save, its note already written, and nothing goes out. Fails if the note stays, whatever becomes of the upload. */
+    @Test
+    fun aSaveRefusedOnThePhoneLeavesNoNote() {
+        vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
+        vault = withoutTrust()
+        server.extraRoutes = { _, segments, _, _ -> if (segments.last() == "abort") 503 to JSONObject().put("message", "Down.") else null }
+        val before = server.requests.size
+        val saved = runCatching { save(vault.resolve(g), photo.readBytes() + ByteArray(1)) { vault.beforeWriteGate = { throw GuardUnsaved() } } }
+        vault.beforeWriteGate = null
+        assertTrue("${saved.exceptionOrNull()}", saved.exceptionOrNull() is GuardUnsaved)
+        assertTrue(server.requests.drop(before).none { it.endsWith("/complete") })
+        assertEquals(emptyList<String>(), versions())
     }
 
     /*
@@ -631,7 +670,9 @@ class PhotoValueTest {
         val content = vault.openVersion(made).content
         val theirs = com.hushos.core.photoSeal(said(made.id)!!, content.key, PhotoContext(server.workspace, content.objectId),
             com.hushos.core.PhotoOwner(server.userId, ByteArray(32) { 1 }))
-        assertNull(vault.ownPhoto(made.copy(metadata = made.metadata.copy(attributes = made.metadata.attributes + (photoAttribute() to theirs)))))
-        assertTrue(server.record(made.id).attributes.containsKey(photoAttribute()))
+        server.renameAs(made.id, "IMG_1.jpg", mapOf(photoAttribute() to theirs), mime = "image/jpeg")
+        vault.sync()
+        assertEquals(theirs, vault.sealedPhoto(vault.item(made.id)!!))
+        assertNull(vault.ownPhoto(vault.item(made.id)!!))
     }
 }

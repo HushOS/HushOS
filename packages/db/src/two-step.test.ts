@@ -509,6 +509,18 @@ describe('enrolling an authenticator app', () => {
         expect(await stampOf(sams.token)).toBeNull();
     });
 
+    test('proving a sign-in needs the session on the account’s current credential, with the step off too', async () => {
+        const { user } = await registered();
+        const { token } = await passwordSignIn(user.id);
+        const { user: sam } = await registered();
+        const sams = await passwordSignIn(sam.id);
+        const prove = (credentialVersion: number, sessionTokenHash: Buffer) =>
+            twoStep.passSessionStep({ userId: user.id, credentialVersion, sessionTokenHash });
+        expect(await prove(1, token)).toEqual({ status: 'ok', spent: false });
+        expect(await prove(2, token)).toEqual({ status: 'gone' });
+        expect(await prove(1, sams.token)).toEqual({ status: 'gone' });
+    });
+
     test('with the step on, starting another app needs the step, and stores nothing without it', async () => {
         const maya = await withApp('first');
         const start = (step?: twoStep.SessionStep) =>

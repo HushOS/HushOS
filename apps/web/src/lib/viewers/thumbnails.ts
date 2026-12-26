@@ -227,14 +227,11 @@ const pending = new Map<string, DriveNode>();
 const listeners = new Set<() => void>();
 let flush: ReturnType<typeof setTimeout> | null = null;
 /*
- * Moved by every forget, of everything (a lock, a sign-out) or of one family folder: a picture asked
- * for before its own forget is kept for nobody after it. Where the last forget of everything, and of
- * each folder, left it: one folder's drops none of another's still on their way, which nothing on
- * screen would ask for again.
+ * On its way: with the wrapped key it was asked with, and the batch that asked. Asked for again only with
+ * another key, and only the latest batch's answer is kept. A forget (a lock, a sign-out, one family
+ * folder's) takes its own out of here, so that a picture asked for before it is kept for nobody after it.
  */
-let forgotten = 0;
-let allGone = 0;
-const gone = new Map<string, number>();
+const coming = new Map<string, { workspaceId: string; key: string; batch: object }>();
 
 const failed = (node: DriveNode): Entry => ({
     workspaceId: node.workspaceId,
@@ -258,10 +255,13 @@ async function fetchBatch(all: DriveNode[]) {
 async function fetchWorkspaceBatch(workspaceId: string, nodes: DriveNode[]) {
     const workspace = { workspaceId };
     const byVersion = new Map(nodes.map((node) => [node.currentVersion!.id, node]));
-    const startedIn = forgotten;
+    const batch = {};
+    for (const [versionId, { currentVersion }] of byVersion)
+        coming.set(versionId, { workspaceId, key: currentVersion!.contentKeyEnvelope, batch });
     const keep = (versionId: string, entry: () => Entry) => {
-        if (Math.max(allGone, gone.get(workspaceId) ?? 0) <= startedIn)
-            cache.set(versionId, entry());
+        if (coming.get(versionId)?.batch !== batch) return;
+        coming.delete(versionId);
+        cache.set(versionId, entry());
     };
     try {
         const { urls } = await driveApi.thumbnailUrls(workspace.workspaceId, [...byVersion.keys()]);
@@ -343,6 +343,8 @@ export function hasThumbnail(node: DriveNode) {
 export function requestThumbnail(node: DriveNode) {
     const version = node.currentVersion;
     if (!version || !hasThumbnail(node) || pending.has(version.id)) return;
+    const asked = coming.get(version.id);
+    if (asked && asked.key === version.contentKeyEnvelope) return;
     const held = cache.get(version.id);
     if (held && !('failed' in held && held.failed !== version.contentKeyEnvelope)) return;
     pending.set(version.id, node);
@@ -384,15 +386,13 @@ export function forgetWithThumbnails(forget: (only?: string) => void) {
  */
 export function forgetThumbnails(only?: string) {
     for (const forget of alsoForget) forget(only);
-    forgotten++;
-    if (only === undefined) allGone = forgotten;
-    else gone.set(only, forgotten);
     const going = (at: { workspaceId: string }) => only === undefined || at.workspaceId === only;
     for (const [versionId, entry] of cache)
         if (going(entry)) {
             if ('url' in entry) URL.revokeObjectURL(entry.url);
             cache.delete(versionId);
         }
-    for (const [versionId, node] of pending) if (going(node)) pending.delete(versionId);
+    for (const asked of [pending, coming])
+        for (const [versionId, at] of asked) if (going(at)) asked.delete(versionId);
     notify();
 }

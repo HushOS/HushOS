@@ -21,15 +21,69 @@ export type GridLayout = GridShape & {
     count: number;
 };
 
-/* As many as fit at about 128px, three at least: eight beside the sidebar at 1280, three on a phone. */
+/*
+ * How large the photos are: at least this many stand in a row, and more where there is room for them at
+ * about `SIDES` pixels. The same on the phones (PhotoSize in PhotoPlaces.swift and PhotoPlaces.kt).
+ */
+export const SIZES = [2, 3, 5, 8] as const;
+export type PhotoSize = (typeof SIZES)[number];
+const SIDES: Record<PhotoSize, number> = { 2: 194, 3: 128, 5: 80, 8: 51 };
+export const largerThan = (size: PhotoSize) => SIZES[SIZES.indexOf(size) - 1];
+export const smallerThan = (size: PhotoSize) => SIZES[SIZES.indexOf(size) + 1];
+/* Smaller than this, what is written on a photo would cover it. */
+export const MARKED = 64;
+
+/* At three, eight beside the sidebar at 1280. */
+type Page = { phone: boolean; rem?: number };
 export function shapeOf(
     width: number,
-    { phone, rem = 16 }: { phone: boolean; rem?: number },
+    { phone, rem = 16, size = 3 }: Page & { size?: PhotoSize },
 ): GridShape {
     const gap = phone ? 2 : 4;
-    const columns = Math.max(3, Math.round((width + gap) / (128 + gap)));
-    const tile = (width - gap * (columns - 1)) / columns;
+    const columns = Math.max(size, Math.round((width + gap) / (SIDES[size] + gap)));
+    const tile = Math.max(1, (width - gap * (columns - 1)) / columns);
     return { columns, gap, tile, heading: 3 * rem, rem };
+}
+
+/* Of photos fingers have made this large: no larger or smaller than there are sizes. */
+export function heldTile(tile: number, width: number, page: Page) {
+    const [largest, smallest] = [2, 8].map(
+        (size) => shapeOf(width, { ...page, size: size as PhotoSize }).tile,
+    );
+    return Math.min(largest!, Math.max(smallest!, tile));
+}
+/* The size whose rows are shown then: they reach over the page's sides, so there is never a gap beside them. */
+export const sizeUnder = (tile: number, width: number, page: Page): PhotoSize =>
+    SIZES.find((size) => shapeOf(width, { ...page, size }).tile <= tile + 0.01) ?? 8;
+/* The size they go on to: as many times larger as the other is smaller. */
+export function nearestSize(tile: number, width: number, page: Page): PhotoSize {
+    const off = (size: PhotoSize) =>
+        Math.abs(Math.log(shapeOf(width, { ...page, size }).tile / tile));
+    return SIZES.reduce((best, size) => (off(size) < off(best) ? size : best));
+}
+
+/* A photo and where in it, in parts of its side: what fingers hold. */
+export type Grip = { photo: number; x: number; y: number };
+/* At a point, or the nearest to it. `count` must not be 0. */
+export function gripAt(layout: GridLayout, x: number, y: number): Grip {
+    const photo = photoNear(layout, x, y);
+    const { left, top } = placeOf(layout, photo);
+    const part = (from: number) => Math.min(1, Math.max(0, from / layout.tile));
+    return { photo, x: part(x - left), y: part(y - top) };
+}
+/*
+ * How the photos are drawn for what is held to be at a point: so many times larger, and moved by so much.
+ * Sideways only as far as the rows reach over the page's sides.
+ */
+export function heldAt(layout: GridLayout, grip: Grip, tile: number, x: number, y: number) {
+    const { left, top } = placeOf(layout, grip.photo);
+    const scale = tile / layout.tile;
+    const width = layout.columns * (layout.tile + layout.gap) - layout.gap;
+    return {
+        scale,
+        left: Math.min(0, Math.max(width * (1 - scale), x - scale * (left + grip.x * layout.tile))),
+        top: y - scale * (top + grip.y * layout.tile),
+    };
 }
 
 /*

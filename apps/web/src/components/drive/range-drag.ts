@@ -17,6 +17,8 @@ export type RangeDrag = {
     onEnd: (item: string) => void;
     /* Only a press on one of these begins one, where the space between items is the list's own. */
     checks?: string;
+    /* Two fingers hold the list: neither selects. */
+    off?: () => boolean;
 };
 
 /* How near the edge the list begins to scroll by itself, and how fast at the edge itself, a second. */
@@ -100,13 +102,22 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
         /* A drag that ends where it began is no press on what is there. */
         let dragged = false;
         const reach = () => {
+            if (latest.current.off?.()) return;
             const item = at && latest.current.itemAt(at.x, at.y);
             if (item === null || item === over) return;
             over = item;
             latest.current.onReach(item);
         };
+        const end = () => {
+            cancelAnimationFrame(frame);
+            if (over !== null) latest.current.onEnd(over);
+            from = at = over = null;
+            // The click it ends with, if it ends in one, comes before this.
+            setTimeout(() => (dragged = false));
+        };
         const roll = (now: number) => {
             if (!at) return;
+            if (latest.current.off?.()) return end();
             const scroller = scrollerOf(element);
             const { top, bottom } = viewOf(scroller);
             const by = (edgeSpeed(at.y, top, bottom) * Math.min(50, now - last)) / 1000;
@@ -121,6 +132,8 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
         const onDown = (event: PointerEvent | MouseEvent) => {
             const target = event.target as Element;
             const pointer = 'pointerId' in event ? event : null;
+            // A second finger: the first one's press, if it began nothing yet, was for both.
+            if (pointer?.isPrimary === false && !at) from = null;
             const mouse = !pointer || pointer.pointerType === 'mouse';
             const check = target.closest(checksNow()) !== null;
             const between = !latest.current.checks && mouse && !target.closest(OWN_PRESS);
@@ -133,6 +146,7 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
             from !== null && (from.id === null ? pointerType === 'mouse' : pointerId === from.id);
         const onMove = (event: PointerEvent) => {
             if (!from || !isOurs(event)) return;
+            if (latest.current.off?.()) return end();
             if (!at) {
                 if (Math.hypot(event.clientX - from.x, event.clientY - from.y) < STARTS_AT) return;
                 if (from.item === null) return;
@@ -146,11 +160,7 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
         };
         const onUp = (event: PointerEvent) => {
             if (!isOurs(event)) return;
-            cancelAnimationFrame(frame);
-            if (over !== null) latest.current.onEnd(over);
-            from = at = over = null;
-            // The click it ends with, if it ends in one, comes before this.
-            setTimeout(() => (dragged = false));
+            end();
         };
         const onClick = (event: MouseEvent) => {
             if (!dragged) return;

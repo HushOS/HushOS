@@ -1310,7 +1310,7 @@ class ProviderFamiliesTest {
         family.listed = false
         val inner = server.extraRoutes!!
         server.extraRoutes = { method, segments, query, body ->
-            if (method == "POST" && segments.size == 4 && segments[1] == "uploads" && segments[3] == "abort") 403 to org.json.JSONObject().put("message", "Not a member.")
+            if (method == "POST" && segments.size == 4 && segments[1] == "uploads" && segments[3] == "abort") 403 to org.json.JSONObject().put("code", "forbidden").put("message", "Not a member.")
             else inner(method, segments, query, body)
         }
         assertEquals(ListenableWorker.Result.failure()::class, runJob(slot)::class)

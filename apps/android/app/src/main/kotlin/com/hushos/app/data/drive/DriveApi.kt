@@ -1167,7 +1167,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
     /*
      * Releases an upload's reservation, saying exactly what the server's answer means (packages/drive/src/server.ts
      * abortUpload over packages/db/src/drive.ts): 200 aborted (now or before) is RELEASED; 409 "already finished" is
-     * COMPLETED; a 404 "no longer exists" and a 403 are GONE, since requireUploadAccess answers them before the upload is
+     * COMPLETED; its own 404 "no longer exists" and 403 are GONE, since requireUploadAccess answers them before the upload is
      * looked at when this account can't reach the workspace any more (the upload may still be reserved until it expires);
      * 409 "finishing" (completing: its bytes stay reserved until it completes or the expiry sweep settles it), any other
      * answer, no answer and an ended session are PENDING, asked again later.
@@ -1177,10 +1177,11 @@ class DriveApi(val session: Shared.Session) : RootApi {
      * (`data.upload` "completing"), to be asked about again.
      */
     fun abortUploadFate(uploadId: String, workspaceId: String, before: () -> Unit = {}): SaveAbortFate = try {
-        againOnce { before(); send("/uploads/$uploadId/abort", JSONObject().put("workspaceId", workspaceId)) }
-        SaveAbortFate.ABORTED
-    } catch (_: NotFound) {
-        SaveAbortFate.GONE
+        val answer = againOnce { before(); send("/uploads/$uploadId/abort", JSONObject().put("workspaceId", workspaceId)) }
+        // Here and below only in the server's own words: something in front of it answers with the same statuses.
+        if (answer.opt("aborted") == true) SaveAbortFate.ABORTED else SaveAbortFate.UNKNOWN
+    } catch (gone: NotFound) {
+        if (gone.said) SaveAbortFate.GONE else SaveAbortFate.UNKNOWN
     } catch (error: ApiError) {
         when {
             error.status == 409 && error.data?.optString("upload") == "completed" -> SaveAbortFate.FINISHED
@@ -1191,8 +1192,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             // A family manager paused changes: nothing ended, the abort is asked again after the hold.
             error.held -> SaveAbortFate.HELD
             // A 401 (thrown as NotAuthenticated, UNKNOWN below) says nothing of the upload: asked again.
-            error.status == 403 -> SaveAbortFate.DENIED
-            error.status == 404 -> SaveAbortFate.GONE
+            error.status == 403 && error.notServed -> SaveAbortFate.DENIED
             else -> SaveAbortFate.UNKNOWN
         }
     } catch (_: Exception) {
@@ -1206,10 +1206,10 @@ class DriveApi(val session: Shared.Session) : RootApi {
      */
     fun abortUpload(uploadId: String, workspaceId: String, afterTheEnd: Boolean = false): Reservations.Abort = try {
         val from = if (afterTheEnd) DriveApi(session) else this
-        againOnce { from.send("/uploads/$uploadId/abort", JSONObject().put("workspaceId", workspaceId)) }
-        Reservations.Abort.RELEASED
-    } catch (_: NotFound) {
-        Reservations.Abort.GONE
+        val answer = againOnce { from.send("/uploads/$uploadId/abort", JSONObject().put("workspaceId", workspaceId)) }
+        if (answer.opt("aborted") == true) Reservations.Abort.RELEASED else Reservations.Abort.PENDING
+    } catch (gone: NotFound) {
+        if (gone.said) Reservations.Abort.GONE else Reservations.Abort.PENDING
     } catch (error: ApiError) {
         when {
             // By the server's `data.upload` (packages/drive/src/server.ts abortUpload), as the web and iOS read it.
@@ -1218,7 +1218,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             error.status == 409 && error.data?.has("upload") != true && error.message == ALREADY_FINISHED -> Reservations.Abort.COMPLETED
             // A family manager's pause refused it: nothing ended, and the reservation stays (asked again later).
             error.held -> Reservations.Abort.PENDING
-            error.status == 403 || error.status == 404 -> Reservations.Abort.GONE
+            error.status == 403 && error.notServed -> Reservations.Abort.GONE
             else -> Reservations.Abort.PENDING
         }
     } catch (_: Exception) {

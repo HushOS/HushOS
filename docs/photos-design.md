@@ -377,7 +377,7 @@ A new phone that already holds the old one's photos (Quick Start, iCloud) finds 
 
 ### 4.1 The timeline
 
-A **Photos** tab on both phones and a Photos item in the web's sidebar. Months, newest first, a square grid, and a handle at the side to jump by year. **The handle shows only while scrolling**, fades about a second after it stops, and stays while it is held. A screen reader gets it as a control of its own at all times ("Year, 2024", up and down), and the web's keyboard can reach it, since something that fades is no use to either.
+A **Photos** tab on both phones and a Photos item in the web's sidebar. Months, newest first, a square grid, and a handle at the side to jump by year. **The handle shows only while scrolling**, fades about a second after it stops, and stays while it is held. A screen reader gets it as a control of its own at all times ("Year, 2024", up and down), and the web's keyboard can reach it, since something that fades is no use to either. On the web two fingers make the photos larger or smaller on a trackpad and on a touch screen, over the photos only: the browser's own zoom keeps its keys and the rest of the page.
 
 **How large they are.** Two fingers spread make the photos larger and fewer, pinched smaller and more: 2, 3 (as it comes), 5 or 8 in a row on a phone's width, and tiles of the same size, so more of them, where there is more room. What the fingers hold stays under them, and let go of, the page goes on to the nearest size; with reduced motion it only changes at a size. Between two sizes the rows are those of the smaller, reaching over the page's sides, so there is never a gap beside them. The page's menu has "Larger photos" and "Smaller photos" for one hand and for a screen reader. The size is kept on the device, for everybody's photos alike, and goes at sign-out. Below 64 points a tile says nothing of itself: no length, no marks. And while hundreds of small ones fly by, only the small pictures already on the device are drawn; the rest is fetched for what is on the screen once it rests.
 
@@ -484,7 +484,7 @@ Select shows as in Files: the iPhone's bar at the bottom, Android's at the top. 
 
 ### 4.5 The row under an open photo
 
-Under an open photo stands a row of small pictures, its neighbours, on all three apps. It is there from the Photos page, any folder, Recent, a share, a tag and search: the same files in the same order as a swipe goes through.
+Under an open photo stands a row of small pictures, its neighbours, on all three apps. It is there from the Photos page, any folder, Recent, a share, a tag and search: the same files in the same order as a swipe goes through. On the web it comes with Photos (`PHOTOS_ENABLED`); without it the viewer has none.
 
 - **Pictures and videos only.** Another kind of file in a folder is still gone past by a swipe and has no place in the row, and there is no row beside it. One picture alone has none either.
 - **A tap** opens that one, without passing those between. **Slid along,** the photo changes as each comes to the middle; let go, the row rests on one. A swipe on the photo takes the row with it. The one in the middle is wider, with a gap on both sides.

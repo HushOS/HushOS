@@ -389,6 +389,10 @@ describe('a key this server cannot open', () => {
         });
         const before = await left();
         const refused = async () => {
+            // Nor does it say a sign-in would work (`/two-step/check`).
+            const { proof } = await edge.passwordProof('/two-step/reauth', {}, { cookie: session });
+            const check = await edge.call('POST', '/two-step/check', proof, { cookie: session });
+            expect(check.status).toBe(503);
             const reply = await edge.signIn(who, { twoStep: true });
             await edge.quiet();
             expect(reply.status).toBe(503);

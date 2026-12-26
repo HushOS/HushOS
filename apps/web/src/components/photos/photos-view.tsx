@@ -11,6 +11,8 @@ import {
     ListChecksIcon,
     RotateCcwIcon,
     UsersIcon,
+    ZoomInIcon,
+    ZoomOutIcon,
 } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useDrive } from '@/components/drive/drive-shell';
@@ -21,6 +23,7 @@ import { AccessCell, FamilyAccess, useAccessIndex } from '@/components/drive/sha
 import { inLayer } from '@/components/drive/shortcuts';
 import { UploadInputs, type UploadPicker } from '@/components/drive/upload-controls';
 import { Preview } from '@/components/drive/viewers/preview';
+import type { SmallPictures } from '@/components/drive/viewers/preview-row';
 import { PhotoGrid, PhotoSkeleton, Squares, type FamilyMark } from '@/components/photos/photo-grid';
 import { PageHeader } from '@/components/shared/page-header';
 import { PersonAvatar } from '@/components/shared/person-avatar';
@@ -29,6 +32,7 @@ import { toast } from '@/components/ui/toast';
 import {
     DropdownMenu,
     DropdownMenuContent,
+    DropdownMenuItem,
     DropdownMenuRadioGroup,
     DropdownMenuRadioItem,
     DropdownMenuTrigger,
@@ -40,6 +44,8 @@ import {
     useCataloguesVersion,
 } from '@/lib/drive/drive';
 import { capabilitiesQueryOptions, familiesQueryOptions } from '@/lib/families/families-shell';
+import { largerThan, smallerThan } from '@/lib/photos/layout';
+import { setPhotoSize, usePhotoSize } from '@/lib/photos/size';
 import { familiesSyncAllKey } from '@/lib/families/families-keys';
 import { useFamilyIndex } from '@/lib/families/family-index';
 import { useFamilyStanding } from '@/lib/families/your-family';
@@ -48,7 +54,9 @@ import type { QueuedFile } from '@/lib/drive/transfers/uploads';
 import { leftOutOfPhotos, leftOutWords } from '@/lib/images/photo-value';
 import { groupOf, libraryOf, whoseOf, type Source, type Whose } from '@/lib/photos/library';
 import { usePhotoSelection, type PhotoSelection } from '@/lib/photos/selecting';
-import { usePhotos } from '@/lib/photos/photos';
+import { pictures, usePhotos } from '@/lib/photos/photos';
+import { usePicture } from '@/lib/photos/pictures';
+import { reached } from '@/lib/viewers/preview-row';
 import type { Photos } from '@/lib/photos/timeline';
 
 /*
@@ -65,6 +73,12 @@ async function sayLeftOut(files: QueuedFile[]) {
     const title = leftOutWords(await leftOutOfPhotos(files));
     if (title) toast.add({ title });
 }
+
+/* Under an open photo, the timeline's own small pictures. */
+const small: SmallPictures = {
+    use: (node) => usePicture(pictures, node?.currentVersion?.id ?? ''),
+    want: (nodes) => pictures.want(nodes),
+};
 
 export function PhotosView() {
     const capabilities = useQuery(capabilitiesQueryOptions);
@@ -156,6 +170,7 @@ function Timeline() {
                     )
                 }
             >
+                {library.shows === 'photos' && <SizeMenu />}
                 {library.shows === 'photos' && upload}
             </PageHeader>
             {library.shows === 'photos' ? (
@@ -242,6 +257,13 @@ function Timeline() {
                     )
                 }
                 editable={(node) => list.capsOf([node]).edit}
+                small={small}
+                onPlace={(at) => {
+                    const node = reached(at, place?.at ?? at, photos.count, NEIGHBOURS, (to) =>
+                        photos.settled(to),
+                    );
+                    if (node) show(node, true);
+                }}
             />
         </div>
     );
@@ -302,6 +324,34 @@ function usePhotoKeys(
     return onMenu;
 }
 
+/* For one hand, a mouse and a screen reader: two fingers do the same (photo-grid.tsx). */
+function SizeMenu() {
+    const size = usePhotoSize();
+    const [larger, smaller] = [largerThan(size), smallerThan(size)];
+    return (
+        <DropdownMenu>
+            <DropdownMenuTrigger
+                render={<Button variant="ghost" size="icon" aria-label="Photo size" />}
+            >
+                <ZoomInIcon />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+                <DropdownMenuItem disabled={!larger} onClick={() => larger && setPhotoSize(larger)}>
+                    <ZoomInIcon />
+                    Larger photos
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                    disabled={!smaller}
+                    onClick={() => smaller && setPhotoSize(smaller)}
+                >
+                    <ZoomOutIcon />
+                    Smaller photos
+                </DropdownMenuItem>
+            </DropdownMenuContent>
+        </DropdownMenu>
+    );
+}
+
 function NotLoaded({ onRetry }: { onRetry: () => void }) {
     return (
         <EmptyState icon={ImageIcon} title="Photos couldn’t be loaded">
@@ -340,15 +390,18 @@ function useViewed(photos: Photos, preview: string | undefined, catalogues: numb
         const at = preview === undefined ? -1 : photos.indexOf(preview);
         if (at < 0) return { viewable: [], current: null, place: null };
         const viewable: DriveNode[] = [];
+        const all: number[] = [];
         const last = Math.min(photos.count - 1, at + NEIGHBOURS);
         for (let photo = Math.max(0, at - NEIGHBOURS); photo <= last; photo++) {
             const node = photos.settled(photo);
-            if (node) viewable.push(node);
+            if (!node) continue;
+            viewable.push(node);
+            all.push(photo);
         }
         return {
             viewable,
             current: viewable.find((node) => node.id === preview) ?? null,
-            place: { at, of: photos.count },
+            place: { at, of: photos.count, all },
         };
         // The version stands in for the catalogues' contents.
         // eslint-disable-next-line react-hooks/exhaustive-deps
