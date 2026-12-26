@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { KEY_STRETCHING, OPAQUE_IDENTIFIERS } from '@hushos/crypto';
 import { createRecovery } from '@hushos/crypto/recovery';
 import { client } from '@hushos/crypto/server';
@@ -822,9 +822,10 @@ describe('changes that need the step', () => {
         );
     }, 120_000);
 
-    test('proving a sign-in asks for the password and the step, uses the answer up, and changes nothing', async () => {
-        const { cookie, codes } = await stepped();
+    test('proving a sign-in takes the password and an answer that can be given again, and changes nothing', async () => {
+        const { who, cookie, codes } = await stepped();
         const prove = async (twoStep?: unknown, cookies = cookie) => {
+            await edge.db.delete(edge.schema.authRateLimits);
             const { proof } = await edge.passwordProof('/two-step/reauth', {}, { cookie: cookies });
             return edge.call(
                 'POST',
@@ -833,38 +834,32 @@ describe('changes that need the step', () => {
                 { cookie: cookies },
             );
         };
-        const code = (token: string) => ({ token, proof: { kind: 'backup', code: codes[0]! } });
-        expect(await prove()).toMatchObject({ status: 403, body: { code: 'two-step' } });
-        const step = await challenge(cookie, 'password');
-        expect((await prove(code(step.token))).status, 'a token for something else').not.toBe(200);
-        const mine = await challenge(cookie, 'two-step');
-        expect(await prove(code(mine.token))).toMatchObject({
-            status: 200,
-            body: { success: true },
+        const phrase = async (step: Awaited<ReturnType<typeof challenge>>) => ({
+            token: step.token,
+            proof: await edge.phraseProof(who.phrase, step),
         });
-        const again = await challenge(cookie, 'two-step');
-        expect(await prove(code(again.token)), 'a code is good once').toMatchObject({
-            status: 403,
-            body: { code: 'step-wrong' },
+        expect(await prove()).toMatchObject({ status: 403, body: { code: 'two-step' } });
+        const other = await challenge(cookie, 'password');
+        expect((await prove(await phrase(other))).status, 'a token for something else').toBe(403);
+        const mine = await challenge(cookie, 'two-step');
+        // More often than the token has answers: neither uses anything up.
+        for (const proof of [
+            ...codes.slice(0, 6).map((code) => ({ kind: 'backup', code })),
+            { kind: 'device', requestId: randomUUID() },
+        ])
+            expect(await prove({ token: mine.token, proof }), proof.kind).toMatchObject({
+                status: 409,
+                body: { code: 'step-method' },
+            });
+        const answered = await phrase(mine);
+        expect(await prove(answered)).toMatchObject({ status: 200, body: { success: true } });
+        expect((await prove(answered)).status, 'an answer is good once').toBe(403);
+        expect(await prove(await phrase(await challenge(cookie, 'two-step')))).toMatchObject({
+            status: 200,
         });
         expect((await edge.call('GET', '/two-step', undefined, { cookie })).body).toMatchObject({
             on: true,
-            backupCodesLeft: 9,
-        });
-        // The last one stays: spent, it would prove a sign-in that can't be made again.
-        for (const one of codes.slice(1, -1)) {
-            await edge.db.delete(edge.schema.authRateLimits);
-            const next = await challenge(cookie, 'two-step');
-            const answer = { token: next.token, proof: { kind: 'backup', code: one } };
-            expect((await prove(answer)).status).toBe(200);
-        }
-        await edge.db.delete(edge.schema.authRateLimits);
-        const last = await challenge(cookie, 'two-step');
-        const answer = { token: last.token, proof: { kind: 'backup', code: codes.at(-1)! } };
-        for (let press = 0; press < 6; press += 1)
-            expect((await prove(answer)).status, 'the last backup code').toBe(409);
-        expect((await edge.call('GET', '/two-step', undefined, { cookie })).body).toMatchObject({
-            backupCodesLeft: 1,
+            backupCodesLeft: 10,
         });
 
         // Without the step, the password alone; and never without that.

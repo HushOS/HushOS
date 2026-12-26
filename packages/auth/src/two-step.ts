@@ -15,7 +15,7 @@ import {
     totpMatches,
     totpUri,
 } from '@hushos/crypto/two-step/server';
-import { authRepository, twoStepRepository } from '@hushos/db';
+import { accountKeysRepository, authRepository, twoStepRepository } from '@hushos/db';
 import type {
     DeviceKind,
     TwoStepDefaultKind,
@@ -1608,12 +1608,25 @@ export async function makeBackupCodes(sessionToken: string | null, input: TwoSte
 }
 
 /*
- * Whether the person could sign in again: the password and, for an account that has it on, the
- * step. Nothing of the account changes. Asked before a phone's app lock is turned on, since a
- * sign-in is the only way back once the phone's passcode is turned off.
+ * The password and the step, checked as a sign-in would check them, and nothing changed: asked
+ * before a phone's app lock is turned on (docs/phone-lock-design.md 4), whose way back is a
+ * sign-in. So only an answer that can be given again counts: a backup code would be used up by
+ * proving it, and another device may not be there the next time. Refused before anything is spent,
+ * as is an account key this server can't open.
  */
 export async function proveSignIn(sessionToken: string | null, input: TwoStepChange) {
+    const kind = input.twoStep?.proof.kind;
+    if (kind === 'backup' || kind === 'device')
+        throw new AuthError(
+            'Use a code from your app, a security key or your recovery phrase.',
+            409,
+            { code: 'step-method' },
+        );
     const { user, token } = await requireChange(sessionToken, input);
+    const failure = () => new AuthError('Sign in to change two-step sign-in.', 401);
+    const held = await accountKeysRepository.getAccountKey(user.id, user.credentialVersion);
+    if (!held) throw failure();
+    await envelopeFromStore(held);
     const checked = await checkChangeStep({
         userId: user.id,
         sessionToken: token,
@@ -1629,13 +1642,7 @@ export async function proveSignIn(sessionToken: string | null, input: TwoStepCha
         }),
     );
     await settleChangeStep(checked, passed, passed.status === 'ok' && passed.spent);
-    if (passed.status === 'last-code') {
-        // Unspent, so the slot goes back: another method may answer this token.
-        if (checked)
-            await quietly('last-code', () => twoStepRepository.returnStepAnswer(checked.attempt));
-        throw new AuthError('That’s your last backup code. Make new ones first.', 409);
-    }
-    if (passed.status !== 'ok') throw new AuthError('Sign in to change two-step sign-in.', 401);
+    if (passed.status !== 'ok') throw failure();
     return { success: true };
 }
 

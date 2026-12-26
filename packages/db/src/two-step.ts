@@ -980,35 +980,26 @@ export async function replaceBackupCodes(
 }
 
 /*
- * The step passed for its own sake: the answer is spent as by any change, and nothing else is
- * written. An account without the step has nothing to pass (`spent` is false). Refused where the
- * session is no longer of the account's credential, and, with nothing spent, where the answer is
- * the account's last backup code: it proves a sign-in that couldn't be made again.
+ * A sign-in proven for nothing but the answer: the step, if it is on, is spent for the session, which
+ * must still stand on the account's current credential.
  */
 export async function passSessionStep(input: {
     userId: string;
     credentialVersion: number;
     sessionTokenHash: Buffer;
     proof?: StepProof;
-}): Promise<{ status: 'ok'; spent: boolean } | { status: 'gone' | 'last-code' } | TwoStepRefusal> {
-    class LastCode extends Error {}
-    try {
-        return await gated<{ status: 'ok'; spent: boolean } | { status: 'gone' }>(async (tx) => {
-            if (!(await lockAccount(tx, input.userId)) || !(await sessionIsCurrent(tx, input)))
-                return { status: 'gone' };
-            const passed = await passStepIfOn(tx, {
-                userId: input.userId,
-                purpose: 'two-step',
-                sessionTokenHash: input.sessionTokenHash,
-                proof: input.proof,
-            });
-            if (passed?.backupCodesLeft === 0) throw new LastCode();
-            return { status: 'ok', spent: passed !== null };
+}) {
+    return gated<{ status: 'ok'; spent: boolean } | { status: 'gone' }>(async (tx) => {
+        if (!(await lockAccount(tx, input.userId)) || !(await sessionIsCurrent(tx, input)))
+            return { status: 'gone' };
+        const passed = await passStepIfOn(tx, {
+            userId: input.userId,
+            purpose: 'two-step',
+            sessionTokenHash: input.sessionTokenHash,
+            proof: input.proof,
         });
-    } catch (error) {
-        if (error instanceof LastCode) return { status: 'last-code' };
-        throw error;
-    }
+        return { status: 'ok', spent: passed !== null };
+    });
 }
 
 /*

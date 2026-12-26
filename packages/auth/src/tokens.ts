@@ -27,6 +27,8 @@ export type TokenKind = 'session' | 'enrollment';
  * - `step-limited`: too many wrong codes in 15 minutes; the recovery phrase still works;
  * - `step-unavailable`: the server cannot check this method right now (a row under a key it
  *   no longer has); nothing was counted or changed, and the recovery phrase still works;
+ * - `step-method`: this method can't be counted on again (a backup code, another device), and
+ *   the check asks for one that can; nothing was spent;
  * - `setup-required`: the account has no recovery key yet, so the step cannot be turned on:
  *   finish account setup first;
  * - `limit`: the account has as many passkeys and security keys as it may;
@@ -65,6 +67,7 @@ export type AuthErrorCode =
     | 'limit'
     | 'exists'
     | 'last-method'
+    | 'step-method'
     | 'key-refused'
     | 'step-pending'
     | 'device-limited'

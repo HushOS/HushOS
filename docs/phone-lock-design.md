@@ -240,7 +240,7 @@ While HushOS is open the lock key is in memory, so a changed password or a repla
 
 1. **The way back is proven, now.** If the phone's passcode is ever turned off, the only way in is a new sign-in. So turning the lock on is one:
     - it asks for the password;
-    - **with two-step on, for the second step as well**, by any method, the phrase included. That a method is listed doesn't mean the person still has it: an account can list backup codes nobody can find;
+    - **with two-step on, for the second step as well**, by a method that can be used again: the authenticator app, a security key or passkey, or the phrase, which everybody with two-step on has. Not a backup code, which proving it would use up, and which may be the only one left to the person; not another device, which may not be there the next time. That a method is listed doesn't mean the person still has it;
     - with two-step off, for three words of the recovery phrase if they were never checked.
 
     What the phrase can and can't do: it answers the second step. It replaces a forgotten password only **together with a link sent to the account's address** (`packages/auth/src/server.ts` 1700-1705, 1739-1747). Someone who has lost the password and the mailbox can't get back in with the phrase alone.
