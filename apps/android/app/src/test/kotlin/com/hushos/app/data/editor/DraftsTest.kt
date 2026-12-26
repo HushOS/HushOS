@@ -15,6 +15,7 @@ import com.hushos.core.TextFormat
 import com.hushos.core.draftLimits
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -230,5 +231,94 @@ class DraftsTest {
         assertFalse(otherDay, otherDay.contains("2025"))
         val lastYear = clean(DraftRules.whenSaved(at, 1_795_000_000_000L, Locale.US, utc))
         assertTrue(lastYear, lastYear.contains("2025") && lastYear.endsWith(", 2:14 PM"))
+    }
+
+    private val redaction = com.hushos.core.ImageEditOp.Redact(1u, 2u, 3u, 4u, 0u)
+    private val turn = com.hushos.core.ImageEditOp.Rotate(1u)
+    private val work = PictureWork(base, other, "5f0c1d2e-0000-4c5d-9e6f-7a8b9c0d1e2f", PictureEdit(listOf(turn)), PictureEdit(listOf(turn, redaction), removeDetails = true),
+        mapOf(base to ImageEditing.Shown(listOf(redaction), location = true)), "canary.jpg", apart = true)
+    private fun files() = folder.walkTopDown().filter { it.isFile }.toList()
+    private fun DraftStore.found(at: DraftPlace = place, with: ByteArray = key) = readPicture(at, with) as? PictureLookup.Found
+
+    @Test
+    fun aPictureAndItsChangesComeBackToTheSameAccountAndFileOnly() {
+        // Two chunks and a bit.
+        val bytes = ByteArray(11_000_000) { 7 } + "canary".toByteArray()
+        assertTrue(store().writePicture(work, bytes, place, key))
+        for (file in files()) {
+            val kept = file.readBytes().toString(Charsets.ISO_8859_1)
+            assertFalse(kept.contains("canary") || kept.contains(place.nodeId) || file.path.contains(place.nodeId))
+        }
+        val back = store().found()!!
+        assertTrue(back.bytes.contentEquals(bytes))
+        assertEquals(work, back.work)
+        // Nor does the text editor take it for a text's.
+        assertNull(store().read(place, key).draft)
+        assertNull(store().found(node(9)))
+        assertNull(store().found(with = ByteArray(32) { 9 }))
+        // Saved or given up: nothing of the picture stays, and what the disk keeps isn't called gone.
+        val kept = files().first().parentFile!!
+        assertTrue(kept.setWritable(false))
+        assertFalse(store().removePicture(place, key))
+        assertTrue(kept.setWritable(true))
+        assertTrue(store().removePicture(place, key))
+        assertEquals(emptyList<File>(), files())
+    }
+
+    /* Locked again and again over the same picture. Fails if every lock leaves another copy of it. */
+    @Test
+    fun theLastPictureStaysAndOneThatDoesNotOpenGoesWhole() {
+        store().writePicture(work, ByteArray(500), place, key)
+        store().writePicture(work, "smaller".toByteArray(), place, key)
+        assertEquals(2, files().size)
+        assertEquals("smaller", store().found()!!.bytes.toString(Charsets.UTF_8))
+        val sealed = files().single { it.extension == "object" }
+        // One that only can't be read now is no verdict on it.
+        assertTrue(sealed.setReadable(false, false))
+        assertTrue(store().readPicture(place, key) is PictureLookup.Unavailable)
+        assertTrue(sealed.setReadable(true))
+        assertNotNull(store().found())
+        sealed.writeBytes(sealed.readBytes().also { it[3] = (it[3].toInt() xor 1).toByte() })
+        assertNull(store().found())
+        assertEquals(emptyList<File>(), files())
+    }
+
+    /* Signed out since the editor opened, too old, its family gone, or pushed out by fifty newer ones. Fails if the picture stays without its record. */
+    @Test
+    fun noPictureStaysPastAWipeItsAgeItsFamilyOrTheCaps() {
+        val a = "a".toByteArray()
+        assertFalse(store().writePicture(work, a, place, key, asked = store().generation + 1))
+        assertEquals(emptyList<File>(), files())
+        store().writePicture(work, a, place, key)
+        assertNull(store(now + draftLimits().maxAgeMs.toLong() + 1).found())
+        assertEquals(emptyList<File>(), files())
+        store().writePicture(work, a, place, key)
+        store().removeWorkspace(place.userId, place.workspaceId, key)
+        assertEquals(emptyList<File>(), files())
+        for (n in 0..50) assertTrue(store(now + n * 1000).writePicture(work, a, node(n), key))
+        assertEquals(listOf(50, 50), listOf("picture", "object").map { kind -> files().count { it.extension == kind } })
+    }
+
+    /*
+     * What a save asks about is the same after the lock. Fails if a redaction is no longer asked about, if one is that wasn't (every
+     * version this session knows is without a place), or if changes back at what was saved still count as unsaved.
+     */
+    @Test
+    fun aSaveAsksAfterTheLockWhatItAskedBefore() {
+        val changes = PictureEdit(listOf(turn, redaction))
+        for (place in listOf(true, false)) {
+            val saved = ImageEditing.SaveRecord(100, 100, "v1", hasLocation = place).after(work.saved, "v2", newFile = false)
+            val kept = saved.kept(changes, "v2", "v1", null, "a.jpg", false)
+            val back = ImageEditing.SaveRecord(100, 100, place, kept) { null }
+            assertEquals(work.saved, back.edit)
+            fun mode(edit: PictureEdit) = ImageEditing.mode(false, edit, back, back.behind(listOf("v2", "v1"), "v2"), shared = true)
+            assertEquals(ImageEditing.SaveMode.Ask(com.hushos.core.EditedMark.REDACTED), mode(changes))
+            val bare = PictureEdit(listOf(turn), removeDetails = true)
+            assertEquals(if (place) ImageEditing.SaveMode.Ask(com.hushos.core.EditedMark.NO_LOCATION) else ImageEditing.SaveMode.Version, mode(bare))
+        }
+        val marking = ImageMarking(100, 100) { 0.0 }.also { it.restore(work) }
+        assertEquals(work.changes, marking.edit)
+        marking.undo()
+        assertEquals(work.saved.operations, marking.list.operations)
     }
 }

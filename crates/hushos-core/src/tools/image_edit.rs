@@ -56,7 +56,7 @@ pub(crate) const PRESETS: [(&str, u32); 5] = [
     ("White", 0xFF_FFFF),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct EditPoint {
     pub x: i32,
@@ -64,7 +64,7 @@ pub struct EditPoint {
 }
 
 /// One recorded operation, on the image as the ones before it left it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ImageEditOp {
     Crop {

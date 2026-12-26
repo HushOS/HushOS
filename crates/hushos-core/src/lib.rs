@@ -29,6 +29,7 @@ pub use account::identity::*;
 pub use account::identity_v3::*;
 pub use account::notifications::*;
 pub use account::opaque::*;
+pub use account::picture_drafts::*;
 pub use account::recovery::*;
 pub use account::signup::*;
 pub use account::two_step::*;

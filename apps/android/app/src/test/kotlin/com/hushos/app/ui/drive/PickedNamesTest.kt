@@ -459,6 +459,52 @@ class PickedNamesTest {
         } finally { lock.forget() }
     }
 
+    /*
+     * The app locked with Google's scanner open, and the scan is finished then. Fails if it is lost for want of an open drive: the
+     * scanner has it nowhere else.
+     */
+    @Test
+    fun aScanFinishedBehindTheLockIsThereAfterIt() {
+        val lock = com.hushos.app.data.account.AppLock
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val scan = java.io.File(app.cacheDir, "scanner/1.pdf").apply { parentFile!!.mkdirs(); writeText("receipt") }
+        try {
+            assertTrue(lock.turnOn(app, Shared.session(app)!!, name, key))
+            lock.lock(app)
+            eventually("locked") { model.state.value.gate == Gate.LOCKED && model.currentVault == null }
+            val upload = model.uploadScan(Uri.fromFile(scan), trips, name = "Scan 1.pdf")
+            eventually("kept") { upload.isCompleted && copies() == listOf("receipt") }
+            assertTrue(lock.unlock(app, name, key))
+            eventually("its row") { model.state.value.gate == Gate.SIGNED_IN && toRetry() == listOf("Scan 1.pdf") }
+        } finally { lock.forget() }
+    }
+
+    /*
+     * A scan comes back behind the lock, and the app is unlocked while it is still being copied. Fails if nobody is told of it: its account
+     * is noted as it comes back, not looked for once it is whole.
+     */
+    @Test
+    fun aScanStillCopiedAtTheUnlockHasItsRow() {
+        val lock = com.hushos.app.data.account.AppLock
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val copying = CountDownLatch(2)
+        val go = CountDownLatch(1)
+        try {
+            assertTrue(lock.turnOn(app, Shared.session(app)!!, name, key))
+            lock.lock(app)
+            eventually("locked") { model.state.value.gate == Gate.LOCKED && model.currentVault == null }
+            // One for a folder, and one whose folder nobody remembers.
+            val uploads = listOf("Scan 1.pdf" to trips, "Scan 2.pdf" to null).map { (scanned, into) -> model.uploadScan(scan({ copying.countDown(); go.await(20, TimeUnit.SECONDS) }), into, name = scanned) }
+            eventually("copying") { copying.count == 0L }
+            assertTrue(lock.unlock(app, name, key))
+            eventually("open") { model.state.value.gate == Gate.SIGNED_IN }
+            go.countDown()
+            eventually("their rows") { uploads.all { it.isCompleted } && toRetry().sorted() == listOf("Scan 1.pdf", "Scan 2.pdf") }
+        } finally { go.countDown(); lock.forget() }
+    }
+
     /* Two scans the disk refused, of one name, retried at once. Fails if one takes the other's place, or its name. */
     @Test
     fun twoScansRetriedAtOnceBothArrive() {

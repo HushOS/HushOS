@@ -413,6 +413,101 @@ class SharedTextEditTest {
     }
 
     /*
+     * The app locks over a changed photo, and another device writes over the file meanwhile. Fails if it locks before the changes are on
+     * the disk, if they or the photo they are made on aren't there after the unlock, if a save then lands over the other device's or follows
+     * the file into another folder, if the photo is then vouched for by a version it isn't from, if changes undone, or given up, come back at
+     * the next lock or the next Edit, or if an editor closed before it had read them takes them along.
+     */
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun changesToAPhotoAreThereAgainAfterALock() {
+        val app = RuntimeEnvironment.getApplication()
+        val file = server.file(server.root, "boats.jpg", java.io.File("../../../e2e/fixtures/images/edit/details/camera.jpg").readBytes())
+        fun open(): com.hushos.app.ui.viewers.ImageEdit {
+            model.refresh(server.root)
+            eventually("the file is listed") { model.state.value.folders[server.root]?.any { it.id == file } == true }
+            model.editImage(model.state.value.folders.getValue(server.root).single { it.id == file })
+            return model.imageEdit!!.also { edit -> eventually("the photo is open") { edit.phase == com.hushos.app.ui.viewers.ImageEdit.Phase.Editing } }
+        }
+        val turn = com.hushos.core.ImageEditOp.Rotate(1u)
+        val editor = open()
+        editor.add(turn)
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        fun lockAndOpen(before: com.hushos.app.ui.viewers.ImageEdit, meanwhile: () -> Unit = {}): com.hushos.app.ui.viewers.ImageEdit {
+            AppLock.lock(app)
+            eventually("locked") { AppLock.state.value == AppLock.State.LOCKED && model.state.value.gate == Gate.LOCKED }
+            meanwhile()
+            assertTrue(AppLock.unlock(app, name, key))
+            eventually("the editor is open again") { model.imageEdit.let { it != null && it !== before && it.phase == com.hushos.app.ui.viewers.ImageEdit.Phase.Editing } }
+            return model.imageEdit!!
+        }
+        try {
+            assertTrue(AppLock.turnOn(app, com.hushos.app.data.drive.Shared.session(app)!!, name, key))
+            AppLock.lock(app)
+            assertEquals("not before it is written", AppLock.State.COVERED, AppLock.state.value)
+            val again = lockAndOpen(editor) { server.newVersion(file, "theirs".toByteArray()) }
+            assertEquals(listOf(turn), again.operations)
+            assertTrue(again.edited && again.markUnknown)
+            val theirs = server.node(file).version!!.id
+            again.save()
+            eventually("nobody asked about the other device's") { again.stale != null }
+            assertEquals(theirs, server.node(file).version!!.id)
+            again.cancelStale()
+
+            again.undo()
+            val undone = lockAndOpen(again) { server.newVersion(file, java.io.File("../../../e2e/fixtures/images/edit/details/camera.jpg").readBytes()) }
+            assertEquals(emptyList<com.hushos.core.ImageEditOp>(), undone.operations)
+            assertFalse(undone.markUnknown)
+            undone.add(turn)
+            val elsewhere = server.folder(server.root, "Elsewhere")
+            val given = lockAndOpen(undone) { server.moveAs(file, elsewhere) }
+            assertEquals(listOf(turn), given.operations)
+            val before = server.node(file).version!!.id
+            given.save()
+            eventually("it followed the file") { given.stale != null }
+            assertEquals(before, server.node(file).version!!.id)
+            given.cancelStale()
+            server.moveAs(file, server.root)
+            // Closed before it read them: still there. Closed with them on screen: given up.
+            model.refresh(server.root)
+            eventually("the file is back") { model.state.value.folders[server.root]?.any { it.id == file } == true }
+            model.editImage(model.state.value.folders.getValue(server.root).single { it.id == file })
+            assertEquals(com.hushos.app.ui.viewers.ImageEdit.Phase.Loading, model.imageEdit!!.phase)
+            model.closeImageEditor()
+            repeat(20) { main(); Thread.sleep(20) }
+            assertEquals(listOf(turn), open().operations)
+            model.closeImageEditor()
+            repeat(20) { main(); Thread.sleep(20) }
+            val last = open()
+            assertEquals(emptyList<com.hushos.core.ImageEditOp>(), last.operations)
+
+            // Saved here, changed again, locked: the photo is still the one of the version before, and no version speaks for it.
+            last.add(turn)
+            last.save()
+            eventually("never saved: ${last.failure}") { !last.saving && !last.edited }
+            last.add(turn)
+            val after = lockAndOpen(last)
+            assertEquals(listOf(turn, turn), after.operations)
+            assertTrue(after.markUnknown)
+
+            // Saved as it came back, with the server asked who can open it as the app locks: the save goes first.
+            after.remove(true)
+            val back = lockAndOpen(after)
+            val reached = java.util.concurrent.CountDownLatch(1)
+            val answer = java.util.concurrent.CountDownLatch(1)
+            server.beforeAnswer = { _, path -> if (path == "drive/shares/given") { reached.countDown(); answer.await(20, java.util.concurrent.TimeUnit.SECONDS) } }
+            val stood = server.node(file).version!!.id
+            back.save()
+            assertTrue("nobody was asked", reached.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            AppLock.lock(app)
+            assertEquals(AppLock.State.COVERED, AppLock.state.value)
+            answer.countDown()
+            eventually("locked over the save") { AppLock.state.value == AppLock.State.LOCKED && server.node(file).version!!.id != stood }
+        } finally { server.beforeAnswer = null; AppLock.forget() }
+    }
+
+    /*
      * The app locks while a save is out, and the text was undone back to what it was before that save. Fails if the lock closes over it
      * without a draft: the server has the version in between, and the last text is nowhere. `answered`: the save lands while HushOS is
      * covered; otherwise it never answers, and fails if the keys are held for that for ever.

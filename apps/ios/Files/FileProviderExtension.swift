@@ -451,6 +451,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 completionHandler(FileProviderItem(created, rootId: top), pending, fetch, nil)
             } catch {
                 let said = Self.translateChange(await Self.said(error, of: itemTemplate.parentItemIdentifier, admitted), rootId: rootId)
+                if AppLock.shared.isOn { FilesOpened.unsent.note(itemTemplate.itemIdentifier.rawValue, changed: false) }
                 if let admitted { told(itemTemplate, said, admitted) }
                 completionHandler(nil, [], false, said)
             }
@@ -554,7 +555,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             } catch {
                 let said = Self.translateChange(await Self.said(error, of: item.itemIdentifier, admitted), rootId: rootId)
                 if changedFields.contains(.contents), let admitted { told(item, said, admitted) }
-                if AppLock.shared.isOn { FilesOpened.shared.note(item.itemIdentifier.rawValue, changed: !changedFields.isDisjoint(with: [.contents, .filename, .parentItemIdentifier])) }
+                if AppLock.shared.isOn {
+                    let changed = !changedFields.isDisjoint(with: [.contents, .filename, .parentItemIdentifier])
+                    FilesOpened.shared.note(item.itemIdentifier.rawValue, changed: changed)
+                    if changed { FilesOpened.unsent.note(item.itemIdentifier.rawValue, changed: false) }
+                }
                 completionHandler(nil, [], false, said)
             }
         }

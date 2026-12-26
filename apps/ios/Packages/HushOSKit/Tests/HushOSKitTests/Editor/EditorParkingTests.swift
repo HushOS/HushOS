@@ -88,6 +88,67 @@ import Testing
         #expect(EditAccess.family(removed: true, write: nil).returning(editable: false, fits: true, unsaved: true) == .say)
     }
 
+    /*
+     * Another device puts a file the editor doesn't take in the picture's place while the app is locked. Fails if the changes, here with
+     * the picture they were made on, can't be reached any more, or if that lets anybody in who may not edit there.
+     */
+    @Test func aPictureReplacedBehindTheLockComesBackAsItWas() {
+        let shares = { (role: String) in [EditAccess.Grant(id: "g", role: role, opened: true)] }
+        func back(_ listing: [EditAccess.Grant]?, unsaved: Bool = true, editTools: Bool) -> EditAccess.Return {
+            EditAccess.share(grant: "g", listing: listing, unsaved: unsaved).returning(editable: false, fits: false, unsaved: unsaved, stored: true, editTools: editTools)
+        }
+        #expect(back(shares("editor"), editTools: true) == .open)
+        #expect(back(shares("viewer"), editTools: false) == .open, "Save to My files")
+        #expect(back(nil, editTools: false) == .wait)
+        #expect(back([], editTools: false) == .say)
+        #expect(back(shares("editor"), unsaved: false, editTools: true) == .nothing)
+    }
+
+    /*
+     * The picture put away can't be read at first, and then can. Fails if the share it was edited through is forgotten on the way: once it
+     * only shows the file, nothing else says that Save makes a new one.
+     */
+    @Test func theShareItWasEditedThroughOutlivesAFailedRead() {
+        let left = KeptEditor(ref: notes, image: true, unsaved: true, offered: false, grant: "g")
+        var waiting: KeptEditor? = left
+        #expect(KeptEditor.take(&waiting, for: other, earlier: nil) == nil && waiting == left)
+        let first = KeptEditor.take(&waiting, for: notes, earlier: nil)
+        #expect(waiting == nil, "a Close leaves nothing that opens it again")
+        let again = KeptEditor.take(&waiting, for: notes, earlier: first)
+        let listing = [EditAccess.Grant(id: "g", role: "viewer", opened: true)]
+        #expect(EditAccess.share(grant: again?.grant, listing: listing, unsaved: true) == .viewOnly)
+    }
+
+    /*
+     * Access to the file is lost with its editor on screen, parked, or as it is presented again. Fails if one of them leaves the draft the
+     * lock put away; or if an account that merely changed, or a refresh that couldn't tell, takes it.
+     */
+    @Test func aConfirmedLossTakesTheDraftWhicheverWayItIsFound() async {
+        @MainActor final class Editor { let draft = KeptPicture(owned: true) }
+        let parking = EditorParking<Session, Editor>()
+        let session = Session()
+        let gone = Gone()
+        parking.lost = { work in work.draft.drop { await gone.add(); return true } }
+        func held(parked: Bool) { parking.hold(Editor(), key: notes, owner: session); if parked { parking.park(key: notes) } }
+        held(parked: false)
+        #expect(parking.check(access: { _, _ in .uncertain }) == nil && parking.waiting(owner: session, access: { _, _ in .uncertain }) != nil)
+        #expect(parking.waiting(owner: Session(), access: { _, _ in .lost }) == nil)
+        await DraftLane.settled()
+        #expect(await gone.count == 0)
+        held(parked: false)
+        parking.check(access: { _, _ in .lost })
+        held(parked: true)
+        parking.check(access: { _, _ in .lost })
+        held(parked: true)
+        #expect(parking.held(key: notes, owner: session, access: { _, _ in .lost }) == nil)
+        await DraftLane.settled()
+        #expect(await gone.count == 3)
+    }
+    private actor Gone {
+        var count = 0
+        func add() { count += 1 }
+    }
+
     @Test func aCloseOrTheSessionsEndLeavesNothing() {
         let parking = EditorParking<Session, Work>()
         let session = Session()

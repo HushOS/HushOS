@@ -1142,6 +1142,9 @@ final class VersionDeleteProtocol: URLProtocol {
         #expect(!ImageEditing.offersEdit(image: true, size: 1_000, earlierVersion: false, editTools: false))
         #expect(!ImageEditing.offersEdit(image: true, size: 1_000, earlierVersion: true, editTools: true))
         #expect(!ImageEditing.offersEdit(image: true, size: ImageEditing.maxBytes + 1, earlierVersion: false, editTools: true))
+        // Its unsaved changes are here with their picture, whatever is in the file now.
+        #expect(ImageEditing.offersEdit(image: false, size: ImageEditing.maxBytes + 1, earlierVersion: false, editTools: true, kept: true))
+        #expect(!ImageEditing.offersEdit(image: true, size: 1_000, earlierVersion: false, editTools: false, kept: true))
         #expect(!ImageEditing.offersEdit(image: false, size: 1_000, earlierVersion: false, editTools: true))
     }
 

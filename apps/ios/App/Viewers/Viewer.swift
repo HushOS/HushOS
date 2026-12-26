@@ -53,6 +53,11 @@ struct FileViewer: View {
     @State private var imageEditing: Opened?
     /* The file on screen (id and version) whose bytes are an image the editor takes (ImageEditing.kind): offered Edit. */
     @State private var readAsImage: String?
+    /* Read, and neither. */
+    @State private var notText: String?
+    @State private var notImage: String?
+    /* Unsaved changes to its picture are on this phone: Edit gives them back whatever the file holds by now. */
+    @State private var pictureKept: String?
     /* Moved on when something asks the viewer to go (a link): the editor asks about its changes, then closes. */
     @State private var leaveAsked = 0
     /* The file on screen (id and version) read as text although its name says nothing: offered Edit too. */
@@ -283,13 +288,13 @@ struct FileViewer: View {
                 let key = sniffKey(current)
                 // Read no further than the editor would take, whatever size the row says (or doesn't).
                 let text = await Task.detached { TextEditing.readsAsText(fileAt: url) }.value
-                if text, sniffKey(current) == key { readAsText = key }
+                if sniffKey(current) == key { if text { readAsText = key } else { notText = key } }
             }
             // An image the editor takes, by its bytes (not its name): offered Edit. The editor reads and checks it again.
             if let url, version == nil, !TextEditing.opens(current), (current.size ?? 0) <= ImageEditing.maxBytes {
                 let key = sniffKey(current)
                 let kind = await Task.detached { ImageEditing.kind(fileAt: url) }.value
-                if kind != nil, sniffKey(current) == key { readAsImage = key }
+                if sniffKey(current) == key { if kind != nil { readAsImage = key } else { notImage = key } }
             }
         }
         // A family's file that failed while its family wasn't open yet (a new session's vault, before the family is checked
@@ -347,6 +352,11 @@ struct FileViewer: View {
             if !presentHeldEditor(), !presentHeldImageEditor() { resumeEditor() }
         }
         .onChange(of: editable || imageEditable) { resumeEditor() }
+        .task(id: "\(sniffKey(current))-\(imageEditing == nil)") {
+            let (key, file, vault) = (sniffKey(current), current, store.vault)
+            let kept = await DraftLane.read { await vault.holdsPicture(of: file) }
+            if sniffKey(current) == key { pictureKept = kept ? key : nil }
+        }
         // Or its file can't be changed any more, which only the shares' list or the family's check says.
         .onChange(of: returning) { resumeEditor() }
         // What the editor held goes on when its own screen has gone (TextEditorScreen's onDisappear), never when
@@ -494,8 +504,8 @@ struct FileViewer: View {
             return
         }
         store.editorOpen = true
+        // It takes what the lock put away by itself (ImageEditorScreen.load), and this with it.
         if at.image {
-            store.resumeEditor = nil
             imageEditing = current
         } else {
             editing = current
@@ -506,7 +516,15 @@ struct FileViewer: View {
     private var returning: EditAccess.Return {
         guard let at = store.resumeEditor, at.ref == current.ref else { return .wait }
         return store.editAccess(file: current, grant: at.grant, unsaved: at.unsaved)
-            .returning(editable: at.image ? imageEditable : editable, fits: (current.size ?? 0) <= (at.image ? ImageEditing.maxBytes : TextEditing.limit), unsaved: at.unsaved)
+            .returning(editable: at.image ? imageEditable : editable, fits: fits(image: at.image), unsaved: at.unsaved,
+                       stored: at.image && version == nil, editTools: store.capabilities(of: current).editTools)
+    }
+
+    /* Whether the file is one that editor takes, or that isn't known yet: another device may have put something else there since. */
+    private func fits(image: Bool) -> Bool {
+        guard (current.size ?? 0) <= (image ? ImageEditing.maxBytes : TextEditing.limit) else { return false }
+        if image { return !TextEditing.opens(current) && notImage != sniffKey(current) }
+        return TextEditing.opens(current) || ItemKind.of(current) == nil && notText != sniffKey(current)
     }
 
     /* The file an editor comes back over: one of these, or the photo of the timeline that was swiped to since the viewer opened. */
@@ -592,7 +610,7 @@ struct FileViewer: View {
      */
     private var imageEditable: Bool {
         ImageEditing.offersEdit(image: readAsImage == sniffKey(current), size: current.size, earlierVersion: version != nil,
-                                editTools: store.capabilities(of: current).editTools)
+                                editTools: store.capabilities(of: current).editTools, kept: pictureKept == sniffKey(current))
     }
 
     /* How many times the file's family was shown (FamilySync's checks): nil for a file in no family. */

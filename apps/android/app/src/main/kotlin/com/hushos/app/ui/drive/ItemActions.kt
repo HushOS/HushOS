@@ -134,6 +134,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -182,6 +183,17 @@ fun opensHere(item: Opened): Boolean = com.hushos.app.ui.viewers.ViewerPages.kin
 
 /* An image the image editor opens: by its name and type, at most 64 MiB (ImageEditing); its bytes decide once read. */
 fun editsAsImage(item: Opened) = com.hushos.app.data.editor.ImageEditing.takes(item)
+
+/* Whether Edit opens the image editor: a picture it takes, or a file with unsaved changes to its picture kept here, whatever it holds by now. */
+@Composable
+fun editsPicture(model: DriveViewModel, state: DriveState, item: Opened): Boolean {
+    val takes = editsAsImage(item)
+    val kept by produceState(false, takes, item.id, item.node.workspaceId, item.node.currentVersion?.id, state.editingImage) {
+        value = false
+        value = !takes && !item.isFolder && !editsAsText(item) && model.holdsPicture(item)
+    }
+    return takes || kept
+}
 
 /* A file the text editor opens: text by its name and type, no larger than the editor takes (TextEditing). */
 fun editsAsText(item: Opened) = com.hushos.app.data.editor.TextEditing.opens(item) && (item.size ?: 0L) <= com.hushos.app.data.editor.TextEditing.LIMIT
@@ -328,7 +340,7 @@ fun ItemActions(model: DriveViewModel, state: DriveState, item: Opened, open: It
             if (can.editTools) {
                 if (editsAsText(item)) SheetRow(EditorWords.EDIT, Icons.Outlined.EditNote) { model.edit(item); dismiss() }
                 // An image (JPEG, PNG, WebP, HEIC) on its current version, as text is.
-                if (editsAsImage(item)) SheetRow(EditorWords.EDIT, Icons.Outlined.Tune) { model.editImage(item); dismiss() }
+                if (editsPicture(model, state, item)) SheetRow(EditorWords.EDIT, Icons.Outlined.Tune) { model.editImage(item); dismiss() }
                 // Convert, then One PDF: a new file beside it.
                 if (com.hushos.app.data.transfers.ImagesPdf.takes(item)) SheetRow("Convert", Icons.Outlined.Transform) { sheet = ItemSheet.CONVERT }
                 // Edit pages: a new version or new files beside it.
