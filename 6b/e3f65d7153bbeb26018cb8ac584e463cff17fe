@@ -1,0 +1,23 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  s_4677cab5ae2f49::t_a03a7d4cdb5fd1 684-685
+apps/ios/App/Account/AppLockScreens.swift
+  s_4677cab5ae2f49::t_4e9e4e8a10980a 306
+apps/ios/App/MainView.swift
+  s_4677cab5ae2f49::t_c9bff07b1327d6 325,328-329
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6be3f65d7153bbeb26018cb8ac584e463cff17fe",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
