@@ -2,6 +2,7 @@ package com.hushos.app.data.vault
 
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.PastShelf
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.freshMirror
@@ -10,6 +11,8 @@ import com.hushos.app.data.transfers.Resumable
 import com.hushos.core.BackupPlace
 import com.hushos.core.BackupRefused
 import com.hushos.core.BackupStop
+import com.hushos.core.base64urlEncode
+import com.hushos.core.historyKeyId
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import org.json.JSONArray
@@ -68,6 +71,8 @@ class BackupUploadsTest {
     private fun send(vararg photos: BackupFile, audience: List<String> = emptyList()) = begin(*photos, audience = audience).map { vault.sendBackup(it as BackupBegun.Ready) }
     private fun finish(photos: List<BackupSent>, audience: List<String> = emptyList()) = vault.finishBackup(photos, { audience })
     private fun stopped(why: BackupStop, kept: Boolean) = BackupEnd.Stopped(BackupRefused(why, kept))
+    /* Whether the version there now is on record under the key the file has. */
+    private fun PastShelf.names(id: String) = names[server.node(id).version!!.id] == base64urlEncode(historyKeyId(server.keyOf(id))) to server.node(id).keyEpoch
     private fun posts(step: String) = server.requests.count { it.startsWith("POST") && it.endsWith("/uploads/$step") }
     /* What an earlier process left goes at the app's next start. */
     private fun restarted() = Reservations.settleAll(app) { upload, ws -> vault.api.abortUpload(upload, ws) }
@@ -85,13 +90,16 @@ class BackupUploadsTest {
 
     /*
      * More photos than one request takes, and another device opens each. Fails if they go one at a time or through the routes
-     * that ask nobody who may open the folder, if one is given another's name or bytes, or if a request is too long to answer.
+     * that ask nobody who may open the folder, if one is given another's name or bytes, if a request is too long to answer, or if
+     * one doesn't name its key: the next key change would have to look for it.
      */
     @Test
     fun aFolderOfPhotosGoesUpInBatches() {
+        val past = PastShelf().also { server.past = it }
         val ends = finish(send(*(1..51).map { photo("photo $it", "IMG_$it.HEIC") }.toTypedArray()))
         val ids = ends.map { (it as BackupEnd.Landed).copy.id }
         assertEquals((1..51).map { "IMG_$it.HEIC: photo $it" }, there().let { files -> ids.map { files[it] } })
+        ids.forEach { assertTrue(past.names(it)) }
         assertEquals(listOf(2, 2), listOf(posts("begin-batch"), posts("complete-batch")))
         assertEquals("one at a time", 0, server.requests.count { it.endsWith("/uploads") || it.endsWith("/complete") })
         assertEquals("left on record", emptyList<Reservations.Record>(), Reservations.all(app))
@@ -497,10 +505,11 @@ class BackupUploadsTest {
     /*
      * The folder's keys change while photos wait, as when somebody is removed from it. Fails if one is sent a second time, is
      * given up because this phone hadn't heard of the change, or can't be opened by another device under its own name and bytes.
-     * The app was started anew meanwhile: what gives them new keys is on the phone's list.
+     * The app was started anew meanwhile: what gives them new keys is on the phone's list. Or if one goes on naming the key it had.
      */
     @Test
     fun keysThatChangeCostNoByte() {
+        val past = PastShelf().also { server.past = it }
         val sent = send(photo("one", "IMG_1.HEIC"), photo("two", "IMG_2.HEIC"))
         keysChange()
         val next = Vault.fromShared(app)!!
@@ -509,6 +518,7 @@ class BackupUploadsTest {
         vault.finishBackup(sent, { emptyList() }).forEach { assertEquals(stopped(BackupStop.KEYS, true), it) }
         val ends = heard(next).finishBackup(next.keptBackups(), { emptyList() }).map { (it as BackupEnd.Landed).copy }
         assertEquals(mapOf(ends[0].id to "IMG_1.HEIC: one", ends[1].id to "IMG_2.HEIC: two"), there())
+        ends.forEach { assertTrue(past.names(it.id)) }
         assertEquals("the same versions", sent.map { it.copy.versionId }, ends.map { it.versionId })
         assertEquals("sent again", listOf(stored, 2), listOf(server.requests.count { it.startsWith("PUT") }, server.begins.size))
         assertEquals(emptyList<BackupSent>(), next.keptBackups())

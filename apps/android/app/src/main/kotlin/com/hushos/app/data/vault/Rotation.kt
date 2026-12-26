@@ -53,11 +53,15 @@ import org.json.JSONObject
 /* A node the rotation still has to visit, with everything sealed under its key. */
 data class RotationWorkNode(
     val node: NodeView,
+    /* The versions whose records get the item's new key. */
     val versions: List<JSONObject>,
     val shares: List<JSONObject>,
     val links: List<JSONObject>,
     /* The name record a member's batch replaced in this change, as it was. */
     val nameBefore: JSONObject? = null,
+    /* A file's past keys, in a change that carries them, and the earlier versions the server can't say the key of (PastKeys.kt). */
+    val past: JSONObject? = null,
+    val unnamed: List<JSONObject> = emptyList(),
 ) {
     /*
      * Its name or a version is marked as one nothing opened: no key is tried on those (kept-cases.md, rule 9), and they go along
@@ -560,12 +564,15 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                     fun opened(kept: List<KeptKeys>): OpenedRecords? = openWithKept(entry, wrappedUnder, target, fresh, looked?.parts, kept)
                         ?: if (entry.marked || node.parentKeyEpoch >= target || node.id == rootId || wrapUnder.contentEquals(wrappedUnder)) null
                         else recovered(entry, wrapUnder, wrappedUnder, target, fresh)
+                    // The kept keys it was tried with.
+                    var tried = listOfNotNull(looked?.keys)
                     var records = wrappedUnder?.let { openRecords(entry, if (epochs[node.id] == node.keyEpoch) keyOf(node.id) else null, it, target, fresh, looked?.parts) }
                     if (records == null && looked != null) records = opened(listOf(looked.keys))
                     if (records == null) {
                         // Not broken before it was looked at with everything kept for it: after this page, in no turn.
                         if (look.failed(node)) continue
-                        records = opened(spares.around(node) ?: continue)
+                        tried = spares.around(node) ?: continue
+                        records = opened(tried)
                     }
                     if (records == null) {
                         android.util.Log.w("HushOSRotation", "passed over a node that doesn't open")
@@ -666,6 +673,14 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                             .put("secretEnvelope", base64urlEncode(linkSecretSeal(newCtx, fresh, owned.secret, owned.token, stretched))))
                     }
                     if (waits) continue
+                    // A past key, or the key of an earlier version, that isn't found with what is here: as a link's secret.
+                    if (entry.past != null) {
+                        val own = OwnPast(ws, target, trust, keys)
+                        val history = entry.history(entry.past) ?: continue
+                        var ring = own.ring(entry, history, old, fresh, tried)
+                        if (!ring.isWhole()) ring = own.ring(entry, history, old, fresh, tried + (spares.of(node) ?: continue))
+                        rotated.put("ring", (ring ?: continue).wire())
+                    }
                     if (records.hold) rotated.put("hold", true)
                     records.before?.let { rotated.put("prevKeyEnvelope", base64urlEncode(it)) }
                     wire.put("keyEnvelope", base64urlEncode(envelope)).put("rotated", rotated

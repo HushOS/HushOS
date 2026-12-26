@@ -256,12 +256,14 @@ internal class RecentCut(val ids: Set<String>, val from: Long?)
 fun Vault.openFromDevice(folderId: String): Boolean = earlyLock.withLock {
     if (catalogueState == CatalogueState.READY || catalogueDevice != null) return false
     val ws = workspaceId
+    val refusals = mirror.refusals
     val at = mirror.state(ws)
     if (at.cursor == 0 || at.refilling) return false
     val tree = mirror.shapes(ws)?.let { shapes -> DeviceTree(shapes) { ids -> mirror.rowsWith(ws, ids).takeIf { mirror.generation(ws) == at.generation } } }
         // An SQLite without JSON functions: every row read and parsed here instead.
         ?: mirror.rows(ws).associateBy { it.id }.let { rows -> DeviceTree(rows.values.map(Mirror.Shape::of)) { ids -> ids.mapNotNull(rows::get) } }
     catalogueDevice = tree
+    earlyUnder = refusals
     earlyOpened = true
     wantFolder(folderId)
     true

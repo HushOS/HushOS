@@ -326,6 +326,59 @@ extension OnFakeDrive {
             return try await vault.mountShares().first?.root != nil
         }
 
+        /*
+         * What she shared is itself read again, after a change, from the list of what is shared: the folder it is in is hers. Fails
+         * if this phone keeps the row it had, or asks for her folder.
+         */
+        @Test func whatIsItselfSharedIsReadAgainFromTheShares() async throws {
+            defer { done() }
+            let vault = try await known()
+            #expect(try await opens(vault, sharedBy: "third", now: try contact("third"), upgrade: "upgrade", bytes: 5883))
+            let shared = try #require(try await vault.mountShares().first?.root)
+            // Its folder's row is still here, from a share that ended.
+            let (trips, key) = ("0b6f8f0e-6d0a-4c53-9d0b-2f6b1f7f4a11", try randomBytes(length: 32))
+            let name = NodeMetadata(name: "Trips", mime: nil, size: nil, modified: nil, attributes: [:])
+            let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: shared.node.workspaceId, nodeId: trips, metadataVersion: 1), nodeKey: key, metadata: name)
+            let folder = NodeView(id: trips, workspaceId: shared.node.workspaceId, parentId: nil, kind: "folder", keyEpoch: 1, parentKeyEpoch: 1,
+                                  keyEnvelope: "k", metadataVersion: 1, metadataEnvelope: base64urlEncode(bytes: sealed), currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+            _ = try await vault.adopt(folder, nodeKey: key, metadata: name, in: folder.workspaceId, fromShare: true)
+            #expect(await vault.item(folder.ref) != nil)
+            let answer = try #require(server.routes)
+            for changed in 2 ... 3 {
+                server.routes = { method, path, body in
+                    guard let (status, said) = answer(method, path, body), var rows = said["shares"] as? [[String: Any]],
+                          var node = rows[0]["node"] as? [String: Any] else { return nil }
+                    (node["changeSeq"], node["parentId"]) = (changed, trips)
+                    rows[0]["node"] = node
+                    return (status, said.merging(["shares": rows]) { $1 })
+                }
+                #expect(try await vault.readAgain(shared.ref)?.node.changeSeq == changed)
+                #expect(await vault.item(folder.ref) != nil)
+            }
+        }
+
+        /* And what is in it: the shares first, which bring the key its folder opens with after a change. Fails if the folder is listed alone. */
+        @Test func whatIsInAShareIsReadAgainAfterTheSharesAreListed() async throws {
+            defer { done() }
+            let vault = try await known()
+            #expect(try await opens(vault, sharedBy: "third", now: try contact("third"), upgrade: "upgrade", bytes: 5883))
+            let shared = try #require(try await vault.mountShares().first?.root)
+            let (id, key) = (UUID().uuidString.lowercased(), try randomBytes(length: 32))
+            let menu = NodeMetadata(name: "Menu", mime: nil, size: nil, modified: nil, attributes: [:])
+            let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: shared.node.workspaceId, nodeId: id, metadataVersion: 1), nodeKey: key, metadata: menu)
+            let file = NodeView(id: id, workspaceId: shared.node.workspaceId, parentId: shared.id, kind: "file", keyEpoch: 1, parentKeyEpoch: 1,
+                                keyEnvelope: "k", metadataVersion: 1, metadataEnvelope: base64urlEncode(bytes: sealed), currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+            _ = try await vault.adopt(file, nodeKey: key, metadata: menu, in: file.workspaceId, fromShare: true)
+            let answer = try #require(server.routes)
+            let asked = OSAllocatedUnfairLock<[String]>(initialState: [])
+            server.routes = { method, path, body in
+                if path.contains("/drive/") { asked.withLock { $0.append(String(path.split(separator: "/").last ?? "")) } }
+                return answer(method, path, body)
+            }
+            _ = try? await vault.readAgain(file.ref)
+            #expect(asked.withLock { Array($0.prefix(2)) } == ["received", "children"])
+        }
+
         @Test func whatSheSharedBeforeHerUpgradeStillOpensByTheLinkAndByNothingElse() async throws {
             defer { done() }
             let vault = try await known()

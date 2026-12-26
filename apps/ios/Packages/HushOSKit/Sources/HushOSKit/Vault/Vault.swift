@@ -287,6 +287,8 @@ public actor Vault {
     var keptLooksStore: KeptLooks?
     /* What key changes replaced in family folders (Vault+Replaced): how far the passes are, and how often each item was put right here. */
     var replacedWalks: [String: ReplacedWalk] = [:] { didSet { if emptied { replacedWalks = [:] } } }
+    /* When what this phone can open there was last found to be as it was. */
+    var replacedProbed: [String: Date] = [:]
     var replacedTries: [NodeRef: Int] = [:]
     var replacedLooks: KeptLooks {
         var looks = keptLooks
@@ -1661,7 +1663,9 @@ public actor Vault {
             throw DriveAPIError.notFound("This file has no content yet.")
         }
         let opened = try Damage.ofRow {
-            try HushOSCore.versionOpen(
+            // One under a past key opens with that, which the file's present key holds.
+            if let version, version.pastKey != nil, let content = version.content(of: item.node, under: nodeKey) { return content }
+            return try HushOSCore.versionOpen(
                 ctx: VersionContext(workspaceId: item.node.workspaceId, nodeId: item.node.id, versionId: id, objectId: objectId),
                 suite: suite, nodeKey: nodeKey, envelope: try base64urlDecode(value: envelope), rowSize: rowSize.flatMap { UInt64($0) }
             )
@@ -1980,11 +1984,8 @@ public actor Vault {
         return Recents(items, limit: limit) { self.opened[$0]?.node.parentId ?? self.parents[$0] }
     }
 
-    /* Of exactly the file `ref` names, as `restoreVersion(_:of:)`: a share's file never answers with the own one's history of the same id. */
-    public func versions(of ref: NodeRef) async throws -> [VersionListView] {
-        let item = try await exactRow(ref)
-        return try await api.versions(of: item.id, workspaceId: item.node.workspaceId)
-    }
+    /* The versions this account is told of, for a screen to show (`versionsNow` for what is decided by one not being there). */
+    public func versions(of ref: NodeRef) async throws -> [VersionListView] { try await history(of: ref).versions }
 }
 
 /* What changed lately, two ways: as Home's Recent shows it, and as it is, for search. */

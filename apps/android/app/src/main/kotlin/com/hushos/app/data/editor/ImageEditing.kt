@@ -444,7 +444,8 @@ object ImageClose {
 
 /* A file's versions as the server lists them now, and deleting one for good (DELETE /api/drive/versions/:id). */
 interface ImageVersions {
-    fun list(): List<VersionListView>
+    /* Null where the server doesn't tell of every version: nothing is deleted by such a list, and nothing said to be. */
+    fun list(): List<VersionListView>?
     /*
      * Deletes `versionId` for good only while `whileCurrent` is the file's current version: the server asks it in the
      * delete's own transaction and refuses with 409 `stale` otherwise, thrown here as VersionMovedOn.
@@ -550,8 +551,8 @@ object ImageSave {
         val listed = try {
             versions.list()
         } catch (_: Exception) {
-            return Purged.SOME_LEFT
-        }
+            null
+        } ?: return Purged.SOME_LEFT
         if (listed.singleOrNull { it.current }?.id != savedVersionId) return Purged.NOT_CURRENT
         var left = false
         for (version in listed.filter { !it.current }) {
@@ -574,8 +575,8 @@ object ImageSave {
         val now = try {
             versions.list()
         } catch (_: Exception) {
-            return Purged.SOME_LEFT
-        }
+            null
+        } ?: return Purged.SOME_LEFT
         return if (now.size == 1 && now[0].id == savedVersionId && now[0].current) Purged.ALL else Purged.SOME_LEFT
     }
 

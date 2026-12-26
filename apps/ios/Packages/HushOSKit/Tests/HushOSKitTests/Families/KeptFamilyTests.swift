@@ -72,6 +72,7 @@ extension OnFakeDrive {
                         server.rotations.fresh += 1
                         return (200, ["from": 300 + server.rotations.fresh, "to": 300 + server.rotations.fresh])
                     case ("POST", let rest) where rest.count == 4 && rest[0] == "nodes" && rest[2] == "rotation" && rest[3] == "items":
+                        if server.rotations.past != nil, asked("pastKeys") != "1" { return (426, ["code": "unsupported", "message": "Update HushOS to finish this."]) }
                         return (200, ["nodes": (sent["items"] as? [String] ?? []).compactMap { server.tree[$0] }.filter { !server.setAside($0.id) }.map(server.work)])
                     case ("POST", let rest) where rest.count == 4 && rest[0] == "nodes" && rest[2] == "rotation" && rest[3] == "freeze":
                         let items = sent["nodes"] as? [[String: Any]] ?? []
@@ -102,7 +103,7 @@ extension OnFakeDrive {
                         return (409, ["code": "rotating", "message": "Keys are being rotated for this folder."])
                     case ("POST", let rest) where rest.count == 3 && rest[0] == "nodes" && rest[2] == "rotation":
                         let run = server.rotations.runs[rest[1]].flatMap { $0.finished ? nil : $0 }
-                            ?? RotationStub.Run(id: "kept", workspaceId: family.workspaceId, target: 200, applied: [], frozen: sent["frozen"] as? Bool == true)
+                            ?? RotationStub.Run(id: "kept", workspaceId: family.workspaceId, target: max(200, (server.tree[rest[1]]?.keyEpoch ?? 0) + 1), applied: [], frozen: sent["frozen"] as? Bool == true)
                         server.rotations.runs[rest[1]] = run
                         return (200, ["rotation": ["nodeId": rest[1], "targetEpoch": run.target]])
                     case ("POST", let rest) where rest.count == 3 && rest[0] == "nodes" && (rest[2] == "parent" || rest[2] == "metadata"):

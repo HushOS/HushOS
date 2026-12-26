@@ -54,11 +54,14 @@ internal class WalkLook(workspaceId: String, rootId: String, val targetEpoch: UL
 
     /*
      * What only a manager's device may send comes from a look, which the server gives no other: a member's phone hears `unsupported`
-     * only of what a newer version of the app sends otherwise.
+     * only of what a newer version of the app sends otherwise. Not of a file sent with a past key or an earlier version that nothing
+     * here opened (`missing`): a manager's device can go on with it, so it is looked at.
      */
-    fun answered(outcomes: List<Pair<String, String>>, sent: List<RotationWorkNode>) {
+    fun answered(outcomes: List<Pair<String, String>>, sent: List<RotationWorkNode>, missing: Set<String> = emptySet()) {
         for ((id, status) in outcomes) {
-            if (status == "unsupported") sent.firstOrNull { it.node.id == id }?.let { unsupported[id] = it.node.changeSeq ?: 0 } else unsupported.remove(id)
+            val refused = if (status == "unsupported") sent.firstOrNull { it.node.id == id }?.node else null
+            if (refused == null || id in missing) unsupported.remove(id) else unsupported[id] = refused.changeSeq ?: 0
+            if (refused != null && id in missing) failed(refused)
         }
     }
 

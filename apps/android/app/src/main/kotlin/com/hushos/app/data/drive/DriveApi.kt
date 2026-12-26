@@ -5,6 +5,8 @@ import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.SaveAbortFate
 import com.hushos.app.data.trust.OwnedShare
 import com.hushos.app.data.trust.ServedIdentity
+import com.hushos.app.data.vault.FileVersions
+import com.hushos.app.data.vault.KNOWS_PAST_KEYS
 import com.hushos.app.data.vault.RotationWork
 import com.hushos.app.data.vault.RotationWorkNode
 import com.hushos.core.ByteRange
@@ -330,7 +332,21 @@ data class VersionListView(
     val unopened: Boolean = false,
     /* Whether this person may delete it (the current one: once it is replaced); true from a server that lets every member. */
     val mayDelete: Boolean = true,
-)
+    val signerId: String? = null,
+    /* The row and the past key it is under, as the server sent them: the core takes both (vault/Versions.kt). */
+    val served: String = "{}", val pastKey: String? = null,
+    /* The current version of the list this row came in: what the person saw one made of it take the place of. */
+    val shownOver: String? = null,
+) {
+    companion object {
+        fun from(row: JSONObject, pastKey: JSONObject? = null) =
+            VersionListView(row.rowId("id"), row.getString("objectId"), row.getString("contentKeyEnvelope"), row.getString("status"),
+                row.getInt("contentSuite").toUInt(), row.getString("contentNonce"),
+                row.optString("plaintextSize").takeIf { !row.isNull("plaintextSize") }, row.getBoolean("current"), row.getString("createdAt"),
+                if (row.isNull("supersededAt")) null else row.optString("supersededAt").takeIf { it.isNotEmpty() }, row.optBoolean("unopened"), row.optBoolean("mayDelete", true),
+                row.optJSONObject("signer")?.optString("id")?.ifEmpty { null }, row.toString(), pastKey?.toString())
+    }
+}
 data class StorageBreakdown(val trashBytes: Long, val trashItems: Int, val supersededBytes: Long, val supersededVersions: Int)
 data class GrantedTo(val nodeId: String, val granteeId: String, val name: String)
 /* GET /workspaces/:id/grants: a family folder's shares, and its links as item and end date. */
@@ -552,12 +568,35 @@ class DriveApi(val session: Shared.Session) : RootApi {
     }
 
     fun versions(nodeId: String, workspaceId: String): List<VersionListView> =
-        get("/nodes/$nodeId/versions" + q("workspaceId" to workspaceId)).getJSONArray("versions").objects().map {
-            VersionListView(it.rowId("id"), it.getString("objectId"), it.getString("contentKeyEnvelope"), it.getString("status"),
-                it.getInt("contentSuite").toUInt(), it.getString("contentNonce"),
-                it.optString("plaintextSize").takeIf { _ -> !it.isNull("plaintextSize") }, it.getBoolean("current"), it.getString("createdAt"),
-                if (it.isNull("supersededAt")) null else it.optString("supersededAt").takeIf { s -> s.isNotEmpty() }, it.optBoolean("unopened"), it.optBoolean("mayDelete", true))
+        get("/nodes/$nodeId/versions" + q("workspaceId" to workspaceId)).getJSONArray("versions").objects().map { VersionListView.from(it) }
+
+    /* Every version of a file this account is told of, each with the past key it is under, page after page. */
+    fun history(nodeId: String, workspaceId: String): FileVersions {
+        // None of them where a save came between the server's two looks: nothing is restored over what no row here is.
+        fun shown(all: List<VersionListView>) = (all.firstOrNull { it.current }?.id ?: "").let { current -> all.map { it.copy(shownOver = current) } }
+        val listed = ArrayList<VersionListView>()
+        var whole = true
+        var after: String? = null
+        while (true) {
+            val body = try {
+                certain { answer(open("/nodes/$nodeId/history" + q("workspaceId" to workspaceId, "after" to after), "GET")) }
+            } catch (refused: ApiError) {
+                // A server from before it, which tells everybody who may see the file of every version.
+                if (after == null && refused.status == 501) return FileVersions(shown(versions(nodeId, workspaceId)), whole = true)
+                throw refused
+            }
+            // Every route answers with JSON: a page in its place (a Wi-Fi sign-in) is no answer.
+            val page = try { JSONObject(body) } catch (_: JSONException) { throw Unreachable() }
+            val versions = page.getJSONArray("versions").objects()
+            val pastKeys = page.getJSONArray("pastKeys").objects().associateBy { it.getString("keyId") }
+            for (version in versions) listed.add(VersionListView.from(version, if (version.isNull("keyId")) null else pastKeys[version.getString("keyId")]))
+            whole = whole && page.getBoolean("whole")
+            val next = if (page.isNull("nextCursor")) return FileVersions(shown(listed), whole) else page.getString("nextCursor")
+            // It gets no further: never taken for the end of the list.
+            if (next == after || versions.isEmpty()) throw Unreachable()
+            after = next
         }
+    }
 
     fun trashListing(workspaceId: String, after: String?): TrashListing =
         get("/workspaces/$workspaceId/trash" + q("after" to after)).let {
@@ -615,7 +654,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
     /* Compared at these change numbers, and nothing of the items is lost: the server drops what it kept. Each with why it was refused, or null. */
     fun confirmReplaced(workspaceId: String, items: List<com.hushos.core.ItemAt>): List<Pair<String, String?>> {
         val sent = JSONArray(items.map { JSONObject().put("id", it.id).put("changeSeq", it.changeSeq.toLong()) })
-        return write(workspaceId, "/workspaces/$workspaceId/replaced/confirm", JSONObject().put("items", sent)).getJSONArray("results").objects()
+        // With their files' past keys: the server drops what it kept of those only then.
+        return write(workspaceId, "/workspaces/$workspaceId/replaced/confirm", JSONObject().put("items", sent).put("pastKeys", true)).getJSONArray("results").objects()
             .map { it.getString("id") to if (it.getString("status") == "confirmed") null else it.optString("reason") }
     }
 
@@ -761,7 +801,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
             .getJSONObject("rotation").getLong("targetEpoch").toULong()
 
     fun rotationWork(workspaceId: String, nodeId: String, after: String?): RotationWork =
-        get("/nodes/$nodeId/rotation/work" + q("workspaceId" to workspaceId, "after" to after)).let { json ->
+        get("/nodes/$nodeId/rotation/work" + q("workspaceId" to workspaceId, "after" to after) + "&$KNOWS_PAST_KEYS").let { json ->
             RotationWork(
                 json.getJSONObject("rotation").getLong("targetEpoch").toULong(),
                 json.getJSONArray("nodes").objects().map(::workNode),
@@ -770,13 +810,17 @@ class DriveApi(val session: Shared.Session) : RootApi {
             )
         }
 
-    private fun workNode(n: JSONObject) =
-        RotationWorkNode(NodeView.from(n), n.optJSONArray("versions")?.objects().orEmpty(), n.optJSONArray("shares")?.objects().orEmpty(), n.optJSONArray("links")?.objects().orEmpty(),
-            n.optJSONObject("nameBefore"))
+    private fun workNode(n: JSONObject): RotationWorkNode {
+        val past = n.optJSONObject("history")
+        val leftAsTheyAre = past?.optJSONArray("unnamed")?.let { ids -> (0 until ids.length()).map { ids.getString(it) } }.orEmpty().toSet()
+        val (unnamed, versions) = n.optJSONArray("versions")?.objects().orEmpty().partition { it.getString("id") in leftAsTheyAre }
+        return RotationWorkNode(NodeView.from(n), versions, n.optJSONArray("shares")?.objects().orEmpty(), n.optJSONArray("links")?.objects().orEmpty(),
+            n.optJSONObject("nameBefore"), past, unnamed)
+    }
 
     /* Items of the running change as its work has them, whether or not they are work: two hundred to a request. */
     fun rotationItems(workspaceId: String, nodeId: String, items: List<String>): List<RotationWorkNode> = items.chunked(200).flatMap { some ->
-        write(workspaceId, "/nodes/$nodeId/rotation/items", JSONObject().put("workspaceId", workspaceId).put("items", JSONArray(some))).getJSONArray("nodes").objects().map(::workNode)
+        write(workspaceId, "/nodes/$nodeId/rotation/items?$KNOWS_PAST_KEYS", JSONObject().put("workspaceId", workspaceId).put("items", JSONArray(some))).getJSONArray("nodes").objects().map(::workNode)
     }
 
     /* Sets items of the running change aside, each as it was at the change number given. */
@@ -795,7 +839,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     /* Each node's outcome, by id. */
     fun rotateNodes(workspaceId: String, nodeId: String, nodes: JSONArray): List<Pair<String, String>> =
-        write(workspaceId, "/nodes/$nodeId/rotation/nodes", JSONObject().put("workspaceId", workspaceId).put("nodes", nodes)).getJSONArray("results").objects().map { it.optString("id") to it.getString("status") }
+        write(workspaceId, "/nodes/$nodeId/rotation/nodes?$KNOWS_PAST_KEYS", JSONObject().put("workspaceId", workspaceId).put("nodes", nodes)).getJSONArray("results").objects().map { it.optString("id") to it.getString("status") }
 
     fun shares(nodeId: String, workspaceId: String): List<OwnedShare> =
         get("/nodes/$nodeId/shares" + q("workspaceId" to workspaceId)).getJSONArray("shares").objects().map(OwnedShare::from)
@@ -1086,6 +1130,21 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     fun restoreVersion(versionId: String, workspaceId: String): NodeView =
         NodeView.from(write(workspaceId, "/versions/$versionId/restore", JSONObject().put("workspaceId", workspaceId)).getJSONObject("node"))
+
+    /* An earlier version as a new one on top, sealed here under the file's present key. */
+    fun restoreVersion(file: JSONObject, workspaceId: String): NodeView {
+        val answer = write(workspaceId, "/workspaces/$workspaceId/versions/restore", JSONObject().put("files", JSONArray().put(file)))
+        val result = answer.getJSONArray("results").objects().firstOrNull() ?: throw ApiError(409, "This file changed. Try again.", "stale")
+        result.optJSONObject("node")?.let { return NodeView.from(it) }
+        val words = result.optString("message").ifEmpty { "Request failed" }
+        if (result.optString("code") == "bad-signature") onBadSignature()
+        throw when (val reason = result.optString("reason")) {
+            "not-found", "gone" -> NotFound(words, said = true)
+            "forbidden", "held" -> ApiError(403, words, reason)
+            "stale", "rotating", "trashed" -> ApiError(409, words, reason)
+            else -> ApiError(409, words, result.optString("code").ifEmpty { null })
+        }
+    }
 
     fun beginUpload(workspaceId: String, body: JSONObject): UploadBegun = UploadBegun.from(write(workspaceId, "/uploads", body.put("workspaceId", workspaceId)))
 

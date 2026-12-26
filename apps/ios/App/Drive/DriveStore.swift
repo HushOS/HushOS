@@ -3742,9 +3742,10 @@ final class DriveStore {
         let top = isShareTop(item)
         var restored: Opened?
         // A file shared on its own sits in its owner's folder, which this account can't list: Shared reads it again instead.
-        guard await perform("Couldn’t restore that version. Try again.", in: top ? nil : item.node.parentId, { restored = try await vault.restoreVersion(version, of: item.ref) }) else { return nil }
-        if top { await refreshMounts() }
-        return restored
+        let done = await perform("Couldn’t restore that version. Try again.", in: top ? nil : item.node.parentId, { restored = try await vault.restoreVersion(version, of: item.ref) })
+        // The restore may have listed the shares itself: what ended with that is settled by this list.
+        if isReceived(item) { await refreshMounts() }
+        return done ? restored : nil
     }
 
     /* What to do with a picked file whose name a file in the folder already has, as the web asks. */
