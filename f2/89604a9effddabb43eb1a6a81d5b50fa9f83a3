@@ -1,0 +1,27 @@
+crates/hushos-core/src/account.rs
+  s_4677cab5ae2f49::t_1e951a3521e511 16
+crates/hushos-core/src/account/drafts.rs
+  s_4677cab5ae2f49::t_41a47f0013493e 50,161-164,167,214,234-237,239,248,363-372,378,441-453,490
+crates/hushos-core/src/account/picture_drafts.rs
+  s_4677cab5ae2f49::t_d7623e42a98ec6 1-188
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_a0941010d68ba4 32
+crates/hushos-core/src/tools/image_edit.rs
+  s_4677cab5ae2f49::t_54f8fb36c59f0c 59,67
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f289604a9effddabb43eb1a6a81d5b50fa9f83a3",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
