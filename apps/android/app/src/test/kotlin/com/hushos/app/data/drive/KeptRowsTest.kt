@@ -182,7 +182,10 @@ class KeptRowsTest {
         for (id in ids) {
             val version = vault.versions(vault.resolve(id)).single()
             server.renameAs(id, "one.jpg", theirs, mime = "image/jpeg")
-            server.extraRoutes = { _, segments, _, _ -> if (segments.takeLast(1) == listOf("restore")) 200 to org.json.JSONObject().put("node", server.node(id).json()) else null }
+            server.extraRoutes = { _, segments, _, _ ->
+                val done = org.json.JSONObject().put("id", id).put("status", "restored").put("node", server.node(id).json())
+                if (segments.takeLast(1) == listOf("restore")) 200 to org.json.JSONObject().put("results", org.json.JSONArray().put(done)) else null
+            }
             vault.restoreVersion(version, id)
             vault.rename(id, "two.jpg")
             assertEquals("two.jpg" to theirs, server.record(id).run { name to attributes })
