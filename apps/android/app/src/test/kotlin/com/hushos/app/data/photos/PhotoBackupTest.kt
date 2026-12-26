@@ -132,7 +132,8 @@ class PhotoBackupTest {
         val target = PhotoTarget(server.workspace, camera, open = false)
         val list = PhotoList(app, vault.mirror, server.userId)
         fun says() = list.found(target, listOf("src"))!!.says()
-        fun watch() = BackupWatch(list, target, "src")
+        val marks = HashMap<String, String>()
+        fun watch() = BackupWatch(list, target, "src", { marks[it.id] ?: "1" })
         fun photo(id: String) = PickedPhoto(PhotoRef(id), "$id.jpg", "image/jpeg", 10, 1)
         fun sent(id: String, hidden: Boolean = false, lost: PhotoLoss? = null) =
             list.change(target, PhotoRef(id), "") { ListedPhoto(PhotoSent("1", "print $id", false, hidden, lost, emptyList()), Copy(id, "v"), 0, false) }
@@ -159,13 +160,28 @@ class PhotoBackupTest {
         watch().listed(all + photo("4") + photo("5"))
         assertEquals(mapOf(BackupStands.HIDDEN to 1, BackupStands.WAITS to 3, BackupStands.MAY_BE_THERE to 1), list.found(target, listOf("src"))!!.seen.counts)
         assertEquals("not of a folder that isn't asked about", listOf("3"), list.found(target, listOf("src"))!!.asked.map { it.photo.id })
-        // The phone has another picture in its place, which can't go: not what others deleted.
+        // The phone has another picture in its place, which can't go: not what HushOS lost.
         sent("1", lost = PhotoLoss.LOST_THERE)
-        watch().run { listed(all); told(mapOf(PhotoRef("1") to BackupStands.TOO_LARGE, PhotoRef("2") to BackupStands.TOO_LARGE)) }
-        assertEquals(emptyMap<PhotoLoss, Int>(), list.found(target, listOf("src"))!!.seen.lost)
+        val stay = mapOf(PhotoRef("1") to BackupStands.TOO_LARGE, PhotoRef("2") to BackupStands.TOO_LARGE)
+        watch().run { listed(all); told(stay) }
+        assertEquals(mapOf(PhotoLoss.LOST_THERE to 1, PhotoLoss.MISSING to 1), list.found(target, listOf("src"))!!.seen.lost)
+        marks["2"] = "another"
+        watch().run { listed(all); told(stay) }
+        assertEquals(mapOf(PhotoLoss.LOST_THERE to 1), list.found(target, listOf("src"))!!.seen.lost)
+        watch().run { listed(all); told(stay); marks["1"] = "another"; ended(BackupEnds.Through) }
+        assertEquals("edited while the run went on", emptyMap<PhotoLoss, Int>(), list.found(target, listOf("src"))!!.seen.lost)
+        // One the person said yes to is left out for now, while its app fetches it anew, and so is one she wasn't asked about yet.
+        list.mayBeThere(target, "partly", listOf(AskedPhoto(PhotoRef("6"), "print"), AskedPhoto(PhotoRef("10"), "print")), emptyList())
+        list.anyway(target, listOf(AskedPhoto(PhotoRef("6"), "print")))
+        BackupWatch(list, target, "partly", { "1" }, { it.id == "6" }).run { listed(listOf(photo("3"), photo("6"))); listed(listOf(photo("3"))); told(mapOf(PhotoRef("3") to BackupStands.IN_HUSHOS, PhotoRef("6") to null)); ended(BackupEnds.Through) }
+        assertEquals(mapOf(BackupStands.IN_HUSHOS to 1, BackupStands.WAITS to 1), list.found(target, listOf("partly"))!!.seen.counts)
+        // A large video of another folder is on its way.
+        list.wait(BackupSent("mine", server.workspace, camera, Copy("n", "v"), emptyList(), null, "sealed", source = "src", large = LargeSent("parts", PhotoRef("5"), "", null, false, 1, "src")))
+        assertNull(list.found(target, listOf("partly"))!!.large)
+        assertEquals(1, list.found(target, listOf("src", "partly"))!!.large!!.videos)
         // What they are is known by the words for it, over all the folders.
         val clip = PickedPhoto(PhotoRef("7"), "7.mp4", "video/mp4", 10, 1)
-        BackupWatch(list, target, "clips").run { listed(listOf(clip, photo("8"))); told(mapOf(clip.photo to BackupStands.TOO_LARGE, PhotoRef("8") to BackupStands.NO_ROOM)) }
+        BackupWatch(list, target, "clips", { null }).run { listed(listOf(clip, photo("8"))); told(mapOf(clip.photo to BackupStands.TOO_LARGE, PhotoRef("8") to BackupStands.NO_ROOM)) }
         list.found(target, listOf("src", "clips"))!!.seen.let {
             assertEquals(3 to mapOf(BackupStands.TOO_LARGE to 1), it.of(BackupStands.TOO_LARGE) to it.videos)
         }
@@ -232,7 +248,7 @@ class PhotoBackupTest {
         assertEquals(60, done.photos)
         assertEquals(BackupSays.Going(0, 60), steps.first())
         assertTrue("$steps", steps.any { it is BackupSays.Going && it.done > 0 })
-        BackupWatch(list(), target, from.source).listed(from.photos {})
+        BackupWatch(list(), target, from).listed(from.photos {})
         assertEquals("before any is looked at", done, found()!!.says())
         pass()
         assertEquals(done, found()!!.says())
@@ -466,14 +482,15 @@ class PhotoBackupTest {
         for ((how, day) in listOf("new" to 1L, "edited" to 2L)) {
             for (n in 1..60) for (folder in listOf(FOLDER, "other")) storage.entries["$folder/$n.jpg"] =
                 PickedFolderTest.Storage.Entry(folder, "image/jpeg", "$how $n of $folder", "$how $n of $folder".length.toLong(), day)
-            val first = List(2) {
+            // By turns for the new ones alone and for all: neither kind may leave one of the folders to the other.
+            val first = List(4) {
                 var stop = false
                 onPut = { stop = true }
                 val before = storage.read.size
                 assertThrows(JobStopped::class.java) { pass { if (stop) throw JobStopped() } }
                 storage.read[before].substringBeforeLast('/')
             }
-            assertEquals(how, setOf(FOLDER, "other"), first.toSet())
+            for (kind in 0..1) assertEquals("$how $first", setOf(FOLDER, "other"), setOf(first[kind], first[kind + 2]))
             onPut = {}
             pass()
         }

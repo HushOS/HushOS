@@ -227,19 +227,26 @@ public actor BackupRun {
         guard Self.begins() else { return nil }
         defer { Self.ended() }
         (silent, failed, made, withoutVideo, twins, unsaid) = (false, 0, nil, 0, [], [])
-        let ends: BackupEnds, watch = BackupWatch(try await list(), at: target)
+        let ends: BackupEnds, watch = BackupWatch(try await list(), at: target, of: await library.source)
         let told: @Sendable ([PhotoRef: BackupStands?]) -> Void = { watch.told($0); told($0) }
         do {
             try await through({
                 let all = try await photos()
-                watch.listed(all)
+                watch.listed(all, same: try await self.same())
                 return all
             }, newer, told)
             ends = .through
         } catch let stop as Stop { ends = stop.ends } catch is PhotosClosed { ends = .photosClosed } catch is PhotoPlaceClosed { ends = .stopped(.folderGone) }
         tell(told)
-        watch.ended(ends)
+        watch.ended(ends, same: (try? await same()) ?? [])
         return BackupRan(ends: ends, photos: stands, restartedBy: restartedBy, withoutVideo: withoutVideo)
+    }
+
+    /* Of the files HushOS lost, those the library has under the mark they were read at last. */
+    private func same() async throws -> Set<PhotoRef> {
+        var same: Set<PhotoRef> = []
+        for (file, mark) in try await list().mirror.photosLostMarks(at: target) where mark != nil { if await library.mark(of: file) == mark { same.insert(file) } }
+        return same
     }
 
     private func through(_ photos: @Sendable () async throws -> [PickedPhoto], _ newer: @Sendable () -> Bool, _ told: @Sendable ([PhotoRef: BackupStands?]) -> Void) async throws {
@@ -263,9 +270,9 @@ public actor BackupRun {
             let all = try await photos().filter { seen.insert($0.photo).inserted }.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
             let listed = Set(all.map(\.photo))
             for photo in stands.keys where !listed.contains(photo) { stand(photo, nil) }
-            try await list().only(Set(all.flatMap(\.files)), at: target)
             // Of another picked folder nothing is known here.
             let source = await library.source
+            try await list().only(Set(all.flatMap(\.files)), at: target, of: source)
             for one in try await waiting() where isHere(one) && one.large.map({ $0.source == source && !listed.contains($0.photo) }) == true { try await drop(one) }
             larges = false
             videos = all.filter(Self.mayBeLarge)
@@ -774,7 +781,7 @@ public actor BackupRun {
         let list = try await list(), id = one.photo.photo.id
         // Changed since the look: the next one decides.
         guard one.files.allSatisfy({ goes, _ in files.contains { $0.role == goes.photo.role && $0.print == list.keyed(goes.fingerprint) } }) else { return false }
-        let its = HeldPhoto(era: one.files[0].goes.era, files: files, unread: unread)
+        let its = HeldPhoto(era: one.files[0].goes.era, source: await library.source, files: files, unread: unread)
         if let before = try list.held(id, at: target), before.anyway, before.asks == its.asks { return true }
         try list.holdBack(id, at: target, its)
         stand(one.photo.photo, Self.held(its))

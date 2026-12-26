@@ -329,7 +329,7 @@ public actor PhotoFinder {
         func asked(_ mayBeThere: Bool) -> [AskedPhoto] {
             zip(going, mayBe).filter { $1 == mayBeThere }.map { look, _ in AskedPhoto(photo: look.photo, print: look.reading.read.fingerprint) }
         }
-        let anyway = try list.mayBeThere(asked(true), clear: asked(false), at: place)
+        let anyway = try list.mayBeThere(asked(true), clear: asked(false), at: place, of: await library.source)
         for one in asked(true) where !anyway.contains(one.photo) { found[one.photo] = .mayBeThere(one.photo) }
     }
 

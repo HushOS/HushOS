@@ -250,15 +250,15 @@ object PhotoBackup {
         if (places.isEmpty()) return letGo(own, checkStop) { own.backup.places().isEmpty() }
         // Every folder's new photos go before any folder's large videos and before anything is compared, which may take days: a
         // round for those alone, and then one for the rest. Not where there is only one: a run keeps to that order by itself.
-        // Each round begins after the folder that was taken up last, or one that takes all the time a job has would have every
+        // Each round begins after the folder that was taken up last in one of its kind, or one that takes all the time a job has would have every
         // turn. After a pass that was stopped among the new ones, the next goes on without a round of theirs: what that finds
         // only once a file is read from HushOS would be read anew on the phone each time.
         val pairs = places.flatMap { place -> picked.folders.map { place to library(it, picked) } }
         fun turn(of: Pair<BackupPlace, PickedFolder>) = "${of.first.space} ${of.first.folder} ${of.second.source}".lowercase()
         val over = HashSet<PickedFolder>()
-        var onlyNew = pairs.size > 1 && !list.begun().second
+        var onlyNew = pairs.size > 1 && !list.amongNew()
         fun round(): List<Pair<BackupPlace, PickedFolder>> {
-            val last = list.begun().first
+            val last = list.begun(onlyNew)
             val next = pairs.indexOfFirst { turn(it) == last } + 1
             return pairs.drop(next) + pairs.take(next)
         }
@@ -266,7 +266,7 @@ object PhotoBackup {
         var at = 0
         while (at < all.size) {
             val (place, from) = all[at++]
-            val watch = BackupWatch(list, PhotoTarget(place.space, place.folder, open = false), from.source)
+            val watch = BackupWatch(list, PhotoTarget(place.space, place.folder, open = false), from)
             if (from !in over) try {
                 check()
                 // Asked anew, for the last folder may have ended with it: a family's is brought up to date as it is opened.

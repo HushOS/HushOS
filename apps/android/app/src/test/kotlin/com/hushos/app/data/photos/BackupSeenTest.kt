@@ -118,7 +118,7 @@ class BackupSeenTest {
         val gone = card(IN_HUSHOS to 5, lost = 2 to 3)
         assertEquals("3 of 5 backed up", gone.title)
         assertEquals(listOf("2 backed-up photos were deleted or changed in Summer. They’re still on this phone.",
-            "1 backed-up photo was deleted or changed in Summer. It’s no longer on this phone."), gone.reasons.map { it.words })
+            "1 backed-up photo was deleted or changed in Summer."), gone.reasons.map { it.words })
         val going = card(IN_HUSHOS to 3, WAITS to 1, end = BackupEnd.LATER, large = BackupLarge(1, 1_288_490_189, 5_368_709_120))
         assertEquals("3 of 4 · newest first\n1 video, 1.2 of 5 GB", going.line)
         val unseen = BackupFound(BackupSeen.UNSEEN.copy(end = BackupEnd.LATER), emptyList(), emptyMap(), null)

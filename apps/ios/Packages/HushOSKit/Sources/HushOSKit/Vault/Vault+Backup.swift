@@ -352,10 +352,10 @@ extension Vault {
     func backUpAnyway(_ photos: [AskedPhoto], to place: BackupPlace, key: Data?) async throws {
         try await PhotoList.open(for: self, key: key).anyway(photos, at: PhotoTarget(space: place.space, folder: place.folder, open: false))
     }
-    /* How backup to a folder stands; nil before its first run. */
-    public func backupFound(at place: BackupPlace) async throws -> BackupFound? { try await backupFound(at: place, key: nil) }
-    func backupFound(at place: BackupPlace, key: Data?) async throws -> BackupFound? {
-        try await BackupFound(PhotoList.open(for: self, key: key), at: PhotoTarget(space: place.space, folder: place.folder, open: false))
+    /* How backup of these libraries (`PhotoLibrary.source`) to a folder stands; nil before its first run. */
+    public func backupFound(at place: BackupPlace, of sources: [String]) async throws -> BackupFound? { try await backupFound(at: place, of: sources, key: nil) }
+    func backupFound(at place: BackupPlace, of sources: [String], key: Data?) async throws -> BackupFound? {
+        try await BackupFound(PhotoList.open(for: self, key: key), at: PhotoTarget(space: place.space, folder: place.folder, open: false), of: sources)
     }
 
     // MARK: Who can open it

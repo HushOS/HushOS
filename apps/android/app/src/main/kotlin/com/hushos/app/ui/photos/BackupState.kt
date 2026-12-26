@@ -102,7 +102,7 @@ sealed interface BackupMatter {
     data object Paused : BackupMatter
 }
 
-/* Photos that were in HushOS and no longer are as they were sent. `onPhone`: this phone still has them. */
+/* Photos that were in HushOS and no longer are as they were sent. `onPhone`: this phone still has them; false where nobody can say. */
 sealed interface BackupLoss {
     val photos: Int
     data class Removed(override val photos: Int, val folder: String, val onPhone: Boolean) : BackupLoss
@@ -216,8 +216,8 @@ object BackupWords {
     }
 
     private fun loss(loss: BackupLoss): String = when (loss) {
-        is BackupLoss.Removed -> "${if (loss.photos == 1) "1 backed-up photo was" else "${count(loss.photos)} backed-up photos were"} deleted or changed in ${loss.folder}. ${still(loss.photos, loss.onPhone)}"
-        is BackupLoss.Unreadable -> "HushOS can’t open ${if (loss.photos == 1) "1 backed-up photo" else "${count(loss.photos)} backed-up photos"}. ${still(loss.photos, loss.onPhone)}"
+        is BackupLoss.Removed -> "${if (loss.photos == 1) "1 backed-up photo was" else "${count(loss.photos)} backed-up photos were"} deleted or changed in ${loss.folder}.${still(loss.photos, loss.onPhone)}"
+        is BackupLoss.Unreadable -> "HushOS can’t open ${if (loss.photos == 1) "1 backed-up photo" else "${count(loss.photos)} backed-up photos"}.${still(loss.photos, loss.onPhone)}"
     }
 
     private fun waits(why: BackupWait, photos: Int, videos: Int) = when (why) {
@@ -245,8 +245,7 @@ object BackupWords {
     }
 
     private fun still(photos: Int, onPhone: Boolean) =
-        if (onPhone) if (photos == 1) "It’s still on this phone." else "They’re still on this phone."
-        else if (photos == 1) "It’s no longer on this phone." else "They’re no longer on this phone."
+        if (!onPhone) "" else if (photos == 1) " It’s still on this phone." else " They’re still on this phone."
 
     private fun items(photos: Int) = if (photos == 1) "1 photo or video" else "${count(photos)} photos and videos"
     private fun part(done: Int, all: Int) = if (all <= 0) 0f else done.toFloat() / all

@@ -1081,7 +1081,7 @@ extension OnFakeDrive {
         here.gallery.photos["0"] = nil
         for id in ["1", "2", "3"] { here.gallery.take(id, "a photo, \(id)", 1) }
         #expect(try await here.run().standing(.mayBeThere) == ["1", "2", "3"])
-        let asked = try await PhotoList.open(for: here.vault, key: here.key).asked(at: place)
+        let asked = try await PhotoList.open(for: here.vault, key: here.key).asked(at: place, of: [here.gallery.source])
         #expect(Set(asked.map(\.photo.id)) == ["1", "2", "3"])
         here.gallery.take("4", "a photo, 4", 2)
         here.gallery.take("2", "a photo. 2", 1)
@@ -1111,15 +1111,15 @@ extension OnFakeDrive {
         nonisolated(unsafe) var steps: [BackupSeen] = []
         func pass(days: Double) async throws -> BackupFound {
             here.later(days: days)
-            nonisolated(unsafe) let mirror = try here.mirror()
-            @Sendable func note() { if let its = try? mirror.photosSeen(at: place), let seen = try? JSONDecoder().decode(BackupSeen.self, from: Data(its.utf8)) { steps.append(seen) } }
+            nonisolated(unsafe) let mirror = try here.mirror(), source = here.gallery.source
+            @Sendable func note() { if let its = try? mirror.photosSeen(at: place, of: source), let seen = try? JSONDecoder().decode(BackupSeen.self, from: Data(its.utf8)) { steps.append(seen) } }
             // As an app calls it: nobody else follows the run.
             let run = try await here.made(), ran = try await run.run({ [gallery = here.gallery] in gallery.listed() }, told: { _ in note() })
             #expect(ran != nil)
             try await here.launch()
-            return try #require(try await here.vault.backupFound(at: here.place, key: here.key))
+            return try #require(try await here.vault.backupFound(at: here.place, of: [here.gallery.source], key: here.key))
         }
-        #expect(try await here.vault.backupFound(at: here.place, key: here.key) == nil)
+        #expect(try await here.vault.backupFound(at: here.place, of: [here.gallery.source], key: here.key) == nil)
         for day in 1 ... 60 { here.gallery.take("\(day)", "photo \(day)", day) }
         let done = try await pass(days: 0).says()
         guard case .done(60, let first?) = done else { Issue.record("\(done)"); return }
@@ -1140,6 +1140,11 @@ extension OnFakeDrive {
         let found = try await pass(days: 1)
         #expect(found.says() == .partly(done: 58, photos: 59))
         #expect(found.seen.lostThere == 1 && found.lost == [.lostThere: 2] && found.seen.last == first)
+        // The phone has another picture by now, and can't read it: what was lost is there no more.
+        here.gallery.take("1", "an edit", 1)
+        here.gallery.marks["1"] = "2"
+        here.gallery.broken = ["1"]
+        #expect(try await pass(days: 1).seen.lostThere == 0)
     }
 
     /*
@@ -1150,34 +1155,36 @@ extension OnFakeDrive {
         let here = try await Here(), place = PhotoTarget(space: here.place.space, folder: here.place.folder, open: false)
         defer { here.done() }
         nonisolated(unsafe) let list = try await PhotoList.open(for: here.vault, key: here.key)
-        func seen() throws -> BackupSeen { try #require(try list.seen(at: place)) }
-        func watch() -> BackupWatch { BackupWatch(list, at: place) }
+        func seen() throws -> BackupSeen { try #require(try list.seen(at: place, of: "src")) }
+        func watch() -> BackupWatch { BackupWatch(list, at: place, of: "src") }
         func photo(_ id: String, live: Bool = false) -> PickedPhoto { PickedPhoto(photo: PhotoRef(id: id), name: "\(id).HEIC", mime: nil, size: 10, modified: nil, video: live ? .beside(mime: nil) : nil) }
         func sent(_ id: String, role: String = "", hidden: Bool = false, lost: PhotoLoss? = nil) throws {
             try list.mirror.changePhoto(PhotoRef(id: id, role: role), at: place, era: "", gate: list.gate) { _ in
                 ListedPhoto(sent: PhotoSent(mark: "1", fingerprint: "print \(id)", blanked: false, hidden: hidden, lost: lost, owed: []), copy: PhotoCopy(id: id, versionId: "v"), askedAt: Date(), shared: false)
             }
         }
+        // The library has them as they were read last.
+        var same = Set(["1", "2", "3"].flatMap { [PhotoRef(id: $0), PhotoRef(id: $0, role: PhotoRef.video)] })
         let all = ["1", "2", "3"].map { photo($0) }
         for one in all { try sent(one.photo.id) }
         var one = watch()
-        one.listed(all)
+        one.listed(all, same: same)
         one.told([PhotoRef(id: "1"): .inHushOS])
         #expect(try seen().says() == .going(done: 3, photos: 3), "two nobody looked at")
-        one.ended(.through)
+        one.ended(.through, same: same)
         let done = try seen().says()
         #expect(done == .done(photos: 3, last: nil))
         for end in [.held(.offline), .stopped(.later)] as [BackupEnds] {
-            watch().ended(end)
+            watch().ended(end, same: same)
             #expect(try seen().says() == done, "before anything was listed")
             one = watch()
-            one.listed(all)
+            one.listed(all, same: same)
             #expect(try seen().says() == done)
             one.told([PhotoRef(id: "1"): .inHushOS])
-            one.ended(end)
+            one.ended(end, same: same)
             #expect(try seen().says() == done)
         }
-        watch().ended(.stopped(.trash))
+        watch().ended(.stopped(.trash), same: same)
         #expect(try seen().says() == .stuck(.trash) && seen().photos == 3)
         // What the phone knows of the others counts before they are looked at, a Live Photo as one.
         try sent("1", hidden: true)
@@ -1185,42 +1192,51 @@ extension OnFakeDrive {
         try sent("3", role: PhotoRef.video, lost: .lostThere)
         try sent("3", lost: .lostThere)
         #expect(try list.mirror.photosLost(at: place) == [.notBackedUp: 1, .lostThere: 1])
-        _ = try list.mayBeThere([AskedPhoto(photo: PhotoRef(id: "4"), print: "a"), AskedPhoto(photo: PhotoRef(id: "5"), print: "b")], clear: [], at: place)
+        _ = try list.mayBeThere([AskedPhoto(photo: PhotoRef(id: "4"), print: "a"), AskedPhoto(photo: PhotoRef(id: "5"), print: "b")], clear: [], at: place, of: "src")
         try list.anyway([AskedPhoto(photo: PhotoRef(id: "5"), print: "b")], at: place)
-        watch().listed([photo("1"), photo("2"), photo("3", live: true), photo("4"), photo("5"), photo("6")])
+        watch().listed([photo("1"), photo("2"), photo("3", live: true), photo("4"), photo("5"), photo("6")], same: same)
         let now = try seen()
         #expect(now.hidden == 1 && now.waits == 3 && now.mayBeThere == 1 && now.inHushOS == 1)
         #expect(now.lostThere == 1 && now.unreadable == 1 && now.unsound == 1)
         // Which of them HushOS lost can't be read as a look ends: nothing is said of it then, and never that all is well.
         one = watch()
-        one.listed([photo("3", live: true)])
+        one.listed([photo("3", live: true)], same: same)
         let kept = try seen()
         #expect(list.mirror.exec("ALTER TABLE photos_sent RENAME COLUMN lost TO away"))
-        one.ended(.through)
+        one.ended(.through, same: same)
         #expect(list.mirror.exec("ALTER TABLE photos_sent RENAME COLUMN away TO lost"))
         #expect(try seen() == kept)
-        // One that is gone from the phone by the time it is read isn't said to be on it, nor is what an edit took the place of.
-        for now in [nil, .tooLarge] as [BackupStands?] {
+        // One that is gone from the phone by the time it is read isn't said to be on it, nor is what an edit took the place of,
+        // which can't go: of a Live Photo, that of either half.
+        for edited in [false, true] {
             one = watch()
-            one.listed([photo("2"), photo("3", live: true)])
+            one.listed([photo("2"), photo("3", live: true)], same: same)
             #expect(try seen().lostThere == 1 && seen().unreadable == 1)
-            one.told([PhotoRef(id: "2"): now, PhotoRef(id: "3"): now])
+            one.told([PhotoRef(id: "2"): edited ? .tooLarge : nil, PhotoRef(id: "3"): edited ? .mayBeThere : nil])
+            one.ended(.through, same: edited ? [PhotoRef(id: "3")] : same)
             #expect(try seen().lostThere == 0 && seen().unreadable == 0)
         }
         // What they are is known by the words for it: a Live Photo is a photo.
         let clips = ["7", "8"].map { PickedPhoto(photo: PhotoRef(id: $0), name: "\($0).mov", mime: "video/quicktime", size: 5, modified: nil) }
         one = watch()
-        one.listed(clips + [photo("9"), photo("3", live: true)])
+        one.listed(clips + [photo("9"), photo("3", live: true)], same: same)
         one.told([PhotoRef(id: "7"): .tooLarge, PhotoRef(id: "3"): .tooLarge, PhotoRef(id: "8"): .noRoom, PhotoRef(id: "9"): .noRoom])
         #expect(try seen().tooLarge == 2 && seen().videosTooLarge == 1 && seen().noRoom == 2 && seen().videosNoRoom == 1)
         // Of a Live Photo that is a plain one by now, only the picture counts.
         try sent("3")
-        watch().listed([photo("3")])
+        watch().listed([photo("3")], same: same)
         #expect(try seen().inHushOS == 1 && seen().unsound == 0 && seen().lostThere == 0)
         // Its video is gone from the phone, and what was asked of that with it.
-        _ = try list.mayBeThere([AskedPhoto(photo: PhotoRef(id: "3", role: PhotoRef.video), print: "v")], clear: [], at: place)
-        try list.only([PhotoRef(id: "3"), PhotoRef(id: "4")], at: place)
-        #expect(try list.asked(at: place).map(\.photo) == [PhotoRef(id: "4")])
+        _ = try list.mayBeThere([AskedPhoto(photo: PhotoRef(id: "3", role: PhotoRef.video), print: "v")], clear: [], at: place, of: "src")
+        // Nor is anything asked of another library's any less, or held back.
+        for source in ["src", "other"] {
+            try list.holdBack("held \(source)", at: place, HeldPhoto(era: "", source: source, files: [], unread: false))
+            _ = try list.mayBeThere([AskedPhoto(photo: PhotoRef(id: "asked \(source)"), print: "c")], clear: [], at: place, of: source)
+        }
+        try list.only([PhotoRef(id: "3"), PhotoRef(id: "4")], at: place, of: "src")
+        #expect(try list.asked(at: place, of: ["src"]).map(\.photo) == [PhotoRef(id: "4")])
+        #expect(try list.asked(at: place, of: ["other"]).map(\.photo.id) == ["asked other"])
+        #expect(try list.heldBack(at: place, of: ["src", "other"], unread: false).map(\.key.id) == ["held other"])
     }
 
     /*
@@ -2611,6 +2627,10 @@ extension OnFakeDrive {
         here.gallery.photos = [:]
         _ = try await here.run()
         #expect(here.routes.held.count == 1)
+        // The other one has nothing to send, and that isn't all there is.
+        let found = try #require(try await here.vault.backupFound(at: here.place, of: ["the phone", "another folder"], key: here.key))
+        #expect(found.says() == .going(done: 0, photos: 1) && found.large?.videos == 1)
+        #expect(try await here.vault.backupFound(at: here.place, of: ["another folder"], key: here.key)?.large == nil)
         here.gallery.take("3", second, 1)
         try await stopped()
         #expect(here.routes.held.count == 2)

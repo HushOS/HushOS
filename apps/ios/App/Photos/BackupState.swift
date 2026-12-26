@@ -114,7 +114,7 @@ enum BackupMatter {
     case paused
 }
 
-/* Photos that were in HushOS and no longer are as they were sent. `onPhone`: this phone still has them. */
+/* Photos that were in HushOS and no longer are as they were sent. `onPhone`: this phone still has them; false where nobody can say. */
 enum BackupLoss {
     case removed(photos: Int, folder: String, onPhone: Bool)
     /* Their files are lost or damaged there. */
@@ -289,9 +289,9 @@ enum BackupWords {
     private static func loss(_ loss: BackupLoss) -> String {
         switch loss {
         case .removed(let photos, let folder, let onPhone):
-            (photos == 1 ? "1 backed-up photo was" : "\(photos.formatted()) backed-up photos were") + " deleted or changed in \(folder). " + still(photos, onPhone)
+            (photos == 1 ? "1 backed-up photo was" : "\(photos.formatted()) backed-up photos were") + " deleted or changed in \(folder)." + still(photos, onPhone)
         case .unreadable(let photos, let onPhone):
-            "HushOS can’t open " + (photos == 1 ? "1 backed-up photo. " : "\(photos.formatted()) backed-up photos. ") + still(photos, onPhone)
+            "HushOS can’t open " + (photos == 1 ? "1 backed-up photo." : "\(photos.formatted()) backed-up photos.") + still(photos, onPhone)
         }
     }
 
@@ -328,8 +328,7 @@ enum BackupWords {
     private static func short(_ bytes: UInt64) -> String { formatBytes(Int64(clamping: bytes)).replacing(".0 ", with: " ") }
 
     private static func still(_ photos: Int, _ onPhone: Bool) -> String {
-        if onPhone { return photos == 1 ? "It’s still on this phone." : "They’re still on this phone." }
-        return photos == 1 ? "It’s no longer on this phone." : "They’re no longer on this phone."
+        !onPhone ? "" : photos == 1 ? " It’s still on this phone." : " They’re still on this phone."
     }
 
     private static func items(_ photos: Int) -> String { photos == 1 ? "1 photo or video" : "\(photos.formatted()) photos and videos" }

@@ -70,10 +70,10 @@ public struct BackupSeen: Codable, Equatable, Sendable {
     /* The bytes of those that wait or have to be compared. */
     public var size: UInt64 = 0
     public var last: Date?
-    /* Of those that were there, how many the phone still has and HushOS no longer as they were sent: deleted or changed by others, or lost or damaged there. */
+    /* Of those that were there, how many the phone surely still has, with the very bytes, and HushOS no longer as they were sent: deleted or changed by others, or lost or damaged there. */
     public var lostThere = 0
     public var unreadable = 0
-    /* Those of them no run found missing yet. */
+    /* Those HushOS lost that no run found missing yet. */
     public var unsound = 0
     /* Every photo was looked at. Before that the others only stand where the phone's list has them, and nothing is called backed up. */
     public var whole = true
@@ -116,6 +116,24 @@ public struct BackupSeen: Codable, Equatable, Sendable {
         }
     }
 
+    /* Several libraries that go to the same folder: what holds up any of them is said, also while no run has got to another yet. */
+    static func together(_ all: [BackupSeen]) -> BackupSeen {
+        let numbers: [WritableKeyPath<BackupSeen, Int>] = [\.inHushOS, \.waits, \.compares, \.hidden, \.mayBeThere, \.tooLarge, \.noRoom, \.videosTooLarge, \.videosNoRoom,
+                                                           \.placeInVideo, \.placeUnread, \.lostThere, \.unreadable, \.unsound]
+        var its = all.dropFirst().reduce(into: all.first ?? .unseen) { sum, one in
+            for number in numbers { sum[keyPath: number] += one[keyPath: number] }
+            sum.size += one.size
+            sum.last = [sum.last, one.last].compactMap(\.self).max()
+            sum.whole = sum.whole && one.whole
+        }
+        let ends = all.filter { $0 != .unseen }.map(\.end), over = ends.compactMap(\.self)
+        // What needs the person, or its folder back, comes before what goes on by itself.
+        if let stuck = over.filter({ $0 != .through && !BackupWatch.goesOn.contains($0) }).min() { its.end = stuck } else {
+            its.end = over.count < ends.count ? nil : over.min().flatMap { $0 != .through || ends.count == all.count ? $0 : nil }
+        }
+        return its
+    }
+
     fileprivate mutating func count(_ stands: BackupStands, _ by: Int) {
         switch stands {
         case .inHushOS: inHushOS += by
@@ -150,14 +168,21 @@ public struct BackupFound: Sendable {
     public let large: BackupLarge?
     public var mayBeThere: Int { Set(asked.map(\.photo.id)).count }
 
-    /* Nil before the first run. */
-    init?(_ list: PhotoList, at place: PhotoTarget) throws {
-        guard let seen = try list.seen(at: place) else { return nil }
-        self.seen = seen
-        (asked, lost, large) = try (list.asked(at: place), list.mirror.photosLost(at: place), list.large(at: place))
-        (placeInVideo, placeUnread) = try (list.heldBack(at: place, unread: false), list.heldBack(at: place, unread: true))
+    /* With a part of one on its way not all is there. */
+    public func says() -> BackupSays {
+        let its = seen.says(allLost: lost.values.reduce(0, +))
+        if large != nil, case .done(let photos, _) = its { return .going(done: photos, photos: photos) }
+        return its
     }
-    public func says() -> BackupSays { seen.says(allLost: lost.values.reduce(0, +)) }
+}
+extension BackupFound {
+    /* Nil before the first run. `sources`: the libraries it is about; one no run has got to counts, or the others would be called all there is. */
+    init?(_ list: PhotoList, at place: PhotoTarget, of sources: [String]) throws {
+        let all = try sources.map { try list.seen(at: place, of: $0) }
+        if all.allSatisfy({ $0 == nil }) { return nil }
+        try self.init(seen: .together(all.map { $0 ?? .unseen }), asked: list.asked(at: place, of: sources), placeInVideo: list.heldBack(at: place, of: sources, unread: false),
+                      placeUnread: list.heldBack(at: place, of: sources, unread: true), lost: list.mirror.photosLost(at: place), large: list.large(at: place, of: sources))
+    }
 }
 
 /*
@@ -178,6 +203,8 @@ final class BackupWatch: Sendable {
         var seen = BackupSeen()
         /* Every file of them. */
         var files: Set<PhotoRef> = []
+        /* Of what HushOS lost, those the library has under the mark they were read at last. */
+        var same: Set<PhotoRef> = []
         var unlooked = 0
         var listed = false
         var kept: BackupSeen?
@@ -199,19 +226,21 @@ final class BackupWatch: Sendable {
         }
     }
     /* Whatever these leave undone, the next run does by itself. */
-    private static let goesOn: Set<BackupHalt?> = [nil, .later, .offline, .costly, .battery]
+    static let goesOn: Set<BackupHalt?> = [nil, .later, .offline, .costly, .battery]
     /* A database of its own, asked only while `now` is held. */
     nonisolated(unsafe) private let list: PhotoList
     private let place: PhotoTarget
+    private let source: String
     private let now: Mutex<Now>
 
-    init(_ list: PhotoList, at place: PhotoTarget) {
-        (self.list, self.place) = (list, place)
-        now = Mutex(Now(kept: try? list.seen(at: place)))
+    init(_ list: PhotoList, at place: PhotoTarget, of source: String) {
+        (self.list, self.place, self.source) = (list, place, source)
+        now = Mutex(Now(kept: try? list.seen(at: place, of: source)))
     }
 
-    func listed(_ photos: [PickedPhoto]) {
+    func listed(_ photos: [PickedPhoto], same: Set<PhotoRef>) {
         now.withLock { now in
+            now.same = same
             let stood = (try? list.stood(at: place)) ?? { _ in .waits }
             let here = Set(photos.map(\.photo))
             for photo in now.all.keys where !here.contains(photo) { now.put(photo, nil) }
@@ -233,10 +262,11 @@ final class BackupWatch: Sendable {
             keep(&now, nil)
         }
     }
-    func ended(_ ends: BackupEnds) {
+    func ended(_ ends: BackupEnds, same: Set<PhotoRef>) {
         now.withLock { now in
+            now.same = same
             // A screen's numbers alone: what the disk refuses is said anew by the next step.
-            if let end = BackupHalt(ends) { keep(&now, end) } else { try? list.keepSeen(nil, at: place) }
+            if let end = BackupHalt(ends) { keep(&now, end) } else { try? list.keepSeen(nil, at: place, of: source) }
         }
     }
 
@@ -246,26 +276,19 @@ final class BackupWatch: Sendable {
         // One that stops before it could list anything knows only why.
         if now.listed {
             // Without them it would say that all is well.
-            guard let all = try? list.lostOnes(at: place, among: now.files) else { return }
-            // Of one that was edited since, the phone hasn't what is lost.
-            let lost = all.filter { file, how in
-                switch now.all[PhotoRef(id: file.id)]?.stands {
-                case nil, .tooLarge: false
-                case .inHushOS, .hidden: true
-                // It goes up again as it was; what others deleted never does.
-                default: how != .lostThere
-                }
-            }
+            guard let all = try? list.lostOnes(at: place, among: now.files), let files = try? list.mirror.photosLostMarks(at: place).keys else { return }
+            // Of a Live Photo each half that is lost has to be the same.
+            let others = Set(files.filter { now.files.contains($0) && !now.same.contains($0) }.map(\.id)), sure = all.filter { !others.contains($0.key.id) }
             seen = now.seen
-            seen.lostThere = lost.values.count { $0 == .lostThere }
-            seen.unreadable = lost.count - seen.lostThere
-            seen.unsound = lost.keys.count { now.all[$0]?.stands == .inHushOS }
+            seen.lostThere = sure.values.count { $0 == .lostThere }
+            seen.unreadable = sure.count - seen.lostThere
+            seen.unsound = all.keys.count { now.all[$0]?.stands == .inHushOS }
             seen.last = try? list.lastLanded(at: place)
             seen.whole = end == .through || now.unlooked == 0
         }
         seen.end = end
         if was.settled, seen.nothingNew(since: was), Self.goesOn.contains(end) { return }
-        try? list.keepSeen(seen, at: place)
+        try? list.keepSeen(seen, at: place, of: source)
         now.kept = seen
     }
 }

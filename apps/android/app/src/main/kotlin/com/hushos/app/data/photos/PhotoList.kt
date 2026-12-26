@@ -266,30 +266,38 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
     fun looked(place: PhotoTarget, source: String): String? = mirror.photosRead { said(it, looks(place, source)) }
     fun keepLooked(place: PhotoTarget, source: String, upTo: String?) { if (upTo != null || looked(place, source) != null) mirror.photoRows { db -> put(db, looks(place, source), upTo) } }
     private fun looks(place: PhotoTarget, source: String) = "looked ${place.space.lowercase()} ${place.folder.lowercase()} $source"
-    /* Which folder a pass took up last (`PhotoBackup.pass`), and whether it was cut short among the new photos. */
-    fun begun(): Pair<String?, Boolean> = mirror.photosRead { said(it, "begun") to (said(it, "begun new") != null) }
-    fun begins(turn: String, onlyNew: Boolean) = mirror.photoRows { say(it, "begun", turn); put(it, "begun new", if (onlyNew) "1" else null) }
-    fun newRoundOver() = mirror.photoRows { put(it, "begun new", null) }
+    /* Which folder a pass took up last (`PhotoBackup.pass`), for the new photos alone or for all, and whether the last pass was cut short among the new ones. */
+    fun begun(onlyNew: Boolean): String? = mirror.photosRead { said(it, turns(onlyNew)) }
+    fun amongNew(): Boolean = mirror.photosRead { said(it, "among new") != null }
+    fun begins(turn: String, onlyNew: Boolean) = mirror.photoRows { say(it, turns(onlyNew), turn); put(it, "among new", if (onlyNew) "1" else null) }
+    fun newRoundOver() = mirror.photoRows { put(it, "among new", null) }
+    private fun turns(onlyNew: Boolean) = if (onlyNew) "begun new" else "begun"
 
     /* What the runs of a library to one folder found (`BackupWatch`); null: nothing is said of them any more. */
     fun seen(place: PhotoTarget, source: String): BackupSeen? = mirror.photosRead { said(it, "${sees(place)}$source") }?.let(BackupSeen::from)
     fun keepSeen(place: PhotoTarget, source: String, seen: BackupSeen?) = mirror.photoRows { db -> put(db, "${sees(place)}$source", seen?.record()) }
     /* Null before the first run. `sources`: the picked folders it is about; one no run has got to counts, or the others would be called all there is. */
     fun found(place: PhotoTarget, sources: Collection<String>): BackupFound? = sources.map { seen(place, it) }.takeIf { all -> all.any { it != null } }
-        ?.map { it ?: BackupSeen.UNSEEN }?.let(BackupSeen::together)?.let { BackupFound(it, sources.flatMap { one -> asked(place, one) }.distinct(), lost(place), large(place)) }
+        ?.map { it ?: BackupSeen.UNSEEN }?.let(BackupSeen::together)?.let { BackupFound(it, sources.flatMap { one -> asked(place, one) }.distinct(), lost(place), large(place, sources)) }
     /* When the last photo landed there, sent by this phone. */
     fun lastLanded(place: PhotoTarget): Long? = mirror.photosRead { said(it, lands(place)) }?.toLong()
     fun landed(place: PhotoTarget, at: Long) = mirror.photoRows { say(it, lands(place), "$at") }
     private fun lands(place: PhotoTarget) = "landed ${place.space.lowercase()} ${place.folder.lowercase()}"
     private fun sees(place: PhotoTarget) = "seen ${place.space.lowercase()} ${place.folder.lowercase()} "
-    /* Its large videos on their way, by the parts the server has. */
-    fun large(place: PhotoTarget): BackupLarge? =
-        waiting().filter { !it.left && it.large != null && it.space.equals(place.space, ignoreCase = true) && it.folder.equals(place.folder, ignoreCase = true) }.takeIf { it.isNotEmpty() }
+    /* The large videos of these libraries on their way there, by the parts the server has. */
+    private fun large(place: PhotoTarget, sources: Collection<String>): BackupLarge? =
+        waiting().filter { !it.left && it.large != null && it.large.source in sources && it.space.equals(place.space, ignoreCase = true) && it.folder.equals(place.folder, ignoreCase = true) }.takeIf { it.isNotEmpty() }
             ?.let { all -> BackupLarge(all.size, all.sumOf { minOf(it.etags.size * PART_BYTES, it.large!!.size) }, all.sumOf { it.large!!.size }) }
     /* Those that no longer are there as they were sent. One edited since is not among them: HushOS lacks an earlier picture of it. */
     fun lostOnes(place: PhotoTarget): Map<PhotoRef, PhotoLoss> = mirror.photosRead { db ->
         db.rawQuery("SELECT * FROM photos_sent WHERE space = ? AND folder = ? AND lost IS NOT NULL", arrayOf(place.space.lowercase(), place.folder.lowercase())).use { rows ->
             generateSequence { if (rows.moveToNext()) photo(rows) to listed(rows).sent.lost!! else null }.toMap()
+        }
+    }
+    /* At which mark those were read last, where they have one still. */
+    fun lostMarks(place: PhotoTarget): Map<PhotoRef, String> = mirror.photosRead { db ->
+        db.rawQuery("SELECT photo, role, mark FROM photos_sent WHERE space = ? AND folder = ? AND lost IS NOT NULL AND mark IS NOT NULL", arrayOf(place.space.lowercase(), place.folder.lowercase())).use { rows ->
+            generateSequence { if (rows.moveToNext()) photo(rows) to rows.text("mark")!! else null }.toMap()
         }
     }
     /* Where the photos of this place stand by what the phone knows, before anybody looks: none that is new, or goes up again. */
