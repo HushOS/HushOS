@@ -337,6 +337,17 @@ class FamilyPastKeysTest {
         val asked = server.requests.size
         assertEquals(false, phone.vault.replacedDue(family.workspaceId.lowercase(), KeptSaid(false, server.head, replaced = true)))
         assertEquals(asked, server.requests.size)
+        // Nor again right away where the answer can't be had.
+        clock += KeptLooks.LONG_REST
+        val answers = server.extraRoutes
+        server.extraRoutes = { _, _, _, _ -> 500 to JSONObject().put("message", "Not now") }
+        fun due() = phone.vault.replacedDue(family.workspaceId.lowercase(), KeptSaid(false, server.head, replaced = true)).also { assertEquals(false, it) }
+        due()
+        val tried = server.requests.size
+        assertTrue(tried > asked)
+        due()
+        assertEquals(tried, server.requests.size)
+        server.extraRoutes = answers
         val from = phone.vault.versions(phone.file()).single { it.id == old.id }
         assertThrows(TrustUnavailable::class.java) { phone.vault.restoreVersion(from, family.workspaceId, deep) }
         assertTrue(server.restores.isEmpty())

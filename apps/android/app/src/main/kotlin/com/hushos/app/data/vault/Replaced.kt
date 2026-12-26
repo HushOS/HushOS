@@ -146,8 +146,8 @@ internal fun Vault.replacedDue(ws: String, said: KeptSaid): Boolean {
     // The server is asked whom to trust for that, and every sync comes by here: no oftener than a look.
     val now = keptNow()
     if (replacedProbed[ws]?.let { now - it in 0 until KeptLooks.LONG_REST } == true) return false
-    val reach = runCatching { familyJudge?.replacedGround(ws)?.reach(ws, areaLedger) }.getOrNull() ?: return false
-    return replacedLooks.due(ws, said.head, reach).also { if (!it) replacedProbed[ws] = now }
+    val due = runCatching { familyJudge?.replacedGround(ws)?.reach(ws, areaLedger) }.getOrNull()?.let { replacedLooks.due(ws, said.head, it) } == true
+    return due.also { if (!it) replacedProbed[ws] = now }
 }
 
 /* One pass over a family folder; whether it changed anything. `restored` hears of each item put right. */

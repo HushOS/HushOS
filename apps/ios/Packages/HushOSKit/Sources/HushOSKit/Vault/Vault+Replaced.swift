@@ -141,8 +141,9 @@ extension Vault {
         // The server is asked whom to trust for that, and every sync comes by here: no oftener than a look.
         let now = replacedLooks.now()
         if let probed = replacedProbed[ws], (0 ..< KeptLooks.longRest).contains(now.timeIntervalSince(probed)) { return false }
-        guard identity != nil, let reach = try? await familyJudge?.replacedGround(in: ws).reach(ws, areaLedger) else { return false }
-        let due = replacedLooks.due(ws, at: said.head, reach: reach)
+        guard identity != nil else { return false }
+        let reach = try? await familyJudge?.replacedGround(in: ws).reach(ws, areaLedger)
+        let due = reach.map { replacedLooks.due(ws, at: said.head, reach: $0) } ?? false
         if !due { replacedProbed[ws] = now }
         return due
     }

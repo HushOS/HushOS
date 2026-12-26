@@ -107,7 +107,7 @@ extension OnFakeDrive {
     /* A new version and a copy say which key they are under. Fails if either leaves its name out: the next key change would have to look for it. */
     @Test func aSaveAndACopyNameTheirKey() async throws {
         let (vault, file) = try await phone()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = AppGroup.temporary.appendingPathComponent(UUID().uuidString)
         try Data("second".utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         _ = try await vault.upload(fileURL: url, name: file.name, mime: nil, in: server.b, replacing: file)
