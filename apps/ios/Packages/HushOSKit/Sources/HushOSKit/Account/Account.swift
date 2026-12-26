@@ -430,7 +430,7 @@ extension Auth {
 
     /*
      * An identity envelope as the server stores it: version 1 (X25519 and Ed25519, an ML-KEM key
-     * with its Ed25519 binding on most) or version 2 (all four halves and the keys statement's
+     * with its Ed25519 binding on most) or version 2 and 3 (all four halves and the keys statement's
      * hybrid signature, no binding).
      */
     static func identityEnvelope(from json: [String: Any]) -> IdentityEnvelope {
@@ -600,10 +600,10 @@ extension Auth {
         let oldRecovery = recoveryEnvelope(from: recoveryJson)
         let recovery = try recoveryCreate(userId: userId, accountKey: newRoot, recoveryVersion: oldRecovery.recoveryVersion + 1, keyVersion: keyVersion)
         // Each identity keeps its own key version: contacts' pins and the succession chain name it.
-        let identity = try identityRewrap(userId: userId, oldRoot: oldRoot, newRoot: newRoot, envelope: identityEnvelope(from: identityJson))
+        let identity = try ownIdentityRewrap(userId: userId, oldRoot: oldRoot, newRoot: newRoot, envelope: identityEnvelope(from: identityJson))
         // The earlier identities and the settings key go to the new root too, or what they open dies with the old one.
         let history = try (challenge["identityHistory"] as? [[String: Any]] ?? []).map {
-            try identityRewrap(userId: userId, oldRoot: oldRoot, newRoot: newRoot, envelope: identityEnvelope(from: $0))
+            try ownIdentityRewrap(userId: userId, oldRoot: oldRoot, newRoot: newRoot, envelope: identityEnvelope(from: $0))
         }
         let settingsKey = try (challenge["settingsKey"] as? [String: Any]).map {
             try settingsKeyRewrap(userId: userId, oldRoot: oldRoot, newRoot: newRoot, envelope: settingsKeyEnvelope(from: $0))

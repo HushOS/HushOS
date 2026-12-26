@@ -433,6 +433,8 @@ public actor Vault {
     var photoNow: @Sendable () -> Date = { Date() }
     /* Each received share's role by its root, by lowercased workspace, as last listed (`mountShares`). */
     var shareRoles: [String: [String: String]] = [:] { didSet { if emptied { shareRoles = [:] } } }
+    /* The ends of shares' envelopes that didn't open here (listShares). */
+    var sharesShut: Set<String> = []
     /* The newest list of shares answered, taken in or being taken in, by its number (listShares). */
     var sharesTaken: (number: Int, list: Task<[ShareMount], Error>)? { didSet { if emptied { sharesTaken = nil } } }
     /* GET /shares/mine on its way from the sharing listing, which the upgrade pass joins rather than asking again. */
@@ -1045,7 +1047,7 @@ public actor Vault {
         var envelope = try await Auth.identity(as: session)
         let seen = try await marks.read(userId: session.userId, keys: marksKeys())
         try IdentityMarks.check(seen, keyVersion: envelope.keyVersion, identityVersion: envelope.version)
-        var keys = try identityOpen(userId: session.userId, accountKey: accountKey, envelope: envelope)
+        var keys = try ownIdentityOpen(userId: session.userId, accountKey: accountKey, envelope: envelope)
         if keys.identityVersion == 1 {
             let upgraded = try identityUpgrade(userId: session.userId, accountKey: accountKey, envelope: envelope)
             do {
@@ -1054,7 +1056,7 @@ public actor Vault {
                 // Another device upgraded first: open the identity it stored, never a second ML-DSA key.
                 envelope = try await Auth.identity(as: session)
             }
-            keys = try identityOpen(userId: session.userId, accountKey: accountKey, envelope: envelope)
+            keys = try ownIdentityOpen(userId: session.userId, accountKey: accountKey, envelope: envelope)
         }
         guard keys.identityVersion >= 2, keys.mlDsaPublicKey != nil, keys.kemPublicKey != nil else {
             throw AuthError.message("Your keys couldn’t be upgraded. Try again.")

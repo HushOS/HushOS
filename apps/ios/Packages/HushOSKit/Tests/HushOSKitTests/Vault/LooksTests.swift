@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import Synchronization
 import Testing
 @testable import HushOSKit
 
@@ -404,6 +405,31 @@ extension OnFakeDrive {
             try await changeKeys(b)
             #expect(server.nodes[server.f]?.keyEpoch == 2 && server.running.isEmpty)
             #expect(b.shelf.names[server.f]?.isEmpty == false)
+        }
+
+        /*
+         * An earlier name of the owner's goes back, and between the look at it and the change's next turn the account's keys are
+         * replaced on another device: the new ones vouch for nothing the old ones signed. Fails if what the look said is kept.
+         */
+        @Test func aLookFromBeforeTheAccountsNewKeysIsTakenAgain() async throws {
+            let b = try await kept.bench()
+            let (server, vault) = (b.server, b.vault)
+            let (me, old, root) = (server.session.userId, server.identity, try randomBytes(length: 32))
+            let new = try identityOpen(userId: me, accountKey: root, envelope: try identityCreate(userId: me, accountKey: root, keyVersion: 2))
+            try server.renamedBy(Self.carol, server.g, to: nil)
+            let trusted = try TrustedSigners(userId: me, identities: [new, old], pins: [])
+            let looked = Mutex(false)
+            server.meanwhile = { path in
+                if path.hasSuffix("/look") { looked.withLock { $0 = true } }
+                guard looked.withLock({ $0 }), path.hasSuffix("/rotation"), server.identity.keyVersion == 1 else { return }
+                server.identity = new
+                await vault.adopt(identity: new, earlier: [old])
+                await vault.adopt(signers: trusted)
+            }
+            try await changeKeys(b, of: server.b)
+            #expect(server.identity.keyVersion == 2)
+            #expect(try server.record(server.g) == "g.txt" && server.nodes[server.g]?.keyEpoch == 2)
+            #expect(server.statements[server.g] == "resealed")
         }
 
         /*

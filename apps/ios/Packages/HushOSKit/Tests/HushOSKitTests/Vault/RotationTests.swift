@@ -28,6 +28,7 @@ extension OnFakeDrive {
     /* A vault on the fake server, whose owner trusts only their own keys. */
     func readyVault(_ server: FakeDrive, trusting: Bool = true) async throws -> Vault {
         FakeDrive.current = server
+        Auth.testTransport = FakeDrive.configuration
         let vault = Vault(api: DriveAPI(session: server.session, configuration: FakeDrive.configuration), session: server.session, account: CopyEpoch())
         await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]), key: server.workspaceKey)
         await vault.adopt(identity: server.identity)
@@ -409,7 +410,8 @@ final class FakeDrive: @unchecked Sendable {
     let workspace: String
     let workspaceKey: Data
     /* The account running the rotation: its signing key is what the server checks every re-sealed record against. */
-    let identity: IdentityKeys
+    var identity: IdentityKeys
+    let identityEnvelope: IdentityEnvelope
     var writer: Signer { Signer(id: session.userId) }
     /* Someone the owner never checked, who planted F. */
     let stranger: IdentityKeys
@@ -535,6 +537,8 @@ final class FakeDrive: @unchecked Sendable {
      * A test's own answer before any route (a fault, or a route this fake doesn't serve), and its look after one: a throw
      * there drops the answer (the server acted, the reply lost). Both run outside the fake's lock; `locked` takes it.
      */
+    /* What the phone does while a request (its path) is on its way: the answer waits for it, and other requests go through. */
+    var meanwhile: (@Sendable (String) async -> Void)?
     var intercept: ((_ method: String, _ parts: [String], _ body: [String: Any]) throws -> (Int, Any)?)?
     var afterAnswer: ((_ method: String, _ parts: [String]) throws -> Void)?
     /* Each request as it came, its query included, before any answer. */
@@ -557,7 +561,8 @@ final class FakeDrive: @unchecked Sendable {
         self.workspace = workspace
         workspaceKey = try make?(userId, workspace) ?? randomBytes(length: 32)
         let accountKey = try randomBytes(length: 32)
-        identity = try identityOpen(userId: session.userId, accountKey: accountKey, envelope: try identityCreate(userId: session.userId, accountKey: accountKey, keyVersion: 1))
+        identityEnvelope = try identityCreate(userId: session.userId, accountKey: accountKey, keyVersion: 1)
+        identity = try identityOpen(userId: session.userId, accountKey: accountKey, envelope: identityEnvelope)
         let strangerRoot = try randomBytes(length: 32)
         stranger = try identityOpen(userId: strangerId, accountKey: strangerRoot, envelope: try identityCreate(userId: strangerId, accountKey: strangerRoot, keyVersion: 1))
         var keys: [String: Data] = [:]
@@ -1034,6 +1039,7 @@ final class FakeDrive: @unchecked Sendable {
         let method = request.httpMethod ?? "GET"
         let path = (request.url?.path ?? "").split(separator: "/").map(String.init)
         onRequest?(request)
+        if method == "GET", path == ["api", "auth", "identity"] { return (200, ["identity": Auth.json(identityEnvelope)]) }
         if let intercept, let reply = try intercept(method, path, (try? JSONSerialization.jsonObject(with: body ?? Data()) as? [String: Any]) ?? [:]) {
             return reply
         }
@@ -1344,6 +1350,24 @@ final class FakeDriveProtocol: URLProtocol {
             stream.close()
             body = data
         }
+        sent = body
+        guard let meanwhile = FakeDrive.current?.meanwhile, let path = request.url?.path else { return answer() }
+        // Held without blocking the one thread every URLProtocol loads on, and answered there.
+        nonisolated(unsafe) let (loading, thread) = (self, Thread.current)
+        Task.detached {
+            await meanwhile(path)
+            loading.answer(on: thread)
+        }
+    }
+
+    private var sent: Data?
+
+    private func answer(on thread: Thread) {
+        perform(#selector(answer as () -> Void), on: thread, with: nil, waitUntilDone: false, modes: [RunLoop.Mode.common.rawValue])
+    }
+
+    @objc private func answer() {
+        let body = sent
         do {
             guard let server = FakeDrive.current else { throw URLError(.cannotConnectToHost) }
             let (status, reply) = try server.answer(request, body: body)

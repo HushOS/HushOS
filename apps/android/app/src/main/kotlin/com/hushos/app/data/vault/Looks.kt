@@ -31,9 +31,10 @@ import org.json.JSONObject
  * is decided in the core (`WalkLooks`), held to the web by look-cases.json; here is what is asked, sent and opened. Only the
  * owner's device, or in a family folder a manager's, is served a look: anyone else's walk goes past such items, for theirs to finish.
  */
-internal class WalkLook(workspaceId: String, rootId: String, val targetEpoch: ULong) : AutoCloseable {
+internal class WalkLook(workspaceId: String, rootId: String, val targetEpoch: ULong, val signer: String? = null) : AutoCloseable {
     val workspaceId = workspaceId.lowercase()
     val rootId = rootId.lowercase()
+    /* `signer` is the signing key in use as its looks were judged: another since, and they are judged again. */
     val walk = WalkLooks(this.workspaceId, this.rootId, targetEpoch)
     /* Items given a key again: no work, so asked for by themselves and sent first, the one above before what is in it. */
     val extra = ArrayList<RotationWorkNode>()

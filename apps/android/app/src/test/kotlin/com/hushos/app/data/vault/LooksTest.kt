@@ -420,6 +420,25 @@ class LooksTest {
     }
 
     /*
+     * An earlier name of the owner's goes back, and between the look at it and the change's next turn the account's keys are replaced
+     * on another device: the new ones vouch for nothing the old ones signed. Fails if what the look said is kept.
+     */
+    @Test
+    fun aLookFromBeforeTheAccountsNewKeysIsTakenAgain() {
+        server.renamedBy(carol, f, null)
+        var looked = false
+        server.beforeAnswer = { _, path ->
+            if (path.endsWith("/kept/look")) looked = true
+            if (looked && path == "auth/identity" && server.me.keys.keyVersion == 1uL) server.replaceMyKeys()
+        }
+        changeKeys()
+        assertEquals("f.txt", server.record(f).name)
+        assertEquals(2uL, server.me.keys.keyVersion)
+        val fresh = Vault(context, DriveApi(Shared.session(context)!!))
+        assertEquals(com.hushos.core.Integrity.RESEALED, com.hushos.app.data.trust.metadataVerdict(row(f), fresh.trust()))
+    }
+
+    /*
      * A file whose name and version an earlier change took along unopened, its own key broken since: with no look to be had it
      * waits as it is. Fails if it is taken along again, under a new key: the old one, which may open them yet, would be gone.
      */

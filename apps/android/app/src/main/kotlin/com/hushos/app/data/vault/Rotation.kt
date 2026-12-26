@@ -273,9 +273,11 @@ internal class KeyChange : AutoCloseable {
     val skipped = LinkedHashSet<String>()
 
     /* The looks of this change; another's (the item's earlier one, walked to its end first) are let go of. */
-    fun look(workspaceId: String, rootId: String, target: ULong): WalkLook {
-        look?.let { if (it.targetEpoch == target && it.rootId == rootId.lowercase()) return it else it.close() }
-        return WalkLook(workspaceId, rootId, target).also { look = it }
+    fun look(workspaceId: String, rootId: String, target: ULong, signer: String): WalkLook {
+        val before = look?.takeIf { it.targetEpoch == target && it.rootId == rootId.lowercase() }
+        if (before?.signer == signer) return before
+        look?.close()
+        return WalkLook(workspaceId, rootId, target, signer).also { it.ownAside = before?.ownAside == true; look = it }
     }
 
     override fun close() { spares.close(); look?.close() }
@@ -386,13 +388,19 @@ private fun openWithKept(entry: RotationWorkNode, wrappedUnder: ByteArray?, targ
 /* A node a rotation on this device re-keyed: its applied epoch, and the key its unreached children are wrapped under. */
 internal class RotatedKey(val root: String, val epoch: ULong, val previousEpoch: ULong, val previousKey: ByteArray)
 
+/* This account's keys are others than when the turn began: the next one begins with them. */
+internal class KeysMoved : Exception()
+
 internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change: KeyChange, started: (target: ULong) -> Unit = {}): RotationResult {
     val ws = item.workspaceId
     val rootId = item.id
+    // As the server has them now, and before the check of who signed what: an identity another device replaced or upgraded
+    // would seal shares the server refuses, and what its keys signed is judged by the ones in use.
+    val keys = servedIdentityKeys()
     val trust = trustForWrite(again = true)
     val target = api.startRotation(ws, rootId, item.frozen).also(started)
     val (spares, skipped) = change.spares to change.skipped
-    val look = change.look(ws, rootId, target)
+    val look = change.look(ws, rootId, target, keys.signingPublicKey)
     // The root's chain must be open: its parent key is what the new root key wraps under. Only the item and the folders
     // above it: what else is in its folder is none of this, and a row there that doesn't open must not stop it.
     var rows = emptyList<NodeView>()
@@ -402,7 +410,6 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
             if (trashed.code != "trashed") throw trashed
         }
     }
-    val keys = identityKeys()
     // What may be sealed again: the owner's ledger and pins, never the server's list alone.
     var settings = loadSettings()
     var ledger = settings.ledger
@@ -527,6 +534,8 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                 }
             }
             var sending = false
+            // Whether the server refused an item that shares were sealed for.
+            var refused = false
             var applied = 0
             // What the server took of this batch.
             val landed = HashSet<String>()
@@ -670,6 +679,8 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                     batch.put(wire)
                 }
                 if (batch.length() > 0) {
+                    // Another identity since the walk began: nothing it sealed or judged goes out beside one the new keys sign.
+                    if (identityKeys().keyVersion != keys.keyVersion) throw KeysMoved()
                     sending = true
                     // Sent in parts by size, in order. Each part is settled as it lands, so a later part that stops undoes only
                     // its own nodes: the server applies each node on its own.
@@ -699,6 +710,7 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                         }
                         ids.forEach { staged.remove(it) }
                         if (kept.isNotEmpty()) catalogueState = CatalogueState.IDLE
+                        if (outcomes.any { it.second == "stale" && sealedIn[it.first]?.isNotEmpty() == true }) refused = true
                         for ((id, outcome) in outcomes) if (outcome == "ok") {
                             sealedIn[id]?.let { seals.record(it) }
                             leftOut[id]?.let { skipped.addAll(it) }
@@ -717,6 +729,8 @@ internal fun Vault.rotateSubtree(item: RekeyTop, progress: (Int) -> Unit, change
                 throw stopped
             }
             progress(change.done)
+            // An upgrade elsewhere keeps the signing key, so only a refused share tells of it: asked, and gone on with the new keys.
+            if (refused && servedIdentityKeys().keyVersion != keys.keyVersion) throw KeysMoved()
             // What didn't open is looked at with everything kept for it, in no turn, and the work read again from its top. What opens but
             // for a page still to be read: the others have their keys, and the change goes on from here once it is.
             if (look.walk.wanted()) throw LookWanted()

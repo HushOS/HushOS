@@ -1136,7 +1136,7 @@ object Auth {
     }
 
     /* Stores the next identity, vouched for by the current signing key; the server keeps the current one in the history. */
-    fun succeedIdentity(context: Context, succession: com.hushos.core.IdentitySuccession, `as`: Shared.Session? = null) {
+    fun succeedIdentity(context: Context, succession: com.hushos.core.OwnSuccession, `as`: Shared.Session? = null) {
         call(context, "/api/auth/identity/succession", JSONObject().put("identity", json(succession.identity)).put("signature", succession.signature), `as` = `as`)
     }
 
@@ -1159,7 +1159,7 @@ object Auth {
         com.hushos.core.identityLinksRead(links.toString())
     }
 
-    /* An identity envelope as served: version 1 (a KEM binding at most) or 2 (ML-DSA and the keys statement). */
+    /* An identity envelope as served: version 1 (a KEM binding at most), or 2 and 3 (ML-DSA and the keys statement). */
     internal fun identityEnvelope(json: JSONObject): com.hushos.core.IdentityEnvelope {
         fun JSONObject.text(key: String): String? = if (!has(key) || isNull(key)) null else optString(key).ifEmpty { null }
         val kem = json.optJSONObject("kem")?.let { com.hushos.core.IdentityKem(it.getString("publicKey"), it.getString("seedNonce"), it.getString("encryptedSeed"), it.text("signature")) }
@@ -1173,7 +1173,7 @@ object Auth {
     }
 
     /*
-     * The wire form the server's schema takes: version 2 with its ML-DSA half and keys signature and a KEM half without
+     * The wire form the server's schema takes: version 2 and 3 with its ML-DSA half and keys signature and a KEM half without
      * a binding; version 1 (only ever rewrapped, in the history) with its KEM binding when it has one.
      */
     internal fun json(identity: com.hushos.core.IdentityEnvelope): JSONObject {
@@ -1330,10 +1330,10 @@ object Auth {
         val recovery = com.hushos.core.recoveryCreate(userId, newRoot, oldRecovery.recoveryVersion + 1uL, keyVersion)
         // The identity keeps its own version (it counts generations, not roots); every earlier one comes along, in order,
         // or shares sealed to it would die with the old root. The settings key too, when there is one.
-        val identity = com.hushos.core.identityRewrap(userId, oldRoot, newRoot, identityEnvelope(challenge.getJSONObject("identity")))
+        val identity = com.hushos.core.ownIdentityRewrap(userId, oldRoot, newRoot, identityEnvelope(challenge.getJSONObject("identity")))
         val history = JSONArray()
         challenge.optJSONArray("identityHistory")?.let { earlier ->
-            for (index in 0 until earlier.length()) history.put(json(com.hushos.core.identityRewrap(userId, oldRoot, newRoot, identityEnvelope(earlier.getJSONObject(index)))))
+            for (index in 0 until earlier.length()) history.put(json(com.hushos.core.ownIdentityRewrap(userId, oldRoot, newRoot, identityEnvelope(earlier.getJSONObject(index)))))
         }
         val settingsKey = challenge.optJSONObject("settingsKey")?.let {
             com.hushos.core.settingsKeyRewrap(userId, oldRoot, newRoot, com.hushos.core.SettingsKeyEnvelope(it.getString("nonce"), it.getString("ciphertext")))
