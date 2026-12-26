@@ -170,6 +170,49 @@ class FamilyCheckTest {
     }
 
     /*
+     * Another manager's phone put Grace's upgraded keys on the list before this one looked her up: she stays Verified by her
+     * signed link. Fails if she reads Not verified until this phone has, or without the link, or with keys that replaced hers
+     * in any other way; or if nothing says that the ML-KEM key the list named before was hers.
+     */
+    @Test
+    fun aMemberListedWithTheirNewKeysFirstIsVerifiedByTheirUpgradeAlone() {
+        family.samLetsIn(server.grace)
+        val id = server.grace.id.lowercase()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        val before = server.settings().pinOf(id)!!
+        family.graceUpgrades()
+        family.samContinuesWith(server.grace, emptyList())
+        assertEquals(before, server.settings().pinOf(id))
+        assertEquals(MemberStanding.VERIFIED, phone.sync.memberStandings(view())[id])
+        val links = server.memberLinks.remove(id)!!
+        assertEquals(MemberStanding.NOT_VERIFIED, phone.sync.memberStandings(view())[id])
+        server.memberLinks[id] = links
+        assertEquals(MemberStanding.VERIFIED, phone.sync.memberStandings(view())[id])
+    }
+
+    @Test
+    fun aMemberListedWithKeysThatReplacedTheirsFirstIsUnchecked() {
+        family.samLetsIn(server.grace)
+        val id = server.grace.id.lowercase()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertEquals(MemberStanding.VERIFIED, phone.sync.memberStandings(view())[id])
+        family.graceReplacesHerKeys()
+        family.samContinuesWith(server.grace, emptyList())
+        assertEquals(MemberStanding.NOT_VERIFIED, phone.sync.memberStandings(view())[id])
+    }
+
+    @Test
+    fun aMembersEntryIsUncheckedWhereOneOfItsKeysIsNotSaidToBeTheirs() {
+        family.samLetsIn(server.grace)
+        val id = server.grace.id.lowercase()
+        family.graceUpgrades()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertEquals(MemberStanding.VERIFIED, phone.sync.memberStandings(view())[id])
+        server.memberLinks.getValue(id).getJSONObject(0).remove("replaced")
+        assertEquals(MemberStanding.NOT_VERIFIED, phone.sync.memberStandings(view())[id])
+    }
+
+    /*
      * Maya pinned Sam first-seen over other keys than the member list names (added without words, then keys planted in
      * the list): Sam's file reads "Keys don't match" and the family vouches for nothing. Fails if conflicts are looked for
      * over verified pins only (iOS 0.10.0's residual, 7.3).

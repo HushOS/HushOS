@@ -289,7 +289,8 @@ extension FamilySync {
         let staged = try await stageOver(summary, listsKeys: true, check: check) { view, revision, identities in
             var call = try await self.newKeysCall(groupId, view, revision, identities, some: some.people, left: [])
             // Made without somebody owed a folder's key, whom no link leads to, it could never land: asked for alone, they are named.
-            if case .staged(let made) = call {
+            // One that gives every folder a new key brings those it owes with it, or right after it.
+            if case .staged(let made) = call, !Self.rotates(made.body) {
                 // Not somebody another manager's list took in, or off, since they were read.
                 let without = some.owed.subtracting(Self.grantees(made.body)).filter { id in
                     guard let entry = view.members.first(where: { $0.userId.lowercased() == id }) else { return false }
@@ -364,13 +365,14 @@ extension FamilySync {
 
     /*
      * The calls that take the new keys route 3 names, or `only` those of some and of whoever has to go with them. None while
-     * a folder's key is owed to somebody whose new keys can't be taken here (Continue, or a removal, comes first): the server
-     * would take none of them.
+     * a folder's key is owed to somebody whose new keys can't be taken here (Continue, or a removal, comes first), or
+     * everyone's have to go at once and somebody's can't: the server would take none of them.
      */
     func newKeysCalls(_ groupId: String, _ due: GroupDetail.Due, only: Set<String>? = nil) -> [NewKeys] {
         let taken = newKeysDue(groupId, due)
         let owed = Set((due.grants ?? []).map { $0.userId.lowercased() })
-        guard owed.intersection(Self.changedKeys(due)).isSubset(of: taken) else { return [] }
+        let changed = Set(Self.changedKeys(due))
+        guard (allAtOnce(groupId, due) ? changed : owed.intersection(changed)).isSubset(of: taken) else { return [] }
         return Self.newKeysCalls(taken.filter { only?.contains($0) ?? true || owed.contains($0) }, owed: owed, me: userId.lowercased())
             .map { NewKeys(people: $0, owed: owed.intersection($0)) }
     }
@@ -398,8 +400,24 @@ extension FamilySync {
      */
     func heldUpBy(_ groupId: String, _ due: GroupDetail.Due) -> [String] {
         guard Self.changedKeys(due).contains(userId.lowercased()) else { return [] }
-        return Set((due.grants ?? []).map { $0.userId.lowercased() }).intersection(accountsChanged(groupId)).sorted()
+        return accountsChanged(groupId, due, of: Set((due.grants ?? []).map { $0.userId.lowercased() }))
     }
+
+    /* Of `people`, whom only Continue takes in; of the whole family where everyone's new keys go at once. */
+    func accountsChanged(_ groupId: String, _ due: GroupDetail.Due, of people: Set<String>) -> [String] {
+        accountsChanged(groupId).intersection(allAtOnce(groupId, due) ? Set(Self.changedKeys(due)) : people).sorted()
+    }
+
+    /*
+     * Whether the first list takes everyone's new keys: this account's own, and those of whoever is owed a folder's key, go
+     * on it together, and one call has too few grants for all of theirs (newKeysCall).
+     */
+    func allAtOnce(_ groupId: String, _ due: GroupDetail.Due) -> Bool {
+        let owed = Set((due.grants ?? []).map { $0.userId.lowercased() })
+        return tooMany(groupId, Self.changedKeys(due).filter { $0 == userId.lowercased() || owed.contains($0) }.count)
+    }
+
+    private func tooMany(_ groupId: String, _ people: Int) -> Bool { people * liveAreas(groupId).count > grantsPerCall }
 
     /* One call's: whose new keys it takes, and whoever of them is owed a folder's key, which it has to bring. */
     struct NewKeys: Sendable {
@@ -413,6 +431,12 @@ extension FamilySync {
         return (sent?["grants"] as? [[String: Any]] ?? []).compactMap { ($0["granteeUserId"] as? String)?.lowercased() }
     }
 
+    /* Whether a call's body gives folders new keys. */
+    private static func rotates(_ body: String) -> Bool {
+        let sent = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
+        return (sent?["rotations"] as? [Any])?.isEmpty == false
+    }
+
     /*
      * The call that takes the new keys of `some`, or of everyone who stays, into the member list, `continued` of them over this
      * account's own pin of the keys served where no link leads there (Continue), and marks `left` on it.
@@ -420,7 +444,10 @@ extension FamilySync {
     private func newKeysCall(_ groupId: String, _ view: FamilyView, _ revision: UInt64, _ identities: [String: MemberIdentity],
                              some: [String]?, continued: [String] = [], left: [String]) async throws -> RosterCall {
         let kems = Self.kems(identities)
-        return try await takingKeys(groupId, view, identities, going: left, some: some, continued: continued) { members, history in
+        // More people than a call has grants for over every folder: everyone's new keys at once, and a new key for each
+        // folder. Its grants that don't fit go after it, which a present key's can't.
+        let tooMany = tooMany(groupId, some?.count ?? 0)
+        return try await takingKeys(groupId, view, identities, going: left, some: tooMany ? nil : some, continued: continued) { members, history in
             if members.isEmpty, !left.isEmpty {
                 return try self.ledger.markLeftBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(),
                                                     groupId: groupId, expectedRevision: revision, userIds: left, rotations: try await self.liveRotations(groupId),
@@ -428,7 +455,7 @@ extension FamilySync {
             }
             return try self.ledger.newKeysBody(me: try await self.vault.ownIdentities(), identity: try await self.vault.currentIdentityEnvelope(), history: history,
                                         groupId: groupId, expectedRevision: revision, members: members, continued: continued, left: left,
-                                        rotations: left.isEmpty && continued.isEmpty ? [] : try await self.liveRotations(groupId),
+                                        rotations: left.isEmpty && continued.isEmpty && !tooMany ? [] : try await self.liveRotations(groupId),
                                         accountKeyVersion: try await self.vault.accountKeyVersion(), kems: kems)
         }
     }

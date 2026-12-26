@@ -497,7 +497,8 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         if (manages(groupId) && accountsChanged[groupId]?.minus(listOfNotNull(me).toSet()) == setOf(person.userId.lowercase())) letBackIn(groupId, listOf(person), pin)
     }
 
-    private suspend fun showAccountsChanged(groupId: String, s: FamilySession) {
+    /* Whom Continue is offered for, as the family's page shows them: before a change that waits for it says so. */
+    private suspend fun offerContinue(groupId: String, s: FamilySession) {
         val waiting = gate.run(s) { s.owner.families.accountsChanged(groupId) }?.getOrNull().orEmpty()
         if (!gate.current(s)) return
         if (waiting.isEmpty()) accountsChanged.remove(groupId) else accountsChanged[groupId] = waiting
@@ -519,7 +520,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                     model.notice(FamilyWords.error(error), untilRead = true)
                     return@launch
                 }
-                showAccountsChanged(groupId, s)
+                offerContinue(groupId, s)
                 if (end == com.hushos.app.data.families.LetBackIn.Wiped) return@launch refreshFamilies(force = true, session = s)
                 if (end !is com.hushos.app.data.families.LetBackIn.Said) {
                     refreshFamily(summary, session = s)
@@ -570,7 +571,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         did.said.distinct().forEach { if (dueSaid.add(summary.id to it) || sayAgain) model.notice(it, untilRead = true) }
         sayCleared(s)
         val landed = did.markedLeft || did.tookKeys || did.removed || did.largerKey || did.rotated > 0
-        showAccountsChanged(summary.id, s)
+        offerContinue(summary.id, s)
         if (landed || did.refused || did.said.isNotEmpty() || summary.id in accountsChanged) dueSettled[summary.id] = now()
         if (landed) refreshFamily(summary, session = s)
         loadMembers(summary.id, s)
@@ -589,7 +590,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         // Not the keys of someone a removal kept here is about: that goes on when the family is opened.
         val newKeys = gate.run(s) { s.owner.families.newKeysDue(summary.id, due) }?.getOrNull().orEmpty()
         if (!gate.current(s)) return
-        showAccountsChanged(summary.id, s)
+        offerContinue(summary.id, s)
         // Somebody's keys the list doesn't name yet go first: theirs come with the rest, or wait for Continue.
         val largerKey = due.foldIn.isEmpty() && viewOf(summary.id)?.let { view -> gate.run(s) { s.owner.families.largerKeyDue(view) }?.getOrNull() } == true
         if (!gate.current(s) || (due.markLeft.isEmpty() && due.keyChanges.isEmpty() && newKeys.isEmpty() && !largerKey)) return
@@ -764,6 +765,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                     RoleKind.FINISH -> sync.finishHandingOver(summary, ask.member.userId, who, ::memberName)
                 }
             }
+            offerContinue(summary.id, s)
             // An ended session's answer touches nothing: the next session's own change may be under way.
             if (result == null || !gate.current(s)) return@launch
             roleBusy = null
@@ -841,6 +843,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                     model.familyScope.launch { if (gate.current(s) && removal?.phase is RemovalPhase.Running) shown(RemovalPhase.Running(step, demote, now)) }
                 }
             } ?: return@launch
+            offerContinue(summary.id, s)
             if (!gate.current(s)) return@launch
             val end = result.getOrElse { error ->
                 error.rethrowIfCancelled()
@@ -882,6 +885,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         deletingFolder = ask.copy(busy = true, error = null)
         model.familyScope.launch {
             val result = gate.run(s) { s.owner.families.deleteFolder(summary, ask.workspaceId) } ?: return@launch
+            offerContinue(summary.id, s)
             if (!gate.current(s)) return@launch
             sayCleared(s)
             val end = result.getOrElse { error ->
@@ -1001,6 +1005,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         creatingFolder = ask.copy(busy = true, error = null)
         model.familyScope.launch {
             val result = gate.run(s) { s.owner.families.createFolder(summary, name) } ?: return@launch
+            offerContinue(summary.id, s)
             if (!gate.current(s)) return@launch
             // What earlier kept calls the gate sent first came to, before this one's own words.
             sayCleared(s)
@@ -1165,6 +1170,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         inviting = ask.copy(busy = true, error = null)
         model.familyScope.launch {
             val result = gate.run(s) { s.owner.families.invite(summary, address, ask.manages) } ?: return@launch
+            offerContinue(summary.id, s)
             if (!gate.current(s) || inviting?.groupId != ask.groupId) return@launch
             result.onSuccess {
                 inviting = null
@@ -1261,6 +1267,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         sharingAsk = ask.copy(busy = true)
         model.familyScope.launch {
             val result = gate.run(s) { s.owner.families.setSharing(summary, ask.to) }
+            offerContinue(summary.id, s)
             if (result == null || !gate.current(s)) return@launch
             // Landed: shown by the member list itself before the setting is free again, whatever refresh is under way.
             if (result.getOrNull() == com.hushos.app.data.families.PolicyEnd.Landed) {

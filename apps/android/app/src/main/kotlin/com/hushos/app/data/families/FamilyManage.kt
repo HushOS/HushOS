@@ -30,6 +30,7 @@ import com.hushos.core.RosterCall
 import com.hushos.core.SignerHistory
 import com.hushos.core.base64urlDecode
 import com.hushos.core.outboxStep
+import com.hushos.core.shownName
 import org.json.JSONObject
 import java.io.File
 
@@ -866,6 +867,8 @@ internal fun OutboxCall.route(): ChainRoute = when (this) {
 /* The web's grants-due words: a member still lacks a folder's keys, and the call waits for them. */
 private const val GRANTS_DUE = "A folder isn’t ready for everyone yet. Try again in a moment."
 
+private const val KEYS_UNREAD = "HushOS couldn’t load everyone’s keys. Try again."
+
 private sealed interface Granted {
     data object Sent : Granted
     /* Not all posted: the call stays kept, with why. */
@@ -879,7 +882,7 @@ private sealed interface Granted {
  * owed grant or none: a row the answer doesn't name whole, or a member whose key route 6 doesn't serve, posts nothing.
  */
 /* Route 22's cap, as the core cuts a roster call's grants to it (MAX_GRANTS_PER_CALL). */
-private const val MAX_GRANTS_PER_CALL = 256
+internal const val MAX_GRANTS_PER_CALL = 256
 
 /* Whether a call's body carried as many grants as fit: owed more, it left the rest for route 22. */
 private fun fullOfGrants(body: String): Boolean =
@@ -897,8 +900,16 @@ internal fun FamilySync.fillDueGrants(summary: GroupSummary, read: List<GroupDet
         // `read`: route 3's grants as the caller just read them; otherwise read here.
         val owed = read ?: api.group(summary.id).due?.grants.orEmpty()
         if (owed.isEmpty()) return false
-        val missing = org.json.JSONArray(owed.map { JSONObject().put("workspaceId", it.workspaceId).put("userId", it.userId) })
-        return sendGrants(summary, JSONObject().put("missing", missing)) == Granted.Wiped
+        val kems = fetchIdentities(summary.id)
+        fun send(some: List<GroupDetail.Due.Owed>): Granted? = try {
+            val missing = org.json.JSONArray(some.map { JSONObject().put("workspaceId", it.workspaceId).put("userId", it.userId) })
+            sendGrants(summary, JSONObject().put("missing", missing), kems)
+        } catch (_: com.hushos.core.CoreException) { null }
+        // One of them can't be given theirs here (the list doesn't name their new keys yet): the others don't wait for it.
+        val all = send(owed)
+        if (all != null && all != Granted.Unsent(KEYS_UNREAD)) return all == Granted.Wiped
+        val people = owed.groupBy { it.userId.lowercase() }.values
+        return people.size > 1 && people.any { send(it) == Granted.Wiped }
     } catch (failed: Exception) {
         if (failed is com.hushos.app.data.drive.NotAuthenticated || failed is kotlinx.coroutines.CancellationException ||
             (failed is GroupsApiError && failed.isNotMember)) throw failed
@@ -906,17 +917,17 @@ internal fun FamilySync.fillDueGrants(summary: GroupSummary, read: List<GroupDet
     }
 }
 
-private fun FamilySync.sendGrants(summary: GroupSummary, data: JSONObject?): Granted {
+private fun FamilySync.sendGrants(summary: GroupSummary, data: JSONObject?, read: Map<String, MemberIdentity>? = null): Granted {
     val groupId = summary.id
     val missing = data?.optJSONArray("missing") ?: return Granted.Unsent(GRANTS_DUE)
     val rows = (0 until missing.length()).map { missing.optJSONObject(it) ?: return Granted.Unsent(GRANTS_DUE) }
     if (rows.isEmpty()) return Granted.Unsent(GRANTS_DUE)
-    val kems = fetchIdentities(groupId)
+    val kems = read ?: fetchIdentities(groupId)
     val owed = rows.map { row ->
         val user = row.optString("userId").lowercase()
         val workspace = row.optString("workspaceId")
         if (user.isEmpty() || workspace.isEmpty()) return Granted.Unsent(GRANTS_DUE)
-        val kem = kems[user]?.identity?.kemPublicKey ?: return Granted.Unsent("HushOS couldn’t load everyone’s keys. Try again.")
+        val kem = kems[user]?.identity?.kemPublicKey ?: return Granted.Unsent(KEYS_UNREAD)
         OwedGrant(workspace, user, kem)
     }
     repeat(2) { round ->
@@ -1144,6 +1155,8 @@ internal fun earlierWaiting(family: String) = "An earlier change is still being 
 
 /* The core's words for the refusal a role change answers differently (roster_calls.rs). */
 internal const val UNCHANGED = "That doesn’t change their roles."
+/* The core's refusal of a signature with keys the member list doesn't name (STALE_ENTRY), never said as it is. */
+internal const val STALE_ENTRY = "Your entry on the family’s member list is not your current keys. Fold in your new keys first."
 /* The same for members' new keys: the list names everyone's already. */
 private const val KEYS_UNCHANGED = "Everyone’s keys are up to date."
 
@@ -1151,8 +1164,8 @@ private const val KEYS_UNCHANGED = "Everyone’s keys are up to date."
 internal open class StageRefused(val words: String) : Exception(words)
 
 /* The same where someone's account changed and no signed link leads to their new keys: only a manager's Continue goes on. */
-private fun GroupDetail.changedWords(people: Set<String>) = accountChanged(people.singleOrNull()?.let { id ->
-    members.firstOrNull { it.userId.equals(id, ignoreCase = true) }?.name?.takeIf { it.isNotBlank() }?.let(::firstNameOf)
+internal fun GroupDetail.changedWords(people: Set<String>) = accountChanged(people.singleOrNull()?.let { id ->
+    members.firstOrNull { it.userId.equals(id, ignoreCase = true) }?.name?.let(::shownName)?.let(::firstNameOf)
 })
 
 internal class ContinueFirst(words: String) : StageRefused(words)
@@ -1237,7 +1250,7 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
             is RosterCall.Staged -> {
                 val waited = owing?.let { keepsWaiting(it, call.call) }.orEmpty()
                 if (waited.isNotEmpty()) {
-                    val asked = waited intersect accountsChanged(groupId)
+                    val asked = accountsChanged(groupId, owing!!, waited)
                     if (asked.isEmpty()) return Staged.Refused("Something went wrong. Try again in a moment.", retry = true)
                     return Staged.Refused(head.changedWords(asked), continueFirst = true)
                 }
@@ -1612,6 +1625,8 @@ fun FamilySync.invite(summary: GroupSummary, email: String, manages: Boolean) {
 private fun FamilySync.inviteInTurn(summary: GroupSummary, email: String, roles: List<GroupRole>, invitationId: String, expiresAt: ULong) {
     val groupId = summary.id
     var listed = false
+    // Another device may have replaced this account's keys while this phone was open.
+    vault.servedIdentityKeys()
     // Room for new keys listed anew where another change got ahead of them.
     repeat(5) {
         when (val state = syncRevised(summary).state) {
@@ -1624,8 +1639,8 @@ private fun FamilySync.inviteInTurn(summary: GroupSummary, email: String, roles:
         val answer = try {
             ledger.invitationSign(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, invitationId, email, roles, expiresAt)
         } catch (refused: CoreException) {
-            // It counts under the keys their entry names alone, so new ones go on the list before it.
-            if (listed) throw refused
+            // It counts under the keys their entry names alone, so new ones go on the list before it. Any other refusal is the answer.
+            if (listed || refused.message != STALE_ENTRY) throw refused
             val due = api.managersDue(groupId)
             if (userId.lowercase() !in newKeysDue(groupId, due)) throw refused
             listed = listNewKeys(summary, newKeysCalls(groupId, due, setOf(userId.lowercase()))) != ListingStop.AGAIN

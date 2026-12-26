@@ -632,6 +632,9 @@ describe('Invite someone with Let them manage the family (docs/groups-design.md 
 });
 
 describe('who the member list shows as Verified (3.8)', () => {
+    /* A digest as a list writes it, where a pin has it in hex. */
+    const listed = (hex: string) => Buffer.from(hex, 'hex').toString('base64url');
+
     test('only a verified pin of this person’s own, agreeing with this device, of the very keys their entry names', async () => {
         const f = await aliceFamily();
         await f.letBobIn();
@@ -699,8 +702,7 @@ describe('who the member list shows as Verified (3.8)', () => {
             const by = await pinOf({ ...people, served: { ...served, [key]: stranger[key] } });
             expect(await standing(by, links), key).toBe('not-verified');
         }
-        // An entry with any key but the ones the upgrade replaced, its digests as a list writes them.
-        const listed = (hex: string) => Buffer.from(hex, 'hex').toString('base64url');
+        // An entry with any key but the ones the upgrade replaced.
         for (const by of [
             { keyVersion: 0 },
             { encryptionPublicKey: stranger.encryptionPublicKey },
@@ -722,5 +724,55 @@ describe('who the member list shows as Verified (3.8)', () => {
             expect(await memberStanding(wrong, pin, agrees, async () => said)).toBe('not-verified');
             expect(await standing({}, [{ ...links[0]!, replaced: by }])).toBe('not-verified');
         }
+    });
+
+    test('a verified contact whose entry got their upgraded keys before this account looked them up stays verified', async () => {
+        const f = await aliceFamily();
+        await f.letBobIn();
+        const before = (await f.view()).members.find((member) => member.userId === BOB)!;
+        const { pinOf } = await import('@/lib/groups/worker-testkit');
+        const people = f.server.people[BOB];
+        const pin = { ...(await pinOf(people)), userId: BOB };
+        const { identity, link } = await people.upgrade();
+        const served = publicIdentityOf(identity) as typeof people.served;
+        const now = await pinOf({ ...people, served });
+        const entry = {
+            ...before,
+            keyVersion: link.newKeyVersion,
+            encryptionPublicKey: served.encryptionPublicKey,
+            mlDsaPublicKeyDigest: listed(now.mlDsaPublicKeyHash!),
+            kemPublicKeyDigest: listed(now.kemPublicKeyHash!),
+        };
+        const agrees = { verified: true, changed: false };
+        const links = [{ kind: 'upgrade' as const, ...link }];
+        const standing = (at: object, by: object = {}, with_: unknown[] = links) =>
+            memberStanding(
+                { ...entry, ...at },
+                { ...pin, ...by },
+                agrees,
+                async () => with_ as never,
+            );
+        expect(await standing({})).toBe('verified');
+        // Keys that replaced theirs are never followed so: no link, or one that isn't signed by them.
+        expect(await standing({}, {}, [])).toBe('not-verified');
+        const stranger = await account(BOB);
+        const { signature } = (await stranger.upgrade()).link;
+        expect(await standing({}, {}, [{ ...links[0]!, signature }])).toBe('not-verified');
+        expect(await standing({}, {}, [{ ...links[0]!, kind: 'succession' }])).toBe('not-verified');
+        // The link leads from every key that is pinned, to every key the entry names.
+        const other = await pinOf(stranger);
+        for (const key of ['encryptionPublicKey', 'mlDsaPublicKey'] as const) {
+            const old = { ...people.served, [key]: stranger.served[key] };
+            const by = await pinOf({ ...people, served: old });
+            expect(await standing({}, by), `pinned ${key}`).toBe('not-verified');
+        }
+        for (const by of [
+            { keyVersion: link.newKeyVersion + 1 },
+            { encryptionPublicKey: other.encryptionPublicKey },
+            { signingPublicKey: other.signingPublicKey },
+            { mlDsaPublicKeyDigest: listed(other.mlDsaPublicKeyHash!) },
+            { kemPublicKeyDigest: listed(other.kemPublicKeyHash!) },
+        ])
+            expect(await standing(by), Object.keys(by)[0]).toBe('not-verified');
     });
 });

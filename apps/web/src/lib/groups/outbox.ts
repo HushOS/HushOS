@@ -330,12 +330,17 @@ function send(ctx: GroupContext, entry: OutboxEntry): Promise<ChainHead | null> 
  * Grants owed on route 22, from the committed chain: a 409 grants-due's
  * `missing` (then the same bytes go again), or route 3's `due.grants`.
  */
-export async function fillGrants(ctx: GroupContext, groupId: string, data: unknown) {
+export async function fillGrants(
+    ctx: GroupContext,
+    groupId: string,
+    data: unknown,
+    read?: Awaited<ReturnType<typeof fetchIdentities>>,
+) {
     const missing = (data as { missing?: { workspaceId: string; userId: string }[] } | null)
         ?.missing;
     if (!Array.isArray(missing) || missing.length === 0)
         throw new Error('The server asked for grants without naming them.');
-    const identities = await fetchIdentities(ctx, groupId);
+    const identities = read ?? (await fetchIdentities(ctx, groupId));
     const owed = missing.map((at) => {
         const kemPublicKey = identities.get(at.userId)?.identity?.kemPublicKey;
         if (!kemPublicKey) throw new Error('HushOS couldn’t load everyone’s keys. Try again.');
@@ -955,6 +960,8 @@ async function stageLocked(
         listed?: boolean;
         /* How often another change got ahead of that list: it is made again, but not for ever. */
         overtaken?: number;
+        /* Whom that list found no signed link for. */
+        unlinked?: string[];
         due?: boolean;
     },
 ): Promise<StageOutcome> {
@@ -991,10 +998,19 @@ async function stageLocked(
                 : null;
         if (changed.some(({ userId }) => first === null || first.has(userId))) {
             const owed = owedKeys(detail);
-            const ahead = await listNewKeys(ctx, groupId, sync.view, identities, except, owed);
+            const unlinked: string[] = [];
+            const ahead = await listNewKeys(
+                ctx,
+                groupId,
+                sync.view,
+                identities,
+                except,
+                owed,
+                (ids) => unlinked.push(...ids),
+            );
             const overtaken = (options.overtaken ?? 0) + (ahead ? 1 : 0);
             const listed = !ahead || overtaken >= LISTINGS;
-            return stageLocked(ctx, groupId, change, { ...options, listed, overtaken });
+            return stageLocked(ctx, groupId, change, { ...options, listed, overtaken, unlinked });
         }
     }
     await openGroupKey(ctx, groupId, { seal: await sealRead, identities });
@@ -1020,8 +1036,14 @@ async function stageLocked(
         kems,
         ...(options.writers ? { writers: options.writers } : {}),
     });
-    if (staged.outboxId === null)
-        return { status: 'nothing', needsCheck: staged.needsCheck, view: sync.view };
+    if (staged.outboxId === null) {
+        const { needsCheck } = staged;
+        // Too many for one call (allNewKeys): none of them goes on the list before Continue.
+        const all =
+            op.kind === 'foldIn' && op.rotations && !op.continued?.length && !op.left?.length;
+        const blocked = all && needsCheck.length > 0 ? { blocked: true as const } : {};
+        return { status: 'nothing', needsCheck, view: sync.view, ...blocked };
+    }
     const owed = stillOwed(detail, staged.body, op);
     if (owed.size > 0) {
         const taken =
@@ -1035,6 +1057,7 @@ async function stageLocked(
             await ctx.rpc('groupDrop', { outboxId: staged.outboxId });
             if (op.kind !== 'foldIn') {
                 await noneBeingRemoved(ctx, groupId, blocked);
+                ctx.waitsForContinue?.(groupId, options.unlinked ?? []);
                 throw new ContinueFirst();
             }
             const { needsCheck } = staged;
@@ -1239,6 +1262,7 @@ async function listNewKeys(
     identities: Awaited<ReturnType<typeof fetchIdentities>>,
     except: ReadonlySet<string>,
     owed: ReadonlySet<string>,
+    found: (unlinked: readonly string[]) => void = () => {},
 ): Promise<boolean> {
     const left = new Set([...except, ...(await beingRemoved(ctx, groupId)).keys()]);
     const changed = await changedMembers(view, identities, left);
@@ -1255,15 +1279,18 @@ async function listNewKeys(
                         some.has(member.userId),
                     );
                     if (members.length === 0) return null;
+                    const all = await allNewKeys(ctx, groupId, now, served, members);
+                    if (all) members = all.members;
                     const keys = await takingKeys(ctx, groupId, members);
-                    return { kind: 'foldIn', members, ...keys };
+                    return { kind: 'foldIn', members, ...all, ...keys };
                 },
-                { due: true },
+                { due: true, ...(await writersFor(ctx, groupId, people.length)) },
             );
         } catch (error) {
             if (error instanceof RemovalFirst) return false;
             throw error;
         }
+        if (staged.status === 'nothing') found(staged.needsCheck);
         if (staged.status === 'nothing' && !staged.blocked) continue;
         // This account signs with the keys the list names, and they go on it only with those people's.
         if (staged.status === 'nothing' && some.has(ctx.userId)) {
@@ -1273,6 +1300,7 @@ async function listNewKeys(
                 groupId,
                 behind.filter(({ userId }) => owed.has(userId)),
             );
+            ctx.waitsForContinue?.(groupId, staged.needsCheck);
             throw new ContinueFirst();
         }
         if (staged.status !== 'sent') return false;
@@ -1363,6 +1391,34 @@ export function foldInCalls<T>(
     for (let at = beside; at < rest.length; at += FOLD_IN_PER_CALL)
         calls.push(rest.slice(at, at + FOLD_IN_PER_CALL));
     return calls.filter((call) => call.length > 0);
+}
+
+/*
+ * More new keys than a call has grants for (`members`, each owed every folder's present key): the list takes
+ * everyone's at once and gives every folder a new key, as Continue does. The grants of a new key that
+ * don't fit go after it, which a present one's can't. Null where they fit.
+ */
+export async function allNewKeys(
+    ctx: GroupContext,
+    groupId: string,
+    view: GroupView,
+    identities: Awaited<ReturnType<typeof fetchIdentities>>,
+    members: readonly FoldInMember[],
+) {
+    if (!ctx.rotations || !tooManyKeys(view, members.length)) return null;
+    const areas = Object.keys(view.areas).map((workspaceId) => ({ workspaceId, kinds: [] }));
+    return {
+        members: await changedMembers(view, identities, new Set()),
+        rotations: await ctx.rotations.read(groupId, areas),
+    };
+}
+/* Whether one call has too few grants for the present keys of every folder, to this many people. */
+export const tooManyKeys = (view: GroupView, people: number) =>
+    people * Object.keys(view.areas).length > MAX_GRANTS_PER_CALL;
+/* Whose records those folders' new keys carry, asked before the call: only where it may come to that. */
+export async function writersFor(ctx: GroupContext, groupId: string, people: number) {
+    if (!ctx.rotations || people <= FOLD_IN_PER_CALL) return {};
+    return { writers: await ctx.rotations.writers(groupId) };
 }
 
 export type FoldInMember = Extract<GroupStageOp, { kind: 'foldIn' }>['members'][number];

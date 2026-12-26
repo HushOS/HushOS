@@ -17,7 +17,7 @@ extension DriveStore {
         var answer: Answered<RoleEnd>?
         var failure: Error?
         do {
-            answer = try await familyAnswer(session) { try await $0.changeSharing(summary, to: policy) }
+            answer = try await familyChange(session, of: summary.id) { try await $0.changeSharing(summary, to: policy) }
         } catch {
             failure = error
         }

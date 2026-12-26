@@ -89,7 +89,40 @@ export async function memberStanding(
     if ((await pinTrust(pin)) !== 'verified') return 'not-verified';
     const [held, named] = await Promise.all([keyCommitment(pin), entryCommitment(entry)]);
     if (held !== null && held === named) return 'verified';
-    return (await beforeUpgrade(entry, held, await links())) ? 'verified' : 'not-verified';
+    const served = await links();
+    if (await beforeUpgrade(entry, held, served)) return 'verified';
+    return (await afterUpgrade(entry, pin, served)) ? 'verified' : 'not-verified';
+}
+
+/*
+ * Whether an entry names the keys a contact's own upgrade gave them, where the pin still holds the ones
+ * it replaced: a manager's device put the list right before this one looked them up. The link leads
+ * from the pinned keys to all of the entry's, and is signed with both.
+ */
+async function afterUpgrade(
+    entry: GroupView['members'][number],
+    pin: Pin,
+    links: MemberIdentity['links'],
+) {
+    for (const link of links) {
+        if (!('kind' in link) || link.kind !== 'upgrade') continue;
+        const { signingPublicKey, oldMlDsaPublicKey: mlDsaPublicKey } = link;
+        const newMlDsa = await servedKeyDigest(link.newMlDsaPublicKey);
+        const newKem = await servedKeyDigest(link.newKemPublicKey);
+        if (
+            signingPublicKey === pin.signingPublicKey &&
+            link.oldEncryptionPublicKey === pin.encryptionPublicKey &&
+            (await servedKeyDigest(mlDsaPublicKey)) === pin.mlDsaPublicKeyHash &&
+            link.newKeyVersion === entry.keyVersion &&
+            signingPublicKey === entry.signingPublicKey &&
+            link.newEncryptionPublicKey === entry.encryptionPublicKey &&
+            sameKeyDigest(newMlDsa, entry.mlDsaPublicKeyDigest) &&
+            sameKeyDigest(newKem, entry.kemPublicKeyDigest) &&
+            (await verifyUpgradeLink(entry.userId, link, { signingPublicKey, mlDsaPublicKey }))
+        )
+            return true;
+    }
+    return false;
 }
 
 /*

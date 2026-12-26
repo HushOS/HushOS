@@ -249,6 +249,8 @@ class FamilySync(
      * the member list had for them then (its key commitment), since another entry is another question.
      */
     internal val unlinkedKeys = ConcurrentHashMap<String, Map<String, String?>>()
+    /* How many folder keys one call may bring; a test needs fewer. */
+    internal var grantsPerCall = MAX_GRANTS_PER_CALL
     /* The versions of each family's list that name none of this account's keys, judged with those the server has now (accept). */
     private val wrongAsServed = ConcurrentHashMap<String, List<ULong>>()
 

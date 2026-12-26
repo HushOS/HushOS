@@ -2778,6 +2778,17 @@ impl Moved {
         continued: &[usize],
         left: &[usize],
     ) -> CoreResult<RosterCall> {
+        let named = if left.is_empty() && continued.is_empty() { vec![] } else { rotations() };
+        self.call_naming(ledger, history, continued, left, named)
+    }
+    fn call_naming(
+        &self,
+        ledger: &AreaLedger,
+        history: Vec<IdentityEnvelope>,
+        continued: &[usize],
+        left: &[usize],
+        named: Vec<AreaRotation>,
+    ) -> CoreResult<RosterCall> {
         let ids = |who: &[usize]| who.iter().map(|at| self.f.p[at - 1].user_id.clone()).collect();
         ledger.new_keys_body(
             self.me(),
@@ -2788,7 +2799,7 @@ impl Moved {
             self.members.clone(),
             ids(continued),
             ids(left),
-            if left.is_empty() && continued.is_empty() { vec![] } else { rotations() },
+            named,
             ACCOUNT_KEY,
             HashMap::new(),
         )
@@ -3066,9 +3077,35 @@ fn grants_no_one_could_name_again_are_never_cut_to_fit() {
     let mut m = moved(family_of(130, false), &everyone, &[]);
     let ledger = m.ledger();
     assert_eq!(message(m.call(&ledger, vec![], &[])), TOO_MANY_AT_ONCE);
-    m.members.truncate(129);
-    let body = body_of(&staged(m.call(&ledger, vec![], &[])).unwrap());
+    // Named the folders, it gives each a new key, whose other grants are named again once it lands.
+    let call = |m: &Moved| m.call_naming(&ledger, vec![], &[], &[], rotations());
+    let body = body_of(&staged(call(&m)).unwrap());
+    assert_eq!(body["rotations"].as_array().unwrap().len(), 2);
     assert_eq!(body["grants"].as_array().unwrap().len(), 256);
+    for who in 1..130 {
+        assert!(entry_names(m.after(&body).roster.entry(&m.now.p[who].user_id), &m.now.p[who].served_keys()));
+        if who > 3 {
+            break;
+        }
+    }
+    // One that fits keeps the folders' keys, whatever was named.
+    m.members.truncate(129);
+    for body in [m.call(&ledger, vec![], &[]), call(&m)] {
+        let body = body_of(&staged(body).unwrap());
+        assert_eq!(body["grants"].as_array().unwrap().len(), 256);
+        assert!(body.get("rotations").is_none());
+    }
+}
+
+#[test]
+fn new_folder_keys_for_too_many_wait_for_whoever_no_link_leads_to() {
+    let everyone: Vec<usize> = (2..=131).collect();
+    let m = moved(family_of(131, false), &everyone, &[131]);
+    let ledger = m.ledger();
+    assert_eq!(
+        m.call_naming(&ledger, vec![], &[], &[], rotations()).unwrap(),
+        RosterCall::NeedsCheck { user_ids: vec![m.f.p[130].user_id.clone()] }
+    );
 }
 
 /* What a removal's own list takes beside the removal ---------------------- */

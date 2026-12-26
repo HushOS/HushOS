@@ -958,6 +958,7 @@ impl AreaLedger {
         // reaches is answered. Whoever goes (`gone`) gets no keys, so theirs are never judged.
         // `continued`: whom Continue lets back in though no link does; every family folder rotates then.
         let mut let_back_in = false;
+        let mut all_new = false;
         let mut take_keys = |members: &mut Vec<RosterMember>,
                              served: Vec<MemberKeys>,
                              gone: &[String],
@@ -1017,8 +1018,13 @@ impl AreaLedger {
                 earlier = history;
                 let unknown = take_keys(&mut members, served, &left, &continued)?;
                 // Marking someone left, and letting someone back in, give every member each folder's
-                // new key: one whose keys no link reaches is let back in too, or nothing is signed.
-                let rotates = let_back_in || !left.is_empty();
+                // new key: one whose keys no link reaches is let back in too, or nothing is signed. So does
+                // a list with more keys to hand out than a call holds, where the caller named the folders:
+                // the grants of a new key that don't fit are named by route 3, those of a present one never.
+                let folders = crate::groups::groups::live_areas(&chain).len();
+                let too_many = folded.len() * folders > MAX_GRANTS_PER_CALL && !named.is_empty();
+                all_new = let_back_in || too_many;
+                let rotates = all_new || !left.is_empty();
                 if !unknown.is_empty() && (rotates || folded.is_empty()) {
                     return Ok(RosterCall::NeedsCheck { user_ids: unknown });
                 }
@@ -1155,11 +1161,11 @@ impl AreaLedger {
                 (ChainRoute::Member { user_id }, None)
             }
         };
-        // A family's removal, and letting someone back in, rotate every live folder; a key replacement the one it
+        // A family's removal, letting someone back in, and too many new keys at once rotate every live folder; a key replacement the one it
         // names; the rotations must be exactly those, before any key is made (the worker's check).
         let to_rotate = match &rotate_one {
             Some(workspace_id) => vec![workspace_id.clone()],
-            None if let_back_in => crate::groups::groups::live_areas(&chain),
+            None if all_new => crate::groups::groups::live_areas(&chain),
             None => crate::groups::groups::areas_to_rotate(Arc::clone(&chain), members.clone()),
         };
         check_rotations(&chain, &to_rotate, &rotations)?;

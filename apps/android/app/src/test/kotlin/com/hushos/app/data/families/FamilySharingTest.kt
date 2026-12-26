@@ -620,6 +620,21 @@ class FamilySharingTest {
     }
 
     /*
+     * This account's present keys can't be read: the server is asked for no key change, which nobody could walk then. Fails if
+     * one is begun and left running, which holds up every other in the folder.
+     */
+    @Test
+    fun noKeyChangeIsBegunWithoutThisAccountsKeys() {
+        val (phone, _, _) = sharing()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments == listOf("auth", "identity")) 503 to JSONObject().put("message", "Try again.") else served?.invoke(method, segments, query, body)
+        }
+        assertTrue(runCatching { phone.vault.rekeyFamilyItem(family.workspaceId, family.fileId) }.isFailure)
+        assertFalse(server.running(family.fileId))
+    }
+
+    /*
      * An item's key change cut short after it started (the app stopped mid-walk) holds the family folder: every later one
      * is refused until it ends. The phone that started it, and a manager's, walk it to its end from what route 25 names
      * (its node and target), and the due items go on after it. Fails if a started item run is left running.

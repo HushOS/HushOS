@@ -72,8 +72,11 @@ fun FamilySync.memberStandings(view: FamilyView): Map<String, MemberStanding> {
             emptyMap()
         }
     }
-    fun beforeUpgrade(id: String, commitment: String) =
-        served[id]?.let { ledger.entryBeforeUpgrade(view.groupId, view.rosterDigest, id, commitment, it.links) } == true
+    // Whichever of the two has the new keys of their own upgrade already.
+    fun linked(id: String, pin: ContactPin, commitment: String) = served[id]?.let {
+        ledger.entryBeforeUpgrade(view.groupId, view.rosterDigest, id, commitment, it.links, it.upgradedFrom) ||
+            ledger.entryAfterUpgrade(view.groupId, view.rosterDigest, id, pin.keys, it.links)
+    } == true
     return view.members.filter { !it.userId.equals(userId, ignoreCase = true) }.associate { member ->
         val id = member.userId.lowercase()
         val (pin, standing) = standings[id] ?: return@associate id to MemberStanding.NOT_VERIFIED
@@ -81,7 +84,7 @@ fun FamilySync.memberStandings(view: FamilyView): Map<String, MemberStanding> {
         id to when {
             standing.changed -> MemberStanding.CHANGED
             standing.verified && pin.trustedVia == null && pin.verified && held != null &&
-                (held == member.commitment || beforeUpgrade(id, held)) -> MemberStanding.VERIFIED
+                (held == member.commitment || linked(id, pin, held)) -> MemberStanding.VERIFIED
             else -> MemberStanding.NOT_VERIFIED
         }
     }

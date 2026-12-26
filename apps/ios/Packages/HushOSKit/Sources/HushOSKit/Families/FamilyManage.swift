@@ -94,6 +94,8 @@ public enum ManageWords {
     /* The core's and the web's words (roster_calls.rs). */
     /* NO_ACCOUNT: the ledger hasn't had the account opened in it (no family sync since this process started). */
     static let unlockFirst = "Unlock your account first."
+    /* The core's refusal of a signature with keys the member list doesn't name (STALE_ENTRY), never said as it is. */
+    static let staleEntry = "Your entry on the family’s member list is not your current keys. Fold in your new keys first."
     static let unchanged = "That doesn’t change their roles."
     /* The same for members' new keys: the list names everyone's already. */
     static let keysUnchanged = "Everyone’s keys are up to date."
@@ -303,17 +305,17 @@ extension FamilySync {
             do {
                 answer = try ledger.invitationSign(me: try await vault.ownIdentities(), identity: try await vault.currentIdentityEnvelope(),
                                                    groupId: groupId, invitationId: invitationId, email: email, roles: roles, expiresAt: expiresAt)
-            } catch let error as CoreError where !synced && FamilyWords.message(of: error) == ManageWords.unlockFirst {
-                // A cold start: no family sync has opened the account in the ledger yet. Synced first, as for no member list.
+            } catch is CoreError where !synced {
+                // A cold start (no family sync has opened the account in the ledger yet), or refused over the list this phone
+                // last saw: synced first, as for no member list. What is refused over the newest one is the answer, but for keys
+                // it doesn't name.
                 answer = .syncFirst
-            } catch let error as CoreError where !listed {
-                // It counts under the keys their entry names alone, so new ones go on the list before it. Where they are
-                // on it already, another device put them there since this phone's last look.
+            } catch let error as CoreError where !listed && FamilyWords.message(of: error) == ManageWords.staleEntry {
+                // It counts under the keys their entry names alone, so new ones go on the list before it.
                 let due = try await api.managersDue(groupId)
-                if newKeysDue(groupId, due).contains(userId.lowercased()) {
-                    listed = try await listNewKeys(summary, newKeysCalls(groupId, due, only: [userId.lowercased()])) != .again
-                    synced = false
-                } else if synced { throw error }
+                guard newKeysDue(groupId, due).contains(userId.lowercased()) else { throw error }
+                listed = try await listNewKeys(summary, newKeysCalls(groupId, due, only: [userId.lowercased()])) != .again
+                synced = false
                 let asked = heldUpBy(groupId, due)
                 if !asked.isEmpty { throw FamilyFailure(message: try await changedWords(groupId, asked)) }
                 answer = .syncFirst
@@ -731,10 +733,21 @@ extension FamilySync {
         do {
             let owed = try await api.group(groupId).due?.grants ?? []
             if owed.isEmpty { return nil }
-            let missing = owed.map { ["workspaceId": $0.workspaceId, "userId": $0.userId] }
-            let data = try JSONSerialization.data(withJSONObject: ["missing": missing])
-            let end = try await sendGrants(groupId, CallAnswer(status: 409, code: "grants-due", data: data))
-            return end == .wiped ? .wiped : nil
+            let identities = try await fetchIdentities(groupId)
+            func send(_ some: [[String: String]]) async throws -> CallEnd? {
+                let data = try JSONSerialization.data(withJSONObject: ["missing": some])
+                do {
+                    return try await sendGrants(groupId, CallAnswer(status: 409, code: "grants-due", data: data), identities)
+                } catch is CoreError { return .pending(ManageWords.keysUnread) }
+            }
+            let missing = owed.map { ["workspaceId": $0.workspaceId, "userId": $0.userId.lowercased()] }
+            let all = try await send(missing)
+            guard all == .pending(ManageWords.keysUnread) else { return all == .wiped ? .wiped : nil }
+            // One of them can't be given theirs here (the list doesn't name their new keys yet): the others don't wait for it.
+            let people = Dictionary(grouping: missing) { $0["userId"] ?? "" }
+            guard people.count > 1 else { return nil }
+            for (_, theirs) in people.sorted(by: { $0.key < $1.key }) where try await send(theirs) == .wiped { return .wiped }
+            return nil
         } catch {
             if error is CancellationError { throw error }
             if case DriveAPIError.notAuthenticated = error { throw error }
@@ -747,9 +760,9 @@ extension FamilySync {
         }
     }
 
-    private func sendGrants(_ groupId: String, _ answer: CallAnswer) async throws -> CallEnd? {
+    private func sendGrants(_ groupId: String, _ answer: CallAnswer, _ read: [String: MemberIdentity]? = nil) async throws -> CallEnd? {
         guard let rows = answer.detail["missing"] as? [[String: Any]], !rows.isEmpty else { return .pending(ManageWords.grantsDue) }
-        let identities = try await fetchIdentities(groupId)
+        let identities = if let read { read } else { try await fetchIdentities(groupId) }
         var owed: [OwedGrant] = []
         for row in rows {
             guard let workspaceId = row["workspaceId"] as? String, let user = row["userId"] as? String,
@@ -1068,9 +1081,9 @@ extension FamilySync {
             case .staged(let call):
                 if let owing {
                     let waited = Self.keepsWaiting(owing, call)
-                    let asked = waited.intersection(accountsChanged(groupId))
+                    let asked = waited.isEmpty ? [] : accountsChanged(groupId, owing, of: waited)
                     if !asked.isEmpty {
-                        let words = try await changedWords(groupId, asked.sorted())
+                        let words = try await changedWords(groupId, asked)
                         refusals[groupId] = .continueFirst
                         return .refused(words)
                     }

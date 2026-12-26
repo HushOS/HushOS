@@ -120,6 +120,26 @@ extension OnFakeDrive {
             #expect(sends.all.count == 4 && looks.all.count == race.looks)
         }
 
+        /*
+         * The refusal is what a share came to, whatever becomes of the questions after it. Fails if one that got no answer
+         * takes its place, which reads as a share that may have been made, and keeps what it went to.
+         */
+        @Test(arguments: [true, false]) func aQuestionWithoutAnAnswerLeavesTheRefusal(_ listing: Bool) async throws {
+            let server = try FakeDrive()
+            let (vault, shown, _, _) = try await sheet(server)
+            await #expect {
+                try await vault.asShown(shown, unexplained: { throw DriveAPIError.server(503, "No.") }) { _ in
+                    if listing { server.locked { server.failListings = true } }
+                    throw DriveAPIError.stale("This item changed.")
+                }
+            } throws: { if case DriveAPIError.stale = $0 { true } else { false } }
+            // The end of the session stays that.
+            server.locked { server.failListings = false }
+            await #expect {
+                try await vault.asShown(shown, unexplained: { throw DriveAPIError.notAuthenticated() }) { _ in throw DriveAPIError.stale("This item changed.") }
+            } throws: { if case DriveAPIError.notAuthenticated = $0 { true } else { false } }
+        }
+
         /* Re-keyed on another device, its name and contents as shown: sealed under the key it has now. */
         @Test func anItemOnlyReKeyedSinceGoesUnderItsNewKey() async throws {
             let server = try FakeDrive()

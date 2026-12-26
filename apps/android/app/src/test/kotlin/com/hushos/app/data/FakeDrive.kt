@@ -122,7 +122,8 @@ class FakeDrive : AutoCloseable {
         memberLinks.getOrPut(from.id.lowercase()) { JSONArray() }.put(JSONObject().put("kind", "upgrade").put("oldKeyVersion", link.oldKeyVersion.toLong())
             .put("newKeyVersion", link.newKeyVersion.toLong()).put("signingPublicKey", link.signingPublicKey).put("oldEncryptionPublicKey", link.oldEncryptionPublicKey)
             .put("oldMlDsaPublicKey", link.oldMlDsaPublicKey).put("newEncryptionPublicKey", link.newEncryptionPublicKey)
-            .put("newMlDsaPublicKey", link.newMlDsaPublicKey).put("newKemPublicKey", link.newKemPublicKey).put("signature", link.signature))
+            .put("newMlDsaPublicKey", link.newMlDsaPublicKey).put("newKemPublicKey", link.newKemPublicKey).put("signature", link.signature)
+            .put("replaced", JSONObject().put("kemPublicKey", from.keys.kemPublicKey).put("keysSignature", from.envelope.keysSignature)))
         return Person(from.id, next.identity, com.hushos.core.identityOpenV3(from.id, root, next.identity))
     }
 

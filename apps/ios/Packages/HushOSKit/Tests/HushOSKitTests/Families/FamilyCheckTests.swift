@@ -393,6 +393,49 @@ extension OnFakeDrive {
         }
 
         /*
+         * Nothing says which ML-KEM key Grace had: the list may name anybody's. Fails if she reads Verified all the same.
+         */
+        @Test func aMembersEntryIsUncheckedWhereOneOfItsKeysIsNotSaidToBeTheirs() async throws {
+            let (m, phone, id) = try await Self.checkedGrace()
+            defer { m.phone.done(); phone.done() }
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail, upgrading: true)
+            _ = try await phone.vault.addContact(email: FamilyManageTests.graceEmail)
+            #expect(try await Self.standing(m, phone, id) == .verified)
+            m.server.lock.withLock { m.server.manage.links[id]?[0]["replaced"] = nil }
+            #expect(try await Self.standing(m, phone, id) == .notVerified)
+        }
+
+        /*
+         * Another manager's phone put Grace's upgraded keys on the list before this one looked her up: she stays Verified by
+         * her signed link. Fails if she reads Not verified until this phone has, or without the link, or with keys that
+         * replaced hers in any other way.
+         */
+        @Test(arguments: [true, false]) func aMemberListedWithTheirNewKeysFirstIsVerifiedByTheirUpgradeAlone(_ upgrading: Bool) async throws {
+            let (m, phone, id) = try await Self.checkedGrace()
+            defer { m.phone.done(); phone.done() }
+            let now = try m.server.replaceKeys(of: FamilyManageTests.graceEmail, upgrading: upgrading)
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.listNewKeys(m.summary, [.init(people: [id])]) } == nil)
+            #expect(try await Self.standing(m, phone, id) == (upgrading ? .verified : .notVerified))
+            #expect(try m.server.creatorChain().roster().members.first { $0.userId.lowercased() == id }?.keyVersion == now.keys.keyVersion)
+            m.server.lock.withLock { m.server.manage.links = [:] }
+            #expect(try await Self.standing(m, phone, id) == .notVerified)
+        }
+
+        /* A phone whose account compared Grace's words, in a family this one manages. */
+        private static func checkedGrace() async throws -> (FamilyManageTests.Managed, FamilyFixture.Phone, String) {
+            let m = try await FamilyManageTests.managed()
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            let chain = m.server.lock.withLock { m.server.chain }
+            try m.server.storeSettings(pin: try m.family.pin(through: chain), contacts: [try pinned(m.grace.userId, m.grace.keys, name: "Grace")])
+            return (m, try await m.family.phone(m.server), m.grace.userId.lowercased())
+        }
+
+        private static func standing(_ m: FamilyManageTests.Managed, _ phone: FamilyFixture.Phone, _ id: String) async throws -> MemberStanding? {
+            guard case .accepted(let view) = await phone.sync.sync(m.summary) else { throw FamilyFailure(message: "not accepted") }
+            return try await phone.sync.memberStandings(view)[id]
+        }
+
+        /*
          * A verified pin that agrees with this phone's guard but holds other keys than the member's
          * entry: the member is not Verified, decided from the one guarded read (the standing and the
          * keys compared with the entry are the same pin's). Fails if the label skips the comparison

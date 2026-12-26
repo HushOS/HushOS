@@ -6,9 +6,11 @@
 //! (`packages/crypto/src/groups/session-groups.ts`).
 
 use super::*;
-use crate::account::identity::SuccessionSigner;
+use crate::account::identity::{PublicIdentity, SuccessionSigner};
 use crate::account::identity_v3::upgrade_verify;
+use crate::primitives::identity_signatures::verify_served_identity;
 use crate::primitives::sizes::{ML_DSA_87, ML_KEM_1024};
+use crate::trust::contact_follow::UpgradedFrom;
 use crate::trust::contacts::{key_commitment, key_digest, PinKeys};
 
 /*
@@ -73,7 +75,8 @@ impl AreaLedger {
     /// list right yet, and the member is as checked as the pin is. One of
     /// `links` (theirs, as route 6 serves them) leads from the entry's keys to
     /// the pinned ones and is signed with both. It names no ML-KEM key it
-    /// replaced, and nothing is said of the entry's. Only of the member list
+    /// replaced: `replaced` has that one, theirs by the statement those keys
+    /// were published with. Only of the member list
     /// `roster_digest`, the one the screen shows: false once another is held.
     pub fn entry_before_upgrade(
         &self,
@@ -82,6 +85,7 @@ impl AreaLedger {
         user_id: String,
         pinned: String,
         links: Vec<IdentityLink>,
+        replaced: Option<UpgradedFrom>,
     ) -> bool {
         let user_id = user_id.to_lowercase();
         let Some(chain) = self.call_state(&group_id).chain else { return false };
@@ -89,6 +93,7 @@ impl AreaLedger {
             return false;
         }
         let Some(entry) = chain.roster.entry(&user_id) else { return false };
+        let Some(replaced) = replaced else { return false };
         let hash = |key: &str| decode("mlDsaPublicKey", key, None).ok().map(key_digest);
         links.into_iter().any(|link| {
             let IdentityLink::Upgrade(link) = link else { return false };
@@ -105,7 +110,63 @@ impl AreaLedger {
                 && link.old_encryption_public_key == entry.encryption_public_key
                 && link.signing_public_key == entry.signing_public_key
                 && same_key_digest(old_ml_dsa, entry.ml_dsa_public_key_digest.clone())
+                && same_key_digest(hash(&replaced.kem_public_key), entry.kem_public_key_digest.clone())
+                && verify_served_identity(
+                    &user_id,
+                    &PublicIdentity {
+                        key_version: link.old_key_version,
+                        encryption_public_key: link.old_encryption_public_key.clone(),
+                        signing_public_key: link.signing_public_key.clone(),
+                        ml_dsa_public_key: link.old_ml_dsa_public_key.clone(),
+                        kem_public_key: replaced.kem_public_key.clone(),
+                        keys_signature: replaced.keys_signature.clone(),
+                    },
+                )
                 && upgraded.as_ref() == Some(&pinned)
+                && upgrade_verify(
+                    user_id.clone(),
+                    link.clone(),
+                    SuccessionSigner {
+                        signing_public_key: link.signing_public_key.clone(),
+                        ml_dsa_public_key: link.old_ml_dsa_public_key,
+                    },
+                )
+        })
+    }
+
+    /// Whether a member's entry already names the keys their own upgrade gave
+    /// them, where `pin` (the one the screen judges) still holds those it
+    /// replaced: a manager's device put the list right before this one looked
+    /// the member up, who is as checked as the pin is. One of `links` leads
+    /// from the pinned keys to the entry's and is signed with both; keys
+    /// replaced in any other way never count. Only of the member list
+    /// `roster_digest`, as [`AreaLedger::entry_before_upgrade`].
+    pub fn entry_after_upgrade(
+        &self,
+        group_id: String,
+        roster_digest: String,
+        user_id: String,
+        pin: PinKeys,
+        links: Vec<IdentityLink>,
+    ) -> bool {
+        let user_id = user_id.to_lowercase();
+        let Some(chain) = self.call_state(&group_id).chain else { return false };
+        if chain.roster_digest != roster_digest {
+            return false;
+        }
+        let Some(entry) = chain.roster.entry(&user_id) else { return false };
+        let hash = |key: &str| decode("mlDsaPublicKey", key, None).ok().map(key_digest);
+        links.into_iter().any(|link| {
+            let IdentityLink::Upgrade(link) = link else { return false };
+            link.signing_public_key == pin.signing_public_key
+                && link.old_encryption_public_key == pin.encryption_public_key
+                && pin.ml_dsa_public_key_hash.is_some()
+                && hash(&link.old_ml_dsa_public_key) == pin.ml_dsa_public_key_hash
+                && link.new_key_version == entry.key_version
+                && link.signing_public_key == entry.signing_public_key
+                && link.new_encryption_public_key == entry.encryption_public_key
+                && same_key_digest(hash(&link.new_ml_dsa_public_key), entry.ml_dsa_public_key_digest.clone())
+                && same_key_digest(hash(&link.new_kem_public_key), entry.kem_public_key_digest.clone())
                 && upgrade_verify(
                     user_id.clone(),
                     link.clone(),

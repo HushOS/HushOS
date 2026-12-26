@@ -183,6 +183,26 @@ pub fn served_identity_verify(
     identity_version.unwrap_or(1) >= 2 && verify_served_identity(&user_id, &identity)
 }
 
+/// What an upgrade's link doesn't name of the identity it replaced: its
+/// ML-KEM key, and the statement those keys were published with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct UpgradedFrom {
+    pub kem_public_key: String,
+    pub keys_signature: String,
+}
+
+/// The same reply's word of what their upgrade replaced (`replaced`, beside
+/// that link), which [`crate::AreaLedger::entry_before_upgrade`] checks. None
+/// where nothing says so.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn upgraded_from_read(json: String) -> Option<UpgradedFrom> {
+    let read: Vec<Value> = serde_json::from_str(&json).ok()?;
+    let link = read.iter().find(|link| link.get("kind").and_then(Value::as_str) == Some("upgrade"))?;
+    let text = |name: &str| link.get("replaced")?.get(name)?.as_str().map(str::to_string);
+    Some(UpgradedFrom { kem_public_key: text("kemPublicKey")?, keys_signature: text("keysSignature")? })
+}
+
 /// The links in a reply of the server's, a JSON array, read once for every
 /// app. One without a `kind` is the succession it has always been. A kind this
 /// core doesn't know, or a link with a field missing, refuses them all: a

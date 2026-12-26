@@ -740,6 +740,24 @@ class FamilyManageModelTest {
     }
 
     /*
+     * An invitation is the first to find that Grace's account changed: the page offers Continue with its refusal. Fails if it
+     * says to press what isn't there until the next check.
+     */
+    @Test
+    fun continueIsOfferedWithTheRefusalThatFoundIt() {
+        family.samLetsIn(server.grace)
+        settled { model.refreshPage(family.groupId) }
+        family.graceStartsOver()
+        family.asksGrants = true
+        family.dueGrants = listOf(family.workspaceId to server.grace.id.lowercase())
+        assertEquals(null, model.accountsChanged[family.groupId])
+        model.askSharing(family.groupId, com.hushos.core.SharingPolicy.EVERYONE)
+        model.confirmSharing()
+        settled()
+        assertEquals(setOf(server.grace.id.lowercase()), model.accountsChanged[family.groupId])
+    }
+
+    /*
      * The account changes while the family is read again after Continue landed: the next session gets no notice of it, and
      * its Continue isn't held. Fails if somebody's name from the old account shows in the new one.
      */
