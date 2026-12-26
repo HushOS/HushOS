@@ -90,7 +90,7 @@ public struct BackupSeen: Codable, Equatable, Sendable {
     func nothingNew(since was: BackupSeen) -> Bool { waiting == 0 && others == was.others }
     private var others: BackupSeen {
         var its = self
-        (its.inHushOS, its.unsound, its.size, its.last, its.end, its.whole) = (0, 0, 0, nil, nil, true)
+        (its.inHushOS, its.size, its.last, its.end, its.whole) = (0, 0, nil, nil, true)
         return its
     }
 
@@ -203,7 +203,7 @@ final class BackupWatch: Sendable {
         var seen = BackupSeen()
         /* Every file of them. */
         var files: Set<PhotoRef> = []
-        /* Of what HushOS lost, those the library has under the mark they were read at last. */
+        /* Of what HushOS lost, those the library has under the mark they were read at last. Not one a look of this run found another answer for: it may have been edited just now. */
         var same: Set<PhotoRef> = []
         var unlooked = 0
         var listed = false
@@ -257,14 +257,14 @@ final class BackupWatch: Sendable {
         now.withLock { now in
             for (photo, stands) in some {
                 if stands == nil { now.files = now.files.filter { $0.id != photo.id } }
+                if stands != now.all[photo]?.stands { now.same = now.same.filter { $0.id != photo.id } }
                 now.put(photo, stands.map { Its(stands: $0, size: now.all[photo]?.size ?? 0, looked: true, video: now.all[photo]?.video == true) })
             }
             keep(&now, nil)
         }
     }
-    func ended(_ ends: BackupEnds, same: Set<PhotoRef>) {
+    func ended(_ ends: BackupEnds) {
         now.withLock { now in
-            now.same = same
             // A screen's numbers alone: what the disk refuses is said anew by the next step.
             if let end = BackupHalt(ends) { keep(&now, end) } else { try? list.keepSeen(nil, at: place, of: source) }
         }

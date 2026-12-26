@@ -71,6 +71,8 @@ final class Mirror: AccountDatabase {
         // Sealed documents the app needs before it can ask the server: the workspace view, the tags registry.
         exec("CREATE TABLE IF NOT EXISTS documents (key TEXT PRIMARY KEY, json BLOB NOT NULL)")
         makePhotos()
+        // Where it was made without: no such question belongs to a library, and none was ever shown. Where the column is, this fails at once.
+        exec("ALTER TABLE photos_asked ADD COLUMN source TEXT NOT NULL DEFAULT ''")
     }
 
     // MARK: Photos backup (PhotoList)

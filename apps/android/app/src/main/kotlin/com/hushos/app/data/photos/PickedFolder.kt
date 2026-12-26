@@ -110,8 +110,10 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
     /* Its size and date, or null where the folder gives only one of them, or can't say now: then it is read. */
     override fun mark(photo: PhotoRef): String? {
         val row = try { path(photo)?.let(::row) } catch (error: PhotosClosed) { throw error } catch (_: IOException) { null }
-        return row?.takeUnless { it.partial }?.let { its -> its.size?.let { size -> its.modified?.let { "$size $it" } } }
+        return row?.takeUnless { it.partial }?.let { mark(it.size, it.modified) }
     }
+    override fun markOf(listed: PickedPhoto) = mark(listed.size, listed.modified)
+    private fun mark(size: Long?, modified: Long?) = size?.let { modified?.let { "$size $modified" } }
 
     override fun open(photo: PhotoRef): InputStream {
         val id = path(photo) ?: throw NoSuchPhoto()

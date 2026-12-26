@@ -1171,20 +1171,20 @@ extension OnFakeDrive {
         one.listed(all, same: same)
         one.told([PhotoRef(id: "1"): .inHushOS])
         #expect(try seen().says() == .going(done: 3, photos: 3), "two nobody looked at")
-        one.ended(.through, same: same)
+        one.ended(.through)
         let done = try seen().says()
         #expect(done == .done(photos: 3, last: nil))
         for end in [.held(.offline), .stopped(.later)] as [BackupEnds] {
-            watch().ended(end, same: same)
+            watch().ended(end)
             #expect(try seen().says() == done, "before anything was listed")
             one = watch()
             one.listed(all, same: same)
             #expect(try seen().says() == done)
             one.told([PhotoRef(id: "1"): .inHushOS])
-            one.ended(end, same: same)
+            one.ended(end)
             #expect(try seen().says() == done)
         }
-        watch().ended(.stopped(.trash), same: same)
+        watch().ended(.stopped(.trash))
         #expect(try seen().says() == .stuck(.trash) && seen().photos == 3)
         // What the phone knows of the others counts before they are looked at, a Live Photo as one.
         try sent("1", hidden: true)
@@ -1203,7 +1203,7 @@ extension OnFakeDrive {
         one.listed([photo("3", live: true)], same: same)
         let kept = try seen()
         #expect(list.mirror.exec("ALTER TABLE photos_sent RENAME COLUMN lost TO away"))
-        one.ended(.through, same: same)
+        one.ended(.through)
         #expect(list.mirror.exec("ALTER TABLE photos_sent RENAME COLUMN away TO lost"))
         #expect(try seen() == kept)
         // One that is gone from the phone by the time it is read isn't said to be on it, nor is what an edit took the place of,
@@ -1213,8 +1213,18 @@ extension OnFakeDrive {
             one.listed([photo("2"), photo("3", live: true)], same: same)
             #expect(try seen().lostThere == 1 && seen().unreadable == 1)
             one.told([PhotoRef(id: "2"): edited ? .tooLarge : nil, PhotoRef(id: "3"): edited ? .mayBeThere : nil])
-            one.ended(.through, same: edited ? [PhotoRef(id: "3")] : same)
             #expect(try seen().lostThere == 0 && seen().unreadable == 0)
+        }
+        // Nor where only one half of it is the same.
+        watch().listed([photo("2"), photo("3", live: true)], same: [PhotoRef(id: "2"), PhotoRef(id: "3")])
+        #expect(try seen().lostThere == 0 && seen().unreadable == 1)
+        // Nobody can say whether it is still here, and it isn't called backed up either.
+        for (lost, unsound) in [(nil, 0), (.lostThere, 1)] as [(PhotoLoss?, Int)] {
+            try sent("2", lost: lost)
+            one = watch()
+            one.listed([photo("2")], same: [])
+            one.ended(lost == nil ? .through : .held(.offline))
+            #expect(try seen().unsound == unsound && seen().lostThere == 0)
         }
         // What they are is known by the words for it: a Live Photo is a photo.
         let clips = ["7", "8"].map { PickedPhoto(photo: PhotoRef(id: $0), name: "\($0).mov", mime: "video/quicktime", size: 5, modified: nil) }

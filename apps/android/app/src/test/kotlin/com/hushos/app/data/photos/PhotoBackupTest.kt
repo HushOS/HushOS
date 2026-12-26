@@ -134,7 +134,7 @@ class PhotoBackupTest {
         fun says() = list.found(target, listOf("src"))!!.says()
         val marks = HashMap<String, String>()
         list.follow("")
-        fun watch() = BackupWatch(list, target, "src", { marks[it.id] ?: "1" })
+        fun watch() = BackupWatch(list, target, "src", { marks[it.photo.id] ?: "1" })
         fun photo(id: String) = PickedPhoto(PhotoRef(id), "$id.jpg", "image/jpeg", 10, 1)
         fun sent(id: String, hidden: Boolean = false, lost: PhotoLoss? = null) =
             list.change(target, PhotoRef(id), "") { ListedPhoto(PhotoSent("1", "print $id", false, hidden, lost, emptyList()), Copy(id, "v"), 0, false) }
@@ -164,13 +164,26 @@ class PhotoBackupTest {
         // The phone has another picture in its place, which can't go: not what HushOS lost.
         sent("1", lost = PhotoLoss.LOST_THERE)
         val stay = mapOf(PhotoRef("1") to BackupStands.TOO_LARGE, PhotoRef("2") to BackupStands.TOO_LARGE)
-        watch().run { listed(all); told(stay) }
-        assertEquals(mapOf(PhotoLoss.LOST_THERE to 1, PhotoLoss.MISSING to 1), list.found(target, listOf("src"))!!.seen.lost)
+        fun lost() = list.found(target, listOf("src"))!!.seen.lost
+        watch().run {
+            listed(all)
+            assertEquals(mapOf(PhotoLoss.LOST_THERE to 1, PhotoLoss.MISSING to 1), lost())
+            told(stay)
+            assertEquals("edited while the run went on", emptyMap<PhotoLoss, Int>(), lost())
+        }
         marks["2"] = "another"
+        watch().listed(all)
+        assertEquals(mapOf(PhotoLoss.LOST_THERE to 1), lost())
+        // Nobody can say whether it is still here, and it isn't called backed up either.
+        sent("1")
+        sent("2")
+        watch().run { listed(all); told(all.associate { it.photo to BackupStands.IN_HUSHOS }); ended(BackupEnds.Through) }
+        sent("2", lost = PhotoLoss.LOST_THERE)
+        watch().run { listed(all); ended(BackupEnds.Held(BackupHold.OFFLINE)) }
+        assertEquals(1 to emptyMap<PhotoLoss, Int>(), list.found(target, listOf("src"))!!.seen.let { it.unsound to it.lost })
+        sent("2", lost = PhotoLoss.MISSING)
+        sent("1", lost = PhotoLoss.LOST_THERE)
         watch().run { listed(all); told(stay) }
-        assertEquals(mapOf(PhotoLoss.LOST_THERE to 1), list.found(target, listOf("src"))!!.seen.lost)
-        watch().run { listed(all); told(stay); marks["1"] = "another"; ended(BackupEnds.Through) }
-        assertEquals("edited while the run went on", emptyMap<PhotoLoss, Int>(), list.found(target, listOf("src"))!!.seen.lost)
         // One the person said yes to is left out for now, while its app fetches it anew, and so is one she wasn't asked about yet.
         list.mayBeThere(target, "partly", listOf(AskedPhoto(PhotoRef("6"), "print"), AskedPhoto(PhotoRef("10"), "print")), emptyList())
         list.anyway(target, listOf(AskedPhoto(PhotoRef("6"), "print")))

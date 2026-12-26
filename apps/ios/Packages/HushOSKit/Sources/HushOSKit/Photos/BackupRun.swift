@@ -238,7 +238,7 @@ public actor BackupRun {
             ends = .through
         } catch let stop as Stop { ends = stop.ends } catch is PhotosClosed { ends = .photosClosed } catch is PhotoPlaceClosed { ends = .stopped(.folderGone) }
         tell(told)
-        watch.ended(ends, same: (try? await same()) ?? [])
+        watch.ended(ends)
         return BackupRan(ends: ends, photos: stands, restartedBy: restartedBy, withoutVideo: withoutVideo)
     }
 
