@@ -37,6 +37,9 @@ import com.hushos.core.versionReseal
 import com.hushos.core.versionSign
 import org.json.JSONObject
 import org.junit.After
+import com.hushos.app.data.drive.VersionListView
+import com.hushos.app.ui.sharing.VersionMark
+import com.hushos.app.ui.sharing.VersionMarks
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -474,6 +477,31 @@ class PastKeysTest {
     }
 
     /*
+     * The same while the version itself is on screen: Try again asks for the key that ended with its list, and the version is confirmed
+     * by it. Fails if only who ends the keys is asked again. Another record under its id is never what is on screen.
+     */
+    @Test
+    fun aVersionOnScreenIsCheckedAgainAfterAKeyChange() {
+        server.newVersion(f, second)
+        val ended = server.keyOf(f)
+        vault = phone()
+        val held = vault.file()
+        val old = vault.versions(held).single { !it.current }
+        fun counts(shown: Pair<Opened, VersionListView>) = vault.confirms(shown.second, shown.first, vault.trust())
+        changeKeys()
+        assertFalse(counts(vault.latest(held) to old))
+        val now = vault.toCheck(held, old)
+        assertTrue(counts(now) && now.second.record == old.record)
+        // What was found of it as it was says nothing of it as it is.
+        val marks = VersionMarks(listOf(old), mapOf(old.id to VersionMark.Own(com.hushos.app.data.trust.Unverified.unchecked(null))))
+        assertEquals(listOf(true, false), listOf(old, now.second).map { marks.of(it) is VersionMark.Own })
+        assertEquals(VersionMark.Checking to null, marks.of(now.second) to VersionMarks().of(old))
+        assertNull(VersionMarks(listOf(old)).of(old.copy(shownOver = null)))
+        sealedOnceMore(ended)
+        assertEquals(old, vault.toCheck(held, old).second)
+    }
+
+    /*
      * Who ends the keys of a file's drive isn't known: a version under a key that ended couldn't be checked, and the current one is as
      * ever. So too where it is somebody this person no longer trusts, by the same list. Fails if one that once counted always does.
      */
@@ -525,7 +553,8 @@ class PastKeysTest {
         assertEquals(listOf(3L, second.size.toLong(), second.size.toLong(), first.size.toLong()), behind[0].let { it.shownVersions(it.file()) }.let { shown -> shown.versions.map { shown.sizes[it.id] } })
         val (late, held) = behind[1] to behind[1].file()
         val from = late.versions(held).single { it.id == version(1).id }
-        val now = late.renewed(held, from)!!
+        // That nothing opened it was so when the list was read.
+        val now = late.renewed(held, from.copy(unopened = true))!!
         assertTrue(from.id in now.sizes && late.confirms(now.versions.single { it.id == from.id }, now.item, late.trust()))
         assertNull(late.renewed(now.item, now.versions.single { it.id == from.id }))
         assertArrayEquals(second, bytes(late, from.id))

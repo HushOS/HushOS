@@ -709,7 +709,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
     }
     // Apart from the list, which may not be had again: what it carries never outlasts what that rests on.
     val marks = com.hushos.app.ui.sharing.versionMarks(model, state, row, versions.orEmpty())
-    val markOf: (VersionListView) -> (@Composable () -> Unit)? = { v -> marks[v.id]?.let { mark -> { com.hushos.app.ui.sharing.VersionMarkLabel(model, row, mark, again = { reload++ }) } } }
+    val markOf: (VersionListView) -> (@Composable () -> Unit)? = { v -> marks.of(v)?.let { mark -> { com.hushos.app.ui.sharing.VersionMarkLabel(model, row, mark, again = { reload++ }) } } }
     val when_ = { v: VersionListView -> runCatching { whenText(Instant.parse(v.createdAt).toEpochMilli()) }.getOrNull() ?: v.createdAt }
     Sheet(onDismissRequest = dismiss, full = true) {
         Column(Modifier.fillMaxWidth().heightIn(min = 400.dp).verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S6)) {

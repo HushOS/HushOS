@@ -6046,8 +6046,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun checkReading() {
         val (uri, marked) = state.value.reading?.let { it.uri to (it.marked ?: return) } ?: return
         viewModelScope.launch {
-            val version = io { it.toCheck(marked.first, marked.second) } ?: return@launch
-            _state.update { if (it.reading?.uri == uri) it.copy(reading = it.reading.copy(marked = marked.first to version)) else it }
+            val now = io { it.toCheck(marked.first, marked.second) } ?: return@launch
+            _state.update { if (it.reading?.uri == uri) it.copy(reading = it.reading.copy(marked = now)) else it }
         }
     }
 

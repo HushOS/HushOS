@@ -113,7 +113,6 @@ fun Vault.renewed(item: Opened, version: VersionListView): ShownVersions? {
     // A key change here lets go of the row. Where the file can't be found, reading it says so.
     val held = nodes.row(item.node.workspaceId, item.id) ?: orNull { resolve(item.id); nodes.row(item.node.workspaceId, item.id) } ?: return null
     val shut = try { openVersion(held, version); return null } catch (error: CoreException) { error }
-    if (version.unopened) throw shut
     val (row, listed) = lookedAgain(held) ?: throw shut
     if (listed.versions.none { it.id == version.id }) throw missing(listed)
     return toCheck(opened(row, listed.versions))
@@ -123,8 +122,14 @@ private fun Vault.opened(item: Opened, listed: List<VersionListView>) = ShownVer
     runCatching { version.id to openVersion(item, version).content.plaintextSize.toLong() }.getOrNull()
 }.toMap())
 
-/* The very version `version`, with who ends its drive's keys asked for again. */
-fun Vault.toCheck(item: Opened, version: VersionListView): VersionListView = toCheck(ShownVersions(item, listOf(version), emptyMap())).versions.single()
+/*
+ * The very version `version`, to be checked again: beside its file as that is now, with the key it is under and who ends its drive's
+ * keys asked for again. Where another record goes by its id by now, or none does, it stays as it was.
+ */
+fun Vault.toCheck(item: Opened, version: VersionListView): Pair<Opened, VersionListView> {
+    val now = lookedAgain(item)?.let { (row, listed) -> listed.versions.firstOrNull { it.record == version.record }?.let { row to it } } ?: (item to version)
+    return now.first to toCheck(ShownVersions(now.first, listOf(now.second), emptyMap())).versions.single()
+}
 
 private fun Vault.toCheck(shown: ShownVersions): ShownVersions {
     val ws = shown.item.node.workspaceId

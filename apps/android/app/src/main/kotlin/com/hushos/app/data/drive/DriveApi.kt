@@ -357,6 +357,12 @@ data class VersionListView(
 ) {
     /* The folder its readable copy is in: this record's own, so what is said of one is never shown over a copy made from another. */
     val copyName: String get() = "$id-${contentKeyEnvelope.takeLast(22)}"
+    /* The record itself and who signed it. */
+    val record: List<String?> by lazy { listOf(id, objectId, contentKeyEnvelope, "$contentSuite") + said("signer", "signature") }
+    /* All that a judgement of it rests on: also what its file's keys and their lists say of it. */
+    val judgedOn: List<String?> by lazy { record + said("rekey", "keyId", "keyEpoch") + pastKey + closer }
+
+    private fun said(vararg names: String) = JSONObject(served).let { row -> names.map { row.opt(it)?.toString() } }
 
     companion object {
         fun from(row: JSONObject, pastKey: JSONObject? = null) =

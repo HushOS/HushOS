@@ -235,7 +235,7 @@ extension Vault {
             _ = try openVersion(item, version: version)
             return nil
         } catch let shut as CoreError {
-            guard version.unopened != true, let (row, listed) = try await lookedAgain(item) else { throw shut }
+            guard let (row, listed) = try await lookedAgain(item) else { throw shut }
             guard listed.versions.contains(where: { $0.id == version.id }) else { throw VersionWords.missing(listed) }
             return try await confirmed(opened(row, listed.versions))
         }
@@ -252,7 +252,7 @@ extension Vault {
         for at in shown.versions.indices {
             let ended = shown.versions[at].pastKey != nil
             // One that nothing opens says nothing of the key it is under, so no list was asked for either.
-            let counts = judged.map { $0.reads[at].confirmed && $0.reads[at].content != nil } ?? !ended
+            let counts = shown.sizes[shown.versions[at].id] != nil && judged.map { $0.reads[at].confirmed } ?? !ended
             shown.versions[at].confirmed = counts ? ConfirmedBy(closer: ended ? judged?.closer?.userId : nil, keys: ended ? judged?.closer?.keys?.all ?? [] : []) : nil
         }
         return shown

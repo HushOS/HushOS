@@ -52,12 +52,25 @@ fun UnverifiedMark(model: DriveViewModel, state: DriveState, item: Opened, conte
 sealed interface VersionMark {
     data class Own(val why: Unverified) : VersionMark
     data class Family(val why: com.hushos.app.data.families.FamilyMark) : VersionMark
+    /* It is being judged: never shown as if nothing were wrong with it. */
+    data object Checking : VersionMark
 }
 
-/* What `versions` of `item` carry, by id, judged again whenever whom this person or their family trusts moves; the last ones stay until then. */
+/* What the versions on screen were found to carry, each only as the record it was then. */
+class VersionMarks(judged: List<com.hushos.app.data.drive.VersionListView> = emptyList(), private val marks: Map<String, VersionMark> = emptyMap()) {
+    private val judged = judged.associateBy { it.id }
+
+    /* `version`'s; `first`: what one carries that was never judged. */
+    fun of(version: com.hushos.app.data.drive.VersionListView, first: VersionMark? = null): VersionMark? {
+        val then = judged[version.id] ?: return first
+        return if (then.judgedOn == version.judgedOn) marks[version.id] else VersionMark.Checking
+    }
+}
+
+/* What `versions` of `item` carry, judged again whenever whom this person or their family trusts moves; the last ones stay until then. */
 @Composable
-fun versionMarks(model: DriveViewModel, state: DriveState, item: Opened, versions: List<com.hushos.app.data.drive.VersionListView>): Map<String, VersionMark> {
-    val marks by androidx.compose.runtime.produceState(emptyMap(), item, versions, state.trust, model.families.trustMoves) { value = model.versionMarks(item, versions) }
+fun versionMarks(model: DriveViewModel, state: DriveState, item: Opened, versions: List<com.hushos.app.data.drive.VersionListView>): VersionMarks {
+    val marks by androidx.compose.runtime.produceState(VersionMarks(), item, versions, state.trust, model.families.trustMoves) { value = VersionMarks(versions, model.versionMarks(item, versions)) }
     return marks
 }
 
@@ -66,6 +79,7 @@ fun versionMarks(model: DriveViewModel, state: DriveState, item: Opened, version
 fun VersionMarkLabel(model: DriveViewModel, item: Opened, mark: VersionMark, again: () -> Unit = {}, checking: () -> Unit = {}) = when (mark) {
     is VersionMark.Own -> OwnMarkLabel(model, item, mark.why, again, checking)
     is VersionMark.Family -> FamilyMarkLabel(model, item, mark.why, again, checking)
+    VersionMark.Checking -> Text("Checking", style = MaterialTheme.typography.labelSmall, color = Alpine.colors.inkMuted, maxLines = 1, modifier = Modifier.padding(vertical = 1.dp))
 }
 
 @Composable

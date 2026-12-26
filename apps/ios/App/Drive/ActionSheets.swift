@@ -485,6 +485,8 @@ struct VersionsSheet: View {
                     show(now)
                     Task { await store.judgeFamilyVersions(now.versions, of: now.item) }
                 })
+                // The sheet's own judging may have ended when this covered it.
+                .task { if store.isUnjudged(version, of: preview.item) { await store.judgeFamilyVersions(versions, of: shown) } }
                 .id(preview.record)
                 .environment(store)
             }

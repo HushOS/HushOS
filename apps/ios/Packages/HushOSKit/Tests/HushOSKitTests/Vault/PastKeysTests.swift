@@ -332,6 +332,9 @@ extension OnFakeDrive {
         past.entries = [:]
         let (vault, file) = try await phone()
         #expect(try await vault.shownVersions(of: file.ref).versions.map { $0.confirmed != nil } == [true, false])
+        // Nor where whom this account trusts can't be had just now.
+        await vault.forgetSigners()
+        #expect(try await vault.shownVersions(of: file.ref).versions.map { $0.confirmed != nil } == [true, false])
     }
 
     /* This phone changed the keys itself, and let go of the row, while a list was on screen. Fails if the version is tried only as that list had it. */
@@ -366,8 +369,10 @@ extension OnFakeDrive {
         let (old, content) = try await savedBetweenTwoChanges()
         let shown = try await lists.vault.shownVersions(of: lists.file.ref)
         #expect(shown.versions.count == 4 && shown.sizes.count == 4)
-        let from = try await listed(old, looks.vault, looks.file)
+        var from = try await listed(old, looks.vault, looks.file)
         #expect(from.confirmed == nil)
+        // That nothing opened it was so when the list was read.
+        from.unopened = true
         let now = try #require(try await looks.vault.renewed(looks.file, from))
         let version = try #require(now.versions.first { $0.id == old })
         #expect(version.confirmed != nil)
