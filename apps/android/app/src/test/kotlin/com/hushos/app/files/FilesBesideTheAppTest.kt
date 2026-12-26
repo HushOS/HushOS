@@ -306,6 +306,44 @@ class FilesBesideTheAppTest {
         listing.close()
     }
 
+    /* The same without the app: Files' own drive couldn't be read as the folder was listed. Fails if Files isn't told once it was. */
+    @Test
+    fun aFolderIsAskedForAgainOnceFilesCouldReadTheDrive() {
+        server.file(server.root, "Notes.txt", "1".toByteArray())
+        val provider = provider()
+        server.extraRoutes = { _, segments, _, _ -> if ("changes" in segments) 503 to org.json.JSONObject() else null }
+        val told = java.util.concurrent.atomic.AtomicInteger()
+        val listing = provider.queryChildDocuments("root", null, null as String?)
+        assertEquals(1, listing.count)
+        // What the listing itself asked for has had its turn, without an answer.
+        provider.refresh(android.provider.DocumentsContract.buildDocumentUri(authority, "root"), null, null)
+        listing.registerContentObserver(object : android.database.ContentObserver(null) {
+            override fun onChange(self: Boolean) { told.incrementAndGet() }
+        })
+        server.file(server.root, "Later.txt", "2".toByteArray())
+        server.extraRoutes = null
+        provider.pollOnce()
+        eventually("Files isn't told") { told.get() > 0 }
+        listing.close()
+    }
+
+    /*
+     * Files made a folder in a folder, and the app took over with a tree from before, while the server doesn't say what changed. Fails
+     * if a file can't be made in the inner one: the folder is there, and its key is had by listing the one above.
+     */
+    @Test
+    fun aFileIsMadeInAFolderTheAppHasNotReadOf() {
+        val provider = provider()
+        provider.names()
+        val open = vault()
+        server.beforeAnswer = { _, path -> if (path.contains("changes")) throw java.io.IOException("dropped") }
+        val folder = provider.createDocument(provider.createDocument("root", Document.MIME_TYPE_DIR, "Trips"), Document.MIME_TYPE_DIR, "2026")
+        LiveVaults.app = open
+        eventually("Files keeps its own beside the app's") { provider.own() == null }
+        provider.createDocument(folder, "text/plain", "Day 1.txt")
+        server.beforeAnswer = null
+    }
+
     /*
      * The server takes long to say what changed, and files are read one after another. Fails if each read puts a question of its own
      * behind the one that waits: they would run one by one long after.

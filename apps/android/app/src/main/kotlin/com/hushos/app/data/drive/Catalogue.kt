@@ -437,7 +437,7 @@ private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLo
     if (buildFailed) {
         buildFailed = false
         toldFiles.incrementAndGet()
-        if (LiveVaults.app === this) LiveVaults.opened?.invoke()
+        LiveVaults.readAfterAll?.invoke(this)
     }
     pulled
 }

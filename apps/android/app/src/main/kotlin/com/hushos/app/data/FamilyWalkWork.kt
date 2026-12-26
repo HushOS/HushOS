@@ -43,6 +43,8 @@ object LiveVaults {
         }
     /* Told when the app has a vault (the Files app's provider, which then needs no drive of its own): on that thread, so it only passes it on. */
     @Volatile internal var opened: (() -> Unit)? = null
+    /* Told when a vault has read its drive after a try that failed, on that thread as well. */
+    @Volatile internal var readAfterAll: ((Vault) -> Unit)? = null
 
     /* The app's vault while it serves `session` and its session hasn't ended. */
     fun of(session: Shared.Session): Vault? = app?.takeIf { vault ->

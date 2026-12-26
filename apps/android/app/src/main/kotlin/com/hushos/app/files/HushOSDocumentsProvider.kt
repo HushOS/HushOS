@@ -71,6 +71,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     override fun onCreate(): Boolean {
         current = this
         LiveVaults.opened = { leaving.execute(::leaveToTheApp) }
+        LiveVaults.readAfterAll = { if (it === LiveVaults.app || it === vault) leaving.execute(::askForAll) }
         return true
     }
 
@@ -178,6 +179,11 @@ class HushOSDocumentsProvider : DocumentsProvider() {
                 vault = null
             }
         }
+        askForAll()
+    }
+
+    /* Files asks again for the drive's folders it listed. */
+    private fun askForAll() {
         val folders = synchronized(listed) { listed.toList() }
         val ctx = context ?: return
         for (folder in folders) ctx.contentResolver.notifyChange(DocumentsContract.buildChildDocumentsUri(authority, folder), null)
@@ -400,13 +406,13 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         return id
     }
     /* The drive's own item of this id, never another's that the app's vault holds. */
-    private fun own(id: String, vault: Vault): Opened {
+    private fun own(id: String, vault: Vault, asMade: Boolean = true): Opened {
         vault.nodes.row(vault.workspaceId, id)?.let { return it }
         // Not looked for where it was last seen when that is a share.
         if (vault.parents[id]?.let { vault.workspaceOf(it).equals(vault.workspaceId, ignoreCase = true) } == false) throw FileNotFoundException("This item no longer exists.")
         // Made since the app's tree was read, by Files' own drive before: the feed names it.
         try { vault.pull() } catch (refusal: NotAuthenticated) { throw refusal } catch (_: Exception) {}
-        return vault.nodes.row(vault.workspaceId, id) ?: madeUnread(id, vault) ?: ofTheDrive(vault.resolve(id), vault)
+        return vault.nodes.row(vault.workspaceId, id) ?: (if (asMade) madeUnread(id, vault) else null) ?: ofTheDrive(vault.resolve(id), vault)
     }
     /* A folder to list, asked for by its id where it isn't held. */
     private fun folderId(documentId: String, vault: Vault) = FilesRoots.nodeId(documentId, vault.rootId).also { id -> vault.nodes.find(id)?.let { ofTheDrive(it, vault) } }
@@ -927,7 +933,8 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             return@guarded requireFamilies().create(node, mimeType, displayName)
         }
         val vault = requireVault()
-        val parent = own(FilesRoots.nodeId(parentDocumentId, vault.rootId), vault)
+        // One this vault holds, with its key: a folder made here that it hasn't read of is asked for.
+        val parent = own(FilesRoots.nodeId(parentDocumentId, vault.rootId), vault, asMade = false)
         if (mimeType == Document.MIME_TYPE_DIR) return@guarded made(vault) { vault.createFolder(parent.id, displayName, drive = vault.workspaceId) }.also { pulls.request(parentDocumentId) }
         // An empty file first; the bytes follow through openDocument in write mode.
         val empty = File.createTempFile("new", null, context!!.cacheDir)
