@@ -1,0 +1,14 @@
+apps/ios/App/Account/AccountView.swift
+  h_f7ba60a6997566 587
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1e09521d0d743053b11bbe754e59c2eebcf4f58e",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
