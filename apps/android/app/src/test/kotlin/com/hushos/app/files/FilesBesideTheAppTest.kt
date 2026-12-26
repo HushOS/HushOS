@@ -188,7 +188,7 @@ class FilesBesideTheAppTest {
 
     /*
      * Files made a file, the network goes, and the app opens with a tree read before that. Fails if the other app can't write into
-     * the file, under the name it has by now, or if one deleted meanwhile is still opened.
+     * the file, under the name it has by now, or if one deleted meanwhile, itself or with its folder, is still opened.
      */
     @Test
     fun aFileMadeBeforeTheNetworkWentCanBeWritten() {
@@ -199,12 +199,15 @@ class FilesBesideTheAppTest {
         server.beforeAnswer = { _, path -> if (path.contains("changes")) throw java.io.IOException("dropped") }
         val made = provider.createDocument("root", "text/plain", "Notes.txt")
         val gone = provider.createDocument("root", "text/plain", "Old.txt")
+        val trips = provider.createDocument("root", Document.MIME_TYPE_DIR, "Trips")
+        val inside = provider.createDocument(trips, "text/plain", "Day 1.txt")
         provider.renameDocument(made, "Trip.txt")
         provider.deleteDocument(gone)
+        provider.deleteDocument(trips)
         server.beforeAnswer = { _, _ -> throw java.io.IOException("dropped") }
         LiveVaults.app = open
         eventually("Files keeps its own beside the app's") { provider.own() == null }
-        assertThrows(FileNotFoundException::class.java) { provider.openDocument(gone, "w", null) }
+        for (id in listOf(gone, inside)) assertThrows(FileNotFoundException::class.java) { provider.openDocument(id, "w", null) }
         android.os.ParcelFileDescriptor.AutoCloseOutputStream(provider.openDocument(made, "w", null)).use { it.write("1".toByteArray()) }
         fun read() = runCatching { android.os.ParcelFileDescriptor.AutoCloseInputStream(provider.openDocument(made, "r", null)).use { it.readBytes().decodeToString() } }.getOrNull()
         eventually("what was written isn't kept") { read() == "1" }
@@ -224,14 +227,19 @@ class FilesBesideTheAppTest {
         provider.names()
         val open = vault()
         server.beforeAnswer = { _, path -> if (path.contains("changes")) throw java.io.IOException("dropped") }
-        val inside = provider.createDocument(trips, "text/plain", "Day 1.txt")
+        val inside = provider.createDocument(provider.createDocument(trips, Document.MIME_TYPE_DIR, "2026"), "text/plain", "Day 1.txt")
         LiveVaults.app = open
         eventually("Files keeps its own beside the app's") { provider.own() == null }
         val made = provider.createDocument("root", "text/plain", "Notes.txt")
+        val deleted = provider.createDocument("root", "text/plain", "Old.txt")
+        provider.deleteDocument(deleted)
         open.trash(made)
         open.trash(trips)
         server.beforeAnswer = { _, _ -> throw java.io.IOException("dropped") }
         for (id in listOf(made, inside)) assertThrows(FileNotFoundException::class.java) { provider.openDocument(id, "w", null) }
+        // The app opened once more, with the tree as the phone last had it.
+        LiveVaults.app = vault()
+        assertThrows(FileNotFoundException::class.java) { provider.openDocument(deleted, "w", null) }
         server.beforeAnswer = null
     }
 

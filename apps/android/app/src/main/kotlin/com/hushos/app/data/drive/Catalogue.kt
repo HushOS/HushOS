@@ -408,20 +408,7 @@ fun Vault.recentFromDevice(): Boolean = catalogueState == CatalogueState.READY |
  * is free. Returns whether the feed was pulled: false when the tree opened from
  * the phone alone because the server was out of reach, or nothing was built.
  */
-fun Vault.buildCatalogue(): Boolean = synchronized(syncLock) {
-    val pulled = try {
-        unlessRefused { buildCatalogue(atHead = false) }
-    } catch (error: Throwable) {
-        buildFailed = true
-        throw error
-    }
-    // Files asked while there was no tree, and got what could be had: a first build names no folder, so it asks for all again.
-    if (buildFailed) {
-        buildFailed = false
-        if (LiveVaults.app === this) LiveVaults.opened?.invoke()
-    }
-    pulled
-}
+fun Vault.buildCatalogue(): Boolean = synchronized(syncLock) { unlessRefused { buildCatalogue(atHead = false) } }
 
 /*
  * A build or a sync, under `syncLock`. The drive refused meanwhile, whoever heard it (Mirror.refusals): it ends with that
@@ -439,7 +426,21 @@ private fun <T> Vault.unlessRefused(body: () -> T): T {
 }
 
 /* `atHead`: the caller's pull just reached the head, so the build files from the mirror as it stands rather than asking again. */
-private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLock) { synchronized(familyState.buildTurn) { buildInTurn(atHead) } }
+private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLock) {
+    val pulled = try {
+        synchronized(familyState.buildTurn) { buildInTurn(atHead) }
+    } catch (error: Throwable) {
+        buildFailed = true
+        throw error
+    }
+    // Files asked while there was no tree, and got what could be had: which folders differ is known to nobody, so it asks for all again.
+    if (buildFailed) {
+        buildFailed = false
+        toldFiles.incrementAndGet()
+        if (LiveVaults.app === this) LiveVaults.opened?.invoke()
+    }
+    pulled
+}
 
 private fun Vault.buildInTurn(atHead: Boolean): Boolean {
     standing()

@@ -196,19 +196,24 @@ class HushOSDocumentsProvider : DocumentsProvider() {
      * read its tree before, and without a network nothing else says that the file is there, or where a save of it goes.
      */
     private val made = LinkedHashMap<String, Pair<Opened, Int>>()
-    private fun made(row: Opened, vault: Vault): String = synchronized(made) {
-        // Its session ended meanwhile: `letGo` has been here or comes yet, and nothing of it stays.
-        if (!vault.closed) made[row.id] = row to vault.mirror.refusals
-        if (made.size > LISTED_KEPT) made.remove(made.keys.first())
-        row.id
+    private fun made(vault: Vault, make: () -> Opened): String {
+        val refusals = vault.mirror.refusals
+        val row = make()
+        synchronized(made) {
+            // Its session ended meanwhile: `letGo` has been here or comes yet, and nothing of it stays.
+            if (!vault.closed) made[row.id] = row to refusals
+            if (made.size > LISTED_KEPT) made.remove(made.keys.first())
+        }
+        return row.id
     }
 
     /* As `vault` has them by now. One it only doesn't have stays: a sync puts rows down and takes them up again. */
     private fun madeNow(vault: Vault) = synchronized(made) {
         try {
             for ((id, kept) in made.entries.map { it.key to it.value }) {
-                val now = vault.nodes.row(kept.first.node.workspaceId, id)
-                if (now != null) made[id] = now to kept.second else if (vault.confirmedGone(id)) made.remove(id)
+                val drive = kept.first.node.workspaceId
+                val now = vault.liveItem(id, drive)
+                if (now != null) made[id] = now to kept.second else if (vault.nodes.row(drive, id) != null || vault.confirmedGone(id)) made.remove(id)
             }
         } catch (_: com.hushos.app.data.vault.SessionEnded) {
         }
@@ -218,10 +223,14 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     private fun madeUnread(id: String, vault: Vault): Opened? {
         this.vault?.let(::madeNow)
         val (row, refusals) = synchronized(made) { made[id] } ?: return null
-        return row.takeIf {
-            it.node.workspaceId == vault.workspaceId && refusals == vault.mirror.refusals && (it.node.changeSeq ?: 0) > vault.catalogueCursor
-                && !vault.confirmedGone(id) && it.node.parentId?.let(vault::confirmedGone) != true
+        if (row.node.workspaceId != vault.workspaceId || refusals != vault.mirror.refusals || (row.node.changeSeq ?: 0) <= vault.catalogueCursor) return null
+        // Up to the first folder that wasn't made here too, which the vault can judge.
+        var at: String? = id
+        repeat(MAX_TREE_DEPTH) {
+            if (vault.confirmedGone(at ?: return row)) return null
+            at = synchronized(made) { made[at] }?.first?.node?.parentId
         }
+        return null
     }
 
     /* The session of `from`, whoever made that vault, is gone: what is held of it goes. By now the next session's may be here, which stays. */
@@ -919,11 +928,11 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         }
         val vault = requireVault()
         val parent = own(FilesRoots.nodeId(parentDocumentId, vault.rootId), vault)
-        if (mimeType == Document.MIME_TYPE_DIR) return@guarded made(vault.createFolder(parent.id, displayName, drive = vault.workspaceId), vault).also { pulls.request(parentDocumentId) }
+        if (mimeType == Document.MIME_TYPE_DIR) return@guarded made(vault) { vault.createFolder(parent.id, displayName, drive = vault.workspaceId) }.also { pulls.request(parentDocumentId) }
         // An empty file first; the bytes follow through openDocument in write mode.
         val empty = File.createTempFile("new", null, context!!.cacheDir)
         try {
-            made(vault.upload(empty, displayName, mimeType.takeIf { it != "application/octet-stream" }, parent.id, null, held = parent), vault)
+            made(vault) { vault.upload(empty, displayName, mimeType.takeIf { it != "application/octet-stream" }, parent.id, null, held = parent) }
                 // The phone's copy of the feed has it soon: an app opened after this, without a network even, knows the file.
                 .also { pulls.request(parentDocumentId) }
         } finally {
@@ -965,6 +974,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
         }
         val vault = requireVault()
         vault.trash(nodeId(documentId, vault), drive = vault.workspaceId)
+        madeNow(vault)
     }
 
     override fun removeDocument(documentId: String, parentDocumentId: String) = deleteDocument(documentId)
