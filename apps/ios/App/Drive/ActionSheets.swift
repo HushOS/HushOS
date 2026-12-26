@@ -302,6 +302,8 @@ struct SendCopySheet: View {
     @Environment(\.dismiss) private var dismiss
     let item: Opened
     var version: VersionListView? = nil
+    /* The versions list it is sent from is told what was read again for it. */
+    var onAsked: DriveStore.VersionsAsked? = nil
     @State private var url: URL?
     @State private var failed = false
     @State private var attempt = 0
@@ -350,7 +352,7 @@ struct SendCopySheet: View {
             do {
                 // The row the copy is of, which may be another by now: it is asked about as it goes.
                 var item = item
-                let ready = try await store.fetch(item, version: version, adopted: { item = $0 })
+                let ready = try await store.fetch(item, version: version, renewed: onAsked, adopted: { item = $0 })
                 let going = Leaving(item, version: version?.id, file: ready)
                 url = ready
                 // The system share sheet on its own, once this one has gone, rather than a sheet inside a sheet.
@@ -412,13 +414,12 @@ struct VersionsSheet: View {
         let node: NodeView
         let trust: Int
     }
-    private var basis: Basis { Basis(session: store.sessionKey, node: (live ?? place.seen ?? item).node, trust: store.trustGeneration) }
+    private var basis: Basis { Basis(session: store.sessionKey, node: (now.seen ?? item).node, trust: store.trustGeneration) }
 
-    /* The item as the drive has it now: the file can be replaced elsewhere while this is open. */
-    private var live: Opened? { store.newestKnown(item.ref) }
+    /* With the item as the drive has it now: the file can be replaced elsewhere while this is open. */
     private var now: VersionsOnScreen {
         var now = place
-        now.saw(live)
+        for row in store.rows(of: item.ref) { now.saw(row) }
         return now
     }
 
@@ -495,19 +496,13 @@ struct VersionsSheet: View {
             } message: {
                 if let deleting { Text("It’s deleted for good.") }
             }
-            .sheet(item: $sending) { version in SendCopySheet(item: shown, version: version).environment(store) }
+            .sheet(item: $sending) { version in SendCopySheet(item: shown, version: version, onAsked: versionsAsked).environment(store) }
             .fullScreenCover(item: $previewing) { preview in
                 let (item, version) = (place.shown?.item ?? shown, versions.first { $0.id == preview.id } ?? preview.first)
                 FileViewer(items: [item], start: item, version: version, versions: now, versionNote: earlierBanner(version), onRestore: changes ? {
                     previewing = nil
                     restore(preview.picked(version))
-                } : nil, onAsked: {
-                    let ask = place.asked()
-                    return { now in
-                        guard show(now, ask), let now else { return }
-                        Task { await store.judgeFamilyVersions(now.versions, of: now.item) }
-                    }
-                })
+                } : nil, onAsked: versionsAsked)
                 // The sheet's own judging may have ended when this covered it.
                 .task { if store.isUnjudged(version, of: item) { await store.judgeFamilyVersions(versions, of: item) } }
                 .onChange(of: basis) {
@@ -584,6 +579,15 @@ struct VersionsSheet: View {
         }
     }
 
+    /* A version is about to be read, to be shown or sent: its file's versions, where they were read again for it, are the list's too. */
+    private func versionsAsked() -> (ShownVersions?) -> Void {
+        let ask = place.asked()
+        return { now in
+            guard show(now, ask), let now else { return }
+            Task { await store.judgeFamilyVersions(now.versions, of: now.item) }
+        }
+    }
+
     /* What was asked for as `ask` ended with `now`, or without an answer. False where a newer one was answered before it. */
     @discardableResult private func show(_ now: ShownVersions?, _ ask: Int) -> Bool {
         guard place.answered(ask, now) else { return false }
@@ -617,7 +621,7 @@ struct VersionsSheet: View {
     }
 
     private func load() async {
-        place.saw(live)
+        place = now
         let ask = place.asked()
         do {
             // Sizes are sealed in each version's envelope, which is opened for its own rather than read off the list.

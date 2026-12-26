@@ -2322,7 +2322,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
                 recents = st.recents.filterNot(theirs), latest = st.latest.filterNot(theirs),
                 // A Markdown file of the family's open in the viewer closes with the rest; its copy is deleted below.
                 reading = st.reading?.takeUnless { r -> r.workspace in workspaces || r.node?.lowercase()?.let { it in items || it in ids } == true },
-                versions = st.versions?.takeUnless { it.workspaceId in workspaces || it.id.lowercase() in ids },
+                versionsJudged = null, versions = st.versions?.takeUnless { it.workspaceId in workspaces || it.id.lowercase() in ids },
                 // The viewer too, when it pages through any of the family's files: what it read of them goes with it.
                 viewing = st.viewing?.takeUnless { com.hushos.app.ui.viewers.ViewerPages.inWorkspaces(it, workspaces) },
             )

@@ -152,7 +152,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -345,6 +344,8 @@ data class DriveState(
     val reading: Reading? = null,
     /* The versions of the file whose versions list was opened last, for that list and for one of them in the viewer. */
     val versions: com.hushos.app.data.vault.VersionsOnScreen? = null,
+    /* What those were found to carry, once for the list and the viewer. */
+    val versionsJudged: com.hushos.app.ui.sharing.VersionMarks.Judged? = null,
     /* A kept copy older than its file is now that only another app can show: asked about before it goes there. */
     val olderAsk: Offline.Entry? = null,
     /* A zip open as its list (ArchiveScreen), over every screen: never decrypted to a file, nor handed to another app. */
@@ -4732,8 +4733,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* A Markdown file, opened in HushOS's own viewer instead of whichever app claims text (openWith). */
-    fun read(uri: Uri, file: Leaving, workspace: String?, marked: Pair<Opened, VersionListView>? = null) =
+    fun read(uri: Uri, file: Leaving, workspace: String?, marked: Pair<Opened, VersionListView>? = null) {
         _state.update { it.copy(reading = Reading(uri, file, workspace, marked = marked)) }
+        // The versions may have been read again while its copy came down.
+        settleReading()
+    }
     fun closeReading() = _state.update { it.copy(reading = null) }
 
     /* Open in another app, from a file's menu in a list: its copy, to whichever app Android picks. */
@@ -6038,18 +6042,43 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         var now: com.hushos.app.data.vault.ShownVersions? = null
         _state.update { s -> s.copy(versions = (s.versions?.takeIf { it.of(item) } ?: com.hushos.app.data.vault.VersionsOnScreen(item.node.workspaceId, item.id)).saw(itemIn(item.node.workspaceId, item.id)).asked(ask)) }
         try { return read { now = it } } finally {
-            val state = _state.updateAndGet { s -> s.copy(versions = s.versions?.let { if (it.of(item)) it.answered(ask, now) else it }) }
-            // One that is open and isn't there any more closes, and it is said why.
-            val open = state.reading?.marked?.takeIf { (row) -> row.id == item.id && row.node.workspaceId == item.node.workspaceId }
-            now?.takeIf { shown -> state.versions?.shown === shown && open != null && shown.versions.none { it.id == open.second.id } }?.let {
-                closeReading()
-                notify(it.missing)
-            }
+            _state.update { s -> s.copy(versions = s.versions?.let { if (it.of(item)) it.answered(ask, now) else it }) }
+            if (now != null) settleReading()
+        }
+    }
+
+    /* A copy of an earlier version read again, for another record of it. */
+    private var reread: kotlinx.coroutines.Job? = null
+
+    /*
+     * The earlier version that is open, held against the versions as they were read last: one that isn't there any more closes, and it
+     * is said why. Where another record goes by its id by now, that one is read, and takes its place with its copy.
+     */
+    private fun settleReading() {
+        val open = state.value.reading ?: return
+        val (row, version) = open.marked ?: return
+        val place = state.value.versions?.takeIf { it.of(row) } ?: return
+        val shown = place.shown ?: return
+        val now = shown.versions.firstOrNull { it.id == version.id }
+        if (now == null) {
+            closeReading()
+            notify(shown.missing)
+        } else if (place.listed(version) == null && reread?.isActive != true) reread = viewModelScope.launch {
+            val copy = fetchToOpen(shown.item, now) ?: return@launch
+            val with = copy.version ?: return@launch
+            _state.update { if (it.reading?.uri == open.uri) it.copy(reading = Reading(copy.uri, copy.file, copy.row.node.workspaceId, marked = copy.row to with)) else it }
         }
     }
 
     /* The versions list closed. */
-    fun closeVersions() = _state.update { it.copy(versions = null) }
+    fun closeVersions() = _state.update { it.copy(versions = null, versionsJudged = null) }
+
+    /* Judged once for the list and the viewer, whichever asks. */
+    suspend fun judgeVersions(shown: com.hushos.app.data.vault.ShownVersions, trust: com.hushos.app.data.trust.TrustState, moves: Long) {
+        if (state.value.versionsJudged?.let { it.shown === shown && it.trust === trust && it.moves == moves } == true) return
+        val judged = com.hushos.app.ui.sharing.VersionMarks.Judged(shown, trust, moves, versionMarks(shown.item, shown.versions))
+        _state.update { if (it.versions?.shown === shown) it.copy(versionsJudged = judged) else it }
+    }
 
     /* What each of them carries, by id: none for a version nothing is wrong with, or while whom to trust loads. */
     suspend fun versionMarks(item: Opened, versions: List<VersionListView>): Map<String, com.hushos.app.ui.sharing.VersionMark> {
