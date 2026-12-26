@@ -349,7 +349,8 @@ class BackupRunTest {
     /*
      * A library so large that no job gets through it: each run is stopped after sixty marks. Fails if a new photo waits for the
      * look at those that are there, if every run begins that look at the same end, so that an edit at the other is never found, or if
-     * a large video waits for a run that gets through it all.
+     * a large video waits for a run that gets through it all, or if one that does says it is through without a look at those the
+     * run before it had looked at.
      */
     @Test
     fun aLookGoesOnWhereTheLastOneStopped() {
@@ -377,6 +378,14 @@ class BackupRunTest {
         gallery.looked.clear()
         run()
         assertEquals("a look that got to its end begins anew", "150", gallery.looked.first())
+        BackupRun.keepsEvery = 0
+        try {
+            gallery.looked.clear()
+            runCatching { run(check = { if (gallery.looked.size >= 60) throw JobStopped() }) }
+        } finally { BackupRun.keepsEvery = every }
+        gallery.photos["150"] = gallery.photos.getValue("150").copy(first = "photo CL".toByteArray(), second = "2")
+        assertEquals(BackupEnds.Through, run().ends)
+        assertEquals(154, server.children(camera).size)
     }
 
     /* Fails if a photo taken while the older ones go up has to wait for them all. */
@@ -635,6 +644,33 @@ class BackupRunTest {
         list().mayBeThere(target, "", listOf(asked.single { it.photo.id == "1" }), emptyList())
         list().change(target, asked.single { it.photo.id == "1" }.photo, "") { it!!.copy(shared = true) }
         assertEquals(setOf("1", "4"), counted().map { it.photo.id }.toSet())
+    }
+
+    /*
+     * Backup is turned on where HushOS has photos already, and these were on the phone before. Fails if one it lacks goes before
+     * the person said so, if one that came later waits with them, if one that is there is asked about, or if the answer isn't kept.
+     */
+    @Test
+    fun olderPhotosWaitForAnAnswer() {
+        val target = PhotoTarget(place.space, place.folder, open = false)
+        fun list() = PhotoList(app, vault.mirror, server.userId)
+        gallery.take("1", "a photo", 1)
+        run()
+        gallery.take("again", "a photo", 1)
+        for (id in listOf("2", "3")) gallery.take(id, "photo $id", 2)
+        list().keepOlder(target, gallery.photos.keys.map { PhotoRef(it) }, off = false)
+        gallery.take("4", "photo 4", 1)
+        fun stands() = run().let { it.standing(BackupStands.IN_HUSHOS) to it.standing(BackupStands.OLDER) }
+        assertEquals(setOf("1", "again", "4") to setOf("2", "3"), stands())
+        vault = launched()
+        assertEquals(setOf("1", "again", "4") to setOf("2", "3"), stands())
+        assertEquals(2, server.children(camera).size)
+        val all = gallery.photos.keys.map { PickedPhoto(PhotoRef(it), "$it.HEIC", "image/heic", 1, 1) }
+        list().answerOlder(target, all = false)
+        assertEquals(setOf("1", "again", "4"), list().wanted(target, all, videos = true).map { it.photo.id }.toSet())
+        list().keepOlder(target, listOf("2", "3").map { PhotoRef(it) }, off = false)
+        list().answerOlder(target, all = true)
+        assertEquals(setOf("1", "again", "2", "3", "4") to emptySet<String>(), stands())
     }
 
     /*
@@ -968,6 +1004,58 @@ class BackupRunTest {
         assertEquals(setOf("1", "2"), run(told = { if (PhotoRef("1") in it) phone.room = null }).standing(BackupStands.IN_HUSHOS))
         val names = Vault(app, vault.api).also { it.listChildren(server.root) }.listChildren(camera).map { it.name }.sorted()
         assertEquals(listOf("IMG (edited 2).HEIC", "IMG (edited).HEIC", "IMG.HEIC"), names)
+    }
+
+    /*
+     * "Only new ones" is said while a run asks about them, or videos are turned off while it sends some. Fails if one of those
+     * goes up all the same, if it is counted still, or if what is there of a large one stays.
+     */
+    @Test
+    fun whatIsLeftOutMeanwhileStaysOut() {
+        val target = PhotoTarget(place.space, place.folder, open = false)
+        fun list() = PhotoList(app, vault.mirror, server.userId)
+        for (id in listOf("1", "2")) gallery.take(id, "photo $id", 1)
+        list().keepOlder(target, listOf(PhotoRef("1"), PhotoRef("2")), off = false)
+        gallery.opened = { list().answerOlder(target, all = false) }
+        assertEquals(emptyMap<PhotoRef, BackupStands>(), run().photos)
+        gallery.opened = {}
+        assertEquals(0, server.begins.size)
+        gallery.photos.clear()
+        film("a", "a video, edited later".toByteArray(), 9)
+        run()
+        assertEquals(1, puts.size)
+        film("a", "a video, edited".toByteArray(), 9, "2")
+        for (id in listOf("b", "c")) film(id, "video $id".toByteArray(), 5)
+        gallery.take("3", "photo 3", 1)
+        film("large", video(5), 0)
+        var on = true
+        onStore = { on = false; null }
+        val ran = BackupRun(vault, gallery, place, phone, now = { clock }).run({ gallery.listed() }, videosToo = { on })!!
+        assertEquals("the one that was going, and the photo", setOf("b", "3"), ran.standing(BackupStands.IN_HUSHOS))
+        assertEquals(setOf(PhotoRef("b"), PhotoRef("3")), ran.photos.keys)
+        on = true
+        onStore = { method -> if (method == "PUT" && puts.size == 5) on = false; null }
+        BackupRun(vault, gallery, place, phone, now = { clock }).run({ gallery.listed().filter { it.photo.id == "large" } }, videosToo = { on })
+        assertEquals("the large one stops, and goes", emptySet<String>() to emptyList<BackupSent>(), server.uploadsHeld to vault.largeBackups())
+    }
+
+    /*
+     * Another device moved the folder to another drive, and the record says so. Fails if what the person left out is forgotten
+     * with the old place, or if a folder she chose here herself takes over what she said of another.
+     */
+    @Test
+    fun whatWasLeftOutGoesWithTheFolder() {
+        fun at(folder: String) = PhotoTarget(place.space, folder, open = false)
+        val list = PhotoList(app, vault.mirror, server.userId)
+        list.keepOlder(at("one"), listOf(PhotoRef("1")), off = true)
+        list.follows(at("one"))
+        list.follows(at("two"))
+        assertEquals(emptyMap<PhotoRef, Boolean>() to mapOf(PhotoRef("1") to true), list.older(at("one")) to list.older(at("two")))
+        list.keepOlder(at("three"), emptyList(), off = false)
+        list.follows(at("three"))
+        assertEquals(emptyMap<PhotoRef, Boolean>(), list.older(at("three")))
+        list.follows(at("one"))
+        assertEquals("back again, by the last word", emptyMap<PhotoRef, Boolean>(), list.older(at("one")))
     }
 
     // Large videos: sent in parts, straight from the phone's library.

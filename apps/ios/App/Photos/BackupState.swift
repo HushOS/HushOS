@@ -24,6 +24,10 @@ enum BackupStatus {
     case full(photos: Int)
     /* Only the photos the person chose may be seen. */
     case somePhotos(photos: Int)
+    /* The phone doesn't let HushOS read them any more. */
+    case unseen
+    /* Turned on, and nothing is known yet. */
+    case begun
     /* The folder new photos go to needs an answer, or word of who can open it. */
     case folder(name: String, matter: BackupMatter)
 }
@@ -57,6 +61,7 @@ extension BackupStatus {
         case .checking(let done, let photos): self = .checking(done: done, photos: photos)
         case .held(let hold, let photos, let size): self = .held(hold, photos: photos, size: formatBytes(Int64(clamping: size)), large: found.large)
         case .full(let photos): self = .full(photos: photos)
+        case .older(let photos): self = .older(photos: photos)
         case .partly(let done, let photos):
             let seen = found.seen
             let waits: [(why: BackupWait, photos: Int, videos: Int)] = [
@@ -64,6 +69,7 @@ extension BackupStatus {
                 (.room, seen.noRoom, seen.videosNoRoom), (.tooLarge, seen.tooLarge, seen.videosTooLarge), (.again, seen.waits, 0),
             ]
             self = .partly(done: done, photos: photos, lost: Self.losses(found, folder), waits: waits.filter { $0.photos > 0 })
+        case .stuck(.photosClosed): self = .unseen
         case .stuck(let why):
             let matter: BackupMatter? = switch why {
             case .unchecked: .unchecked
@@ -161,6 +167,7 @@ struct BackupAction: Identifiable {
     let label: String
     /* Never the blue button, where keeping on is what most people want. */
     var quiet = false
+    var enabled = true
     let act: () -> Void
     var id: String { label }
 }
@@ -188,8 +195,12 @@ struct BackupFolders {
     var name: String?
     var groups: [(title: String?, folders: [BackupFolder])]
     var usable: Bool
+    /* Whether a folder can be made here: also at the top, in My files, before any is picked. */
+    var makes = true
     var family: String?
     var lock = false
+    /* What is in it isn't known yet. */
+    var reading = false
 }
 
 /* The settings as they stand. */
@@ -200,6 +211,8 @@ struct BackupRows {
     var who: String
     /* The same, while others can. */
     var others: String?
+    /* Before Turn on, all that pressing it says yes to. */
+    var consent: [String] = []
     var on = true
     var fromToday = false
     var videos = true
@@ -214,15 +227,70 @@ struct BackupSize {
     var fits: Bool
     /* How many new photos fit, where all of them don't. */
     var room: Int?
+    /* False while it is being measured. */
+    var known = true
 
     /* Each line's label, its value, and whether it falls short. */
     var lines: [(label: String, value: String, short: Bool)] {
+        if photos == 0 { return [("Space left", free, false)] }
         if fits { return [("Photos and videos", photos.formatted(), false), ("Size", "About \(size)", false), ("Space left", free, false)] }
         return [("All your photos", "About \(size)", false), ("Space left", free, true)] + (room.map { [("Room for", "About \($0.formatted()) new photos", false)] } ?? [])
     }
 }
 
 enum BackupWords {
+    /* Who can see the folder's photos, on its row: "You and Maya", or "Everyone in the family". */
+    static func who(_ all: [BackupOpener]) -> String {
+        if all.isEmpty { return "Only you" }
+        if all.allSatisfy(\.isFamily) { return "Everyone in the family" }
+        return joined(["You"] + each(all, "the family").map(\.name))
+    }
+    /* The same in a sentence, without the person: "Sam, and everyone in Lindqvist family, now or later". */
+    static func named(_ all: [BackupOpener], family: String?) -> String {
+        let people = joined(each(all.filter { !$0.isFamily }, "").map(\.name))
+        let words = [people, all.contains(where: \.isFamily) ? "everyone in \(family ?? "the family"), now or later" : ""].filter { !$0.isEmpty }.joined(separator: ", and ")
+        return capital(words)
+    }
+    /* What the person says yes to with a folder others can open: who will see what goes there, by name. */
+    static func consent(_ all: [BackupOpener], family: String?) -> [String] {
+        if all.isEmpty { return [] }
+        let family = all.contains(where: \.isFamily) ? family ?? "the family" : nil
+        return ["\(named(all, family: family))\(family == nil ? "" : ",") will see new photos, with location and time."] + (family == nil ? [] : ["Anyone in the family can delete them."])
+    }
+    /* Each on a row of their own. What a person may do there isn't in what the phone knows of them. */
+    static func people(_ all: [BackupOpener], family: String?) -> [BackupPerson] {
+        each(all, "").map { one, name in BackupPerson(name: one.isFamily ? family ?? "Your family" : capital(name), can: one.isLink ? "Can view" : nil) }
+    }
+    /*
+     * Everybody who can open it, no two people as one: of the same name they are told apart by their addresses, and those nobody can
+     * name are counted. Links are all the same to whoever reads this.
+     */
+    private static func each(_ all: [BackupOpener], _ family: String) -> [(one: BackupOpener, name: String)] {
+        var seen: Set<String> = []
+        let once = all.filter { seen.insert($0.who).inserted }.map { (one: $0, name: opener($0, family)) }
+        func isPerson(_ one: BackupOpener) -> Bool { !one.isFamily && !one.isLink }
+        let names = Dictionary(grouping: once, by: \.name)
+        let apart = once.map { its in
+            let same = isPerson(its.one) && names[its.name]!.count > 1
+            return (one: its.one, name: same ? its.one.email.flatMap { shownAddress(address: $0) } ?? its.name : its.name)
+        }
+        let left = Dictionary(grouping: apart, by: \.name)
+        var said: Set<String> = []
+        return apart.filter { said.insert($0.name).inserted }.map { its in
+            let count = left[its.name]!.count
+            return count == 1 || !isPerson(its.one) ? its : (its.one, its.name == somebody ? "\(count) people" : "\(count) people called \(its.name)")
+        }
+    }
+    private static let somebody = "somebody"
+    private static func opener(_ one: BackupOpener, _ family: String) -> String {
+        if one.isFamily { return "everyone in \(family)" }
+        if one.isLink { return "anyone with the link" }
+        // Theirs to choose, and shown as every name is.
+        return one.name.flatMap { shownName(name: $0) } ?? one.email.flatMap { shownAddress(address: $0) } ?? somebody
+    }
+    private static func joined(_ all: [String]) -> String { all.count < 2 ? all.joined() : all.dropLast().joined(separator: ", ") + " and " + all.last! }
+    private static func capital(_ words: String) -> String { words.prefix(1).uppercased() + words.dropFirst() }
+
     private static let waiting = "New photos are waiting."
 
     static func older(_ photos: Int) -> String { photos == 1 ? "1 photo isn’t in HushOS" : "\(photos.formatted()) photos aren’t in HushOS" }
@@ -259,6 +327,8 @@ enum BackupWords {
         case .locked: BackupCard(mark: .waiting, title: "Waiting until you unlock HushOS")
         case .full(let photos): BackupCard(mark: .full, title: "HushOS is full", line: photos == 1 ? "1 photo or video isn’t backed up." : "\(items(photos)) aren’t backed up.")
         case .somePhotos: BackupCard(mark: .problem, title: "Only the photos you chose", line: "New photos won’t be backed up.")
+        case .unseen: BackupCard(mark: .problem, title: "HushOS can’t see your photos", line: waiting)
+        case .begun: BackupCard(mark: .sending, title: "Backing up")
         case .folder(let name, let matter): folder(name, matter)
         }
     }
@@ -333,4 +403,9 @@ enum BackupWords {
 
     private static func items(_ photos: Int) -> String { photos == 1 ? "1 photo or video" : "\(photos.formatted()) photos and videos" }
     private static func part(_ done: Int, _ all: Int) -> Double { all <= 0 ? 0 : Double(done) / Double(all) }
+}
+
+private extension BackupOpener {
+    var isFamily: Bool { who.hasPrefix("family:") }
+    var isLink: Bool { who.hasPrefix("link:") }
 }

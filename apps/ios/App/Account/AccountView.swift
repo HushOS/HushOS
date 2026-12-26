@@ -127,6 +127,8 @@ struct SettingsPage: View {
     @State private var showingPeople = false
     @State private var signingOut = false
     @State private var appearance = Appearance.current
+    /* Where another page of Settings leads (Photos to the plan, or the Trash). */
+    @State private var next: SettingsRoute?
     private var notifications: NotificationSettings { stack.notifications }
     private var twoStep: TwoStepSettings { stack.twoStep }
 
@@ -164,6 +166,7 @@ struct SettingsPage: View {
                     }
                     .alpineRow()
                 }
+                if PhotoBackup.open { NavigationLink(value: SettingsRoute.photos) { SettingsRow(symbol: "photo.on.rectangle", title: "Photos") }.alpineRow() }
                 NavigationLink(value: SettingsRoute.appearance) { SettingsRow(symbol: "sun.max", title: "Appearance", value: appearance.words) }.alpineRow()
                 NavigationLink(value: SettingsRoute.advanced) { SettingsRow(symbol: "slider.horizontal.3", title: "Advanced") }.alpineRow()
             }
@@ -184,6 +187,7 @@ struct SettingsPage: View {
         .navigationTitle("Settings")
         .screenChrome(title: "Settings", root: !stack.onHome)
         .navigationDestination(for: SettingsRoute.self) { page($0).environment(store).environment(model) }
+        .navigationDestination(item: $next) { page($0).environment(store).environment(model) }
         // A family's page, pushed by value and declared at the stack's root (FamilyRoute).
         .familyDestinations(store: store) { stack.root() }
         .sheet(isPresented: $showingPeople) { PeopleView().environment(store) }
@@ -226,6 +230,7 @@ struct SettingsPage: View {
         case .server: SelfHostingView(readOnly: true)
         case .invite: InviteView()
         case .about: AboutView()
+        case .photos: BackupPages(vault: store.vault, onPlan: { next = .plan }, onTrash: { next = .trash })
         }
     }
 

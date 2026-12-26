@@ -171,13 +171,14 @@ public actor PhotoFinder {
     /*
      * `compareAll`: read every photo again though nothing seems to have changed: when the library no longer says what changed,
      * and once a month where its marks prove little. `large`: those that may be too large to be copied, whose parts are hashed as
-     * well. With `later` none of them is read: they wait, for reading them all could take longer than the app is given.
+     * well. With `later` none of them is read: they wait, for reading them all could take longer than the app is given. `naming`:
+     * `names` is asked for whatever is found.
      *
      * One that is to be read again goes without its mark until it is settled, so that one that can't be read now, or an edit that
      * can't be sent, stays due for the next look. A large video keeps it until it was read or can't be: read so far it is due where
      * the month's reading left off, which goes on only while the phone charges.
      */
-    public func find(_ photos: [PhotoRef], compareAll: Bool = false, large: [PickedPhoto] = [], later: Bool = false) async throws -> [PhotoFound] {
+    public func find(_ photos: [PhotoRef], compareAll: Bool = false, large: [PickedPhoto] = [], later: Bool = false, naming: Bool = false) async throws -> [PhotoFound] {
         let large = Dictionary(large.map { ($0.photo, $0) }) { first, _ in first }
         // Asked at every look, also of a finder that is kept: marks that began again mean nothing.
         let era = await library.era
@@ -237,7 +238,7 @@ public actor PhotoFinder {
         guard await library.era == era else { return photos.map { .waits($0) } }
         if !read.isEmpty {
             // Without the whole tree as it is now nobody knows what is there already: nothing is sent, and nothing left out.
-            if let tree = try await vault.photoTree(in: place, families, of: family()) { try await decide(read, among: tree, into: &found, era) } else {
+            if let tree = try await vault.photoTree(in: place, families, of: family()) { try await decide(read, among: tree, into: &found, era, naming: naming) } else {
                 unheard = true
                 for (photo, _, _) in read { found[photo] = .waits(photo) }
             }
@@ -260,7 +261,7 @@ public actor PhotoFinder {
         return photos.map { found[$0] ?? .waits($0) }
     }
 
-    private func decide(_ read: [(PhotoRef, ListedPhoto?, Reading)], among tree: PhotoTree, into found: inout [PhotoRef: PhotoFound], _ era: String) async throws {
+    private func decide(_ read: [(PhotoRef, ListedPhoto?, Reading)], among tree: PhotoTree, into found: inout [PhotoRef: PhotoFound], _ era: String, naming: Bool) async throws {
         var known: [String: [PhotoCopy]] = [:]
         var silent: [UInt64: [Opened]] = [:]
         var shut = tree.shut
@@ -321,7 +322,7 @@ public actor PhotoFinder {
             found[look.photo] = its
             if case .goes = its { going.append(look) }
         }
-        if looks.contains(where: { if case .goes(let its) = found[$0.photo] { its.step == .edited } else { false } }) {
+        if naming || looks.contains(where: { if case .goes(let its) = found[$0.photo] { its.step == .edited } else { false } }) {
             names = tree.all.filter { $0.node.parentId?.lowercased() == place.folder }.map(\.name)
         }
         // Asked of the core once for all of them: a first backup has thousands, and each file here is read only once for it.

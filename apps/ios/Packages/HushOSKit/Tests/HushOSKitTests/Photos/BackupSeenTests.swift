@@ -17,7 +17,7 @@ import Testing
         #expect(seen(.through).says() == .done(photos: 3, last: Date(timeIntervalSince1970: 5)))
         #expect(seen(.through).says(allLost: 1) == .partly(done: 3, photos: 3), "one the phone has no more")
         #expect(seen(.through) { ($0.lostThere, $0.unsound) = (1, 1) }.says(allLost: 1) == .partly(done: 2, photos: 3), "one it has")
-        let others: [WritableKeyPath<BackupSeen, Int>] = [\.waits, \.compares, \.hidden, \.mayBeThere, \.tooLarge, \.noRoom, \.placeInVideo, \.placeUnread]
+        let others: [WritableKeyPath<BackupSeen, Int>] = [\.waits, \.compares, \.hidden, \.mayBeThere, \.tooLarge, \.noRoom, \.placeInVideo, \.placeUnread, \.older]
         for other in others { for end in BackupHalt.allCases + [nil] {
             if case .done = seen(end, { $0[keyPath: other] = 1 }).says() { Issue.record("\(other) \(String(describing: end))") }
         } }
@@ -39,6 +39,8 @@ import Testing
         #expect(seen(.full) { ($0.waits, $0.compares) = (2, 3) }.says() == .full(photos: 2), "those only compared may be there")
         #expect(seen(nil) { ($0.waits, $0.compares) = (1, 1) }.says() == .going(done: 3, photos: 5))
         #expect(seen(.later) { $0.compares = 1 }.says() == .checking(done: 3, photos: 4))
+        #expect(seen(nil) { ($0.older, $0.compares) = (2, 1) }.says() == .checking(done: 5, photos: 6), "compared as well")
+        #expect(seen(.through) { $0.older = 2 }.says() == .older(photos: 2))
         #expect(seen(.gone).says() == .stuck(.gone), "the answer it needs comes first")
     }
 

@@ -5,9 +5,12 @@ import com.hushos.app.data.photos.BackupFound
 import com.hushos.app.data.photos.BackupLarge
 import com.hushos.app.data.photos.BackupSays
 import com.hushos.app.data.photos.BackupStands
+import com.hushos.app.data.vault.BackupOpener
 import com.hushos.app.ui.drive.formatBytes
 import com.hushos.core.BackupHold
 import com.hushos.core.PhotoLoss
+import com.hushos.core.shownAddress
+import com.hushos.core.shownName
 import java.text.NumberFormat
 
 /*
@@ -32,6 +35,10 @@ sealed interface BackupStatus {
     data class Full(val photos: Int) : BackupStatus
     /* Only the photos the person chose may be seen. */
     data class SomePhotos(val photos: Int) : BackupStatus
+    /* The phone doesn't let HushOS read them any more. */
+    data object Unseen : BackupStatus
+    /* Turned on, and nothing is known yet. */
+    data object Begun : BackupStatus
     /* The folder new photos go to needs an answer, or word of who can open it. */
     data class Folder(val name: String, val matter: BackupMatter) : BackupStatus
 }
@@ -55,10 +62,11 @@ fun backupStatus(found: BackupFound, folder: String, day: (Long) -> String): Bac
         is BackupSays.Checking -> BackupStatus.Checking(says.done, says.photos)
         is BackupSays.Held -> BackupStatus.Held(says.hold, says.photos, formatBytes(says.size), large)
         is BackupSays.Full -> BackupStatus.Full(says.photos)
+        is BackupSays.Older -> BackupStatus.Older(says.photos)
         is BackupSays.Partly -> BackupStatus.Partly(says.done, says.photos, losses(found, folder), mapOf(
             BackupWait.MAYBE to asked.size, BackupWait.ROOM to seen.of(BackupStands.NO_ROOM), BackupWait.TOO_LARGE to seen.of(BackupStands.TOO_LARGE), BackupWait.AGAIN to seen.of(BackupStands.WAITS),
         ).filterValues { it > 0 }, mapOf(BackupWait.ROOM to (seen.videos[BackupStands.NO_ROOM] ?: 0), BackupWait.TOO_LARGE to (seen.videos[BackupStands.TOO_LARGE] ?: 0)))
-        is BackupSays.Stuck -> when (says.why) {
+        is BackupSays.Stuck -> if (says.why == BackupEnd.PHOTOS_CLOSED) BackupStatus.Unseen else when (says.why) {
             BackupEnd.UNCHECKED -> BackupMatter.Unchecked
             BackupEnd.TRASH -> BackupMatter.InTrash
             BackupEnd.GONE -> BackupMatter.Gone
@@ -127,7 +135,7 @@ data class BackupCard(
 )
 
 /* `quiet`: never the blue button, where keeping on is what most people want. */
-data class BackupAction(val label: String, val act: () -> Unit, val quiet: Boolean = false)
+data class BackupAction(val label: String, val act: () -> Unit, val quiet: Boolean = false, val enabled: Boolean = true)
 
 data class BackupPerson(val name: String, val can: String?)
 
@@ -136,14 +144,17 @@ data class BackupFolder(val id: String, val name: String, val also: String? = nu
 
 /*
  * The folder picker at one place: `name` is null at the top, where the folders stand under whose they are. `family`: whose
- * folder it is, where everyone in it sees what goes there. `lock`: App lock is on, and this folder's photos wait for it.
+ * folder it is, where everyone in it sees what goes there. `lock`: App lock is on, and this folder's photos wait for it. `reading`: what is in it isn't known yet.
  */
-data class BackupFolders(val name: String?, val groups: List<Pair<String?, List<BackupFolder>>>, val usable: Boolean, val family: String? = null, val lock: Boolean = false)
+data class BackupFolders(val name: String?, val groups: List<Pair<String?, List<BackupFolder>>>, val usable: Boolean, val family: String? = null, val lock: Boolean = false, val reading: Boolean = false,
+    /* Whether a folder can be made here: also at the top, in My files, before any is picked. */
+    val makes: Boolean = true)
 
-/* The settings as they stand. `who`: who can see the folder's photos, "Only you" only when that is known. `others`: the same while others can. */
+/* The settings as they stand. `who`: who can see the folder's photos, "Only you" only when that is known. `others`: the same while others can.
+ * `consent`: before Turn on, all that pressing it says yes to. */
 data class BackupRows(
     val what: String, val where: String, val who: String, val others: String? = null, val on: Boolean = true,
-    val fromToday: Boolean = false, val videos: Boolean = true, val mobileData: Boolean = false,
+    val fromToday: Boolean = false, val videos: Boolean = true, val mobileData: Boolean = false, val consent: List<String> = emptyList(),
 )
 
 /* What a press on the rows does. */
@@ -153,10 +164,12 @@ class BackupPresses(
 )
 
 /* What it takes, against the room there is. `room`: how many new photos fit, where all of them don't. */
-data class BackupSize(val photos: Int, val size: String, val free: String, val fits: Boolean, val room: Int? = null) {
+/* `known`: false while it is being measured. */
+data class BackupSize(val photos: Int, val size: String, val free: String, val fits: Boolean, val room: Int? = null, val known: Boolean = true) {
     /* Each line's label, its value, and whether it falls short. */
     fun lines(): List<Triple<String, String, Boolean>> =
-        if (fits) listOf(Triple("Photos and videos", count(photos), false), Triple("Size", "About $size", false), Triple("Space left", free, false))
+        if (photos == 0) listOf(Triple("Space left", free, false))
+        else if (fits) listOf(Triple("Photos and videos", count(photos), false), Triple("Size", "About $size", false), Triple("Space left", free, false))
         else listOfNotNull(Triple("All your photos", "About $size", false), Triple("Space left", free, true), room?.let { Triple("Room for", "About ${count(it)} new photos", false) })
 }
 
@@ -165,6 +178,45 @@ private fun count(number: Int): String = NumberFormat.getIntegerInstance().forma
 
 object BackupWords {
     private const val WAITING = "New photos are waiting."
+
+    /* Who can see the folder's photos, on its row: "You and Maya", or "Everyone in the family". */
+    fun who(all: List<BackupOpener>): String =
+        if (all.isEmpty()) "Only you" else if (all.all { it.who.startsWith("family:") }) "Everyone in the family" else joined(listOf("You") + each(all, "the family").map { it.second })
+    /* The same in a sentence, without the person: "Sam, and everyone in Lindqvist family, now or later". */
+    fun named(all: List<BackupOpener>, family: String?): String {
+        val (whole, one) = all.partition { it.who.startsWith("family:") }
+        val people = joined(each(one, "").map { it.second })
+        return listOfNotNull(people.ifEmpty { null }, "everyone in ${family ?: "the family"}, now or later".takeIf { whole.isNotEmpty() }).joinToString(", and ").replaceFirstChar(Char::uppercase)
+    }
+    /* What the person says yes to with a folder others can open: who will see what goes there, by name. */
+    fun consent(all: List<BackupOpener>, family: String?): List<String> {
+        if (all.isEmpty()) return emptyList()
+        val whole = all.any { it.who.startsWith("family:") }
+        return listOfNotNull("${named(all, family)}${if (whole) "," else ""} will see new photos, with location and time.", "Anyone in the family can delete them.".takeIf { whole })
+    }
+    /* Each on a row of their own. What a person may do there isn't in what the phone knows of them. */
+    fun people(all: List<BackupOpener>, family: String?): List<BackupPerson> =
+        each(all, "").map { (one, name) -> BackupPerson(if (one.who.startsWith("family:")) family ?: "Your family" else name.replaceFirstChar(Char::uppercase), "Can view".takeIf { one.who.startsWith("link:") }) }
+    /*
+     * Everybody who can open it, no two people as one: of the same name they are told apart by their addresses, and those nobody can
+     * name are counted. Links are all the same to whoever reads this.
+     */
+    private fun each(all: List<BackupOpener>, family: String): List<Pair<BackupOpener, String>> {
+        val once = all.distinctBy { it.who }.map { it to opener(it, family) }
+        val names = once.groupingBy { it.second }.eachCount()
+        val apart = once.map { (one, name) -> one to if (one.who.startsWith("person:") && names.getValue(name) > 1) one.email?.let(::shownAddress) ?: name else name }
+        return apart.groupBy { it.second }.map { (name, its) ->
+            its.first().first to if (its.size == 1 || !its.first().first.who.startsWith("person:")) name else if (name == SOMEBODY) "${its.size} people" else "${its.size} people called $name"
+        }
+    }
+    private const val SOMEBODY = "somebody"
+    private fun opener(one: BackupOpener, family: String) = when {
+        one.who.startsWith("family:") -> "everyone in $family"
+        one.who.startsWith("link:") -> "anyone with the link"
+        // Theirs to choose, and shown as every name is.
+        else -> one.name?.let(::shownName) ?: one.email?.let(::shownAddress) ?: SOMEBODY
+    }
+    private fun joined(all: List<String>) = if (all.size < 2) all.joinToString("") else all.dropLast(1).joinToString(", ") + " and " + all.last()
 
     fun older(photos: Int) = if (photos == 1) "1 photo isn’t in HushOS" else "${count(photos)} photos aren’t in HushOS"
 
@@ -191,6 +243,8 @@ object BackupWords {
         BackupStatus.Locked -> BackupCard(BackupMark.WAITING, "Waiting until you unlock HushOS")
         is BackupStatus.Full -> BackupCard(BackupMark.FULL, "HushOS is full", if (status.photos == 1) "1 photo or video isn’t backed up." else "${items(status.photos)} aren’t backed up.")
         is BackupStatus.SomePhotos -> BackupCard(BackupMark.PROBLEM, "Only the photos you chose", "New photos won’t be backed up.")
+        BackupStatus.Unseen -> BackupCard(BackupMark.PROBLEM, "HushOS can’t see your photos", WAITING)
+        BackupStatus.Begun -> BackupCard(BackupMark.SENDING, "Backing up")
         is BackupStatus.Folder -> folder(status.name, status.matter)
     }
 

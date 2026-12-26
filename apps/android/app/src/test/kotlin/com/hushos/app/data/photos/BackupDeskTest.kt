@@ -1,0 +1,346 @@
+package com.hushos.app.data.photos
+
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
+import androidx.work.Configuration
+import androidx.work.WorkManager
+import androidx.work.testing.SynchronousExecutor
+import androidx.work.testing.WorkManagerTestInitHelper
+import com.hushos.app.data.FakeDrive
+import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.drive.DriveApi
+import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.buildCatalogue
+import com.hushos.app.data.freshMirror
+import com.hushos.app.data.transfers.Resumable
+import com.hushos.app.data.vault.BackupSaved
+import com.hushos.app.data.vault.Vault
+import com.hushos.core.BackupHold
+import com.hushos.core.BackupNow
+import com.hushos.core.BackupPlace
+import java.util.concurrent.CopyOnWriteArrayList
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import com.hushos.app.data.drive.StoreUnread
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/* What the backup screens ask for and change (BackupDesk.kt), over the passes that do the sending. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class BackupDeskTest {
+    private val server = FakeDrive()
+    private val app get() = RuntimeEnvironment.getApplication()
+    private lateinit var storage: PickedFolderTest.Storage
+    private val tree = DocumentsContract.buildTreeDocumentUri("photos.test", FOLDER)
+    private val shares = CopyOnWriteArrayList<JSONObject>()
+    private var record: Pair<Int, String>? = null
+    /* The record's route gives no answer. */
+    private var down = false
+    private var refuses = false
+    private var state = BackupNow(online = true, costly = false, low = false, asked = false)
+    private val choice = BackupChoice(listOf(tree), mobileData = false)
+    private val desk get() = BackupDesk(app, ::phone) { launched() }
+
+    @Before
+    fun signIn() {
+        FamilyFixture.signIn(server, "backup-desk-test")
+        Shared.clearPhotos(app)
+        freshMirror()
+        Resumable.pause = {}
+        storage = Robolectric.buildContentProvider(PickedFolderTest.Storage::class.java).create("photos.test").get()
+        storage.entries[FOLDER] = PickedFolderTest.Storage.Entry(null, Document.MIME_TYPE_DIR, "", null, 1)
+        server.extraRoutes = { method, path, _, body ->
+            when {
+                path.takeLast(2) == listOf("documents", "backup") -> if (down || refuses && method != "GET") 503 to JSONObject().put("message", "Down.") else {
+                    if (method != "GET") record = (record?.first ?: 0) + 1 to body.getString("envelope")
+                    200 to JSONObject().put("document", record?.let { JSONObject().put("kind", "backup").put("version", it.first).put("envelope", it.second).put("updatedAt", "") } ?: JSONObject.NULL)
+                }
+                method == "GET" && path.size == 4 && path[1] == "nodes" && path[3] in listOf("shares", "links") ->
+                    200 to JSONObject().put(path[3], JSONArray(if (path[3] == "shares" && path[2] != server.root) shares.toList() else emptyList<JSONObject>()))
+                path.takeLast(2) == listOf("copies", "check") -> 200 to JSONObject().put("results", JSONArray(body.getJSONArray("items").let { all -> (0 until all.length()).map(all::getJSONObject) }
+                    .map { JSONObject().put("id", it.getString("id")).put("state", "there").put("placed", true) }))
+                else -> null
+            }
+        }
+        device("11111111-0000-4000-8000-000000000001")
+        WorkManagerTestInitHelper.initializeTestWorkManager(app, Configuration.Builder().setExecutor(SynchronousExecutor()).setTaskExecutor(SynchronousExecutor()).build())
+    }
+
+    @After
+    fun close() {
+        Resumable.pause = Thread::sleep
+        server.close()
+        assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
+    }
+
+    private fun phone(choice: () -> BackupChoice?) = object : BackupPhone {
+        override fun now() = state
+        override val mobileData get() = choice()?.mobileData == true
+        override val charging = false
+        override val hour = 12
+        override val room: Long? = null
+    }
+    private fun device(id: String) = Shared.writeDeviceIdentity(app, Shared.DeviceIdentity(server.userId, "hash", id, ByteArray(32)))
+    private fun launched() = Vault(app, DriveApi(Shared.session(app)!!)).also { it.backup.rest = {} }
+    private fun take(vararg names: String) {
+        for (name in names) storage.entries["$FOLDER/$name.jpg"] = PickedFolderTest.Storage.Entry(FOLDER, "image/jpeg", "photo $name", "photo $name".length.toLong(), 1)
+    }
+    private fun pass() = PhotoBackup.run(app, ::phone, { launched() })
+    private fun there(place: BackupPlace) = launched().also { it.listChildren(server.root) }.listChildren(place.folder).map { it.name }.toSet()
+    private fun turnOn(place: BackupPlace = desk.photosFolder(), fromToday: Boolean = false) = place.also {
+        assertEquals(BackupSaved.Saved, desk.choose(choice, it, null, desk.question(it, null), fromToday))
+    }
+    private fun says() = desk.look()!!.found!!.says()
+
+    /* Fails if looking or measuring starts anything, if the folder is made twice, or if a first phone's photos wait for a question. */
+    @Test
+    fun turnedOnForTheFirstTimeAllOfThemGo() {
+        take("one", "two")
+        assertNull(desk.look())
+        assertEquals(BackupTakes(2, "photo onephoto two".length.toLong()), desk.takes(listOf(tree), videos = true))
+        assertNull("nothing chosen by asking", record)
+        val place = desk.photosFolder()
+        assertEquals(place, desk.photosFolder())
+        turnOn(place)
+        pass()
+        assertEquals(setOf("one.jpg", "two.jpg"), there(place))
+        val view = desk.look()!!
+        assertEquals(listOf(place, "Photos", BackupAudience.OnlyYou, null), listOf(view.place, view.folder, view.audience, view.asks))
+        assertEquals(2, (view.found!!.says() as BackupSays.Done).photos)
+        assertEquals(BackupTakes(0, 0), desk.takes(listOf(tree), videos = true, place = place))
+    }
+
+    /*
+     * Another phone of the same person has backed up. Fails if this one sends a photo it had before without asking, if one taken
+     * since waits as well, if "Only new ones" is forgotten or still counted, or if "Back up all" leaves any behind.
+     */
+    @Test
+    fun asWhereItWasBackedUpBeforeTheOlderOnesAreAskedAbout() {
+        take("one")
+        val place = turnOn()
+        pass()
+        Shared.clearPhotos(app)
+        device("22222222-0000-4000-8000-000000000002")
+        freshMirror()
+        take("two", "three")
+        turnOn(place)
+        take("four")
+        pass()
+        assertEquals(setOf("one.jpg", "four.jpg"), there(place))
+        assertEquals(BackupSays.Older(2), says())
+        desk.older(desk.look()!!, all = false)
+        assertEquals("at once", 2, (says() as BackupSays.Done).photos)
+        pass()
+        assertEquals(setOf("one.jpg", "four.jpg"), there(place))
+        assertEquals(2, (says() as BackupSays.Done).photos)
+        // Another folder: they are asked about anew.
+        val other = BackupPlace(server.workspace, server.folder(server.root, "Other"))
+        turnOn(other)
+        pass()
+        // What is in My files anywhere counts as there.
+        assertEquals(emptySet<String>() to BackupSays.Older(2), there(other) to says())
+        desk.older(desk.look()!!, all = true)
+        assertTrue("asked twice", says() !is BackupSays.Older)
+        pass()
+        assertEquals(setOf("two.jpg", "three.jpg"), there(other))
+        assertEquals(4, (says() as BackupSays.Done).photos)
+    }
+
+    /*
+     * A second phone. Fails if it is offered a folder of its own beside the first one's, one that was thrown away, or if asking makes
+     * one; or if it isn't told which other phone uses it.
+     */
+    @Test
+    fun theOtherPhonesFolderIsOffered() {
+        assertEquals(BackupGoal("Photos"), desk.suggested())
+        assertEquals(emptyList<String>(), launched().also { it.buildCatalogue() }.listChildren(server.root).filter { it.isFolder }.map { it.name })
+        val place = turnOn(BackupPlace(server.workspace, server.folder(server.root, "Summer")))
+        assertEquals("its own", emptyMap<String, List<String>>(), desk.others())
+        Shared.clearPhotos(app)
+        device("22222222-0000-4000-8000-000000000002")
+        freshMirror()
+        assertEquals(listOf("Summer", place, null, false), desk.suggested().let { listOf(it.name, it.place, it.question, it.unknown) })
+        assertEquals(setOf(place.folder), desk.others().keys.map { it.folder }.toSet())
+        launched().also { it.buildCatalogue() }.trash(place.folder)
+        assertEquals(BackupGoal("Photos"), desk.suggested())
+    }
+
+    /* Fails if "Today" sends or counts a photo from before. */
+    @Test
+    fun fromTodayOnlyWhatComes() {
+        take("one", "two")
+        val place = turnOn(fromToday = true)
+        assertEquals("before anything went", 0, desk.look()!!.found!!.seen.photos)
+        take("three")
+        pass()
+        assertEquals(setOf("three.jpg"), there(place))
+        assertEquals(1, (says() as BackupSays.Done).photos)
+    }
+
+    /*
+     * Turned on from today. Fails if a photo from before goes up because another device moved the folder before the first pass
+     * could begin, or because it was edited while backup was off.
+     */
+    @Test
+    fun whatIsOlderThanTodayStays() {
+        take("one")
+        turnOn(fromToday = true)
+        val other = BackupPlace(server.workspace, server.folder(server.root, "Other"))
+        assertEquals(BackupSaved.Saved, launched().backup.choose("Phone") { listOf(other) })
+        pass()
+        assertEquals(emptySet<String>(), there(other))
+        take("two")
+        pass()
+        assertEquals(setOf("two.jpg"), there(other))
+        desk.turnOff()
+        storage.entries["$FOLDER/two.jpg"] = PickedFolderTest.Storage.Entry(FOLDER, "image/jpeg", "two, edited", 11, 2)
+        turnOn(other, fromToday = true)
+        take("three")
+        pass()
+        assertEquals(setOf("two.jpg", "three.jpg"), there(other))
+        // Not from today: it is asked about, and its size counts.
+        desk.turnOff()
+        storage.entries["$FOLDER/three.jpg"] = PickedFolderTest.Storage.Entry(FOLDER, "image/jpeg", "three, edited", 13, 2)
+        assertEquals("one never went, two and three were edited", 3, desk.takes(listOf(tree), videos = true, place = other).photos)
+        turnOn(other)
+        pass()
+        assertEquals(setOf("two.jpg", "three.jpg"), there(other))
+        assertTrue("${says()}", says() is BackupSays.Older)
+    }
+
+    /* Fails if a recording whose kind only its app names goes up as a photo although videos are off, or if a question about it stays. */
+    @Test
+    fun everyVideoIsLeftOut() {
+        storage.entries["$FOLDER/tape.ts"] = PickedFolderTest.Storage.Entry(FOLDER, "video/mp2t", "a tape", 6, 1)
+        assertEquals(0, desk.takes(listOf(tree), videos = false).photos)
+        val place = turnOn()
+        val mirror = launched().mirror
+        val target = PhotoTarget(place.space, place.folder, open = false)
+        val from = PickedFolder(app.contentResolver, tree, PhotoList(app, mirror, server.userId)::keyed)
+        PhotoList(app, mirror, server.userId).mayBeThere(target, from.source, listOf(AskedPhoto(from.photos {}.single().photo, "print")), emptyList())
+        desk.change { it.copy(videos = false) }
+        pass()
+        assertEquals(emptySet<String>(), there(place))
+        assertEquals(0 to 0, desk.look()!!.found!!.let { it.asked.size to it.seen.photos })
+    }
+
+    /* The phone can't open the drive just now. Fails if backup is called off for it, or if turning it off seems to have worked. */
+    @Test
+    fun aDriveThatCantBeOpenedIsNotOff() {
+        take("one")
+        turnOn()
+        val shut = BackupDesk(app, ::phone) { null }
+        assertThrows(StoreUnread::class.java) { shut.look() }
+        assertThrows(StoreUnread::class.java) { shut.turnOff() }
+        assertNotNull(Shared.photoBackup(app, server.userId))
+    }
+
+    /*
+     * Turned off, and the server refuses to write it down, then answers nothing. Fails if the record goes on naming this phone; or
+     * if an older job, still tidying up, takes it out after backup was turned on again.
+     */
+    @Test
+    fun theRecordHearsOfItInTheEnd() {
+        take("one")
+        val place = turnOn()
+        refuses = true
+        desk.turnOff()
+        refuses = false
+        down = true
+        assertEquals(PhotoBackup.Outcome.RETRY, pass())
+        down = false
+        pass()
+        assertEquals(emptyList<BackupPlace>(), launched().backup.places())
+        turnOn(place)
+        val vault = launched()
+        assertTrue(PhotoBackup.leaveRecord(vault, PhotoList(app, vault.mirror, server.userId)) { Shared.photoBackup(app, server.userId) == null })
+        assertEquals(listOf(place), launched().backup.places())
+    }
+
+    /*
+     * Nothing runs, and the phone waits. Fails if the screen says that it is sending, if it goes on saying what it waited for once
+     * that is over, or if a phone out of reach says that backup is off.
+     */
+    @Test
+    fun whatThePhoneWaitsForIsAskedNow() {
+        take("one")
+        turnOn()
+        state = state.copy(costly = true)
+        assertEquals(BackupSays.Held(BackupHold.COSTLY, 1, 9), says())
+        state = state.copy(low = true, costly = false)
+        assertEquals(BackupSays.Held(BackupHold.BATTERY, 1, 9), says())
+        state = state.copy(low = false)
+        assertEquals(BackupSays.Going(0, 1), says())
+        down = true
+        assertEquals(BackupSays.Going(0, 1), says())
+    }
+
+    /* Somebody gets the folder. Fails if a photo goes before the person said yes, if she isn't told of whom, or if her yes doesn't start it again. */
+    @Test
+    fun whoElseSeesThemIsAsked() {
+        take("one")
+        val place = turnOn()
+        pass()
+        shares += JSONObject().put("id", "33333333-0000-4000-8000-000000000001").put("role", "viewer").put("keyEpoch", 1).put("createdAt", "2026-12-01T00:00:00.000Z").put("suite", 4)
+            .put("grantee", JSONObject().put("id", "44444444-0000-4000-8000-000000000001").put("name", "Maya").put("email", "maya@example.org"))
+        server.audiences[place.folder] = listOf("person:44444444-0000-4000-8000-000000000001")
+        take("two")
+        pass()
+        val view = desk.look()!!
+        assertEquals(setOf("one.jpg"), there(place))
+        val question = (view.asks as BackupAsks.Question).question
+        assertEquals(listOf("Maya"), question.folders.single().who.map { it.name })
+        assertEquals(listOf("Maya"), (view.audience as BackupAudience.Others).who.map { it.name })
+        assertEquals(BackupSaved.Saved, desk.answer(question, null))
+        pass()
+        assertEquals(setOf("one.jpg", "two.jpg"), there(place))
+        assertNull(desk.look()!!.asks)
+    }
+
+    /* Fails if a photo still goes, if what is in HushOS goes with it, or if the record keeps naming a phone that stopped. */
+    @Test
+    fun turnedOffNothingGoes() {
+        take("one")
+        val place = turnOn()
+        pass()
+        take("two")
+        down = true
+        desk.turnOff()
+        pass()
+        down = false
+        assertEquals(listOf(place), launched().backup.places())
+        // As the app starts, or opens again: nothing waits to be sent, and the record still has to hear.
+        PhotoBackup.follow(app)
+        assertEquals(1, WorkManager.getInstance(app).getWorkInfosByTag(PhotoBackup.TAG).get().count { !it.state.isFinished })
+        pass()
+        assertNull(desk.look())
+        assertEquals(setOf("one.jpg"), there(place))
+        assertEquals(emptyList<BackupPlace>(), launched().backup.places())
+        PhotoBackup.follow(app)
+        assertFalse(PhotoList.anyWaiting(app))
+    }
+
+    /* The folder doesn't say how large its files are. Fails if they are taken for nothing, and all of them seem to fit. */
+    @Test
+    fun whatNobodyMeasuredIsEstimated() {
+        storage.entries["$FOLDER/a.jpg"] = PickedFolderTest.Storage.Entry(FOLDER, "image/jpeg", "a", null, 1)
+        storage.entries["$FOLDER/b.mp4"] = PickedFolderTest.Storage.Entry(FOLDER, "video/mp4", "b", null, 1)
+        assertEquals(BackupTakes(2, 63L shl 20, about = true), desk.takes(listOf(tree), videos = true))
+        assertEquals(BackupTakes(1, 3L shl 20, about = true), desk.takes(listOf(tree), videos = false))
+    }
+
+    private companion object { const val FOLDER = "primary:DCIM/Camera" }
+}

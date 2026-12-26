@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import com.hushos.app.data.drive.ItemKind
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
@@ -17,7 +18,10 @@ class PhotosClosed : IOException("HushOS can’t open the photos on this phone."
 private class NotNow : IOException("HushOS can’t read this photo now.")
 
 /* One file as the folder lists it: `modified` in milliseconds, null where the folder doesn't say. */
-data class PickedPhoto(val photo: PhotoRef, val name: String, val mime: String, val size: Long?, val modified: Long?)
+data class PickedPhoto(val photo: PhotoRef, val name: String, val mime: String, val size: Long?, val modified: Long?) {
+    /* By what its app says, also of a kind HushOS has no player for: with videos off none goes. */
+    val isVideo get() = mime.startsWith("video/", ignoreCase = true) || ItemKind.file(name, mime) == ItemKind.VIDEO
+}
 
 /*
  * The photos and videos in a folder the person picked with Android's own picker, and in the folders inside it: for that the app

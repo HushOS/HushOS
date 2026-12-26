@@ -9,7 +9,7 @@ import UIKit
  * can open one and Back always leads to Settings.
  */
 enum SettingsRoute: Hashable {
-    case profile, plan, trash, security, twoStep, appLock, devices, notifications, appearance, advanced, server, invite, about
+    case profile, plan, trash, security, twoStep, appLock, devices, notifications, appearance, advanced, server, invite, about, photos
     /* Two-step sign-in's own pages: a way, one passkey of several, the backup codes, the recent activity. */
     case twoStepWay(StepKind), twoStepKey(String), backupCodes, twoStepActivity
 }

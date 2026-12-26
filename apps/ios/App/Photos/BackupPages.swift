@@ -1,0 +1,451 @@
+import HushOSCore
+import HushOSKit
+import SwiftUI
+
+/*
+ * Settings › Photos as it works: `BackupDesk` behind the screens of BackupViews.swift. Android's is BackupPages.kt.
+ *
+ * `open` keeps it out of the app until all of photo backup was gone over once more: with it false nothing leads here, so the
+ * phone's question is never asked, nothing is ever chosen, and no photo is read or sent.
+ */
+enum PhotoBackup {
+    static let open = false
+    @MainActor private static var run: Task<Void, Never>?
+    @MainActor private static weak var drive: Vault?
+    @MainActor private static let library = PhoneLibrary()
+
+    @MainActor static func desk(_ vault: Vault) -> BackupDesk {
+        let here = ThisPhone(mobileData: { false })
+        return BackupDesk(vault, library, photos: { try await library.photos() }, carrier: PhotoCarrier.shared, phone: { here.running(mobileData: $0, asked: $1) }) {
+            await Thumbnails.make(for: $0, name: $1, mime: $2)
+        }
+    }
+
+    /* Passes until one leaves nothing to do for now. `asked`: by the person, so a low battery doesn't hold it up. One at a time. */
+    @MainActor static func go(_ vault: Vault, asked: Bool = false) {
+        guard open else { return }
+        let before = run
+        // One of a drive that is closed since (the app was locked, or somebody else signed in) gets nowhere.
+        if asked || drive !== vault { before?.cancel() } else if before != nil { return }
+        drive = vault
+        run = Task {
+            await before?.value
+            defer { if !Task.isCancelled { run = nil } }
+            let desk = desk(vault)
+            for wait in [5, 30, 120, 600] {
+                guard !Task.isCancelled else { return }
+                // What fails is what the next one tries again: only the session's end stops them, and by itself.
+                if let more = try? await desk.pass(asked: asked), !more { return }
+                try? await Task.sleep(for: .seconds(wait))
+            }
+        }
+    }
+}
+
+@MainActor @Observable
+final class BackupModel {
+    private let vault: Vault
+    let desk: BackupDesk
+    private(set) var view: BackupView?
+    private(set) var loaded = false
+    private var missed = false
+    /* What is chosen before Turn on. */
+    private(set) var choice = BackupChoice()
+    private(set) var goal: BackupGoal?
+    private(set) var fromToday = false
+    private(set) var takes: BackupTakes?
+    /* The choices, on top of what it does. */
+    var choosing = false
+    /* The older photos' question was put away: it stays on the page. */
+    var putAway = false
+    var problem: String?
+    /* Something the person pressed is being done: no second press meanwhile. */
+    private(set) var busy = false
+    private var measuring: Task<Void, Never>?
+    private var targets: SaveTargets?
+
+    init(_ vault: Vault) { (self.vault, desk) = (vault, PhotoBackup.desk(vault)) }
+
+    /* Which look is the newest: one that began before a press may end after it, and would say what was. */
+    private var looks = 0
+
+    func look() async {
+        looks += 1
+        let mine = looks
+        do {
+            let now = try await desk.look()
+            guard mine == looks else { return }
+            view = now
+        } catch {
+            // What was chosen couldn't be read: that isn't "off", and the page stays empty until it is known.
+            if !Task.isCancelled, !loaded, !missed { (missed, problem) = (true, Self.words(error)) }
+            return
+        }
+        loaded = true
+    }
+
+    /* `work`, then the page as it is after it. `done` runs only where it said nothing was wrong. */
+    private func act(_ done: @escaping () -> Void = {}, _ work: @escaping () async throws -> String?) {
+        guard !busy else { return }
+        busy = true
+        looks += 1
+        Task {
+            var said: String?, failed = false
+            do { said = try await work() } catch { (said, failed) = (Self.words(error), true) }
+            await look()
+            busy = false
+            if let said { problem = said } else if !failed { done() }
+        }
+    }
+    /* Nil where it was only called off. */
+    static func words(_ error: any Error) -> String? { error is PhotosClosed ? "HushOS can’t see your photos. Allow it in Settings." : ErrorWords.say(error) }
+    private static func words(_ saved: BackupSaved) -> String? {
+        switch saved {
+        case .saved: nil
+        // Who can open it changed meanwhile: the page shows who it is now, and is asked again.
+        case .askAgain: "Who can see this folder has just changed. Check it and try again."
+        case .full: "Too many devices back up already. Turn it off on one of them first."
+        case .wait: "Something went wrong. Try again in a moment."
+        }
+    }
+
+    // MARK: Turning it on
+
+    /* False where the phone gave none of its photos: only its own Settings can change that. */
+    func allowed() async -> Bool {
+        let access = PhoneLibrary.access == .unasked ? await PhoneLibrary.ask() : PhoneLibrary.access
+        guard access == .all || access == .some else { return false }
+        choosing = true
+        measure()
+        if goal == nil {
+            let its = (try? await desk.suggested()) ?? BackupGoal(name: BackupDesk.photos, unknown: true)
+            // Late, it never takes the place of one the person picked.
+            if goal == nil {
+                goal = its
+                measure()
+            }
+        }
+        return true
+    }
+    private func measure() {
+        measuring?.cancel()
+        takes = nil
+        // What is in the folder already doesn't count: `allowed` measures once it is known.
+        if goal == nil, !fromToday { return }
+        let (videos, today, place) = (choice.videos, fromToday, goal?.place)
+        measuring = Task {
+            do {
+                let its = today ? BackupTakes(photos: 0, bytes: 0) : try await desk.takes(videos: videos, at: place)
+                if !Task.isCancelled { takes = its }
+            } catch { if !Task.isCancelled { problem = Self.words(error) } }
+        }
+    }
+    func start(today: Bool) {
+        fromToday = today
+        measure()
+    }
+    func turnOn(today: Bool) {
+        guard let to = goal else { return }
+        act({ [self] in choosing = false; PhotoBackup.go(vault) }) { [self] in
+            // Never on an unread answer: who can open it is asked again, and shown before the next press.
+            var now = to
+            if to.unknown { now = if let place = to.place { try await desk.goal(place, name: to.name) } else { try await desk.suggested() } }
+            if now.unknown { return "Couldn’t check who can open \(to.name). Try again in a moment." }
+            if now != to {
+                goal = now
+                if now.question != nil { return Self.words(.askAgain) }
+            }
+            let place = if let its = now.place { its } else { try await desk.photosFolder() }
+            let saved = try await desk.choose(choice, at: place, answering: now.question, fromToday: today)
+            if saved == .askAgain { goal = try await desk.goal(place, name: now.name) }
+            return Self.words(saved)
+        }
+    }
+
+    // MARK: While it is on
+
+    func turnOff() { act({ [self] in PhotoBackup.go(vault, asked: true) }) { [self] in try await desk.turnOff(); return nil } }
+    func change(_ to: @escaping @Sendable (inout BackupChoice) -> Void) {
+        if view == nil {
+            to(&choice)
+            measure()
+        } else { act({ [self] in PhotoBackup.go(vault) }) { [self] in try await desk.change(to); return nil } }
+    }
+    func answer() {
+        guard case .question(let question) = view?.asks else { return }
+        act({ [self] in PhotoBackup.go(vault) }) { [self] in Self.words(try await desk.answer(question)) }
+    }
+    func again() { act({ [self] in PhotoBackup.go(vault) }) { [self] in Self.words(try await desk.startAgain()) } }
+    func anyway(_ which: BackupWait) {
+        guard let found = view?.found, let place = view?.place else { return }
+        act({ [self] in PhotoBackup.go(vault, asked: true) }) { [self] in
+            switch which {
+            case .maybe: try await vault.backUpAnyway(found.asked, to: place)
+            case .placeInVideo: try await vault.backUpAnyway(found.placeInVideo, to: place)
+            case .placeUnread: try await vault.backUpAnyway(found.placeUnread, to: place)
+            case .room, .tooLarge, .again: break
+            }
+            return nil
+        }
+    }
+    func older(all: Bool) {
+        guard let place = view?.place else { return }
+        putAway = true
+        act({ [self] in PhotoBackup.go(vault, asked: all) }) { [self] in try await desk.older(all: all, at: place); return nil }
+    }
+    func once() { PhotoBackup.go(vault, asked: true) }
+    /* `elsewhere`: it lies in a folder that is in the Trash itself. */
+    func putBack(_ elsewhere: @escaping () -> Void) {
+        guard let place = view?.place else { return }
+        act { [self] in
+            if try await desk.putBack(place) { PhotoBackup.go(vault) } else { elsewhere() }
+            return nil
+        }
+    }
+
+    // MARK: The folder picker
+
+    func folders(in here: Places.Folder?) async throws -> (BackupFolders, [String: Places.Folder]) {
+        let to: SaveTargets
+        if let targets, targets.stands() { to = targets } else {
+            guard let sync = FamilySync.shared(for: vault) else { throw SaveTargets.SessionEnded() }
+            // In the app itself: with App lock on it is open, or nobody would see this.
+            to = SaveTargets(vault: vault, families: sync) { (try? AppLock.shared.requireOpen()) == nil ? nil : SharedKeychain.session }
+            targets = to
+        }
+        let now = view.flatMap { its in its.place.map { BackupGoal(name: its.folder ?? "", place: $0, group: its.group) } } ?? goal
+        let others = (try? await desk.others()) ?? [:], own = try await vault.loadWorkspace().workspaceId
+        /* The same id in two drives is two folders. */
+        func place(_ one: Places.Folder) -> BackupPlace { BackupPlace(space: (one.workspaceId ?? own).lowercased(), folder: one.id.lowercased()) }
+        let chosen = now?.place.map { BackupPlace(space: $0.space.lowercased(), folder: $0.folder.lowercased()) }
+        var at: [String: Places.Folder] = [:]
+        func row(_ one: Places.Folder) -> BackupFolder {
+            let its = place(one), id = "\(its.space) \(its.folder)"
+            at[id] = one
+            return BackupFolder(id: id, name: one.name, also: others[its]?.joined(separator: " and "), picked: its == chosen)
+        }
+        func inside(_ folder: Places.Folder) async throws -> [BackupFolder] {
+            try await to.folders(in: folder).map { row(Places.Folder(id: $0.id, name: $0.name, groupId: folder.groupId, workspaceId: folder.workspaceId)) }
+        }
+        if let here {
+            let family = here.groupId == nil ? nil : try? await to.listFamilies().first { $0.groupId == here.groupId }?.name
+            return (BackupFolders(name: here.name, groups: [(nil, try await inside(here))], usable: true, family: family ?? nil), at)
+        }
+        // The one picked stands first, above whose folders the others are.
+        let picked = now.flatMap { goal in goal.place.map { row(Places.Folder(id: $0.folder, name: goal.name, groupId: goal.group, workspaceId: goal.group == nil ? nil : $0.space)) } }
+        guard let root = try await vault.loadWorkspace().root?.id else { throw SaveTargets.SessionEnded() }
+        var groups: [(title: String?, folders: [BackupFolder])] = [(nil, picked.map { [$0] } ?? [])]
+        groups.append(("My files", try await inside(Places.Folder(id: root, name: "My files")).filter { $0.id != picked?.id }))
+        for family in (try? await to.listFamilies()) ?? [] { groups.append((family.name, family.folders.map(row).filter { $0.id != picked?.id })) }
+        return (BackupFolders(groups: groups, usable: picked != nil), at)
+    }
+    func newFolder(_ name: String, in here: Places.Folder?) async -> String? {
+        do {
+            let parent: String
+            if let here { parent = here.id } else {
+                guard let root = try await vault.loadWorkspace().root?.id else { throw SaveTargets.SessionEnded() }
+                parent = root
+            }
+            _ = try await vault.createFolder(in: parent, of: here?.workspaceId, name: name)
+            return nil
+        } catch { return Self.words(error) }
+    }
+    /*
+     * "Use this folder". Before Turn on, who can open it is shown on its row; once backup is on, the press is the yes to who is
+     * named, so it is given back where somebody has to be. `done`: the picker may close.
+     */
+    func use(_ here: Places.Folder, _ done: @escaping () -> Void) async -> BackupGoal? {
+        do {
+            let space = if let its = here.workspaceId { its } else { try await vault.loadWorkspace().workspaceId }
+            let to = try await desk.goal(BackupPlace(space: space, folder: here.id), name: here.name)
+            if view == nil {
+                goal = to
+                measure()
+                done()
+            } else if to.unknown { problem = "Couldn’t check who can open \(to.name). Try again in a moment." } else if to.question != nil { return to } else { move(to, done) }
+        } catch { problem = Self.words(error) }
+        return nil
+    }
+    func move(_ to: BackupGoal, _ done: @escaping () -> Void) {
+        guard let choice = view?.choice, let place = to.place else { return }
+        putAway = false
+        act({ [self] in done(); PhotoBackup.go(vault) }) { [self] in Self.words(try await desk.choose(choice, at: place, answering: to.question, fromToday: false)) }
+    }
+
+    // MARK: Words
+
+    /* What the card says, from what the desk found. */
+    static func status(_ view: BackupView, family: String?) -> BackupStatus {
+        let folder = view.folder ?? "the folder"
+        switch view.asks {
+        case .question(let question):
+            let who = BackupWords.named(question.folders.flatMap(\.who), family: family)
+            return .folder(name: folder, matter: question.isFirst ? .newPhone(who: who) : .morePeople(with: who, by: nil))
+        case .update: return .folder(name: folder, matter: .needsUpdate)
+        case .again: return .folder(name: folder, matter: .unchecked)
+        case nil: break
+        }
+        if view.place == nil { return .folder(name: folder, matter: .gone) }
+        if PhoneLibrary.access == .none { return .unseen }
+        guard let found = view.found else { return .begun }
+        // Asked, and not yet known by whom: it can't be said now.
+        let its = BackupStatus(found, folder: folder) { at in
+            let day = changedLabel(at) ?? ""
+            return "Last photo " + day.prefix(1).lowercased() + day.dropFirst()
+        } ?? .folder(name: folder, matter: .unchecked)
+        if PhoneLibrary.access == .some, case .done(_, let photos) = its { return .somePhotos(photos: photos) }
+        return its
+    }
+}
+
+/* Opened from Settings. */
+struct BackupPages: View {
+    @Environment(DriveStore.self) private var store
+    @Environment(\.openURL) private var openURL
+    @State private var model: BackupModel
+    @State private var page: Page?
+    @State private var refused = false
+    let onPlan: () -> Void
+    let onTrash: () -> Void
+
+    private enum Page: Hashable { case folder, who }
+
+    init(vault: Vault, onPlan: @escaping () -> Void, onTrash: @escaping () -> Void) {
+        _model = State(initialValue: BackupModel(vault))
+        (self.onPlan, self.onTrash) = (onPlan, onTrash)
+    }
+
+    var body: some View {
+        Group {
+            if let view = model.view { status(view) } else if model.loaded {
+                BackupIntroView { Task { refused = await !model.allowed() } }
+                    .navigationDestination(isPresented: $model.choosing) { choices.navigationDestination(item: $page, destination: opened) }
+            } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Alpine.ground) }
+        }
+        .task {
+            // Followed for as long as it is on the screen.
+            while !Task.isCancelled {
+                if !model.busy { await model.look() }
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+        .alert("HushOS can’t see your photos", isPresented: $refused) {
+            Button("Open Settings", action: phoneSettings)
+            Button("Cancel", role: .cancel) {}
+        }
+        .onChange(of: model.problem) { if let problem = model.problem { store.notify(problem); model.problem = nil } }
+    }
+
+    private func status(_ view: BackupView) -> some View {
+        let its = BackupModel.status(view, family: family(view.group))
+        var older: Int? { if case .older(let photos) = its { photos } else { nil } }
+        return BackupStatusView(card: BackupWords.card(its), rows: rows, press: press, actions: actions(its, view)) { model.anyway($0) }
+            .navigationDestination(item: $page, destination: opened)
+            .sheet(isPresented: Binding { older != nil && !model.putAway } set: { if !$0 { model.putAway = true } }) {
+                BackupOlderView(photos: older ?? 0, onAll: { model.older(all: true) }, onNew: { model.older(all: false) })
+            }
+    }
+
+    private var choices: some View {
+        BackupChoicesView(rows: rows, size: size, press: press, onTurnOn: { model.turnOn(today: model.fromToday || !size.fits) }, onPlan: onPlan)
+    }
+
+    @ViewBuilder private func opened(_ page: Page) -> some View {
+        switch page {
+        case .folder: BackupFolderPage(model: model, here: nil) { self.page = nil }
+        case .who:
+            let who: [BackupOpener] = if case .others(let its) = model.view?.audience { its } else { [] }
+            BackupWhoView(folder: rows.place, people: BackupWords.people(who, family: family(model.view?.group))) { self.page = .folder }
+        }
+    }
+
+    private func family(_ group: String?) -> String? { store.familyList?.first { $0.id == group }?.name }
+    private func phoneSettings() { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
+
+    private var press: BackupPresses {
+        BackupPresses(onBackup: { if !$0 { model.turnOff() } }, onFolder: { page = .folder }, onStart: { model.start(today: !model.fromToday) }, onWho: { page = .who },
+                      onVideos: { on in model.change { $0.videos = on } }, onMobileData: { on in model.change { $0.mobileData = on } })
+    }
+
+    /* The rows as they stand: what is on, or what is chosen before Turn on. */
+    private var rows: BackupRows {
+        let what = PhoneLibrary.access == .some ? "Chosen photos" : "Everything"
+        guard let view = model.view else {
+            let who = model.goal.map { $0.unknown ? "Couldn’t check" : BackupWords.who($0.question?.folders.flatMap(\.who) ?? []) } ?? ""
+            return BackupRows(what: what, place: model.goal?.name ?? "", who: who, consent: BackupWords.consent(model.goal?.question?.folders.flatMap(\.who) ?? [], family: family(model.goal?.group)), fromToday: model.fromToday, videos: model.choice.videos, mobileData: model.choice.mobileData)
+        }
+        let others: String? = if case .others(let who) = view.audience { BackupWords.who(who) } else { nil }
+        return BackupRows(what: what, place: view.place == nil ? "None" : view.folder ?? "", who: others ?? "Only you", others: others, videos: view.choice.videos, mobileData: view.choice.mobileData)
+    }
+
+    private var size: BackupSize {
+        let takes = model.takes ?? BackupTakes(photos: 0, bytes: 0), left = store.accountAllowance.flatMap { Int64($0.availableBytes) }
+        let fits = left.map { takes.bytes <= UInt64(max(0, $0)) } ?? true
+        let room = fits || takes.bytes == 0 ? nil : left.map { Int(UInt64(max(0, $0)) / max(takes.bytes / UInt64(takes.photos), 1)) }
+        return BackupSize(photos: takes.photos, size: formatSpace(Int64(clamping: takes.bytes)), free: left.map(formatSpace) ?? "Couldn’t check", fits: fits, room: room, known: model.takes != nil)
+    }
+
+    /* What can be done about how it stands: the approved buttons, the blue one first. */
+    private func actions(_ status: BackupStatus, _ view: BackupView) -> [BackupAction] {
+        let another = BackupAction(label: "Choose another folder") { page = .folder }
+        switch status {
+        case .older: return [BackupAction(label: "Back up all") { model.older(all: true) }, BackupAction(label: "Only new ones") { model.older(all: false) }]
+        case .full: return [BackupAction(label: "Storage and plan", act: onPlan)]
+        case .held(.battery, _, _, _): return [BackupAction(label: "Back up now", quiet: true) { model.once() }]
+        case .somePhotos: return [BackupAction(label: "Allow all photos", act: phoneSettings)]
+        case .unseen: return [BackupAction(label: "Open Settings", act: phoneSettings)]
+        case .folder(_, let matter):
+            switch matter {
+            case .morePeople: return [BackupAction(label: "Keep backing up here") { model.answer() }, another]
+            case .newPhone: return [BackupAction(label: "Keep backing up") { model.answer() }]
+            case .inTrash: return [BackupAction(label: "Put it back") { model.putBack(onTrash) }, another]
+            case .gone, .cannotAdd, .cannotOpen: return [another]
+            case .unchecked: return view.asks == .again ? [BackupAction(label: "Choose again") { model.again() }] : []
+            default: return []
+            }
+        default: return []
+        }
+    }
+}
+
+/* One level of the folder picker; the next is pushed on top. `done`: a folder was taken. */
+private struct BackupFolderPage: View {
+    let model: BackupModel
+    let here: Places.Folder?
+    let done: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var at: BackupFolders?
+    @State private var inside: [String: Places.Folder] = [:]
+    @State private var next: Places.Folder?
+    @State private var asked: BackupGoal?
+    @State private var naming = false
+    @State private var name = ""
+
+    var body: some View {
+        BackupFolderView(at: at ?? BackupFolders(name: here?.name, groups: [], usable: false, makes: false, reading: true), onOpen: { next = inside[$0.id] }, onNew: { (name, naming) = ("", true) }, onUse: use)
+            .navigationDestination(item: $next) { BackupFolderPage(model: model, here: $0, done: done) }
+            .task { await list() }
+            .alert("New folder", isPresented: $naming) {
+                TextField("Name", text: $name)
+                Button("Create") { Task { if let said = await model.newFolder(name.trimmingCharacters(in: .whitespaces), in: here) { model.problem = said } else { await list() } } }
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("Cancel", role: .cancel) {}
+            }
+            // Another folder that others can open, chosen while backup is on: they are named before anything goes there.
+            .alert("Back up to \(asked?.name ?? "")?", isPresented: Binding { asked != nil } set: { if !$0 { asked = nil } }, presenting: asked) { to in
+                Button("Use this folder") { model.move(to, done) }
+                Button("Cancel", role: .cancel) {}
+            } message: { to in
+                Text(BackupWords.consent(to.question?.folders.flatMap(\.who) ?? [], family: at?.family).joined(separator: " "))
+            }
+    }
+
+    private func list() async {
+        do { (at, inside) = try await model.folders(in: here) } catch { if !Task.isCancelled { model.problem = BackupModel.words(error) } }
+    }
+    /* At the top it is the one that is picked already. */
+    private func use() {
+        guard let here else { return done() }
+        Task { asked = await model.use(here, done) }
+    }
+}
