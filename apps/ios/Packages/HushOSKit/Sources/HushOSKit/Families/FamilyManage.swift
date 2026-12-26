@@ -314,6 +314,8 @@ extension FamilySync {
                     listed = try await listNewKeys(summary, newKeysCalls(groupId, due, only: [userId.lowercased()])) != .again
                     synced = false
                 } else if synced { throw error }
+                let asked = heldUpBy(groupId, due)
+                if !asked.isEmpty { throw FamilyFailure(message: try await changedWords(groupId, asked)) }
                 answer = .syncFirst
             }
             switch answer {
@@ -1031,7 +1033,8 @@ extension FamilySync {
             if version != view.rosterVersion || keyVersion != view.groupKeyVersion { continue }
             _ = try await pinRead
             let identities = try await identitiesRead
-            let newKeys = listed || !manages(view) ? [] : newKeysCalls(groupId, try GroupDetail.managersDue(due))
+            let owing = manages(view) ? try GroupDetail.managersDue(due) : nil
+            let newKeys = listed ? [] : owing.map { newKeysCalls(groupId, $0) } ?? []
             if !newKeys.isEmpty {
                 let stop = try await listNewKeys(summary, newKeys)
                 // What that call came to isn't this one's answer.
@@ -1044,6 +1047,11 @@ extension FamilySync {
                     listed = true
                     continue
                 }
+            }
+            if !listsKeys, let owing, case let asked = heldUpBy(groupId, owing), !asked.isEmpty {
+                let words = try await changedWords(groupId, asked)
+                refusals[groupId] = .continueFirst
+                return .refused(words)
             }
             let staged: RosterCall
             do {
@@ -1058,6 +1066,16 @@ extension FamilySync {
             }
             switch staged {
             case .staged(let call):
+                if let owing {
+                    let waited = Self.keepsWaiting(owing, call)
+                    let asked = waited.intersection(accountsChanged(groupId))
+                    if !asked.isEmpty {
+                        let words = try await changedWords(groupId, asked.sorted())
+                        refusals[groupId] = .continueFirst
+                        return .refused(words)
+                    }
+                    if !waited.isEmpty { return notYet("Something went wrong. Try again in a moment.") }
+                }
                 // Judged before anything is written: a call `check` refuses is never kept, so no later resume sends it.
                 do {
                     try check?(call)

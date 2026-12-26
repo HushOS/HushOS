@@ -125,10 +125,10 @@ public struct GroupDetail: Codable, Sendable, Equatable {
         /* The members whose keys aren't the ones the member list names: told to managers. */
         public var foldIn: [String]? = nil
 
-        /* Whether it names who left and whose keys are other ones, as every manager is told: without both it says nothing about either. */
+        /* Whether it names who left, whose keys are other ones and who is owed a folder's key, as every manager is told: without all three it says nothing about any. */
         var whole: Bool {
-            guard let markLeft, let foldIn else { return false }
-            return (markLeft + foldIn).allSatisfy { FamilyRecords.valid($0.lowercased()) }
+            guard let markLeft, let foldIn, let grants else { return false }
+            return (markLeft + foldIn + grants.map(\.userId)).allSatisfy { FamilyRecords.valid($0.lowercased()) }
         }
 
         /* The folders to give new keys now: none until members' own new keys are on the member list, whose keys they go to. */

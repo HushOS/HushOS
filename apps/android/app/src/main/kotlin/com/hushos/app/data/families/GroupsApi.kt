@@ -159,8 +159,8 @@ data class GroupDetail(val members: List<Member>, val revision: Long? = null, va
     /*
      * What route 3 says is due, as a manager's device does it (the web's runDue): the departed to mark left, the family
      * folders owed new keys, who holds whom (route 27), and the members whose keys aren't the ones the member list names.
-     * A member's due lists none of them. `whole`: it names who left and whose keys are other ones, as every manager is told;
-     * without both it says nothing about either (managersDue).
+     * A member's due lists none of them. `whole`: it names who left, whose keys are other ones and who is owed a folder's key,
+     * as every manager is told; without all three it says nothing about any (managersDue).
      */
     data class Due(val markLeft: List<String>, val rotations: List<String>, val holds: List<Hold>, val grants: List<Owed> = emptyList(), val foldIn: List<String> = emptyList(),
         val whole: Boolean = true) {
@@ -193,7 +193,9 @@ data class GroupDetail(val members: List<Member>, val revision: Long? = null, va
                         val user = owed.optString("userId").lowercase().takeIf(FamilyRecords::valid) ?: return@mapNotNull null
                         Due.Owed(workspace, user)
                     },
-                    due.optJSONArray("foldIn").strings().map { it.lowercase() }.filter(FamilyRecords::valid), whole = ids(due, "markLeft") && ids(due, "foldIn"))
+                    due.optJSONArray("foldIn").strings().map { it.lowercase() }.filter(FamilyRecords::valid), whole = ids(due, "markLeft") && ids(due, "foldIn") && due.optJSONArray("grants")?.let { list ->
+                        (0 until list.length()).all { list.optJSONObject(it)?.let { owed -> FamilyRecords.valid(owed.optString("workspaceId").lowercase()) && FamilyRecords.valid(owed.optString("userId").lowercase()) } == true }
+                    } == true)
             }, Seats.from(json.optJSONObject("seats")), json.optJSONObject("head")?.takeIf { it.has("groupKeyVersion") }?.getLong("groupKeyVersion"))
 
         private fun ids(due: JSONObject, key: String): Boolean =

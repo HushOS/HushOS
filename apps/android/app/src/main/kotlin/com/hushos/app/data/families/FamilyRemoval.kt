@@ -866,6 +866,27 @@ internal fun FamilySync.newKeysCalls(groupId: String, due: GroupDetail.Due, only
     return newKeysCalls(taken.filter { only == null || it in only || it in owed }, userId.lowercase(), owed).map { NewKeysCall(it, owed intersect it.toSet()) }
 }
 
+/*
+ * Whoever is owed a folder's key and has new keys the member list doesn't name, where `call` neither brings it nor replaces
+ * or deletes the folder: the server takes no such list, and nobody can be given the key before the list names theirs, so it
+ * would be kept here for good.
+ */
+internal fun keepsWaiting(due: GroupDetail.Due, call: com.hushos.core.StagedCall): Set<String> {
+    val sent = org.json.JSONObject(call.body)
+    fun rows(key: String) = sent.optJSONArray(key)?.let { list -> (0 until list.length()).map(list::getJSONObject) }.orEmpty()
+    val brought = rows("grants").mapTo(HashSet()) { it.getString("workspaceId").lowercase() to it.getString("granteeUserId").lowercase() }
+    val settled = (rows("rotations") + listOfNotNull(sent.optJSONObject("rotation"))).mapTo(HashSet()) { it.getString("workspaceId").lowercase() }
+    (call.route as? ChainRoute.Delete)?.let { settled += it.workspaceId.lowercase() }
+    return due.grants.filter { it.workspaceId !in settled && (it.workspaceId to it.userId) !in brought && it.userId in due.foldIn }.mapTo(HashSet()) { it.userId }
+}
+
+/*
+ * Who holds up this account's own new keys: somebody owed a folder's key goes on that list with them, and only Continue takes
+ * theirs in. Until then it can sign no member list or invitation, since the list names its keys from before.
+ */
+internal fun FamilySync.heldUpBy(groupId: String, due: GroupDetail.Due): Set<String> =
+    if (due.foldIn.none { it.equals(userId, ignoreCase = true) }) emptySet() else due.grants.map { it.userId }.toSet() intersect accountsChanged(groupId)
+
 /* One call's: whose new keys it takes, and whoever of them is owed a folder's key, which it has to bring. */
 internal class NewKeysCall(val people: List<String>, val owed: Set<String> = emptySet())
 
@@ -902,7 +923,10 @@ private fun FamilySync.takeNewKeys(summary: GroupSummary, some: List<String>?, u
             }
             // Made without somebody owed a folder's key, whom no link leads to, it could never land: asked for alone, they are named.
             val made = of(some)
-            val without = if (made is RosterCall.Staged) owed - grantees(made.call.body) else emptySet()
+            val without = if (made is RosterCall.Staged) (owed - grantees(made.call.body)).filterTo(HashSet()) { id ->
+                // Not somebody another manager's list took in, or off, since they were read.
+                view.members.firstOrNull { it.userId.equals(id, ignoreCase = true) }?.let { it.commitment != identities[id]?.commitment } == true
+            } else emptySet()
             if (without.isEmpty()) made else of(without.toList())
         } catch (refused: CoreException) {
             throw lookupToSay(refused.message, continued.failed) { identities[it]?.commitment }?.let { StageRefused(FamilyWords.error(it)) } ?: refused
@@ -959,6 +983,7 @@ fun FamilySync.accountsChanged(groupId: String): Set<String> = unlinkedKeys[grou
 internal fun FamilySync.listNewKeys(summary: GroupSummary, calls: List<NewKeysCall>): ListingStop? {
     for (call in calls) {
         val taken = takeNewKeys(summary, call.people, owed = call.owed)
+        if (taken.unlinked.isNotEmpty() && call.owed.isNotEmpty()) return null
         if (taken.unlinked.isNotEmpty()) continue
         val sent = taken.sent
         // Everyone's keys are the listed ones by now: another manager's device took them.
@@ -1120,7 +1145,11 @@ private fun FamilySync.pinServed(person: FamilyMemberRef): FailedLookup? {
 private fun FamilySync.takeOwnKeys(summary: GroupSummary, turn: RemovalTurn, names: (String) -> String?, link: (String) -> Unit): RemovalEnd? {
     fun due() = api.managersDue(summary.id).takeIf { due -> due.foldIn.any { it.equals(userId, ignoreCase = true) } }
     val due = due() ?: return null
-    val call = newKeysCalls(summary.id, due, setOf(userId.lowercase())).firstOrNull() ?: return RemovalEnd.Pending(keptForLater(summary.name))
+    fun waits(): RemovalEnd {
+        val asked = heldUpBy(summary.id, due)
+        return if (asked.isEmpty()) RemovalEnd.Pending(keptForLater(summary.name)) else turn.no(CONTINUE_FIRST, accountChanged(asked.singleOrNull()?.let(names)))
+    }
+    val call = newKeysCalls(summary.id, due, setOf(userId.lowercase())).firstOrNull() ?: return waits()
     val sent = takeNewKeys(summary, call.people, names = names, beforeKept = link, goesOn = true, owed = call.owed).sent
     val end = (sent as? Rotated.Sent)?.end
     return when {
@@ -1130,7 +1159,7 @@ private fun FamilySync.takeOwnKeys(summary: GroupSummary, turn: RemovalTurn, nam
         // Another manager's phone may have taken them.
         due() == null -> null
         end is CallEnd.Refused -> turn.refused(end.words, end.code, summary.name, end.said)
-        else -> RemovalEnd.Pending(keptForLater(summary.name))
+        else -> waits()
     }
 }
 
@@ -1386,6 +1415,8 @@ private fun FamilySync.dueSteps(summary: GroupSummary, names: (String) -> String
     // One that didn't land stops the rest.
     for (call in newKeysCalls(summary.id, due)) {
         val taken = takeNewKeys(summary, call.people, names = names, owed = call.owed)
+        // With somebody owed a folder's key, it stopped this account's own as well, which sign the next.
+        if (taken.unlinked.isNotEmpty() && call.owed.isNotEmpty()) break
         if (taken.unlinked.isNotEmpty()) continue
         when (val sent = taken.sent) {
             is Rotated.Sent -> when (val end = sent.end) {

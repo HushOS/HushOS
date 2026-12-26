@@ -589,10 +589,134 @@ class FamilyRemovalTest {
         graceIsOwed()
         // The second time as well, where it is known by then.
         repeat(2) {
-            assertThrows(com.hushos.core.CoreException::class.java) { phone.sync.invite(summary, "ada@example.org", true) }
+            val said = assertThrows(FamilyFailure::class.java) { phone.sync.invite(summary, "ada@example.org", true) }
+            assertEquals(accountChanged("Grace"), said.message)
+            assertEquals(PolicyEnd.Refused(accountChanged("Grace")), phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.EVERYONE))
             assertTrue(bodies("rosters").isEmpty() && kept(phone).isEmpty())
         }
         assertEquals(setOf(graceId), phone.sync.accountsChanged(summary.id))
+        // The page offers it: no notice comes with every check.
+        assertEquals(emptyList<String>(), phone.sync.runDue(summary).said)
+    }
+
+    /*
+     * Grace is owed a folder's key and only Continue takes her new keys in: another change says so and isn't kept, the first
+     * time and once it is known, and a removal that has to take somebody's managing first ends with it. Continue then lands.
+     * Fails if one is kept that the server never takes, which holds up Continue as well.
+     */
+    @Test
+    fun nothingIsKeptThatWaitsForContinue() {
+        val phone = phone()
+        family.graceStartsOver()
+        graceIsOwed()
+        val words = accountChanged("Grace")
+        repeat(2) {
+            assertEquals(PolicyEnd.Refused(words), phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.EVERYONE))
+            assertTrue(kept(phone).isEmpty())
+        }
+        val sam = view(phone).members.single { it.userId.equals(samId, ignoreCase = true) }
+        assertEquals(RemovalEnd.Failed(words), phone.sync.removeMember(summary, samId, "Sam", sam, demoteFirst = true))
+        assertTrue(bodies("rosters").isEmpty() && family.rotatingCalls.isEmpty() && family.callBodies.isEmpty())
+        // Kept from before, it isn't gone on with at every look either.
+        goesOnToAnEnd(phone, sam)
+        val back = FamilyMemberRef(graceId.lowercase(), "grace@example.org", "Grace Hopper")
+        assertTrue(phone.sync.letBackIn(summary, listOf(back)) is LetBackIn.Landed)
+    }
+
+    /*
+     * The same removal by an account that upgraded too: its own keys can't go on the list before Grace's, so it ends with the
+     * same words. Fails if it waits for something that never comes by itself.
+     */
+    @Test
+    fun aRemovalEndsWhereOnesOwnKeysWaitForContinue() {
+        phone()
+        family.graceStartsOver()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        graceIsOwed()
+        val sam = view(phone).members.single { it.userId.equals(samId, ignoreCase = true) }
+        val end = phone.sync.removeMember(summary, samId, "Sam", sam, demoteFirst = true, names = { "Grace".takeIf { _ -> it.equals(graceId, ignoreCase = true) } })
+        assertEquals(RemovalEnd.Failed(accountChanged("Grace")), end)
+        goesOnToAnEnd(phone, sam)
+    }
+
+    /*
+     * More people than one call takes have new keys, and the first call waits for Continue: Maya's own are in it, which sign
+     * the next. Fails if that one is tried all the same, and says that it was refused at every check.
+     */
+    @Test
+    fun noListGoesAfterOneThatWaitsForContinue() {
+        val first = phone()
+        val names = listOf("Henry", "Ada", "Ida", "Jens")
+        for (name in names) {
+            val email = "${name.lowercase()}@example.org"
+            val person = server.another(email, "$name Vale")
+            family.waiting(person, email, "$name Vale")
+            assertEquals(LetIn.Landed, first.sync.letIn(summary, family.pendingRows.map(PendingPerson::from).single()))
+        }
+        for (name in names) family.replacesTheirKeys("${name.lowercase()}@example.org")
+        family.graceStartsOver()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        graceIsOwed()
+        assertEquals(emptyList<String>(), phone.sync.runDue(summary).said)
+        assertEquals(setOf(graceId), phone.sync.accountsChanged(summary.id))
+    }
+
+    private fun goesOnToAnEnd(phone: FamilyFixture.Phone, sam: FamilyMember) {
+        phone.sync.outbox.keepRemoval(family.member.id, family.groupId, FamilyOutbox.Removal(samId.lowercase(), "Sam", emptyList(), true, FamilyOutbox.Membership.of(sam)))
+        phone.sync.exclusive(summary.id) { phone.sync.continueRemovals(summary, { null }) { _, _ -> } }
+        assertTrue(phone.sync.outbox.removals(family.member.id, family.groupId).isEmpty())
+    }
+
+    /*
+     * What a list still owes: whoever has new keys and is owed the key of a folder the call doesn't bring them, but for one it
+     * replaces or deletes. Fails if deleting a folder waits for its own key, or somebody who can be given theirs holds a change up.
+     */
+    @Test
+    fun whomAListKeepsWaiting() {
+        val (grace, ada) = "6f1c0a52-3f0b-4d3e-9a51-0c7a5f4b2d10" to "0b9f7f0e-2a55-4a63-8c1e-51d2f6a7c3e4"
+        val (trips, bills) = "c2a1f8d4-7b36-4f9e-8d20-9e1b6c5a4f33" to "d4b2c9e1-5a47-4c8f-9b31-8f2a7d6e5c44"
+        val due = GroupDetail.Due(emptyList(), emptyList(), emptyList(), listOf(GroupDetail.Due.Owed(trips, grace), GroupDetail.Due.Owed(bills, ada)), listOf(grace))
+        fun waits(route: com.hushos.core.ChainRoute, body: String) = keepsWaiting(due, com.hushos.core.StagedCall("o", route, body, "e", emptyList(), emptyList()))
+        val rosters = com.hushos.core.ChainRoute.Rosters
+        assertEquals(setOf(grace), waits(rosters, "{}"))
+        assertEquals(setOf(grace), waits(rosters, """{"grants":[{"workspaceId":"$bills","granteeUserId":"$grace"}]}"""))
+        assertEquals(emptySet<String>(), waits(rosters, """{"grants":[{"workspaceId":"$trips","granteeUserId":"$grace"}]}"""))
+        assertEquals(emptySet<String>(), waits(rosters, """{"rotations":[{"workspaceId":"$trips"}]}"""))
+        assertEquals(emptySet<String>(), waits(com.hushos.core.ChainRoute.Rotation(trips), """{"rotation":{"workspaceId":"$trips"}}"""))
+        assertEquals(emptySet<String>(), waits(com.hushos.core.ChainRoute.Delete(trips), "{}"))
+        assertEquals(setOf(grace), waits(com.hushos.core.ChainRoute.Delete(bills), "{}"))
+    }
+
+    /*
+     * Another manager's list took in whoever was owed a key since that was read: Maya's own keys still go on. Fails if the
+     * call is dropped for somebody who isn't waiting any more.
+     */
+    @Test
+    fun onesOwnNewKeysGoOnWhereTheOwedOneIsListedByNow() {
+        phone()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        family.callBodies.clear()
+        val grace = graceId.lowercase()
+        assertNull(phone.sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId.lowercase(), grace), setOf(grace)))))
+        assertEquals(server.me.keys.keyVersion, roster(bodies("rosters").single()).members.single { it.userId == mayaId }.keyVersion)
+    }
+
+    /*
+     * An answer that leaves out who is owed a folder's key is none: no list is made from it. Fails if it is read as nobody, and
+     * Maya's keys go on a list alone that can't land.
+     */
+    @Test
+    fun nothingIsSignedWithoutWhoIsOwedAKey() {
+        phone()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        family.callBodies.clear()
+        familyRead(withoutDue("grants"))
+        assertThrows(Exception::class.java) { phone.sync.invite(summary, "ada@example.org", true) }
+        assertTrue(bodies("rosters").isEmpty())
     }
 
     /*

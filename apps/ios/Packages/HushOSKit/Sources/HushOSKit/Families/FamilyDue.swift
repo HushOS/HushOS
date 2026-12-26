@@ -265,6 +265,8 @@ extension FamilySync {
         for some in calls {
             switch try await takeNewKeys(summary, of: some, check: check) {
             case .landed: done.changed = true
+            // With somebody owed a folder's key, it stopped this account's own as well, which sign the next.
+            case .unlinked where !some.owed.isEmpty: return nil
             case .unlinked, .unchanged: continue
             case .wiped: return DueDone(wiped: true)
             case .waiting: return done
@@ -288,7 +290,11 @@ extension FamilySync {
             var call = try await self.newKeysCall(groupId, view, revision, identities, some: some.people, left: [])
             // Made without somebody owed a folder's key, whom no link leads to, it could never land: asked for alone, they are named.
             if case .staged(let made) = call {
-                let without = some.owed.subtracting(Self.grantees(made.body))
+                // Not somebody another manager's list took in, or off, since they were read.
+                let without = some.owed.subtracting(Self.grantees(made.body)).filter { id in
+                    guard let entry = view.members.first(where: { $0.userId.lowercased() == id }) else { return false }
+                    return entry.commitment != identities[id]?.commitment
+                }
                 if !without.isEmpty { call = try await self.newKeysCall(groupId, view, revision, identities, some: without.sorted(), left: []) }
             }
             if case .needsCheck(let people) = call {
@@ -327,6 +333,7 @@ extension FamilySync {
     func listNewKeys(_ summary: GroupSummary, _ calls: [NewKeys]) async throws -> ListingStop? {
         for some in calls {
             switch try await takeNewKeys(summary, of: some) {
+            case .unlinked where !some.owed.isEmpty: return nil
             case .landed, .unlinked, .unchanged: continue
             case .waiting: return .waiting
             case .wiped: return .wiped
@@ -366,6 +373,32 @@ extension FamilySync {
         guard owed.intersection(Self.changedKeys(due)).isSubset(of: taken) else { return [] }
         return Self.newKeysCalls(taken.filter { only?.contains($0) ?? true || owed.contains($0) }, owed: owed, me: userId.lowercased())
             .map { NewKeys(people: $0, owed: owed.intersection($0)) }
+    }
+
+    /*
+     * Whoever is owed a folder's key and has new keys the member list doesn't name, where `call` neither brings it nor
+     * replaces or deletes the folder: the server takes no such list, and nobody can be given the key before the list
+     * names theirs, so it would be kept here for good.
+     */
+    static func keepsWaiting(_ due: GroupDetail.Due, _ call: StagedCall) -> Set<String> {
+        let changed = Set(changedKeys(due))
+        let sent = (try? JSONSerialization.jsonObject(with: Data(call.body.utf8)) as? [String: Any]) ?? [:]
+        func rows(_ key: String) -> [[String: Any]] { sent[key] as? [[String: Any]] ?? [] }
+        func id(_ row: [String: Any], _ key: String) -> String { (row[key] as? String ?? "").lowercased() }
+        let brought = Set(rows("grants").map { id($0, "workspaceId") + ":" + id($0, "granteeUserId") })
+        var settled = Set((rows("rotations") + [sent["rotation"] as? [String: Any]].compactMap { $0 }).map { id($0, "workspaceId") })
+        if case .delete(let workspaceId) = call.route { settled.insert(workspaceId.lowercased()) }
+        return Set((due.grants ?? []).filter { !settled.contains($0.workspaceId.lowercased()) && !brought.contains($0.workspaceId.lowercased() + ":" + $0.userId.lowercased()) }
+            .map { $0.userId.lowercased() }).intersection(changed)
+    }
+
+    /*
+     * Who holds up this account's own new keys: somebody owed a folder's key goes on that list with them, and only Continue
+     * takes theirs in. Until then it can sign no member list or invitation, since the list names its keys from before.
+     */
+    func heldUpBy(_ groupId: String, _ due: GroupDetail.Due) -> [String] {
+        guard Self.changedKeys(due).contains(userId.lowercased()) else { return [] }
+        return Set((due.grants ?? []).map { $0.userId.lowercased() }).intersection(accountsChanged(groupId)).sorted()
     }
 
     /* One call's: whose new keys it takes, and whoever of them is owed a folder's key, which it has to bring. */
@@ -675,9 +708,13 @@ extension FamilySync {
     /* Why nothing is signed: no link leads to these people's keys. The page offers Continue for them, named when there is one (route 3's name). */
     func asksFirst(_ groupId: String, _ view: FamilyView, _ people: [String]) async throws -> StageRefused {
         keepForContinue(groupId, view, people)
-        guard people.count == 1 else { return StageRefused(words: ManageWords.accountChanged(nil)) }
+        return StageRefused(words: try await changedWords(groupId, people))
+    }
+
+    func changedWords(_ groupId: String, _ people: [String]) async throws -> String {
+        guard people.count == 1 else { return ManageWords.accountChanged(nil) }
         let name = try await api.group(groupId).members.first { $0.userId.lowercased() == people[0] }?.name
-        return StageRefused(words: ManageWords.accountChanged(name.flatMap { shownName(name: $0) }.map(FamilyLines.firstName)))
+        return ManageWords.accountChanged(name.flatMap { shownName(name: $0) }.map(FamilyLines.firstName))
     }
 
     /* Whose keys aren't the ones the member list names, lowercase and in order. */

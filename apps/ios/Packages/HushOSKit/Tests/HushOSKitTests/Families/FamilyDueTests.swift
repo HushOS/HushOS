@@ -407,12 +407,164 @@ extension OnFakeDrive {
             }
             // The second time as well, where it is known by then.
             for _ in 0 ..< 2 {
-                await #expect(throws: (any Error).self) {
+                await #expect(throws: FamilyFailure(message: ManageWords.accountChanged("Grace"))) {
                     try await FamilyManageTests.quickly { try await phone.sync.invite(m.summary, email: "ada@example.com", manages: true) }
                 }
+                #expect(try await FamilyManageTests.quickly { try await phone.sync.changeSharing(m.summary, to: .everyone) } == .refused(ManageWords.accountChanged("Grace")))
                 #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
             }
             #expect(await phone.sync.accountsChanged(m.family.groupId) == [grace.userId.lowercased()])
+            // The page offers it: no notice comes with every check.
+            #expect(try await Self.due(m, on: phone).said.isEmpty)
+        }
+
+        /*
+         * Grace is owed a folder's key and only Continue takes her new keys in: another change says so and isn't kept, the first
+         * time and once it is known, and a removal that has to take somebody's managing first ends with it. Continue then lands.
+         * Fails if one is kept that the server never takes, which holds up Continue as well.
+         */
+        @Test func nothingIsKeptThatWaitsForContinue() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            let grace = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            m.server.lock.withLock {
+                m.server.manage.links[grace.userId.lowercased()] = nil
+                m.server.manage.rosterCalls = []
+                m.server.manage.asksGrants = true
+                m.server.dueGrants = [["workspaceId": m.family.workspaceId, "userId": grace.userId.lowercased()]]
+            }
+            let words = ManageWords.accountChanged("Grace")
+            for _ in 0 ..< 2 {
+                #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeSharing(m.summary, to: .everyone) } == .refused(words))
+                #expect(try m.kept.isEmpty)
+            }
+            let creator = try #require(try await Self.view(m).members.first { $0.userId.lowercased() == m.family.creator.userId.lowercased() })
+            let removed = try await FamilyManageTests.quickly { try await m.phone.sync.removeMember(m.summary, creator, first: "Sam", demoteFirst: true) }
+            #expect(removed == .failed(words))
+            // Kept from before, it isn't gone on with at every look either.
+            try await Self.goesOnToAnEnd(m, on: m.phone, creator)
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
+            let back = FamilyMemberRef(userId: grace.userId, email: FamilyManageTests.graceEmail, name: "Grace Hopper")
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letBackIn(m.summary, [back]) } == .landed(lostRole: [], left: []))
+        }
+
+        /*
+         * The same removal by an account that upgraded too: its own keys can't go on the list before Grace's, so it ends with the
+         * same words. Fails if it waits for something that never comes by itself.
+         */
+        @Test func aRemovalEndsWhereOnesOwnKeysWaitForContinue() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            let grace = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            let (_, phone) = try await Self.upgraded(m)
+            defer { phone.done() }
+            m.server.lock.withLock {
+                m.server.manage.links[grace.userId.lowercased()] = nil
+                m.server.manage.asksGrants = true
+                m.server.dueGrants = [["workspaceId": m.family.workspaceId, "userId": grace.userId.lowercased()]]
+            }
+            let creator = try #require(try await Self.view(m, on: phone).members.first { $0.userId.lowercased() == m.family.creator.userId.lowercased() })
+            let removed = try await FamilyManageTests.quickly { try await phone.sync.removeMember(m.summary, creator, first: "Sam", demoteFirst: true) }
+            #expect(removed == .failed(ManageWords.accountChanged("Grace")))
+            try await Self.goesOnToAnEnd(m, on: phone, creator)
+        }
+
+        /*
+         * More people than one call takes have new keys, and the first call waits for Continue: this account's own are in it,
+         * which sign the next. Fails if that one is tried all the same, and says that it was refused at every check.
+         */
+        @Test func noListGoesAfterOneThatWaitsForContinue() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            let names = ["Henry", "Ada", "Ida", "Jens"]
+            for name in names {
+                let email = name.lowercased() + "@example.com"
+                let person = try await Self.person(m, email, name + " Vale")
+                let waiting = try #require(try await m.phone.sync.waitingToJoin(m.family.groupId).first { $0.userId == person.userId.lowercased() })
+                #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, waiting) } == .landed)
+            }
+            for name in names { _ = try m.server.replaceKeys(of: name.lowercased() + "@example.com", upgrading: true) }
+            let grace = try m.server.replaceKeys(of: FamilyManageTests.graceEmail)
+            let (_, phone) = try await Self.upgraded(m)
+            defer { phone.done() }
+            m.server.lock.withLock {
+                m.server.manage.links[grace.userId.lowercased()] = nil
+                m.server.manage.rosterCalls = []
+                m.server.manage.asksGrants = true
+                m.server.dueGrants = [["workspaceId": m.family.workspaceId, "userId": grace.userId.lowercased()]]
+            }
+            let done = try await Self.due(m, on: phone)
+            #expect(done.said.isEmpty && !done.refused)
+            #expect(await phone.sync.accountsChanged(m.family.groupId) == [grace.userId.lowercased()])
+        }
+
+        private static func goesOnToAnEnd(_ m: FamilyManageTests.Managed, on phone: FamilyFixture.Phone, _ creator: FamilyMember) async throws {
+            try phone.records.keepRemoval(userId: m.me, groupId: m.family.groupId, KeptRemoval(creator, first: "Sam", endsLapsed: [], demote: true))
+            _ = try await FamilyManageTests.quickly { try await phone.sync.continueRemovals(m.family.groupId, names: [:]) }
+            #expect(try phone.records.removals(userId: m.me, groupId: m.family.groupId).isEmpty)
+        }
+
+        /*
+         * What a list still owes: whoever has new keys and is owed the key of a folder the call doesn't bring them, but for
+         * one it replaces or deletes. Fails if deleting a folder waits for its own key, or somebody who can be given theirs
+         * holds a change up.
+         */
+        @Test func whomAListKeepsWaiting() throws {
+            let (grace, ada) = ("6f1c0a52-3f0b-4d3e-9a51-0c7a5f4b2d10", "0b9f7f0e-2a55-4a63-8c1e-51d2f6a7c3e4")
+            let (trips, bills) = ("c2a1f8d4-7b36-4f9e-8d20-9e1b6c5a4f33", "d4b2c9e1-5a47-4c8f-9b31-8f2a7d6e5c44")
+            let due = GroupDetail.Due(grants: [.init(workspaceId: trips, userId: grace), .init(workspaceId: bills, userId: ada)], markLeft: [], foldIn: [grace])
+            func waits(_ route: ChainRoute, _ body: String) -> Set<String> {
+                FamilySync.keepsWaiting(due, StagedCall(outboxId: "o", route: route, body: body, entry: "e", replaced: [], carries: []))
+            }
+            #expect(waits(.rosters, "{}") == [grace])
+            #expect(waits(.rosters, #"{"grants":[{"workspaceId":"\#(bills)","granteeUserId":"\#(grace)"}]}"#) == [grace])
+            #expect(waits(.rosters, #"{"grants":[{"workspaceId":"\#(trips)","granteeUserId":"\#(grace)"}]}"#).isEmpty)
+            #expect(waits(.rosters, #"{"rotations":[{"workspaceId":"\#(trips)"}]}"#).isEmpty)
+            #expect(waits(.rotation(workspaceId: trips), #"{"rotation":{"workspaceId":"\#(trips)"}}"#).isEmpty)
+            #expect(waits(.delete(workspaceId: trips), "{}").isEmpty)
+            #expect(waits(.delete(workspaceId: bills), "{}") == [grace])
+        }
+
+        /*
+         * Another manager's list took in whoever was owed a key since that was read: this account's own keys still go on. Fails
+         * if the call is dropped for somebody who isn't waiting any more.
+         */
+        @Test func onesOwnNewKeysGoOnWhereTheOwedOneIsListedByNow() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            let grace = m.grace.userId.lowercased()
+            let (own, phone) = try await Self.upgraded(m)
+            defer { phone.done() }
+            m.server.lock.withLock { m.server.manage.rosterCalls = [] }
+            #expect(try await FamilyManageTests.quickly { try await phone.sync.listNewKeys(m.summary, [.init(people: [own.userId.lowercased(), grace], owed: [grace])]) } == nil)
+            #expect(try Self.lists(m, own.userId).map(\.version) == [own.keys.keyVersion])
+        }
+
+        /*
+         * An answer that leaves out who is owed a folder's key is none: no list is made from it. Fails if it is read as nobody,
+         * and this account's keys go on a list alone that can't land.
+         */
+        @Test func nothingIsSignedWithoutWhoIsOwedAKey() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            let (_, phone) = try await Self.upgraded(m)
+            defer { phone.done() }
+            m.server.lock.withLock {
+                m.server.manage.rosterCalls = []
+                m.server.detailRow = { detail in
+                    var due = detail["due"] as? [String: Any]
+                    due?["grants"] = nil
+                    detail["due"] = due
+                }
+            }
+            await #expect(throws: (any Error).self) {
+                try await FamilyManageTests.quickly { try await phone.sync.invite(m.summary, email: "ada@example.com", manages: true) }
+            }
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
         }
 
         /*

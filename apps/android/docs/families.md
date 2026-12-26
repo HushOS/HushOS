@@ -427,7 +427,7 @@ Follows the web's `removal.ts`, `rotations.ts`, `outbox.ts`'s rebuild and `space
 - Kept removals go on with whoever has new keys first (`continueRemovals`).
 - Whoever is removed gets no key, so nobody is asked about their new ones (`others`). When a departure waits as well, `removal_body` marks it on the removal's own list: steps 2 and the marking are left out, and the folders' lists of shares don't count as seen.
 - Another member's keys no link leads to stop it: `RosterCall.NeedsCheck`.
-- No answer about who left or has new keys (`others`) leaves the removal pending, its intent kept. One that leaves out `due.markLeft` or `due.foldIn`, which every manager is told, or doesn't read, is no answer (`GroupsApi.managersDue`). So is a 200 without this account's identity (`Auth.identity`).
+- No answer about who left or has new keys (`others`) leaves the removal pending, its intent kept. One that leaves out `due.markLeft`, `due.foldIn` or `due.grants`, which every manager is told, or doesn't read, is no answer (`GroupsApi.managersDue`). So is a 200 without this account's identity (`Auth.identity`).
 - One that needs somebody's Continue and went on by itself ends with that said: another press can't change it (`CONTINUE_FIRST`).
 - On the page of someone who manages no more, a removal that landed is said, or left unsaid where they were let in again (`letGoOfRemovals`).
 - A pause by the person being removed offers "Stop managing, then remove", except when a departure and new keys of theirs wait: marking somebody left needs the folders the pause covers.
@@ -457,6 +457,7 @@ Between an account's upgrade and the member list that names its new keys:
 
 - **What this account signs for the family** counts under the keys the list names, so it is signed with those (`AreaLedger.listed_key_version`, the web's `asListed`). Only an upgrade allows it, which keeps the Ed25519 key. Keys replaced on purpose sign nothing for the family before Continue.
 - **Every other change to the family puts the new keys on the list first** (`listNewKeys`), this account's own in the first call, five a call. A removal, a departure and Continue carry them on their own list. An invitation the core refuses to sign lists this account's own keys and is signed again.
+- Whoever is owed a folder's key goes on the list in the same call as this account: the server takes no member list while one is owed, and it can be sealed to the listed keys alone. Where only Continue takes their new keys in, no other change is kept (`keepsWaiting`): it says so, and a removal that has to take somebody's managing first ends with it (`CONTINUE_FIRST`).
 - **Someone whose words were compared stays Verified** along the upgrade their own keys signed (`entry_before_upgrade`).
 
 Then the family's own key: with nothing else due and no folder's key change running, the phone of a manager listed with version 3 keys makes the ML-DSA-87 one in a call of its own (route 10, `larger_key_body`). Of two devices one lands; the other reads the family again and makes none.

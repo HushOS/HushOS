@@ -606,7 +606,11 @@ extension FamilySync {
             return refused(summary, turn, words)
         }
         // Another manager's phone may have taken them.
-        guard !done.changed, Self.changedKeys(try await api.managersDue(summary.id)).contains(me) else { return nil }
+        guard !done.changed else { return nil }
+        let still = try await api.managersDue(summary.id)
+        guard Self.changedKeys(still).contains(me) else { return nil }
+        let asked = heldUpBy(summary.id, still)
+        if !asked.isEmpty { return turn.no(RemovalWords.continueFirst, try await changedWords(summary.id, asked)) }
         if done.refused, let words = done.said.last { return refused(summary, turn, words) }
         return .pending(RemovalWords.keptForLater(summary.name))
     }

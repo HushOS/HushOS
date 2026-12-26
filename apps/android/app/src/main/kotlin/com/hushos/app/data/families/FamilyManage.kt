@@ -1151,6 +1151,10 @@ private const val KEYS_UNCHANGED = "Everyone’s keys are up to date."
 internal open class StageRefused(val words: String) : Exception(words)
 
 /* The same where someone's account changed and no signed link leads to their new keys: only a manager's Continue goes on. */
+private fun GroupDetail.changedWords(people: Set<String>) = accountChanged(people.singleOrNull()?.let { id ->
+    members.firstOrNull { it.userId.equals(id, ignoreCase = true) }?.name?.takeIf { it.isNotBlank() }?.let(::firstNameOf)
+})
+
 internal class ContinueFirst(words: String) : StageRefused(words)
 
 /*
@@ -1202,7 +1206,8 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
         } catch (failed: java.util.concurrent.ExecutionException) {
             throw failed.cause ?: failed
         }
-        val newKeys = if (listed || !manages(view, userId)) emptyList() else newKeysCalls(groupId, head.managersDue)
+        val owing = if (manages(view, userId)) head.managersDue else null
+        val newKeys = if (listed || owing == null) emptyList() else newKeysCalls(groupId, owing)
         if (newKeys.isNotEmpty()) {
             when (listNewKeys(summary, newKeys)) {
                 ListingStop.WIPED -> return Staged.Wiped
@@ -1211,6 +1216,10 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
                 null -> listed = true
             }
             return@repeat
+        }
+        if (!listsKeys && owing != null) {
+            val asked = heldUpBy(groupId, owing)
+            if (asked.isNotEmpty()) return Staged.Refused(head.changedWords(asked), continueFirst = true)
         }
         // The ledger reads this account's contact pins from the settings it was handed last.
         vault.familyPin(groupId)
@@ -1226,6 +1235,12 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
         }
         when (call) {
             is RosterCall.Staged -> {
+                val waited = owing?.let { keepsWaiting(it, call.call) }.orEmpty()
+                if (waited.isNotEmpty()) {
+                    val asked = waited intersect accountsChanged(groupId)
+                    if (asked.isEmpty()) return Staged.Refused("Something went wrong. Try again in a moment.", retry = true)
+                    return Staged.Refused(head.changedWords(asked), continueFirst = true)
+                }
                 // Judged before anything is written (`vet`'s words refuse it): a call refused here never exists to resend.
                 vet(call.call)?.let { return Staged.Refused(it) }
                 // Whatever the entry belongs to is linked to it first (a removal's intent): never an entry nothing ends with it.
@@ -1504,7 +1519,7 @@ internal fun FamilySync.callFor(summary: GroupSummary, person: String, first: St
             build(revision, kems)
         }
         when (built) {
-            is Staged.Refused -> return RoleEnd.Refused(built.words, built.retry)
+            is Staged.Refused -> return RoleEnd.Refused(built.words, built.retry, CONTINUE_FIRST.takeIf { built.continueFirst })
             Staged.Unchanged -> return if (moved) RoleEnd.Landed else RoleEnd.Refused(UNCHANGED)
             Staged.Wiped -> return RoleEnd.Wiped
             Staged.Waiting -> return RoleEnd.Waiting(earlierWaiting(summary.name))
@@ -1614,6 +1629,7 @@ private fun FamilySync.inviteInTurn(summary: GroupSummary, email: String, roles:
             val due = api.managersDue(groupId)
             if (userId.lowercase() !in newKeysDue(groupId, due)) throw refused
             listed = listNewKeys(summary, newKeysCalls(groupId, due, setOf(userId.lowercase()))) != ListingStop.AGAIN
+            heldUpBy(groupId, due).takeIf { it.isNotEmpty() }?.let { throw FamilyFailure(api.group(groupId).changedWords(it)) }
             return@repeat
         }
         when (val signed = answer) {
