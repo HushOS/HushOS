@@ -325,6 +325,26 @@ extension OnFakeDrive {
         #expect(try await marks() == [nil, .unchecked])
     }
 
+    /* The server leaves out the key that ended, and with it the list: the version couldn't be checked. Fails if one that nothing opens passes for one under the present key. */
+    @Test func aVersionWhoseKeyIsntServedCouldntBeChecked() async throws {
+        try server.locked { try server.savedElsewhere(server.g) }
+        try await changeKeys()
+        past.entries = [:]
+        let (vault, file) = try await phone()
+        #expect(try await vault.shownVersions(of: file.ref).versions.map { $0.confirmed != nil } == [true, false])
+    }
+
+    /* This phone changed the keys itself, and let go of the row, while a list was on screen. Fails if the version is tried only as that list had it. */
+    @Test func aVersionOpensAfterThisPhonesOwnKeyChange() async throws {
+        let old = current.id
+        try server.locked { try server.savedElsewhere(server.g) }
+        let (vault, file) = try await phone()
+        let from = try await listed(old, vault, file)
+        _ = try await vault.rotate(try #require(await vault.item(server.b)))
+        #expect(await vault.item(server.g) == nil)
+        #expect(try await vault.renewed(file, from)?.sizes[old] != nil)
+    }
+
     /* A version saved between two key changes, with its content key: a phone that read the file before them never had its key. Another is saved after it. */
     private func savedBetweenTwoChanges() async throws -> (id: String, content: Data) {
         try await changeKeys()

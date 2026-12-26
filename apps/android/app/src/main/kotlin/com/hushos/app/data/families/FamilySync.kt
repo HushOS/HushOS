@@ -1064,7 +1064,7 @@ class FamilySync(
         return versions.map { version ->
             val row = version.toRead(node)
             val read = runCatching { ledger.versionRead(groupId, by.reader, by.writers, row, node.keyEpoch, null) }.getOrNull()
-            by.said(listOf(name, judged(read?.takeIf { it.confirmed }?.verdict, FamilyRecordKind.VERSION, row.version.signer, row.version.rekey?.origin?.signerId)))
+            by.said(listOf(name, judged(read?.takeIf { it.confirmed && it.content != null }?.verdict, FamilyRecordKind.VERSION, row.version.signer, row.version.rekey?.origin?.signerId)))
         }
     }
 

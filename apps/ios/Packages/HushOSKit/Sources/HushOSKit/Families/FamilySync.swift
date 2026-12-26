@@ -1533,7 +1533,7 @@ public actor FamilySync: FamilyJudge {
         return versions.map { version in
             let row = version.toRead(of: node)
             let read = try? ledger.versionRead(groupId: groupId, reader: reader, writers: writers, version: row, keyEpoch: node.keyEpoch, cache: nil)
-            let verdict = read.flatMap { $0.confirmed ? $0.verdict : nil }
+            let verdict = read.flatMap { $0.confirmed && $0.content != nil ? $0.verdict : nil }
             var judged = [name, Self.judged(verdict, .version, signer: row.version.signer, origin: row.version.rekey?.origin.signerId)]
             if !checked { judged = judged.map { Self.asFirstUse($0, groupId: groupId) } }
             return Self.verdict(judged, names: names, groupId: groupId)

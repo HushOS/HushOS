@@ -221,13 +221,16 @@ extension Vault {
     }
 
     /*
-     * An earlier version about to be read, asked for as a list on screen had it: nil where it opens so, or where this vault doesn't
-     * hold the file yet, which reading it finds. Where nothing here opens it,
+     * An earlier version about to be read, asked for as a list on screen had it: nil where it opens so, or where the file
+     * can't be found, which reading it says. Where nothing here opens it,
      * the file's key or that list may be from before a key change: both are read again, once, and the versions as they are now are
      * returned, checked anew, with it among them. What is said of it is then said of what is read.
      */
-    public func renewed(_ item: Opened, _ version: VersionListView) async throws -> ShownVersions? {
-        guard opened[item.ref] != nil else { return nil }
+    public func renewed(_ asked: Opened, _ version: VersionListView) async throws -> ShownVersions? {
+        // A key change here lets go of the row.
+        var held = opened[asked.ref]
+        if held == nil { held = try await orNil { try await resolve(asked.id) } }
+        guard let item = held, item.ref == asked.ref else { return nil }
         do {
             _ = try openVersion(item, version: version)
             return nil
@@ -248,7 +251,9 @@ extension Vault {
         let judged = try await orNil { try await judged(shown.versions, of: shown.item) }
         for at in shown.versions.indices {
             let ended = shown.versions[at].pastKey != nil
-            shown.versions[at].confirmed = judged?.reads[at].confirmed ?? !ended ? ConfirmedBy(closer: ended ? judged?.closer?.userId : nil, keys: ended ? judged?.closer?.keys?.all ?? [] : []) : nil
+            // One that nothing opens says nothing of the key it is under, so no list was asked for either.
+            let counts = judged.map { $0.reads[at].confirmed && $0.reads[at].content != nil } ?? !ended
+            shown.versions[at].confirmed = counts ? ConfirmedBy(closer: ended ? judged?.closer?.userId : nil, keys: ended ? judged?.closer?.keys?.all ?? [] : []) : nil
         }
         return shown
     }

@@ -449,6 +449,30 @@ class PastKeysTest {
         assertEquals(listOf(null, Integrity.UNCHECKED), marks())
     }
 
+    /* The server leaves out the key that ended, and with it the list: the version couldn't be checked. Fails if one that nothing opens passes for one under the present key. */
+    @Test
+    fun aVersionWhoseKeyIsntServedCouldntBeChecked() {
+        server.newVersion(f, second)
+        vault = phone()
+        changeKeys()
+        past.entries.clear()
+        val fresh = phone()
+        val shown = fresh.shownVersions(fresh.file())
+        assertEquals(listOf(true, false), shown.versions.map { fresh.confirms(it, shown.item, fresh.trust()) })
+    }
+
+    /* This phone changed the keys itself, and let go of the row, while a list was on screen. Fails if the version is tried only as that list had it. */
+    @Test
+    fun aVersionOpensAfterThisPhonesOwnKeyChange() {
+        server.newVersion(f, second)
+        vault = phone()
+        val held = vault.file()
+        val old = vault.versions(held).single { !it.current }
+        changeKeys()
+        vault.nodes.forgetRows()
+        assertTrue(old.id in vault.renewed(held, old)!!.sizes)
+    }
+
     /*
      * Who ends the keys of a file's drive isn't known: a version under a key that ended couldn't be checked, and the current one is as
      * ever. So too where it is somebody this person no longer trusts, by the same list. Fails if one that once counted always does.

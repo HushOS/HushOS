@@ -110,11 +110,11 @@ fun Vault.shownVersions(item: Opened): ShownVersions {
  * returned, to be checked anew, with it among them. What is said of it is then said of what is read.
  */
 fun Vault.renewed(item: Opened, version: VersionListView): ShownVersions? {
-    // Reading it finds the file first.
-    if (nodes.row(item.node.workspaceId, item.id) == null) return null
-    val shut = try { openVersion(item, version); return null } catch (error: CoreException) { error }
+    // A key change here lets go of the row. Where the file can't be found, reading it says so.
+    val held = nodes.row(item.node.workspaceId, item.id) ?: orNull { resolve(item.id); nodes.row(item.node.workspaceId, item.id) } ?: return null
+    val shut = try { openVersion(held, version); return null } catch (error: CoreException) { error }
     if (version.unopened) throw shut
-    val (row, listed) = lookedAgain(item) ?: throw shut
+    val (row, listed) = lookedAgain(held) ?: throw shut
     if (listed.versions.none { it.id == version.id }) throw missing(listed)
     return toCheck(opened(row, listed.versions))
 }
@@ -141,7 +141,9 @@ fun Vault.confirms(version: VersionListView, item: Opened, trust: com.hushos.app
     val key = nodes.key(item) ?: return false
     val closer = version.closer ?: if (version.pastKey == null) "" else return false
     val own = item.node.workspaceId.equals(workspaceId, ignoreCase = true)
-    return versionRead(version.toRead(item.node), key, trust.keysFor(version.signerId), DriveOwner(closer, trust.keysFor(closer), own)).confirmed
+    return versionRead(version.toRead(item.node), key, trust.keysFor(version.signerId), DriveOwner(closer, trust.keysFor(closer), own))
+        // One that nothing opens says nothing of the key it is under, so no list was asked for either.
+        .let { it.confirmed && it.content != null }
 }
 
 /* Who ends the keys of a drive that is no family's: its owner; "" where nobody is known to share it. */

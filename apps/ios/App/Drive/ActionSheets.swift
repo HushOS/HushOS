@@ -429,7 +429,7 @@ struct VersionsSheet: View {
                         ForEach(earlier) { version in
                             Menu {
                                 Group {
-                                    Button("Preview", systemImage: "eye") { previewing = Preview(item: shown, version: version) }
+                                    Button("Preview", systemImage: "eye") { previewing = Preview(item: shown, version: version, over: version.shownOver) }
                                     // Restoring or deleting one is a change: only where this person may change the file.
                                     if changes { Button("Restore", systemImage: "arrow.uturn.backward") { restore(version) } }
                                     Button("Send a copy", systemImage: "square.and.arrow.up") { sending = version }
@@ -480,7 +480,7 @@ struct VersionsSheet: View {
                 let version = preview.version
                 FileViewer(items: [preview.item], start: preview.item, version: version, versionNote: earlierBanner(version), onRestore: changes ? {
                     previewing = nil
-                    restore(version)
+                    restore(preview.picked)
                 } : nil, onRenewed: { now in
                     show(now)
                     Task { await store.judgeFamilyVersions(now.versions, of: now.item) }
@@ -559,14 +559,21 @@ struct VersionsSheet: View {
     private func show(_ now: ShownVersions) {
         (versions, sizes, shown, failure) = (now.versions, now.sizes, now.item, nil)
         // The one on screen with them: as it is now, and read again where its record is another.
-        if let id = previewing?.id, let version = now.versions.first(where: { $0.id == id }) { previewing = Preview(item: now.item, version: version) }
+        if let open = previewing, let version = now.versions.first(where: { $0.id == open.id }) { previewing = Preview(item: now.item, version: version, over: open.over) }
     }
 
     /* A version on screen and the file it was listed with, which are judged together. */
     private struct Preview: Identifiable {
         let item: Opened
         let version: VersionListView
+        /* The version the person saw it beside as the present one: what Restore may take the place of. */
+        let over: String?
         var id: String { version.id }
+        var picked: VersionListView {
+            var version = version
+            version.shownOver = over
+            return version
+        }
         var record: String { "\(item.node.changeSeq ?? 0) \(version.copyName)" }
     }
 
