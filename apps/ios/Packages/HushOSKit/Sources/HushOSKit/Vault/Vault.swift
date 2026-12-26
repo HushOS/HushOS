@@ -287,6 +287,8 @@ public actor Vault {
     var keptLooksStore: KeptLooks?
     /* What key changes replaced in family folders (Vault+Replaced): how far the passes are, and how often each item was put right here. */
     var replacedWalks: [String: ReplacedWalk] = [:] { didSet { if emptied { replacedWalks = [:] } } }
+    /* When what this phone can open there was last found to be as it was. */
+    var replacedProbed: [String: Date] = [:]
     var replacedTries: [NodeRef: Int] = [:]
     var replacedLooks: KeptLooks {
         var looks = keptLooks

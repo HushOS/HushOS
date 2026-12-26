@@ -74,12 +74,13 @@ extension OnFakeDrive {
      * A file shared on its own whose id is one of the own drive's files': its versions are asked of its owner's drive, and once
      * an earlier one is restored there the row handed back is the restored one, which still lists and opens its versions.
      * Nothing is asked of the own file. Fails if the list is found by id alone (the own file's history under the share's
-     * name), or if what is shown after a restore is read through the owner's folder, which this account can't list.
+     * name), or if what is shown after a restore is read through the owner's folder, which this account can't list. Nor does it
+     * matter that this folder's row is still here from a share that ended: fails if the file's key is looked for in that.
      */
-    @Test func aReceivedFilesVersionsAreItsOwnersNeverTheOwnFilesOfTheSameId() async throws {
+    @Test(arguments: [false, true]) func aReceivedFilesVersionsAreItsOwnersNeverTheOwnFilesOfTheSameId(folderHeld: Bool) async throws {
         let server = try FakeDrive(attributed: true)
         let vault = try await readyVault(server)
-        let owners = UUID().uuidString.lowercased()
+        let (owners, trips) = (UUID().uuidString.lowercased(), UUID().uuidString.lowercased())
         let key = try randomBytes(length: 32)
         func sealed(_ size: UInt64) throws -> VersionView {
             let id = UUID().uuidString.lowercased(), object = UUID().uuidString.lowercased()
@@ -92,10 +93,19 @@ extension OnFakeDrive {
         let metadata = NodeMetadata(name: "Maya’s.pdf", mime: nil, size: 200, modified: nil, attributes: [:])
         let record = try metadataSeal(ctx: MetadataContext(workspaceId: owners, nodeId: server.f, metadataVersion: 1), nodeKey: key, metadata: metadata)
         func row(_ version: VersionView) -> NodeView {
-            NodeView(id: server.f, workspaceId: owners, parentId: UUID().uuidString.lowercased(), kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
+            NodeView(id: server.f, workspaceId: owners, parentId: trips, kind: "file", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "",
                      metadataVersion: 1, metadataEnvelope: base64urlEncode(bytes: record), currentVersion: version, trashedAt: nil, changeSeq: nil, createdAt: nil, updatedAt: nil)
         }
         let top = try await vault.adopt(row(now), nodeKey: key, metadata: metadata, in: owners)
+        if folderHeld {
+            let (before, name) = (try randomBytes(length: 32), NodeMetadata(name: "Trips", mime: nil, size: nil, modified: nil, attributes: [:]))
+            let record = try metadataSeal(ctx: MetadataContext(workspaceId: owners, nodeId: trips, metadataVersion: 1), nodeKey: before, metadata: name)
+            let folder = NodeView(id: trips, workspaceId: owners, parentId: nil, kind: "folder", keyEpoch: 1, parentKeyEpoch: 1, keyEnvelope: "", metadataVersion: 1,
+                                  metadataEnvelope: base64urlEncode(bytes: record), currentVersion: nil, trashedAt: nil, changeSeq: nil, createdAt: nil, updatedAt: nil)
+            _ = try await vault.adopt(folder, nodeKey: before, metadata: name, in: owners)
+            #expect(await vault.item(NodeRef(workspaceId: owners, nodeId: trips)) != nil)
+            await vault.listed([owners: [server.f: "editor"]])
+        }
 
         var asked: [String] = []
         server.onRequest = { request in
@@ -211,4 +221,8 @@ extension OnFakeDrive {
         #expect(finished.attributes.filter { $0.key != photoAttribute() } == FakeDrive.attributes["g.txt"])
     }
 }
+}
+
+private extension Vault {
+    func listed(_ roles: [String: [String: String]]) { shareRoles = roles }
 }

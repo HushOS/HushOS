@@ -135,11 +135,16 @@ extension Vault {
         // Nothing could go back, and a look would read the pages and the stored files for nothing: once the guard is stored.
         if heldByGuardLeft(ws) { return false }
         if replacedWalks[ws] != nil { return true }
-        // Before whom to trust is read, for which the server is asked: every sync comes by here.
         if replacedLooks.rests(ws) { return false }
+        if replacedLooks.due(ws, at: said.head) { return true }
         // With more keys here, somebody's this device didn't know, or another member list, what was out of reach may not be.
-        let reach = identity == nil ? nil : try? await familyJudge?.replacedGround(in: ws).reach(ws, areaLedger)
-        return replacedLooks.due(ws, at: said.head, reach: reach)
+        // The server is asked whom to trust for that, and every sync comes by here: no oftener than a look.
+        let now = replacedLooks.now()
+        if let probed = replacedProbed[ws], (0 ..< KeptLooks.longRest).contains(now.timeIntervalSince(probed)) { return false }
+        guard identity != nil, let reach = try? await familyJudge?.replacedGround(in: ws).reach(ws, areaLedger) else { return false }
+        let due = replacedLooks.due(ws, at: said.head, reach: reach)
+        if !due { replacedProbed[ws] = now }
+        return due
     }
 
     /* One pass over a family folder. `restored` hears of each item put right. */

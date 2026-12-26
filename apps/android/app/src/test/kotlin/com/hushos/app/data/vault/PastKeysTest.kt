@@ -6,6 +6,7 @@ import com.hushos.app.data.KeptShelf
 import com.hushos.app.data.PastShelf
 import com.hushos.app.data.Wrapped
 import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Shared
@@ -330,6 +331,42 @@ class PastKeysTest {
     }
 
     /*
+     * The same of a file whose folder was shared as well and no more is, its keys changed with that: the folder's row is still
+     * here, and opens nothing now. Fails if the file is read again from that folder, or its key looked for there.
+     */
+    @Test
+    fun aFileStillSharedAfterItsFolderIsRestored() {
+        val trips = server.folder(server.graceRoot, "Trips")
+        val menu = server.file(trips, "Menu.txt", first)
+        server.shareWithMe(trips)
+        server.shareWithMe(menu)
+        server.pinGrace()
+        vault = phone()
+        assertTrue(vault.mountShares().all { it.root != null })
+        vault.listChildren(trips, server.graceWorkspace)
+        val old = server.node(menu).version!!.id
+        server.newVersion(menu, second)
+        vault.mountShares()
+        val from = vault.versions(vault.item(menu)!!).single { it.id == old }
+        val before = server.keyOf(menu)
+        server.startRun(trips, 900L)
+        for (id in listOf(trips, menu)) server.rekeyedElsewhere(trips, id)
+        for (id in listOf(trips, menu)) server.node(id).previous = null
+        server.shareRekeyed(menu, null)
+        server.stopSharingWithMe(trips)
+        // The earlier version is sealed again with the file, which the test's server leaves out.
+        server.node(menu).versions.single { it.id == old }.let {
+            val at = VersionContext(server.graceWorkspace, menu, it.id, it.objectId)
+            val sealed = versionReseal(at, it.suite, server.keyOf(menu), versionOpen(at, it.suite, before, base64urlDecode(it.contentKeyEnvelope), null))
+            it.contentKeyEnvelope = base64urlEncode(sealed)
+            it.signature = base64urlEncode(versionSign(server.grace.keys.signingSeed, VersionStatement(server.graceWorkspace, menu, it.id, it.objectId, it.suite), sealed))
+        }
+        vault.restoreVersion(from, menu)
+        assertEquals(old, server.restores.last().getString("fromVersionId"))
+        assertNotNull(vault.nodes.row(server.graceWorkspace, trips))
+    }
+
+    /*
      * A file in a folder somebody shared, whose keys they changed since: its folder opens again only with the key the shares bring.
      * Fails if the folder is listed alone, and the row read again is the old one under the key that ended.
      */
@@ -437,6 +474,21 @@ class PastKeysTest {
         assertEquals(present, server.node(f).version!!.id)
         // Told of the row it had, the server takes nothing: that it was sent at all is fine.
         assertTrue(server.restores.none { it.getString("keyEnvelope") == server.node(f).keyEnvelope })
+    }
+
+    /* The row here has a key envelope that its folder's key doesn't open, only its name does. Fails if a version is made under a key nobody else gets from it. */
+    @Test
+    fun aRowWhoseKeyItsFolderDoesntOpenIsntRestored() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        vault = phone()
+        val from = vault.versions(vault.file()).single { it.id == old }
+        val row = vault.file()
+        server.node(f).keyEnvelope = base64urlEncode(randomBytes(72u))
+        vault.adoptWritten(NodeView.from(server.node(f).json()), vault.nodes.key(row)!!, row.metadata, row.node.workspaceId, f)
+        assertEquals(server.node(f).keyEnvelope, vault.file().node.keyEnvelope)
+        assertThrows(Exception::class.java) { vault.restoreVersion(from, f) }
+        assertTrue(server.restores.isEmpty())
     }
 
     // The list.

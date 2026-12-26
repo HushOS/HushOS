@@ -234,8 +234,11 @@ extension Vault {
             key = held
         }
         // The key this very row's envelope holds, never one of the same epoch it was swapped for. An item shared by itself has no
-        // folder's key here to open that with: there its name opens under it.
-        guard rowKey(item.node).map({ $0 == key }) ?? (!family && item.node.opens(under: key)) else { throw DriveAPIError.stale(VersionWords.changed) }
+        // folder's key here to open that with, or an old one: there its name opens under it. Any other whose folder is here opens
+        // with that, or isn't written.
+        let alone = !family && ws.lowercased() != workspace?.workspaceId.lowercased()
+            && (sharedItself(item.ref) || item.node.parentId.flatMap { trustedRow(NodeRef(workspaceId: ws, nodeId: $0)) } == nil)
+        guard rowKey(item.node).map({ $0 == key }) ?? (alone && item.node.opens(under: key)) else { throw DriveAPIError.stale(VersionWords.changed) }
         let listed = try await api.history(of: item.id, workspaceId: ws)
         guard let from = listed.versions.first(where: { $0.id == versionId }) else {
             // Somebody who may only read by now isn't told of it, which doesn't mean that it is gone.

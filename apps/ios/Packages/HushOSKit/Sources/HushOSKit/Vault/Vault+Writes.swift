@@ -181,8 +181,8 @@ extension Vault {
 
     /*
      * The row `ref` names as the server has it now, wherever it went, after a `stale`: from the change feed of its drive, this
-     * account's own or a family's; in a share, the shares, which bring its top's key, then its folder where that
-     * is here. Nil when it isn't here any more.
+     * account's own or a family's; in a share, the shares, which bring its top's key, then the folder of what is
+     * below one, where that is here. Nil when it isn't here any more.
      */
     func readAgain(_ ref: NodeRef) async throws -> Opened? {
         if isFamilyWorkspace(ref.workspaceId) {
@@ -194,7 +194,7 @@ extension Vault {
         } else {
             let own = ref.workspaceId.lowercased() == workspace?.workspaceId.lowercased()
             if !own { _ = try await outsideWriteTurn { try await mountShares() } }
-            if let folder = trustedRow(ref)?.node.parentId, own || trustedRow(NodeRef(workspaceId: ref.workspaceId, nodeId: folder)) != nil {
+            if let folder = trustedRow(ref)?.node.parentId, own || (!sharedItself(ref) && trustedRow(NodeRef(workspaceId: ref.workspaceId, nodeId: folder)) != nil) {
                 try await lookAgain(folder, in: ref.workspaceId)
             }
         }

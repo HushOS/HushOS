@@ -333,16 +333,25 @@ extension OnFakeDrive {
             let vault = try await known()
             #expect(try await opens(vault, sharedBy: "third", now: try contact("third"), upgrade: "upgrade", bytes: 5883))
             let shared = try #require(try await vault.mountShares().first?.root)
+            // Its folder's row is still here, from a share that ended.
+            let (trips, key) = ("0b6f8f0e-6d0a-4c53-9d0b-2f6b1f7f4a11", try randomBytes(length: 32))
+            let name = NodeMetadata(name: "Trips", mime: nil, size: nil, modified: nil, attributes: [:])
+            let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: shared.node.workspaceId, nodeId: trips, metadataVersion: 1), nodeKey: key, metadata: name)
+            let folder = NodeView(id: trips, workspaceId: shared.node.workspaceId, parentId: nil, kind: "folder", keyEpoch: 1, parentKeyEpoch: 1,
+                                  keyEnvelope: "k", metadataVersion: 1, metadataEnvelope: base64urlEncode(bytes: sealed), currentVersion: nil, trashedAt: nil, changeSeq: 1, createdAt: nil, updatedAt: nil)
+            _ = try await vault.adopt(folder, nodeKey: key, metadata: name, in: folder.workspaceId, fromShare: true)
+            #expect(await vault.item(folder.ref) != nil)
             let answer = try #require(server.routes)
             for changed in 2 ... 3 {
                 server.routes = { method, path, body in
                     guard let (status, said) = answer(method, path, body), var rows = said["shares"] as? [[String: Any]],
                           var node = rows[0]["node"] as? [String: Any] else { return nil }
-                    (node["changeSeq"], node["parentId"]) = (changed, "0b6f8f0e-6d0a-4c53-9d0b-2f6b1f7f4a11")
+                    (node["changeSeq"], node["parentId"]) = (changed, trips)
                     rows[0]["node"] = node
                     return (status, said.merging(["shares": rows]) { $1 })
                 }
                 #expect(try await vault.readAgain(shared.ref)?.node.changeSeq == changed)
+                #expect(await vault.item(folder.ref) != nil)
             }
         }
 

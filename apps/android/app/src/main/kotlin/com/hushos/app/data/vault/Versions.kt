@@ -117,8 +117,11 @@ private fun Vault.restoreOnce(versionId: String, held: Opened, made: ScopedId): 
     val present = item.node.currentVersion?.id ?: throw changed()
     val key = if (family) writableKey(item) else nodes.key(item) ?: throw ApiError(500, "Node not opened")
     // The key this very row's envelope holds, never one of the same epoch it was swapped for. An item shared by itself has no
-    // folder's key here to open that with: there its name opens under it.
-    if (!(rowKey(item.node)?.contentEquals(key) ?: (!family && opens(item.node, key)))) throw changed()
+    // folder's key here to open that with, or an old one: there its name opens under it. Any other whose folder is here opens with
+    // that, or isn't written.
+    val alone = !family && !ws.equals(workspaceId, ignoreCase = true) &&
+        (sharedItself(ws, item.id) || item.node.parentId?.let { nodes.row(ws, it) } == null)
+    if (!(rowKey(item.node)?.contentEquals(key) ?: (alone && opens(item.node, key)))) throw changed()
     val listed = api.history(item.id, ws)
     // Somebody who may only read by now isn't told of it, which doesn't mean that it is gone.
     val from = listed.versions.firstOrNull { it.id == versionId }

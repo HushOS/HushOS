@@ -333,6 +333,10 @@ class FamilyPastKeysTest {
         assertEquals(emptyList<RestoredItem>(), look())
         assertEquals(pages, shelf.asked.count { it == "page" })
         assertTrue(server.repairs.isEmpty() && !shelf.isEmpty)
+        // Nor is the server asked at every sync whether that has changed.
+        val asked = server.requests.size
+        assertEquals(false, phone.vault.replacedDue(family.workspaceId.lowercase(), KeptSaid(false, server.head, replaced = true)))
+        assertEquals(asked, server.requests.size)
         val from = phone.vault.versions(phone.file()).single { it.id == old.id }
         assertThrows(TrustUnavailable::class.java) { phone.vault.restoreVersion(from, family.workspaceId, deep) }
         assertTrue(server.restores.isEmpty())

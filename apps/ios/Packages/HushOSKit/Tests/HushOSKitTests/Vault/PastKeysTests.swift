@@ -137,7 +137,9 @@ extension OnFakeDrive {
         #expect(server.statements["version:" + current.id] == "ordinary")
         // The one whose place it took is there to go back to.
         let displaced = try #require(try await vault.versions(of: file.ref).first { !$0.current })
-        #expect(displaced.id != old.id && (try await vault.openVersion(file, version: displaced)).versionId == displaced.id)
+        #expect(displaced.id != old.id)
+        let opened = try await vault.openVersion(file, version: displaced)
+        #expect(opened.versionId == displaced.id)
     }
 
     /* A server without past keys puts the version itself in the present one's place, as every release has. Fails if the phone stops at "not supported". */
@@ -338,6 +340,22 @@ extension OnFakeDrive {
         #expect(current.id == present)
         // Told of the row it had, the server takes nothing: that it was sent at all is fine.
         #expect(!past.restores.contains { $0["keyEnvelope"] as? String == server.nodes[server.g]!.keyEnvelope })
+    }
+
+    /* The row here has a key envelope that its folder's key doesn't open, only its name does. Fails if a version is made under a key nobody else gets from it. */
+    @Test func aRowWhoseKeyItsFolderDoesntOpenIsntRestored() async throws {
+        let old = current.id
+        try server.locked { try server.savedElsewhere(server.g) }
+        let (vault, file) = try await phone()
+        let from = try await listed(old, vault, file)
+        var row = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(server.nodes[server.g]!)) as? [String: Any])
+        row["keyEnvelope"] = base64urlEncode(bytes: try randomBytes(length: 72))
+        let shut = try JSONDecoder().decode(NodeView.self, from: JSONSerialization.data(withJSONObject: row))
+        server.nodes[server.g] = shut
+        _ = try await vault.adopt(shut, nodeKey: key, metadata: file.metadata, in: server.workspace)
+        #expect(await vault.item(server.g)?.node.keyEnvelope == shut.keyEnvelope)
+        await #expect(throws: (any Error).self) { _ = try await vault.restoreVersion(from, of: file.ref) }
+        #expect(past.restores.isEmpty)
     }
 
     // The list.

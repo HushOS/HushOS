@@ -602,6 +602,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * and the folders where only files are left to ask, at the change number of each: not over a connection that costs the person.
      */
     internal val replacedWalks = ConcurrentHashMap<String, ReplacedWalk>()
+    /* When what this phone can open there was last found to be as it was. */
+    internal val replacedProbed = ConcurrentHashMap<String, Long>()
     internal val replacedTries = ConcurrentHashMap<String, Int>()
     internal val replacedCostly = ConcurrentHashMap<String, Int>()
     internal var filesCost: () -> Boolean = { context.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered ?: false }
@@ -3671,6 +3673,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* Each received share's root and role as last listed (`mountShares`); two on one item: the viewer's first, which the server has count. */
     private var shareRoles: List<Pair<Opened, String>> by Held(emptyList())
 
+    /* Whether the item is itself one of them: its folder's row here, if any, may be from a share that ended. */
+    internal fun sharedItself(workspaceId: String, id: String): Boolean =
+        shareRoles.any { (root) -> root.id.equals(id, ignoreCase = true) && root.node.workspaceId.equals(workspaceId, ignoreCase = true) }
+
     /* Whether the share nearest `item` lets this person only look. */
     private fun looksOnly(item: Opened) = EditRights.nearestMount(item, shareRoles, { it.first }, { at -> at.node.parentId?.let { item(at.node.workspaceId, it) } })?.second == "viewer"
 
@@ -3711,7 +3717,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * An item as the server has it now, wherever it went, after a `stale`: from the change feed of its drive, this account's own
-     * or a family's; in a share, the shares, which bring its top's key, then its folder where that is here. Null when it isn't here any more.
+     * or a family's; in a share, the shares, which bring its top's key, then the folder of what is below one, where that is here.
+     * Null when it isn't here any more.
      */
     internal fun readAgain(item: Opened): Opened? {
         val ws = item.node.workspaceId
@@ -3722,7 +3729,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         } else if (ws.equals(workspaceId, ignoreCase = true)) pullForWrite()
         else {
             mountShares()
-            item.node.parentId?.takeIf { nodes.row(ws, it) != null }?.let { list(it, ws, fresh = true) }
+            item.node.parentId?.takeIf { !sharedItself(ws, item.id) && nodes.row(ws, it) != null }?.let { list(it, ws, fresh = true) }
         }
         return nodes.row(ws, item.id)
     }
