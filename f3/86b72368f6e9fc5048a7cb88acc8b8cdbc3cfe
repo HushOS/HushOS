@@ -1,0 +1,23 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/AppLockTest.kt
+  s_4677cab5ae2f49::t_dab70efd68b29c 417-418,426
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_8208be42526f9f 1656
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/AppLockTests.swift
+  s_4677cab5ae2f49::t_885edb7da54164 134-137
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f386b72368f6e9fc5048a7cb88acc8b8cdbc3cfe",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
