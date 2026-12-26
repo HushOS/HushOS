@@ -1,0 +1,21 @@
+apps/ios/App/Families/Families.swift
+  s_5738c69af940c7::t_42acb19fed8681 1474
+crates/hushos-core/src/groups/roster_calls/tests/larger_key.rs
+  s_5738c69af940c7::t_580453c08b452e 180-186,191-197,216-217
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "302e86cdaca04d61fe526299e2f307b048346cc1",
+  "prompts": {},
+  "sessions": {
+    "s_5738c69af940c7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a6e4382ce7dcd6433",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
