@@ -176,15 +176,14 @@ object PhotoBackup {
         fun library(folder: Uri, its: BackupChoice) = PickedFolder(context.contentResolver, folder, list::keyed, its.turns[folder])
         var seen = picked
         // One taken off the list, or backup turned off: what waits of it may not become a file, so this pass is over.
-        fun check() {
-            checkStop()
-            if (choice()?.keeps(seen) != true) throw JobStopped()
-        }
+        fun standing(): BackupChoice = choice()?.takeIf { it.keeps(seen) } ?: throw JobStopped()
+        fun check() { checkStop(); standing() }
         // By the choice as it is once no run goes on: another pass, which knew of more folders, may have left photos of one that
         // was taken off since.
         fun settle() {
-            check()
-            seen = choice() ?: throw JobStopped()
+            checkStop()
+            // One look for both, or a folder taken off between two would go on.
+            seen = standing()
             list.onlyFrom(seen.folders.mapTo(HashSet()) { library(it, seen).picking })
             own.dropLeft(::check)
         }

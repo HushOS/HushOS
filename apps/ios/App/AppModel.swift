@@ -154,7 +154,9 @@ final class AppModel {
     @ObservationIgnored private var sessionWatch: SessionWatch!
 
     init() {
-        SharedKeychain.sessionMoved.withLock { $0 = { Task { await PhotoCarrier.shared.stopOthers() } } }
+        SharedKeychain.onMove { Task { await PhotoCarrier.shared.stopOthers() } }
+        // Files may have done so while the app wasn't running.
+        Task { await PhotoCarrier.shared.stopOthers() }
         sessionWatch = SessionWatch(.init(
             check: { try await Auth.checkSession($0, within: SessionVerdicts.of($0) == .suspended ? SessionLaunch.patience : 20) },
             stored: { SharedKeychain.session },
@@ -395,6 +397,8 @@ final class AppModel {
     @ObservationIgnored private var accountChecks: OneAtATime!
 
     private func checkAccountOnce() async {
+        // Files may have replaced the session, or heard it refused: nothing waits for the server's answer.
+        await PhotoCarrier.shared.stopOthers()
         if state == .signedOut { guard await NewInstallation.settle() else { return } }
         guard state == .signedIn || state == .signedOut, wiping == nil else { return }
         if state == .signedOut, let owed = AccountStore.shared.owed() {
@@ -432,7 +436,6 @@ final class AppModel {
             if SharedKeychain.sessionInUse == nil { break }
             if case let .signedIn(fresh, _)? = check { setUser(fresh) } else { sessionWatch.keep(next.api.session) }
             vault = next
-            await PhotoCarrier.shared.stopOthers()
             if let owner { await FilesDomain.register(for: owner) }
             return
         case .another:

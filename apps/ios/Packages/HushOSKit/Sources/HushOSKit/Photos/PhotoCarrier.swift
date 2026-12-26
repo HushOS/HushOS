@@ -101,11 +101,7 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
      */
     private func read() -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).filter { id in
-            if rows[id] == nil {
-                rows[id] = try? JSONDecoder().decode(Row.self, from: Data(contentsOf: Self.list(directory(for: id))))
-                // Taken back before this could be read.
-                if mayUseMobileData == false, rows[id]?.mobileData == true { allow(id, false) }
-            }
+            if rows[id] == nil { rows[id] = try? JSONDecoder().decode(Row.self, from: Data(contentsOf: Self.list(directory(for: id)))) }
             return rows[id] == nil
         }
     }
@@ -152,6 +148,8 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     public func use(mobileData: Bool) async {
         let changed = lock.withLock {
             mayUseMobileData = mobileData
+            // Also what an earlier process gave and nobody has asked about since, or the next start would go by its old word.
+            _ = read()
             let changed = rows.filter { $0.value.mobileData != mobileData }.map(\.key)
             for id in changed { allow(id, mobileData) }
             return changed

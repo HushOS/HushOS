@@ -353,7 +353,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         #expect(store.requests[2].allowsCellularAccess)
     }
 
-    /* Mobile data is turned off before the phone's first unlock, when what is on its way can't be read. Fails if it goes over it once it can. */
+    /* Mobile data is turned off before the app asked what became of an earlier start's uploads. Fails if they go over it, or if the next start goes by the old word. */
     @Test func mobileDataTakenBackCountsForWhatIsReadLater() async throws {
         let store = Store(), carrier = store.carrier()
         store.answers = { _ in nil }
@@ -362,6 +362,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try await until("on its way") { store.requests.count == 1 }
         carrier.forgetRows()
         await carrier.use(mobileData: false)
+        try await until("asked again") { store.requests.count == 2 && store.stopped == 1 }
         #expect(await carrier.carried() == ["a": .going])
         try await until("asked again") { store.requests.count == 2 && store.stopped == 1 }
         #expect(!store.requests[1].allowsCellularAccess)

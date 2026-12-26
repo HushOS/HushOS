@@ -136,7 +136,8 @@ public enum SharedKeychain {
      * What the app does once the session in use may be another through this process: one was stored or deleted, or a verdict on it
      * was heard (`SessionVerdicts`). Set as the app starts. What another process does the app finds out itself (`checkAccount`).
      */
-    public static let sessionMoved = Mutex<@Sendable () -> Void>({})
+    public static func onMove(_ move: @escaping @Sendable () -> Void) { sessionMoved.withLock { $0 = move } }
+    private static let sessionMoved = Mutex<@Sendable () -> Void>({})
     static func moved() { sessionMoved.withLock { $0 }() }
 
     /* Whether it is gone: false when the keychain refused, and the item can be read again. */
