@@ -124,6 +124,7 @@ const upgrade = {
     newKemPublicKey: b64(1568, 7),
     signature: b64(8000, 7),
 };
+const replaced = { kemPublicKey: b64(1184, 5), keysSignature: b64(3373, 5) };
 const { consent: _consent, ...succession } = link;
 const replacement = {
     ...succession,
@@ -354,7 +355,11 @@ const cases: Record<string, Case> = {
                     },
                     // An account that is gone: no identity, no links.
                     { userId: member, identity: null, links: [] },
-                    { userId: newcomer, identity: identity(3), links: [upgrade, replacement] },
+                    {
+                        userId: newcomer,
+                        identity: identity(3),
+                        links: [{ ...upgrade, replaced }, upgrade, replacement],
+                    },
                 ],
                 next: member,
             } satisfies Reply<typeof groups.getIdentities>,

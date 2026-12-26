@@ -21,7 +21,7 @@ import {
     type RosterMember,
     type SignedGroupStatement,
 } from '@hushos/crypto/groups';
-import { encodeLink } from '@hushos/crypto/identity-v3';
+import { encodeLink, type ServedLink } from '@hushos/crypto/identity-v3';
 import { checkInvitationForServer, parseInvitation } from '@hushos/crypto/invitation';
 import type { HybridPublicKey } from '@hushos/crypto/signatures';
 import { SIZES } from '@hushos/crypto/sizes';
@@ -1723,6 +1723,20 @@ export async function getRosters(
 }
 
 /*
+ * What an upgrade's link doesn't name of the keys it replaced: their ML-KEM key, and the statement they
+ * were published with, which says it was theirs. A member list may name them until a manager puts it right.
+ */
+function withReplaced(
+    served: ServedLink,
+    { oldKemPublicKey, oldKeysSignature }: authRepository.IdentityLinkRow,
+) {
+    if (!('kind' in served) || served.kind !== 'upgrade' || !oldKemPublicKey || !oldKeysSignature)
+        return served;
+    const replaced = { kemPublicKey: b64(oldKemPublicKey), keysSignature: b64(oldKeysSignature) };
+    return { ...served, replaced };
+}
+
+/*
  * Route 6: the identity and succession links (consent included) of every
  * entry on the head roster, those marked left among them, in user id order a
  * page of accounts at a time: what verdicts and seal openers need, which the
@@ -1754,7 +1768,7 @@ export async function getIdentities(userId: string, groupId: string, after: stri
             identity: current ? served(current) : null,
             links: links
                 .filter((link) => until === null || link.replacedAt <= until)
-                .flatMap(encodeLink),
+                .flatMap((link) => encodeLink(link).map((served) => withReplaced(served, link))),
         });
     }
     return { identities: out, next: ids.length > page.length ? page.at(-1)! : null };

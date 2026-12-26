@@ -2436,7 +2436,11 @@ export async function successionChain(userId: string, from: number) {
         .where(eq(accountIdentities.userId, userId));
     if (!identity) return null;
     return db
-        .select(linkFields)
+        .select({
+            ...linkFields,
+            oldKemPublicKey: accountIdentityHistory.kemPublicKey,
+            oldKeysSignature: accountIdentityHistory.keysSignature,
+        })
         .from(accountIdentityHistory)
         .where(
             and(

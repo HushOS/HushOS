@@ -959,6 +959,34 @@ export type DueReport = {
 };
 
 /*
+ * The folder keys owed, all together, or, where this device can't seal one of them, person by person:
+ * a member who doesn't manage isn't told whose new keys the list doesn't name yet. Fails where one failed.
+ */
+async function fillEach(
+    ctx: GroupContext,
+    groupId: string,
+    missing: { workspaceId: string; userId: string }[],
+) {
+    const fill = (some: typeof missing) =>
+        ctx.lock(groupId, () => fillGrants(ctx, groupId, { missing: some }));
+    const people = new Set(missing.map((grant) => grant.userId));
+    let failed: unknown;
+    try {
+        return await fill(missing);
+    } catch (error) {
+        if (sessionOver(error) || error instanceof GroupApiError || people.size < 2) throw error;
+    }
+    for (const userId of people)
+        try {
+            await fill(missing.filter((grant) => grant.userId === userId));
+        } catch (error) {
+            if (sessionOver(error) || error instanceof GroupApiError) throw error;
+            failed = error;
+        }
+    if (failed) throw failed;
+}
+
+/*
  * What route 3 says is due, done quietly (the plan, section 2): grants any
  * member can fill; and for those who manage the family, departures marked
  * left (every folder rotated, with the succession when the person managed
@@ -995,7 +1023,7 @@ export async function runDue(
     const missing = due.grants.filter((grant) => !renewed.has(grant.userId));
     if (missing.length > 0)
         try {
-            await ctx.lock(groupId, () => fillGrants(ctx, groupId, { missing }));
+            await fillEach(ctx, groupId, missing);
             report.done.push('grants');
         } catch (error) {
             if (sessionOver(error)) throw error;
@@ -1060,7 +1088,7 @@ export async function runDue(
  * member list is written and no folder gets a new key. Nothing is kept of the call either: where it
  * landed, this account's own seal came with it, whether or not the answer did, and where another
  * manager's came first (`stale`), the next sync takes theirs and none is due any more. Nobody asked
- * for it: what can't be opened yet leaves it for later without a word, and one the server refused
+ * for it: what can't be opened yet leaves it for later without a word, and one that wasn't taken
  * rests a while, never a new key at every check.
  */
 const refusedAt = new Map<string, number>();
@@ -1086,14 +1114,19 @@ export async function takeLargerKey(ctx: GroupContext, groupId: string) {
         )
             return false;
         let made: CryptoResults['groupLargerKey'];
+        let asked = false;
+        const rest = () => refusedAt.set(`${ctx.userId} ${groupId}`, ctx.now().getTime());
         try {
             const seal = await ctx.api.keySeal(groupId);
             await openGroupKey(ctx, groupId, { seal, identities });
             // The settings as they are now: the sync's may be the copy of a moment ago.
             await ctx.settings.read({ fresh: true });
+            asked = true;
             made = await ctx.rpc('groupLargerKey', { groupId, kems });
         } catch (error) {
             if (sessionOver(error)) throw error;
+            // Made, and not taken here: no other at the next check either.
+            if (asked) rest();
             return false;
         }
         if (!made) return false;
@@ -1104,7 +1137,7 @@ export async function takeLargerKey(ctx: GroupContext, groupId: string) {
             });
         } catch (error) {
             if (!(error instanceof GroupApiError)) throw error;
-            if (error.status !== 0) refusedAt.set(`${ctx.userId} ${groupId}`, ctx.now().getTime());
+            if (error.status !== 0) rest();
             return false;
         }
         await syncLocked(ctx, groupId);

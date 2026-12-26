@@ -157,6 +157,19 @@ describe('members who upgraded', () => {
             });
         });
 
+        test('takes nothing from the others owed one, on the device of somebody who doesn’t manage', async () => {
+            const f = await family();
+            const device = await deviceOf(f.alice, [f.carol]);
+            await f.admit(f.carol, [], device);
+            await f.bob.upgradeKeys(f.b);
+            await owes(f.bob);
+            await owes(f.carol);
+            const { areas } = await synced(f.m, f.groupId);
+            await runDue(f.m.ctx, f.groupId, { manager: false, areas });
+            const { due: left } = await groups.getGroup(f.alice.userId, f.groupId);
+            expect(left!.grants.map((grant) => grant.userId)).toEqual([f.bob.userId]);
+        });
+
         test('goes on the list with the one who removes somebody', async () => {
             const f = await family();
             await manages(f, f.mallory);
@@ -410,6 +423,26 @@ describe('the family’s key', () => {
         for (let check = 0; check < 3; check++)
             expect((await due(f.a, f.groupId)).done).toEqual([]);
         expect(post).toHaveBeenCalledTimes(1);
+        const later = Date.now() + 31_000;
+        f.a.ctx.now = () => new Date(later);
+        expect((await due(f.a, f.groupId)).done).toEqual(['larger-key']);
+    });
+
+    test('made and not taken here, rests before another is made', async () => {
+        const f = await family();
+        await f.alice.upgradeKeys(f.a);
+        expect(await sharing(f.a, f, 'managers')).toMatchObject(landed);
+        const { rpc } = f.a.ctx;
+        const made = vi.fn();
+        f.a.ctx.rpc = (async (method: string, input: never) => {
+            if (method !== 'groupLargerKey' || made.mock.calls.length > 0)
+                return rpc(method as never, input);
+            made();
+            throw new Error('The family’s new key would not be taken.');
+        }) as unknown as typeof rpc;
+        expect((await due(f.a, f.groupId)).done).toEqual([]);
+        expect((await due(f.a, f.groupId)).done).toEqual([]);
+        expect(made).toHaveBeenCalledTimes(1);
         const later = Date.now() + 31_000;
         f.a.ctx.now = () => new Date(later);
         expect((await due(f.a, f.groupId)).done).toEqual(['larger-key']);

@@ -128,6 +128,8 @@ export const upgradeLink = t.Object({
     kind: t.Literal('upgrade'),
     ...linkCommon,
     signingPublicKey: t.String(),
+    /* Of a family's member (route 6): the ML-KEM key it replaced, with the statement that says so. */
+    replaced: t.Optional(t.Object({ kemPublicKey: t.String(), keysSignature: t.String() })),
 });
 const succession = {
     ...linkCommon,

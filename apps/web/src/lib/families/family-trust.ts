@@ -1,6 +1,6 @@
 import type { AdmitInvitation, GroupRole, GroupView, PairCode } from '@hushos/crypto';
 import { rosterDigest } from '@hushos/crypto/groups';
-import { verifyUpgradeLink } from '@hushos/crypto/identity-v3';
+import { verifyServedIdentity, verifyUpgradeLink } from '@hushos/crypto/identity-v3';
 import {
     entryCommitment,
     keyCommitment,
@@ -95,8 +95,8 @@ export async function memberStanding(
 /*
  * Whether an entry still names the keys a contact's own upgrade replaced, which a manager's device
  * hasn't put right yet: the upgrade's link leads from those to the ones the pin holds (`held`, its
- * key commitment), and is signed with both. It names no ML-KEM key it replaced, and nothing is said
- * of the entry's.
+ * key commitment), and is signed with both. It names no ML-KEM key it replaced: that one is theirs by
+ * the statement the replaced keys were published with, and without it the entry stays unchecked.
  */
 async function beforeUpgrade(
     entry: GroupView['members'][number],
@@ -105,8 +105,8 @@ async function beforeUpgrade(
 ) {
     if (held === null) return false;
     for (const link of links) {
-        if (!('kind' in link) || link.kind !== 'upgrade') continue;
-        const { signingPublicKey, oldMlDsaPublicKey: mlDsaPublicKey } = link;
+        if (!('kind' in link) || link.kind !== 'upgrade' || !link.replaced) continue;
+        const { signingPublicKey, oldMlDsaPublicKey: mlDsaPublicKey, replaced } = link;
         const upgraded = await keyCommitment({
             encryptionPublicKey: link.newEncryptionPublicKey,
             signingPublicKey,
@@ -118,7 +118,15 @@ async function beforeUpgrade(
             link.oldEncryptionPublicKey === entry.encryptionPublicKey &&
             signingPublicKey === entry.signingPublicKey &&
             sameKeyDigest(await servedKeyDigest(mlDsaPublicKey), entry.mlDsaPublicKeyDigest) &&
+            sameKeyDigest(await servedKeyDigest(replaced.kemPublicKey), entry.kemPublicKeyDigest) &&
             upgraded === held &&
+            (await verifyServedIdentity(entry.userId, {
+                keyVersion: link.oldKeyVersion,
+                encryptionPublicKey: link.oldEncryptionPublicKey,
+                signingPublicKey,
+                mlDsaPublicKey,
+                ...replaced,
+            })) &&
             (await verifyUpgradeLink(entry.userId, link, { signingPublicKey, mlDsaPublicKey }))
         )
             return true;

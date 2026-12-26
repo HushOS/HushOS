@@ -662,6 +662,8 @@ describe('who the member list shows as Verified (3.8)', () => {
         const entry = (await f.view()).members.find((member) => member.userId === BOB)!;
         const { pinOf } = await import('@/lib/groups/worker-testkit');
         const people = f.server.people[BOB];
+        const { kemPublicKey, keysSignature } = people.served;
+        const replaced = { kemPublicKey, keysSignature };
         const { identity, link } = await people.upgrade();
         const served = publicIdentityOf(identity) as typeof people.served;
         const pin = {
@@ -669,7 +671,7 @@ describe('who the member list shows as Verified (3.8)', () => {
             userId: BOB,
         };
         const agrees = { verified: true, changed: false };
-        const links = [{ kind: 'upgrade' as const, ...link }];
+        const links = [{ kind: 'upgrade' as const, ...link, replaced }];
         const standing = (
             by: Partial<typeof pin> & { keysUpgradedAt?: string },
             with_: unknown[],
@@ -697,16 +699,28 @@ describe('who the member list shows as Verified (3.8)', () => {
             const by = await pinOf({ ...people, served: { ...served, [key]: stranger[key] } });
             expect(await standing(by, links), key).toBe('not-verified');
         }
-        // An entry with any key but the ones the upgrade replaced.
+        // An entry with any key but the ones the upgrade replaced, its digests as a list writes them.
+        const listed = (hex: string) => Buffer.from(hex, 'hex').toString('base64url');
         for (const by of [
             { keyVersion: 0 },
             { encryptionPublicKey: stranger.encryptionPublicKey },
             { signingPublicKey: stranger.signingPublicKey },
-            { mlDsaPublicKeyDigest: (await pinOf(someone)).mlDsaPublicKeyHash! },
+            { mlDsaPublicKeyDigest: listed((await pinOf(someone)).mlDsaPublicKeyHash!) },
+            { kemPublicKeyDigest: listed((await pinOf(someone)).kemPublicKeyHash!) },
         ])
             expect(
                 await memberStanding({ ...entry, ...by }, pin, agrees, async () => links),
                 Object.keys(by)[0],
             ).toBe('not-verified');
+        // Another ML-KEM key, said to be theirs by a statement that isn't of it, or by nothing.
+        const wrong = {
+            ...entry,
+            kemPublicKeyDigest: listed((await pinOf(someone)).kemPublicKeyHash!),
+        };
+        for (const by of [{ kemPublicKey: stranger.kemPublicKey, keysSignature }, undefined]) {
+            const said = [{ ...links[0]!, replaced: by }] as typeof links;
+            expect(await memberStanding(wrong, pin, agrees, async () => said)).toBe('not-verified');
+            expect(await standing({}, [{ ...links[0]!, replaced: by }])).toBe('not-verified');
+        }
     });
 });
