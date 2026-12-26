@@ -1,0 +1,23 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/LargeDownloadTests.swift
+  s_666b2ce09199b4::t_2886e63c2ca778 156,174
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SealedChunkTests.swift
+  s_666b2ce09199b4::t_312d9ebc2eacc4 142-151,168,170,172
+crates/hushos-core/src/drive/chunk_opening.rs
+  s_666b2ce09199b4::t_8883f3427a5276 89-90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6d10d0c6988d92f990aa93f5c96776d018566cc2",
+  "prompts": {},
+  "sessions": {
+    "s_666b2ce09199b4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad859ab7fa53e006d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
