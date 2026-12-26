@@ -1,0 +1,27 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Catalogue.kt
+  s_4677cab5ae2f49::t_245e551379a9af 3,411-424
+apps/android/app/src/main/kotlin/com/hushos/app/files/HushOSDocumentsProvider.kt
+  s_4677cab5ae2f49::t_98e0fa21b1f768 160,175-178,193-221,395,588-590,603-604,918,922,937,952,957,963-965
+apps/android/app/src/test/kotlin/com/hushos/app/files/FilesBesideTheAppTest.kt
+  s_4677cab5ae2f49::t_31926f9f12607e 186-275
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_294aece09435d1 492-493
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_61170b6e414439 683
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6dc05fcfe14acc5eecc8f4c45c948cbb1b9acd4b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
