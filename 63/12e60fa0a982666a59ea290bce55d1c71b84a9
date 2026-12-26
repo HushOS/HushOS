@@ -1,0 +1,73 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/AppLock.kt
+  s_4677cab5ae2f49::t_cfd4b11b39d141 119,121,129
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AppLockScreens.kt
+  s_9df64760c95863::t_150004645b98e6 80,82,99-100,111-117,130,133,230
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/TwoStepScreen.kt
+  s_9df64760c95863::t_456407750de801 284,286,299
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_1d58e88ee9caa2 733,736-739,749-750,753,781
+apps/ios/App/Account/AccountView.swift
+  s_4677cab5ae2f49::t_690c3040e1629f 216
+apps/ios/App/Account/AppLockScreens.swift
+  s_4677cab5ae2f49::t_a74890cae5fd58 1-349
+apps/ios/App/Account/SettingsPages.swift
+  s_4677cab5ae2f49::t_03e766dffa1a63 12,155,166,173
+apps/ios/App/Account/SignInView.swift
+  s_d33a39c14c45dc::t_0dadc78d119f59 58-64
+apps/ios/App/Account/TwoStep.swift
+  s_4677cab5ae2f49::t_b7199fc9e66ade 217-223,234,583,596,604,677,828
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_3e864a420e1fd7 16-17,134-138,180-182,357,376-380,480-529,994
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_fedecaed07a32c 243-247,379
+apps/ios/App/HushOSApp.swift
+  s_d33a39c14c45dc::t_ab619ee4cd3251 77-79,113-114
+apps/ios/App/MainView.swift
+  s_4677cab5ae2f49::t_3a669da7ea277b 316-324,326
+apps/ios/App/QuickActions.swift
+  s_d33a39c14c45dc::t_5641e54fe6073a 43,47,51
+apps/ios/App/Viewers/ImageEditorView.swift
+  s_4677cab5ae2f49::t_7fd143dbfc291d 121-122,173-176,178-179,889-894
+apps/ios/App/Viewers/TextEditorView.swift
+  s_4677cab5ae2f49::t_262fedc2ccc632 138-139,251-254,256-258,839-845,1089-1098
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_43403b1d21116d 341,343,477-488
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AppLock.swift
+  s_d33a39c14c45dc::t_2cdad0f72e6607 86-88,135,137,143
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/TwoStep.swift
+  s_d33a39c14c45dc::t_a0cd2a6d0f100b 1252-1261
+apps/ios/project.yml
+  s_4677cab5ae2f49::t_224252585ccfdd 95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6312e60fa0a982666a59ea290bce55d1c71b84a9",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_9df64760c95863": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afcc-bda7-7cf2-b42c-033ae935c85a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_d33a39c14c45dc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afca-02fa-7131-8edd-5402e10ed1aa",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
