@@ -1,5 +1,6 @@
 package com.hushos.app.data.drive
 
+import com.hushos.app.data.LiveVaults
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Listed
 import com.hushos.app.data.vault.OpenThreads
@@ -407,7 +408,20 @@ fun Vault.recentFromDevice(): Boolean = catalogueState == CatalogueState.READY |
  * is free. Returns whether the feed was pulled: false when the tree opened from
  * the phone alone because the server was out of reach, or nothing was built.
  */
-fun Vault.buildCatalogue(): Boolean = synchronized(syncLock) { unlessRefused { buildCatalogue(atHead = false) } }
+fun Vault.buildCatalogue(): Boolean = synchronized(syncLock) {
+    val pulled = try {
+        unlessRefused { buildCatalogue(atHead = false) }
+    } catch (error: Throwable) {
+        buildFailed = true
+        throw error
+    }
+    // Files asked while there was no tree, and got what could be had: a first build names no folder, so it asks for all again.
+    if (buildFailed) {
+        buildFailed = false
+        if (LiveVaults.app === this) LiveVaults.opened?.invoke()
+    }
+    pulled
+}
 
 /*
  * A build or a sync, under `syncLock`. The drive refused meanwhile, whoever heard it (Mirror.refusals): it ends with that

@@ -184,6 +184,96 @@ class FilesBesideTheAppTest {
     }
 
     /*
+     * Files made a file, the network goes, and the app opens with a tree read before that. Fails if the other app can't write into
+     * the file, under the name it has by now, or if one deleted meanwhile is still opened.
+     */
+    @Test
+    fun aFileMadeBeforeTheNetworkWentCanBeWritten() {
+        val provider = provider()
+        provider.names()
+        val open = vault()
+        // Not even Files' own drive reads of them in the feed.
+        server.beforeAnswer = { _, path -> if (path.contains("changes")) throw java.io.IOException("dropped") }
+        val made = provider.createDocument("root", "text/plain", "Notes.txt")
+        val gone = provider.createDocument("root", "text/plain", "Old.txt")
+        provider.renameDocument(made, "Trip.txt")
+        provider.deleteDocument(gone)
+        server.beforeAnswer = { _, _ -> throw java.io.IOException("dropped") }
+        LiveVaults.app = open
+        eventually("Files keeps its own beside the app's") { provider.own() == null }
+        assertThrows(FileNotFoundException::class.java) { provider.openDocument(gone, "w", null) }
+        android.os.ParcelFileDescriptor.AutoCloseOutputStream(provider.openDocument(made, "w", null)).use { it.write("1".toByteArray()) }
+        fun read() = runCatching { android.os.ParcelFileDescriptor.AutoCloseInputStream(provider.openDocument(made, "r", null)).use { it.readBytes().decodeToString() } }.getOrNull()
+        eventually("what was written isn't kept") { read() == "1" }
+        val writes = com.hushos.app.data.transfers.WriteBacks
+        assertEquals("Trip.txt", writes.pending(app, writes.slotOf(open.workspaceId, made))?.target?.name)
+        server.beforeAnswer = null
+    }
+
+    /* Deleted for good elsewhere, and the app has read that. Fails if Files, without a network, still takes a save for what it made once. */
+    @Test
+    fun aFileMadeAndGoneSinceIsNotOpened() {
+        val provider = provider()
+        provider.names()
+        val open = vault()
+        val made = provider.createDocument("root", "text/plain", "Notes.txt")
+        LiveVaults.app = open
+        eventually("Files keeps its own beside the app's") { provider.own() == null }
+        server.bury(made)
+        open.sync()
+        server.beforeAnswer = { _, _ -> throw java.io.IOException("dropped") }
+        assertThrows(FileNotFoundException::class.java) { provider.openDocument(made, "w", null) }
+        server.beforeAnswer = null
+    }
+
+    /*
+     * The app opens without a network or a copy of the drive, so Files gets no listing. Fails if Files isn't told once the app has
+     * read the drive after all: it would go on showing the folder as failed.
+     */
+    @Test
+    fun aFolderIsAskedForAgainOnceTheDriveCouldBeRead() {
+        server.file(server.root, "Notes.txt", "1".toByteArray())
+        val provider = provider()
+        server.beforeAnswer = { _, _ -> throw java.io.IOException("dropped") }
+        val open = Vault(app, DriveApi(Shared.session(app)!!))
+        LiveVaults.app = open
+        assertThrows(Exception::class.java) { open.buildCatalogue() }
+        assertThrows(FileNotFoundException::class.java) { provider.names() }
+        val shown = android.provider.DocumentsContract.buildChildDocumentsUri(authority, "root")
+        fun told() = shadowOf(app.contentResolver).notifiedUris.count { it.uri == shown }
+        val before = told()
+        server.beforeAnswer = null
+        open.buildCatalogue()
+        eventually("Files isn't told") { told() > before }
+        assertEquals(listOf("Notes.txt"), provider.names())
+    }
+
+    /*
+     * The server takes long to say what changed, and files are read one after another. Fails if each read puts a question of its own
+     * behind the one that waits: they would run one by one long after.
+     */
+    @Test
+    fun readsShareOneQuestion() {
+        server.file(server.root, "Notes.txt", "1".toByteArray())
+        val provider = provider()
+        LiveVaults.app = vault()
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val answer = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.contains("changes")) { asked.incrementAndGet(); answer.await(30, java.util.concurrent.TimeUnit.SECONDS) } }
+        try {
+            repeat(2) {
+                provider.queryRecentDocuments("hushos", null)?.close()
+                org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMinutes(1))
+            }
+        } finally {
+            answer.countDown()
+        }
+        Thread.sleep(1_000)
+        assertEquals(1, asked.get())
+        server.beforeAnswer = null
+    }
+
+    /*
      * The app opens in the middle of a read, with a version Files' own drive hasn't heard of. Fails if the read answers with the
      * one before: an app that reads and then saves would write that over the newer one.
      */
