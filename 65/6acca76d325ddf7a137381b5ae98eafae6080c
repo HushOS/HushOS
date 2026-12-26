@@ -1,0 +1,39 @@
+apps/web/src/lib/api/auth-responses.server.ts
+  s_4677cab5ae2f49::t_5e0467928ba232 292-294
+apps/web/src/lib/api/auth-responses.test.ts
+  s_e29504c3e1f3ae::t_b98d4519fcfd96 55,632-639,963-972,974-976,1332
+apps/web/src/lib/api/auth.server.ts
+  s_4677cab5ae2f49::t_13aea311bf88b2 86,600
+apps/web/src/lib/api/two-step.db.test.ts
+  s_4677cab5ae2f49::t_04c304df8f488b 826,855-859,861,863-881,887-900
+docs/phone-lock-design.md
+  s_4677cab5ae2f49::t_434c98172b6e7d 244-245
+docs/two-step-design.md
+  s_e29504c3e1f3ae::t_635c30fdc70e9d 689-709
+packages/auth/src/two-step.ts
+  s_4677cab5ae2f49::t_ffa5e26eb12a0f 1611,1613-1616,1630-1632,1647-1648,1650-1652
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "656acca76d325ddf7a137381b5ae98eafae6080c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_e29504c3e1f3ae": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afe0-6870-7101-ba56-47e3a735f1f0",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
