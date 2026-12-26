@@ -3,6 +3,7 @@
 // `account::account` on purpose: the group is named after the module it grew from.
 #[allow(clippy::module_inception)]
 pub(crate) mod account;
+pub(crate) mod app_lock;
 pub(crate) mod consent;
 pub(crate) mod device_approval;
 pub(crate) mod device_record;

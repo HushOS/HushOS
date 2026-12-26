@@ -375,6 +375,9 @@ extension OnFakeDrive {
         let sealed = try await vault.sealUpload(fileURL: content, name: "late.txt", mime: "text/plain", in: server.a, replacing: nil, thumbnail: nil, into: folder)
         let expired = DriveAPIError.server(409, DriveAPIError.uploadExpired)
         #expect(UploadSetback.of(expired, expiresAt: nil, restarts: 0, asked: false, in: folder) == .startAgain)
+        // What says that it did not land, so that asking had no part in it; an answer that never came doesn't.
+        #expect(UploadSetback.didNotLand(expired) && UploadSetback.didNotLand(DriveAPIError.notFound("Gone.")))
+        #expect(!UploadSetback.didNotLand(DriveAPIError.transport("Offline")) && !UploadSetback.didNotLand(DriveAPIError.server(502, "Later")))
         vault.close()
         #expect(await vault.setback(of: expired, on: sealed, restarts: 0, asked: false, in: folder) == .left)
         #expect(server.aborted.isEmpty)

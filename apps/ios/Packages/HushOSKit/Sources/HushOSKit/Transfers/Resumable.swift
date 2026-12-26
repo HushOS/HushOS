@@ -44,6 +44,11 @@ public enum Resumable {
         return ceiling / 2 + ceiling / 2 * random
     }
 
+    /* The server said no, whatever the reason: nothing of the request was done. Anything else (an answer that can't be read) says nothing of it. */
+    public static func refused(_ error: Error) -> Bool {
+        if case DriveAPIError.server(let status, _) = error { (400..<500).contains(status) } else { false }
+    }
+
     public static func retryable(_ error: Error) -> Bool {
         switch error {
         case DriveAPIError.transport: return true

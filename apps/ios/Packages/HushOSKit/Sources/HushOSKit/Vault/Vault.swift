@@ -545,6 +545,9 @@ public actor Vault {
     /* Sign-out, deletion, a removed device: the session's vault is closed, and the keys it holds go. */
     public static func forgetCurrent() { current.forget() }
 
+    /* The app was locked: the session's vault holds nothing any more, and the next one made of it opens nothing before the unlock. */
+    static func lockCurrent() { current.forget(locked: true) }
+
     static let current = Current()
 
     /* The vault of `session` in this process (`fromKeychain`'s), for a caller that already admitted the session. */
@@ -590,9 +593,9 @@ public actor Vault {
             }
         }
 
-        func forget() {
+        func forget(locked: Bool = false) {
             lock.withLock {
-                held?.close()
+                held?.close(locked: locked)
                 held = nil
             }
         }
@@ -689,8 +692,8 @@ public actor Vault {
         // Over, the device's bundle may be the next person's.
         try standing()
         if let accountKey { return accountKey }
-        guard let device = try SharedKeychain.device?.open() else { throw DriveAPIError.notAuthenticated(session: api.session.tag) }
-        let key = try deviceRestore(bundle: device.bundle, deviceKey: device.key)
+        guard let device = try AppLock.shared.device() else { throw DriveAPIError.notAuthenticated(session: api.session.tag) }
+        let key = try deviceRestore(bundle: device.bundle, deviceKey: device.deviceKey)
         try standing()
         accountKey = key
         return key

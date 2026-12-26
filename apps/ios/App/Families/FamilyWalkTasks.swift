@@ -103,7 +103,8 @@ enum FamilyWalkTasks {
                 // Still wanted unless the pass let it go (no family, nothing unsettled).
                 if let session, UserDefaults.standard.string(forKey: sessionKey) == session.tag { schedule(after: hour, session: session) }
             case .signedOut:
-                break
+                // Only locked: asked for again, for a time when it may be open.
+                if AppLock.shared.isOn, let session = SharedKeychain.session, UserDefaults.standard.string(forKey: sessionKey) == session.tag { schedule(after: hour, session: session) }
             }
             task.setTaskCompleted(success: pass == .done)
         }
@@ -112,7 +113,8 @@ enum FamilyWalkTasks {
     /* One pass for the session the check was asked for, through its own vault; nothing for any other. */
     private static func run(stop: StopSwitch) async -> (FamilyWalkPass, SharedKeychain.Session?) {
         guard let session = SharedKeychain.session, UserDefaults.standard.string(forKey: sessionKey) == session.tag,
-              let vault = Vault.fromKeychain(), let sync = FamilySync.shared(for: vault) else { return (.signedOut, nil) }
+              // Locked, no family can be checked: the app does it after the unlock.
+              (try? AppLock.shared.requireOpen()) != nil, let vault = Vault.fromKeychain(), let sync = FamilySync.shared(for: vault) else { return (.signedOut, nil) }
         sync.familyWork.set { wanted in Task { @MainActor in FamilyWalkTasks.wanted(wanted, session: session) } }
         // Asked before every step: the vault still open, and still the keychain's session.
         let current: @Sendable () -> Bool = { vault.copySession.stands && SharedKeychain.session?.tag == session.tag }

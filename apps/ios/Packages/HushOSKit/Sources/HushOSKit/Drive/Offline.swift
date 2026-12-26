@@ -344,6 +344,19 @@ public enum Offline {
         return kept.store.has(place)
     }
 
+    /*
+     * Kept files an earlier HushOS left readable that aren't sealed yet (no room, or not come to): with one of them there is no app
+     * lock. What else is left where they were goes now, as at a start. Nil: some of it is there still, their lists in clear with
+     * their names among it, or that can't be told.
+     */
+    public static func readableKept() -> [Entry]? {
+        let named = KeptLists.listed()?.readable.filter(isHere) ?? []
+        guard named.isEmpty else { return named }
+        try? dropReadableFolder()
+        guard let lists = try? clearLists() == nil, lists else { return nil }
+        return KeptOwed.isGone(root()) ? [] : nil
+    }
+
     /* Whether an entry's file is on this phone, sealed or readable. One the disk doesn't give back is as good as missing. */
     public static func isHere(_ entry: Entry) -> Bool {
         guard let entry = current(entry) else { return false }

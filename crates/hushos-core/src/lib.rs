@@ -19,6 +19,7 @@ mod tools;
 mod trust;
 
 pub use account::account::*;
+pub use account::app_lock::*;
 pub use account::consent::*;
 pub use account::device_approval::*;
 pub use account::device_record::*;

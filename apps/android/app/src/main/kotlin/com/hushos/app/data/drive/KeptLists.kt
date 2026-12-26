@@ -75,7 +75,7 @@ internal object KeptLists {
         if (KeptOwed.isGone(root(context)) || root(context).list()?.isEmpty() == true) return inClear(context)
         val session = Shared.session(context) ?: return State.Unsure(KeptDoubt.UNREADABLE)
         val store = store(context, session.userId, generation)
-        val accountKey = try { Shared.device(context)?.let { deviceRestore(it.bundle, it.deviceKey) } } catch (_: CoreException) { null } ?: return State.Unsure(KeptDoubt.UNREADABLE)
+        val accountKey = try { Shared.device(context)?.let { deviceRestore(it.bundle, it.deviceKey) } } catch (_: CoreException) { null } catch (_: com.hushos.app.data.account.AppLocked) { null } ?: return State.Unsure(KeptDoubt.UNREADABLE)
         val key = try {
             when (val answer = store.openKey(accountKey)) {
                 KeptPresence.None -> return inClear(context)

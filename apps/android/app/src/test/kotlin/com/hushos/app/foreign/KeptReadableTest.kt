@@ -118,11 +118,17 @@ class KeptReadableTest {
         val before = Offline.entries(app)
         val words = opens()
         assertEquals(rows.associate { (row, text) -> row.name to text } + ("family.txt" to "family"), words)
+        // With a file still readable there is no app lock.
+        assertEquals(words.keys, com.hushos.app.data.account.AppLock.readableKept(app)!!.map { it.name }.toSet())
+        fun lock() = com.hushos.app.data.account.AppLock.turnOn(app, com.hushos.app.data.drive.Shared.session(app)!!,
+            com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"), com.hushos.core.randomBytes(32u))
+        assertFalse(lock())
 
         val steps = mutableListOf<String>()
         assertEquals(emptySet<String>(), stepping({ steps += it }, ::start))
         assertEquals(words, opens())
         assertFalse(offline.exists())
+        assertEquals(emptyList<Offline.Entry>(), com.hushos.app.data.account.AppLock.readableKept(app))
         assertNull(Offline.clearLists(app))
         assertEquals(before.map { it.copy(sealed = true) }.toSet(), Offline.entries(app).toSet())
         // Once as they were taken over, once as they were sealed: not once for each.
@@ -131,6 +137,20 @@ class KeptReadableTest {
             val sealed = String(File(Offline.sealedFolder(app, entry), "object").readBytes(), Charsets.ISO_8859_1)
             for (word in listOf("alone", "share", "family", "abcab")) assertFalse(word in sealed)
         }
+        // Their names, in a list an earlier HushOS wrote: no lock over it either.
+        val lists = app.getSharedPreferences("offline", android.content.Context.MODE_PRIVATE)
+        lists.edit().putString("entries", "[]").commit()
+        assertNull(com.hushos.app.data.account.AppLock.readableKept(app))
+        assertFalse(lock())
+        lists.edit().remove("entries").commit()
+        // Something no entry names, which can't be deleted: there is no lock while it is there.
+        val left = File(offline, "somebody").apply { mkdirs(); File(this, "left.txt").writeText("left") }
+        assertTrue(left.setWritable(false))
+        assertNull(com.hushos.app.data.account.AppLock.readableKept(app))
+        assertFalse(lock())
+        assertTrue(left.setWritable(true))
+        try { assertTrue(lock()) } finally { com.hushos.app.data.account.AppLock.forget() }
+        assertFalse(left.exists())
     }
 
     /* Wherever a phone goes off, every file opens as it was, and the next start comes to the same end. Fails if a file goes before its sealed one is named. */

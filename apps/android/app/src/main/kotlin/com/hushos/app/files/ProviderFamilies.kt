@@ -686,7 +686,8 @@ class ProviderFamilies internal constructor(
         // the session lasts, under the copies lock a removal's cleanup takes: a family let go of since keeps no plaintext.
         // The copy into the slot is made outside the copies lock (a sign-out's close on the main thread waits for that lock,
         // never for a whole file's copy), and only published under it, the check made again first.
-        fun letGo() = vault.closed || vault.familyWordsSince(doc.workspaceId, epoch) != null
+        // The app being locked meanwhile lets go of nothing: the save is kept as ever, and sent at the unlock.
+        fun letGo() = vault.closed && !vault.locked || vault.familyWordsSince(doc.workspaceId, epoch) != null
         if (synchronized(FamilyCopies.LOCK) { letGo() }) { WriteBacks.discardEdit(closed); return false }
         val kept = try {
             WriteBacks.stage(vault.context, vault.ledgerGeneration, target, closed, number) { publish ->

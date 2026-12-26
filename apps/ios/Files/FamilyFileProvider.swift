@@ -147,6 +147,7 @@ final class FamilyEnumerator: NSObject, NSFileProviderEnumerator {
                     items = try await source.children(of: ref).map { FamilyItem($0) }
                 }
                 log.notice("family container \(self.container == .rootContainer ? "root" : "folder", privacy: .public): \(items.count) items")
+                try AppLock.shared.requireFilesAllowed()
                 observer.didEnumerate(items)
                 observer.finishEnumerating(upTo: nil)
             } catch {
@@ -165,6 +166,7 @@ final class FamilyEnumerator: NSObject, NSFileProviderEnumerator {
                     observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
                     return
                 }
+                try AppLock.shared.requireFilesAllowed()
                 if !changes.deleted.isEmpty { observer.didDeleteItems(withIdentifiers: changes.deleted.map { NSFileProviderItemIdentifier($0) }) }
                 let updated: [NSFileProviderItem] = changes.added.compactMap { FamilyItem($0) } + changes.updated.map { FamilyItem($0) }
                 if !updated.isEmpty { observer.didUpdate(updated) }

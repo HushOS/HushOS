@@ -32,6 +32,12 @@ public enum UploadSetback: Equatable, Sendable {
 
     public static let unsureWords: Error = DriveAPIError.server(404, "This may have uploaded already. Check before you retry.")
 
+    /* The server's no to the first question whether an upload is finished: it did not land. One it knows nothing of was never finished either. */
+    public static func didNotLand(_ error: Error) -> Bool {
+        if case DriveAPIError.notFound = error { return true }
+        return Resumable.refused(error)
+    }
+
     /* `asked`: the server was asked to finish this same upload before the request `error` answers. */
     public static func of(_ error: Error, expiresAt: Date?, restarts: Int, asked: Bool, in directory: URL, now: Date = Date()) -> UploadSetback {
         if Resumable.retryable(error) { return .wait }

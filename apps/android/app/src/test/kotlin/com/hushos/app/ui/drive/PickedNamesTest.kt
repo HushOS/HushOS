@@ -51,6 +51,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -457,6 +458,44 @@ class PickedNamesTest {
             repeat(25) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200)); Thread.sleep(20) }
         }
         assertEquals(emptyList<String>() to listOf("Beach.jpg"), queued() to FailedTransfers.of(app).all().map { it.name })
+    }
+
+    /*
+     * Another app shares a file while HushOS is locked, or it locks with the sheet open. Fails if that is taken for a phone that is
+     * offline: the last folder's name shows, and Save does nothing and says nothing.
+     */
+    @Test
+    fun aLockedPhoneOffersNoFolderToSaveInto() {
+        com.hushos.app.data.drive.Places.used(app, com.hushos.app.data.drive.Places.Folder(server.root, "Taxes"))
+        val lock = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        fun share() = SaveViewModel(app).also {
+            it.start(android.content.Intent(android.content.Intent.ACTION_SEND).putExtra(android.content.Intent.EXTRA_STREAM, picked("One.txt")))
+        }
+        val key = com.hushos.core.randomBytes(32u)
+        assertTrue(com.hushos.app.data.account.AppLock.turnOn(app, Shared.session(app)!!, lock, key))
+        // It locks while the sheet looks for its folder: at the sheet's own first request, not at one of the app's.
+        server.beforeAnswer = { _, path -> if (path.startsWith("drive/")) com.hushos.app.data.account.AppLock.lock(app) }
+        val looking = share()
+        var offered = false
+        val watch = androidx.compose.runtime.snapshots.Snapshot.registerGlobalWriteObserver { if (looking.folder != null) offered = true }
+        try { eventually("looked") { looking.problem != null } } finally { watch.dispose() }
+        assertFalse("the last folder showed on a locked phone", offered)
+        server.beforeAnswer = null
+        assertTrue(com.hushos.app.data.account.AppLock.unlock(app, lock, key))
+        val open = share()
+        eventually("opened") { open.folder != null && open.canSave }
+        com.hushos.app.data.account.AppLock.lock(app)
+        open.save()
+        val shut = share()
+        try {
+            for (sheet in listOf(looking, open, shut)) {
+                eventually("said") { sheet.problem == "Unlock HushOS first." }
+                assertNull(sheet.folder)
+                assertEquals(SaveViewModel.Phase.READY, sheet.phase)
+            }
+            assertEquals(emptyList<String>(), queued())
+            assertTrue("what was shared went with the lock", open.canSave && open.items.single().copy!!.isFile)
+        } finally { com.hushos.app.data.account.AppLock.forget(); listOf(looking, open, shut).forEach { it.viewModelScope.cancel() } }
     }
 
     /*
