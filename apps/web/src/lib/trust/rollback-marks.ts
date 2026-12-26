@@ -387,7 +387,7 @@ export function settingsNoneTrusted(
 export async function identitySeen(userId: string) {
     return (await marks.read(userId)).identity;
 }
-/* The highest identity version (1, or 2 once upgraded) this device has opened for the account. */
+/* The highest identity version (1 to 3) this device has opened for the account. */
 export async function identityVersionSeen(userId: string) {
     return (await marks.read(userId)).identityVersion;
 }

@@ -9,7 +9,7 @@ export {
 } from '@hushos/crypto/fingerprint';
 export { pinVerified, settingsRolledBack } from '@hushos/crypto/pins';
 export { NAMED_STEP_METHODS } from './login-reply';
-import type { IdentityEnvelope } from '@hushos/crypto/identity';
+import type { AnyIdentityEnvelope } from '@hushos/crypto/identity-v3';
 import type {
     AuthApi,
     Enrollment,
@@ -1431,7 +1431,7 @@ export function createAuthClient(
         contactSuccession: (userId: string, from: number) => api.contactSuccession(userId, from),
         backfillSuccessionConsent: (input: Parameters<AuthApi['backfillSuccessionConsent']>[0]) =>
             api.backfillSuccessionConsent(input),
-        upgradeIdentity: (identity: IdentityEnvelope) => api.upgradeIdentity({ identity }),
+        upgradeIdentity: (identity: AnyIdentityEnvelope) => api.upgradeIdentity({ identity }),
         lookupContact: (email: string) => api.lookupContact(email),
         settings: () => api.settings(),
         saveSettings: (input: Parameters<AuthApi['saveSettings']>[0]) => api.saveSettings(input),

@@ -19,9 +19,15 @@ import {
     publicIdentity,
     verifySuccessionConsent,
     type IdentityEnvelope,
+    type IdentityEnvelopeV2,
     type SuccessionLink,
 } from './account/identity';
-import { publicIdentityV3, upgradeToV3 } from './account/identity-v3';
+import {
+    publicIdentityV3,
+    replaceIdentityV3,
+    upgradeToV3,
+    type AnyIdentityEnvelope,
+} from './account/identity-v3';
 import {
     CONTENT_SUITE,
     generateKey,
@@ -197,8 +203,8 @@ async function account(userId: string) {
     const identity = await createIdentity(root, userId);
     const settings: AccountSettings = { key: null, version: 0, envelope: null, groups: {} };
     const device = async (
-        open: IdentityEnvelope = identity,
-        earlier: IdentityEnvelope[] = [],
+        open: AnyIdentityEnvelope = identity,
+        earlier: AnyIdentityEnvelope[] = [],
     ): Promise<Device> => {
         const unlocked = await deviceOf(userId, root);
         await unlocked.call('identityOpen', { userId, identity: open, history: earlier });
@@ -4922,7 +4928,7 @@ describe('one’s own identity', () => {
             signature: next.signature,
             consent: next.consent,
         };
-        return { next: next.identity, link };
+        return { next: next.identity as IdentityEnvelope, link };
     }
 
     test('one’s own fold-in is signed with the keys the old entry names, and everyone then accepts it', async () => {
@@ -4983,6 +4989,178 @@ describe('one’s own identity', () => {
                 selfGrant: null,
             }),
         ).resolves.toMatchObject({ version: 1 });
+    });
+
+    test('after an upgrade, one’s entry takes the new keys, signed with the old ones, and they sign what follows', async () => {
+        const f = await family();
+        const { alice, groupId, server } = f;
+        const old = alice.identity as IdentityEnvelopeV2;
+        const { identity: now, link } = await upgradeToV3(alice.root, ALICE, old);
+        const served = publicIdentityV3(now);
+        await alice.call('identityOpen', {
+            userId: ALICE,
+            identity: now,
+            history: [old],
+            refresh: true,
+        });
+        const stage = (expectedRevision: number, op: CryptoRequests['groupStage']['op']) =>
+            alice.call('groupStage', {
+                groupId,
+                expectedRevision,
+                op,
+                kems: { [BOB]: f.bob.served.kemPublicKey },
+            });
+        // Nothing else first: the list still has the keys from before.
+        await expect(stage(2, { kind: 'area', name: 'X' })).rejects.toThrow(
+            /Fold in your new keys first/,
+        );
+        const staged = await stage(2, {
+            kind: 'foldIn',
+            members: [{ userId: ALICE, served, links: [{ kind: 'upgrade', ...link }] }],
+            history: [old],
+        });
+        if (staged.outboxId === null) throw new Error('nothing staged');
+        server.store(staged.body);
+        await alice.call('groupDrop', { outboxId: staged.outboxId });
+        await server.signer({ served });
+        const entry = {
+            keyVersion: 2,
+            signingPublicKey: alice.served.signingPublicKey,
+            encryptionPublicKey: served.encryptionPublicKey,
+        };
+        const { view } = await f.sync(f.bob, f.marks.bob);
+        expect(view.members.find((m) => m.userId === ALICE)).toMatchObject(entry);
+        const mine = await f.sync(alice, f.marks.alice);
+        expect(mine.view).toMatchObject({ rosterVersion: 3, ownEntryWrongAt: [] });
+        // Her folder key was sealed again, to the new keys and by them.
+        const grant = staged.body.grants!.find((at) => at.granteeUserId === ALICE)!;
+        expect(grant.granteeKeyVersion).toBe(2);
+        // The new keys sign from here on, and Bob takes it.
+        const next = await stage(3, { kind: 'area', name: 'Photos' });
+        if (next.outboxId === null) throw new Error('nothing staged');
+        server.store(next.body);
+        await alice.call('groupDrop', { outboxId: next.outboxId });
+        expect((await f.sync(f.bob, f.marks.bob)).view.rosterVersion).toBe(4);
+        // So do the folder's lists of shares.
+        await f.sync(alice, f.marks.alice);
+        const { document } = await alice.call('familySharesSign', {
+            workspaceId: f.ws,
+            current: null,
+            documentVersion: null,
+            rosters: [],
+            entries: [],
+            mark: null,
+        });
+        const read = await f.bob.call('familySharesCheck', {
+            workspaceId: f.ws,
+            document,
+            documentVersion: 1,
+            rosters: [],
+            mark: null,
+        });
+        expect(read.list).toMatchObject({ listVersion: 1, entries: [] });
+        // A fresh device that knows only the present identity and its history opens the folder.
+        const fresh = await alice.device(now, [old]);
+        await f.sync(fresh, f.marks.alice);
+        await expect(
+            fresh.call('groupOpenArea', {
+                groupId,
+                workspaceId: f.ws,
+                idSeed: f.area.idSeed,
+                servedVersion: 1,
+                grant: { ...grant, granterUserId: ALICE },
+                granterMlDsaPublicKey: served.mlDsaPublicKey,
+                selfGrant: null,
+            }),
+        ).resolves.toMatchObject({ version: 1 });
+    });
+
+    test('a family made after an upgrade names the maker’s new keys, and opens for them', async () => {
+        const alice = await account(ALICE);
+        const old = alice.identity as IdentityEnvelopeV2;
+        const { identity: now } = await upgradeToV3(alice.root, ALICE, old);
+        const served = publicIdentityV3(now);
+        const maker = await alice.device(now, [old]);
+        const created = await maker.call('groupCreate', {
+            userId: ALICE,
+            name: 'Lindqvist',
+            identities: { identity: now, history: [old] },
+        });
+        const server = serverOf(created);
+        await server.signer({ served });
+        await maker.call('groupDrop', { outboxId: created.outboxId });
+        await loadSettings(maker);
+        const { groupId, body } = created;
+        const accepted = await maker.call('groupAccept', {
+            userId: ALICE,
+            groupId,
+            served: server.served(),
+            record: null,
+            checkedAt: CHECKED,
+            creating: { stagedEnvelope: created.stagedEnvelope },
+        });
+        if (accepted.status !== 'accepted') throw new Error(accepted.status);
+        expect(accepted.view.members).toMatchObject([
+            { userId: ALICE, keyVersion: 2, encryptionPublicKey: served.encryptionPublicKey },
+        ]);
+        await maker.call('groupOpenSeal', {
+            groupId,
+            seal: {
+                groupKeyVersion: 1,
+                holderKeyVersion: 2,
+                sealerUserId: ALICE,
+                rosterVersion: 1,
+                rosterDigest: accepted.view.rosterDigest,
+                envelope: body.keySeal.envelope,
+            },
+            sealerMlDsaPublicKey: served.mlDsaPublicKey,
+        });
+        const { area } = body;
+        await maker.call('groupOpenArea', {
+            groupId,
+            workspaceId: area.workspaceId,
+            idSeed: area.idSeed,
+            servedVersion: 1,
+            grant: null,
+            selfGrant: area.selfGrant,
+        });
+        // Keys replaced after that: the list that takes them in is signed with the version 3 ones it names.
+        const { identity: next, link } = await replaceIdentityV3(alice.root, ALICE, now);
+        await maker.call('identityOpen', {
+            userId: ALICE,
+            identity: next,
+            history: [old, now],
+            refresh: true,
+        });
+        const staged = await maker.call('groupStage', {
+            groupId,
+            expectedRevision: 1,
+            op: {
+                kind: 'foldIn',
+                members: [
+                    {
+                        userId: ALICE,
+                        served: publicIdentityV3(next),
+                        links: [{ kind: 'replacement', ...link }],
+                    },
+                ],
+                history: [old, now],
+            },
+            kems: {},
+        });
+        if (staged.outboxId === null) throw new Error('nothing staged');
+        server.store(staged.body);
+        await server.signer({ served: publicIdentityV3(next) });
+        await maker.call('groupDrop', { outboxId: staged.outboxId });
+        const kept = await maker.call('groupAccept', {
+            userId: ALICE,
+            groupId,
+            served: server.served(),
+            record: accepted.record,
+            checkedAt: CHECKED,
+        });
+        if (kept.status !== 'accepted') throw new Error(kept.status);
+        expect(kept.view.members).toMatchObject([{ userId: ALICE, keyVersion: 3 }]);
     });
 
     test('identityConsent signs only two of this account’s identities opened one after the other, every key checked', async () => {

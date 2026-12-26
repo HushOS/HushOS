@@ -14,13 +14,15 @@ const v1 = { version: 1, keyVersion: 3 } as Envelope;
 const v2 = { version: 2, keyVersion: 3, label: 'mine' } as unknown as Envelope;
 const theirs = { version: 2, keyVersion: 3, label: 'other device' } as unknown as Envelope;
 
+const v3 = { version: 3, keyVersion: 4, label: 'larger' } as unknown as Envelope;
+
 const openedFrom = (envelope: Envelope): OpenedIdentity => ({
     keyVersion: envelope.keyVersion,
     identityVersion: envelope.version,
     encryptionPublicKey: 'x',
     signingPublicKey: 'ed',
     mlDsaPublicKey:
-        envelope.version === 2 ? `ml-dsa of ${(envelope as { label?: string }).label}` : null,
+        envelope.version > 1 ? `ml-dsa of ${(envelope as { label?: string }).label}` : null,
     kemPublicKey: 'kem',
 });
 
@@ -67,6 +69,18 @@ describe('opening this account’s identity', () => {
     let s: ReturnType<typeof steps>;
     beforeEach(() => {
         s = steps(v1);
+    });
+
+    test('a version 3 identity made on another device opens, and version 2 never again', async () => {
+        const other = steps(v3);
+        const own = await openOwnIdentity(other.value);
+        expect(other.calls).toEqual(['fetch', 'open v3']);
+        expect(own).toMatchObject({ identityVersion: 3, keyVersion: 4, envelope: v3 });
+        expect(other.marks()).toEqual({ keyVersion: 4, identityVersion: 3 });
+        s = steps({ version: 2, keyVersion: 5, label: 'later' } as unknown as Envelope);
+        s.setMarks(other.marks());
+        await expect(openOwnIdentity(s.value)).rejects.toThrow(IDENTITY_ROLLED_BACK);
+        expect(s.calls).toEqual(['fetch']);
     });
 
     test('a version 1 identity is upgraded, stored and reopened before it is used', async () => {

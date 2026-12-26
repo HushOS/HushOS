@@ -343,6 +343,86 @@ async function sharingOut({ tops, kept }: { tops: string[]; kept: boolean }) {
     };
 }
 
+/*
+ * Shares sealed to keys this account got on another device since it was opened here: they open with
+ * those, asked for once however many there are, and what opens with neither stays shut.
+ */
+test('shares sealed to this account’s newer keys open once it has them', async () => {
+    const share = (id: string) => ({
+        id,
+        workspaceId: MAYAS,
+        role: 'viewer',
+        keyEpoch: 1,
+        shareEnvelope: id,
+        prevShareEnvelope: null,
+        prevKeyEpoch: null,
+        createdAt: '',
+        cursor: '',
+        granter: { id: 'maya', name: 'Maya', email: 'maya@example.com' },
+        node: node(id, 'above', 1, 1),
+        family: null,
+    });
+    const api = {
+        workspace: async () => ({
+            workspaceId: MINE,
+            grant: { workspaceKeyVersion: 1 },
+            root: node('root', null, 1, 1, MINE),
+            changeSeq: 0,
+        }),
+        sharedWithMe: async () => ({ shares: ['old', 'new', 'damaged', 'newer'].map(share) }),
+    } as unknown as DriveApi;
+    const opens = new Set(['old']);
+    const rpc = (async (operation: string, input: Record<string, unknown>) => {
+        if (operation === 'driveOpenShare' && !opens.has(input.shareEnvelope as string)) {
+            if (elsewhere) {
+                inUse = 'second';
+                opens.add('new');
+            }
+            throw new Error('This share could not be opened.');
+        }
+        if (operation === 'driveOpenNodes')
+            return {
+                nodes: (input.nodes as { id: string }[]).map(({ id }) => ({
+                    id,
+                    metadata: { name: id },
+                })),
+            };
+        return operation === 'driveVerify' ? { nodes: [] } : {};
+    }) as unknown as Rpc;
+    let asked = 0;
+    let answers = false;
+    let elsewhere = false;
+    let inUse = 'first';
+    const client = createDriveClient(rpc, api, {
+        trustGranters: async (each) =>
+            each.map(() => ({
+                keys: { keyVersion: 1, signingPublicKey: 'ed', mlDsaPublicKey: 'ml' },
+            })),
+        signers: async () => ({}),
+        renewIdentity: async () => {
+            asked++;
+            if (!answers) throw new TypeError('Failed to fetch');
+            if (elsewhere) return false;
+            opens.add('new').add('newer');
+            return true;
+        },
+        identityInUse: () => inUse,
+    });
+    await client.open('sam');
+    const shut = async () =>
+        (await client.mountShares(true)).flatMap(({ id, error }) => (error ? [id] : []));
+    // No answer shuts only what doesn't open, and the next listing asks again.
+    expect(await shut()).toEqual(['new', 'damaged', 'newer']);
+    expect(asked).toBe(1);
+    answers = true;
+    expect(await shut()).toEqual(['damaged']);
+    expect(asked).toBe(2);
+    // Something else here opened the newer keys while one didn't open: there is no news to ask for.
+    opens.delete('new');
+    elsewhere = true;
+    expect(await shut()).toEqual(['damaged']);
+});
+
 test('what I share is named from the device, and only a row changed since is opened again', async () => {
     const { client, asked, opened, rename } = await sharingOut({
         tops: ['Trips', 'Home'],

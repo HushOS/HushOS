@@ -471,7 +471,7 @@ describe('rotation', () => {
         // The guest opens the re-sealed share at the new epoch, and with the previous envelope reaches unrotated children.
         const guest = await device(GUEST, guestRoot, 'guest');
         await guest('identityOpen', { userId: GUEST, identity: guestIdentity });
-        await guest('driveOpenShare', {
+        const mounted = {
             workspaceId: WS,
             nodeId: B,
             keyEpoch: 9,
@@ -483,7 +483,12 @@ describe('rotation', () => {
             shareEnvelope: rotatedB.shares[0]!.shareEnvelope,
             prevShareEnvelope: shareEnvelope,
             prevKeyEpoch: 2,
-        });
+        };
+        // One whose previous envelope doesn't open is no answer, and isn't taken for one the next time.
+        const damaged = { ...mounted, prevShareEnvelope: mounted.shareEnvelope };
+        await expect(guest('driveOpenShare', damaged)).rejects.toThrow();
+        await expect(guest('driveOpenShare', damaged)).rejects.toThrow();
+        await guest('driveOpenShare', mounted);
         const guestSees = (await guest('driveOpenNodes', {
             workspaceId: WS,
             nodes: [

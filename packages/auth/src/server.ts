@@ -5,8 +5,12 @@ import type {
     SecurityWorkspaceGrant,
     WorkspaceKeyEnvelope,
 } from '@hushos/crypto';
-import type { IdentityEnvelope } from '@hushos/crypto/identity';
-import { encodeLink, type IdentityEnvelopeV3, type UpgradeLink } from '@hushos/crypto/identity-v3';
+import {
+    encodeLink,
+    type AnyIdentityEnvelope,
+    type IdentityEnvelopeV3,
+    type UpgradeLink,
+} from '@hushos/crypto/identity-v3';
 import { SIZES } from '@hushos/crypto/sizes';
 
 /* Ed25519 then ML-DSA-65: a person's hybrid signature (docs/identity-pq-design.md). */
@@ -829,7 +833,7 @@ type IdentityRow = Pick<
     | 'keysSignature'
 >;
 /* An identity as the server keeps it, in any version. */
-export type StoredIdentityEnvelope = IdentityEnvelope | IdentityEnvelopeV3;
+export type StoredIdentityEnvelope = AnyIdentityEnvelope;
 function encodeIdentity(i: IdentityRow): StoredIdentityEnvelope {
     const b64 = (bytes: Buffer) => bytes.toString('base64url');
     if (i.version === 2 || i.version === 3)

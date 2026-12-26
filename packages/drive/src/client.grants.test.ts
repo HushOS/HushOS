@@ -4,6 +4,7 @@ import {
     createDriveClient,
     GrantUnrecordedError,
     grantRefused,
+    type DriveClientOptions,
     type DriveNode,
     type Rpc,
 } from './client';
@@ -37,7 +38,7 @@ const LINK = { id: 'link-1' };
 
 const notFound = () => new DriveApiError('Not found.', 'not-found', 404);
 
-function setup(ledgerFails = false) {
+function setup(ledgerFails = false, options: DriveClientOptions = {}) {
     const calls: string[] = [];
     const sealedTo: string[] = [];
     let sealing: (() => void) | null = null;
@@ -118,7 +119,7 @@ function setup(ledgerFails = false) {
         }),
         removeLink: async () => {},
     };
-    const client = createDriveClient(rpc, api as unknown as DriveApi, { ledger });
+    const client = createDriveClient(rpc, api as unknown as DriveApi, { ledger, ...options });
     client.open('owner').catch(() => {});
     return {
         client,
@@ -136,6 +137,19 @@ function setup(ledgerFails = false) {
         },
     };
 }
+
+/* The item listed again, as it is `now`. */
+const relist = (h: ReturnType<typeof setup>, now: Partial<DriveNode>) => {
+    h.listed.name = now.name ?? photo.name;
+    Object.assign(h.api, {
+        children: async () => ({
+            folder: { id: 'root', workspaceId: WS, parentId: null, kind: 'folder' },
+            ancestors: [],
+            children: [{ ...photo, ...now }],
+            nextCursor: null,
+        }),
+    });
+};
 
 describe('a grant for one version', () => {
     test('goes to the version’s own route, never the plain one', async () => {
@@ -182,10 +196,15 @@ describe('a grant for one version', () => {
  */
 describe('someone whose keys moved while the sheet was open', () => {
     const stale = () => new DriveApiError('This item changed.', 'stale', 409);
+    const asShown = (...how: Parameters<typeof setup>) => {
+        const h = setup(...how);
+        relist(h, {});
+        return h;
+    };
     const later = { ...sam, keyVersion: 2, kemPublicKey: 'larger' };
 
     test('gets the share sealed to their keys of now', async () => {
-        const h = setup();
+        const h = asShown();
         h.api.share.mockRejectedValueOnce(stale());
         await h.client.share(photo, sam, 'viewer', { keysAgain: async () => later });
         expect(h.sealedTo).toEqual(['k@1', 'larger@2']);
@@ -193,7 +212,7 @@ describe('someone whose keys moved while the sheet was open', () => {
     });
 
     test('is refused with the same keys again, or with others again: never tried a third time', async () => {
-        const h = setup();
+        const h = asShown();
         const keysAgain = vi.fn(async () => sam);
         h.api.share.mockRejectedValueOnce(stale());
         await expect(h.client.share(photo, sam, 'viewer', { keysAgain })).rejects.toThrow(
@@ -210,8 +229,65 @@ describe('someone whose keys moved while the sheet was open', () => {
         expect(h.ledger.addShare).not.toHaveBeenCalled();
     });
 
+    test('and this account’s own too, moved on another device: both asked for before it goes again', async () => {
+        const moved = vi.fn(async () => true);
+        const h = asShown(false, { renewIdentity: moved });
+        const keysAgain = vi.fn(async () => sam);
+        h.api.share.mockRejectedValueOnce(stale());
+        await h.client.share(photo, sam, 'viewer', { keysAgain });
+        expect(h.sealedTo).toEqual(['k@1', 'k@1']);
+        // Theirs replaced as well: the server would take one sealed to the keys they gave up.
+        keysAgain.mockResolvedValue(later);
+        h.api.share.mockRejectedValueOnce(stale());
+        await h.client.share(photo, sam, 'viewer', { keysAgain });
+        expect(h.sealedTo).toEqual(['k@1', 'k@1', 'k@1', 'larger@2']);
+        expect(moved).toHaveBeenCalledTimes(2);
+        expect(h.calls).toEqual(['share', 'share']);
+    });
+
+    /* Fails if it goes again to keys nobody asked about: the server would take it, sealed to ones they gave up. */
+    test('and with no way to ask for theirs, this account’s own moving sends nothing again', async () => {
+        const h = asShown(false, { renewIdentity: async () => true });
+        const refused = stale();
+        h.api.share.mockRejectedValueOnce(refused);
+        await expect(h.client.share(photo, sam, 'viewer')).rejects.toBe(refused);
+        expect(h.sealedTo).toEqual(['k@1']);
+    });
+
+    test('goes again where something else here opened this account’s newer keys meanwhile', async () => {
+        let inUse = 'first';
+        const h = asShown(false, {
+            renewIdentity: async () => false,
+            identityInUse: () => inUse,
+        });
+        h.api.share.mockImplementationOnce(async () => {
+            inUse = 'second';
+            throw stale();
+        });
+        await h.client.share(photo, sam, 'viewer', { keysAgain: async () => sam });
+        expect(h.sealedTo).toEqual(['k@1', 'k@1']);
+    });
+
+    /* Fails if a lookup without an answer hides that nothing was shared: a cleaned copy would be left behind. */
+    test('stays refused where the look for newer keys has no answer', async () => {
+        const offline = new TypeError('Failed to fetch');
+        const refused = stale();
+        const own = asShown(false, { renewIdentity: () => Promise.reject(offline) });
+        own.api.share.mockRejectedValueOnce(refused);
+        const keysAgain = async () => later;
+        await expect(own.client.share(photo, sam, 'viewer', { keysAgain })).rejects.toBe(refused);
+        const theirs = asShown();
+        theirs.api.share.mockRejectedValueOnce(refused);
+        const failed = await theirs.client
+            .share(photo, sam, 'viewer', { keysAgain: () => Promise.reject(offline) })
+            .catch((cause: unknown) => cause);
+        expect(failed).toBe(offline);
+        expect(grantRefused(failed)).toBe(true);
+        expect([...own.sealedTo, ...theirs.sealedTo]).toEqual(['k@1', 'k@1']);
+    });
+
     test('is asked about for no other refusal', async () => {
-        const h = setup();
+        const h = asShown();
         const keysAgain = vi.fn(async () => later);
         h.api.share.mockRejectedValueOnce(notFound());
         await expect(h.client.share(photo, sam, 'viewer', { keysAgain })).rejects.toBeInstanceOf(
@@ -393,17 +469,6 @@ describe('a grant of the item as it was shown', () => {
         ],
     ] as const;
     /* The item as its folder lists it once the request was refused. */
-    const relist = (h: ReturnType<typeof setup>, now: Partial<DriveNode>) => {
-        h.listed.name = now.name ?? photo.name;
-        Object.assign(h.api, {
-            children: async () => ({
-                folder: { id: 'root', workspaceId: WS, parentId: null, kind: 'folder' },
-                ancestors: [],
-                children: [{ ...photo, ...now }],
-                nextCursor: null,
-            }),
-        });
-    };
     const seqs = (sent: { mock: { calls: unknown[][] } }) =>
         sent.mock.calls.map((call) => (call.at(-1) as { changeSeq?: number }).changeSeq);
 
@@ -484,5 +549,15 @@ describe('a grant of the item as it was shown', () => {
         relist(h, { changeSeq: 15, ...now });
         await expect(send(h)).rejects.toMatchObject({ code: 'stale' });
         expect(seqs(h.api[route])).toEqual([11]);
+    });
+
+    /* Fails if newer keys send again what is no longer the item that was shown. */
+    test('a share of an item renamed since isn’t sent again for newer keys either', async () => {
+        const h = setup(false, { renewIdentity: async () => true });
+        h.api.share.mockRejectedValue(stale());
+        relist(h, { changeSeq: 15, name: 'Payroll.xlsx' });
+        const again = h.client.share(photo, sam, 'viewer', { keysAgain: async () => sam });
+        await expect(again).rejects.toMatchObject({ code: 'stale' });
+        expect(seqs(h.api.share)).toEqual([11]);
     });
 });

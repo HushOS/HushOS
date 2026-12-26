@@ -107,6 +107,8 @@ export type LoadedSettings = {
 export const EMPTY: LoadedSettings['settings'] = { version: 2, contacts: {} };
 
 let opened: { userId: string; promise: Promise<OwnIdentity> } | undefined;
+/* The one the worker holds: it goes by the last it opened, whoever asked for it. */
+let inUse: { userId: string; key: string } | undefined;
 let settingsKeyOpened: { userId: string; promise: Promise<void> } | undefined;
 let consentBackfilled: { userId: string; promise: Promise<{ stored: number }> } | undefined;
 /*
@@ -124,6 +126,7 @@ const NO_UPGRADE_LASTS_MS = 10_000;
 authClient.store.subscribe((state, previous) => {
     if (state.unlockedUserId !== previous.unlockedUserId) {
         opened = undefined;
+        inUse = undefined;
         settingsKeyOpened = undefined;
         consentBackfilled = undefined;
         upgradesWithoutRoom.clear();
@@ -148,7 +151,7 @@ export function openIdentity(userId: string, refresh = false) {
     if (opened?.userId !== userId || refresh) {
         const promise: Promise<OwnIdentity> = (async () => {
             requireUnlocked(userId);
-            return openOwnIdentity(
+            const own = await openOwnIdentity(
                 {
                     fetch: async () => {
                         const served = await servedIdentities(authClient);
@@ -170,6 +173,12 @@ export function openIdentity(userId: string, refresh = false) {
                 },
                 refresh,
             );
+            if (authClient.store.getState().unlockedUserId === userId)
+                inUse = {
+                    userId,
+                    key: `${own.keyVersion}/${own.signingPublicKey}/${own.kemPublicKey}`,
+                };
+            return own;
         })().catch((error: unknown) => {
             // Only this attempt's own entry: a later refresh may have replaced it meanwhile.
             if (opened?.promise === promise) opened = undefined;
@@ -178,6 +187,31 @@ export function openIdentity(userId: string, refresh = false) {
         opened = { userId, promise };
     }
     return opened.promise;
+}
+
+/* Which identity the worker seals and opens with now: another answer once it opened another. */
+export const identityInUse = (userId: string) => (inUse?.userId === userId ? inUse.key : undefined);
+
+/*
+ * The identity opened again where the server has another one by now: replaced or upgraded on another
+ * device since this one opened it. An upgrade keeps the signing key, so no refused signature tells
+ * (`onStaleIdentity`); whoever seals or opens by the other keys asks. True if it was another one.
+ */
+export async function renewIdentity(userId: string) {
+    const own = await openIdentity(userId);
+    const { identity: served } = await authClient.identity();
+    requireUnlocked(userId);
+    if (
+        served.version === own.identityVersion &&
+        served.keyVersion === own.keyVersion &&
+        served.encryptionPublicKey === own.encryptionPublicKey &&
+        served.signingPublicKey === own.signingPublicKey &&
+        served.mlDsa.publicKey === own.mlDsaPublicKey &&
+        served.kem?.publicKey === own.kemPublicKey
+    )
+        return false;
+    await openIdentity(userId, true);
+    return true;
 }
 
 onStaleIdentity(() => {
@@ -586,18 +620,10 @@ export const ownFingerprintQueryOptions = (userId: string) =>
         queryKey: contactKeys.own(userId),
         queryFn: async () => {
             // Over the keys the worker re-derived from all four private halves, never the served ones.
-            let own = await openIdentity(userId);
             // The identity open since unlock may have been replaced from another device; read the
             // words over what this account holds now, opened again (rollback checks included).
-            const { identity: served } = await authClient.identity();
-            if (
-                served.keyVersion !== own.keyVersion ||
-                served.encryptionPublicKey !== own.encryptionPublicKey ||
-                served.signingPublicKey !== own.signingPublicKey ||
-                (served.version === 2 ? served.mlDsa.publicKey : null) !== own.mlDsaPublicKey ||
-                (served.kem?.publicKey ?? null) !== own.kemPublicKey
-            )
-                own = await openIdentity(userId, true);
+            await renewIdentity(userId);
+            const own = await openIdentity(userId);
             return fingerprintOfKeys(
                 publicKeyBytes(own.encryptionPublicKey),
                 publicKeyBytes(own.signingPublicKey),

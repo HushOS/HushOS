@@ -18,7 +18,12 @@ import {
 } from '../primitives/signatures-v3';
 import { SIZES } from '../primitives/sizes';
 import {
+    openIdentityEncryptionKey,
+    openIdentityKemKey,
+    openIdentityMlDsaKey,
+    openIdentitySigningKey,
     publicIdentity,
+    rewrapIdentity,
     verifyIdentityKeys,
     verifySuccessionLink,
     type IdentityEnvelope,
@@ -42,6 +47,9 @@ import { linkEnds, readableLinks } from './identity-links';
  * compared their words don't do it again.
  */
 export type IdentityEnvelopeV3 = Omit<IdentityEnvelopeV2, 'version'> & { version: 3 };
+
+/* One of an account's own identities as the server keeps it, in any version. */
+export type AnyIdentityEnvelope = IdentityEnvelope | IdentityEnvelopeV3;
 
 /* The four private halves as they are kept: seeds, but for the X25519 key itself. */
 type Seeds = { encryption: Uint8Array; signing: Uint8Array; kem: Uint8Array; mlDsa: Uint8Array };
@@ -278,7 +286,8 @@ async function signingKeysOf(
 ) {
     await sodium.ready;
     return {
-        signingKey: sodium.crypto_sign_seed_keypair(seeds.signing).privateKey,
+        signingKey: sodium.crypto_sign_seed_keypair(seeds.signing)
+            .privateKey as Uint8Array<ArrayBuffer>,
         mlDsaSecretKey: keypair(seeds.mlDsa).secretKey,
     };
 }
@@ -432,6 +441,59 @@ export async function openIdentityV3(
 }
 
 /*
+ * Every private key of one of the account's own identities, whichever version
+ * it is, each proven to be the served public key's. From version 2 on, only
+ * once its keys statement holds. A version 1 identity has no ML-DSA key and
+ * may have no ML-KEM one. The caller owns them and zeroes them.
+ */
+export async function openOwnIdentityKeys(
+    root: Uint8Array<ArrayBuffer>,
+    userId: string,
+    envelope: AnyIdentityEnvelope,
+) {
+    if (envelope.version === 3) return openIdentityV3(root, userId, envelope);
+    const opened: Uint8Array[] = [];
+    try {
+        const encryptionPrivateKey = await openIdentityEncryptionKey(root, userId, envelope);
+        opened.push(encryptionPrivateKey);
+        const signingKey = await openIdentitySigningKey(root, userId, envelope);
+        opened.push(signingKey);
+        const kem = await openIdentityKemKey(root, userId, envelope);
+        if (kem) opened.push(kem.secretKey);
+        const mlDsa = await openIdentityMlDsaKey(root, userId, envelope);
+        if (mlDsa) opened.push(mlDsa.secretKey);
+        if (envelope.version === 2 && !(await verifyIdentityKeys(userId, publicIdentity(envelope))))
+            throw new CryptoError('Your identity keys do not match.');
+        opened.length = 0;
+        return {
+            encryptionPrivateKey,
+            signingKey,
+            kemSecretKey: kem?.secretKey ?? null,
+            mlDsaSecretKey: mlDsa?.secretKey ?? null,
+        };
+    } finally {
+        wipe(opened);
+    }
+}
+
+/* Proves the served public keys are this identity's own, as verifyOwnIdentity does, in any version. */
+export async function proveOwnIdentity(
+    root: Uint8Array<ArrayBuffer>,
+    userId: string,
+    envelope: AnyIdentityEnvelope,
+) {
+    wipe(
+        Object.values(await openOwnIdentityKeys(root, userId, envelope)).filter(
+            (key) => key !== null,
+        ),
+    );
+}
+
+/* The four public keys of one of the account's own identities; throws for version 1, which has not all of them. */
+export const publicIdentityOf = (envelope: AnyIdentityEnvelope) =>
+    envelope.version === 3 ? publicIdentityV3(envelope) : publicIdentity(envelope);
+
+/*
  * The same identity under a new root, for a master key change. No key changes,
  * and neither does the key version, so the keys signature stays as it is.
  */
@@ -451,6 +513,16 @@ export async function rewrapIdentityV3(
         wipe(Object.values(seeds));
     }
 }
+
+export const rewrapOwnIdentity = (
+    oldRoot: Uint8Array<ArrayBuffer>,
+    newRoot: Uint8Array<ArrayBuffer>,
+    userId: string,
+    envelope: AnyIdentityEnvelope,
+): Promise<AnyIdentityEnvelope> =>
+    envelope.version === 3
+        ? rewrapIdentityV3(oldRoot, newRoot, userId, envelope)
+        : rewrapIdentity(oldRoot, newRoot, userId, envelope);
 
 /*
  * A version 1 identity taken to version 2, as `upgradeIdentity` does, but with

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import type { IdentityEnvelope } from '@hushos/crypto/identity';
+import type { AnyIdentityEnvelope } from '@hushos/crypto/identity-v3';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { account } from '@/lib/groups/worker-testkit';
 
@@ -45,10 +45,10 @@ const opened = () =>
         .filter(([operation]) => operation === 'identityOpen')
         .map(([, input]) => [
             input.identity.keyVersion,
-            input.history.map((earlier: IdentityEnvelope) => earlier.keyVersion),
+            input.history.map((earlier: AnyIdentityEnvelope) => earlier.keyVersion),
         ]);
-let first: IdentityEnvelope;
-let second: IdentityEnvelope;
+let first: AnyIdentityEnvelope;
+let second: AnyIdentityEnvelope;
 beforeEach(async () => {
     vi.resetAllMocks();
     kept.clear();

@@ -1,10 +1,11 @@
 import type { IdentityEnvelope, SuccessionLink } from './identity';
+import type { AnyIdentityEnvelope } from './identity-v3';
 
 /* A link of this account's that needs the successor's consent, with the two identities it joins. */
 export type ConsentDue = { link: SuccessionLink; old: IdentityEnvelope; next: IdentityEnvelope };
 
-/* The public keys of a version 2 envelope that has them all; null otherwise (a version 1 identity). */
-function upgradedKeys(envelope: IdentityEnvelope) {
+/* The public keys of a version 2 envelope that has them all; null otherwise: version 1 has none to sign with, and version 3's link carries both signatures. */
+function upgradedKeys(envelope: AnyIdentityEnvelope) {
     if (envelope.version !== 2 || !envelope.mlDsa || !envelope.kem) return null;
     return {
         keyVersion: envelope.keyVersion,
@@ -16,7 +17,11 @@ function upgradedKeys(envelope: IdentityEnvelope) {
 }
 
 /* Whether `envelope` is the identity a link names on that side: every public key the consent covers, at its key version. */
-export function namesSide(envelope: IdentityEnvelope, link: SuccessionLink, side: 'old' | 'new') {
+export function namesSide(
+    envelope: AnyIdentityEnvelope,
+    link: SuccessionLink,
+    side: 'old' | 'new',
+): envelope is IdentityEnvelope {
     const keys = upgradedKeys(envelope);
     if (!keys) return false;
     if (side === 'old')
@@ -50,13 +55,13 @@ export function namesSide(envelope: IdentityEnvelope, link: SuccessionLink, side
  */
 export function linksNeedingConsent(
     links: readonly SuccessionLink[],
-    identities: readonly IdentityEnvelope[],
+    identities: readonly AnyIdentityEnvelope[],
 ): ConsentDue[] {
     const out: ConsentDue[] = [];
     for (const link of links) {
         if (link.consent) continue;
-        const old = identities.find((envelope) => namesSide(envelope, link, 'old'));
-        const next = identities.find((envelope) => namesSide(envelope, link, 'new'));
+        const old = identities.find((at) => namesSide(at, link, 'old'));
+        const next = identities.find((at) => namesSide(at, link, 'new'));
         if (old && next) out.push({ link, old, next });
     }
     return out;

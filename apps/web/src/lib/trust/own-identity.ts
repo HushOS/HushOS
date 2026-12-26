@@ -13,7 +13,7 @@ type IdentityEnvelope = Awaited<ReturnType<AuthApi['identity']>>['identity'];
 /* What the worker reports for an opened identity (identityOpen). */
 export type OpenedIdentity = {
     keyVersion: number;
-    identityVersion: 1 | 2;
+    identityVersion: 1 | 2 | 3;
     encryptionPublicKey: string;
     signingPublicKey: string;
     mlDsaPublicKey: string | null;
@@ -22,7 +22,7 @@ export type OpenedIdentity = {
 
 export type OwnIdentity = {
     keyVersion: number;
-    identityVersion: 2;
+    identityVersion: 2 | 3;
     encryptionPublicKey: string;
     signingPublicKey: string;
     mlDsaPublicKey: string;
@@ -45,7 +45,7 @@ export type OwnIdentitySteps = {
         refresh: boolean,
     ): Promise<OpenedIdentity>;
     /* The worker's upgrade of a version 1 envelope: same keys, plus ML-DSA and the keys statement. */
-    upgrade(identity: IdentityEnvelope): Promise<IdentityEnvelope>;
+    upgrade(identity: Exclude<IdentityEnvelope, { version: 3 }>): Promise<IdentityEnvelope>;
     /* POST /api/auth/identity/upgrade, answering the identity stored. */
     store(identity: IdentityEnvelope): Promise<IdentityEnvelope>;
     /* This device's marks for the account, and raising them. */
@@ -87,7 +87,7 @@ export async function openOwnIdentity(
     await refuseRollback(servedForm(identity), steps);
     let opened = await steps.open(identity, history, refresh);
     await refuseRollback(opened, steps);
-    if (opened.identityVersion === 1) {
+    if (opened.identityVersion === 1 && identity.version !== 3) {
         const upgraded = await steps.upgrade(identity);
         try {
             identity = await steps.store(upgraded);
@@ -100,12 +100,13 @@ export async function openOwnIdentity(
         // The identity adopted after a race, or answered by the server, is checked as any other.
         await refuseRollback(opened, steps);
     }
-    if (opened.identityVersion !== 2 || !opened.mlDsaPublicKey || !opened.kemPublicKey)
+    const { identityVersion } = opened;
+    if (identityVersion === 1 || !opened.mlDsaPublicKey || !opened.kemPublicKey)
         throw new Error('Your keys could not be upgraded. Try again.');
-    await steps.remember(opened.keyVersion, 2);
+    await steps.remember(opened.keyVersion, identityVersion);
     return {
         keyVersion: opened.keyVersion,
-        identityVersion: 2,
+        identityVersion,
         encryptionPublicKey: opened.encryptionPublicKey,
         signingPublicKey: opened.signingPublicKey,
         mlDsaPublicKey: opened.mlDsaPublicKey,
