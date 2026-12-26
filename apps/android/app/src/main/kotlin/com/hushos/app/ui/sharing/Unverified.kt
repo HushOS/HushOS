@@ -43,24 +43,46 @@ import com.hushos.tokens.AlpineSpace
  */
 @Composable
 fun UnverifiedMark(model: DriveViewModel, state: DriveState, item: Opened, contentUnknown: Boolean = false) {
-    if (model.families.isFamilyItem(item) && !contentUnknown) { FamilyMarkLabel(model, item); return }
+    if (model.families.isFamilyItem(item) && !contentUnknown) { model.families.verdict(item)?.mark?.let { FamilyMarkLabel(model, item, it) }; return }
     val unverified = com.hushos.app.data.trust.Unverified.overRestored(model.unverified(item, state), contentUnknown) ?: return
-    var open by remember { mutableStateOf(false) }
-    val alpine = Alpine.colors
-    val label = if (unverified.integrity == Integrity.UNCHECKED) "Couldn’t check" else "Unverified"
-    Text(
-        label, style = MaterialTheme.typography.labelSmall, color = alpine.warning, maxLines = 1,
-        modifier = Modifier
-            .background(alpine.warningSoft, RoundedCornerShape(4.dp))
-            .clickable(role = Role.Button, onClickLabel = "Why") { open = true }
-            .semantics { contentDescription = "$label. Why" }
-            .padding(horizontal = 6.dp, vertical = 1.dp),
-    )
-    if (open) UnverifiedSheet(model, item, unverified) { open = false }
+    OwnMarkLabel(model, item, unverified)
+}
+
+/* What an earlier version carries, in the versions list and the viewer: judged as its file is, by this person's own contacts or by its family. */
+sealed interface VersionMark {
+    data class Own(val why: Unverified) : VersionMark
+    data class Family(val why: com.hushos.app.data.families.FamilyMark) : VersionMark
+}
+
+/* `again`: its Try again was pressed. `checking`: the check of its writer is about to be shown. */
+@Composable
+fun VersionMarkLabel(model: DriveViewModel, item: Opened, mark: VersionMark, again: () -> Unit = {}, checking: () -> Unit = {}) = when (mark) {
+    is VersionMark.Own -> OwnMarkLabel(model, item, mark.why, again, checking)
+    is VersionMark.Family -> FamilyMarkLabel(model, item, mark.why, again, checking)
 }
 
 @Composable
-fun UnverifiedSheet(model: DriveViewModel, item: Opened, unverified: Unverified, dismiss: () -> Unit) {
+private fun OwnMarkLabel(model: DriveViewModel, item: Opened, unverified: Unverified, again: () -> Unit = {}, checking: () -> Unit = {}) {
+    var open by remember { mutableStateOf(false) }
+    MarkLabel(if (unverified.integrity == Integrity.UNCHECKED) "Couldn’t check" else "Unverified", danger = false) { open = true }
+    if (open) UnverifiedSheet(model, item, unverified, again, checking) { open = false }
+}
+
+@Composable
+private fun MarkLabel(label: String, danger: Boolean, open: () -> Unit) {
+    val alpine = Alpine.colors
+    Text(
+        label, style = MaterialTheme.typography.labelSmall, color = if (danger) alpine.danger else alpine.warning, maxLines = 1,
+        modifier = Modifier
+            .background(if (danger) alpine.dangerSoft else alpine.warningSoft, RoundedCornerShape(4.dp))
+            .clickable(role = Role.Button, onClickLabel = "Why", onClick = open)
+            .semantics { contentDescription = "$label. Why" }
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+    )
+}
+
+@Composable
+fun UnverifiedSheet(model: DriveViewModel, item: Opened, unverified: Unverified, again: () -> Unit = {}, checking: () -> Unit = {}, dismiss: () -> Unit) {
     val alpine = Alpine.colors
     val target = unverified.checkTarget
     val unchecked = unverified.integrity == Integrity.UNCHECKED
@@ -73,8 +95,9 @@ fun UnverifiedSheet(model: DriveViewModel, item: Opened, unverified: Unverified,
             if (target != null) Button(onClick = {
                 model.contactStep = if (target.pinned) ContactStep.Check(target.email, target.name) else ContactStep.Add(writer = target.id)
                 dismiss()
+                checking()
             }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(if (target.pinned) "Check it’s ${firstNameOf(target.name.ifEmpty { target.email })}" else "Check who wrote this") }
-            if (unchecked) Button(onClick = { model.retryTrust(); dismiss() }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Try again") }
+            if (unchecked) Button(onClick = { model.retryTrust(); dismiss(); again() }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Try again") }
         }
     }
 }
@@ -84,18 +107,10 @@ fun UnverifiedSheet(model: DriveViewModel, item: Opened, unverified: Unverified,
  * check, or Keys don't match in the danger colour, as its words say. Tapping it says why, with Try again or a check.
  */
 @Composable
-private fun FamilyMarkLabel(model: DriveViewModel, item: Opened) {
-    val mark = model.families.verdict(item)?.mark ?: return
+private fun FamilyMarkLabel(model: DriveViewModel, item: Opened, mark: com.hushos.app.data.families.FamilyMark, again: () -> Unit = {}, checking: () -> Unit = {}) {
     var open by remember { mutableStateOf(false) }
     val alpine = Alpine.colors
-    Text(
-        mark.label, style = MaterialTheme.typography.labelSmall, color = if (mark.danger) alpine.danger else alpine.warning, maxLines = 1,
-        modifier = Modifier
-            .background(if (mark.danger) alpine.dangerSoft else alpine.warningSoft, RoundedCornerShape(4.dp))
-            .clickable(role = Role.Button, onClickLabel = "Why") { open = true }
-            .semantics { contentDescription = "${mark.label}. Why" }
-            .padding(horizontal = 6.dp, vertical = 1.dp),
-    )
+    MarkLabel(mark.label, mark.danger) { open = true }
     if (open) Sheet(onDismissRequest = { open = false }) {
         Column(Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S6), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3)) {
             Text(mark.label, style = MaterialTheme.typography.titleLarge)
@@ -106,9 +121,10 @@ private fun FamilyMarkLabel(model: DriveViewModel, item: Opened) {
                 Button(onClick = {
                     model.contactStep = member?.email?.let { ContactStep.Check(it, member.name) } ?: ContactStep.Add(writer = writer)
                     open = false
+                    checking()
                 }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(member?.let { "Check it’s ${firstNameOf(it.name.ifEmpty { it.email.orEmpty() })}" } ?: "Check who wrote this") }
             }
-            if (mark.retry) Button(onClick = { model.families.rejudge(model.families.familyOf(item)); open = false }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Try again") }
+            if (mark.retry) Button(onClick = { model.families.rejudge(model.families.familyOf(item)); open = false; again() }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Try again") }
         }
     }
 }

@@ -287,14 +287,8 @@ extension OnFakeDrive {
         #expect(past.restores.isEmpty)
     }
 
-    /*
-     * A version whose record was made again after its key ended opens, "couldn't be checked", and one made of it doesn't pass for its
-     * writer's. Fails if the version's own signature alone is asked.
-     */
-    @Test func aVersionThatIsntOnItsListCouldntBeChecked() async throws {
-        let old = current
-        try server.locked { try server.savedElsewhere(server.g) }
-        try await changeKeys()
+    /* The version `old`'s record made and signed again under the key it had, after that key's list was. */
+    private func sealedOnceMore(_ old: VersionView) throws {
         let at = VersionContext(workspaceId: server.workspace, nodeId: server.g, versionId: old.id, objectId: old.objectId)
         let content = try versionOpen(ctx: at, suite: old.contentSuite, nodeKey: key, envelope: try base64urlDecode(value: old.contentKeyEnvelope), rowSize: nil)
         let again = try versionReseal(ctx: at, suite: old.contentSuite, nodeKey: key, content: content)
@@ -303,6 +297,61 @@ extension OnFakeDrive {
             contentNonce: old.contentNonce, plaintextSize: nil, ciphertextSize: nil, readyAt: nil, signer: server.writer,
             signature: base64urlEncode(bytes: try versionSign(signingSeed: server.identity.signingSeed, statement: VersionStatement(
                 workspaceId: server.workspace, nodeId: server.g, versionId: old.id, objectId: old.objectId, contentSuite: old.contentSuite), contentKeyEnvelope: again)))]
+    }
+
+    private func marks() async throws -> [Provenance?] {
+        let (vault, file) = try await phone()
+        let (shown, signers) = (try await vault.shownVersions(of: file.ref), try await vault.signers())
+        #expect(shown.versions.allSatisfy { shown.sizes[$0.id] != nil })
+        return shown.versions.map { signers.provenance(of: $0, in: shown.item.node) }
+    }
+
+    /*
+     * What the versions list shows: nothing beside a version on the list of its key, and "Couldn't check" beside one that isn't, while
+     * it opens and has its size. Fails if its own signature is taken for enough, or if the current one is marked with it.
+     */
+    @Test func theVersionsListMarksWhatIsntConfirmed() async throws {
+        let old = current
+        try server.locked { try server.savedElsewhere(server.g) }
+        try await changeKeys()
+        #expect(try await marks() == [nil, nil])
+        try sealedOnceMore(old)
+        #expect(try await marks() == [nil, .unchecked])
+    }
+
+    /*
+     * The keys were changed since this phone read the file: the list and a version asked for by it are opened after another look at both.
+     * Fails if the key held then is the only one tried. One that doesn't open under any key is looked at again once, and stands without a size.
+     */
+    @Test func aVersionOpensAfterAKeyChangeThisPhoneHasntHeardOf() async throws {
+        let old = current.id
+        try server.locked { try server.savedElsewhere(server.g) }
+        let (lists, looks) = (try await phone(), try await phone())
+        try await changeKeys()
+        let shown = try await lists.vault.shownVersions(of: lists.file.ref)
+        #expect(shown.versions.count == 2 && shown.sizes.count == 2)
+        let from = try await listed(old, looks.vault, looks.file)
+        #expect(try await looks.vault.openedVersion(looks.file, from).content.key == first)
+        try server.locked {
+            var row = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(past.earlier[server.g]![0])) as? [String: Any])
+            row["contentKeyEnvelope"] = base64urlEncode(bytes: Data(repeating: 7, count: 80))
+            past.earlier[server.g]![0] = try JSONDecoder().decode(VersionView.self, from: JSONSerialization.data(withJSONObject: row))
+        }
+        let (vault, file) = try await phone()
+        past.pages = 0
+        let damaged = try await vault.shownVersions(of: file.ref)
+        #expect(damaged.versions.map { damaged.sizes[$0.id] != nil } == [true, false] && past.pages == 2)
+    }
+
+    /*
+     * A version whose record was made again after its key ended opens, "couldn't be checked", and one made of it doesn't pass for its
+     * writer's. Fails if the version's own signature alone is asked.
+     */
+    @Test func aVersionThatIsntOnItsListCouldntBeChecked() async throws {
+        let old = current
+        try server.locked { try server.savedElsewhere(server.g) }
+        try await changeKeys()
+        try sealedOnceMore(old)
         let (vault, file) = try await phone()
         let listed = try #require(try await vault.versions(of: file.ref).last)
         let read = try #require(try await vault.read([listed], of: file).first)
@@ -375,6 +424,16 @@ extension OnFakeDrive {
         past.whole = false
         #expect(try await vault.versionsNow(of: file.ref) == nil)
         #expect(!ImageClean.mayReplaceOriginal(try await vault.versionsNow(of: file.ref)))
+    }
+
+    /* Two pages that name each other: the list isn't had. Fails if it is asked for as long as the server answers. */
+    @Test func aHistoryThatGoesRoundIsNoList() async throws {
+        for _ in 0 ..< 4 { try server.locked { try server.savedElsewhere(server.g) } }
+        past.page = 2
+        let (vault, file) = try await phone()
+        past.rounds = 20
+        await #expect(throws: DriveAPIError.self) { try await vault.versions(of: file.ref) }
+        #expect(past.pages < 8)
     }
 }
 }

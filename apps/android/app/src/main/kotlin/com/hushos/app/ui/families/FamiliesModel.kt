@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.hushos.app.data.drive.areasRead
+import com.hushos.app.data.families.FamilyMark
 import com.hushos.app.data.families.FamilyRemovedNow
 import com.hushos.app.data.families.LIST_WAIT_MS
 import com.hushos.app.data.families.createFolder
@@ -1780,6 +1781,15 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
             val judged = result.getOrElse { error -> error.rethrowIfCancelled(); group.map { FamilyVerdict.unchecked } }
             verdicts.publish(groupId, trust, group.zip(judged))
         }
+    }
+
+    /* What a family file's versions carry, in their order, for the versions list; none once the session moved on. */
+    suspend fun versionMarks(item: Opened, versions: List<com.hushos.app.data.drive.VersionListView>): List<FamilyMark?> {
+        val groupId = familyOf(item) ?: return emptyList()
+        val s = begin() ?: return emptyList()
+        val judged = gate.run(s) { s.owner.families.verdicts(versions, item.node, groupId) } ?: return emptyList()
+        if (!gate.current(s)) return emptyList()
+        return judged.getOrElse { error -> error.rethrowIfCancelled(); versions.map { FamilyVerdict.unchecked } }.map { it.mark }
     }
 
     /* Every family mark judged again (a sync accepted, pins changed): what is on screen now, under a new trust generation. */

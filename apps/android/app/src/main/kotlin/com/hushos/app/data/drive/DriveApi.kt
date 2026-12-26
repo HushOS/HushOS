@@ -352,6 +352,8 @@ data class VersionListView(
     val served: String = "{}", val pastKey: String? = null,
     /* The current version of the list this row came in: what the person saw one made of it take the place of. */
     val shownOver: String? = null,
+    /* Whether what its signature says counts, as the versions list read it (`shownVersions`); a family's says so with its verdict. */
+    val confirmed: Boolean = false,
 ) {
     companion object {
         fun from(row: JSONObject, pastKey: JSONObject? = null) =
@@ -592,6 +594,7 @@ class DriveApi(val session: Shared.Session) : RootApi {
         val listed = ArrayList<VersionListView>()
         var whole = true
         var after: String? = null
+        val asked = HashSet<String>()
         while (true) {
             val body = try {
                 certain { answer(open("/nodes/$nodeId/history" + q("workspaceId" to workspaceId, "after" to after), "GET")) }
@@ -607,8 +610,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
             for (version in versions) listed.add(VersionListView.from(version, if (version.isNull("keyId")) null else pastKeys[version.getString("keyId")]))
             whole = whole && page.getBoolean("whole")
             val next = if (page.isNull("nextCursor")) return FileVersions(shown(listed), whole) else page.getString("nextCursor")
-            // It gets no further: never taken for the end of the list.
-            if (next == after || versions.isEmpty()) throw Unreachable()
+            // It gets no further, or goes round: never taken for the end of the list.
+            if (!asked.add(next) || versions.isEmpty()) throw Unreachable()
             after = next
         }
     }

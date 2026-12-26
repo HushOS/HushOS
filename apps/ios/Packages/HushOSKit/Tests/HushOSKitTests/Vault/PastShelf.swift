@@ -31,6 +31,9 @@ final class PastShelf {
     /* Whether an account is told of every version (`whole`), and how many a page has. */
     var whole = true
     var page = 100
+    /* The last page names the first one as the next: the list goes round, for so many pages. */
+    var rounds = 0
+    var pages = 0
     /* The rings taken; the restores sent and the first ones' refusals; and whether the server has this at all (false: one from before past keys). */
     var rings: [[String: Any]] = []
     var restores: [[String: Any]] = []
@@ -149,6 +152,8 @@ final class PastShelf {
         let all = [node.currentVersion].compactMap(\.self) + (earlier[node.id] ?? [])
         let rest = after.flatMap { after in all.firstIndex { $0.id == after } }.map { Array(all.dropFirst($0 + 1)) } ?? all
         let some = Array(rest.prefix(page))
+        pages += 1
+        let again: Any = pages < rounds ? all[0].id : NSNull()
         let named = Set(some.compactMap { names[$0.id]?.keyId })
         return ["versions": try some.map { version -> [String: Any] in
             var row = try json(version) as? [String: Any] ?? [:]
@@ -158,7 +163,7 @@ final class PastShelf {
         }, "pastKeys": (entries[node.id] ?? []).filter { named.contains($0.keyId) }.map { entry -> [String: Any] in
             ["keyId": entry.keyId, "keyEnvelope": entry.envelope as Any? ?? NSNull(), "keyEpoch": entry.keyEpoch, "listed": base64urlEncode(bytes: entry.listed),
              "signer": ["id": entry.signer, "name": "Somebody", "keyVersion": 1] as [String: Any], "signature": entry.signature]
-        }, "nextCursor": some.count < rest.count ? some.last!.id as Any : NSNull(), "whole": whole]
+        }, "nextCursor": some.count < rest.count ? some.last!.id as Any : again, "whole": whole]
     }
 
     /* The list that closes a key: a line of 32 bytes for each signed version, in the order of the bytes (packages/db/src/signatures.ts, listedVersion). */

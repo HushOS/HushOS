@@ -3,6 +3,7 @@ package com.hushos.app.data.vault
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.IdField
 import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.ScopedId
 import com.hushos.app.data.drive.VersionListView
@@ -11,6 +12,7 @@ import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyWords
 import com.hushos.app.data.trust.TrustUnavailable
 import com.hushos.core.ContentKey
+import com.hushos.core.CoreException
 import com.hushos.core.DriveOwner
 import com.hushos.core.PastKey
 import com.hushos.core.VersionRead
@@ -50,7 +52,7 @@ private fun pastKey(served: JSONObject, ofEpoch: ULong?): PastKey {
         listed ?: ByteArray(0), signer?.optString("id").orEmpty().lowercase(), (signer?.optLong("keyVersion") ?: 0).toULong(), if (listed == null) ByteArray(0) else bytes("signature"))
 }
 
-private fun VersionListView.toRead(node: NodeView): VersionToRead {
+internal fun VersionListView.toRead(node: NodeView): VersionToRead {
     val row = JSONObject(served)
     val epoch = if (row.isNull("keyEpoch")) null else row.getLong("keyEpoch").toULong()
     return VersionToRead(node.workspaceId, node.id, rotatingVersion(row), plaintextSize?.toULongOrNull(), pastKey?.let { pastKey(JSONObject(it), epoch) })
@@ -89,6 +91,42 @@ fun Vault.read(versions: List<VersionListView>, item: Opened): List<VersionRead>
     val trust = trustForWrite()
     val closer = DriveOwner(owner, if (closed) trust.keysFor(owner) else null, own)
     return versions.map { versionRead(it.toRead(item.node), key, trust.keysFor(it.signerId), closer) }
+}
+
+/*
+ * A file's versions as the versions list shows them, each opened for its size: `item` is the row they opened under, and one that
+ * doesn't open has no size. In a drive that is no family's they say what of them counts, and where that can't be told now, none
+ * under a past key does.
+ */
+class ShownVersions(val item: Opened, val versions: List<VersionListView>, val sizes: Map<String, Long>)
+
+fun Vault.shownVersions(item: Opened): ShownVersions {
+    fun opened(row: Opened, listed: List<VersionListView>) = ShownVersions(row, listed, listed.mapNotNull { version ->
+        runCatching { version.id to openVersion(row, version).content.plaintextSize.toLong() }.getOrNull()
+    }.toMap())
+    var shown = opened(item, versions(item))
+    if (shown.versions.any { it.status == "ready" && !it.unopened && it.id !in shown.sizes }) lookedAgain(item)?.let { (row, listed) -> shown = opened(row, listed) }
+    if (isFamilyWorkspace(item.node.workspaceId)) return shown
+    val read = runCatching { read(shown.versions, shown.item) }.getOrNull()
+    return ShownVersions(shown.item, shown.versions.mapIndexed { at, version -> version.copy(confirmed = read?.get(at)?.confirmed ?: (version.pastKey == null)) }, shown.sizes)
+}
+
+/*
+ * An earlier version opened. Where nothing here opens it, the file's key or the list it came in may be from before a key change:
+ * both are read again, once.
+ */
+internal fun Vault.openedVersion(item: Opened, version: VersionListView): OpenedVersion = try { openVersion(item, version) } catch (shut: CoreException) {
+    if (version.unopened) throw shut
+    val (row, listed) = lookedAgain(item) ?: throw shut
+    openVersion(row, listed.firstOrNull { it.id == version.id } ?: throw NotFound(VersionWords.GONE))
+}
+
+/* The file and its versions as the server has them now; null where they can't be had. */
+private fun Vault.lookedAgain(item: Opened): Pair<Opened, List<VersionListView>>? = try {
+    writing { readAgain(item) }?.let { it to versions(it) }
+} catch (error: Exception) {
+    if (error is NotAuthenticated || error is SessionEnded) throw error
+    null
 }
 
 /*

@@ -390,6 +390,7 @@ struct VersionsSheet: View {
     @State private var previewing: VersionListView?
     @State private var sending: VersionListView?
     @State private var shown: Opened
+    @State private var trustMoved = 0
 
     init(item: Opened) {
         self.item = item
@@ -483,11 +484,13 @@ struct VersionsSheet: View {
                 } : nil)
                 .environment(store)
             }
-            // Again when the current version changes; what is listed, previewed or asked stays meanwhile.
-            .task(id: "\(store.sessionKey) \(live.node.currentVersion?.id ?? "")") {
+            // Again when the current version or the file's keys change, and when whom this person trusts moves; what is listed,
+            // previewed or asked stays meanwhile.
+            .task(id: "\(store.sessionKey) \(live.node.currentVersion?.id ?? "") \(live.node.keyEpoch) \(trustMoved)") {
                 shown = live
                 await load()
             }
+            .onChange(of: store.trust) { trustMoved += 1 }
         }
     }
 
@@ -552,8 +555,9 @@ struct VersionsSheet: View {
 
     private func load() async {
         do {
-            versions = try await store.vault.versions(of: item.ref)
-            failure = nil
+            // Sizes are sealed in each version's envelope, which is opened for its own rather than read off the list.
+            let now = try await store.vault.shownVersions(of: item.ref)
+            (versions, sizes, shown, failure) = (now.versions, now.sizes, now.item, nil)
         } catch {
             if let words = ErrorWords.say(error) { failure = words }
         }
@@ -562,10 +566,6 @@ struct VersionsSheet: View {
         loaded = true
         // A family folder's versions are judged by the family's member list, as its rows are.
         await store.judgeFamilyVersions(versions, of: shown)
-        // Sizes are sealed in each version's envelope, so they are opened here rather than read off the list.
-        for version in versions where sizes[version.id] == nil {
-            if let opened = try? await store.vault.openVersion(shown, version: version) { sizes[version.id] = opened.content.plaintextSize }
-        }
     }
 }
 

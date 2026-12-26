@@ -276,6 +276,8 @@ public struct VersionListView: Codable, Sendable, Identifiable, Hashable {
     public var pastKey: PastKeyView? = nil
     /* The current version of the list this row came in: what the person saw one made of it take the place of. */
     public var shownOver: String? = nil
+    /* Whether what its signature says counts, as the versions list read it (`shownVersions`); a family's says so with its verdict. */
+    public var confirmed: Bool? = nil
 
     public var deletable: Bool { mayDelete != false }
 }

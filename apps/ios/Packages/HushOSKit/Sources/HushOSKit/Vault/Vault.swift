@@ -1761,7 +1761,7 @@ public actor Vault {
             item = try await resolve(nodeId)
         }
         if let ref, item.ref != ref { throw DriveAPIError.server(500, "Open this item again, then try again.") }
-        let opened = try openVersion(item, version: version)
+        let opened = if let version { try await openedVersion(item, version) } else { try openVersion(item) }
         if let expectedVersionId, opened.versionId != expectedVersionId { throw VersionChanged() }
         // Begun as no family's (a share's, maybe): once its folder is proven a family's, nothing more comes down under that key.
         let beganFamily = isFamilyWorkspace(item.node.workspaceId)

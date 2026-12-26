@@ -338,9 +338,13 @@ public struct TrustedSigners: Sendable, Equatable {
         return nil
     }
 
-    /* An earlier (or the current) version in the versions list: its own signature, beside the node's metadata. */
+    /*
+     * An earlier (or the current) version in the versions list: its own signature, beside the node's metadata. One that
+     * `shownVersions` couldn't confirm couldn't be checked, whoever signed it.
+     */
     public func provenance(of version: VersionListView, in node: NodeView) -> Provenance? {
-        Provenance.worst(provenance(metadata(of: node), signer: node.metadataSigner), provenance(self.version(version, of: node), signer: version.signer))
+        Provenance.worst(provenance(metadata(of: node), signer: node.metadataSigner),
+                         version.confirmed == true ? provenance(self.version(version, of: node), signer: version.signer) : .unchecked)
     }
 }
 

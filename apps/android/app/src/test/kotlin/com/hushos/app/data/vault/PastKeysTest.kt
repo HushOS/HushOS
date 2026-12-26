@@ -10,12 +10,15 @@ import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.editor.ImageSave
 import com.hushos.app.data.editor.ImageVersions
 import com.hushos.app.data.editor.Purged
 import com.hushos.app.data.freshMirror
 import com.hushos.app.data.movedBy
 import com.hushos.app.data.transfers.ImageClean
+import com.hushos.app.data.trust.TrustState
+import com.hushos.app.data.trust.markOf
 import com.hushos.core.GroupIntegrity
 import com.hushos.core.Integrity
 import com.hushos.core.Listed
@@ -416,6 +419,65 @@ class PastKeysTest {
         assertTrue(server.restores.isEmpty())
     }
 
+    /* The first version's record sealed and signed once more under the ended key, after the list was made: its owner's, and not the one on the list. */
+    private fun sealedOnceMore(ended: ByteArray) = version(1).let {
+        val at = VersionContext(server.workspace, f, it.id, it.objectId)
+        val again = versionReseal(at, it.suite, ended, versionOpen(at, it.suite, ended, base64urlDecode(it.contentKeyEnvelope), null))
+        it.contentKeyEnvelope = base64urlEncode(again)
+        it.signature = base64urlEncode(versionSign(server.me.keys.signingSeed, VersionStatement(server.workspace, f, it.id, it.objectId, it.suite), again))
+    }
+
+    /*
+     * What the versions list shows: nothing beside a version on the list of its key, and "Couldn't check" beside one that isn't, while
+     * it opens and has its size. Fails if its own signature is taken for enough, or if the current one is marked with it.
+     */
+    @Test
+    fun theVersionsListMarksWhatIsntConfirmed() {
+        server.newVersion(f, second)
+        val ended = server.keyOf(f)
+        vault = phone()
+        changeKeys()
+        fun marks() = phone().let { fresh ->
+            val shown = fresh.shownVersions(fresh.file())
+            assertEquals(listOf(second.size.toLong(), first.size.toLong()), shown.versions.map { shown.sizes[it.id] })
+            shown.versions.map { markOf(it, shown.item.node, TrustState.Ready(fresh.trust()))?.integrity }
+        }
+        assertEquals(listOf(null, null), marks())
+        sealedOnceMore(ended)
+        assertEquals(listOf(null, Integrity.UNCHECKED), marks())
+    }
+
+    /* Whom this account trusts can't be had now: a version under a key that ended couldn't be checked. Fails if it reads as one that was. */
+    @Test
+    fun nothingUnderAnEndedKeyIsConfirmedWithoutTheAccountsKeys() {
+        server.newVersion(f, second)
+        vault = phone()
+        changeKeys()
+        val fresh = phone()
+        server.extraRoutes = { method, segments, _, _ -> if (method == "GET" && segments.take(2) == listOf("auth", "identity")) 500 to JSONObject().put("message", "Not now.") else null }
+        val shown = fresh.shownVersions(fresh.file())
+        assertEquals(listOf(true to true, false to true), shown.versions.map { it.confirmed to (it.id in shown.sizes) })
+    }
+
+    /*
+     * The keys were changed since this phone read the file: the list and a version asked for by it are opened after another look at both.
+     * Fails if the key held then is the only one tried. One that doesn't open under any key is looked at again once, and stands without a size.
+     */
+    @Test
+    fun aVersionOpensAfterAKeyChangeThisPhoneHasntHeardOf() {
+        server.newVersion(f, second)
+        vault = phone()
+        val behind = listOf(phone(), phone())
+        changeKeys()
+        assertEquals(listOf(second.size.toLong(), first.size.toLong()), behind[0].let { it.shownVersions(it.file()) }.let { shown -> shown.versions.map { shown.sizes[it.id] } })
+        assertArrayEquals(first, bytes(behind[1], version(1).id))
+        version(1).contentKeyEnvelope = base64urlEncode(ByteArray(80) { 7 })
+        val fresh = phone()
+        past.pages = 0
+        val shown = fresh.shownVersions(fresh.file())
+        assertEquals(listOf(true, false) to 2, shown.versions.map { it.id in shown.sizes } to past.pages)
+    }
+
     /*
      * A version that isn't on the list of its key opens, "couldn't be checked", and one made of it doesn't pass for its writer's.
      * Fails if the version's own signature alone is asked.
@@ -427,13 +489,7 @@ class PastKeysTest {
         val ended = server.keyOf(f)
         vault = phone()
         changeKeys()
-        // Its record sealed and signed once more under the ended key, after the list was made: its owner's, and not the one on the list.
-        version(1).let {
-            val at = VersionContext(server.workspace, f, it.id, it.objectId)
-            val again = versionReseal(at, it.suite, ended, versionOpen(at, it.suite, ended, base64urlDecode(it.contentKeyEnvelope), null))
-            it.contentKeyEnvelope = base64urlEncode(again)
-            it.signature = base64urlEncode(versionSign(server.me.keys.signingSeed, VersionStatement(server.workspace, f, it.id, it.objectId, it.suite), again))
-        }
+        sealedOnceMore(ended)
         val fresh = phone()
         val listed = fresh.versions(fresh.file()).single { it.id == old }
         val read = fresh.read(listOf(listed), fresh.file()).single()
@@ -507,6 +563,17 @@ class PastKeysTest {
         // Said on any page that this account isn't told of every version: no list to decide by.
         past.whole = false
         assertNull(fresh.versionsNow(fresh.file()))
+    }
+
+    /* Two pages that name each other: the list isn't had. Fails if it is asked for as long as the server answers. */
+    @Test
+    fun aHistoryThatGoesRoundIsNoList() {
+        repeat(4) { server.newVersion(f, "v$it".toByteArray()) }
+        past.page = 2
+        val fresh = phone()
+        past.rounds = 20
+        assertThrows(Unreachable::class.java) { fresh.versions(fresh.file()) }
+        assertTrue(past.pages < 8)
     }
 
     /* Replace and delete, where the server doesn't tell of every version: not offered, and never said to be done. */

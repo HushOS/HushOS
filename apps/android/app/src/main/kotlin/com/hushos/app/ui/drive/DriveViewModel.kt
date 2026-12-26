@@ -1,5 +1,7 @@
 package com.hushos.app.ui.drive
 
+import com.hushos.app.data.vault.shownVersions
+import com.hushos.app.data.vault.openedVersion
 import com.hushos.app.data.vault.sentBy
 import com.hushos.app.data.vault.KeysNeedUpdate
 import com.hushos.app.data.families.FAMILY_UNLISTED
@@ -4725,7 +4727,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* A Markdown file, opened in HushOS's own viewer instead of whichever app claims text (openWith). */
-    fun read(uri: Uri, file: Leaving, workspace: String?) = _state.update { it.copy(reading = Reading(uri, file, workspace)) }
+    fun read(uri: Uri, file: Leaving, workspace: String?, marked: Pair<Opened, com.hushos.app.ui.sharing.VersionMark>? = null) =
+        _state.update { it.copy(reading = Reading(uri, file, workspace, marked = marked)) }
     fun closeReading() = _state.update { it.copy(reading = null) }
 
     /* Open in another app, from a file's menu in a list: its copy, to whichever app Android picks. */
@@ -6017,15 +6020,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Who a report lets look: the HushOS team on hushos.com, or the people who run a self-hosted server. */
     fun reportsGoTo(state: DriveState): String = if (state.origin.removePrefix("https://").removePrefix("www.").startsWith("hushos.com")) "the HushOS team" else "the people who run this server"
 
-    suspend fun versions(item: Opened): List<VersionListView> = io { it.versions(item) } ?: emptyList()
+    /* A file's versions for the versions list, with what each carries: none of a version nothing is wrong with, or while whom to trust loads. */
+    class Versions(val item: Opened, val versions: List<VersionListView>, val sizes: Map<String, Long>, val marks: Map<String, com.hushos.app.ui.sharing.VersionMark>)
+
+    suspend fun versions(item: Opened): Versions? {
+        val shown = io { it.shownVersions(item) } ?: return null
+        val marks = if (families.isFamilyItem(shown.item)) families.versionMarks(shown.item, shown.versions).map { it?.let(com.hushos.app.ui.sharing.VersionMark::Family) }
+        else state.value.trust.let { trust ->
+            // The name's record may have to be read back from the phone's storage.
+            withContext(Dispatchers.IO) { shown.versions.map { com.hushos.app.data.trust.markOf(it, shown.item.node, trust)?.let(com.hushos.app.ui.sharing.VersionMark::Own) } }
+        }
+        return Versions(shown.item, shown.versions, shown.sizes, shown.versions.zip(marks).mapNotNull { (version, mark) -> mark?.let { version.id to it } }.toMap())
+    }
 
     /* Whether the server says every version of `item` is this person's to delete; no without an answer. */
     suspend fun mayReplaceOriginal(item: Opened): Boolean = quietly { ImageClean.mayReplaceOriginal(it.versions(item)) } ?: false
-
-    /* Each version's size, from its sealed envelope; a version that will not open here is left out. */
-    suspend fun versionSizes(item: Opened, versions: List<VersionListView>): Map<String, Long> = quietly { vault ->
-        versions.mapNotNull { v -> runCatching { v.id to vault.openVersion(item, v).content.plaintextSize.toLong() }.getOrNull() }.toMap()
-    } ?: emptyMap()
 
     /* What to do with a picked file whose name a file in the folder already has, as the web asks. */
     enum class Conflict { REPLACE, KEEP_BOTH, SKIP }
@@ -6851,8 +6860,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* A tapped file, or an earlier version of it: fetched and opened (openWith). */
-    suspend fun open(from: Context, tapped: Opened, version: VersionListView? = null) = withItsScreen {
-        fetchToOpen(tapped, version)?.let { com.hushos.app.ui.openWith(from, it, this) }
+    suspend fun open(from: Context, tapped: Opened, version: VersionListView? = null, mark: com.hushos.app.ui.sharing.VersionMark? = null) = withItsScreen {
+        fetchToOpen(tapped, version)?.let { com.hushos.app.ui.openWith(from, it, this, mark) }
     }
 
     /*
@@ -6936,7 +6945,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val going = item.leaving(versionId)
         if (way != null && going.asks) {
             // An earlier version's size is in its sealed envelope, as the Versions sheet reads it.
-            val size = if (version == null) item.size else versionSizes(item, listOf(version))[version.id]
+            val size = if (version == null) item.size else quietly { it.openedVersion(item, version).content.plaintextSize.toLong() }
             if (!unlessRead || !com.hushos.app.ui.readsHere(going, size)) {
                 if (!addLinks.mayLeave(listOf(going), way)) { stays(); return null }
                 // Removed from this phone while it was asked: fetched then.

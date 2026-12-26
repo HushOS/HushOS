@@ -22,11 +22,18 @@ import com.hushos.app.data.vault.checkKept
 import com.hushos.app.data.vault.heardKept
 import com.hushos.app.data.vault.keptToCheck
 import com.hushos.app.data.vault.read
+import com.hushos.app.data.vault.shownVersions
 import com.hushos.core.Integrity
 import com.hushos.core.Listed
+import com.hushos.core.VersionContext
+import com.hushos.core.VersionStatement
+import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import com.hushos.core.historyKeyId
 import com.hushos.core.randomBytes
+import com.hushos.core.versionOpen
+import com.hushos.core.versionReseal
+import com.hushos.core.versionSign
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -277,6 +284,31 @@ class FamilyPastKeysTest {
         val read = firstStillReads(old.id)
         assertEquals(Listed.LISTED to true, read.listed to read.confirmed)
         assertEquals(Integrity.VERIFIED, read.restoreAs)
+    }
+
+    /*
+     * What the versions list shows of a family's file: each version judged as its key's list has it. Fails if one that was sealed again
+     * after its key ended passes for its writer's.
+     */
+    @Test
+    fun aVersionThatIsntOnItsListCouldntBeChecked() {
+        server.newVersion(deep, "second".toByteArray())
+        phone = open()
+        val ended = server.keyOf(deep)
+        changeKeys()
+        fun marks() = open().let { fresh ->
+            val shown = fresh.vault.shownVersions(fresh.file())
+            assertEquals(2, shown.sizes.size)
+            fresh.sync.verdicts(shown.versions, shown.item.node, family.groupId).map { it.mark?.label }
+        }
+        assertEquals(listOf(null, null), marks())
+        server.node(deep).versions[1].let {
+            val at = VersionContext(family.workspaceId, deep, it.id, it.objectId)
+            val again = versionReseal(at, it.suite, ended, versionOpen(at, it.suite, ended, base64urlDecode(it.contentKeyEnvelope), null))
+            it.contentKeyEnvelope = base64urlEncode(again)
+            it.signature = base64urlEncode(versionSign(server.me.keys.signingSeed, VersionStatement(family.workspaceId, deep, it.id, it.objectId, it.suite), again))
+        }
+        assertEquals(listOf(null, "Couldn’t check"), marks())
     }
 
     /* What the server says of who `who` is has no keys, until its routes are the ones returned. */

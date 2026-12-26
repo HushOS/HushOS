@@ -2,6 +2,7 @@ package com.hushos.app.data.trust
 
 import com.hushos.app.data.account.AccountPartUnopened
 import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.VersionListView
 import com.hushos.app.data.drive.Refused
 import com.hushos.app.data.drive.Unreachable
 import kotlinx.coroutines.async
@@ -21,6 +22,7 @@ import com.hushos.core.versionCopySign
 import com.hushos.core.versionIntegrity
 import com.hushos.core.versionResealSign
 import com.hushos.core.versionSign
+import org.json.JSONObject
 
 /*
  * The signing keys this person trusts, by account (docs/integrity-design.md, "Reading" and "Retired keys"): their own,
@@ -450,6 +452,23 @@ fun markOf(node: NodeView, state: TrustState): Unverified? = when (state) {
     TrustState.Loading -> null
     TrustState.Failed -> Unverified.unchecked(node.metadataSigner?.id)
     is TrustState.Ready -> try { unverifiedOf(node, state.trust) } catch (error: Exception) { Unverified.unchecked(node.metadataSigner?.id) }
+}
+
+/*
+ * The same for one version, in the versions list and the viewer: what it says of itself beside the file's name record, the worse
+ * of the two. One that `shownVersions` couldn't confirm couldn't be checked, whoever signed it.
+ */
+fun markOf(version: VersionListView, node: NodeView, state: TrustState): Unverified? {
+    if (state == TrustState.Loading) return null
+    val trust = (state as? TrustState.Ready)?.trust ?: return Unverified.unchecked(version.signerId)
+    val signer = node.metadataSigner?.id
+    val signature = JSONObject(version.served).let { row -> if (row.isNull("signature")) null else row.optString("signature") }
+    val name = Unverified(metadataVerdict(node, trust), signer, trust.writer(signer))
+    val content = if (!version.confirmed) Unverified.unchecked(version.signerId) else Unverified(
+        versionVerdict(node.workspaceId, node.id, version.id, version.objectId, version.contentSuite, version.contentKeyEnvelope, version.signerId, signature, trust),
+        version.signerId, trust.writer(version.signerId),
+    )
+    return listOf(name, content).maxBy { severity(it.integrity) }.takeIf { !unmarked(it.integrity) }
 }
 
 /*

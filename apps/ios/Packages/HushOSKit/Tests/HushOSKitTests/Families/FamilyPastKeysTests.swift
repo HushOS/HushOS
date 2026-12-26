@@ -323,6 +323,41 @@ extension OnFakeDrive {
         }
 
         /*
+         * What the versions list shows of a family's file: each version judged as its key's list has it. Fails if one that was sealed
+         * again after its key ended passes for its writer's.
+         */
+        @Test func aVersionThatIsntOnItsListCouldntBeChecked() async throws {
+            let b = try await bench()
+            let old = try save(b)
+            let ended = try #require(b.server.lock.withLock { b.server.keyOf(b.family.photo.id) })
+            let (phone, _) = try await fresh(b)
+            defer { phone.done() }
+            try b.server.replaceKeys(target: 100)
+            let target = try await FamilyWalkTests.dueWalk(phone, b.family)
+            #expect(try await phone.sync.walk(b.family.groupId, target) == .walked())
+            func marks() async throws -> [String?] {
+                let (reader, _) = try await fresh(b)
+                defer { reader.done() }
+                let shown = try await reader.vault.shownVersions(of: b.ref)
+                #expect(shown.sizes.count == 2)
+                return await reader.sync.verdicts(of: shown.versions, in: shown.item.node, groupId: b.family.groupId).map { $0.mark?.label }
+            }
+            #expect(try await marks() == [nil, nil])
+            let at = VersionContext(workspaceId: b.family.workspaceId, nodeId: b.family.photo.id, versionId: old.id, objectId: old.objectId)
+            let content = try versionOpen(ctx: at, suite: old.contentSuite, nodeKey: ended, envelope: try base64urlDecode(value: old.contentKeyEnvelope), rowSize: nil)
+            let again = try versionReseal(ctx: at, suite: old.contentSuite, nodeKey: ended, content: content)
+            let signature = try versionSign(signingSeed: b.family.creator.keys.signingSeed, statement: VersionStatement(
+                workspaceId: b.family.workspaceId, nodeId: b.family.photo.id, versionId: old.id, objectId: old.objectId, contentSuite: old.contentSuite), contentKeyEnvelope: again)
+            b.server.lock.withLock {
+                b.past.earlier[b.family.photo.id] = [VersionView(
+                    id: old.id, objectId: old.objectId, contentKeyEnvelope: base64urlEncode(bytes: again), status: old.status, contentSuite: old.contentSuite,
+                    chunkCount: old.chunkCount, contentNonce: old.contentNonce, plaintextSize: nil, ciphertextSize: nil, readyAt: nil,
+                    signer: Signer(id: b.family.creator.userId), signature: base64urlEncode(bytes: signature))]
+            }
+            #expect(try await marks() == [nil, "Couldn’t check"])
+        }
+
+        /*
          * A list that can't be read, said to be by somebody whose keys this phone wasn't told: no word of theirs would make it one.
          * Fails if a version under it waits for them, as one whose list can be read does.
          */

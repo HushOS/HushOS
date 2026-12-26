@@ -244,7 +244,12 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         MarkdownViewer(reading, close = model::closeReading, openElsewhere = {
             model.closeReading()
             openElsewhere(context, reading.uri, reading.file, model)
-        }, updateOwed = model.updateOwed)
+        }, updateOwed = model.updateOwed) {
+            // As the image viewer says it of the file on screen, under the bar. The way to check its writer is the app's to show, beneath this.
+            reading.marked?.let { (item, mark) ->
+                Box(Modifier.padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2)) { com.hushos.app.ui.sharing.VersionMarkLabel(model, item, mark, checking = model::closeReading) }
+            }
+        }
     }
     state.olderAsk?.let { copy ->
         AlertDialog(

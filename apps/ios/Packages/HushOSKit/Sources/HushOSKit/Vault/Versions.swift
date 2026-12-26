@@ -42,11 +42,21 @@ public struct FileVersions: Sendable {
         let current = versions.first(where: \.current)?.id ?? ""
         self.versions = versions.map { row in
             var row = row
-            row.shownOver = current
+            (row.shownOver, row.confirmed) = (current, nil)
             return row
         }
         self.whole = whole
     }
+}
+
+/*
+ * A file's versions as the versions list shows them, each opened for its size: `item` is the row they opened under, and one that
+ * doesn't open has no size.
+ */
+public struct ShownVersions: Sendable {
+    public let item: Opened
+    public var versions: [VersionListView]
+    public let sizes: [String: UInt64]
 }
 
 struct HistoryPage: Decodable, Sendable {
@@ -74,6 +84,7 @@ extension DriveAPI {
         var listed: [VersionListView] = []
         var whole = true
         var after: String?
+        var asked: Set<String> = []
         while true {
             var query = [URLQueryItem(name: "workspaceId", value: workspaceId)]
             if let after { query.append(URLQueryItem(name: "after", value: after)) }
@@ -87,8 +98,8 @@ extension DriveAPI {
             listed += page.listed
             whole = whole && page.whole
             guard let next = page.nextCursor else { return FileVersions(versions: listed, whole: whole) }
-            // It gets no further: never taken for the end of the list.
-            guard next != after, !page.versions.isEmpty else { throw DriveAPIError.transport(DriveAPIError.noReply) }
+            // It gets no further, or goes round: never taken for the end of the list.
+            guard asked.insert(next).inserted, !page.versions.isEmpty else { throw DriveAPIError.transport(DriveAPIError.noReply) }
             after = next
         }
     }
@@ -183,6 +194,49 @@ extension Vault {
         let signers = try await signers()
         return versions.map { version in
             versionRead(version: version.toRead(of: item.node), nodeKey: key, signer: signers.trusted(version.signer), owner: owner)
+        }
+    }
+
+    /*
+     * For the versions list. In a drive that is no family's they say what of them counts, and where that can't be told now, none
+     * under a past key does.
+     */
+    public func shownVersions(of ref: NodeRef) async throws -> ShownVersions {
+        func opened(_ row: Opened, _ listed: [VersionListView]) -> ShownVersions {
+            ShownVersions(item: row, versions: listed, sizes: listed.reduce(into: [:]) { $0[$1.id] = try? openVersion(row, version: $1).content.plaintextSize })
+        }
+        let item = try await exactRow(ref)
+        var shown = opened(item, try await versions(of: ref))
+        if shown.versions.contains(where: { $0.status == "ready" && $0.unopened != true && shown.sizes[$0.id] == nil }), let (row, listed) = try await lookedAgain(item) {
+            shown = opened(row, listed)
+        }
+        if isFamilyWorkspace(ref.workspaceId) { return shown }
+        let read = try? await read(shown.versions, of: shown.item)
+        for at in shown.versions.indices { shown.versions[at].confirmed = read?[at].confirmed ?? (shown.versions[at].pastKey == nil) }
+        return shown
+    }
+
+    /*
+     * An earlier version opened. Where nothing here opens it, the file's key or the list it came in may be from before a key change:
+     * both are read again, once.
+     */
+    func openedVersion(_ item: Opened, _ version: VersionListView) async throws -> OpenedVersion {
+        do { return try openVersion(item, version: version) } catch let shut as CoreError {
+            guard version.unopened != true, let (row, listed) = try await lookedAgain(item) else { throw shut }
+            guard let now = listed.first(where: { $0.id == version.id }) else { throw DriveAPIError.notFound(VersionWords.gone) }
+            return try openVersion(row, version: now)
+        }
+    }
+
+    /* The file and its versions as the server has them now; nil where they can't be had. */
+    private func lookedAgain(_ item: Opened) async throws -> (Opened, [VersionListView])? {
+        do {
+            guard let row = try await writing({ try await readAgain(item.ref) }) else { return nil }
+            return (row, try await versions(of: row.ref))
+        } catch {
+            try standing()
+            try Task.checkCancellation()
+            return nil
         }
     }
 

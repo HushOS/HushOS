@@ -3329,7 +3329,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // A caller that checked the folder's access first read its count before that check (`familyEpochAt`).
         val epoch = familyEpochAt ?: began[ws]?.first ?: 0L
         try {
-            val v = openVersion(item, version)
+            val v = if (version == null) openVersion(item) else openedVersion(item, version)
             // The copy's path is keyed by the version the caller saw: another version never goes there.
             if (expectedVersionId != null && v.versionId != expectedVersionId) throw Refused("Couldn’t open", "It changed meanwhile. Try again.")
             var url = api.versionUrl(v.versionId, item.node.workspaceId)

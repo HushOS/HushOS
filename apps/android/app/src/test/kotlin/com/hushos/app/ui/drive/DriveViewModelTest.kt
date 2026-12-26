@@ -2088,7 +2088,7 @@ class DriveViewModelTest {
         val row = model.state.value.folders.getValue(trips).single { it.id == script }
         val listed = model.viewModelScope.async { model.versions(row) }
         eventually("the versions are listed") { listed.isCompleted }
-        val earlier = listed.getCompleted().single { !it.current }
+        val earlier = listed.getCompleted()!!.versions.single { !it.current }
         val fetched = model.viewModelScope.async { model.fetchToOpen(row, earlier) }
         eventually("it came down, or it is asked about") { fetched.isCompleted || model.addLinks.running != null }
         assertEquals(null, model.addLinks.running?.title)

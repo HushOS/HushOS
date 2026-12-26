@@ -688,6 +688,7 @@ fun SendCopy(model: DriveViewModel, state: DriveState, items: List<Opened>, dism
 fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismiss: () -> Unit) {
     val alpine = Alpine.colors
     var versions by remember { mutableStateOf<List<VersionListView>?>(null) }
+    var marks by remember { mutableStateOf<Map<String, com.hushos.app.ui.sharing.VersionMark>>(emptyMap()) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sizes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
@@ -699,13 +700,13 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
     val current = model.itemIn(item.node.workspaceId, item.id) ?: item
     // Restore and Delete change the file: only where it may be changed here (a read-only family folder lists and sends).
     val changes = capabilitiesOf(model, state, item).change
-    // Again when the file is replaced elsewhere. The old list stays until the new one is read: a file always has a version.
-    LaunchedEffect(item.id, current.node.currentVersion?.id, reload) {
+    // Again when the file is replaced or its keys are changed elsewhere, and when whom this person trusts moves. The old list stays
+    // until the new one is read: a file always has a version. Sizes are sealed in each version, which is opened for its own.
+    LaunchedEffect(item.id, current.node.currentVersion?.id, current.node.keyEpoch, state.trust, reload) {
         val read = model.versions(current)
-        if (read.isNotEmpty() || versions == null) versions = read
-        // Sizes are sealed in each version's envelope, so they are opened here rather than read off the list.
-        sizes = model.versionSizes(current, versions.orEmpty())
+        if (read != null) { versions = read.versions; sizes = read.sizes; marks = read.marks } else if (versions == null) versions = emptyList()
     }
+    val markOf: (VersionListView) -> (@Composable () -> Unit)? = { v -> marks[v.id]?.let { mark -> { com.hushos.app.ui.sharing.VersionMarkLabel(model, current, mark, again = { reload++ }) } } }
     val when_ = { v: VersionListView -> runCatching { whenText(Instant.parse(v.createdAt).toEpochMilli()) }.getOrNull() ?: v.createdAt }
     Sheet(onDismissRequest = dismiss, full = true) {
         Column(Modifier.fillMaxWidth().heightIn(min = 400.dp).verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S6)) {
@@ -719,7 +720,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
             val list = versions
             if (list == null) { Box(Modifier.fillMaxWidth().padding(AlpineSpace.S8), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return@Column }
             Subheader("Current version")
-            list.filter { it.current }.forEach { v -> VersionRow(item, when_(v), listOfNotNull(sizes[v.id]?.let { formatBytes(it) }).joinToString(" · ").ifEmpty { null }) }
+            list.filter { it.current }.forEach { v -> VersionRow(item, when_(v), sizes[v.id]?.let { formatBytes(it) }, mark = markOf(v)) }
             val earlier = list.filter { !it.current }
             Subheader(if (earlier.size > 1) "Earlier versions" else "Earlier version")
             if (earlier.isEmpty()) Text("Older versions stay here for 30 days.",
@@ -731,14 +732,14 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
                     v.status != "ready" -> "Not ready yet"
                     else -> listOfNotNull(sizes[v.id]?.let { formatBytes(it) }, left?.let { if (it == 1L) "deleted in 1 day" else "deleted in $it days" }).joinToString(" · ")
                 }
-                VersionRow(item, when_(v), detail, faded = true, onClick = if (v.status == "ready" && restoring == null) ({ menu = v }) else null) {
+                VersionRow(item, when_(v), detail, faded = true, mark = markOf(v), onClick = if (v.status == "ready" && restoring == null) ({ menu = v }) else null) {
                     if (restoring == v.id) CircularProgressIndicator(Modifier.padding(end = 12.dp).size(24.dp), strokeWidth = 2.5.dp)
                     else if (v.status == "ready") Box {
                         IconButton(onClick = { menu = v }) { Icon(Icons.Outlined.MoreVert, "More for the earlier version") }
                         DropdownMenu(expanded = menu?.id == v.id, onDismissRequest = { menu = null }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
                             DropdownMenuItem(text = { Text("Preview") }, leadingIcon = { Icon(Icons.Outlined.Visibility, null) }, onClick = {
                                 menu = null
-                                scope.launch { model.open(context, current, v) }
+                                scope.launch { model.open(context, current, v, marks[v.id]) }
                             })
                             if (changes) DropdownMenuItem(text = { Text("Restore") }, leadingIcon = { Icon(Icons.Outlined.Restore, null) }, onClick = {
                                 menu = null; restoring = v.id
@@ -779,7 +780,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
 }
 
 @Composable
-private fun VersionRow(item: Opened, title: String, detail: String?, faded: Boolean = false, onClick: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null) {
+private fun VersionRow(item: Opened, title: String, detail: String?, faded: Boolean = false, mark: (@Composable () -> Unit)? = null, onClick: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null) {
     val alpine = Alpine.colors
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(start = AlpineSpace.S4),
@@ -789,6 +790,7 @@ private fun VersionRow(item: Opened, title: String, detail: String?, faded: Bool
         Column(Modifier.weight(1f).padding(start = AlpineSpace.S4, top = 6.dp, bottom = 6.dp, end = AlpineSpace.S4)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted) }
+            mark?.let { Box(Modifier.padding(top = 2.dp)) { it() } }
         }
         trailing?.invoke()
     }
