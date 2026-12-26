@@ -19,14 +19,14 @@ const keys = (version: number) => ({
     kemPublicKey: `kem-${version}`,
 });
 
-function envelope(keyVersion: number, version: 1 | 2): IdentityEnvelope {
+function envelope(keyVersion: number, version: 1 | 2 | 3): IdentityEnvelope {
     const k = keys(keyVersion);
     return {
         version,
         keyVersion,
         encryptionPublicKey: k.encryptionPublicKey,
         signingPublicKey: k.signingPublicKey,
-        ...(version === 2
+        ...(version > 1
             ? {
                   mlDsa: { publicKey: k.mlDsaPublicKey },
                   kem: { publicKey: k.kemPublicKey },
@@ -81,6 +81,13 @@ describe('the consent backfill', () => {
         // 3 → 4 has consent: a stored one is never replaced, so it is not even asked.
         expect(signed).toEqual([[2, 3]]);
         expect(uploaded).toEqual([[2, 'consent-2-3']]);
+    });
+
+    test('asks no consent of version 3 keys, whose own link already carries it', async () => {
+        const own = [envelope(2, 2), envelope(3, 2), envelope(4, 3), envelope(5, 3)];
+        const { done, signed } = run([link(2), link(4)], own);
+        expect(await done).toEqual({ stored: 1 });
+        expect(signed).toEqual([[2, 3]]);
     });
 
     test('never signs for a link whose keys are not this account’s own envelopes', async () => {

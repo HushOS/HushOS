@@ -1,7 +1,7 @@
 import { randomBytes, createHash } from 'node:crypto';
 import type { GroupRole } from '@hushos/crypto';
 import type { FamilySharesMark } from '@hushos/crypto/family-shares';
-import { publicIdentity } from '@hushos/crypto/identity';
+import { publicIdentityOf } from '@hushos/crypto/identity-v3';
 import { groupsRepository } from '@hushos/db';
 import { DriveApiError, type DriveApi } from '@hushos/drive/api';
 import {
@@ -70,7 +70,7 @@ export async function person() {
     const replaceKeys = async (device: { call: Opened['call'] }) => {
         const { identity, history } = keys.now;
         const next = await device.call('identitySucceed', { userId: stored.userId, identity });
-        await replaceTestIdentity(stored.userId, publicIdentity(next.identity), next);
+        await replaceTestIdentity(stored.userId, publicIdentityOf(next.identity), next);
         Object.assign(keys.now, { identity: next.identity, history: [...history, identity] });
         await device.call('identityOpen', { userId: stored.userId, ...keys.now, refresh: true });
     };

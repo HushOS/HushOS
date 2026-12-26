@@ -16,6 +16,7 @@ import { authClient } from '@/lib/auth/auth-client';
 import {
     marksKeyReady,
     openIdentity,
+    renewIdentity,
     resealAll,
     resealedAll,
     resealedTo,
@@ -103,6 +104,7 @@ export const driveClient = createDriveClient(authClient.rpc, driveApi, {
         trustGrantee(unlockedUser(), granteeUserId, served, { sealUnsaved: true }),
     signers: async () => trustedSigners(unlockedUser()),
     openIdentity: (userId) => openIdentity(userId),
+    renewIdentity: (userId) => renewIdentity(userId),
     resealPending: async () => resealPending(unlockedUser()),
     resealedTo: async (ids) => resealedTo(unlockedUser(), ids),
     resealAll: async () => resealAll(unlockedUser()),

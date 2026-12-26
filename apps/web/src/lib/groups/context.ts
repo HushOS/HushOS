@@ -7,7 +7,7 @@ import type {
     GroupWriter,
     PinHistory,
 } from '@hushos/crypto';
-import type { IdentityEnvelope } from '@hushos/crypto/identity';
+import type { AnyIdentityEnvelope } from '@hushos/crypto/identity-v3';
 import { askPersistentStorage, type FamilyGuardStore } from '@/lib/trust/contact-guard';
 import type { LoadedSettings } from '@/lib/trust/contacts';
 import type { GroupsApi } from './api';
@@ -204,7 +204,7 @@ export type GroupContext = {
     sleep(ms: number): Promise<void>;
     now(): Date;
     /* This account's identities as just fetched, for creation (groupCreate proves each). */
-    identities(): Promise<{ identity: IdentityEnvelope; history: IdentityEnvelope[] }>;
+    identities(): Promise<{ identity: AnyIdentityEnvelope; history: AnyIdentityEnvelope[] }>;
     /*
      * Opens in the worker the identity the server has for this account now, with every earlier one:
      * another device may have replaced the keys since this one opened them.

@@ -4,6 +4,7 @@ import {
     createDriveClient,
     GrantUnrecordedError,
     grantRefused,
+    type DriveClientOptions,
     type DriveNode,
     type Rpc,
 } from './client';
@@ -37,7 +38,7 @@ const LINK = { id: 'link-1' };
 
 const notFound = () => new DriveApiError('Not found.', 'not-found', 404);
 
-function setup(ledgerFails = false) {
+function setup(ledgerFails = false, options: DriveClientOptions = {}) {
     const calls: string[] = [];
     const sealedTo: string[] = [];
     let sealing: (() => void) | null = null;
@@ -118,7 +119,7 @@ function setup(ledgerFails = false) {
         }),
         removeLink: async () => {},
     };
-    const client = createDriveClient(rpc, api as unknown as DriveApi, { ledger });
+    const client = createDriveClient(rpc, api as unknown as DriveApi, { ledger, ...options });
     client.open('owner').catch(() => {});
     return {
         client,
@@ -208,6 +209,22 @@ describe('someone whose keys moved while the sheet was open', () => {
         expect(h.sealedTo).toEqual(['k@1', 'k@1', 'larger@2']);
         expect(keysAgain).toHaveBeenCalledTimes(2);
         expect(h.ledger.addShare).not.toHaveBeenCalled();
+    });
+
+    test('and this account’s own too, moved on another device: both asked for before it goes again', async () => {
+        const moved = vi.fn(async () => true);
+        const h = setup(false, { renewIdentity: moved });
+        const keysAgain = vi.fn(async () => sam);
+        h.api.share.mockRejectedValueOnce(stale());
+        await h.client.share(photo, sam, 'viewer', { keysAgain });
+        expect(h.sealedTo).toEqual(['k@1', 'k@1']);
+        // Theirs replaced as well: the server would take one sealed to the keys they gave up.
+        keysAgain.mockResolvedValue(later);
+        h.api.share.mockRejectedValueOnce(stale());
+        await h.client.share(photo, sam, 'viewer', { keysAgain });
+        expect(h.sealedTo).toEqual(['k@1', 'k@1', 'k@1', 'larger@2']);
+        expect(moved).toHaveBeenCalledTimes(2);
+        expect(h.calls).toEqual(['share', 'share']);
     });
 
     test('is asked about for no other refusal', async () => {

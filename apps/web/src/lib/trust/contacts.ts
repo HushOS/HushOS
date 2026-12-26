@@ -180,6 +180,28 @@ export function openIdentity(userId: string, refresh = false) {
     return opened.promise;
 }
 
+/*
+ * The identity opened again where the server has another one by now: replaced or upgraded on another
+ * device since this one opened it. An upgrade keeps the signing key, so no refused signature tells
+ * (`onStaleIdentity`); whoever seals or opens by the other keys asks. True if it was another one.
+ */
+export async function renewIdentity(userId: string) {
+    const own = await openIdentity(userId);
+    const { identity: served } = await authClient.identity();
+    requireUnlocked(userId);
+    if (
+        served.version === own.identityVersion &&
+        served.keyVersion === own.keyVersion &&
+        served.encryptionPublicKey === own.encryptionPublicKey &&
+        served.signingPublicKey === own.signingPublicKey &&
+        served.mlDsa.publicKey === own.mlDsaPublicKey &&
+        served.kem?.publicKey === own.kemPublicKey
+    )
+        return false;
+    await openIdentity(userId, true);
+    return true;
+}
+
 onStaleIdentity(() => {
     const userId = authClient.store.getState().unlockedUserId;
     if (userId) void openIdentity(userId, true).catch(() => {});
@@ -586,18 +608,10 @@ export const ownFingerprintQueryOptions = (userId: string) =>
         queryKey: contactKeys.own(userId),
         queryFn: async () => {
             // Over the keys the worker re-derived from all four private halves, never the served ones.
-            let own = await openIdentity(userId);
             // The identity open since unlock may have been replaced from another device; read the
             // words over what this account holds now, opened again (rollback checks included).
-            const { identity: served } = await authClient.identity();
-            if (
-                served.keyVersion !== own.keyVersion ||
-                served.encryptionPublicKey !== own.encryptionPublicKey ||
-                served.signingPublicKey !== own.signingPublicKey ||
-                (served.version === 2 ? served.mlDsa.publicKey : null) !== own.mlDsaPublicKey ||
-                (served.kem?.publicKey ?? null) !== own.kemPublicKey
-            )
-                own = await openIdentity(userId, true);
+            await renewIdentity(userId);
+            const own = await openIdentity(userId);
             return fingerprintOfKeys(
                 publicKeyBytes(own.encryptionPublicKey),
                 publicKeyBytes(own.signingPublicKey),

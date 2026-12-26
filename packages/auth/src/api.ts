@@ -6,7 +6,7 @@ import type {
 } from '@hushos/crypto';
 import type { SettingsEnvelope } from '@hushos/crypto/contacts';
 export type { ContactPin, Settings, SettingsEnvelope } from '@hushos/crypto/contacts';
-import type { IdentityEnvelope } from '@hushos/crypto/identity';
+import type { AnyIdentityEnvelope } from '@hushos/crypto/identity-v3';
 import type { MemberLink, UpgradeLink } from '@hushos/crypto/identity-v3';
 import type { RecoveryEnvelope } from '@hushos/crypto/recovery';
 import type {
@@ -134,11 +134,11 @@ export type StoredSettingsEnvelope = Omit<SettingsEnvelope, 'version'> & { versi
  * (required in the request whenever the challenge served one).
  */
 export type AccountSecurityChallenge = SecurityChallenge & {
-    identityHistory: IdentityEnvelope[];
+    identityHistory: AnyIdentityEnvelope[];
     settingsKey: SettingsKeyEnvelope | null;
 };
 export type AccountSecurityUpdate = SecurityUpdate & {
-    identityHistory?: IdentityEnvelope[];
+    identityHistory?: AnyIdentityEnvelope[];
     settingsKey?: SettingsKeyEnvelope;
 };
 
@@ -258,16 +258,16 @@ export type SecurityEvent = {
 export type TwoStepChange = DeviceRemovalProof & { twoStep?: StepInput };
 
 export interface AuthApi {
-    identity(): Promise<{ identity: IdentityEnvelope }>;
+    identity(): Promise<{ identity: AnyIdentityEnvelope }>;
     /* The account's earlier identities, oldest first, still sealed under the root. */
-    identityHistory(): Promise<{ identities: IdentityEnvelope[] }>;
+    identityHistory(): Promise<{ identities: AnyIdentityEnvelope[] }>;
     /*
      * Replaces the identity with one at the current key version + 1 (KEM key
      * required), signed by the current signing key; 409 when the version is
      * not the next one, 400 when the signature does not verify.
      */
     succeedIdentity(input: {
-        identity: IdentityEnvelope;
+        identity: AnyIdentityEnvelope;
         signature: string;
         /* The successor's consent (6746 bytes, base64url); optional until iOS and Android send it. */
         consent?: string;
@@ -288,7 +288,9 @@ export interface AuthApi {
      * and the keys statement). 409 when another device upgraded first: read
      * the identity again and open that one.
      */
-    upgradeIdentity(input: { identity: IdentityEnvelope }): Promise<{ identity: IdentityEnvelope }>;
+    upgradeIdentity(input: {
+        identity: AnyIdentityEnvelope;
+    }): Promise<{ identity: AnyIdentityEnvelope }>;
     lookupContact(email: string): Promise<{ contact: ContactIdentity }>;
     /*
      * `settingsVersion` is the stored sequence whatever is stored (0 for

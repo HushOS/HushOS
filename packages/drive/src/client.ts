@@ -656,6 +656,12 @@ export type DriveClientOptions = {
      * by everything but drawing (`ready`).
      */
     openIdentity?: (userId: string) => Promise<unknown>;
+    /*
+     * The identity asked for again, and opened where another device replaced or upgraded it since: an
+     * upgrade keeps the signing key, so nothing else says that what is sealed here goes by keys the
+     * account no longer has. True if it was another one.
+     */
+    renewIdentity?: (userId: string) => Promise<boolean>;
     /* Grantees whose pin followed a succession: what was shared with them waits to be sealed to their new keys. */
     resealPending?: () => Promise<string[]>;
     /* Called once every share to them was sealed again, so the pin can stop asking for it. */
@@ -1779,6 +1785,11 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             identity = attempt;
         }
         return identity;
+    }
+    /* Whether this account's identity was another one by now: opened again if so (`renewIdentity`). */
+    async function identityMoved() {
+        if (!currentUserId || !options.renewIdentity) return false;
+        return options.renewIdentity(currentUserId);
     }
     /*
      * The copy this device kept, its grant opened in the worker; null without one, or when it won't
@@ -5069,11 +5080,13 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         try {
             return await grant(contact);
         } catch (error) {
-            // The item is as it was shown: then their keys may be what moved, by an upgrade just now.
-            if (!bound.keysAgain || !(error instanceof DriveApiError) || error.code !== 'stale')
-                throw error;
-            const now = await bound.keysAgain();
-            if (now.kemPublicKey === contact.kemPublicKey) throw error;
+            // The item is as it was shown: then the keys may be what moved, by an upgrade just now,
+            // this account's own or theirs. Both are asked for before anything is sealed again: the
+            // server tells only the forms apart, so a share to keys they replaced would be taken.
+            if (!(error instanceof DriveApiError) || error.code !== 'stale') throw error;
+            const moved = await identityMoved();
+            const now = bound.keysAgain ? await bound.keysAgain() : contact;
+            if (!moved && now.kemPublicKey === contact.kemPublicKey) throw error;
             return grant(now);
         }
     }
@@ -5243,6 +5256,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const owed = new Map<string, boolean>();
         let resealed = 0;
         let refused = 0;
+        // Sealed by the keys this account has now, or the server takes none of them.
+        let current: Promise<boolean> | undefined;
         for (const share of mine.shares) {
             const grantee = share.grantee.id;
             if (waiting.has(grantee) && !owed.has(grantee)) owed.set(grantee, true);
@@ -5275,6 +5290,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 if (node.parentId && !holdsKey(node.parentId, node.parentKeyEpoch))
                     await listFolder(node.parentId);
                 await decorate([node]);
+                await (current ??= identityMoved());
                 const { shareEnvelope } = await rpc('driveSealShare', {
                     workspaceId: node.workspaceId,
                     nodeId: node.id,
@@ -6108,6 +6124,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const ws = node.workspaceId;
         // Confirmed first, so a refusal after it is of this item, never of a drive out of reach.
         await ready(ws);
+        // By the identity this account has now, which another device may have upgraded. Known before
+        // the server holds a change: one that can't go on would keep others out of these items.
+        await identityMoved();
         const started = frozen
             ? api.startRotation(ws, node.id, { frozen })
             : api.startRotation(ws, node.id);
@@ -6927,6 +6946,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             // tab walks those nodes again instead of finding them pending.
             const kept = new Set<string>();
             const refused = new Set<string>();
+            // Whether a share of this batch may have been sealed by keys somebody has replaced.
+            let outdated = false;
             // Those of this batch that something goes back of.
             const putting = new Set<string>();
             // From the first fresh key to the last one committed or dropped, no write in this tab
@@ -7083,6 +7104,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                         else refused.add(r.id);
                     for (const { id, status } of results) {
                         const source = sending.find((each) => each.id === id);
+                        if (status === 'stale' && source?.shares.length) outdated = true;
                         const { ring } = batch.find((each) => each.id === id)?.rotated ?? {};
                         // A past key or an earlier version it couldn't open: a manager's device can go on.
                         const missing = ring && !isWhole(ring);
@@ -7177,6 +7199,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 wants(n);
             }
             letGo(giving);
+            // This account's own, upgraded since the walk began: read again from the top, by the new ones.
+            if (outdated && (await identityMoved())) {
+                pages = createWalkPages(rootId);
+                listed.clear();
+                continue;
+            }
             if ((await lookedAgain()) || giving.length) continue;
             pages.walked(work, kept);
             if (pages.end() && !(await withKept()) && !(await setAside())) break;
@@ -7420,6 +7448,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         walk: WalkOptions = {},
     ) {
         if (!workspace) throw new Error('Open Drive first.');
+        await identityMoved(); // As in `rotate`.
         const root = await api
             .children(workspace.workspaceId, pending.nodeId)
             .then((listing) => listing.folder)
@@ -7657,6 +7686,17 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                 shares.map(({ id, granter }) => ({ granter, explicit: id === explicit })),
             );
             const out: ShareMount[] = [];
+            // Once a listing: one sealed to keys this account got on another device opens only with those.
+            let moved: Promise<boolean> | undefined;
+            const openedBy = async <T>(open: () => Promise<T>) => {
+                try {
+                    return await open();
+                } catch (error) {
+                    const renewed = await (moved ??= identityMoved().catch(() => false));
+                    if (!renewed) throw error;
+                    return open();
+                }
+            };
             for (const [at, received] of shares.entries()) {
                 remember([received.node]);
                 let error: string | null = null;
@@ -7668,22 +7708,24 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     // signed before they replaced their keys waits for them to seal it again.
                     const { replaced, ...keys } = trusted[at]!();
                     try {
-                        await rpc('driveOpenShare', {
-                            workspaceId: received.workspaceId,
-                            nodeId: received.node.id,
-                            keyEpoch: received.keyEpoch,
-                            granterUserId: received.granter.id,
-                            granterKeyVersion: keys.keyVersion,
-                            granterSigningPublicKey: keys.signingPublicKey,
-                            granterMlDsaPublicKey: keys.mlDsaPublicKey,
-                            granterUpgrade: keys.upgrade,
-                            granteeUserId,
-                            // Not recorded on the share: the worker tries this account's identities in turn.
-                            granteeKeyVersion: null,
-                            shareEnvelope: received.shareEnvelope,
-                            prevShareEnvelope: received.prevShareEnvelope,
-                            prevKeyEpoch: received.prevKeyEpoch,
-                        });
+                        await openedBy(() =>
+                            rpc('driveOpenShare', {
+                                workspaceId: received.workspaceId,
+                                nodeId: received.node.id,
+                                keyEpoch: received.keyEpoch,
+                                granterUserId: received.granter.id,
+                                granterKeyVersion: keys.keyVersion,
+                                granterSigningPublicKey: keys.signingPublicKey,
+                                granterMlDsaPublicKey: keys.mlDsaPublicKey,
+                                granterUpgrade: keys.upgrade,
+                                granteeUserId,
+                                // Not recorded on the share: the worker tries this account's identities in turn.
+                                granteeKeyVersion: null,
+                                shareEnvelope: received.shareEnvelope,
+                                prevShareEnvelope: received.prevShareEnvelope,
+                                prevKeyEpoch: received.prevKeyEpoch,
+                            }),
+                        );
                     } catch (cause) {
                         if (!replaced) throw cause;
                         throw new Error(

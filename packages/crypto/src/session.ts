@@ -23,7 +23,16 @@ import {
     publicIdentity,
     type IdentityEnvelope,
 } from './account/identity';
-import { followIdentityLinks, verifyServedContact, type MemberLink } from './account/identity-v3';
+import {
+    followIdentityLinks,
+    openIdentityV3,
+    openOwnIdentityKeys,
+    publicIdentityV3,
+    replaceIdentityV3,
+    verifyServedContact,
+    type AnyIdentityEnvelope,
+    type MemberLink,
+} from './account/identity-v3';
 import {
     createGroupSession,
     isGroupMessage,
@@ -151,8 +160,7 @@ import {
     type FamilySharesMark,
     type SignedShareRecord,
 } from './groups/family-shares';
-import { decodeKemPublicKey } from './primitives/identity-signatures';
-import { ML_DSA_PUBLIC_KEY_BYTES } from './primitives/pq';
+import { decodeKemPublicKey, decodeMlDsaPublicKey } from './primitives/identity-signatures';
 import {
     checkLinkPassword,
     generateLinkSalt,
@@ -317,8 +325,8 @@ type BaseRequests = {
      */
     identityOpen: {
         userId: string;
-        identity: IdentityEnvelope;
-        history?: IdentityEnvelope[];
+        identity: AnyIdentityEnvelope;
+        history?: AnyIdentityEnvelope[];
         refresh?: boolean;
     };
     /*
@@ -327,7 +335,7 @@ type BaseRequests = {
      * send it to the server, and once it is accepted open it with identityOpen
      * (refresh, the old identity appended to the history).
      */
-    identitySucceed: { userId: string; identity: IdentityEnvelope };
+    identitySucceed: { userId: string; identity: AnyIdentityEnvelope };
     /*
      * Whether a contact's served keys follow from their pinned keys through
      * the links the server returned, and whether they replaced their keys on
@@ -1227,7 +1235,7 @@ type BaseResults = {
     unlock: { userId: string };
     identityOpen: {
         keyVersion: number;
-        identityVersion: 1 | 2;
+        identityVersion: 1 | 2 | 3;
         encryptionPublicKey: string;
         signingPublicKey: string;
         mlDsaPublicKey: string | null;
@@ -1235,7 +1243,8 @@ type BaseResults = {
         /* The earlier identities opened beside it, oldest first. */
         history: { keyVersion: number; encryptionPublicKey: string; signingPublicKey: string }[];
     };
-    identitySucceed: { identity: IdentityEnvelope; signature: string; consent: string };
+    /* The new version 3 identity signs the statement too, so it has no consent of its own. */
+    identitySucceed: { identity: AnyIdentityEnvelope; signature: string; consent?: string };
     identityVerifyChain: { valid: boolean; replaced: boolean };
     identityUpgrade: { identity: IdentityEnvelope };
     identityVerifyKeys: { valid: boolean };
@@ -1559,16 +1568,16 @@ export function createCryptoSession() {
               signingPublicKey: string;
               signingKey: Uint8Array<ArrayBuffer>;
               kem: { publicKey: string; secretKey: Uint8Array<ArrayBuffer> } | null;
-              identityVersion: 1 | 2;
-              /* Version 2 only: the other half of every hybrid signature. */
+              identityVersion: 1 | 2 | 3;
+              /* From version 2 on: the other half of every hybrid signature. */
               mlDsa: { publicKey: string; secretKey: Uint8Array<ArrayBuffer> } | null;
-              /* Version 2 only: the keys statement the identity was opened with. */
+              /* From version 2 on: the keys statement the identity was opened with. */
               keysSignature: string | null;
           }
         | undefined;
     /*
      * Earlier identities of the account, oldest first: what shares sealed
-     * before a succession open with. `served` is a version 2 identity's
+     * before a succession open with. `served` is a version 2 or 3 identity's
      * public keys (null for version 1), proven the account's own when it was
      * opened: what a group roster's entry for this account may name.
      */
@@ -1664,7 +1673,7 @@ export function createCryptoSession() {
     function identityMlDsaPublicKey() {
         if (!identityKey?.mlDsa)
             throw new CryptoError('Your keys need upgrading first. Unlock again and retry.');
-        return decode(identityKey.mlDsa.publicKey, ML_DSA_PUBLIC_KEY_BYTES);
+        return decodeMlDsaPublicKey(identityKey.mlDsa.publicKey);
     }
     /* The key a reporter sealed to this operator, now or before their own upgrade. */
     async function openReport(keyEnvelope: string, ctx: AnyReportContext) {
@@ -2764,7 +2773,7 @@ export function createCryptoSession() {
         },
         identity() {
             if (!identityKey) throw new CryptoError('Open your identity first.');
-            if (!identityKey.mlDsa || !identityKey.kem || identityKey.identityVersion !== 2)
+            if (!identityKey.mlDsa || !identityKey.kem || identityKey.identityVersion < 2)
                 throw new CryptoError('Your keys need upgrading first. Unlock again and retry.');
             return {
                 userId: identityKey.userId,
@@ -3166,29 +3175,37 @@ export function createCryptoSession() {
                 const root = accountKey.slice();
                 const opened: Uint8Array[] = [];
                 try {
-                    const key = await openIdentityEncryptionKey(root, userId, identity);
-                    opened.push(key);
-                    const signingKey = await openIdentitySigningKey(root, userId, identity);
-                    opened.push(signingKey);
-                    const kem = await openIdentityKemKey(root, userId, identity);
-                    if (kem) opened.push(kem.secretKey);
-                    const mlDsa = await openIdentityMlDsaKey(root, userId, identity);
-                    if (mlDsa) opened.push(mlDsa.secretKey);
-                    // A version 2 identity is used only once its keys statement holds.
-                    if (
-                        identity.version === 2 &&
-                        !(await verifyIdentityKeys(userId, {
-                            keyVersion: identity.keyVersion,
-                            encryptionPublicKey: identity.encryptionPublicKey,
-                            signingPublicKey: identity.signingPublicKey,
-                            mlDsaPublicKey: identity.mlDsa!.publicKey,
-                            kemPublicKey: identity.kem!.publicKey,
-                            keysSignature: identity.keysSignature!,
-                        }))
-                    )
-                        throw new CryptoError('Your identity keys do not match.');
+                    // From version 2 on, an identity is used only once its keys statement holds.
+                    const own = await openOwnIdentityKeys(root, userId, identity);
+                    const { encryptionPrivateKey: key, signingKey } = own;
+                    opened.push(key, signingKey);
+                    const held = (
+                        publicKey: string | undefined,
+                        secret: typeof own.kemSecretKey,
+                    ) => {
+                        if (!secret || !publicKey) return null;
+                        opened.push(secret);
+                        return { publicKey, secretKey: secret };
+                    };
+                    const kem = held(identity.kem?.publicKey, own.kemSecretKey);
+                    const mlDsa = held(identity.mlDsa?.publicKey, own.mlDsaSecretKey);
                     const earlier = [];
                     for (const previous of history) {
+                        if (previous.version === 3) {
+                            const past = await openIdentityV3(root, userId, previous);
+                            past.signingKey.fill(0);
+                            past.mlDsaSecretKey.fill(0);
+                            opened.push(past.encryptionPrivateKey);
+                            earlier.push({
+                                keyVersion: previous.keyVersion,
+                                key: past.encryptionPrivateKey,
+                                publicKey: previous.encryptionPublicKey,
+                                signingPublicKey: previous.signingPublicKey,
+                                kem: held(previous.kem.publicKey, past.kemSecretKey),
+                                served: publicIdentityV3(previous),
+                            });
+                            continue;
+                        }
                         const previousKey = await openIdentityEncryptionKey(root, userId, previous);
                         opened.push(previousKey);
                         // Proves the signing key is the one this account held, as for the current one.
@@ -3235,7 +3252,7 @@ export function createCryptoSession() {
                     throw new CryptoError('Open your identity first.');
                 if (
                     identityKey.keyVersion !== identity.keyVersion ||
-                    identity.version !== 2 ||
+                    identity.version === 1 ||
                     identityKey.signingPublicKey !== identity.signingPublicKey ||
                     identityKey.publicKey !== identity.encryptionPublicKey ||
                     identityKey.mlDsa?.publicKey !== identity.mlDsa.publicKey ||
@@ -3244,6 +3261,10 @@ export function createCryptoSession() {
                     throw new RefusedError('Your keys changed on another device. Try again.');
                 const root = accountKey.slice();
                 try {
+                    if (identity.version === 3) {
+                        const next = await replaceIdentityV3(root, userId, identity);
+                        return { identity: next.identity, signature: next.link.signature };
+                    }
                     return await createSuccessor(root, userId, identity, hybridKeys());
                 } finally {
                     root.fill(0);
@@ -3468,7 +3489,8 @@ export function createCryptoSession() {
                     candidates,
                     { workspaceId, nodeId, keyEpoch, granteeUserId, granterUserId },
                 );
-                rememberNodeKey(workspaceId, nodeId, key, keyEpoch);
+                // Neither key is kept unless both open: the one of now alone would answer the next try,
+                // with what is still under the key before it shut.
                 if (message.input.prevShareEnvelope && message.input.prevKeyEpoch) {
                     const previous = await openShareWithAny(
                         decode(message.input.prevShareEnvelope),
@@ -3484,6 +3506,7 @@ export function createCryptoSession() {
                     );
                     rememberPrevNodeKey(workspaceId, nodeId, previous, message.input.prevKeyEpoch);
                 }
+                rememberNodeKey(workspaceId, nodeId, key, keyEpoch);
                 return { opened: true as const };
             }
             case 'driveSealLink': {

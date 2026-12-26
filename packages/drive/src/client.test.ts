@@ -374,6 +374,83 @@ describe('sealing again after a succession', () => {
     });
 });
 
+/*
+ * Another device of the account moved it to other keys while this one was open. The server takes a
+ * share only in the form of the keys the account has now, so what the old ones sealed is `stale`.
+ */
+describe('an account another device gave new keys', () => {
+    function upgradedElsewhere(options: Parameters<typeof createDriveClient>[2] = {}) {
+        const h = harness({ g1: 4, g2: 4 });
+        const account = { now: 'first', here: 'first' };
+        const sealedBy: string[] = [];
+        const rpc = (async (operation: string, input: { nodes?: unknown[] }) => {
+            if (operation === 'driveSealShare') sealedBy.push(account.here);
+            if (operation === 'driveRotateNodes') sealedBy.push(account.here);
+            return h.rpc(operation as never, input as never);
+        }) as unknown as Rpc;
+        const taken: string[] = [];
+        const api = {
+            ...h.api,
+            resealShare: async (_ws: string, shareId: string) => {
+                if (sealedBy.at(-1) !== account.now)
+                    throw new DriveApiError('This item changed.', 'stale', 409);
+                taken.push(shareId);
+                return {};
+            },
+        } as unknown as DriveApi;
+        const renewIdentity = vi.fn(async () => {
+            const moved = account.here !== account.now;
+            account.here = account.now;
+            return moved;
+        });
+        const client = createDriveClient(rpc, api, {
+            trustGrantee: h.trustGrantee,
+            ledger: ledgerOf({ shares: { [A]: ['g1', 'g2'] }, links: {} }),
+            signers: async () => ({}),
+            renewIdentity,
+            ...options,
+        });
+        return { h, api, client, account, sealedBy, taken, renewIdentity };
+    }
+
+    test('has every share sealed again by those, asked for once', async () => {
+        const w = upgradedElsewhere({ resealPending: async () => ['g1', 'g2'] });
+        await w.client.open('owner');
+        w.account.now = 'second';
+        expect(await w.client.upgradeShares()).toEqual({ resealed: 2, refused: 0 });
+        expect(w.taken).toEqual(['share-g1', 'share-g2']);
+        expect(w.renewIdentity).toHaveBeenCalledTimes(1);
+    });
+
+    test('finishes a key change it was in the middle of', async () => {
+        const w = upgradedElsewhere();
+        const first = await w.api.rotationWork(WS, A, null);
+        let landed = false;
+        w.api.rotationWork = async () =>
+            landed ? { ...first, done: true, nodes: [] } : structuredClone(first);
+        let batches = 0;
+        w.api.rotateNodes = (async (_ws: string, _root: string, nodes: { id: string }[]) => {
+            // The other device is through right before the first batch gets there.
+            if (batches++ === 0) w.account.now = 'second';
+            landed = w.sealedBy.at(-1) === w.account.now;
+            return { results: nodes.map(({ id }) => ({ id, status: landed ? 'ok' : 'stale' })) };
+        }) as unknown as DriveApi['rotateNodes'];
+        await w.client.open('owner');
+        expect(await w.client.rotate(node(A, ROOT) as never)).toEqual({ rotated: 1 });
+        expect(w.sealedBy).toEqual(['first', 'second']);
+    });
+
+    test('starts no key change while the server can’t say which keys it has', async () => {
+        const w = upgradedElsewhere();
+        await w.client.open('owner');
+        w.renewIdentity.mockRejectedValue(new TypeError('Failed to fetch'));
+        const start = vi.spyOn(w.api, 'startRotation');
+        await expect(w.client.rotate(node(A, ROOT) as never)).rejects.toThrow('Failed to fetch');
+        expect(start).not.toHaveBeenCalled();
+        expect(w.sealedBy).toEqual([]);
+    });
+});
+
 describe('finishing a replacement of one’s own keys', () => {
     test('an interrupted re-seal is finished on the next pass, and only then marked done', async () => {
         const h = harness({ g1: 4, g2: 4 });

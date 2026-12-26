@@ -151,7 +151,13 @@ import {
     type PinHistory,
     type PinKeys,
 } from '../trust/pins';
-import type { MemberLink } from '../account/identity-v3';
+import {
+    openOwnIdentityKeys,
+    proveOwnIdentity,
+    publicIdentityOf,
+    type AnyIdentityEnvelope,
+    type MemberLink,
+} from '../account/identity-v3';
 import { decodeMlDsaPublicKey, isMlDsa87PublicKey } from '../primitives/identity-signatures';
 import { GROUP_OPERATIONS } from '../protocol';
 import type { GranteeSecrets } from '../primitives/sealing';
@@ -470,7 +476,7 @@ export type GroupStageOp =
           /* As foldIn's: whoever else left, and everyone else's new keys, on the same roster. */
           left?: string[];
           members?: FoldInInput[];
-          history?: IdentityEnvelope[];
+          history?: AnyIdentityEnvelope[];
       }
     | { kind: 'markLeft'; userIds: string[]; rotations: AreaRotationInput[] }
     | { kind: 'roles'; userId: string; roles: GroupRole[] }
@@ -478,7 +484,7 @@ export type GroupStageOp =
           kind: 'foldIn';
           members: FoldInInput[];
           /* The account's earlier identities, for one's own fold-in signed with the keys the old entry names. */
-          history?: IdentityEnvelope[];
+          history?: AnyIdentityEnvelope[];
           /*
            * Members whose served keys no signed chain reaches, whom a manager let
            * back in with Continue (docs/optional-verification.md 3.3, 3.6, 6.9):
@@ -575,7 +581,7 @@ export type GroupRequests = {
         userId: string;
         name: string;
         areaName?: string;
-        identities: { identity: IdentityEnvelope; history: IdentityEnvelope[] };
+        identities: { identity: AnyIdentityEnvelope; history: AnyIdentityEnvelope[] };
     };
     groupWords: { groupId: string; firstKeys: GroupPublicKey };
     /*
@@ -2429,27 +2435,18 @@ export function createGroupSession(host: GroupHost) {
                 'Your entry on the family’s member list is not your current keys. Fold in your new keys first.',
             );
         for (const envelope of history ?? []) {
-            if (envelope.version !== 2) continue;
-            const served = publicIdentity(envelope);
+            if (envelope.version === 1) continue;
+            const served = publicIdentityOf(envelope);
             if (!(await entryNames(before, served))) continue;
             const { userId, root } = host.unlocked();
-            let signingKey: Uint8Array | null = null;
-            let mlDsa: { secretKey: Uint8Array } | null = null;
-            try {
-                // Each opens under this account's root and derives the public key the envelope names.
-                signingKey = await openIdentitySigningKey(root, userId, envelope);
-                mlDsa = await openIdentityMlDsaKey(root, userId, envelope);
-            } catch (error) {
-                signingKey?.fill(0);
-                throw error;
-            } finally {
-                root.fill(0);
-            }
-            if (!mlDsa) {
-                signingKey.fill(0);
-                continue;
-            }
-            const keys = { signingKey, mlDsaSecretKey: mlDsa.secretKey };
+            // Each opens under this account's root and derives the public key the envelope names.
+            const own = await openOwnIdentityKeys(root, userId, envelope).finally(() =>
+                root.fill(0),
+            );
+            own.encryptionPrivateKey.fill(0);
+            own.kemSecretKey?.fill(0);
+            // Never missing from version 2 on.
+            const keys = { signingKey: own.signingKey, mlDsaSecretKey: own.mlDsaSecretKey! };
             return {
                 keys,
                 mlDsaPublicKey: served.mlDsaPublicKey,
@@ -2788,8 +2785,8 @@ export function createGroupSession(host: GroupHost) {
             // The account's identities as just fetched, each proven to open under this account.
             const fresh: ServedKeys[] = [];
             for (const envelope of [...input.identities.history, input.identities.identity]) {
-                await verifyOwnIdentity(root, userId, envelope);
-                if (envelope.version === 2) fresh.push(publicIdentity(envelope));
+                await proveOwnIdentity(root, userId, envelope);
+                if (envelope.version !== 1) fresh.push(publicIdentityOf(envelope));
             }
             const seed = newGroupSeed();
             secrets.seed = seed;

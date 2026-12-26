@@ -9,6 +9,13 @@ import {
     openIdentitySigningKey,
     type IdentityEnvelope,
 } from '../account/identity';
+import {
+    openOwnIdentityKeys,
+    replaceIdentityV3,
+    upgradeToV3,
+    verifyIdentityKeysV3,
+    publicIdentityV3,
+} from '../account/identity-v3';
 import { rewrapAccountKeys } from './security';
 import {
     createWorkspaceGrant,
@@ -61,7 +68,7 @@ describe('master-key rotation', () => {
         });
 
         // Every identity, current and earlier, in order, at its own version with its own keys.
-        const all = [rewrapped.identity, ...rewrapped.identityHistory];
+        const all = [rewrapped.identity, ...rewrapped.identityHistory] as IdentityEnvelope[];
         const before = [third.identity, ...history];
         expect(all.map((identity) => identity.keyVersion)).toEqual([3, 1, 2]);
         for (const [index, identity] of all.entries()) {
@@ -90,6 +97,37 @@ describe('master-key rotation', () => {
         expect(await openWorkspaceKey(next, USER, rewrapped.workspaces[0]!)).toEqual(
             await openWorkspaceKey(root, USER, grant),
         );
+    });
+
+    test('carries version 3 keys over beside the version 2 ones they came from', async () => {
+        const root = crypto.getRandomValues(new Uint8Array(32));
+        const next = crypto.getRandomValues(new Uint8Array(32));
+        const first = await createIdentity(root, USER);
+        if (first.version !== 2) throw new Error('A version 2 identity.');
+        const { identity: upgraded } = await upgradeToV3(root, USER, first);
+        const { identity: current } = await replaceIdentityV3(root, USER, upgraded);
+        const before = [first, upgraded, current];
+        const rewrapped = await rewrapAccountKeys(root, next, USER, 2, {
+            identity: current,
+            identityHistory: [first, upgraded],
+            settingsKey: null,
+            workspaces: [],
+        });
+        const all = [...rewrapped.identityHistory, rewrapped.identity];
+        expect(all.map(({ version, keyVersion }) => [version, keyVersion])).toEqual([
+            [2, 1],
+            [3, 2],
+            [3, 3],
+        ]);
+        for (const [index, identity] of all.entries()) {
+            // The same private keys, under the new root only.
+            expect(await openOwnIdentityKeys(next, USER, identity)).toEqual(
+                await openOwnIdentityKeys(root, USER, before[index]!),
+            );
+            await expect(openOwnIdentityKeys(root, USER, identity)).rejects.toThrow();
+        }
+        if (rewrapped.identity.version !== 3) throw new Error('A version 3 identity.');
+        expect(await verifyIdentityKeysV3(USER, publicIdentityV3(rewrapped.identity))).toBe(true);
     });
 
     test('an account without a settings key or history rotates without them', async () => {

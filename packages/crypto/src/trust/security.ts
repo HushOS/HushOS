@@ -9,7 +9,7 @@ import {
     OPAQUE_IDENTIFIERS,
     type AccountKeyEnvelope,
 } from '../protocol';
-import { rewrapIdentity, type IdentityEnvelope } from '../account/identity';
+import { rewrapOwnIdentity, type AnyIdentityEnvelope } from '../account/identity-v3';
 import { rewrapSettingsKey, type SettingsKeyEnvelope } from './contacts';
 import { createRecovery, type RecoveryEnvelope } from '../account/recovery';
 import {
@@ -36,9 +36,9 @@ export type SecurityChallenge = {
     registrationResponse: string;
     envelope: AccountKeyEnvelope;
     recovery: RecoveryEnvelope;
-    identity: IdentityEnvelope;
+    identity: AnyIdentityEnvelope;
     /* The account's earlier identities (GET /api/auth/identity/history), oldest first. */
-    identityHistory?: IdentityEnvelope[];
+    identityHistory?: AnyIdentityEnvelope[];
     /* The settings key as GET /api/auth/settings serves it; null before the account has one. */
     settingsKey?: SettingsKeyEnvelope | null;
     workspaces: SecurityWorkspaceGrant[];
@@ -48,9 +48,9 @@ export type SecurityUpdate = {
     registrationRecord: string;
     envelope: AccountKeyEnvelope;
     recovery?: RecoveryEnvelope;
-    identity?: IdentityEnvelope;
+    identity?: AnyIdentityEnvelope;
     /* Master-key rotation: every earlier identity rewrapped under the new root, in the same order. */
-    identityHistory?: IdentityEnvelope[];
+    identityHistory?: AnyIdentityEnvelope[];
     /* Master-key rotation: the same settings key under the new root, when there is one. */
     settingsKey?: SettingsKeyEnvelope;
     workspaces?: WorkspaceKeyEnvelope[];
@@ -74,10 +74,10 @@ export async function rewrapAccountKeys(
     keys: Pick<SecurityChallenge, 'identity' | 'identityHistory' | 'settingsKey' | 'workspaces'>,
 ) {
     return {
-        identity: await rewrapIdentity(root, nextRoot, userId, keys.identity),
+        identity: await rewrapOwnIdentity(root, nextRoot, userId, keys.identity),
         identityHistory: await Promise.all(
             (keys.identityHistory ?? []).map((earlier) =>
-                rewrapIdentity(root, nextRoot, userId, earlier),
+                rewrapOwnIdentity(root, nextRoot, userId, earlier),
             ),
         ),
         settingsKey: keys.settingsKey
