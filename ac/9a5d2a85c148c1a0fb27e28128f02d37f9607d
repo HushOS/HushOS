@@ -1,0 +1,47 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/Drafts.kt
+  s_4677cab5ae2f49::t_a7087b052b190c 7,11-16,24-25,27,60-74,81-82,85,124-129,134-189,192-232,266-267,376-386
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageEditing.kt
+  s_4677cab5ae2f49::t_b0a0961b74479b 254-264,285,288-291
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/ImageMarking.kt
+  s_4677cab5ae2f49::t_da814a01448792 138-142
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_876a1860222978 325
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_ae64508dad43f9 752-753,1921,1951,5358,5367,5373
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_4677cab5ae2f49::t_92d5974353f2a3 84,94-95,100-102,147,223,227-237,382-395,399-402,413,416-421,441,458-463,467,471-474,601-650,715-716,799,844,878,880,938
+apps/android/app/src/test/kotlin/com/hushos/app/data/editor/DraftsTest.kt
+  s_4677cab5ae2f49::t_b14618b162f497 234-312
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/SharedTextEditTest.kt
+  s_4677cab5ae2f49::t_9bd9d20d3130a8 193-246
+apps/ios/App/Viewers/ImageEditorView.swift
+  s_4677cab5ae2f49::t_413ae69c0ab301 123-130,166-167,176-179,188,282-284,550-569,596,603-628,795,814-815,871,904,930-931,941-963,995,1115
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_e03e996ecf83a4 500,512,515-517
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/Drafts.swift
+  s_4677cab5ae2f49::t_f9138d20eca20a 68,77,143-149,151,154,156-159
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageEditing.swift
+  s_4677cab5ae2f49::t_7a2c9504aece97 598-600,606-617,672
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/ImageMarking.swift
+  s_4677cab5ae2f49::t_fbf65b6df2cde0 106-114
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/PictureDrafts.swift
+  s_4677cab5ae2f49::t_54c85e28c27ef1 1-175
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/PictureDraftsTests.swift
+  s_4677cab5ae2f49::t_10b8f4005c6c02 1-93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ac9a5d2a85c148c1a0fb27e28128f02d37f9607d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
