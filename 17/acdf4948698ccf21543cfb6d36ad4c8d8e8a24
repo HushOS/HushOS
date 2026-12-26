@@ -1,0 +1,77 @@
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_b1001654e89980 453-456
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_f220470de841bf 355-358,360-370,610,626-627
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_18e92c4f45ee45 10,23,1047,1049-1052,1056-1083,1117-1126
+apps/android/app/src/main/kotlin/com/hushos/app/data/trust/Integrity.kt
+  s_4677cab5ae2f49::t_561e0e0ef22cf5 5,25,44-51,326-327,467-483
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Versions.kt
+  s_4677cab5ae2f49::t_e9ea67417d25df 6,10,16,56,84,86,93-209,243
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_8d5a4f1d3f955d 294-303
+apps/android/app/src/main/kotlin/com/hushos/app/ui/Screens.kt
+  s_4677cab5ae2f49::t_3b06d3c0ab3801 144-145,149-150
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_a38c8282042df7 3-6,155,346-347,4962-4963,6255-6303,7196,7200-7208,7212,7224,7228,7234,7242,7269
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_6f990a339f8bd5 688,690-692,703-707,709-711,722,725,737,785,795
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/Leaving.kt
+  s_4677cab5ae2f49::t_7fb43b35608de8 28-32
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_237878af094fdc 8,1786-1796,2325,2496-2497,2523,2548
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/Unverified.kt
+  s_4677cab5ae2f49::t_78d4deaf9c0699 46,48-108,110-115,118,120-121,128,141,143,153,156,167,170
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/MarkdownViewer.kt
+  s_4677cab5ae2f49::t_98685421042bb7 72-73,87-89,103,127,135
+apps/android/app/src/test/kotlin/com/hushos/app/data/PastShelf.kt
+  s_4677cab5ae2f49::t_f3da5ad1226f6d 27-29,120,128
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyPastKeysTest.kt
+  s_4677cab5ae2f49::t_81f1174917f519 25,28-30,34-36,289-318
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/PastKeysTest.kt
+  s_4677cab5ae2f49::t_96282ae465bbe8 11,14,21-23,40-42,427-650,662,738-748
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_3c565e1c681487 2317,2324-2356
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyWorkScheduleTest.kt
+  s_4677cab5ae2f49::t_f3cad7f20fa7d8 69-79
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_69f24a70ee0b91 919-921
+apps/ios/App/Drive/ActionSheets.swift
+  s_4677cab5ae2f49::t_e43b78b30b2ada 384-385,390,393-396,405-406,409-416,418-423,430,438,452,462,499-501,503-517,520-522,526-529,534,536,540-541,561,587-618,620-621,623-627,629,631,637-638
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_454dcf4b10c5b2 1506-1515,1794-1813,1815,2482-2487,3980,3994-4015,4022-4025,4058
+apps/ios/App/Sharing/Unverified.swift
+  s_4677cab5ae2f49::t_584ceb5add1699 84-85,103-104,106-107
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_49e2c15b15ad60 19-20,23-24,87,92,94,194,270
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveModels.swift
+  s_4677cab5ae2f49::t_42811e09d6c1a7 253-258,285-290,293-294
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_389321f654a9f0 1521-1522,1534-1537,1638-1643,1645-1646,1648,1651-1652
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Integrity.swift
+  s_4677cab5ae2f49::t_0aa48402bcbe8b 310-312,341-344,346-355,436
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Versions.swift
+  s_4677cab5ae2f49::t_8cd53ffe941d07 45,52-125,151,165-166,207-209,248-251,256,259,262,265-341,400
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyPastKeysTests.swift
+  s_4677cab5ae2f49::t_89c29cddefe672 325-365
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/PastKeysTests.swift
+  s_4677cab5ae2f49::t_3e7389fafd6039 290-291,300-502,576-585
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/PastShelf.swift
+  s_4677cab5ae2f49::t_b6a6c7ca3fd922 33-34,36-38,154-155,159-160,170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "17acdf4948698ccf21543cfb6d36ad4c8d8e8a24",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
