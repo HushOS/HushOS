@@ -29,6 +29,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         // The drive's location is another account's (before the app replaces it): copies not of the account signed in go.
         refusedForeign: { owner in TemporaryCopies.claim(owner) },
         over: { $0.close() },
+        allowed: { try AppLock.shared.requireFilesAllowed() },
         make: { Vault(api: DriveAPI(session: $0), session: $0) }
     )
 
@@ -54,7 +55,10 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 TemporaryCopies.claim(owner)
                 FamilyFilesDomains.shared.dropForeign(groupId, current: owner)
             },
-            over: { Vault.letGo(ofShared: $0.vault, signedIn: SharedKeychain.sessionInUse) },
+            // With App lock on it goes though the session stands.
+            over: { Vault.letGo(ofShared: $0.vault, signedIn: AppLock.shared.isOn ? nil : SharedKeychain.sessionInUse) },
+            allowed: { try AppLock.shared.requireFilesAllowed() },
+            ended: { $0.vault.isOver },
             make: { session in
                 let vault = Vault.shared(for: session)
                 guard let sync = FamilySync.shared(for: vault) else { return nil }
@@ -192,7 +196,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         if family != nil {
             Task {
                 do {
-                    completionHandler(try await familyItem(identifier, source: try requireFamily(), name: familyName), nil)
+                    let item = try await familyItem(identifier, source: try requireFamily(), name: familyName)
+                    try AppLock.shared.requireFilesAllowed()
+                    completionHandler(item, nil)
                 } catch {
                     completionHandler(nil, FamilyErrors.translate(error, domain: self.domain.identifier))
                 }
@@ -214,6 +220,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 } else {
                     opened = try await vault.resolve(identifier.rawValue)
                 }
+                try AppLock.shared.requireFilesAllowed()
                 completionHandler(FileProviderItem(opened, rootId: rootId), nil)
             } catch {
                 completionHandler(nil, Self.translate(await Self.said(error, of: identifier, asked)))
@@ -231,6 +238,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             let task = Task {
                 do {
                     let (file, item) = try await familyContents(itemIdentifier, source: try requireFamily(), progress: progress)
+                    try Self.stillAllowed(file)
                     completionHandler(file, item, nil)
                 } catch {
                     completionHandler(nil, nil, FamilyErrors.translate(error, domain: self.domain.identifier))
@@ -265,6 +273,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     progress.completedUnitCount = Int64(fraction * 100)
                 }
                 let opened = try await vault.resolve(itemIdentifier.rawValue)
+                try Self.stillAllowed(file)
                 completionHandler(file, FileProviderItem(opened, rootId: rootId), nil)
             } catch {
                 completionHandler(nil, nil, Self.translate(await Self.said(error, of: itemIdentifier, asked)))
@@ -272,6 +281,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         }
         progress.cancellationHandler = { task.cancel() }
         return progress
+    }
+
+    /* App lock turned on while it was downloaded: the copy goes, and isn't handed over. */
+    private static func stillAllowed(_ file: URL) throws {
+        do { try AppLock.shared.requireFilesAllowed() } catch { try? FileManager.default.removeItem(at: file); throw error }
     }
 
     private func parentNodeId(_ identifier: NSFileProviderItemIdentifier, vault: Vault) async throws -> String {
@@ -353,7 +367,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             return NSFileProviderError(.insufficientQuota)
         #endif
         default:
-            return translate(error)
+            return AppLock.changeRefused(translate(error))
         }
     }
 
@@ -584,7 +598,9 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     for identifier in itemIdentifiers {
                         do {
                             guard let ref = FamilyFileIds.ref(identifier.rawValue) else { throw FamilyFilesError.notInFamily }
-                            perThumbnailCompletionHandler(identifier, try await source.thumbnail(ref), nil)
+                            let data = try await source.thumbnail(ref)
+                            try AppLock.shared.requireFilesAllowed()
+                            perThumbnailCompletionHandler(identifier, data, nil)
                         } catch {
                             perThumbnailCompletionHandler(identifier, nil, FamilyErrors.translate(error, domain: self.domain.identifier))
                         }
@@ -603,6 +619,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 for identifier in itemIdentifiers {
                     do {
                         let data = try await vault.thumbnail(identifier.rawValue)
+                        try AppLock.shared.requireFilesAllowed()
                         perThumbnailCompletionHandler(identifier, data, nil)
                     } catch {
                         // Never that the item is gone: whether it is takes several questions, and its listing and its own request ask them.

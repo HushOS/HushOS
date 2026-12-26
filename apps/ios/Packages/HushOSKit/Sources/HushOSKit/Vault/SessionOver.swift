@@ -6,8 +6,10 @@ import Foundation
  * said of it on screen, since whoever asked went with the session.
  */
 public struct SessionOver: WordedError, Equatable {
-    public init() {}
-    public var errorDescription: String? { "Sign in to HushOS to see your files." }
+    /* The app was locked (AppLock), and the session stands: the unlock opens a new vault of it. */
+    public let locked: Bool
+    public init(locked: Bool = false) { self.locked = locked }
+    public var errorDescription: String? { locked ? "Unlock HushOS first." : "Sign in to HushOS to see your files." }
 }
 
 /*
@@ -17,33 +19,55 @@ public struct SessionOver: WordedError, Equatable {
  */
 final class SessionCalls: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let lock = NSLock()
-    private var ended = false
+    private enum Ending { case not, locked, over }
+    private var ending = Ending.not
     private let running = NSHashTable<URLSessionTask>.weakObjects()
+    /* Those a lock leaves be. */
+    private let outlasting = NSHashTable<URLSessionTask>.weakObjects()
 
-    var over: Bool { lock.withLock { ended } }
+    /*
+     * Set around what goes on over a lock of the app: a file being sealed then is sealed to its end, which needs nothing the lock
+     * took. The end of the session ends it as everything.
+     */
+    @TaskLocal static var outlasts = false
 
-    func standing() throws { if over { throw SessionOver() } }
+    var over: Bool { isOver(outlasts: Self.outlasts) }
 
-    func begun(_ task: URLSessionTask) {
+    func isOver(outlasts: Bool) -> Bool { lock.withLock { ended(outlasts) } }
+    private func ended(_ outlasts: Bool) -> Bool { ending == .over || ending == .locked && !outlasts }
+
+    func standing() throws { if over { throw said } }
+    var said: SessionOver { lock.withLock { SessionOver(locked: ending == .locked) } }
+
+    func begun(_ task: URLSessionTask, outlasts: Bool = SessionCalls.outlasts) {
         let late = lock.withLock { () -> Bool in
-            if !ended { running.add(task) }
-            return ended
+            guard !ended(outlasts) else { return true }
+            (outlasts ? outlasting : running).add(task)
+            return false
         }
         if late { task.cancel() }
     }
 
     /* False when it had ended already. */
-    func end() -> Bool {
+    func end(locked: Bool = false) -> Bool {
         let cut = lock.withLock { () -> [URLSessionTask]? in
-            guard !ended else { return nil }
-            ended = true
-            return running.allObjects
+            guard ending == .not || ending == .locked && !locked else { return nil }
+            ending = locked ? .locked : .over
+            return running.allObjects + (locked ? [] : outlasting.allObjects)
         }
         cut?.forEach { $0.cancel() }
         return cut != nil
     }
 
-    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) { begun(task) }
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) { begun(task, outlasts: false) }
+
+    /* Hears of a request's task where nothing of the task asking for it is known. */
+    var watching: any URLSessionTaskDelegate { Self.outlasts ? Outlasting(calls: self) : self }
+    private final class Outlasting: NSObject, URLSessionTaskDelegate {
+        private let calls: SessionCalls
+        init(calls: SessionCalls) { self.calls = calls }
+        func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) { calls.begun(task, outlasts: true) }
+    }
 }
 
 extension Data {
@@ -57,22 +81,24 @@ extension Data {
 extension Vault {
     /* Whether its session ended here. Read without waiting for the vault's turn. */
     public nonisolated var isOver: Bool { api.calls.over }
+    nonisolated var isLocked: Bool { isOver && api.calls.said.locked }
 
     func standing() throws { try api.calls.standing() }
 
     /* The error for a key that isn't held: whoever asks after the end is told so, never as if the server had answered. */
-    func notOpened(_ what: String = "Node not opened") -> any Error { isOver ? SessionOver() : DriveAPIError.server(500, what) }
+    func notOpened(_ what: String = "Node not opened") -> any Error { isOver ? api.calls.said : DriveAPIError.server(500, what) }
 
     /* The error for a row that isn't among those opened: once the session is over none is, which says nothing of the item. */
-    func notThere(_ words: String) -> any Error { isOver ? SessionOver() : DriveAPIError.notFound(words) }
+    func notThere(_ words: String) -> any Error { isOver ? api.calls.said : DriveAPIError.notFound(words) }
 
     /*
      * The session ended (a sign-out, a session the server ended, another vault in its place), whoever still holds this object:
      * every call is refused from here on, what is under way is cut off, and keys and names leave memory as soon as the vault's
      * turn comes. What waits on the disk (uploads, edits, kept files) isn't touched; the next session goes on with it.
+     * `locked`: the app was, so what `SessionCalls.outlasts` says goes on, and the session stands.
      */
-    public nonisolated func close() {
-        guard api.calls.end() else { return }
+    public nonisolated func close(locked: Bool = false) {
+        guard api.calls.end(locked: locked) else { return }
         areaLedger.clear()
         Task { await self.letGo() }
     }

@@ -535,6 +535,8 @@ final class FakeDrive: @unchecked Sendable {
      * A test's own answer before any route (a fault, or a route this fake doesn't serve), and its look after one: a throw
      * there drops the answer (the server acted, the reply lost). Both run outside the fake's lock; `locked` takes it.
      */
+    /* A new upload's answer brings no address: the parts' are asked for once it is sealed. */
+    var withholdsAddresses = false
     var intercept: ((_ method: String, _ parts: [String], _ body: [String: Any]) throws -> (Int, Any)?)?
     var afterAnswer: ((_ method: String, _ parts: [String]) throws -> Void)?
     /* Each request as it came, its query included, before any answer. */
@@ -929,7 +931,7 @@ final class FakeDrive: @unchecked Sendable {
             let uploadId = UUID().uuidString.lowercased()
             uploads[uploadId] = sent
             let count = (sent["chunkCount"] as? Int) ?? 1
-            let urls = (1 ... max(count, 1)).map { ["partNumber": $0, "length": 0, "url": "https://drive.test/store/\(uploadId)/\($0)"] as [String: Any] }
+            let urls = (withholdsAddresses ? [] : Array(1 ... max(count, 1))).map { ["partNumber": $0, "length": 0, "url": "https://drive.test/store/\(uploadId)/\($0)"] as [String: Any] }
             return (200, ["upload": ["id": uploadId, "nodeId": nodeId, "versionId": versionId, "status": "pending", "chunkCount": count],
                           "parts": urls, "urlExpiresAt": "2099-01-01T00:00:00Z"])
         case ("POST", let rest) where rest.count == 3 && rest[0] == "uploads" && rest[2] == "abort":

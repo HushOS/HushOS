@@ -376,13 +376,16 @@ public enum Auth {
         let session = SharedKeychain.Session(origin: origin, token: token, userId: user.id)
         do {
             try await land(AccountOwner(userId: user.id, origin: origin), by: by) {
-                // A remembered device for this user and credential is kept (read after the claim, which removes another account's).
-                let existing = try? SharedKeychain.device?.open()
-                if existing?.bundle.userId.lowercased() != user.id.lowercased() || existing?.bundle.credentialVersion != envelope.credentialVersion {
-                    try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory))
+                // A remembered device is kept (read after the claim, which removes another account's) only when it opens to this very
+                // account key: one that doesn't would outlive every sign-in. Behind the app lock it can't be asked, and this sign-in,
+                // made in the check's place, turns the lock off.
+                let existing = try? AppLock.shared.device()
+                let stands = existing.map { deviceStillOpens(deviceKey: $0.deviceKey, bundle: $0.bundle, userId: user.id, keyVersion: envelope.keyVersion,
+                                                             credentialVersion: envelope.credentialVersion, accountKey: accountKey) } == true
+                try AppLock.shared.signIn(stands ? nil : memory, person: { if case .person = by { true } else { false } }()) {
+                    try SharedKeychain.write(SharedKeychain.configAccount, SharedKeychain.Config(origin: origin))
+                    try SharedKeychain.write(SharedKeychain.sessionAccount, session)
                 }
-                try SharedKeychain.write(SharedKeychain.configAccount, SharedKeychain.Config(origin: origin))
-                try SharedKeychain.write(SharedKeychain.sessionAccount, session)
             }
         } catch {
             if (error is SignedOutMeanwhile || error is SessionBusy), mayEnd(attached: device?["attached"] as? Bool, stored: SharedKeychain.sessionLookup) {

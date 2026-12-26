@@ -49,9 +49,23 @@ import Testing
         try onPhone { phone in
             let (entries, words) = try early(phone)
             #expect(opens() == words)
+            #expect(Set(try #require(Offline.readableKept()).map(\.name)) == Set(words.keys), "with these there is no app lock")
             var steps: [String] = []
             #expect(try start(phone, phone.store { steps.append($0) }).isEmpty)
             #expect(opens() == words)
+            #expect(Offline.readableKept()?.isEmpty == true)
+            // Their names, in a list an earlier HushOS wrote: no lock over it either.
+            try JSONEncoder().encode(entries).write(to: Offline.clearFiles[0])
+            #expect(Offline.readableKept() == nil)
+            Offline.dropClearLists()
+            // Something no entry names, which can't be deleted: there is no lock while it is there.
+            let left = Offline.root().appendingPathComponent("somebody"), files = FileManager.default
+            try files.createDirectory(at: left, withIntermediateDirectories: true)
+            try Data("left".utf8).write(to: left.appendingPathComponent("left.txt"))
+            try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: left.path)
+            #expect(Offline.readableKept() == nil)
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: left.path)
+            #expect(Offline.readableKept()?.isEmpty == true)
             #expect(!phone.has(Offline.root()) && Offline.clearFiles.allSatisfy { !phone.has($0) })
             let now = Offline.entries()
             #expect(now.allSatisfy { $0.sealed == true && $0.byDrive == nil })

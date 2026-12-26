@@ -278,6 +278,14 @@ public enum TemporaryCopies {
         }
     }
 
+    /*
+     * The app was locked: every readable copy a file was opened from goes. What a camera, a picker or a run of the tools has on its way
+     * stays: that is theirs to end.
+     */
+    static func dropCached(in temporary: URL = AppGroup.temporary) {
+        for name in cachedFolders { try? FileManager.default.removeItem(at: temporary.appendingPathComponent(name, isDirectory: true)) }
+    }
+
     public static func sweep(in temporary: URL = AppGroup.temporary, launched: Bool = false, now: Date = Date()) {
         let files = FileManager.default
         func contents(_ url: URL) -> [URL] {
