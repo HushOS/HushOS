@@ -74,6 +74,7 @@ const SERVES = new Set([
     'PUT /auth/two-step/methods/:id',
     'DELETE /auth/two-step/methods/:id',
     'POST /auth/two-step/backup-codes',
+    'POST /auth/two-step/check',
     'POST /auth/two-step/device',
     'POST /auth/two-step/device/:id/confirm',
     'POST /auth/approvals',

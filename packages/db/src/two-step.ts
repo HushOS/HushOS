@@ -980,6 +980,38 @@ export async function replaceBackupCodes(
 }
 
 /*
+ * The step passed for its own sake: the answer is spent as by any change, and nothing else is
+ * written. An account without the step has nothing to pass (`spent` is false). Refused where the
+ * session is no longer of the account's credential, and, with nothing spent, where the answer is
+ * the account's last backup code: it proves a sign-in that couldn't be made again.
+ */
+export async function passSessionStep(input: {
+    userId: string;
+    credentialVersion: number;
+    sessionTokenHash: Buffer;
+    proof?: StepProof;
+}): Promise<{ status: 'ok'; spent: boolean } | { status: 'gone' | 'last-code' } | TwoStepRefusal> {
+    class LastCode extends Error {}
+    try {
+        return await gated<{ status: 'ok'; spent: boolean } | { status: 'gone' }>(async (tx) => {
+            if (!(await lockAccount(tx, input.userId)) || !(await sessionIsCurrent(tx, input)))
+                return { status: 'gone' };
+            const passed = await passStepIfOn(tx, {
+                userId: input.userId,
+                purpose: 'two-step',
+                sessionTokenHash: input.sessionTokenHash,
+                proof: input.proof,
+            });
+            if (passed?.backupCodesLeft === 0) throw new LastCode();
+            return { status: 'ok', spent: passed !== null };
+        });
+    } catch (error) {
+        if (error instanceof LastCode) return { status: 'last-code' };
+        throw error;
+    }
+}
+
+/*
  * What a typed backup code is checked against: the account's salt, and its unused codes with
  * the key each was hashed under. Null for an account that has no state yet: its salt is made
  * the first time it is needed.

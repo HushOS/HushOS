@@ -593,6 +593,15 @@ export const authApi = new Elysia()
             return auth.makeBackupCodes(sessionToken, body);
         },
     )
+    // The password and the step, for nothing but the answer: a phone asks before App lock is turned on.
+    .post(
+        '/auth/two-step/check',
+        { body: twoStepChangeSchema, response: { 200: successResponse } },
+        ({ request, sessionToken, body }) => {
+            guardAuthMutation(request);
+            return auth.proveSignIn(sessionToken, body);
+        },
+    )
     // Approve on another device (docs/two-step-design.md 12). Turning it on: the password
     // again (and the step, once it is on), then one real approval from another device.
     .post(

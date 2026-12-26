@@ -1607,6 +1607,38 @@ export async function makeBackupCodes(sessionToken: string | null, input: TwoSte
     return { codes: fresh.codes };
 }
 
+/*
+ * Whether the person could sign in again: the password and, for an account that has it on, the
+ * step. Nothing of the account changes. Asked before a phone's app lock is turned on, since a
+ * sign-in is the only way back once the phone's passcode is turned off.
+ */
+export async function proveSignIn(sessionToken: string | null, input: TwoStepChange) {
+    const { user, token } = await requireChange(sessionToken, input);
+    const checked = await checkChangeStep({
+        userId: user.id,
+        sessionToken: token,
+        purpose: 'two-step',
+        step: input.twoStep,
+    });
+    const passed = await beforeSpending(checked, () =>
+        twoStepRepository.passSessionStep({
+            userId: user.id,
+            credentialVersion: user.credentialVersion,
+            sessionTokenHash: hash(token),
+            proof: checked?.proof,
+        }),
+    );
+    await settleChangeStep(checked, passed, passed.status === 'ok' && passed.spent);
+    if (passed.status === 'last-code') {
+        // Unspent, so the slot goes back: another method may answer this token.
+        if (checked)
+            await quietly('last-code', () => twoStepRepository.returnStepAnswer(checked.attempt));
+        throw new AuthError('That’s your last backup code. Make new ones first.', 409);
+    }
+    if (passed.status !== 'ok') throw new AuthError('Sign in to change two-step sign-in.', 401);
+    return { success: true };
+}
+
 /* Recent security activity: the last 90 days, newest first, for every session of the account. */
 export async function listSecurityEvents(sessionToken: string | null) {
     const { user } = await requireSession(sessionToken, 'Sign in to see your security activity.');

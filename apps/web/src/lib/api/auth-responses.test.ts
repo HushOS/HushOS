@@ -951,20 +951,22 @@ const cases: Record<string, Case> = {
         stray: (v) => v.workspaces[1] ?? v.workspaces[0],
         required: ['everything to re-wrap', (v) => delete v.identityHistory],
     },
-    'POST /auth/security/finish, /auth/delete/finish, /auth/recovery-key/confirm, /auth/logout': {
-        schema: successResponse,
-        samples: {
-            // The replacement session's token goes out as the cookie, never in the reply.
-            'security change': { success: true } satisfies Omit<
-                Reply<typeof auth.finishSecurityChange>,
-                'sessionToken'
-            >,
-            deletion: { success: true } satisfies Reply<typeof auth.finishAccountDeletion>,
-            confirmed: { success: true } satisfies Reply<typeof auth.confirmRecoveryBackup>,
+    'POST /auth/security/finish, /auth/delete/finish, /auth/recovery-key/confirm, /auth/two-step/check, /auth/logout':
+        {
+            schema: successResponse,
+            samples: {
+                // The replacement session's token goes out as the cookie, never in the reply.
+                'security change': { success: true } satisfies Omit<
+                    Reply<typeof auth.finishSecurityChange>,
+                    'sessionToken'
+                >,
+                deletion: { success: true } satisfies Reply<typeof auth.finishAccountDeletion>,
+                'a sign-in proved': { success: true } satisfies Reply<typeof auth.proveSignIn>,
+                confirmed: { success: true } satisfies Reply<typeof auth.confirmRecoveryBackup>,
+            },
+            stray: (v) => v,
+            required: ['confirmed', (v) => delete v.success],
         },
-        stray: (v) => v,
-        required: ['confirmed', (v) => delete v.success],
-    },
 
     /* --------------------------------------------------------------------- */
     /* Setup, profile, identity, contacts, settings, devices */
@@ -1320,6 +1322,7 @@ const expectedSchemas: Record<string, { 200: AnySchema }> = {
     'POST /api/auth/two-step/totp/:id/confirm': { 200: totpConfirmedResponse },
     'DELETE /api/auth/two-step/methods/:id': { 200: methodRemovedResponse },
     'POST /api/auth/two-step/backup-codes': { 200: backupCodesResponse },
+    'POST /api/auth/two-step/check': { 200: successResponse },
     'POST /api/auth/two-step/keys/options': { 200: keyOptionsResponse },
     'POST /api/auth/two-step/keys': { 200: keyAddedResponse },
     'PUT /api/auth/two-step/methods/:id': { 200: methodResponse },

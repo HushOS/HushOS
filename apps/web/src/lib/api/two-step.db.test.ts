@@ -822,6 +822,64 @@ describe('changes that need the step', () => {
         );
     }, 120_000);
 
+    test('proving a sign-in asks for the password and the step, uses the answer up, and changes nothing', async () => {
+        const { cookie, codes } = await stepped();
+        const prove = async (twoStep?: unknown, cookies = cookie) => {
+            const { proof } = await edge.passwordProof('/two-step/reauth', {}, { cookie: cookies });
+            return edge.call(
+                'POST',
+                '/two-step/check',
+                { ...proof, ...(twoStep ? { twoStep } : {}) },
+                { cookie: cookies },
+            );
+        };
+        const code = (token: string) => ({ token, proof: { kind: 'backup', code: codes[0]! } });
+        expect(await prove()).toMatchObject({ status: 403, body: { code: 'two-step' } });
+        const step = await challenge(cookie, 'password');
+        expect((await prove(code(step.token))).status, 'a token for something else').not.toBe(200);
+        const mine = await challenge(cookie, 'two-step');
+        expect(await prove(code(mine.token))).toMatchObject({
+            status: 200,
+            body: { success: true },
+        });
+        const again = await challenge(cookie, 'two-step');
+        expect(await prove(code(again.token)), 'a code is good once').toMatchObject({
+            status: 403,
+            body: { code: 'step-wrong' },
+        });
+        expect((await edge.call('GET', '/two-step', undefined, { cookie })).body).toMatchObject({
+            on: true,
+            backupCodesLeft: 9,
+        });
+        // The last one stays: spent, it would prove a sign-in that can't be made again.
+        for (const one of codes.slice(1, -1)) {
+            await edge.db.delete(edge.schema.authRateLimits);
+            const next = await challenge(cookie, 'two-step');
+            const answer = { token: next.token, proof: { kind: 'backup', code: one } };
+            expect((await prove(answer)).status).toBe(200);
+        }
+        await edge.db.delete(edge.schema.authRateLimits);
+        const last = await challenge(cookie, 'two-step');
+        const answer = { token: last.token, proof: { kind: 'backup', code: codes.at(-1)! } };
+        for (let press = 0; press < 6; press += 1)
+            expect((await prove(answer)).status, 'the last backup code').toBe(409);
+        expect((await edge.call('GET', '/two-step', undefined, { cookie })).body).toMatchObject({
+            backupCodesLeft: 1,
+        });
+
+        // Without the step, the password alone; and never without that.
+        const plain = await signedIn();
+        expect(await prove(undefined, plain.cookie)).toMatchObject({ status: 200 });
+        expect(
+            await edge.call(
+                'POST',
+                '/two-step/check',
+                { attemptToken: mine.token, finishLoginRequest: 'AAAA' },
+                { cookie: plain.cookie },
+            ),
+        ).toMatchObject({ status: 403 });
+    }, 120_000);
+
     test('replacing the app answers that it was replaced, with no codes: the new app signs in and the old one no longer does', async () => {
         const { who, cookie, secret, codes } = await stepped();
         const step = await challenge(cookie, 'two-step');
