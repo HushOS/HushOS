@@ -127,6 +127,16 @@ final class BackgroundTransfers {
             }
         }
         /* Whether only another pass moves it on: a sending one's pieces go by themselves, but not one waiting for a new address. */
+        /* Whether a pass takes it on while the app is locked (LockedTransfers). */
+        var goesOnLocked: Bool {
+            let step: LockedTransfers.Step
+            switch state {
+            case .sending: step = .send
+            case .finishing: step = .finish
+            default: return false
+            }
+            return LockedTransfers.goesOn(step, upload: kind == .upload, family: family != nil, replacing: replacingId != nil, expired: !expired.isEmpty)
+        }
         var waitsForPass: Bool { state == .waiting || state == .finishing || (state == .sending && !expired.isEmpty) }
     }
 
@@ -483,6 +493,9 @@ final class BackgroundTransfers {
 
     // MARK: - The work the app does between the session's transfers
 
+    /* What the server refused to finish while the app was locked: left as it is until the unlock. */
+    private var refusedLocked: Set<UUID> = []
+
     /*
      * Seals or plans what waits, hands ready pieces to the session, and finishes
      * what has landed. Safe to call any time; one pass runs at a time.
@@ -500,8 +513,13 @@ final class BackgroundTransfers {
         guard let vault = currentVault() else { return }
         adoptHandoffs()
         dropOthers()
-        await vault.buildCatalogue()
-        await settleOwners(vault)
+        // Locked, only what the session alone can do goes on; the rest waits as it is for the unlock, which looks again.
+        let locked = (try? AppLock.shared.requireOpen()) == nil
+        if !locked {
+            refusedLocked = []
+            await vault.buildCatalogue()
+            await settleOwners(vault)
+        }
         let running = Set(await allTasks().compactMap(\.taskDescription))
         for id in records.map(\.id) {
             takeLanded(id)
@@ -509,6 +527,7 @@ final class BackgroundTransfers {
             guard !vault.isOver else { pumpAgain = true; break }
             guard outdated == nil else { continue }
             guard let record = records.first(where: { $0.id == id }), runnable(record) else { continue }
+            if locked, !record.goesOnLocked || refusedLocked.contains(id) { continue }
             var asked = false
             do {
                 switch (record.kind, record.state) {
@@ -543,6 +562,20 @@ final class BackgroundTransfers {
                     }
                     guard let before = asking(id) else { continue }
                     asked = before
+                    if locked {
+                        do { try await vault.finishLocked(sealed, etags: record.etags) } catch {
+                            // Refused the first time it was asked: it did not land, which is known after the unlock too.
+                            if !before, UploadSetback.didNotLand(error) || refusedOutright(error) { update(id) { $0.asked = nil } }
+                            // Out of reach: again shortly. A server that asks for a newer app holds the queue. Any other no is looked at
+                            // once the app is open: only then can its folder be asked about.
+                            if pause.failure(error, of: record.owner, signedIn: AccountOwner.signedIn) == .waits { TransferLive.shared.refresh(); continue }
+                            if Resumable.retryable(error) { update(id) { $0.failures += 1 }; continue }
+                            refusedLocked.insert(id)
+                            continue
+                        }
+                        land(id, opened: false)
+                        continue
+                    }
                     _ = try await vault.finishUpload(sealed, etags: record.etags)
                     land(id)
                 case (.keep, .finishing):

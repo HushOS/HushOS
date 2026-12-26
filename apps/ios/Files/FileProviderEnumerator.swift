@@ -42,6 +42,7 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator {
                     if let opened = try await vault.heldItem(child.id) { items.append(FileProviderItem(opened, rootId: rootId)) }
                 }
                 log.notice("container \(self.container.rawValue, privacy: .public): \(children.children.count) children, \(items.count) items")
+                try AppLock.shared.requireFilesAllowed()
                 observer.didEnumerate(items)
                 observer.finishEnumerating(upTo: nil)
             } catch {
@@ -64,6 +65,7 @@ final class FileProviderEnumerator: NSObject, NSFileProviderEnumerator {
                     observer.finishEnumeratingWithError(NSFileProviderError(.syncAnchorExpired))
                     return
                 }
+                try AppLock.shared.requireFilesAllowed()
                 // Deletions first: a folder trashed and a new one of the same name made in its place arrive in one
                 // batch, and Files gives the newcomer a "2" if the old one still holds the name when it lands.
                 if !changes.deleted.isEmpty { observer.didDeleteItems(withIdentifiers: changes.deleted.map { NSFileProviderItemIdentifier($0) }) }

@@ -17,6 +17,7 @@ import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.familyWordsSince
 import com.hushos.app.data.vault.familyGuardKept
 import com.hushos.app.data.vault.forgetFamilyCopies
 import com.hushos.app.data.families.FamilyUploads
@@ -169,6 +170,47 @@ class ProviderFamiliesTest {
 
     private val rootsUri get() = DocumentsContract.buildRootsUri(authority)
     private fun rootsTold() = shadowOf(app.contentResolver).notifiedUris.count { it.uri == rootsUri }
+
+    /*
+     * App lock on. Fails if HushOS stays in the file pickers, if an app let in before still reads, lists or writes, with HushOS open or
+     * locked, or if what an app had opened before is lost when it closes it.
+     */
+    @Test
+    fun withAppLockOnNothingOpensAndNoSaveIsLost() {
+        val provider = provider()
+        assertEquals(listOf("family:${family.groupId}"), familyRoots(provider))
+        assertEquals("marker-family", read(provider, file))
+        val families = familiesOf(provider)
+        val doc = FamilyDoc.of(file) as FamilyDoc.Node
+        val opened = families.vault.item(doc.workspaceId, doc.nodeId)!!
+        val epoch = families.epochOf(doc)
+        val edit = families.editCopy(doc, keepContents = false, epoch).apply { writeText("written before") }
+        val key = com.hushos.core.randomBytes(32u)
+        val lock = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        try {
+            assertTrue(com.hushos.app.data.account.AppLock.turnOn(app, Shared.session(app)!!, lock, key))
+            for (locked in listOf(false, true)) {
+                // A refusal the disk hadn't taken yet, which the next open has to try again.
+                if (locked) { families.vault.familyState.refusalsOwed.add("a-folder"); com.hushos.app.data.account.AppLock.lock(app) }
+                assertEquals(emptyList<String?>(), rows(provider.queryRoots(null), Root.COLUMN_ROOT_ID))
+                for (ask in listOf({ provider.queryChildDocuments("root", null, null as String?) }, { provider.queryDocument(file, null) }, { provider.openDocument(file, "r", null) },
+                    { provider.openDocument(file, "w", null) }, { provider.createDocument(folder, "text/plain", "New.txt") }))
+                    assertThrows(FileNotFoundException::class.java) { ask() }
+            }
+            provider.onFamilyEditClosed(null, families, doc, edit, opened, epoch)
+            assertEquals("written before", File(WriteBacks.dir(app, slot), WriteBacks.pending(app, slot)!!.id + ".bin").readText())
+
+            // Unlocked, and then removed from the family: what was opened before the lock is let go of with the rest.
+            assertTrue(com.hushos.app.data.account.AppLock.unlock(app, lock, key))
+            assertTrue("a-folder" in com.hushos.app.data.families.FamilySessions.of(Shared.session(app)!!).refusalsOwed)
+            assertNull(families.vault.familyWordsSince(doc.workspaceId, epoch))
+            family.notMember = true
+            family.listed = false
+            val after = Vault(app, DriveApi(Shared.session(app)!!))
+            ProviderFamilies(after, FamilySync(after, sweeps = false, tellsFiles = false)) { 0L }.load()
+            assertNotNull(families.vault.familyWordsSince(doc.workspaceId, epoch))
+        } finally { com.hushos.app.data.account.AppLock.forget() }
+    }
 
     /*
      * The family's root: `family:<groupId>`, titled the family's name, its one folder the family's top folder opened
@@ -1791,6 +1833,40 @@ class ProviderFamiliesTest {
         assertEquals("kept over a day", serverText())
         TransferQueue.dismiss(app, left)
         assertFalse("a dismissed open was kept", abandoned.exists())
+    }
+
+    /*
+     * The app is locked while a retained family save is copied for its Retry: the save is kept and sent. Removed from the family
+     * after the unlock, it is let go of as ever. Fails if a lock is taken for the family's folder being let go of, or the other way.
+     */
+    @Test
+    fun aLockDuringARetryLosesNoFamilySave() {
+        for (removed in listOf(false, true)) {
+            val provider = provider()
+            rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+            familiesOf(provider)
+            WriteBacks.fault = { at -> if (at == "copy") { WriteBacks.fault = null; throw java.io.IOException("No space left on device") } }
+            ParcelFileDescriptor.AutoCloseOutputStream(provider.openDocument(file, "w", null)).use { it.write("kept over a lock".toByteArray()) }
+            org.robolectric.Shadows.shadowOf(WriteBacks.closes.looper).idle()
+            val row = com.hushos.app.data.transfers.FailedTransfers.of(app).all().single()
+            WriteBacks.fault = { at ->
+                if (at == "copy") {
+                    WriteBacks.fault = null
+                    com.hushos.app.data.families.FamilySessions.lock()
+                    if (removed) {
+                        family.notMember = true
+                        family.listed = false
+                        val after = Vault(app, DriveApi(Shared.session(app)!!))
+                        ProviderFamilies(after, FamilySync(after, sweeps = false, tellsFiles = false)) { 0L }.load()
+                    }
+                }
+            }
+            assertEquals(if (removed) TransferQueue.Retry.GONE else TransferQueue.Retry.SENT, TransferQueue.retryOutcome(app, row))
+            assertEquals(!removed, WriteBacks.pending(app, slot) != null)
+            if (removed) { assertFalse(File(row.file!!).exists()); continue }
+            assertEquals(ListenableWorker.Result.success(), runJob(slot))
+            assertEquals("kept over a lock", serverText())
+        }
     }
 
     /*

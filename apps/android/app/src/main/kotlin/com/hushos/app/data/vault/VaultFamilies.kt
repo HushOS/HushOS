@@ -232,7 +232,8 @@ internal fun Vault.finalWriteGate(workspaceId: String) {
     awaitingGuards(workspaceId) {
         synchronized(familyCopiesLock) {
             // A session that ended (a sign-out, another sign-in) writes nothing more, from any of its vaults.
-            if (closed) throw SessionEnded()
+            // The app locked is no such end for a file that was being sealed (`SessionCalls.overALock`).
+            if (closed && !(locked && api.calls.outlasting)) throw SessionEnded()
             if (heldUnderOwedGuard(workspaceId)) throw GuardUnsaved()
             if (!isFamilyWorkspace(workspaceId)) return@synchronized
             if (WriteIntent.decision(workspaceId) != true) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)

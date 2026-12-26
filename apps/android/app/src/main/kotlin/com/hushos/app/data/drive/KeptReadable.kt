@@ -129,6 +129,13 @@ internal object KeptReadable {
         return KeptLists.listed(context)?.readable.orEmpty().filter { entry -> KeptPlace.of(entry)?.let(KeptLists::isUnread) == true }.mapTo(HashSet()) { it.id }
     }
 
+    /* What is there apart from a removal's notes; null while that can't be told. */
+    fun left(context: Context): List<File>? {
+        val root = Offline.root(context)
+        if (KeptOwed.isGone(root)) return emptyList()
+        return root.listFiles()?.filter { file -> NOTES.none { file.name == it || file.name == "$it.next" } }
+    }
+
     /*
      * All that is kept readable, whoever's what is left of it is. Only once it is certain that no file of this account's is:
      * none of the lists in clear is here, the sealed one opens and has no entry whose file is still there, and nothing of the
@@ -139,7 +146,7 @@ internal object KeptReadable {
         if (KeptOwed.isGone(root)) return
         val kept = KeptLists.sealed(context) ?: return
         val certain = try { Offline.clearLists(context) == null && kept.listed.readable.all { content(context, it) == null } } catch (_: IOException) { false }
-        val left = root.listFiles()?.filter { file -> NOTES.none { file.name == it || file.name == "$it.next" } } ?: return
+        val left = left(context) ?: return
         if (!certain) return
         if (left.isNotEmpty()) step("delete the old folder")
         left.forEach { KeptOwed.delete(it) }

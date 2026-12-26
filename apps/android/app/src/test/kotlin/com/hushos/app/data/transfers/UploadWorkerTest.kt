@@ -14,6 +14,7 @@ import com.hushos.app.data.TransferNotices
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.UploadWorker
 import com.hushos.app.data.account.AccountStore
+import com.hushos.app.data.account.AppLock
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.data.drive.sync
@@ -558,6 +559,127 @@ class UploadWorkerTest {
             server.extraRoutes = inner
             com.hushos.app.data.LiveVaults.app = null
         }
+    }
+
+    private val lockId = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+
+    /* App lock on for this test, with the key it opens under. */
+    private fun withAppLock(body: (key: ByteArray) -> Unit) {
+        val key = com.hushos.core.randomBytes(32u)
+        val goOn = AppLock.goOn
+        AppLock.goOn = { it() }
+        try { assertTrue(AppLock.turnOn(app, Shared.session(app)!!, lockId, key)); body(key) } finally { AppLock.forget(); AppLock.goOn = goOn }
+    }
+
+    private fun waitsForTheUnlock(id: String) {
+        assertEquals(listOf(id to com.hushos.app.data.WAITS_FOR_UNLOCK), FailedTransfers.of(app).all().map { it.id to it.reason })
+        TransferQueue.goOn(app)
+        assertEquals("sent, or its row gone, while still locked", listOf(id), FailedTransfers.of(app).all().map { it.id })
+    }
+
+    /*
+     * A file queued with nothing of it sealed yet, and the app locked: it waits with its copy, and goes up after the unlock by itself.
+     * Fails if the job opens the drive for itself, if it asks the server for anything, or if the person has to send it again.
+     */
+    @Test
+    fun aFileNotSealedYetWaitsForTheUnlock() = withAppLock { key ->
+        val worker = ownWorker(server.root)
+        val id = worker.id.toString()
+        AppLock.lock(app)
+        val asked = server.requests.size
+        assertTrue(run(worker) is ListenableWorker.Result.Failure)
+        assertEquals(asked, server.requests.size)
+        waitsForTheUnlock(id)
+        assertTrue(File(app.filesDir, "queue/$id/content").exists())
+
+        assertTrue(AppLock.unlock(app, lockId, key))
+        assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
+        landedAs(run(queuedWorker(WorkManager.getInstance(app).getWorkInfosByTag("ledger:$id").get().single().id)))
+        org.junit.Assert.assertNotNull(server.child(server.root, "Notes.txt").version)
+    }
+
+    /* An upload waiting for a key change is locked and unlocked. Fails if that gives it its half hour afresh, or if a failure's Retry has none. */
+    @Test
+    fun aLockLeavesTheKeyChangesHalfHourAsItWas() = withAppLock { key ->
+        val worker = ownWorker(server.root)
+        val file = File(app.filesDir, "queue/${worker.id}/content")
+        SaveRecord.of(file).waitsSince(7L)
+        AppLock.lock(app)
+        assertTrue(run(worker) is ListenableWorker.Result.Failure)
+        assertEquals(7L, SaveRecord.of(file).keyChangeSince)
+        assertTrue(AppLock.unlock(app, lockId, key))
+        assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
+        assertEquals(7L, SaveRecord.of(file).keyChangeSince)
+    }
+
+    /*
+     * Locked while a file is being kept, and unlocked before WorkManager heard that the job ended. Fails if it is queued behind that
+     * job, with which it would fail, or not at all once it failed, or once more after the person stopped it.
+     */
+    @Test
+    fun aKeepGoesOnOnlyOnceItsJobIsOver() = withAppLock { key -> for (stopped in listOf(true, false)) {
+        val file = server.file(server.root, "zebra $stopped.txt", "one".toByteArray())
+        TransferQueue.keep(app, file, "zebra $stopped.txt", workspaceId = server.workspace)
+        fun jobs() = WorkManager.getInstance(app).getWorkInfosByTag("node:$file").get()
+        val first = jobs().single()
+        val worker = androidx.work.testing.TestListenableWorkerBuilder<com.hushos.app.data.KeepWorker>(app).setId(first.id).setTags(first.tags.toList())
+            .setInputData(TransferQueue.keepRequest(file, false, null, workspaceId = server.workspace).workSpec.input).build()
+        AppLock.lock(app)
+        assertTrue(runBlocking { worker.doWork() } is ListenableWorker.Result.Failure)
+        assertTrue(AppLock.unlock(app, lockId, key))
+        assertEquals(listOf(first.id), jobs().map { it.id })
+        assertEquals(listOf(first.id.toString()), FailedTransfers.of(app).all().map { it.id })
+        if (stopped) WorkManager.getInstance(app).cancelWorkById(first.id).result.get()
+        else WorkManager.getInstance(app).let { work ->
+            // By name: WorkManager's own database isn't on this classpath.
+            val dao = work.javaClass.getMethod("getWorkDatabase").invoke(work).let { it.javaClass.getMethod("workSpecDao").apply { isAccessible = true }.invoke(it) }
+            dao.javaClass.getMethod("setState", WorkInfo.State::class.java, String::class.java).apply { isAccessible = true }.invoke(dao, WorkInfo.State.FAILED, first.id.toString())
+        }
+        TransferQueue.goOn(app)
+        assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
+        assertEquals(if (stopped) 0 else 1, jobs().count { !it.state.isFinished })
+    } }
+
+    /* The app locks as the first part of a file goes to the store. */
+    private fun lockedOnTheWay(job: () -> ListenableWorker.Result): ListenableWorker.Result {
+        server.beforeAnswer = { method, path -> if (method == "PUT" && "/parts/" in path) AppLock.lock(app) }
+        return try { job() } finally { server.beforeAnswer = null }
+    }
+
+    /* A new file of the own drive has all it needs by then. Fails if the lock cuts it off, or sends it a second time later. */
+    @Test
+    fun aFileBeingSealedIsFinishedOverTheLock() = withAppLock { key ->
+        // Its row is opened after the unlock, so the job names none.
+        assertTrue(lockedOnTheWay { run(ownWorker(server.root)) } is ListenableWorker.Result.Success)
+        assertTrue(AppLock.isLocked(app))
+        assertNotNull(server.child(server.root, "Notes.txt").version)
+        assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
+        assertTrue(AppLock.unlock(app, lockId, key))
+        assertEquals(1, begins())
+    }
+
+    /*
+     * A new version signs the name again and a family's file asks the family again, which takes keys the lock took. Fails if either
+     * lands half done, is dropped, or stays behind after the unlock.
+     */
+    @Test
+    fun aNewVersionAndAFamilysFileBeginAgainAtTheUnlock() = withAppLock { key ->
+        freshMirror()
+        val plan = server.file(server.root, "Plan.txt", ByteArray(64) { 1 })
+        val before = server.node(plan).version!!.id
+        val version = TransferQueue.upload(app, File(app.cacheDir, "plan").apply { writeText("mine") }, "Plan.txt", "text/plain", server.root, plan)
+        val familys = UUID.randomUUID()
+        for ((id, job) in listOf(version to { run(queuedWorker(version)) }, familys to { run(worker(familys, staged(familys))) })) {
+            val held = server.node(plan).version!!.id
+            assertTrue(lockedOnTheWay(job) is ListenableWorker.Result.Failure)
+            assertEquals("nothing landed over the lock", held, server.node(plan).version!!.id)
+            WorkManager.getInstance(app).cancelWorkById(id).result.get()
+            waitsForTheUnlock(id.toString())
+            assertTrue(AppLock.unlock(app, lockId, key))
+            landedAs(run(queuedWorker(WorkManager.getInstance(app).getWorkInfosByTag("ledger:$id").get().single { !it.state.isFinished }.id)))
+        }
+        assertTrue(server.node(plan).version!!.id != before)
+        assertEquals(emptyList<FailedTransfer>(), FailedTransfers.of(app).all())
     }
 
     /*

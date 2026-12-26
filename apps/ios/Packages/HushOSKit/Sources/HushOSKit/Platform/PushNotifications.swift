@@ -83,7 +83,10 @@ public struct PushContactNames: Codable, Sendable, Equatable {
 
     /* Kept for the session signed in, while this phone has notifications on for it; written only when it changed. */
     static func remember(_ pins: some Sequence<ContactPin>, session: SharedKeychain.Session) {
+        guard !AppLock.shared.isOn else { return }
         PushRegistrar.shared.remember(of(pins, session: session), session: session)
+        // Turned on meanwhile, by this process or while another read the settings.
+        if AppLock.shared.isOn { SharedKeychain.delete(account) }
     }
 
     static func name(of userId: String, session: SharedKeychain.Session) -> String? {
@@ -576,7 +579,8 @@ public enum PushNotifications {
 
     /* The sharer's name for a notice, from the names the app kept (PushContactNames); nobody without them. */
     static func sender(of event: PushEvent, session: SharedKeychain.Session) -> String? {
-        guard event.kind == .shared, let granter = event.granterUserId else { return nil }
+        // Read over the lock screen: nobody is named while App lock is on, whatever became of the names kept.
+        guard event.kind == .shared, let granter = event.granterUserId, !AppLock.shared.isOn else { return nil }
         return PushContactNames.name(of: granter, session: session)
     }
 

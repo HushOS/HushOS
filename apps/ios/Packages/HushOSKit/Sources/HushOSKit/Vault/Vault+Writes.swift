@@ -1816,8 +1816,11 @@ extension Vault {
                                     thumbnailBytes: UInt32(thumbnail?.count ?? 0), signing: (.own, .own), waited: waited, drive: drive)
         do {
             // Sealed to disk under the upload's own content key, with the parts' addresses.
-            let urls = try await sealParts(of: fileURL, fingerprint: photo.fingerprint, as: begun.content, chunks: (begun.chunkCount, begun.chunkBytes),
-                                           thumbnail: thumbnail, into: directory, uploadId: begun.uploadId, urls: begun.urls.mapValues(\.url))
+            // It has all it needs by now, so the app locking meanwhile doesn't stop it.
+            let urls = try await SessionCalls.$outlasts.withValue(true) {
+                try await sealParts(of: fileURL, fingerprint: photo.fingerprint, as: begun.content, chunks: (begun.chunkCount, begun.chunkBytes),
+                                    thumbnail: thumbnail, into: directory, uploadId: begun.uploadId, urls: begun.urls.mapValues(\.url))
+            }
             return SealedUpload(
                 uploadId: begun.uploadId, workspaceId: begun.workspaceId, nodeId: begun.nodeId, parentId: begun.parentId,
                 partCount: Int(begun.chunkCount), replacing: begun.replacing,
@@ -1855,6 +1858,18 @@ extension Vault {
                 // A family's queue repairs the name for as long as it takes (`FamilyUploads`); any other has only this.
                 return try await repairOnce(landed, nodeId: sealed.nodeId, parentId: sealed.parentId, in: sealed.workspaceId, final: sealed.final)
             }
+        }
+    }
+
+    /*
+     * A new file of the own drive finished while the app is locked: the session alone does it, since every byte is at the server and
+     * nothing is signed after. Its row is read after the unlock.
+     */
+    public func finishLocked(_ sealed: SealedUpload, etags: [Int: String]) async throws {
+        let parts: [[String: Any]] = etags.keys.sorted().map { ["partNumber": $0, "etag": etags[$0]!] }
+        let completed = try await api.completeUpload(uploadId: sealed.uploadId, workspaceId: sealed.workspaceId, parts: parts, name: nil, sent: nil)
+        guard let node = completed.node, node.id == sealed.nodeId, node.workspaceId == sealed.workspaceId else {
+            throw DriveAPIError.server(502, "HushOS answered with a different item. Refresh to see what was saved.")
         }
     }
 

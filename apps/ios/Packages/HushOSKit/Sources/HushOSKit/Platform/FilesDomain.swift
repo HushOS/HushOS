@@ -62,6 +62,22 @@ public struct FilesDomainOwner: Sendable {
 }
 
 #if canImport(FileProvider)
+extension AppLock {
+    /*
+     * With App lock on, nothing of HushOS opens in the Files app, whether or not the app is open just now. Said as something that
+     * passes: HushOS stays listed, nothing is taken for deleted, and what waits to be sent is sent once the lock is off.
+     */
+    public func requireFilesAllowed() throws { if isOn { throw Self.filesOff } }
+    static let filesOff = NSFileProviderError(.cannotSynchronize, userInfo: [offKey: true])
+    private static let offKey = "HushOSAppLock"
+
+    /*
+     * The refusal of a change made in Files. `cannotSynchronize` would be for good: the system sends that change again only once the
+     * file is changed once more. This one it holds on to, and sends as soon as it hears that it is over (`FilesDomain.lockOff`).
+     */
+    public static func changeRefused(_ error: Error) -> Error { (error as NSError).userInfo[offKey] != nil ? NSFileProviderError(.serverUnreachable) : error }
+}
+
 /*
  * The extension's way to its vault: admitted by `FilesDomainOwner.admit` on every call, so a
  * vault made for one account is never handed out once the location or the session belongs to
@@ -77,6 +93,10 @@ public final class FilesGate<Value>: @unchecked Sendable {
     private let refusedForeign: (AccountOwner) -> Void
     /* What was made for a session is let go of, the session being over: nothing it holds stays in memory (Vault.close). */
     private let over: (Value) -> Void
+    /* Asked before anything else, and throws what Files is told: the app lock refuses here, so nothing is taken for a sign-out or gone. */
+    private let allowed: () throws -> Void
+    /* Whether what was made is over by itself: another location let go of what they share. */
+    private let ended: (Value) -> Bool
     private let account: CopyEpoch
     private let lock = NSLock()
     /* The value made for a session, at the copy epoch it was made in: one whose epoch moved since is made again. */
@@ -84,7 +104,8 @@ public final class FilesGate<Value>: @unchecked Sendable {
 
     public init(owner: @escaping () -> AccountOwner?, session: @escaping () -> SharedKeychain.Session?, account: CopyEpoch = .process,
                 changed: @escaping (AccountOwner?) -> Void = { _ in }, refusedForeign: @escaping (AccountOwner) -> Void = { _ in },
-                over: @escaping (Value) -> Void = { _ in },
+                over: @escaping (Value) -> Void = { _ in }, allowed: @escaping () throws -> Void = {},
+                ended: @escaping (Value) -> Bool = { _ in false },
                 make: @escaping (SharedKeychain.Session) -> Value?) {
         self.owner = owner
         self.session = session
@@ -92,12 +113,16 @@ public final class FilesGate<Value>: @unchecked Sendable {
         self.changed = changed
         self.refusedForeign = refusedForeign
         self.over = over
+        self.allowed = allowed
+        self.ended = ended
         self.make = make
     }
 
     public func open() throws -> Value {
         lock.lock()
         defer { lock.unlock() }
+        // Refused, this process keeps nothing open either.
+        do { try allowed() } catch { letGo(); throw error }
         // A read the keychain moved past before it was followed (another call, maybe another gate, followed a newer token)
         // is read again; a keychain that keeps changing under it is asked again by Files.
         for _ in 0 ..< 3 {
@@ -112,7 +137,7 @@ public final class FilesGate<Value>: @unchecked Sendable {
             // A session that replaced the one served before (another token, the same account included) ends that one here first.
             guard TemporaryCopies.follow(admitted, account: account, current: session) else { continue }
             // Made for this session and still in the epoch it was made in: a token that came and went since moved the epoch.
-            if let cached, cached.session == admitted, cached.copy.stands { return cached.value }
+            if let cached, cached.session == admitted, cached.copy.stands, !ended(cached.value) { return cached.value }
             letGo()
             changed(AccountOwner(admitted))
             // Once this process's copies are this account's: claiming them moves the epoch, and the next call would close what a
@@ -219,6 +244,8 @@ public enum FilesDomain {
         if let manager = NSFileProviderManager(for: domain) {
             try? await manager.signalErrorResolved(NSFileProviderError(.notAuthenticated))
         }
+        // A sign-in in the lock's place turned it off.
+        await lockOff()
         signal()
     }
 
@@ -308,10 +335,14 @@ public enum FilesDomain {
         if lstat(url.path, &there) == 0 { return true }
         return errno == ENOENT ? false : nil
     }
+    #endif
+
+    /* The app lock was turned off: what Files held on to goes on. */
+    public static func lockOff() async { await resume(after: [.serverUnreachable, .cannotSynchronize]) }
 
     /*
-     * Finder stops trying when the server can't be reached or there is no room, until it is told that is over. Nothing is
-     * sent when nothing waited.
+     * Finder and Files stop trying when the server can't be reached or there is no room, until told that is over; what was asked
+     * of Files while the app lock was on waits the same way (`changeRefused`). Nothing is sent when nothing waited.
      */
     public static func resume(after codes: [NSFileProviderError.Code]) async {
         // Families' locations too: a file of theirs that met no answer waits as the drive's do.
@@ -321,7 +352,6 @@ public enum FilesDomain {
             for code in codes { try? await manager.signalErrorResolved(NSFileProviderError(code)) }
         }
     }
-    #endif
 
     /* Tells Files something changed; it re-enumerates through the change feed. */
     /*

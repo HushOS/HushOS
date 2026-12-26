@@ -11,11 +11,18 @@ struct HushOSApp: App {
     @State private var model = AppModel()
 
     init() {
+        // Keys of an app lock that was turned off, or never came to be on: before anything stores the pair that would name one.
+        LockKeychain.sweep()
         // Decrypted copies and the lists naming them stay out of backups; a restore can drop the mark, so set it again.
         Unbacked.apply()
         ShareHandoff.sweepStaging()
         // A recovery kit left behind, and decrypted copies.
         TemporaryCopies.sweep(launched: true)
+        // What waited for the unlock goes on.
+        AppLock.shared.onChange { state in
+            if state == .open { Task { @MainActor in await BackgroundTransfers.shared.look() } }
+            if state == .off { Task { await FilesDomain.lockOff() } }
+        }
         // Before launch finishes, or iOS will not run it.
         BackgroundTransfers.registerTask()
         FamilyWalkTasks.register()
