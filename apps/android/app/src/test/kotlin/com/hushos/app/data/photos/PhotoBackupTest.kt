@@ -43,6 +43,7 @@ import com.hushos.core.randomBytes
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
+import com.hushos.core.BackupNow
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -218,7 +219,7 @@ class PhotoBackupTest {
         fun waiting() = list.waiting().filterNot { it.left }.map { it.uploadId }
         take("one", 1)
         PhotoBackup.follow(app)
-        assertEquals(1, jobs().size)
+        val hourly = jobs().single().id
         list.wait(BackupSent("mine", server.workspace, camera, Copy("n", "v"), listOf("etag"), null, "sealed", source = PickedFolder(app.contentResolver, tree, list::keyed, Shared.photoBackup(app, server.userId)!!.turns[tree]).picking))
         // As the Keystore refuses it: the item is there, and nothing opens it.
         val store = Shared::class.java.getDeclaredField("opened").apply { isAccessible = true }
@@ -229,7 +230,7 @@ class PhotoBackupTest {
         })
 
         PhotoBackup.follow(app)
-        assertEquals("the hourly look stays", 1, jobs().size)
+        assertEquals("the hourly look stays", listOf(hourly), jobs().map { it.id })
         assertEquals(PhotoBackup.Outcome.RETRY, pass())
         assertEquals(ListenableWorker.Result.retry(), runBlocking { job().doWork() })
         assertEquals(listOf("mine") to 0, waiting() to puts)
@@ -246,6 +247,13 @@ class PhotoBackupTest {
         shut = false
         onPut = {}
         server.extraRoutes = complete
+        // The run itself meets it, as it looks at the network: that is nothing to wait for Wi-Fi for.
+        var looks = 0
+        val met = PhotoBackup.run(app, { ask -> object : BackupPhone by ThisPhone(app, choice = ask) {
+            override fun now() = BackupNow(online = true, costly = true, low = false, asked = false).also { if (++looks == 3) shut = true }
+        } }, { Vault(app, vault.api) })
+        assertEquals(PhotoBackup.Outcome.RETRY to 3, met to looks)
+        shut = false
         assertEquals(PhotoBackup.Outcome.DONE, pass())
         assertEquals(setOf("one.jpg"), there())
     }
@@ -411,8 +419,9 @@ class PhotoBackupTest {
         server.extraRoutes = { method, path, query, body -> if (path.last() == "abort") 200 to JSONObject().put("aborted", true) else routes(method, path, query, body) }
         val list = PhotoList(app, vault.mirror, server.userId)
         val from = PickedFolder(app.contentResolver, tree, list::keyed, Shared.photoBackup(app, server.userId)!!.turns[tree]).picking
-        list.wait(BackupSent("one", server.workspace, camera, Copy("n", "v"), listOf("etag"), null, "sealed", source = from))
         assertEquals(BackupSaved.Saved, vault.backup.choose("Phone") { emptyList() })
+        // One that a pass still had in hand as the choice was made.
+        list.wait(BackupSent("one", server.workspace, camera, Copy("n", "v"), listOf("etag"), null, "sealed", source = from))
         assertEquals(PhotoBackup.Outcome.DONE, pass())
         assertEquals(emptyList<BackupSent>(), list.waiting())
     }
