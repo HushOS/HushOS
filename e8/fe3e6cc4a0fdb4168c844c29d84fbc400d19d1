@@ -1,0 +1,151 @@
+apps/android/app/build.gradle.kts
+  s_4677cab5ae2f49::t_24cb1212e8fc46 316-319,323
+apps/android/app/src/main/kotlin/com/hushos/app/HushOSApplication.kt
+  s_4677cab5ae2f49::t_02c6184fa4510d 25-26
+apps/android/app/src/main/kotlin/com/hushos/app/data/FamilyWalkWork.kt
+  s_4677cab5ae2f49::t_9665956b7d0ffa 14,117
+apps/android/app/src/main/kotlin/com/hushos/app/data/TransferQueue.kt
+  s_4677cab5ae2f49::t_3ba4ac47ca2aa5 19-20,545-546,548,724-725,777-780,894,910-914,1612-1613,1637-1638,1675-1677,1680-1681,1708-1710,1869-1875,1877,1989-1991
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/AppLock.kt
+  s_4677cab5ae2f49::t_a1b8f4fcf78602 1-326
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_2808d35cc047c8 783-792,801-808,810-811,825-830,1291,1309-1310,1464,1593-1594
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/LockKeys.kt
+  s_4677cab5ae2f49::t_3dc556190fbdba 1-100
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DecryptedCopies.kt
+  s_4677cab5ae2f49::t_a70ab6e0393756 38-49
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_59f20cdeff338b 87-104,107,126-129
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/KeptLists.kt
+  s_4677cab5ae2f49::t_dfdaff4c2083fd 78
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/KeptReadable.kt
+  s_4677cab5ae2f49::t_55e0f35513464f 132-138,149
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Shared.kt
+  s_4677cab5ae2f49::t_f607c8f399f2b5 7-8,10,14-15,38,125-131,134-212,234-235
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySessions.kt
+  s_4677cab5ae2f49::t_548576754adf3c 15,23,25,52,62-64,92-94,127-137
+apps/android/app/src/main/kotlin/com/hushos/app/data/platform/PushNotifications.kt
+  s_4677cab5ae2f49::t_0922288ca284c6 463-464,470-471
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_4677cab5ae2f49::t_ed474a7905711f 686-687,786-789,791,1118-1120,3432,4627,4629-4632,5013
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultFamilies.kt
+  s_4677cab5ae2f49::t_0d65856f6ab599 235-236
+apps/android/app/src/main/kotlin/com/hushos/app/files/HushOSDocumentsProvider.kt
+  s_4677cab5ae2f49::t_77106b98b0bc4b 17,140-143,145,183-184,216-229,231-232,295-296,313-314,359-360,422,444,554,556-557,597,680,731,855,887,957-958
+apps/android/app/src/main/kotlin/com/hushos/app/files/ProviderFamilies.kt
+  s_4677cab5ae2f49::t_39940abce4b4d1 689-690
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_00248a80122ad0 726-727,736-740,758,820-821,1719-1720
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/SaveToHushOS.kt
+  s_4677cab5ae2f49::t_956710792fbc53 48-49,193-194,214-215,222-233,238,280,328-329
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/AppLockTest.kt
+  s_4677cab5ae2f49::t_223b35637bef7e 1-571
+apps/android/app/src/test/kotlin/com/hushos/app/data/transfers/UploadWorkerTest.kt
+  s_4677cab5ae2f49::t_89e6e2bf56d153 17,564-684
+apps/android/app/src/test/kotlin/com/hushos/app/data/trust/UpgradedContactTest.kt
+  s_4677cab5ae2f49::t_319c3585d00d6c 614-638
+apps/android/app/src/test/kotlin/com/hushos/app/files/FilesBesideTheAppTest.kt
+  s_4677cab5ae2f49::t_78198e12aa9aa6 135-166
+apps/android/app/src/test/kotlin/com/hushos/app/files/FilesSaveOrderTest.kt
+  s_4677cab5ae2f49::t_eb92a244a3fc2f 1328-1344
+apps/android/app/src/test/kotlin/com/hushos/app/files/ProviderFamiliesTest.kt
+  s_4677cab5ae2f49::t_0c68c9bb51ea75 20,174-214,1838-1871
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/KeptReadableTest.kt
+  s_4677cab5ae2f49::t_4afbf0e27d19d7 121-125,131,140-153
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_2c958e9eb6bae4 1632-1662
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/PickedNamesTest.kt
+  s_4677cab5ae2f49::t_071c2a68b68208 54,463-500
+apps/ios/App/Families/FamilyWalkTasks.swift
+  s_4677cab5ae2f49::t_3a30dae6d6685d 106-107,116-117
+apps/ios/App/HushOSApp.swift
+  s_4677cab5ae2f49::t_77bb8016a7c157 14-15,21-25
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_e4d715abd747ea 130-139,495-497,515-521,529,564-577
+apps/ios/Files/FamilyFileProvider.swift
+  s_4677cab5ae2f49::t_433cd05853536f 150,169
+apps/ios/Files/FileProviderEnumerator.swift
+  s_4677cab5ae2f49::t_5dd2e84facf017 45,68
+apps/ios/Files/FileProviderExtension.swift
+  s_4677cab5ae2f49::t_5487943404d261 32,58-61,199-201,223,241,276,286-290,370,601-603,622
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Account.swift
+  s_4677cab5ae2f49::t_2db27486e48a94 370-371,410,580-581,649
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AccountStore.swift
+  s_4677cab5ae2f49::t_c0d6002b42e431 246
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AppLock.swift
+  s_4677cab5ae2f49::t_a5dacf8dc80249 1-357
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Auth.swift
+  s_4677cab5ae2f49::t_04f687d089471c 377,380-389,393
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/Keychain.swift
+  s_4677cab5ae2f49::t_40be7a4c39ce5a 60-89
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/LockKeychain.swift
+  s_4677cab5ae2f49::t_dc97f407d92c24 1-108
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/NewInstallation.swift
+  s_4677cab5ae2f49::t_cc736641434b98 55
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_4677cab5ae2f49::t_134f070e247af3 231,234-235,251,804
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/KeptLists.swift
+  s_4677cab5ae2f49::t_c8663f5dc58a2e 124-126,158-159,318-319
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Offline.swift
+  s_4677cab5ae2f49::t_9b40435d0f25a9 347-359
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Unbacked.swift
+  s_4677cab5ae2f49::t_4d67385915f0a9 281-288
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/FilesDomain.swift
+  s_4677cab5ae2f49::t_f21a7cf8636fd4 65-80,96-99,107-108,116-117,124-125,140,247-248,338-341,344-345
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Platform/PushNotifications.swift
+  s_4677cab5ae2f49::t_2145fd262aadca 86,88-89,582-583
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/LockedTransfers.swift
+  s_4677cab5ae2f49::t_a488b09e1d2e10 1-19
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Resumable.swift
+  s_4677cab5ae2f49::t_3f63418fc4ee36 47-51
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/SaveTargets.swift
+  s_4677cab5ae2f49::t_0638738f2a8bf2 31-32
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/UploadSetback.swift
+  s_4677cab5ae2f49::t_0c386b83b053f8 35-40
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/SessionOver.swift
+  s_4677cab5ae2f49::t_46a1962d566e51 9-12,22-23,25-26,28-34,36-37,39-42,44-46,52,54-56,62-70,84,89,92,98,100-101
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Rotation.swift
+  s_4677cab5ae2f49::t_bc2394cf67a411 589-593
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_fa9a032e206157 1819-1823,1864-1875
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_158bfbd3487e5e 550-552,598,600,697-698
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/AppLockTests.swift
+  s_4677cab5ae2f49::t_27af66e1c403e1 1-446
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/KeptReadableTests.swift
+  s_4677cab5ae2f49::t_bb5f47258e4594 52,56-68
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/UpgradedContactTests.swift
+  s_4677cab5ae2f49::t_05aec5f5d14847 647-663,729-732
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/RotationTests.swift
+  s_4677cab5ae2f49::t_612b258b2f1f22 554-557,958
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/VaultCloseTests.swift
+  s_4677cab5ae2f49::t_da21e063f463e8 378-380
+apps/ios/Share/SaveModel.swift
+  s_4677cab5ae2f49::t_9491550e2610ff 17,32,63-65,104,256,261
+apps/ios/Share/SaveView.swift
+  s_4677cab5ae2f49::t_fe960b369901dd 18-19
+crates/hushos-core/src/account.rs
+  s_4677cab5ae2f49::t_c4dcdcbec5e51a 6
+crates/hushos-core/src/account/app_lock.rs
+  s_4677cab5ae2f49::t_e6e3d652a32965 1-284
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_0b21ee56f0d89c 22
+docs/phone-lock-design.md
+  s_4677cab5ae2f49::t_695c7d4d6eb729 230,235-237
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e8fe3e6cc4a0fdb4168c844c29d84fbc400d19d1",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
