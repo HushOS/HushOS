@@ -157,3 +157,16 @@ test('a second finger takes the first one’s press back', () => {
     pointer('pointermove', window, 35, { pointerType: 'touch' });
     expect(said).toEqual([]);
 });
+
+/* Fails if what a pinch brings under the pointer is selected before the drag has heard of the pinch. */
+test('a scroll under a pinch reaches nothing', () => {
+    render(<List />);
+    const element = screen.getByTestId('list');
+    pointer('pointerdown', element, 5);
+    pointer('pointermove', window, 25);
+    list.pinched = true;
+    list.scrolled = 20;
+    fireEvent.scroll(element);
+    pointer('pointerup', window, 25);
+    expect(said).toEqual(['from 0', 'to 2', 'end 2']);
+});

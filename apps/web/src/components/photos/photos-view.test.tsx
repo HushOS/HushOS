@@ -20,7 +20,12 @@ import { beforeEach, expect, test, vi } from 'vitest';
  */
 
 type Space = 'own' | 'house';
-const node = (id: string, workspaceId: Space) => ({ id, workspaceId, name: `${id}.jpg` });
+const node = (id: string, workspaceId: Space, settled = true) => ({
+    id,
+    workspaceId,
+    name: `${id}.jpg`,
+    settled,
+});
 type Node = ReturnType<typeof node>;
 const world = vi.hoisted(() => ({
     asked: [] as (string | null)[],
@@ -42,7 +47,7 @@ function photosOf(groupId: string | null) {
         read: [{ family: false, read: world.drive }],
         at: (photo: number) => those[photo],
         idAt: (photo: number) => those[photo]!.id,
-        settled: (photo: number) => those[photo] ?? null,
+        settled: (photo: number) => (those[photo]?.settled ? those[photo] : null),
         indexOf: (id: string) => those.findIndex((photo) => photo.id === id),
         holds: (space: Space) => mine.includes(space) && world.spaces[space] !== undefined,
     };
@@ -211,6 +216,17 @@ test('a family that couldn’t be asked about, and a server that couldn’t, are
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('theirs.jpg')).toBeInTheDocument();
     expect(world.asked).not.toContain(null);
+});
+
+/* Fails if the viewer counts the photos it can open instead of saying which of all each one is. */
+test('the viewer is told the place of each photo it has, also past one that can’t be opened yet', async () => {
+    world.spaces.own = [node('first', 'own'), node('coming', 'own', false), node('third', 'own')];
+    await open('?preview=first');
+    await screen.findByText('first.jpg');
+    expect(world.preview).toMatchObject({
+        files: [{ id: 'first' }, { id: 'third' }],
+        place: { at: 0, of: 3, all: [0, 2] },
+    });
 });
 
 test('the folder of the photo that is open closes: the viewer is told to let go of it, and the address does', async () => {

@@ -112,3 +112,55 @@ test('a picture that didn’t open is asked for again only once its row brings a
     await vi.waitFor(() => expect(pictures.size).toBe(3));
     forgetThumbnails();
 });
+
+/* Fails if a row that moves on by one photo fetches the whole of it again, or a picture nobody shows is held. */
+test('a picture on its way isn’t asked for again, unless its row brings another key: then only that one is kept', async () => {
+    const answers: ((opened: boolean) => void)[] = [];
+    worker.fetch = () =>
+        new Promise((resolve, reject) =>
+            answers.push((opened) =>
+                opened ? resolve({ plaintext: new Uint8Array([1]) }) : reject(new Error('Behind.')),
+            ),
+        );
+    const batchAsked = () => new Promise((resolve) => setTimeout(resolve, 60));
+    for (const version of ['slow-1', 'slow-2']) requestThumbnail(photo(version));
+    await batchAsked();
+    for (const version of ['slow-1', 'slow-2', 'slow-3']) requestThumbnail(photo(version));
+    await batchAsked();
+    expect(answers).toHaveLength(3);
+    requestThumbnail(photo('slow-1', 'ws', 'sealed again'));
+    await batchAsked();
+    expect(answers).toHaveLength(4);
+    // The new key's opens, and the old one's comes to nothing after it.
+    answers[3]!(true);
+    await vi.waitFor(() => expect(pictures.size).toBe(1));
+    for (const answer of answers.slice(0, 3)) answer(true);
+    await vi.waitFor(() => expect(pictures.size).toBe(3));
+    await batchAsked();
+    expect(pictures.size).toBe(3);
+    // Here now, and asked for no more.
+    requestThumbnail(photo('slow-2'));
+    await batchAsked();
+    expect(answers).toHaveLength(4);
+    forgetThumbnails();
+    expect(pictures.size).toBe(0);
+});
+
+/* Fails if a picture let go of on its way is never asked for again, or comes twice. */
+test('a picture that was on its way at a lock is asked for afresh, and held once', async () => {
+    const land = await onItsWay('again');
+    forgetThumbnails();
+    let asked = 0;
+    worker.fetch = async () => {
+        asked++;
+        return { plaintext: new Uint8Array([2]) };
+    };
+    requestThumbnail(photo('again'));
+    await vi.waitFor(() => expect(pictures.size).toBe(1));
+    expect(asked).toBe(1);
+    await land();
+    // With the one asked for since.
+    expect(pictures.size).toBe(2);
+    forgetThumbnails();
+    expect(pictures.size).toBe(0);
+});

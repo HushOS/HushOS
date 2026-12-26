@@ -211,7 +211,7 @@ export function Preview({
     files: DriveNode[];
     current: DriveNode | null;
     /* Which of how many `current` is, where `files` are only those near it in a longer list (Photos). */
-    place?: { at: number; of: number } | null;
+    place?: { at: number; of: number; all: number[] } | null;
     onChange: (node: DriveNode | null) => void;
     /*
      * Given once the files are no longer this person's to open (their share ended, or the folder was
@@ -299,8 +299,9 @@ export function Preview({
     const marked = slid ? null : headerRow(shown, current, editing);
     const sent = marked && sentOf(marked);
     const index = current ? files.findIndex((file) => file.id === current.id) : -1;
-    /* How far on the one in the row's middle is. */
-    const ahead = slid ? files.findIndex(({ id }) => id === slid.id) - index : 0;
+    /* The open one's place, or that of the one in the row's middle. */
+    const middle = slid ? files.findIndex(({ id }) => id === slid.id) : index;
+    const nth = (place?.all[middle] ?? middle) + 1;
     const previous = !version && !editing && index > 0 ? files[index - 1] : undefined;
     const next =
         !version && !editing && index >= 0 && index < files.length - 1
@@ -477,14 +478,15 @@ export function Preview({
     };
 
     const moves = current !== null && inRow(current) === 'video';
-    const [drawn, setDrawn] = useState(false);
-    if (!open && drawn) setDrawn(false);
-    const onDrawn = useCallback(() => setDrawn(true), []);
+    // Of the open photo alone: the one before it, or a text read for a while, says nothing of it.
+    const opened = current ? (current.currentVersion?.id ?? current.id) : null;
+    const [drawn, setDrawn] = useState<string | null>(null);
+    const onDrawn = useCallback(() => setDrawn(opened), [opened]);
     useEffect(() => {
-        if (!open) return;
+        if (!opened) return;
         const timer = setTimeout(onDrawn, moves ? DRAWN_MS.video : DRAWN_MS.picture);
         return () => clearTimeout(timer);
-    }, [open, moves, onDrawn]);
+    }, [opened, moves, onDrawn]);
     const zoomed = useZoomed();
 
     // Formatted | Source, offered by the renderer and kept per file.
@@ -561,7 +563,7 @@ export function Preview({
                                               formatBytes(nodeSize(slid ?? shown)),
                                               formatWhen(lastChanged(slid ?? shown)),
                                               files.length > 1 && !editing
-                                                  ? `${(place?.at ?? index) + 1 + ahead} of ${place?.of ?? files.length}`
+                                                  ? `${nth} of ${place?.of ?? files.length}`
                                                   : null,
                                           ]
                                               .filter(Boolean)
@@ -838,7 +840,7 @@ export function Preview({
                                     }
                                     small={small}
                                     // Whoever slides on waits for the open one no more.
-                                    ready={drawn || slid !== null}
+                                    ready={drawn === opened || slid !== null}
                                     onOver={slideTo}
                                     onPlace={onPlace}
                                     onChange={(node) => {

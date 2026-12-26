@@ -102,6 +102,7 @@ export function useRangeDrag(root: RefObject<HTMLElement | null>, drag: RangeDra
         /* A drag that ends where it began is no press on what is there. */
         let dragged = false;
         const reach = () => {
+            if (latest.current.off?.()) return;
             const item = at && latest.current.itemAt(at.x, at.y);
             if (item === null || item === over) return;
             over = item;

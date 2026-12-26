@@ -2,7 +2,7 @@ import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useSyncExternalStore, type ComponentProps } from 'react';
+import { useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import type * as Previews from '@/lib/viewers/previews';
@@ -152,6 +152,84 @@ test('the row under a photo has the folder’s pictures and videos, one alone ha
     expect(slider()).toBeNull();
     rerender(viewer([photo, note], photo));
     expect(slider()).toBeNull();
+});
+
+/* The viewer where the server has Photos, its row 480 wide. */
+function withRow() {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(480);
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    client.setQueryData(capabilitiesQueryOptions.queryKey, { photos: true } as never);
+    return ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+}
+const named = (id: string, mime: string) => ({
+    ...row(id, mime, 1),
+    id,
+    currentVersion: { ...row(id, mime, 1).currentVersion!, id: `${nth}-${id}` },
+});
+
+/* Fails if the row's pictures compete with the photo that was just opened, whatever was open before it. */
+test('the small pictures wait for the photo that is open, not for one before it', () => {
+    vi.useFakeTimers();
+    try {
+        reads.byEpoch.set(1, () => new Promise(() => {}));
+        const files = [
+            named('note.txt', 'text/plain'),
+            named('a.jpg', 'image/jpeg'),
+            named('b.jpg', 'image/jpeg'),
+        ];
+        const small = { use: () => null, want: vi.fn() };
+        const viewer = (at: number) => (
+            <Preview
+                files={files}
+                current={files[at]!}
+                small={small}
+                onChange={() => {}}
+                onDownload={() => {}}
+            />
+        );
+        const { rerender } = render(viewer(0), { wrapper: withRow() });
+        const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+        wait(30_000);
+        for (const photo of [1, 2]) {
+            small.want.mockClear();
+            rerender(viewer(photo));
+            wait(15_000);
+            expect(small.want).not.toHaveBeenCalled();
+            // It never came: they do, all the same.
+            wait(6_000);
+            wait(1_000);
+            expect(small.want).toHaveBeenCalled();
+        }
+    } finally {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    }
+});
+
+/* Fails if a photo slid past is counted among those that can be opened, not among all. */
+test('a photo slid past says which of all the photos it is', async () => {
+    reads.byEpoch.set(1, () => new Promise(() => {}));
+    const files = [named('a.jpg', 'image/jpeg'), named('c.jpg', 'image/jpeg')];
+    render(
+        <Preview
+            files={files}
+            current={files[0]!}
+            place={{ at: 0, of: 3, all: [0, 2] }}
+            onChange={() => {}}
+            onDownload={() => {}}
+        />,
+        { wrapper: withRow() },
+    );
+    const slider = await screen.findByRole('slider', { name: 'Photos' });
+    expect(screen.getByText(/1 of 3/)).toBeTruthy();
+    const strip = slider.nextElementSibling!;
+    fireEvent.pointerDown(strip, { button: 0, pointerType: 'pen' });
+    strip.scrollLeft = 48;
+    fireEvent.scroll(strip);
+    expect(screen.getByText(/3 of 3/)).toBeTruthy();
+    vi.restoreAllMocks();
 });
 
 /*

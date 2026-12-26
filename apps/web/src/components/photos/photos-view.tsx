@@ -390,15 +390,18 @@ function useViewed(photos: Photos, preview: string | undefined, catalogues: numb
         const at = preview === undefined ? -1 : photos.indexOf(preview);
         if (at < 0) return { viewable: [], current: null, place: null };
         const viewable: DriveNode[] = [];
+        const all: number[] = [];
         const last = Math.min(photos.count - 1, at + NEIGHBOURS);
         for (let photo = Math.max(0, at - NEIGHBOURS); photo <= last; photo++) {
             const node = photos.settled(photo);
-            if (node) viewable.push(node);
+            if (!node) continue;
+            viewable.push(node);
+            all.push(photo);
         }
         return {
             viewable,
             current: viewable.find((node) => node.id === preview) ?? null,
-            place: { at, of: photos.count },
+            place: { at, of: photos.count, all },
         };
         // The version stands in for the catalogues' contents.
         // eslint-disable-next-line react-hooks/exhaustive-deps
