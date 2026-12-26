@@ -1,0 +1,19 @@
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoCarrier.swift
+  s_9ed304099a1ee9::t_7e19f7509a6a17 160,162
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9694b454762abc1fb03ab814445b5d0ea725f304",
+  "prompts": {},
+  "sessions": {
+    "s_9ed304099a1ee9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-af58b8f71d0ee375d",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
