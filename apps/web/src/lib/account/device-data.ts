@@ -30,6 +30,8 @@ export const ACCOUNT_DATA = {
             // The name a person had remembered on the page of a link that takes files
             // (lib/drive/add-page/sender-name.ts). In the clear while locked: that page needs no account.
             'hushos.sender-name',
+            // How large the photos are on the Photos page (lib/photos/size.ts): a number.
+            'hushos.photo-size',
         ],
         prefixes: [
             // Rollback marks, sealed (lib/trust/rollback-marks.ts).
@@ -222,6 +224,7 @@ export const STORAGE_OWNERS: Record<
         databases: ['hushos-contact-guard', 'hushos-family-guard'],
     },
     'apps/web/src/lib/editor/drafts.ts': { databases: ['hushos-drafts'] },
+    'apps/web/src/lib/photos/size.ts': { local: ['hushos.photo-size'] },
     'apps/web/src/lib/photos/thumbnail-store.ts': { databases: ['hushos-photo-thumbnails'] },
     'apps/web/src/lib/account/account-database.ts': { databases: [], passThrough: ['databases'] },
     'apps/web/src/lib/groups/client.ts': { databases: [] },

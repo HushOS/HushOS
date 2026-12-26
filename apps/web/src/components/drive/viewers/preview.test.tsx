@@ -1,9 +1,10 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useSyncExternalStore, type ComponentProps } from 'react';
+import { useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
+import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import type * as Previews from '@/lib/viewers/previews';
 
 /* What each read of the file answers, by the key epoch of the row it is read from. */
@@ -110,6 +111,128 @@ function player() {
     if (!audio) throw new Error('Nothing plays.');
     return audio;
 }
+
+/*
+ * The row under an open photo is of the pictures and videos alone. Fails if another file of the folder
+ * takes a place in it, if one picture alone gets a row, or if there is one where the server has no Photos.
+ */
+test('the row under a photo has the folder’s pictures and videos, one alone has none, and none is there without Photos', async () => {
+    const file = (id: string, mime: string) => ({ ...row(id, mime, 1), id });
+    const [photo, note, video] = [
+        file('a.jpg', 'image/jpeg'),
+        file('b.txt', 'text/plain'),
+        file('c.mp4', 'video/mp4'),
+    ];
+    const onChange = vi.fn();
+    const viewer = (files: DriveNode[], current: DriveNode) => (
+        <Preview files={files} current={current} onChange={onChange} onDownload={() => {}} />
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    const offer = (photos?: true) =>
+        act(async () => {
+            client.setQueryData(capabilitiesQueryOptions.queryKey, { photos } as never);
+            // Whoever reads it is told a moment later.
+            await new Promise((resolve) => setTimeout(resolve));
+        });
+    await offer(true);
+    const { rerender } = render(viewer([photo, note, video], photo), {
+        wrapper: ({ children }) => (
+            <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+    });
+    const slider = () => screen.queryByRole('slider', { name: 'Photos' });
+    expect(slider()).toHaveAttribute('aria-valuetext', 'Photo, 1 of 2');
+    fireEvent.change(slider()!, { target: { value: '2' } });
+    expect(onChange).toHaveBeenCalledWith(video);
+    await offer();
+    expect(slider()).toBeNull();
+    await offer(true);
+    expect(slider()).not.toBeNull();
+    rerender(viewer([photo, note, video], note));
+    expect(slider()).toBeNull();
+    rerender(viewer([photo, note], photo));
+    expect(slider()).toBeNull();
+});
+
+/* The viewer where the server has Photos, its row 480 wide. */
+function withRow() {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(480);
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    client.setQueryData(capabilitiesQueryOptions.queryKey, { photos: true } as never);
+    return ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+}
+const named = (id: string, mime: string) => ({
+    ...row(id, mime, 1),
+    id,
+    currentVersion: { ...row(id, mime, 1).currentVersion!, id: `${nth}-${id}` },
+});
+
+/* Fails if the row's pictures compete with the photo that was just opened, whatever was open before it. */
+test('the small pictures wait for the photo that is open, not for one before it', () => {
+    vi.useFakeTimers();
+    try {
+        reads.byEpoch.set(1, () => new Promise(() => {}));
+        const files = [
+            named('note.txt', 'text/plain'),
+            named('a.jpg', 'image/jpeg'),
+            named('b.jpg', 'image/jpeg'),
+        ];
+        const small = { use: () => null, want: vi.fn() };
+        const viewer = (at: number | null) => (
+            <Preview
+                files={files}
+                current={at === null ? null : files[at]!}
+                small={small}
+                onChange={() => {}}
+                onDownload={() => {}}
+            />
+        );
+        const { rerender } = render(viewer(0), { wrapper: withRow() });
+        const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+        wait(30_000);
+        // The last one is closed, and opened again.
+        for (const photo of [1, 2, null, 2]) {
+            small.want.mockClear();
+            rerender(viewer(photo));
+            if (photo === null) continue;
+            wait(15_000);
+            expect(small.want).not.toHaveBeenCalled();
+            // It never came: they do, all the same.
+            wait(6_000);
+            wait(1_000);
+            expect(small.want).toHaveBeenCalled();
+        }
+    } finally {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    }
+});
+
+/* Fails if a photo slid past is counted among those that can be opened, not among all. */
+test('a photo slid past says which of all the photos it is', async () => {
+    reads.byEpoch.set(1, () => new Promise(() => {}));
+    const files = [named('a.jpg', 'image/jpeg'), named('c.jpg', 'image/jpeg')];
+    render(
+        <Preview
+            files={files}
+            current={files[0]!}
+            place={{ at: 0, of: 3, all: [0, 2] }}
+            onChange={() => {}}
+            onDownload={() => {}}
+        />,
+        { wrapper: withRow() },
+    );
+    const slider = await screen.findByRole('slider', { name: 'Photos' });
+    expect(screen.getByText(/1 of 3/)).toBeTruthy();
+    const strip = slider.nextElementSibling!;
+    fireEvent.pointerDown(strip, { button: 0, pointerType: 'pen' });
+    strip.scrollLeft = 48;
+    fireEvent.scroll(strip);
+    expect(screen.getByText(/3 of 3/)).toBeTruthy();
+    vi.restoreAllMocks();
+});
 
 /*
  * The folder of a file that is open here goes, as a family's does when somebody leaves it: nothing of it

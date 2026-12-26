@@ -404,6 +404,7 @@ export const writeGate = createWriteGate();
 export const driveApi: DriveApi = writeGate.wrap(serverApi);
 
 /* A link's visitor routes take no session, and are sent none; the token goes in a header, never the path. */
+export const visitorCapabilities = () => unwrapDrive(anonymousApiClient().drive.capabilities.get());
 const linkRoutes = () => anonymousApiClient().drive.links;
 const linkHeaders = (token: string) => ({ headers: { [LINK_TOKEN_HEADER]: token } });
 export const linkApi: LinkApi = {

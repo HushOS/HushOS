@@ -26,6 +26,7 @@ import {
     useMemo,
     useRef,
     useState,
+    useSyncExternalStore,
     type ReactNode,
 } from 'react';
 import { FileMark } from '@/components/drive/file-mark';
@@ -97,6 +98,13 @@ import { segmentOn, segmentTrack } from '@/components/ui/segment';
 import { editableFile, TEXT_EDIT_LIMIT, viewText } from '@/lib/editor/text-edit';
 import { atHand, type StandIn, useStandIn } from '@/lib/viewers/stand-in';
 import { swipeAllowed } from '@/lib/viewers/swipe';
+import { usePhotosInViewer } from '@/lib/photos/offered';
+import {
+    inRow,
+    PreviewRow,
+    SlidOver,
+    type SmallPictures,
+} from '@/components/drive/viewers/preview-row';
 import { useSwipe } from '@/components/drive/viewers/use-swipe';
 import { editableImage, IMAGE_EDIT_MAX_BYTES } from '@/lib/images/editable';
 import type { KeptEdit } from '@/lib/images/edit-hand-over';
@@ -118,6 +126,17 @@ const ImageEditor = lazy(() => loadImageEditor().then((m) => ({ default: m.Image
  * A file of no known kind the viewer read and found to be text, by its version id: the viewer offers
  * Edit for it too (the editor still checks every byte).
  */
+/* Told once the open picture is drawn: the row under it asks for its own only then. */
+const Drawn = createContext<(() => void) | null>(null);
+/* What stands where the photo would, because it can't be shown, tells it too. */
+function useTold(shown = true) {
+    const onDrawn = useContext(Drawn);
+    useEffect(() => {
+        if (shown) onDrawn?.();
+    }, [shown, onDrawn]);
+}
+/* A video says nothing of it, and of a picture it is only a last way out. */
+const DRAWN_MS = { video: 1_500, picture: 20_000 };
 const SniffedText = createContext<((versionId: string) => void) | null>(null);
 
 /* An editing session: the file Edit was pressed on, and the one being written now. */
@@ -184,12 +203,15 @@ export function Preview({
     editable,
     viewOnly,
     unasked = false,
+    visiting = false,
     resume = null,
+    small,
+    onPlace,
 }: {
     files: DriveNode[];
     current: DriveNode | null;
     /* Which of how many `current` is, where `files` are only those near it in a longer list (Photos). */
-    place?: { at: number; of: number } | null;
+    place?: { at: number; of: number; all: number[] } | null;
     onChange: (node: DriveNode | null) => void;
     /*
      * Given once the files are no longer this person's to open (their share ended, or the folder was
@@ -217,11 +239,17 @@ export function Preview({
     viewOnly?: (node: DriveNode) => boolean;
     /* A visitor's page and a report's: downloads there ask nothing about files that can run. */
     unasked?: boolean;
+    /* On a link's page, whose requests carry no session. */
+    visiting?: boolean;
     /*
      * Unsaved changes to `current`, a photo, from an editor that went with its page: its editor opens with
      * them, and the viewer closes with the editor.
      */
     resume?: KeptEdit | null;
+    /* Opens the one at a place of that longer list. */
+    onPlace?: (place: number) => void;
+    /* Where the row's small pictures come from, if not from the thumbnails a list shows. */
+    small?: SmallPictures;
 }) {
     /*
      * The text editor, over the file it opened on. It stays while it has changes even if the
@@ -251,10 +279,29 @@ export function Preview({
             ? current
             : editing.target
         : current;
+    // The row of small pictures, where Photos is: which one is in its middle while it slides, in place of the open photo.
+    const withPhotos = usePhotosInViewer(visiting);
+    const pictured =
+        withPhotos && !version && !editing && current !== null && inRow(current) !== null;
+    const pictures = useMemo(() => (pictured ? files.filter(inRow) : []), [pictured, files]);
+    const rowed =
+        current !== null && pictures.length > 1 && pictures.some(({ id }) => id === current.id);
+    const [passed, setPassed] = useState<{ node: DriveNode; from: string } | null>(null);
+    if (
+        passed &&
+        (!rowed || passed.from !== current?.id || !pictures.some(({ id }) => id === passed.node.id))
+    )
+        setPassed(null);
+    const slid = rowed && passed?.from === current.id ? passed.node : null;
+    const slideTo = (node: DriveNode | null) =>
+        setPassed(node && current ? { node, from: current.id } : null);
     // The marks while editing: of the version the editor holds, never a newer one the listing shows.
-    const marked = headerRow(shown, current, editing);
+    const marked = slid ? null : headerRow(shown, current, editing);
     const sent = marked && sentOf(marked);
     const index = current ? files.findIndex((file) => file.id === current.id) : -1;
+    /* The open one's place, or that of the one in the row's middle. */
+    const middle = slid ? files.findIndex(({ id }) => id === slid.id) : index;
+    const nth = (place?.all[middle] ?? middle) + 1;
     const previous = !version && !editing && index > 0 ? files[index - 1] : undefined;
     const next =
         !version && !editing && index >= 0 && index < files.length - 1
@@ -430,6 +477,19 @@ export function Preview({
         });
     };
 
+    const moves = current !== null && inRow(current) === 'video';
+    // Of the open photo alone: the one before it, or a text read for a while, says nothing of it.
+    const opened = current ? (current.currentVersion?.id ?? current.id) : null;
+    const [drawn, setDrawn] = useState<string | null>(null);
+    if (!open && drawn) setDrawn(null);
+    const onDrawn = useCallback(() => setDrawn(opened), [opened]);
+    useEffect(() => {
+        if (!opened) return;
+        const timer = setTimeout(onDrawn, moves ? DRAWN_MS.video : DRAWN_MS.picture);
+        return () => clearTimeout(timer);
+    }, [opened, moves, onDrawn]);
+    const zoomed = useZoomed();
+
     // Formatted | Source, offered by the renderer and kept per file.
     const [offered, setOffered] = useState(false);
     const [sourceFor, setSourceFor] = useState<string | null>(null);
@@ -489,10 +549,10 @@ export function Preview({
                                 <div className="flex min-w-0 items-center gap-2">
                                     <DialogTitle
                                         className="flex min-w-0 text-[15px] font-bold"
-                                        title={(marked ?? shown).name}
+                                        title={(slid ?? marked ?? shown).name}
                                     >
                                         {/* The name and its mark from one row: while editing, the version the text is. */}
-                                        <MiddleName name={(marked ?? shown).name} />
+                                        <MiddleName name={(slid ?? marked ?? shown).name} />
                                     </DialogTitle>
                                     {/* An earlier version is marked in the versions list, not here. */}
                                     {!version && marked && <UnverifiedMark node={marked} />}
@@ -501,10 +561,10 @@ export function Preview({
                                     {version
                                         ? version.meta
                                         : [
-                                              formatBytes(nodeSize(shown)),
-                                              formatWhen(lastChanged(shown)),
+                                              formatBytes(nodeSize(slid ?? shown)),
+                                              formatWhen(lastChanged(slid ?? shown)),
                                               files.length > 1 && !editing
-                                                  ? `${(place?.at ?? index) + 1} of ${place?.of ?? files.length}`
+                                                  ? `${nth} of ${place?.of ?? files.length}`
                                                   : null,
                                           ]
                                               .filter(Boolean)
@@ -519,7 +579,13 @@ export function Preview({
                             </div>
                             {/* Empty while who can open it isn’t known: then it isn’t there. */}
                             {access && !version && (
-                                <span className="hidden h-8 max-w-56 shrink-0 items-center rounded-full bg-muted px-3 lg:not-empty:flex">
+                                <span
+                                    className={cn(
+                                        'hidden h-8 max-w-56 shrink-0 items-center rounded-full bg-muted px-3 lg:not-empty:flex',
+                                        // What is said and done here is the open photo's, never of one slid past.
+                                        slid && 'invisible',
+                                    )}
+                                >
                                     {access(shown)}
                                 </span>
                             )}
@@ -568,6 +634,7 @@ export function Preview({
                                     <Button
                                         variant="outline"
                                         aria-label="Edit"
+                                        disabled={slid !== null}
                                         className="max-sm:size-9 max-sm:px-0 max-sm:pointer-coarse:size-11"
                                         // The text editor's chunk early on a hover; the image editor's
                                         // only once Edit is pressed (it says an image is being edited).
@@ -613,6 +680,7 @@ export function Preview({
                                         <Button
                                             variant="outline"
                                             aria-label="Share"
+                                            disabled={slid !== null}
                                             className="max-sm:size-9 max-sm:px-0 max-sm:pointer-coarse:size-11"
                                             onClick={() => onShare(current)}
                                         >
@@ -626,6 +694,7 @@ export function Preview({
                                         variant="ghost"
                                         size="icon"
                                         aria-label="Download"
+                                        disabled={slid !== null}
                                         title="Download"
                                         onClick={() => onDownload(current)}
                                     >
@@ -644,6 +713,7 @@ export function Preview({
                                                         variant="ghost"
                                                         size="icon"
                                                         aria-label="More"
+                                                        disabled={slid !== null}
                                                         title="More"
                                                     />
                                                 }
@@ -732,17 +802,54 @@ export function Preview({
                                     <div className="flex min-h-0 flex-1 flex-col *:min-w-0">
                                         <SourceSwitch.Provider value={switchValue}>
                                             <SniffedText.Provider value={setSniffed}>
-                                                <PreviewBody
-                                                    key={current.currentVersion?.id ?? current.id}
-                                                    node={current}
-                                                    onDownload={onDownload}
-                                                    unasked={unasked}
-                                                />
+                                                <Drawn.Provider value={onDrawn}>
+                                                    {slid ? (
+                                                        <SlidOver node={slid} small={small} />
+                                                    ) : (
+                                                        <PreviewBody
+                                                            key={
+                                                                current.currentVersion?.id ??
+                                                                current.id
+                                                            }
+                                                            node={current}
+                                                            onDownload={onDownload}
+                                                            unasked={unasked}
+                                                        />
+                                                    )}
+                                                </Drawn.Provider>
                                             </SniffedText.Provider>
                                         </SourceSwitch.Provider>
                                     </div>
                                 </div>
                             )
+                        )}
+                        {rowed && (
+                            <div
+                                className={cn(
+                                    'shrink-0 pb-[env(safe-area-inset-bottom)]',
+                                    zoomed && 'invisible',
+                                )}
+                            >
+                                <PreviewRow
+                                    files={pictures}
+                                    current={current}
+                                    place={
+                                        place ?? {
+                                            at: pictures.findIndex(({ id }) => id === current.id),
+                                            of: pictures.length,
+                                        }
+                                    }
+                                    small={small}
+                                    // Whoever slides on waits for the open one no more.
+                                    ready={drawn === opened || slid !== null}
+                                    onOver={slideTo}
+                                    onPlace={onPlace}
+                                    onChange={(node) => {
+                                        slideTo(node);
+                                        onChange(node);
+                                    }}
+                                />
+                            </div>
                         )}
                     </>
                 )}
@@ -764,6 +871,18 @@ export function Preview({
                 </AlertDialogContent>
             </AlertDialog>
         </Dialog>
+    );
+}
+
+/* Whether the browser's own zoom is on: the row is out of the photo's way then. */
+function useZoomed() {
+    return useSyncExternalStore(
+        (listener) => {
+            window.visualViewport?.addEventListener('resize', listener);
+            return () => window.visualViewport?.removeEventListener('resize', listener);
+        },
+        () => (window.visualViewport?.scale ?? 1) > 1.01,
+        () => false,
     );
 }
 
@@ -914,6 +1033,7 @@ export function PreviewBody({
     const stage = cardKind ? largeFileStage(cardKind, size) : 'fine';
     const held = stage === 'ceiling' || (stage === 'offer' && !opened);
     useFocusWhenShown(opened || textWhole);
+    useTold(held);
     // An unknown type still gets a look: a small file that reads as text opens as text.
     const sniff = kind === 'none' && size <= PREVIEW_LIMITS.text && Boolean(node.currentVersion);
     // What this device remembers of the version, looked up once, when the body opens. Looked up
@@ -1102,6 +1222,7 @@ export function PreviewBody({
 
 /* Couldn't be read: the reason the reader gave, and Download to try elsewhere. */
 function Failed({ message, onDownload }: { message: string; onDownload: () => void }) {
+    useTold();
     return (
         <Notice
             icon={
@@ -1119,6 +1240,7 @@ function Failed({ message, onDownload }: { message: string; onDownload: () => vo
 }
 
 function NoPreview({ node, onDownload }: { node: DriveNode; onDownload: () => void }) {
+    useTold();
     return (
         <Notice
             icon={<FileMark node={node} size="large" />}
@@ -1130,6 +1252,7 @@ function NoPreview({ node, onDownload }: { node: DriveNode; onDownload: () => vo
 }
 
 function TooLarge({ node, onDownload }: { node: DriveNode; onDownload: () => void }) {
+    useTold();
     return (
         <Notice
             icon={<FileMark node={node} size="large" />}
@@ -1245,6 +1368,7 @@ function ImageFrame({
     const [broken, setBroken] = useState(false);
     // One remembered from before is most times still at hand: nothing need stand in its place.
     const [drawn, setDrawn] = useState(() => url !== null && atHand(url) !== null);
+    useTold(drawn || broken);
     if (broken)
         return (
             <Notice

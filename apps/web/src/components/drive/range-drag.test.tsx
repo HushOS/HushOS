@@ -22,7 +22,7 @@ test('a list lower than two edges still has a middle that stands still', () => {
 
 const said: string[] = [];
 /* Items 10px high, one under the other, scrolled by so many of them. */
-const list = { scrolled: 0 };
+const list = { scrolled: 0, pinched: false };
 function List() {
     const element = useRef<HTMLDivElement>(null);
     useRangeDrag(element, {
@@ -30,6 +30,7 @@ function List() {
         onBegin: (item) => said.push(`from ${item}`),
         onReach: (item) => said.push(`to ${item}`),
         onEnd: (item) => said.push(`end ${item}`),
+        off: () => list.pinched,
     });
     return (
         <div ref={element} data-testid="list">
@@ -37,6 +38,7 @@ function List() {
                 <span>Handle</span>
             </div>
             <a href="#there">Link</a>
+            <input type="checkbox" />
         </div>
     );
 }
@@ -55,6 +57,7 @@ const pointer = (type: string, target: Element | Window, clientY: number, over: 
 afterEach(() => {
     said.length = 0;
     list.scrolled = 0;
+    list.pinched = false;
     vi.restoreAllMocks();
 });
 
@@ -127,4 +130,43 @@ test('a wheel turned with the pointer standing still reaches what comes under it
     pointer('pointerup', window, 25);
     wheel(1);
     expect(said).toEqual(['from 1', 'to 3', 'to 7', 'end 7']);
+});
+
+/* Fails if two fingers that take hold of the list go on selecting, or begin to. */
+test('a drag ends where two fingers take hold of the list, and none begins under them', () => {
+    render(<List />);
+    const element = screen.getByTestId('list');
+    pointer('pointerdown', element, 5);
+    pointer('pointermove', window, 25);
+    list.pinched = true;
+    pointer('pointermove', window, 55);
+    pointer('pointermove', window, 65);
+    expect(said).toEqual(['from 0', 'to 2', 'end 2']);
+    pointer('pointerup', window, 65);
+    pointer('pointerdown', element, 5);
+    pointer('pointermove', window, 45);
+    expect(said).toHaveLength(3);
+});
+
+/* Fails if the finger that stays after a pinch selects from where it had come down. */
+test('a second finger takes the first one’s press back', () => {
+    render(<List />);
+    const element = screen.getByTestId('list');
+    pointer('pointerdown', screen.getByRole('checkbox'), 5, { pointerType: 'touch' });
+    pointer('pointerdown', element, 45, { pointerType: 'touch', pointerId: 9, isPrimary: false });
+    pointer('pointermove', window, 35, { pointerType: 'touch' });
+    expect(said).toEqual([]);
+});
+
+/* Fails if what a pinch brings under the pointer is selected before the drag has heard of the pinch. */
+test('a scroll under a pinch reaches nothing', () => {
+    render(<List />);
+    const element = screen.getByTestId('list');
+    pointer('pointerdown', element, 5);
+    pointer('pointermove', window, 25);
+    list.pinched = true;
+    list.scrolled = 20;
+    fireEvent.scroll(element);
+    pointer('pointerup', window, 25);
+    expect(said).toEqual(['from 0', 'to 2', 'end 2']);
 });
