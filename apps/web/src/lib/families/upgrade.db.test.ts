@@ -6,7 +6,7 @@ import { deviceOf, family, person, type Device, type Person } from '@/lib/famili
 import { pinOf } from '@/lib/groups/worker-testkit';
 import { invitedRolesFor, signedInvitation } from '@/lib/families/family-trust';
 import { GroupApiError } from '@/lib/groups/api';
-import { loadOutbox, stageChange } from '@/lib/groups/outbox';
+import { loadOutbox, offerContinue, stageChange } from '@/lib/groups/outbox';
 import { continueFoldIn, removeMember, runDue, takeLargerKey } from '@/lib/groups/removal';
 import { activeEntry, keepRemoval, type KeptRemoval } from '@/lib/groups/kept-removals';
 import { syncGroup, type AreaState } from '@/lib/groups/sync';
@@ -677,6 +677,63 @@ describe('Continue, as it is offered', () => {
         const { needsCheck } = await due(device, f.groupId);
         await pinned(device, now);
         expect(await continueFoldIn(device.ctx, f.groupId, needsCheck)).toMatchObject(landed);
+    });
+
+    test('is offered where somebody outside the first call holds it up', async () => {
+        const f = await family();
+        const last = await person();
+        const more = [f.carol, f.dave, last];
+        const device = await deviceOf(f.alice, more);
+        for (const who of more) await f.admit(who, [], device);
+        for (const who of [f.bob, f.mallory, f.carol, f.dave])
+            await who.upgradeKeys(await deviceOf(who, []));
+        await f.alice.upgradeKeys(device);
+        await last.startOver();
+        await dropGrants(last.userId);
+        const { areas } = await synced(device, f.groupId);
+        const api = Object.create(device.ctx.api) as typeof device.ctx.api;
+        let first = true;
+        // The key is owed only once what is due was read.
+        api.group = async (id) => {
+            const read = await device.ctx.api.group(id);
+            if (!first || !read.due) return read;
+            first = false;
+            const foldIn = read.due.foldIn!.filter((userId) => userId !== last.userId);
+            return { ...read, due: { ...read.due, grants: [], foldIn: [...foldIn, last.userId] } };
+        };
+        const report = await runDue({ ...device.ctx, api }, f.groupId, { manager: true, areas });
+        expect(report).toMatchObject({ done: [], needsCheck: [last.userId] });
+    });
+
+    test('is taken back once nobody waits for it any more', async () => {
+        const f = await family();
+        const waitsForContinue = vi.fn();
+        await offerContinue({ ...f.a.ctx, waitsForContinue }, f.groupId, null);
+        expect(waitsForContinue).toHaveBeenCalledWith(f.groupId, []);
+    });
+
+    test('isn’t said to whoever is out of the family by then', async () => {
+        const f = await family();
+        await manages(f, f.bob);
+        await f.bob.startOver();
+        await dropGrants(f.bob.userId);
+        const api = Object.create(f.a.ctx.api) as typeof f.a.ctx.api;
+        let reads = 0;
+        let last = Infinity;
+        api.rosters = async (...asked) => {
+            if (++reads >= last) throw new GroupApiError('No.', 404, 'not-member', null);
+            return f.a.ctx.api.rosters(...asked);
+        };
+        const confirmed = activeEntry((await synced(f.a, f.groupId)).view, f.bob.userId)!;
+        const remove = () =>
+            removeMember({ ...f.a.ctx, api }, f.groupId, {
+                confirmed,
+                family: 'L',
+                demoteFirst: true,
+            });
+        expect(await remove()).toMatchObject({ status: 'failed', code: 'continue' });
+        [last, reads] = [reads, 0];
+        expect(await remove()).toEqual({ status: 'wiped' });
     });
 
     test('isn’t said where the others couldn’t be looked for: the removal goes on later', async () => {

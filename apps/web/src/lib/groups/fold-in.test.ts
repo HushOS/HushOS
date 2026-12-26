@@ -52,7 +52,10 @@ describe('folding in many people', () => {
     test('six people go in calls of at most five, each once the one before landed', async () => {
         const ids = Array.from({ length: 6 }, (_, at) => `user-${at}`);
         const told = vi.fn(() => staged.length);
-        expect(await foldIn(ctx, 'group', ids, told)).toEqual({ needsCheck: [], landed: true });
+        expect(await foldIn(ctx, 'group', ids, told)).toMatchObject({
+            needsCheck: [],
+            landed: true,
+        });
         expect(staged).toEqual([ids.slice(0, 5), ids.slice(5)]);
         // Each told as it lands, not at the end.
         expect(told.mock.results.map(({ value }) => value)).toEqual([1, 2]);
@@ -101,7 +104,7 @@ describe('folding in many people', () => {
     test('a call that did not land stages nothing more over it', async () => {
         answer = 'kept';
         const ids = Array.from({ length: 6 }, (_, at) => `user-${at}`);
-        expect(await foldIn(ctx, 'group', ids)).toEqual({ needsCheck: [], landed: false });
+        expect(await foldIn(ctx, 'group', ids)).toMatchObject({ needsCheck: [], landed: false });
         expect(staged).toEqual([ids.slice(0, 5)]);
     });
 
@@ -121,7 +124,10 @@ describe('folding in many people', () => {
     test('after a call that waits for Continue, no other is made', async () => {
         answer = 'blocked';
         const ids = Array.from({ length: 6 }, (_, at) => `user-${at}`);
-        expect(await foldIn(ctx, 'group', ids)).toEqual({ needsCheck: ['user-4'], landed: false });
+        expect(await foldIn(ctx, 'group', ids)).toMatchObject({
+            needsCheck: ['user-4'],
+            landed: false,
+        });
         expect(staged).toEqual([ids.slice(0, 5)]);
     });
 

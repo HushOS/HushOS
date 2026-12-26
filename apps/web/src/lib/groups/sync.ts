@@ -869,8 +869,8 @@ export async function syncLocked(
                 await wiped(ctx, groupId);
                 return { status: 'waiting' };
             }
-            if (synced.status === 'accepted' && full) await fillTheRest(ctx, groupId);
             if (synced.status === 'accepted') await sayRemoved(ctx, removed, synced.view);
+            if (synced.status === 'accepted' && full) await fillTheRest(ctx, groupId);
             return synced;
         }
         throw new Error('This device’s saved check of the family could not be opened.');

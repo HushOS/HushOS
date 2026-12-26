@@ -396,14 +396,15 @@ const leftSome = (entry: OutboxEntry) =>
 
 /*
  * Those, as route 3 names them, right after the family was synced over that call, whoever sent it and whenever it
- * landed. Best effort: what can't be given now stays due, for the family's own work.
+ * landed. Best effort: what can't be given now stays due, for the family's own work. Only the end of the session
+ * or of this account's place in the family is thrown: never what the change came to.
  */
 export async function fillTheRest(ctx: GroupContext, groupId: string) {
     try {
         const { due } = await ctx.api.group(groupId);
         if (due?.grants?.length) await fillEach(ctx, groupId, due.grants);
-    } catch {
-        // The change landed whatever stops this.
+    } catch (error) {
+        if (sessionOver(error)) throw error;
     }
 }
 
@@ -575,9 +576,14 @@ async function landed(
     // The entry is gone, and nobody but the caller hears of it: said here, whoever sent it and whenever it landed.
     if (notices.length > 0) ctx.documentsCleared?.(entry.groupId, notices);
     if (mode.inSync) return { status: 'landed', head, sync: null, notices };
-    const sync = await syncLocked(ctx, entry.groupId, { flush: false }).catch(() => null);
-    if (sync?.status === 'accepted' && leftSome(entry)) await fillTheRest(ctx, entry.groupId);
+    const synced = () => syncLocked(ctx, entry.groupId, { flush: false }).catch(() => null);
+    let sync = await synced();
     if (removed && sync?.status === 'accepted') await sayRemoved(ctx, [removed], sync.view);
+    if (sync?.status === 'accepted' && leftSome(entry))
+        await fillTheRest(ctx, entry.groupId).catch(async () => {
+            // Signed out, or out of the family since: the sync says which, and lets go of it.
+            sync = await synced();
+        });
     return { status: 'landed', head, sync, notices };
 }
 
@@ -1095,8 +1101,8 @@ async function stageLocked(
                 await changedMembers(sync.view, identities, other),
             );
             const seen = { view: sync.view, identities };
-            if ((await offerContinue(ctx, groupId, seen, removal?.userId)).length > 0)
-                throw new ContinueFirst();
+            const { unlinked } = await offerContinue(ctx, groupId, seen, removal?.userId);
+            if (unlinked.length > 0) throw new ContinueFirst();
         }
         throw error;
     }
@@ -1381,15 +1387,18 @@ export const sessionOver = (error: unknown) =>
  * to, or nobody (continueFoldIn), so whoever finds that a change waits for it asks here, whichever of them it
  * met: all of them are looked for, and the family's page has them before the words are said. Not somebody a
  * removal kept here is about, which goes first, but for the one that ends with this (`ending`). `seen`: the
- * list and the keys what waits was made from; without it both are read now, and a read that fails is thrown.
+ * list and the keys what waits was made from; without it both are read now. A read that fails is thrown, and leaves
+ * whoever was offered it before; `wiped`: the read found this account out of the family.
  */
 export async function offerContinue(
     ctx: GroupContext,
     groupId: string,
     seen: { view: GroupView; identities: Awaited<ReturnType<typeof fetchIdentities>> } | null,
     ending?: string,
-) {
-    const { view, identities } = seen ?? (await listAndKeys(ctx, groupId));
+): Promise<{ unlinked: string[]; wiped?: true }> {
+    const read = seen ?? (await listAndKeys(ctx, groupId));
+    if (!read) return { unlinked: [], wiped: true };
+    const { view, identities } = read;
     const removing = new Set((await beingRemoved(ctx, groupId)).keys());
     if (ending) removing.delete(ending);
     const { foldInEntry } = await import('@hushos/crypto/group-trust');
@@ -1398,11 +1407,12 @@ export async function offerContinue(
         const entry = view.members.find((member) => member.userId === userId)!;
         if ((await foldInEntry(entry, served, links, 1)).needsCheck) unlinked.push(userId);
     }
-    if (unlinked.length > 0) ctx.waitsForContinue?.(groupId, unlinked);
-    return unlinked;
+    ctx.waitsForContinue?.(groupId, unlinked);
+    return { unlinked };
 }
 async function listAndKeys(ctx: GroupContext, groupId: string) {
     const synced = await syncGroup(ctx, groupId);
+    if (synced.status === 'wiped') return null;
     if (synced.status !== 'accepted') throw new Error('HushOS couldn’t check this right now.');
     return { view: synced.view, identities: await fetchIdentities(ctx, groupId) };
 }

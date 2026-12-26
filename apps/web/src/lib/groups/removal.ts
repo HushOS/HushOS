@@ -337,8 +337,9 @@ async function removeKept(
         if (turn.undecided && !pressed) outcome = later;
         else if (outcome.status === 'failed' && outcome.code === 'continue') {
             const offered = await offerContinue(ctx, groupId, null, asked.userId);
+            if (offered.wiped) return { status: 'wiped' };
             // Another manager pressed it meanwhile.
-            if (offered.length === 0) outcome = { status: 'failed', message: TRY_AGAIN };
+            if (offered.unlinked.length === 0) outcome = { status: 'failed', message: TRY_AGAIN };
         }
     } catch (error) {
         if (error instanceof LetGo) return { status: 'changed' };
@@ -842,7 +843,7 @@ export async function replaceKeys(ctx: GroupContext, groupId: string, workspaceI
  * (route 9). One's own fold-in is signed with the keys the old entry names
  * (the worker opens them from the history envelopes for that roster only).
  * Members no chain reaches come back in `needsCheck`: their words need
- * comparing again. Whoever is `owed` a folder's key goes in the first call (foldInCalls).
+ * comparing again; `blocked`: none lands before somebody's Continue. Whoever is `owed` a folder's key goes in the first call (foldInCalls).
  *
  * At most FOLD_IN_PER_CALL people a call: each is owed every live folder's
  * key under their new identity, which route 3 never names again, so those
@@ -861,14 +862,16 @@ export async function foldIn(
 ) {
     const needsCheck: string[] = [];
     let landed = false;
+    let blocked = false;
     for (const people of foldInCalls(ctx, userIds, (userId) => userId, owed)) {
         const some = await foldInSome(ctx, groupId, people);
         needsCheck.push(...some.needsCheck);
         landed ||= some.landed;
         if (some.landed) onLanded?.();
+        blocked = some.staged?.status === 'nothing' && some.staged.blocked === true;
         if (some.stop) break;
     }
-    return { needsCheck, landed };
+    return { needsCheck, landed, blocked };
 }
 
 /* `removal`: this account's own new keys, as a step of a removal, whose kept call is waited for like its others. */
@@ -1026,7 +1029,10 @@ export async function runDue(
         }
         // Marked with Continue, which the family's page offers for them. Nothing goes before it.
         if (marked.status === 'nothing')
-            return { ...report, needsCheck: await offerContinue(ctx, groupId, null) };
+            return {
+                ...report,
+                needsCheck: (await offerContinue(ctx, groupId, null)).unlinked,
+            };
         due = (await ctx.api.group(groupId)).due;
         if (!due) return report;
     }
@@ -1039,9 +1045,9 @@ export async function runDue(
         ownTaken = folded.landed && changed.includes(ctx.userId);
         due = (await ctx.api.group(groupId)).due;
         if (!due) return report;
-        // One call names those of its own alone.
-        if (folded.needsCheck.length > 0)
-            report.needsCheck = await offerContinue(ctx, groupId, null);
+        // One call names those of its own alone, or nobody where somebody outside it holds it up.
+        if (folded.needsCheck.length > 0 || folded.blocked)
+            report.needsCheck = (await offerContinue(ctx, groupId, null)).unlinked;
     }
     for (const workspaceId of due.foldIn?.length ? [] : (due.rotations ?? [])) {
         const staged = await replaceKeys(ctx, groupId, workspaceId).catch((error) => {

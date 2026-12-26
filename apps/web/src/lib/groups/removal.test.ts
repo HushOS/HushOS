@@ -1526,7 +1526,11 @@ describe('work a manager’s device does on its own', () => {
 
     test('a fold-in with nobody whose keys moved signs nothing', async () => {
         const { server, ctx, groupId } = await family();
-        expect(await foldIn(ctx, groupId, [BOB])).toEqual({ needsCheck: [], landed: false });
+        expect(await foldIn(ctx, groupId, [BOB])).toEqual({
+            needsCheck: [],
+            landed: false,
+            blocked: false,
+        });
         expect(server.sent('rosters')).toEqual([]);
     });
 });

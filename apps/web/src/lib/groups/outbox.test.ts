@@ -252,6 +252,49 @@ describe('fixes that resend the same roster', () => {
         },
     );
 
+    /* Fails if a family this account is out of stays on the device, or the change isn't said to have landed. */
+    test.each([
+        ['out of the family', refusal(404, 'not-member'), 'wiped'],
+        ['signed out', refusal(401, 'signed-out'), null],
+        ['no answer', noAnswer(), 'accepted'],
+    ] as const)(
+        '%s while the rest is given: the change landed, the sync says it',
+        async (_, no, says) => {
+            const start = async () => {
+                const h = harness();
+                await synced(h);
+                const { rosters } = h.ctx.api;
+                let over = false;
+                h.ctx.api.group = async () => {
+                    over = says !== 'accepted';
+                    throw no;
+                };
+                h.ctx.api.rosters = async (...asked) => {
+                    if (over) throw no;
+                    return rosters(...asked);
+                };
+                const full = entry();
+                (full.body as RosterCallBody).grants = Array.from(
+                    { length: 256 },
+                    () => ({}) as never,
+                );
+                return { h, full };
+            };
+            const now = await start();
+            expect(await sendChainCall(now.h.ctx, now.full)).toMatchObject({
+                status: 'landed',
+                sync: says && { status: says },
+            });
+            expect((await now.h.store.chain(USER, GROUP)) === null).toBe(says === 'wiped');
+            const later = await start();
+            later.h.server.script.push(...Array(4).fill(noAnswer()));
+            await sendChainCall(later.h.ctx, later.full);
+            const sync = syncGroup(later.h.ctx, GROUP);
+            if (says) expect(await sync).toMatchObject({ status: says });
+            else await expect(sync).rejects.toBe(no);
+        },
+    );
+
     test('grants-due: the named grants go on route 22, then the same bytes', async () => {
         const h = harness();
         await synced(h);
