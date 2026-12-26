@@ -118,7 +118,8 @@ extension OnFakeDrive {
         #expect(restored.ref == top.ref && restored.node.currentVersion?.id == earlier.id && restored.size == 100)
         #expect(try await vault.versions(of: restored.ref).count == 2)
         #expect(try await vault.openVersion(restored, version: FamilyWriteTests.listed(now)).content.plaintextSize == 200)
-        #expect(asked == [owners, owners])
+        // The list, the look before the restore, and the list after it.
+        #expect(asked == [owners, owners, owners])
     }
 
     @Test func aColourChangeKeepsTheNameAndEveryOtherAttribute() async throws {

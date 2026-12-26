@@ -135,8 +135,9 @@ extension OnFakeDrive {
         #expect(try Self.opened(current, under: now, in: server) == first)
         #expect(try past.names[current.id] == PastShelf.Name(keyId: base64urlEncode(bytes: historyKeyId(key: now)), epoch: server.nodes[server.g]!.keyEpoch))
         #expect(server.statements["version:" + current.id] == "ordinary")
-        // The one it was made of stays where it was.
-        #expect(past.earlier[server.g]?.contains { $0.id == old.id } == true)
+        // The one whose place it took is there to go back to.
+        let displaced = try #require(try await vault.versions(of: file.ref).first { !$0.current })
+        #expect(displaced.id != old.id && (try await vault.openVersion(file, version: displaced)).versionId == displaced.id)
     }
 
     /* A server without past keys puts the version itself in the present one's place, as every release has. Fails if the phone stops at "not supported". */
@@ -159,7 +160,7 @@ extension OnFakeDrive {
         let restored = try await vault.restoreVersion(from, of: file.ref)
         #expect(past.restores.count == 2 && Set(past.restores.compactMap { $0["versionId"] as? String }) == [restored.node.currentVersion!.id])
         // The list as it is now, the restored one on top.
-        let again = try await listed(old, vault, file)
+        let again = try #require(try await vault.versions(of: file.ref).first { !$0.current })
         past.refusals = [("held", "A group manager has paused changes to this folder.")]
         do {
             _ = try await vault.restoreVersion(again, of: file.ref)
@@ -184,6 +185,13 @@ extension OnFakeDrive {
         let (heard, _) = try await phone()
         do {
             _ = try await heard.restoreVersion(from, of: file.ref)
+            Issue.record("restored over a version nobody saw")
+        } catch DriveAPIError.stale {}
+        #expect(current.id == theirs)
+        // Nor by a list read while it was saved, on which no version is the current one.
+        let torn = try #require(FileVersions(versions: [from], whole: true).versions.first)
+        do {
+            _ = try await heard.restoreVersion(torn, of: file.ref)
             Issue.record("restored over a version nobody saw")
         } catch DriveAPIError.stale {}
         #expect(current.id == theirs)

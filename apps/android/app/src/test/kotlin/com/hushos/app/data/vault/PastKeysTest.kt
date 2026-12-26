@@ -199,8 +199,8 @@ class PastKeysTest {
         val read = fresh.read(fresh.versions(fresh.file()).take(1), fresh.file()).single()
         assertEquals(RecordVerdict.Signed(GroupIntegrity(com.hushos.core.GroupVerdict.VERIFIED, null)), read.verdict)
         assertArrayEquals(first, bytes(fresh, now.id))
-        // The one it was made of stays where it was.
-        assertTrue(server.node(f).versions.any { it.id == old.id })
+        // The one whose place it took is there to go back to.
+        assertArrayEquals(second, bytes(fresh, fresh.versions(fresh.file()).single { !it.current }.id))
     }
 
     /* A server without past keys puts the version itself in the present one's place, as every release has. Fails if the phone stops at "not supported". */
@@ -226,7 +226,7 @@ class PastKeysTest {
         assertEquals(1, server.restores.map { it.getString("versionId") }.distinct().size)
         assertEquals(2, server.restores.size)
         // The list as it is now, the restored one on top.
-        val again = vault.versions(vault.file()).single { it.id == old }
+        val again = vault.versions(vault.file()).single { !it.current }
         server.restoreRefusals.add("held" to "A group manager has paused changes to this folder.")
         val refused = assertThrows(ApiError::class.java) { vault.restoreVersion(again, f) }
         assertTrue(refused.held)
@@ -246,6 +246,14 @@ class PastKeysTest {
         server.newVersion(f, "theirs".toByteArray())
         val theirs = version(0).id
         assertEquals("stale", assertThrows(ApiError::class.java) { vault.restoreVersion(from, f) }.code)
+        assertEquals(theirs, server.node(f).version!!.id)
+        // Nor by a list read while it was saved, on which no version is the current one.
+        val there = server.node(f).version
+        server.node(f).version = null
+        val torn = vault.versions(vault.file()).single { it.id == old }
+        server.node(f).version = there
+        vault = phone()
+        assertEquals("stale", assertThrows(ApiError::class.java) { vault.restoreVersion(torn, f) }.code)
         assertEquals(theirs, server.node(f).version!!.id)
         // Nor once this phone has heard of it: the list on the screen is still the one from before.
         vault = phone()

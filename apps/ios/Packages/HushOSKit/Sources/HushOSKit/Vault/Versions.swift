@@ -38,7 +38,8 @@ public struct FileVersions: Sendable {
     public let whole: Bool
 
     public init(versions: [VersionListView], whole: Bool) {
-        let current = versions.first(where: \.current)?.id
+        // None of them where a save came between the server's two looks: nothing is restored over what no row here is.
+        let current = versions.first(where: \.current)?.id ?? ""
         self.versions = versions.map { row in
             var row = row
             row.shownOver = current

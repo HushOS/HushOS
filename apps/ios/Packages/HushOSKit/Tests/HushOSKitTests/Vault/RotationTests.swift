@@ -1093,6 +1093,8 @@ final class FakeDrive: @unchecked Sendable {
         let version = VersionView(id: versionId, objectId: from.objectId, contentKeyEnvelope: envelope, status: "ready", contentSuite: from.contentSuite, chunkCount: from.chunkCount,
                                   contentNonce: from.contentNonce, plaintextSize: nil, ciphertextSize: nil, readyAt: nil, signer: writer, signature: file["versionSignature"] as? String)
         putAside(id, for: version, key: file["keyId"] as? String, epoch: old.keyEpoch)
+        // The row it was made of goes, the one whose place it takes stays (packages/db supersede).
+        past.earlier[id]?.removeAll { $0.id == from.id }
         nodes[id] = placed(old, under: old.parentId, parentEpoch: old.parentKeyEpoch, envelope: old.keyEnvelope, version: version)
         return (200, ["results": [["id": id, "status": "restored", "node": try json(nodes[id]!)] as [String: Any]]])
     }

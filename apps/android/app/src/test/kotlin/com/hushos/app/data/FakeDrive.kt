@@ -1322,6 +1322,8 @@ class FakeDrive : AutoCloseable {
                 node.version = Version(file.getString("versionId"), from.objectId, file.getString("contentKeyEnvelope"), from.suite, from.chunkCount, from.contentNonce, userId,
                     file.getString("versionSignature")).also { it.stored = from.stored }
                 past.names[file.getString("versionId")] = file.getString("keyId") to node.keyEpoch
+                // The row it was made of goes, the one whose place it takes stays (packages/db supersede).
+                node.versions.remove(from)
                 bump(node)
                 ok(JSONObject().put("results", JSONArray().put(JSONObject().put("id", node.id).put("status", "restored").put("node", node.json()))))
             } ?: unserved

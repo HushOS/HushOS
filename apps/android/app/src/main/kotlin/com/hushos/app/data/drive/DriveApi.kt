@@ -572,7 +572,8 @@ class DriveApi(val session: Shared.Session) : RootApi {
 
     /* Every version of a file this account is told of, each with the past key it is under, page after page. */
     fun history(nodeId: String, workspaceId: String): FileVersions {
-        fun shown(all: List<VersionListView>) = all.firstOrNull { it.current }?.id.let { current -> all.map { it.copy(shownOver = current) } }
+        // None of them where a save came between the server's two looks: nothing is restored over what no row here is.
+        fun shown(all: List<VersionListView>) = (all.firstOrNull { it.current }?.id ?: "").let { current -> all.map { it.copy(shownOver = current) } }
         val listed = ArrayList<VersionListView>()
         var whole = true
         var after: String? = null
