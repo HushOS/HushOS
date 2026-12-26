@@ -481,6 +481,7 @@ export function Preview({
     // Of the open photo alone: the one before it, or a text read for a while, says nothing of it.
     const opened = current ? (current.currentVersion?.id ?? current.id) : null;
     const [drawn, setDrawn] = useState<string | null>(null);
+    if (!open && drawn) setDrawn(null);
     const onDrawn = useCallback(() => setDrawn(opened), [opened]);
     useEffect(() => {
         if (!opened) return;

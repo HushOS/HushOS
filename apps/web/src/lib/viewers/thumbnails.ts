@@ -343,7 +343,8 @@ export function hasThumbnail(node: DriveNode) {
 export function requestThumbnail(node: DriveNode) {
     const version = node.currentVersion;
     if (!version || !hasThumbnail(node) || pending.has(version.id)) return;
-    if (coming.get(version.id)?.key === version.contentKeyEnvelope) return;
+    const asked = coming.get(version.id);
+    if (asked && asked.key === version.contentKeyEnvelope) return;
     const held = cache.get(version.id);
     if (held && !('failed' in held && held.failed !== version.contentKeyEnvelope)) return;
     pending.set(version.id, node);

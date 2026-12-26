@@ -180,10 +180,10 @@ test('the small pictures wait for the photo that is open, not for one before it'
             named('b.jpg', 'image/jpeg'),
         ];
         const small = { use: () => null, want: vi.fn() };
-        const viewer = (at: number) => (
+        const viewer = (at: number | null) => (
             <Preview
                 files={files}
-                current={files[at]!}
+                current={at === null ? null : files[at]!}
                 small={small}
                 onChange={() => {}}
                 onDownload={() => {}}
@@ -192,9 +192,11 @@ test('the small pictures wait for the photo that is open, not for one before it'
         const { rerender } = render(viewer(0), { wrapper: withRow() });
         const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
         wait(30_000);
-        for (const photo of [1, 2]) {
+        // The last one is closed, and opened again.
+        for (const photo of [1, 2, null, 2]) {
             small.want.mockClear();
             rerender(viewer(photo));
+            if (photo === null) continue;
             wait(15_000);
             expect(small.want).not.toHaveBeenCalled();
             // It never came: they do, all the same.
