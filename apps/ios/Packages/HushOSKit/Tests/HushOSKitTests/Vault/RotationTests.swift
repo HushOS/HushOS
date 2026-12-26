@@ -28,7 +28,8 @@ extension OnFakeDrive {
     /* A vault on the fake server, whose owner trusts only their own keys. */
     func readyVault(_ server: FakeDrive, trusting: Bool = true) async throws -> Vault {
         FakeDrive.current = server
-        Auth.testTransport = FakeDrive.configuration
+        // A second phone beside one whose account another stub answers for leaves that stub in place.
+        if Auth.testTransport == nil { Auth.testTransport = FakeDrive.configuration }
         let vault = Vault(api: DriveAPI(session: server.session, configuration: FakeDrive.configuration), session: server.session, account: CopyEpoch())
         await vault.adopt(workspace: WorkspaceView(workspaceId: server.workspace, changeSeq: nil, grant: nil, root: server.nodes[server.root]), key: server.workspaceKey)
         await vault.adopt(identity: server.identity)
