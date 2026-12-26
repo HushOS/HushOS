@@ -1,0 +1,21 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/PhotoValue.kt
+  s_2d8b0f2c3aa925::t_a3506dd6dd985f 152-153,173,324,331
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/KeptRowsTest.kt
+  s_2d8b0f2c3aa925::t_53bb39a1a5e108 168-170,173-180
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "eee8ae426dfba272e35b0811e4cae1f37c5ff8f2",
+  "prompts": {},
+  "sessions": {
+    "s_2d8b0f2c3aa925": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afb1-d2a6-7bb3-b021-1f134d232f76",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
