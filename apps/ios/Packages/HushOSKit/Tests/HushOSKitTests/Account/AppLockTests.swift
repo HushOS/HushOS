@@ -138,6 +138,24 @@ import Testing
         #expect(try opens(phone.start()) == signedIn)
     }
 
+    /*
+     * The app signs in by itself after a change of the account key, and the keychain refuses the new pair. Fails if the new session is
+     * stored beside the old pair, which never opens the account again.
+     */
+    @Test func aChangesOwnSignInBringsNoSessionWithoutItsPair() async throws {
+        let (phone, lock, _) = try await on()
+        let next = try randomBytes(length: 32), pair = try Self.pair(next, version: 2)
+        let stored = Tally()
+        phone.refuses.withLock { $0 = true }
+        #expect(throws: Phone.Full.self) { try lock.signIn(pair, person: false) { stored.add() } }
+        #expect(stored.count == 0)
+        #expect(try opens(lock) == phone.accountKey)
+        phone.refuses.withLock { $0 = false }
+        try lock.signIn(pair, person: false) { stored.add() }
+        #expect(stored.count == 1 && lock.isOn)
+        #expect(try opens(lock) == next)
+    }
+
     /* Another account came in from Files. Fails if its pair goes under the last one's lock, or if a check begun for one locks the other. */
     @Test func aLockIsItsAccountsAlone() async throws {
         let (phone, lock, key) = try await on()

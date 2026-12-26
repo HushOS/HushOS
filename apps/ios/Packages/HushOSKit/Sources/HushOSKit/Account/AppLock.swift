@@ -255,11 +255,12 @@ public final class AppLock: @unchecked Sendable {
     }
 
     /*
-     * What a sign-in stores: its session (`store`), and a new pair where the one here doesn't do. Behind the lock the pair comes last:
-     * until it is there the lock stands, whatever stops this. Without one it comes first, as no session is to be without its pair.
+     * What a sign-in stores: its session (`store`), and a new pair where the one here doesn't do. The person's, in the check's place,
+     * brings the pair last: until it is there the lock stands, whatever stops this. Any other brings it first, as no session is to
+     * be without its pair; an app's own, after a change, then leaves the session before in place, under which the pair is tried again.
      */
     func signIn(_ memory: DeviceMemory?, person: Bool, store: () throws -> Void) throws {
-        let last = isOn
+        let last = person && isOn
         if !last, let memory { try write(memory, signsIn: person) }
         try store()
         if last, let memory { try write(memory, signsIn: person) }
