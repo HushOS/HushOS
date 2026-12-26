@@ -1,0 +1,19 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/PastKeysTests.swift
+  s_59932a25d466b0::t_275753acbb9a19 140-141
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9d0102712f7e076d1bf2bbb81eac5842af3ddb94",
+  "prompts": {},
+  "sessions": {
+    "s_59932a25d466b0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afe8-70b3-7f31-8c84-2500c1b80b10",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
