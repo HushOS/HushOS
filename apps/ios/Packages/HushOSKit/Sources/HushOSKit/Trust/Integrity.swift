@@ -340,10 +340,13 @@ public struct TrustedSigners: Sendable, Equatable {
 
     /*
      * An earlier (or the current) version in the versions list: its own signature, beside the node's metadata. One
-     * that isn't confirmed, by somebody trusted now as they were then, couldn't be checked, whoever signed it.
+     * that isn't confirmed, by somebody trusted now as they were then, couldn't be checked, whoever signed it: only a name that is
+     * dangerous says more, or its Try again would be gone (Android's `severity`).
      */
     public func provenance(of version: VersionListView, in node: NodeView) -> Provenance? {
-        counts(version) ? said(of: version, in: node) : Provenance.worst(provenance(metadata(of: node), signer: node.metadataSigner), .unchecked)
+        if counts(version) { return said(of: version, in: node) }
+        if let name = provenance(metadata(of: node), signer: node.metadataSigner), name.rank > Provenance.retiredKey(writer(node.metadataSigner)).rank { return name }
+        return .unchecked
     }
 
     private func counts(_ version: VersionListView) -> Bool {

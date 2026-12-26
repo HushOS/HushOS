@@ -29,6 +29,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotSame
@@ -2097,7 +2098,8 @@ class DriveViewModelTest {
 
     /*
      * A file renamed elsewhere while an earlier version of it is open: Try again checks it beside the new row, and the copy goes to another app
-     * under the name it has. Once the version is deleted, Try again closes it and says so. Fails if the name moves without the copy.
+     * under the name it has. Once the version is deleted, Try again closes it and says so. Fails if the name moves without the copy, if
+     * another record of it is left unread, if one that was deleted while it came down opens, or if the viewer waits for a verdict of its own.
      */
     @Test
     fun anOpenVersionKeepsItsCopysNameAndClosesOnceItIsGone() {
@@ -2123,9 +2125,32 @@ class DriveViewModelTest {
         model.checkReading()
         eventually("the new row is checked") { model.state.value.versions?.shown?.item?.name == "Other.txt" }
         assertEquals("Notes.md", model.state.value.reading?.file?.name)
+        // Judged once: what the list was told is there for the viewer from the start.
+        val shown = model.state.value.versions!!.shown!!
+        val trust = model.state.value.trust
+        val judged = model.viewModelScope.async { model.judgeVersions(shown, trust, 0) }
+        eventually("judged") { judged.isCompleted }
+        assertNull(com.hushos.app.ui.sharing.VersionMarks(model.state.value.versions, false, trust, 0, model.state.value.versionsJudged)
+            .of(shown.versions.single { !it.current }, first = com.hushos.app.ui.sharing.VersionMark.Checking))
+        // Another record by its id is read with its copy, and takes the place of the one that is open.
+        server.node(file).versions[1].let {
+            val at = com.hushos.core.VersionContext(server.workspace, file, it.id, it.objectId)
+            val key = server.keyOf(file)
+            val again = com.hushos.core.versionReseal(at, it.suite, key, com.hushos.core.versionOpen(at, it.suite, key, com.hushos.core.base64urlDecode(it.contentKeyEnvelope), null))
+            it.contentKeyEnvelope = com.hushos.core.base64urlEncode(again)
+            it.signature = com.hushos.core.base64urlEncode(com.hushos.core.versionSign(server.me.keys.signingSeed, com.hushos.core.VersionStatement(server.workspace, file, it.id, it.objectId, it.suite), again))
+        }
+        val before = model.state.value.reading!!
+        model.checkReading()
+        eventually("the other record is open") { model.state.value.reading?.marked?.second?.contentKeyEnvelope == server.node(file).versions[1].contentKeyEnvelope }
+        val after = model.state.value.reading!!
+        assertTrue(after.uri != before.uri && after.file.name == "Other.txt")
         server.node(file).versions.removeAt(1)
         model.checkReading()
         eventually("it closed") { model.state.value.reading == null }
+        // Deleted while its copy came down: it doesn't open.
+        model.read(after.uri, after.file, after.workspace, after.marked)
+        assertNull(model.state.value.reading)
     }
 
     /*

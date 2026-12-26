@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,10 +91,8 @@ fun versionMarks(model: DriveViewModel, state: DriveState, item: Opened): Versio
     val place = state.versions?.takeIf { it.of(item) }?.saw(model.itemIn(item.node.workspaceId, item.id))
     val shown = place?.shown
     val (trust, moves) = state.trust to model.families.trustMoves
-    val judged by androidx.compose.runtime.produceState<VersionMarks.Judged?>(null, shown, trust, moves) {
-        if (shown != null) value = VersionMarks.Judged(shown, trust, moves, model.versionMarks(shown.item, shown.versions))
-    }
-    return VersionMarks(place, model.families.isFamilyItem(item), trust, moves, judged)
+    LaunchedEffect(shown, trust, moves) { if (shown != null) model.judgeVersions(shown, trust, moves) }
+    return VersionMarks(place, model.families.isFamilyItem(item), trust, moves, state.versionsJudged)
 }
 
 /* `again`: its Try again was pressed. `checking`: the check of its writer is about to be shown. */

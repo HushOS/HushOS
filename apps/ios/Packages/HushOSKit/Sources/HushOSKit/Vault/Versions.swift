@@ -81,6 +81,9 @@ public struct VersionsOnScreen: Sendable {
     public private(set) var seen: Opened?
     private var count = 0
     private var given = 0
+    /* When `seen` was: what is asked for after that is read under it or a newer one. And the rows it took the place of, which never come back. */
+    private var seenAt = 0
+    private var passed: Set<NodeView> = []
     private var out: Set<Int> = []
 
     public init() {}
@@ -96,15 +99,24 @@ public struct VersionsOnScreen: Sendable {
         guard out.remove(ask) != nil, ask > given else { return false }
         if let now {
             (shown, given) = (now, ask)
-            if seen.map({ $0.node.isOlder(than: now.item.node) }) ?? true { seen = now.item }
+            // Of two rows of a shared file neither may say that it is newer: then it is the one read after the other was seen.
+            if let seen, now.item.node.isOlder(than: seen.node) || !seen.node.isOlder(than: now.item.node) && ask <= seenAt { return true }
+            take(now.item)
         }
         return true
     }
 
     /* `live`: the file's row as this phone has it now; nil where it holds none. */
     public mutating func saw(_ live: Opened?) {
-        guard let live, seen.map({ !live.node.isOlder(than: $0.node) }) ?? true else { return }
-        seen = live
+        guard let live, live.node != seen?.node, !passed.contains(live.node), seen.map({ !live.node.isOlder(than: $0.node) }) ?? true else { return }
+        take(live)
+        seenAt = count
+    }
+
+    private mutating func take(_ row: Opened) {
+        if let seen, seen.node != row.node { passed.insert(seen.node) }
+        passed.remove(row.node)
+        seen = row
     }
 
     /* What `version` is as it was read last; nil where another record goes by its id by now, or none. */

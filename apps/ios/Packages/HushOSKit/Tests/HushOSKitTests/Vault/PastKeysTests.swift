@@ -321,6 +321,10 @@ extension OnFakeDrive {
         var ended = try #require(shown.versions.last)
         ended.confirmed = ConfirmedBy(closer: ended.confirmed?.closer, keys: [Data(repeating: 1, count: 32)])
         #expect(ended.confirmed?.closer != nil && signers.provenance(of: ended, in: shown.item.node) == .unchecked)
+        // A name nobody signed says less than that: "Unverified" has no Try again.
+        var unsigned = shown.item.node
+        (unsigned.metadataSigner, unsigned.metadataSignature) = (nil, nil)
+        #expect(signers.provenance(of: ended, in: unsigned) == .unchecked)
         try sealedOnceMore(old)
         #expect(try await marks() == [nil, .unchecked])
     }
@@ -393,6 +397,18 @@ extension OnFakeDrive {
         var moved = read
         moved.answered(moved.asked(), fresh)
         #expect([held, nil].map { says(moved, $0) } == [.counts, .counts])
+        // Two rows neither of which is newer, as a shared file's: the one read after the other was seen, which never comes back.
+        let (one, two) = (try row("keyEnvelope"), try row("metadataEnvelope"))
+        var tied = VersionsOnScreen()
+        tied.saw(held)
+        tied.answered(tied.asked(), ShownVersions(item: one, versions: before.versions, sizes: before.sizes, whole: true))
+        #expect([held, nil].map { says(tied, $0) } == [.counts, .counts])
+        #expect(says(tied, two) == .unchecked)
+        // Seen while it was read, it is the one that is read next.
+        let during = tied.asked()
+        tied.saw(two)
+        tied.answered(during, ShownVersions(item: one, versions: before.versions, sizes: before.sizes, whole: true))
+        #expect(says(tied, nil) == .unchecked)
         var failed = read
         let ask = failed.asked()
         #expect(says(failed, live) == .checking)

@@ -1489,14 +1489,11 @@ final class DriveStore {
         return latest.first(where: matches) ?? recents.first(where: matches)
     }
 
-    /* The newest row of an item this phone holds: also a family's as its feed brought it (search), and never another workspace's. */
-    func newestKnown(_ ref: NodeRef) -> Opened? {
-        let rows = [catalogue[ref.nodeId], familyIndexed[ref.nodeId]] + folders.values.map { $0.first { $0.ref == ref } } + mounts.map(\.root)
-            + [latest.first { $0.ref == ref }, recents.first { $0.ref == ref }]
-        return rows.reduce(nil as Opened?) { newest, row in
-            guard let row, row.ref == ref else { return newest }
-            return newest.map { $0.node.isOlder(than: row.node) } ?? true ? row : newest
-        }
+    /* Every row of an item this phone holds, a mount's last: also a family's as its feed brought it (search), and never another workspace's. */
+    func rows(of ref: NodeRef) -> [Opened] {
+        let rows = [catalogue[ref.nodeId], familyIndexed[ref.nodeId], latest.first { $0.ref == ref }, recents.first { $0.ref == ref }]
+            + folders.values.map { $0.first { $0.ref == ref } } + mounts.map(\.root)
+        return rows.compactMap { $0 }.filter { $0.ref == ref }
     }
 
     /* The shares, listed again. Answers the list's settling (settleKeptShares), for who waits for it; nil when nothing new came. */
