@@ -654,6 +654,7 @@ extension OnFakeDrive {
             let phone = try await knownPhone()
             server.people["maya@example.com"] = (fixture.userId, "Maya Lind", try fixture.envelope("second"))
             let (item, sent) = try await trust.sharedFile(phone, server, with: fixture.userId)
+            _ = try await phone.vault.identityKeys()
             try await upgradeMine()
             let vault = phone.vault
             server.meanwhile = { if $0 == "/api/auth/\(asked)" { vault.close(locked: true) } }
@@ -726,10 +727,17 @@ extension OnFakeDrive {
             // Signed out meanwhile: said as that, not as shares that don't open.
             server.identityAnswer = (401, ["message": "Sign in again."])
             await #expect { try await opens(vault, sharedBy: "third", now: now, upgrade: nil, bytes: 6363, more: true) } throws: { endsSession($0) }
-            // The app locked at that question: said as that too.
-            server.identityAnswer = nil
+        }
+
+        /* The app is locked while a listing asks for those keys. Fails if the shares are said not to open. */
+        @Test func aListingTheAppIsLockedUnderEndsAsThat() async throws {
+            defer { done() }
+            let vault = try await known()
+            let now = try contact("second")
+            _ = try await vault.identityKeys()
+            try await upgradeMine()
             server.meanwhile = { if $0 == "/api/auth/identity" { vault.close(locked: true) } }
-            await #expect { try await opens(vault, sharedBy: "second", now: now, upgrade: nil, bytes: 6363, more: true) } throws: { ($0 as? SessionOver)?.locked == true }
+            await #expect { try await opens(vault, sharedBy: "second", now: now, upgrade: nil, bytes: 5045) } throws: { ($0 as? SessionOver)?.locked == true }
         }
 
         /* The keys from before can't be had for now: asked for once a listing, however many shares are shut. Fails if each asks again. */

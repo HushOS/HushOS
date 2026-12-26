@@ -612,7 +612,7 @@ class UpgradedContactTest {
         repeat(3) { assertTrue(vault.mountShares().none { it.root != null }) }
         assertEquals(before + 1, asked())
         // The app locked at that question: the listing ends as that.
-        shares(by = "second", now = maya("second"), bytes = 6363, more = true)
+        shares(by = "third", now = maya("second"), bytes = 6363, more = true)
         server.beforeAnswer = { _, path -> if (path == "auth/identity") com.hushos.app.data.families.FamilySessions.lock() }
         assertThrows(com.hushos.app.data.vault.SessionEnded::class.java) { vault.mountShares() }
     }
@@ -629,7 +629,7 @@ class UpgradedContactTest {
         val folder = server.folder(server.root, "Trip")
         for (asked in listOf("auth/identity", "auth/identity/history")) {
             val open = Vault(RuntimeEnvironment.getApplication(), DriveApi(Shared.session(RuntimeEnvironment.getApplication())!!))
-            val item = open.resolve(folder)
+            val item = open.list(server.root, server.workspace).rows.single { it.id == folder }
             server.beforeAnswer = { _, path -> if (path == asked) com.hushos.app.data.families.FamilySessions.lock() }
             val ended = assertThrows(asked, Exception::class.java) { open.rotate(item) }
             assertTrue("$asked: $ended", ended is com.hushos.app.data.vault.SessionEnded)
