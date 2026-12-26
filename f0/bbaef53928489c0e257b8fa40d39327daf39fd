@@ -1,0 +1,21 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_a8a10f1e3737f4::t_50cc54eff9b70b 1066,3848-3849
+apps/android/app/src/main/kotlin/com/hushos/app/files/HushOSDocumentsProvider.kt
+  s_a8a10f1e3737f4::t_5900d673776df8 99,345,409-415,424,434,440,532-533,536-540,542-543,640-641,841,899
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f0bbaef53928489c0e257b8fa40d39327daf39fd",
+  "prompts": {},
+  "sessions": {
+    "s_a8a10f1e3737f4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afd2-da3d-73e0-8e12-450896ed037b",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
