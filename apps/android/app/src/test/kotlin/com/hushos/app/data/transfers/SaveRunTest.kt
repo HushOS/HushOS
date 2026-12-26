@@ -26,6 +26,7 @@ import com.hushos.app.data.vault.SaveRekeyed
 import com.hushos.app.data.vault.SaveStale
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.wholeMetadata
 import com.hushos.core.Integrity
 import com.hushos.core.MadeItem
 import com.hushos.core.madeWith
@@ -2668,7 +2669,7 @@ class SaveResultTest {
         run.file(stream(), "Large.exe", null, writer.copySources(archive))
         run.file(stream(), "Inbox.zip", "application/zip", SaveSources.From(Compress.walk(vault, listOf(folder)).sources))
         // Beside the photo value every new file has.
-        val marks = vault.listChildren(inbox).associate { it.name to it.metadata.attributes - com.hushos.core.photoAttribute() }
+        val marks = vault.listChildren(inbox).associate { it.name to vault.wholeMetadata(it).attributes - com.hushos.core.photoAttribute() }
         val made = sent + ("sent-made" to "1")
         assertEquals("From Erik, by link", com.hushos.app.data.vault.SentBy.of(made)?.line)
         assertEquals(listOf(made, made, mapOf("sent-link" to "l1", "sent-made" to "1"), emptyMap()), listOf("Setup.exe", "Large.exe", "Inbox.zip", "Notes.txt").map { marks[it] })

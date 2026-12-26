@@ -170,7 +170,6 @@ import com.hushos.core.NodeKeyContext
 import com.hushos.core.NodeMetadata
 import com.hushos.core.PhotoDetails
 import com.hushos.core.PhotoKind
-import com.hushos.core.photoAttribute
 import com.hushos.core.withFolderColour
 import com.hushos.core.VersionContext
 import com.hushos.core.base64urlDecode
@@ -341,13 +340,17 @@ class Recents(items: List<Opened>, limit: Int, keep: (Opened) -> Boolean, parent
  */
 /* Its place among names is worked out here, off the main thread, so a list or a search of thousands sorts as it is drawn. */
 internal fun openedRow(node: NodeView, metadata: NodeMetadata, key: ByteArray, alike: Alike? = null) = sealedVersion(node, key).let {
-    Opened(if (alike == null) node.light() else node.light(alike), metadata.lean(alike), it?.plaintextSize?.toLong(), hasPicture = (it?.thumbnailBytes ?: 0u) > 0u)
+    Opened(if (alike == null) node.light() else node.light(alike), metadata.lean(node.isFolder, alike), it?.plaintextSize?.toLong(), hasPicture = (it?.thumbnailBytes ?: 0u) > 0u)
 }.also(com.hushos.app.data.drive.NameOrder::place)
 
-/* As the core opened it, with no map of its own for no attribute or one (a map to build in has room for more), and what many say alike once. */
-internal fun NodeMetadata.lean(alike: Alike?) = copy(mime = mime?.let { alike?.of(it) ?: it }, attributes = when (attributes.size) {
-    0 -> emptyMap()
-    1 -> attributes.entries.single().let { mapOf((alike?.of(it.key) ?: it.key) to it.value) }
+/*
+ * As the core opened it, with no map of its own for no attribute or one (a map to build in has room for more), what many say
+ * alike once, and a file's photo value left out.
+ */
+internal fun NodeMetadata.lean(folder: Boolean, alike: Alike?) = copy(mime = mime?.let { alike?.of(it) ?: it }, attributes = when {
+    !folder && PHOTO in attributes -> attributes.withoutPhoto()
+    attributes.isEmpty() -> emptyMap()
+    attributes.size == 1 -> attributes.entries.single().let { mapOf((alike?.of(it.key) ?: it.key) to it.value) }
     else -> attributes
 })
 
@@ -560,6 +563,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal var grantClock: () -> Long = System::currentTimeMillis
     /* Rows were opened from the device's copy, and whether this vault's feed has been read to its head and filed since (requireAtHead). */
     @Volatile internal var earlyOpened = false
+    /* As `catalogueUnder`, for those rows. */
+    @Volatile internal var earlyUnder = -1
     @Volatile internal var earlyAtHead = false
     /* Tests: runs as a build is about to put the whole tree in place of what opened early (an early open landing there). */
     internal var beforeHandoff: (() -> Unit)? = null
@@ -742,16 +747,18 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal val guard: ContactGuard
         get() = memory.guard ?: ContactGuard.of(context, api.session) { kept -> marksKey(kept, create = false, served = null) }
     private val indexFile = File(context.filesDir, PARENTS)
-    internal val parents: ConcurrentHashMap<String, String> = ConcurrentHashMap<String, String>().also { map ->
-        // Read and written piece by piece, not as one text: a large drive's is megabytes. One that ends too early is none: kept as a
-        // part, it would be written back in place of a whole one.
-        runCatching {
-            android.util.JsonReader(indexFile.bufferedReader()).use { json ->
-                json.beginObject()
-                while (json.hasNext()) map[json.nextName()] = familyState.alike.of(json.nextString())
-                json.endObject()
-            }
-        }.onFailure { map.clear() }
+    internal val parents: ConcurrentHashMap<String, String> = familyState.places {
+        ConcurrentHashMap<String, String>().also { map ->
+            // Read and written piece by piece, not as one text: a large drive's is megabytes. One that ends too early is none: kept as a
+            // part, it would be written back in place of a whole one.
+            runCatching {
+                android.util.JsonReader(indexFile.bufferedReader()).use { json ->
+                    json.beginObject()
+                    while (json.hasNext()) map[json.nextName()] = familyState.alike.of(json.nextString())
+                    json.endObject()
+                }
+            }.onFailure { map.clear() }
+        }
     }
 
     init {
@@ -802,13 +809,16 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private fun saveIndex() {
         runCatching {
             Reservations.whileAccount(ledgerGeneration) {
-                val next = File(context.filesDir, PARENTS_NEXT)
-                android.util.JsonWriter(next.bufferedWriter()).use { json ->
-                    json.beginObject()
-                    for ((id, parent) in parents) json.name(id).value(parent)
-                    json.endObject()
+                // One at a time: every vault of the session writes this one.
+                synchronized(parents) {
+                    val next = File(context.filesDir, PARENTS_NEXT)
+                    android.util.JsonWriter(next.bufferedWriter()).use { json ->
+                        json.beginObject()
+                        for ((id, parent) in parents) json.name(id).value(parent)
+                        json.endObject()
+                    }
+                    check(next.renameTo(indexFile)) { "The index couldn't be put in place." }
                 }
-                check(next.renameTo(indexFile)) { "The index couldn't be put in place." }
             }
         }
         indexWritten?.invoke()
@@ -1064,7 +1074,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         var steps = 0
         while (cursor != null && steps < 256) {
             if (cursor == ancestor) return true
-            cursor = parents[cursor] ?: nodes.find(cursor)?.node?.parentId
+            cursor = nodes.find(cursor)?.node?.parentId ?: parents[cursor]
             steps++
         }
         return false
@@ -1186,7 +1196,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * once every page is in, under the change number it was served with; null when it isn't there, doesn't open, or moved on
      * meanwhile. An Undo puts the same records back under a newer number (`restoredRow`), which nothing listed here vouches for.
      */
-    private fun listedNow(item: Opened): Opened? {
+    internal fun listedNow(item: Opened): Opened? {
         val ws = item.node.workspaceId
         val listed = list(item.node.parentId ?: item.id, ws, fresh = true, served = true)
         val inFolder = item.node.parentId != null
@@ -2997,7 +3007,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         checkSuite(node.envelopeSuite)
         // Where the row was before this answer, read before it is replaced: afterwards the row already names the new folder.
         val previous = nodes.row(node.workspaceId, node.id)?.node?.parentId
-        val result = openedRow(node, metadata, key, familyState.alike)
+        val said = metadata.asSealedIn(node, key)
+        val result = openedRow(node, said, key, familyState.alike)
         // A write's answer into a folder proven a family's is kept only when the write decided at its entry to write as
         // the family's (its key the ledger's): then as the ledger's own row. One begun on another path is not kept: the
         // ledger opens it when listed.
@@ -3011,7 +3022,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
             if (!isFamilyWorkspace(node.workspaceId)) {
                 val held = nodes.row(node.workspaceId, node.id)
                 if (held != null && node.olderThan(held.node)) newer = held
-                newer == null && !(held == null && node.id in cataloguePurged) && opensUnder(node, key).also { if (it) nodes.put(result, key) }
+                // Another than was handed over: read from this very record just now, so it opens.
+                newer == null && !(held == null && node.id in cataloguePurged) && (said !== metadata || opensUnder(node, key)).also { if (it) nodes.put(result, key) }
             }
             else if (WriteIntent.decision(node.workspaceId) == true) run {
                 // The family write's reply gate first (its own count, then the session), then the newer-row rule, then kept.
@@ -3068,7 +3080,12 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* Files and the pickers read these folders again (FilesRoots); every write that changes a folder's children ends here. */
-    internal fun foldersChanged(folders: Collection<String?>) = FilesRoots.foldersChanged(context, folders.filterNotNull(), workspace?.root?.id)
+    internal fun foldersChanged(folders: Collection<String?>) {
+        toldFiles.incrementAndGet()
+        FilesRoots.foldersChanged(context, folders.filterNotNull(), workspace?.root?.id)
+    }
+    /* Moves each time Files is told: a listing made meanwhile may not have been there to hear it. */
+    internal val toldFiles = java.util.concurrent.atomic.AtomicInteger()
 
     fun forget(workspaceId: String, id: String) {
         nodes.forget(workspaceId, id)
@@ -3690,7 +3707,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                         saysPhoto(item.node) == false || looksOnly(item) -> 0L
                         saysPhoto(item.node) == null -> OwedPhoto.GIVEN_UP_MS
                         else -> {
-                            if (item.metadata.attributes[photoAttribute()] != owed.value) reseal(item) { it.copy(attributes = it.attributes.withPhoto(owed.value)) }
+                            if (item.metadata.attributes.photoMark != PhotoMark.of(owed.value)) reseal(item) { it.copy(attributes = it.attributes.withPhoto(owed.value)) }
                             0L
                         }
                     }
@@ -3796,7 +3813,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val family = familyTarget(item.node.workspaceId)
         // In a family folder only the ledger's writable key, at the epoch it was opened at.
         val key = if (family) writableKey(item) else nodes.key(item) ?: throw ApiError(500, "Node not opened")
-        val metadata = change(item.metadata)
+        val metadata = change(wholeMetadata(item))
         val name = sealedName(item, metadata, key, family)
         sendingIntoFamily(item.node.workspaceId)
         val node = api.rename(id, item.node.workspaceId, name.metadataVersion, name.keyEpoch, name.metadataEnvelope, name.metadataSignature, name.changeSeq)
@@ -3849,28 +3866,31 @@ class Vault(internal val context: Context, val api: DriveApi) {
         metadataOpen(MetadataContext(node.workspaceId, node.id, node.metadataVersion), key, base64urlDecode(node.metadataEnvelope))
     }.isSuccess
 
-    fun move(id: String, parentId: String): Opened = writing {
-        try { moveOnce(id, parentId) } catch (error: ApiError) {
+    /* As `resolve(id)`, or with a drive given exactly its own item of this id (`exactRow`). */
+    private fun itemOf(drive: String?, id: String): Opened = if (drive == null) resolve(id) else exactRow(drive, id)
+
+    fun move(id: String, parentId: String, drive: String? = null): Opened = writing {
+        try { moveOnce(id, parentId, drive) } catch (error: ApiError) {
             if (error.status != 409 || error.code != "stale") throw error
             // It, or the folder it goes to, got new keys since it was listed: both looked up again, and wrapped once more, as an
             // upload is (movingInto).
-            val ws = resolve(parentId).node.workspaceId
+            val ws = itemOf(drive, parentId).node.workspaceId
             familyOf(ws)?.let { group -> catchUpFamily(group) }
-            val listed = resolve(id)
-            val into = resolve(parentId)
+            val listed = itemOf(drive, id)
+            val into = itemOf(drive, parentId)
             // Refused here, before anything went (rewrap): a key change running on this phone, which the feed knows nothing of.
             val sent = listOf(listed, into).all { row -> row.wholeOrNull()?.let { opensUnder(it, nodes.key(row) ?: ByteArray(0)) } != false }
             for (folder in setOfNotNull(parentId, listed.node.parentId)) list(folder, ws, fresh = true)
             // Nothing in either folder says why: it went somewhere else meanwhile, and the feed says where.
             if (sent && nodes.row(ws, id)?.node?.changeSeq == listed.node.changeSeq && nodes.row(ws, parentId)?.node?.keyEpoch == into.node.keyEpoch) readAgain(listed)
-            moveOnce(id, parentId)
+            moveOnce(id, parentId, drive)
         }
     }
 
-    private fun moveOnce(id: String, parentId: String): Opened {
+    private fun moveOnce(id: String, parentId: String, drive: String?): Opened {
         // In full through the write: its answer has no version, and is kept with this one's.
-        val item = inFull(resolve(id))
-        val parent = resolve(parentId)
+        val item = inFull(itemOf(drive, id))
+        val parent = itemOf(drive, parentId)
         // Within one family folder through the ledger (rewrap); across spaces nothing moves.
         familyTarget(item.node.workspaceId)
         familyTarget(parent.node.workspaceId)
@@ -3911,7 +3931,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
         if (!family) nodes.key(parent) ?: throw ApiError(500, "Open the containing folder first.")
         val newName = typedName(name ?: source.name)
         val checked = if (family) null else trust ?: trustForWrite()
-        val prior = if (checked != null) Prior.of(inFull(source).node, checked) else movePrior(source)
+        // Read back once, for who signed it, what is in it and what its record says.
+        val full = if (source.isFolder && checked == null) source else inFull(source)
+        val prior = if (checked != null) Prior.of(full.node, checked) else movePrior(full)
         if (source.isFolder) {
             val made = createFolder(parent.id, newName, prior, source.metadata.attributes, copyWithin = family)
             val listed = list(source.id, source.node.workspaceId.takeIf { family })
@@ -3920,7 +3942,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             return made
         }
         val version = source.node.currentVersion ?: throw NotFound("This file has no content yet.")
-        val opened = openVersion(source)
+        val opened = openVersion(full)
         val epoch = newEpoch(ws, family)
         val madeNode = IdField.NODE.mint(ws)
         val madeVersion = IdField.VERSION.mint(ws)
@@ -3929,7 +3951,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // A family node's key the ledger made (dropped if the server never takes the copy); elsewhere a fresh one under the parent's.
         val (key, keyEnvelope) = newNodeKey(newId, parent, epoch, family)
         try {
-            val metadata = source.metadata.copy(name = newName)
+            val metadata = wholeMetadata(full).copy(name = newName)
             val metadataEnvelope = metadataSeal(MetadataContext(ws, newId, 1uL), key, metadata)
             val contentKeyEnvelope = versionReseal(
                 VersionContext(ws, newId, versionId, version.objectId), version.contentSuite, key,
@@ -3951,9 +3973,10 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
     }
 
-    fun trash(id: String) = writing {
-        val parent = resolve(id).node.parentId
-        val workspace = sendTrash(id)
+    fun trash(id: String, drive: String? = null) = writing {
+        val item = itemOf(drive, id)
+        val parent = item.node.parentId
+        val workspace = sendTrash(item)
         remove(workspace, id)
         foldersChanged(listOf(parent))
     }
@@ -3983,12 +4006,11 @@ class Vault(internal val context: Context, val api: DriveApi) {
     }
 
     /* The single route's trash, without forgetting the row: its workspace, for the caller to forget it once the lists let go. */
-    private fun sendTrash(id: String): String {
-        val item = resolve(id)
+    private fun sendTrash(item: Opened): String {
         // Nothing is sealed, but a family folder takes it only while this device may write there.
         familyTarget(item.node.workspaceId)
         sendingIntoFamily(item.node.workspaceId)
-        api.trash(id, item.node.workspaceId)
+        api.trash(item.id, item.node.workspaceId)
         return item.node.workspaceId
     }
 
@@ -4012,7 +4034,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             send = { ws, chunk -> api.trashBatch(ws, chunk) },
             // One request an item: each row leaves the lists, then this device forgets it, as for a batch.
             sequential = { chunk ->
-                trashEach(chunk, { id -> sendTrash(id) }) { id -> moved(listOf(id)); workspaces[id]?.let { remove(it, id) } }
+                trashEach(chunk, { id -> sendTrash(resolve(id)) }) { id -> moved(listOf(id)); workspaces[id]?.let { remove(it, id) } }
                     .map { outcome -> outcome.map { TrashMove.TRASHED } }
             },
             ancestors = { id -> nodes.find(id)?.let { ancestorIds(it) }.orEmpty() },
@@ -4668,7 +4690,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 finishLanded(node, ws, nodeId, versionId, nodeKey, metadata, replacing, null, mime, size, modified, keepName = true, landingName = landingName)
             } catch (error: Exception) {
                 if (node.workspaceId != ws || node.id != nodeId) throw ResultLanded(nodeId, error)
-                Opened(node, landingName?.takeIf { it.holds(node) }?.metadata ?: metadata)
+                Opened(node, (landingName?.takeIf { it.holds(node) }?.metadata ?: metadata).lean(folder = false, familyState.alike))
             }
         }
         if (job.isEmpty() && !moved) return finishLanded(node, ws, nodeId, versionId, nodeKey, metadata, replacing, keptName, mime, size, modified)
@@ -4768,7 +4790,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 // its own isn't this account's to list. The version has landed either way, so the row held answers for it then, and
                 // the name stays as it is.
                 try { list(node.parentId ?: ws, ws, fresh = true) } catch (error: Exception) { error.rethrowIfCancelled(); if (closed) throw error }
-                val served = nodes.row(ws, nodeId) ?: return Opened(node, final)
+                val served = nodes.row(ws, nodeId) ?: return Opened(node, final.lean(folder = false, familyState.alike))
                 if (!ours(served.node)) return served.also { SavedHere.note(it.node); foldersChanged(listOf(it.node.parentId)) }
                 node = served.wholeOrNull() ?: served.node
                 key = if (isFamilyWorkspace(ws)) writableKey(served) else nodes.key(served) ?: throw ApiError(500, "Node not opened")

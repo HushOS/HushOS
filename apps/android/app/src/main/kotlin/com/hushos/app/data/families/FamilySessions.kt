@@ -78,6 +78,16 @@ class FamilySessionState internal constructor(val userId: String, before: Family
     internal val buildTurn = Any()
     /* What the session's rows say alike, one copy for all its vaults. */
     internal val alike = com.hushos.app.data.drive.Alike()
+    /*
+     * Where rows were last seen (Vault.parents), read from the phone once for all the session's vaults and gone with the last of
+     * them. One of its own for each would be written over the others' and takes megabytes in a large drive.
+     */
+    private var places = java.lang.ref.WeakReference<ConcurrentHashMap<String, String>>(null)
+    private val placesTurn = Any()
+    internal fun places(read: () -> ConcurrentHashMap<String, String>) =
+        synchronized(placesTurn) { places.get() ?: read().also { places = java.lang.ref.WeakReference(it) } }
+    /* Tests: the next vault reads them from the phone, as after the process ended. */
+    internal fun forgetPlaces() = synchronized(placesTurn) { places.clear() }
     /* The end, under FamilyCopies.LOCK: every vault refuses first, then lets go of what it opened. One that fails keeps no other from it. */
     internal fun close(locked: Boolean = false) {
         // Before `closed`, so nobody hears of an end without its kind. A session that ends after a lock has ended for good.

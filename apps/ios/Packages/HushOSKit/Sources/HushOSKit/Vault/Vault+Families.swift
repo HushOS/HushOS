@@ -409,6 +409,23 @@ extension Vault {
         guard let judge = familyJudge, try await judge.mayShareNow(in: workspaceId) else { throw DriveAPIError.server(409, familySharingRefused) }
     }
 
+    /*
+     * The same, handing back `item` as it is to be shared: the check may bring a key another member gave the folder, under
+     * which it opens only from a listing of now. Held to the name and contents that were shown.
+     */
+    public func openedToShareNow(_ item: Opened) async throws -> Opened {
+        try await requireMayShareNow(item)
+        guard isFamilyWorkspace(item.node.workspaceId) else { return item }
+        do { _ = try await writableKey(of: item) } catch {
+            guard let now = try await listedNow(item), now.name == item.name, now.node.currentVersion?.id == item.node.currentVersion?.id else { throw error }
+            // Asked again: a manager may have turned sharing off since the first check, and a key change under way may not have reached it yet.
+            try await requireMayShareNow(now)
+            _ = try await writableKey(of: now)
+            return now
+        }
+        return item
+    }
+
     /* What family folders don't offer (reports), or not through this account's own path (a kept file): refused before anything is sent. */
     func refuseFamilyWrite(_ workspaceId: String) throws {
         if isFamilyWorkspace(workspaceId) { throw FamilyWriteError.unavailable }

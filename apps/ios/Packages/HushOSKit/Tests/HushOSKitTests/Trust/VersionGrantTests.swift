@@ -93,6 +93,14 @@ struct VersionGrantTests {
         #expect(server.granted == ["share"])
     }
 
+    /* Fails if a role that changed is said not to have, since its note failed. */
+    @Test func aRoleChangedWhoseNoteFailedIsChanged() async throws {
+        let server = GrantServer(versioned: true)
+        let (vault, photo, sam) = try await setUp(server)
+        #expect(try await vault.changeRole(of: sam, on: photo, to: "editor").left == "Shared, but HushOS couldn’t note it. Share it again or it may stop opening.")
+        #expect(server.granted == ["share"])
+    }
+
     @Test func aLinkMadeWhoseNoteFailedIsHandedBackWithItsAddress() async throws {
         let server = GrantServer(versioned: true)
         let (vault, photo, _) = try await setUp(server)

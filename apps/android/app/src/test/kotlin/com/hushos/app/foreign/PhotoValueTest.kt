@@ -19,6 +19,8 @@ import com.hushos.app.data.trust.GuardUnsaved
 import com.hushos.app.data.vault.OwedPhoto
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.ownPhoto
+import com.hushos.app.data.vault.sealedPhoto
+import com.hushos.app.data.drive.sync
 import com.hushos.core.OpenedPhoto
 import com.hushos.core.PhotoContext
 import com.hushos.core.PhotoDetails
@@ -109,7 +111,7 @@ class PhotoValueTest {
         for ((name, bytes) in listOf("empty" to ByteArray(0), "notes.pdf" to "%PDF".toByteArray(), "long.bin" to ByteArray((3 shl 20) or 1) { 7 })) {
             val other = vault.upload(file(name, bytes), name, "application/pdf".takeIf { name == "notes.pdf" }, server.root, null)
             assertEquals(name, hash(bytes), vault.ownPhoto(other)?.fingerprint)
-            assertEquals(name, made.metadata.attributes[photoAttribute()]!!.length, other.metadata.attributes[photoAttribute()]?.length)
+            assertEquals(name, vault.sealedPhoto(made)!!.length, vault.sealedPhoto(other)?.length)
         }
     }
 
@@ -668,7 +670,9 @@ class PhotoValueTest {
         val content = vault.openVersion(made).content
         val theirs = com.hushos.core.photoSeal(said(made.id)!!, content.key, PhotoContext(server.workspace, content.objectId),
             com.hushos.core.PhotoOwner(server.userId, ByteArray(32) { 1 }))
-        assertNull(vault.ownPhoto(made.copy(metadata = made.metadata.copy(attributes = made.metadata.attributes + (photoAttribute() to theirs)))))
-        assertTrue(server.record(made.id).attributes.containsKey(photoAttribute()))
+        server.renameAs(made.id, "IMG_1.jpg", mapOf(photoAttribute() to theirs), mime = "image/jpeg")
+        vault.sync()
+        assertEquals(theirs, vault.sealedPhoto(vault.item(made.id)!!))
+        assertNull(vault.ownPhoto(vault.item(made.id)!!))
     }
 }

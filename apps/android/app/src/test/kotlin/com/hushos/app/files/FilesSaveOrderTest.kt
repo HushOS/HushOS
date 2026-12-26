@@ -488,7 +488,7 @@ class FilesSaveOrderTest {
         val saver = Thread {
             for (i in 1..20) {
                 val edit = File(app.cacheDir, "edit-$i").apply { writeText("save $i") }
-                provider.onEditClosed(null, vault, edit, opened)
+                provider.onEditClosed(null, edit, provider.targetOf(opened, vault), vault.ledgerGeneration)
             }
         }.apply { isDaemon = true }
         val sender = Thread { runSlot(slot) }.apply { isDaemon = true }
@@ -1823,7 +1823,7 @@ class FilesSaveOrderTest {
         AccountStore.of(app).wipe()
         assertFalse(WriteBacks.dir(app, slot).exists())
         val late = File(app.cacheDir, "late").apply { writeText("after the sign-out") }
-        provider.onEditClosed(null, vault, late, opened)
+        provider.onEditClosed(null, late, provider.targetOf(opened, vault), vault.ledgerGeneration)
         assertFalse("a save racing the sign-out wrote a slot back", WriteBacks.dir(app, slot).exists())
         assertFalse(late.exists())
     }
@@ -2084,7 +2084,7 @@ class FilesSaveOrderTest {
         val opened = vault.resolve(notes)
         val edit = provider.personalEdit(vault, notes, "w").apply { writeText("written as the account left") }
         AccountStore.of(app).wipe()
-        provider.onEditClosed(null, vault, edit, opened)
+        provider.onEditClosed(null, edit, provider.targetOf(opened, vault), vault.ledgerGeneration)
         assertFalse("a close after sign-out wrote the file's numbers", File(app.filesDir, WriteBacks.NUMBERS).exists())
         assertFalse(File(app.filesDir, WriteBacks.EDITS).exists())
         assertFalse(WriteBacks.dir(app, slot).exists())
@@ -2402,7 +2402,7 @@ class FilesSaveOrderTest {
         var closer: Thread? = null
         TransferQueue.beforeAsideReserve = {
             TransferQueue.beforeAsideReserve = null
-            closer = Thread({ provider.onEditClosed(null, vault, edit, opened) }, "closer").apply { start(); join(500) }
+            closer = Thread({ provider.onEditClosed(null, edit, provider.targetOf(opened, vault), vault.ledgerGeneration) }, "closer").apply { start(); join(500) }
         }
         val outcome = TransferQueue.retryOutcome(app, aside)
         closer!!.join(10_000)

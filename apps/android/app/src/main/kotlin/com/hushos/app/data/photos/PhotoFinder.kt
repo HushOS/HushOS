@@ -17,12 +17,15 @@ import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.families.GroupsApiError
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.LargeSent
+import com.hushos.app.data.vault.PHOTO
+import com.hushos.app.data.vault.PhotoMark
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.whole
 import com.hushos.app.data.vault.familyOf
 import com.hushos.app.data.vault.ownPhoto
+import com.hushos.app.data.vault.photoMark
 import com.hushos.core.CopySaid
 import com.hushos.core.CoreException
 import com.hushos.core.PhotoAnswer
@@ -35,7 +38,6 @@ import com.hushos.core.ShutFile
 import com.hushos.core.backupIsLarge
 import com.hushos.core.base64urlEncode
 import com.hushos.core.photoAnswered
-import com.hushos.core.photoAttribute
 import com.hushos.core.photoChecked
 import com.hushos.core.photoCompare
 import com.hushos.core.photoLanded
@@ -108,7 +110,7 @@ class PhotoFinder internal constructor(
     private val list = PhotoList(vault.context, vault.mirror, vault.api.session.userId)
 
     /* Fingerprints of files already opened here, by version and value, NONE where the record doesn't say. In memory alone. */
-    private val prints = HashMap<Pair<String, String?>, String>()
+    private val prints = HashMap<Pair<String, PhotoMark?>, String>()
 
     /* Files HushOS has no bytes of, by its own word: not asked for again by this finder. */
     private val empty = HashSet<String>()
@@ -470,8 +472,8 @@ class PhotoFinder internal constructor(
      * record. Those that need their envelopes for it are read back together.
      */
     private fun printsOf(files: List<Opened>, check: () -> Unit): List<String?> {
-        fun key(file: Opened) = file.node.currentVersion!!.id to file.metadata.attributes[ATTRIBUTE]
-        for (file in files.filter { it.metadata.attributes[ATTRIBUTE] != null && key(it) !in prints }.whole()) {
+        fun key(file: Opened) = file.node.currentVersion!!.id to file.metadata.attributes.photoMark
+        for (file in files.filter { PHOTO in it.metadata.attributes && key(it) !in prints }.whole()) {
             check()
             prints[key(file)] = vault.ownPhoto(file)?.fingerprint?.let(list::keyed) ?: NONE
         }
@@ -661,7 +663,6 @@ private class Reads(private val answers: (Set<Copy>) -> Map<Copy, CopySaid>) {
     }
 }
 
-private val ATTRIBUTE by lazy { photoAttribute() }
 /* No fingerprint: of a file whose record doesn't say what its bytes are, and of one that can't be read whole. */
 private const val NONE = ""
 /* Of a part as the core seals it (`ContentLayout.chunkBytes`). */

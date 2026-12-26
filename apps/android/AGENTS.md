@@ -640,6 +640,9 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
     - One drawing at a time: one under way is finished, then the newest is drawn. "No photos yet" waits until nothing is left to be read, except what can't be read just now.
     - `PhotoAsks` (tested) decides which picture is fetched, how many at once and when one that failed is due again. `PhotoPictures` holds them decoded, about three screens of them, and never lets go of one on the screen or right beside it. It hears of low memory from `DriveViewModel`, never by a callback of its own.
     - `DateHandle` stands at the edge from two screens on. TalkBack has it as a slider that goes a year.
+- A file's row holds a mark of its photo value, not the value (`PhotoMark`, `data/vault/PhotoValue.kt`): some 230 characters a photo is much of a phone's heap in a large drive.
+    - `photoMark` compares, `Vault.photoValues` and `sealedPhoto` read the value back from the sealed record.
+    - Whatever seals a record again starts from `Vault.wholeMetadata`, never from a row's `metadata`: going through its attributes throws.
 
 ### Feed cursors
 
@@ -672,6 +675,12 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 - Tests: `SharingRefreshTest`. It has iOS's `SharingRefreshTests` cases, plus a load due at once on an immediate dispatcher is neither lost nor left blocking the next.
 
 ## The Files app (DocumentsProvider)
+
+### Which drive Files reads
+
+- While the app has a vault, the provider reads that one (`LiveVaults.of`) and holds none: a phone's heap may not hold a large drive twice. Its own (`vault`) lasts only while the app has none. Never keep a vault past the request: an open file keeps its save's target and the account's generation instead.
+- The app's vault holds shares too. An id from another app goes through `nodeId`/`folderId`, which refuse what isn't in the account's own drive.
+- Family folders have a light vault of their own (`families`), whichever drive is read.
 
 ### Telling Files about changes
 

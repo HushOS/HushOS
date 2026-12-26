@@ -33,10 +33,17 @@ import java.util.concurrent.TimeUnit
  * The app's vault for the session on screen, if any (DriveViewModel sets it): a WorkManager job in the same process uses
  * it, so the job and the app share one area ledger, one family sync and its turns (a background acceptance and a
  * foreground one never run at once, and the ledger's floor holds between them). A job without it (the app closed) opens a
- * vault of its own; across ledgers the device record's version compare is what holds (FamilyRecords.put).
+ * vault of its own; across ledgers the device record's version compare is what holds (FamilyRecords.put). A transfer's job and
+ * the Files app use it for the drive, which a phone's heap may not hold twice.
  */
 object LiveVaults {
     @Volatile var app: Vault? = null
+        set(value) {
+            field = value
+            if (value != null) opened?.invoke()
+        }
+    /* Told when the app has a vault (the Files app's provider, which then needs no drive of its own): on that thread, so it only passes it on. */
+    @Volatile internal var opened: (() -> Unit)? = null
 
     /* The app's vault while it serves `session` and its session hasn't ended. */
     fun of(session: Shared.Session): Vault? = app?.takeIf { vault ->

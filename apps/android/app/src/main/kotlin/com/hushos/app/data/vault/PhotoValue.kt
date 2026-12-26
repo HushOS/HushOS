@@ -2,9 +2,14 @@ package com.hushos.app.data.vault
 
 import com.hushos.app.data.transfers.FileLocalSource
 import com.hushos.app.data.transfers.rethrowIfCancelled
+import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.RowUnread
 import com.hushos.app.data.drive.wellFormed
+import com.hushos.core.CoreException
 import com.hushos.core.LocalSource
+import com.hushos.core.MetadataContext
+import com.hushos.core.NodeMetadata
 import com.hushos.core.OpenedPhoto
 import com.hushos.core.PhotoContext
 import com.hushos.core.PhotoDetails
@@ -13,14 +18,17 @@ import com.hushos.core.PhotoOwner
 import com.hushos.core.PhotoSpot
 import com.hushos.core.PhotoTaken
 import com.hushos.core.RunControl
+import com.hushos.core.base64urlDecode
 import com.hushos.core.base64urlEncode
 import com.hushos.core.WaitingPhoto
+import com.hushos.core.metadataOpen
 import com.hushos.core.photoAttribute
 import com.hushos.core.photoCopied
 import com.hushos.core.photoOpen
 import com.hushos.core.photoSeal
 import com.hushos.core.photoUnread
 import com.hushos.core.toolWatchdogMillis
+import java.nio.ByteBuffer
 import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -126,7 +134,7 @@ internal fun Vault.photoValue(details: PhotoDetails, contentKey: ByteArray, work
     photoSeal(details, contentKey, PhotoContext(workspaceId, objectId), photoOwner())
 
 /* What the record of a photo on its way says of it, of this account's own (`waitingPhotoOpen`). */
-internal fun Vault.saidOf(photo: WaitingPhoto): PhotoDetails? = photo.metadata.attributes[photoAttribute()]?.let { value ->
+internal fun Vault.saidOf(photo: WaitingPhoto): PhotoDetails? = photo.metadata.attributes[PHOTO]?.let { value ->
     (photoOpen(value, photo.content.key, PhotoContext(photo.content.workspaceId, photo.content.objectId), photoOwner() ?: return null) as? OpenedPhoto.Open)?.takeIf { it.own }?.details
 }
 
@@ -139,9 +147,12 @@ private fun Vault.photoOwner(): PhotoOwner? =
  * into theirs.
  */
 internal fun Vault.ownPhoto(item: Opened): PhotoDetails? {
-    val value = item.metadata.attributes[photoAttribute()] ?: return null
     val opened = try {
-        val content = openVersion(item).content
+        if (PHOTO !in item.metadata.attributes) return null
+        // Read back once, for the value and the version. A new name given meanwhile says nothing against either.
+        val row = inFull(item, content = true)
+        val value = sealedPhoto(row) ?: return null
+        val content = openVersion(row).content
         photoOpen(value, content.key, PhotoContext(item.node.workspaceId, content.objectId), photoOwner() ?: return null)
     } catch (error: Exception) {
         error.rethrowIfCancelled()
@@ -156,11 +167,12 @@ internal fun Vault.ownPhoto(item: Opened): PhotoDetails? {
  * photo. Where neither opens (an older app's save), it is for any photo or video that has neither.
  */
 internal fun Vault.takesOut(said: PhotoDetails, item: Opened): Boolean {
-    val kept = item.metadata.attributes[photoAttribute()] ?: return false
+    if (PHOTO !in item.metadata.attributes) return false
     val owed = owedPhotos.to(item.node.workspaceId, item.id).firstOrNull { it.versionId == item.node.currentVersion?.id }?.value
     val old = try {
-        val content = openVersion(item).content
-        listOfNotNull(kept, owed).firstNotNullOfOrNull {
+        val row = inFull(item, content = true)
+        val content = openVersion(row).content
+        listOfNotNull(sealedPhoto(row), owed).firstNotNullOfOrNull {
             (photoOpen(it, content.key, PhotoContext(item.node.workspaceId, content.objectId), null) as? OpenedPhoto.Open)?.details
         }
     } catch (error: Exception) {
@@ -243,4 +255,80 @@ internal class OwedPhotos(private val vault: Vault) {
 }
 
 /* With `value` for the one there was, which was of other bytes or another object. */
-internal fun Map<String, String>.withPhoto(value: String): Map<String, String> = this + (photoAttribute() to value)
+internal fun Map<String, String>.withPhoto(value: String): Map<String, String> = filterKeys { it != PHOTO } + (PHOTO to value)
+
+internal val PHOTO by lazy { photoAttribute() }
+
+/* What tells one photo value from another: half of its SHA-256. */
+internal data class PhotoMark(private val a: Long, private val b: Long) {
+    companion object {
+        fun of(value: String): PhotoMark = ByteBuffer.wrap(MessageDigest.getInstance("SHA-256").digest(value.toByteArray())).run { PhotoMark(getLong(), getLong()) }
+    }
+}
+
+/*
+ * A file's attributes as its row holds them: its photo value is most of what a row weighs and is asked for seldom, so here is
+ * only its mark, and the value stays in the row's sealed record (`sealedPhoto`). The attribute is there, but it has no value:
+ * going through them throws, so a record can't be sealed from this and lose it (`wholeMetadata`).
+ */
+private class WithoutPhoto(val others: Map<String, String>, val mark: PhotoMark) : Map<String, String> {
+    private class LeftOut : IllegalStateException("The photo value isn't in the row.")
+    private object Photo : Map.Entry<String, String> {
+        override val key get() = PHOTO
+        override val value: String get() = throw LeftOut()
+    }
+
+    override val size get() = others.size + 1
+    override val keys get() = others.keys + PHOTO
+    override val entries: Set<Map.Entry<String, String>> get() = others.entries + Photo
+    override val values: Collection<String> get() = throw LeftOut()
+    override fun isEmpty() = false
+    override fun containsKey(key: String) = key == PHOTO || others.containsKey(key)
+    override fun containsValue(value: String): Boolean = throw LeftOut()
+    /* No value either, but nothing thrown: another map compared with this one asks here. */
+    override fun get(key: String): String? = if (key == PHOTO) "(left out)" else others[key]
+    override fun equals(other: Any?) = other is WithoutPhoto && mark == other.mark && others == other.others
+    override fun hashCode() = 31 * others.hashCode() + mark.hashCode()
+    override fun toString() = "${others.keys} and a photo value"
+}
+
+internal fun Map<String, String>.withoutPhoto(): Map<String, String> =
+    if (this is WithoutPhoto) this else this[PHOTO]?.let { WithoutPhoto(filterKeys { key -> key != PHOTO }.ifEmpty { emptyMap() }, PhotoMark.of(it)) } ?: this
+
+/* Null without a photo value. */
+internal val Map<String, String>.photoMark: PhotoMark? get() = if (this is WithoutPhoto) mark else this[PHOTO]?.let(PhotoMark::of)
+
+/*
+ * `item`'s metadata with its photo value in it, out of its sealed record: what a record is sealed again from. Throws RowUnread
+ * where that can't be read just now, or no longer is the one the row was opened from: never taken for a file without one.
+ */
+internal fun Vault.wholeMetadata(item: Opened): NodeMetadata {
+    val held = item.metadata.attributes as? WithoutPhoto ?: return item.metadata
+    val row = inFull(item)
+    val key = nodes.key(row) ?: throw RowUnread()
+    val value = try {
+        metadataOpen(MetadataContext(row.node.workspaceId, row.id, row.node.metadataVersion), key, base64urlDecode(row.node.metadataEnvelope)).attributes[PHOTO]
+    } catch (error: CoreException) {
+        throw RowUnread(error)
+    }
+    if (value == null || PhotoMark.of(value) != held.mark) throw RowUnread()
+    return item.metadata.copy(attributes = held.others.withPhoto(value))
+}
+
+/*
+ * What `node`'s own record says, where it came with one: the core leaves the photo value out where a long name takes its room, and
+ * another device's record may have come with the answer. A row would name a value that can't be read back.
+ */
+internal fun NodeMetadata.asSealedIn(node: NodeView, key: ByteArray): NodeMetadata {
+    // The device's own row, put back as it was, keeps its mark without reading its record; a folder's row has the value itself.
+    if (node.isFolder || !node.sealed.atHand) return this
+    return try {
+        metadataOpen(MetadataContext(node.workspaceId, node.id, node.metadataVersion), key, base64urlDecode(node.metadataEnvelope))
+    } catch (_: CoreException) {
+        // Not this row's key: no such row is kept.
+        this
+    }
+}
+
+/* `item`'s photo value; null when it has none. Throws as `wholeMetadata`. */
+internal fun Vault.sealedPhoto(item: Opened): String? = wholeMetadata(item).attributes[PHOTO]
