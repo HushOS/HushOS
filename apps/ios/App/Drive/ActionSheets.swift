@@ -506,18 +506,22 @@ struct VersionsSheet: View {
     }
 
     private func versionRow(_ version: VersionListView, note: String?, menu: Bool = false) -> some View {
-        HStack(spacing: Alpine.Space.s3) {
+        // Each version carries its own signature: an earlier one can be unverified when the current one is not.
+        let provenance = store.provenance(of: version, in: shown)
+        let rechecking = provenance == nil && store.familyVersions.isRechecking(shown.ref, version.id)
+        return HStack(spacing: Alpine.Space.s3) {
             FileMark(item: shown).opacity(version.current ? 1 : 0.7)
             VStack(alignment: .leading, spacing: 2) {
                 Text(changedLabel(parseDate(version.createdAt)) ?? version.createdAt).font(Theme.Text.body).foregroundStyle(Alpine.ink)
                 if let note { Text(note).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted).lineLimit(1) }
-                // Each version carries its own signature: an earlier one can be unverified when the current one is not.
-                if let provenance = store.provenance(of: version, in: shown) {
+                if let provenance {
                     UnverifiedText.text(provenance).font(Theme.Text.footnote).lineLimit(1).accessibilityHint(provenance.explanation)
-                } else if store.familyVersions.isRechecking(shown.ref, version.id) {
+                } else if rechecking {
                     Text("Checking").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                 }
             }
+            // With a third line the text is taller than the row, and keeps off its edges.
+            .padding(.vertical, provenance != nil || rechecking ? Alpine.Space.s2 : 0)
             Spacer(minLength: 0)
             if restoring == version.id {
                 ProgressView().controlSize(.small)
