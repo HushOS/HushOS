@@ -242,6 +242,9 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
             }
         }
 
+        /* Whether anything is on its way, or is still to be let go of. */
+        fun anyWaiting(context: Context): Boolean = Mirror.shared(context).photosRead { db -> db.rawQuery("SELECT 1 FROM photos_waiting LIMIT 1", null).use { it.moveToFirst() } }
+
         /* The uploads of `waiting` that are still to be finished, whoever asks; throws where the phone can't say. */
         fun waitingUploads(context: Context): Set<String> = Mirror.shared(context).photosRead { db ->
             db.rawQuery("SELECT upload_id, record FROM photos_waiting", null).use { rows -> generateSequence { if (rows.moveToNext()) rows.getString(0) to rows.getString(1) else null }.toList() }

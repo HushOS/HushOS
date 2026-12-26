@@ -157,8 +157,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
-        // Made here, it takes up its session, and hears what iOS has to say.
-        if identifier == PhotoCarrier.sessionIdentifier { return PhotoCarrier.shared.woke { DispatchQueue.main.async(execute: completionHandler) } }
+        if identifier == PhotoCarrier.sessionIdentifier { return PhotoCarrier.woke { DispatchQueue.main.async(execute: completionHandler) } }
         guard identifier == BackgroundTransfers.sessionIdentifier || identifier == ShareHandoff.sessionIdentifier else { return completionHandler() }
         MainActor.assumeIsolated {
             // Touching the shared instance reconnects the app's session (Save to HushOS's on request); the relay then receives the events.

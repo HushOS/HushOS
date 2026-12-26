@@ -535,7 +535,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - Beside the parts of each upload (`local/photos-out/<upload>/`) lies `carried.json`: the addresses, which parts are there, the session they were sealed in. Closing the app from the app switcher takes every task from iOS, so each question what became of them (`carried`) gives iOS again whatever it hasn't got.
 - A task is named after its upload, a turn and its part. The turn changes when an upload is given anew or the mobile data setting changes, and an answer from an earlier one counts for nothing.
 - The addresses of one upload run out together: that is one miss, and one question for all of them. After 30 misses an upload is `lost`.
-- `cancelAll` ends it with every other transfer. A tag that was ended is never taken again.
+- `cancelAll` ends it with every other transfer. A tag that was ended is never taken again, and nothing goes out for a session that isn't the one in use now.
 - iOS is told that the app is through (`woke`) only after `whenHeard`, where the next wave is to be made.
 - Not seen on a device yet: the tests use an ordinary session with answers of their own (`PhotoCarrierTests`).
 

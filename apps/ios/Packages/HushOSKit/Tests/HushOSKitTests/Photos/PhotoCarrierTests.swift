@@ -48,10 +48,10 @@ private final class Store: @unchecked Sendable {
     func release() { for one in lock.withLock({ defer { held = [] }; return held }) { one() } }
 
     /* As the app makes it when it starts. */
-    func carrier() -> PhotoCarrier {
+    func carrier(_ wake: PhotoCarrier.Wake = PhotoCarrier.Wake()) -> PhotoCarrier {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [Wire.self]
-        return PhotoCarrier(root: root, configuration: configuration, signedIn: { [unowned self] in who }) { [unowned self] _, _, parts in
+        return PhotoCarrier(root: root, configuration: configuration, signedIn: { [unowned self] in who }, wake: wake) { [unowned self] _, _, parts, _ in
             guard let fresh = try renews(parts) else { throw URLError(.notConnectedToInternet) }
             return fresh
         }
@@ -122,7 +122,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
 
     /*
      * Its addresses ran out while the phone was away from Wi-Fi. Fails if the upload is given up, or asked about once a part. And
-     * where nobody answers the question, it waits; where the server has it no longer, it is lost.
+     * where nobody answers the question, it waits and asks again the next time the app is awake; where the server has it no longer, it is lost.
      */
     @Test(arguments: ["fresh", "no answer", "gone"]) func anAddressThatRanOutIsAskedForAnew(answer: String) async throws {
         let store = Store(), carrier = store.carrier()
@@ -140,10 +140,13 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         case "gone": try await until("lost") { await carrier.carried()["a"] == .lost }
         default:
             try await until("asked") { !questions.isEmpty && store.requests.count == 40 }
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(questions.count == 1, "each part that failed asks again")
             for _ in 0 ..< 10 {
                 #expect(await carrier.carried()["a"] == .going)
                 try await Task.sleep(for: .milliseconds(20))
             }
+            #expect(questions.count > 1, "never asked for again")
         }
         // One question for all of them.
         #expect(questions.first == Array(1 ... 40))
@@ -191,11 +194,17 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         store.answers = { _ in nil }
         for id in ["a", "b"] { try store.seal(id, 1 ... 1, carrier) }
         try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        // Her session is no longer in use from the moment she signs out.
+        store.who = nil
         await carrier.end()
         #expect(!store.left("a"))
-        // Before anything says that nobody is signed in.
+        #expect(!store.left("b"), "sealed, and never given")
+        try store.seal("b", 1 ... 1, carrier)
         await #expect(throws: SessionOver.self) { try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me") }
         store.who = "her"
+        // The app clears the queue once more as another account comes in, which is signed in by then.
+        await carrier.end()
+        try store.seal("b", 1 ... 1, carrier)
         await #expect(throws: SessionOver.self) { try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "another") }
         try await carrier.carry("b", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "her")
         #expect(await carrier.carried() == ["b": .going])
@@ -205,6 +214,59 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let next = store.carrier()
         #expect(await next.carried().isEmpty)
         #expect(!store.left("b"))
+    }
+
+    /*
+     * The server refused the session, and until it says otherwise nothing goes out under it. Fails if a part is sent or asked about
+     * meanwhile, if anything is lost by it, or if it doesn't go on after that.
+     */
+    @Test func aSuspendedSessionSendsNothing() async throws {
+        let store = Store(), first = store.carrier()
+        nonisolated(unsafe) var questions = 0
+        store.answers = { _ in nil }
+        store.renews = { _ in questions += 1; return nil }
+        try store.seal("a", 1 ... 2, first)
+        try await first.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: false, for: "me")
+        try await until("on its way") { store.requests.count == 2 }
+        store.who = nil
+        for name in await first.named() { await first.finished(name, from: store.url(Int(name.suffix(1))!), status: 403, etag: nil, error: nil) }
+        let next = store.carrier()
+        #expect(await next.carried() == ["a": .going])
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(store.requests.count == 2 && questions == 0)
+        store.who = "me"
+        _ = await next.carried()
+        try await until("asked") { questions == 1 }
+    }
+
+    /* The app asks what became of an upload just as it is let go of. Fails if it is taken up again, and stays. */
+    @Test func whatIsLetGoOfStaysAway() async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in nil }
+        for n in 0 ..< 40 {
+            let id = "\(n)"
+            try store.seal(id, 1 ... 3, carrier)
+            try await carrier.carry(id, in: "s", urls: store.urls(1 ... 3), mobileData: false, for: "me")
+            async let asked = carrier.carried()
+            async let gone: Void = carrier.forget(id)
+            _ = await (asked, gone)
+            #expect(!store.left(id))
+        }
+        #expect(await carrier.carried().isEmpty)
+    }
+
+    /* The phone can't write down that mobile data was turned off. Fails if the next start sends over it by what is written there. */
+    @Test func mobileDataThatCantBeTakenBackIsNotUsed() async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in nil }
+        try store.seal("a", 1 ... 2, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 2), mobileData: true, for: "me")
+        try await until("on its way") { store.requests.count == 2 }
+        carrier.store = { _, _ in throw CocoaError(.fileWriteOutOfSpace) }
+        await carrier.use(mobileData: false)
+        #expect(await carrier.carried() == ["a": .lost])
+        #expect(await store.carrier().carried() == ["a": .lost])
+        #expect(store.requests.count == 2)
     }
 
     /* The next parts of a video, given under the same id. Fails if what the store still says of the last ones is taken for theirs. */
@@ -232,13 +294,13 @@ private final class Wire: URLProtocol, @unchecked Sendable {
 
     /* iOS woke the app. Fails if it is told that the app is through before what it had to say was dealt with. */
     @Test func iOSIsToldLast() async throws {
-        let store = Store(), carrier = store.carrier()
+        let store = Store(), wake = PhotoCarrier.Wake(), carrier = store.carrier(wake)
         nonisolated(unsafe) var said: [String] = []
         carrier.whenHeard = {
             try? await Task.sleep(for: .milliseconds(50))
             said.append("heard")
         }
-        carrier.woke { said.append("done") }
+        wake.put { said.append("done") }
         await carrier.allHeard()
         #expect(said == ["heard", "done"])
         await carrier.allHeard()

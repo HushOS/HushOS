@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.PowerManager
@@ -25,10 +26,13 @@ import com.hushos.app.data.jobVault
 import com.hushos.app.data.transfers.JobStopped
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.dropBackup
 import com.hushos.app.data.vault.familyOf
+import com.hushos.app.data.vault.leftBackups
 import com.hushos.core.BackupNow
 import com.hushos.core.BackupPlace
 import com.hushos.core.BackupStop
+import com.hushos.core.backupHeld
 import java.time.LocalTime
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +59,9 @@ class ThisPhone(private val context: Context, private val asked: Boolean = false
     private val power = context.getSystemService(PowerManager::class.java)
 
     override fun now() = BackupNow(
-        online = network?.activeNetwork != null, costly = network?.isActiveNetworkMetered ?: true,
+        // Mobile data is that also where the plan has no limit, and Android calls it free.
+        online = network?.activeNetwork != null,
+        costly = network == null || network.isActiveNetworkMetered || network.getNetworkCapabilities(network.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true,
         low = low || power?.isPowerSaveMode == true, asked = asked,
     )
     override val mobileData get() = choice()?.mobileData == true
@@ -96,8 +102,13 @@ object PhotoBackup {
         val session = Shared.session(context) ?: return
         val work = WorkManager.getInstance(context)
         val choice = Shared.photoBackup(context, session.userId)
-        if (choice == null || choice.folders.isEmpty()) { work.cancelAllWorkByTag(TAG); return }
-        val conditions = Constraints.Builder().setRequiredNetworkType(if (choice.mobileData) NetworkType.CONNECTED else NetworkType.UNMETERED).setRequiresBatteryNotLow(true).build()
+        if (choice == null || choice.folders.isEmpty()) {
+            work.cancelAllWorkByTag(TAG)
+            // What is partly there holds room at the server until it is let go of.
+            if (PhotoList.anyWaiting(context)) enqueue(context, session, asked = false, ExistingWorkPolicy.REPLACE, NetworkType.CONNECTED)
+            return
+        }
+        val conditions = Constraints.Builder().setRequiredNetworkType(network(choice)).setRequiresBatteryNotLow(true).build()
         work.enqueueUniquePeriodicWork(HOURLY, ExistingPeriodicWorkPolicy.UPDATE, PeriodicWorkRequestBuilder<PhotoBackupWorker>(1, TimeUnit.HOURS)
             .setConstraints(conditions).addTag(TAG).setInputData(workDataOf(SESSION to FamilyWalkWork.sessionKey(session))).build())
     }
@@ -105,9 +116,14 @@ object PhotoBackup {
     /* Now. `asked`: by the person, so a low battery doesn't hold it up, and it takes the place of one that wasn't. */
     fun once(context: Context, asked: Boolean) {
         val session = Shared.session(context) ?: return
-        if (Shared.photoBackup(context, session.userId)?.folders.isNullOrEmpty()) return
-        WorkManager.getInstance(context).enqueueUniqueWork(ONCE, if (asked) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<PhotoBackupWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
+        val choice = Shared.photoBackup(context, session.userId)?.takeIf { it.folders.isNotEmpty() } ?: return
+        enqueue(context, session, asked, if (asked) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, network(choice))
+    }
+
+    private fun network(choice: BackupChoice) = if (choice.mobileData) NetworkType.CONNECTED else NetworkType.UNMETERED
+    private fun enqueue(context: Context, session: Shared.Session, asked: Boolean, policy: ExistingWorkPolicy, network: NetworkType) {
+        WorkManager.getInstance(context).enqueueUniqueWork(ONCE, policy, OneTimeWorkRequestBuilder<PhotoBackupWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(network).build()).setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
             .addTag(TAG).setInputData(workDataOf(SESSION to FamilyWalkWork.sessionKey(session), ASKED to asked)).build())
     }
 
@@ -121,16 +137,20 @@ object PhotoBackup {
         vaultFor: (family: Boolean) -> Vault? = { jobVault(context, it) },
         checkStop: () -> Unit = {},
     ): Outcome {
-        val own = vaultFor(false) ?: return Outcome.DONE
-        val user = own.api.session.userId
-        val list = PhotoList(context, own.mirror, user)
+        val user = Shared.session(context)?.userId ?: return Outcome.DONE
         val choice = { Shared.photoBackup(context, user) }
+        if (choice()?.folders.isNullOrEmpty()) return letGo(vaultFor(true))
+        // Before anything is asked of the server: a job's vault brings the whole tree up to date.
+        if (phone(choice).run { backupHeld(now(), mobileData) } != null) return Outcome.DONE
+        val own = vaultFor(false) ?: return Outcome.DONE
+        val list = PhotoList(context, own.mirror, user)
         list.onlyFrom(choice()?.folders.orEmpty().mapTo(HashSet()) { PickedFolder(context.contentResolver, it, list::keyed).source })
         var again = false
         val places = try { own.backup.places() } catch (error: Exception) {
             error.rethrowIfCancelled()
             return if (endsBackup(error)) Outcome.DONE else Outcome.RETRY
         }
+        if (places.isEmpty()) return letGo(own)
         for (place in places) for (folder in choice()?.folders.orEmpty()) {
             checkStop()
             try {
@@ -140,7 +160,7 @@ object PhotoBackup {
                     checkStop()
                     // Taken off the list, or backup turned off.
                     if (choice()?.folders?.contains(folder) != true) throw JobStopped()
-                }) ?: return Outcome.DONE
+                }) ?: return Outcome.RETRY // Another one goes on still, perhaps the one this took the place of.
                 when (val ends = ran.ends) {
                     is BackupEnds.Stopped -> if (ends.why == BackupStop.LATER) again = true
                     BackupEnds.Unchecked -> again = true
@@ -150,10 +170,24 @@ object PhotoBackup {
                 error.rethrowIfCancelled()
                 // The session is over, or this app too old.
                 if (endsBackup(error)) return Outcome.DONE
-                again = true
+                // Out of the family, or the folder is gone: the next hour asks again, and nothing before it.
+                if (!FamilyUploads.removed(error) && !FamilyUploads.folderGone(error)) again = true
             }
         }
         return if (again) Outcome.RETRY else Outcome.DONE
+    }
+
+    /* Nothing is backed up any more: the server hears of what was on its way, so that it keeps no room for it. */
+    private fun letGo(vault: Vault?): Outcome {
+        if (vault == null) return Outcome.DONE
+        try {
+            PhotoList(vault.context, vault.mirror, vault.api.session.userId).onlyFrom(emptySet())
+            vault.leftBackups().forEach { vault.dropBackup(it) }
+        } catch (error: Exception) {
+            error.rethrowIfCancelled()
+            if (!endsBackup(error)) return Outcome.RETRY
+        }
+        return Outcome.DONE
     }
 
     /* Null where the family isn't known to this phone any more. */
@@ -166,11 +200,13 @@ object PhotoBackup {
 
 class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        // A job left over from a session that ended does nothing for the one signed in now.
-        val now = Shared.session(applicationContext)?.let(FamilyWalkWork::sessionKey)
-        if (now == null || now != inputData.getString(PhotoBackup.SESSION)) return@withContext Result.success()
+        // A job of a session that ended, before or while it goes on, does nothing for the one signed in now.
+        val mine = inputData.getString(PhotoBackup.SESSION) ?: return@withContext Result.success()
+        fun stands() = Shared.session(applicationContext)?.let(FamilyWalkWork::sessionKey) == mine
+        if (!stands()) return@withContext Result.success()
         try {
-            val done = PhotoBackup.run(applicationContext, { ThisPhone(applicationContext, inputData.getBoolean(PhotoBackup.ASKED, false), it) }) { if (isStopped) throw JobStopped() }
+            val done = PhotoBackup.run(applicationContext, { ThisPhone(applicationContext, inputData.getBoolean(PhotoBackup.ASKED, false), it) },
+                { family -> jobVault(applicationContext, family)?.takeIf { FamilyWalkWork.sessionKey(it.api.session) == mine } }) { if (isStopped || !stands()) throw JobStopped() }
             if (done == PhotoBackup.Outcome.RETRY) Result.retry() else Result.success()
         } catch (_: JobStopped) {
             if (isStopped) Result.retry() else Result.success()

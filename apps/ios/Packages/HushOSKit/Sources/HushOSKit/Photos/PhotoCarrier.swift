@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /*
  * What a photo backup hands to iOS: a background session of its own, apart from the transfers a person asked for
@@ -28,10 +29,19 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         var missing: [Int] { urls.keys.filter { etags[$0] == nil }.sorted() }
     }
 
-    /* New addresses for the parts of an upload, of the session they were sealed in. UploadOver: the server has it no longer. */
-    public typealias Addresses = @Sendable (_ uploadId: String, _ space: String, _ parts: [Int]) async throws -> [Int: String]
+    /* New addresses for the parts of an upload, of the session they were sealed in (`tag`). UploadOver: the server has it no longer. */
+    public typealias Addresses = @Sendable (_ uploadId: String, _ space: String, _ parts: [Int], _ tag: String) async throws -> [Int: String]
+
+    /* What iOS wants to hear once the app is through with all it had to say. Kept before the session is made, which may say all of it at once. */
+    public final class Wake: Sendable {
+        private let done = Mutex<(@Sendable () -> Void)?>(nil)
+        public init() {}
+        func put(_ its: @escaping @Sendable () -> Void) { done.withLock { $0 = its } }
+        func take() -> (@Sendable () -> Void)? { done.withLock { now in defer { now = nil }; return now } }
+    }
 
     private let root: URL
+    /* The tag of the session in use; nil where there is none, it is suspended or has ended, or the phone wasn't unlocked yet. */
     private let signedIn: @Sendable () -> String?
     private let addresses: Addresses
     private let relay = Relay()
@@ -42,13 +52,14 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     private var given: Set<String> = []
     /* Asked for new addresses right now. */
     private var asking: Set<String> = []
-    /* Their sign-out was here: nothing is taken for them any more. By their tags, which no other session ever has. */
-    private var over: Set<String> = []
-    private var woken: (@Sendable () -> Void)?
+    /* Nobody answered the question for theirs: asked again when the app asks what became of them (`carried`). */
+    private var unanswered: Set<String> = []
+    private let wake: Wake
 
     /* The app's. */
-    public static let shared = PhotoCarrier { id, space, parts in
-        guard let session = SharedKeychain.session else { throw SessionOver() }
+    private static let appWake = Wake()
+    public static let shared = PhotoCarrier { id, space, parts, tag in
+        guard let session = SharedKeychain.sessionInUse, session.tag == tag else { throw SessionOver() }
         let api = DriveAPI(session: session)
         var fresh: [Int: String] = [:]
         // The server names them in runs.
@@ -67,11 +78,11 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         // It isn't left to iOS to wait for the night: whether anything may go is decided before it is given (`backupHeld`).
         configuration.isDiscretionary = false
         self.init(root: Unbacked.folder(Unbacked.local.appendingPathComponent("photos-out", isDirectory: true)), configuration: configuration,
-                  signedIn: { SharedKeychain.session?.tag }, addresses: addresses)
+                  signedIn: { SharedKeychain.sessionInUse?.tag }, wake: Self.appWake, addresses: addresses)
     }
 
-    init(root: URL, configuration: URLSessionConfiguration, signedIn: @escaping @Sendable () -> String?, addresses: @escaping Addresses) {
-        (self.root, self.signedIn, self.addresses) = (root, signedIn, addresses)
+    init(root: URL, configuration: URLSessionConfiguration, signedIn: @escaping @Sendable () -> String?, wake: Wake = Wake(), addresses: @escaping Addresses) {
+        (self.root, self.signedIn, self.wake, self.addresses) = (root, signedIn, wake, addresses)
         relay.owner = self
         session = URLSession(configuration: configuration, delegate: relay, delegateQueue: nil)
         lock.withLock { _ = read() }
@@ -93,8 +104,8 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
 
     public func carry(_ uploadId: String, in space: String, urls: [Int: String], mobileData: Bool, for tag: String) async throws {
         try lock.withLock {
-            // In one step with taking it: `end` comes before this, and it is refused, or after it, and lets go of it.
-            guard !over.contains(tag), signedIn() == tag else { throw SessionOver() }
+            // In one step with taking it: a session that ended isn't in use any more, and then `end` comes. It is refused, or let go of.
+            guard signedIn() == tag else { throw SessionOver() }
             let row = Row(session: tag, space: space, mobileData: mobileData, turn: UUID(), urls: urls)
             try write(row, uploadId)
             rows[uploadId] = row
@@ -103,7 +114,7 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     }
 
     public func carried() async -> [String: BackupCarried] {
-        let ungiven = lock.withLock { read() }
+        let ungiven = lock.withLock { unanswered = []; return read() }
         await endOthers()
         let running = await running()
         for id in lock.withLock({ Array(rows.keys) }) { await send(id, running) }
@@ -115,7 +126,11 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     }
 
     public func forget(_ uploadId: String) async {
-        lock.withLock { _ = rows.removeValue(forKey: uploadId) }
+        lock.withLock {
+            _ = rows.removeValue(forKey: uploadId)
+            // Or `read` takes it up again while its tasks are stopped.
+            try? FileManager.default.removeItem(at: Self.list(directory(for: uploadId)))
+        }
         await cancel { $0.upload == uploadId }
         // Given anew while the old tasks were stopped, it has files of its own there.
         lock.withLock { if rows[uploadId] == nil { try? FileManager.default.removeItem(at: directory(for: uploadId)) } }
@@ -125,17 +140,22 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     public func use(mobileData: Bool) async {
         let changed = lock.withLock {
             let changed = rows.filter { $0.value.mobileData != mobileData }.map(\.key)
-            for id in changed { change(id) { ($0.mobileData, $0.turn) = (mobileData, UUID()) } }
+            for id in changed where !change(id, { ($0.mobileData, $0.turn) = (mobileData, UUID()) }) && !mobileData {
+                // The next start would read that it may: it goes from its beginning instead.
+                rows[id]?.lost = true
+                try? FileManager.default.removeItem(at: Self.list(directory(for: id)))
+            }
             return changed
         }
         await cancelOld()
         for id in changed { await send(id) }
     }
 
-    /* A sign-out, or anything else that wipes the account here: everything goes, also what was about to be given. */
+    /* A sign-out, or another account signed in: everything goes, also what was sealed and never given. */
     public func end() async {
-        lock.withLock { if let now = signedIn() { over.insert(now) } }
+        lock.withLock { _ = read() }
         await letGo { _ in true }
+        lock.withLock { for id in read() { try? FileManager.default.removeItem(at: directory(for: id)) } }
     }
 
     /* What another session left, whose sign-out this process didn't see. */
@@ -148,7 +168,11 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     }
 
     /* iOS woke the app for this session. `done` tells it that the app is through: once all it had to say was heard, and `whenHeard`. */
-    public func woke(_ done: @escaping @Sendable () -> Void) { lock.withLock { woken = done } }
+    public static func woke(_ done: @escaping @Sendable () -> Void) {
+        appWake.put(done)
+        // Made here, it takes up its session, and hears what iOS has to say.
+        _ = shared
+    }
     /* What the app does with what was sent, before iOS puts it to sleep again. */
     public var whenHeard: (@Sendable () async -> Void)? {
         get { lock.withLock { heard } }
@@ -187,8 +211,9 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     /* Gives iOS every part of it that is neither there nor on its way. */
     private func send(_ id: String, _ known: Set<String>? = nil, after delay: TimeInterval = 0) async {
         let running = if let known { known } else { await running() }
-        let ask = lock.withLock { () -> (String, [Int])? in
-            guard let row = rows[id], !row.lost else { return nil }
+        let ask = lock.withLock { () -> (Row, [Int])? in
+            // Of a session that isn't the one in use now, nothing goes out: it waits, or `endOthers` lets go of it.
+            guard let row = rows[id], !row.lost, row.session == signedIn() else { return nil }
             for part in row.missing where !row.expired.contains(part) {
                 let name = Name(id, row.turn, part).text, file = directory(for: id).appendingPathComponent("part-\(part)")
                 if running.contains(name) || given.contains(name) { continue }
@@ -205,18 +230,19 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
                 if delay > 0 { task.earliestBeginDate = Date().addingTimeInterval(delay) }
                 task.resume()
             }
-            guard !row.expired.isEmpty, asking.insert(id).inserted else { return nil }
-            return (row.space, row.expired.sorted())
+            guard !row.expired.isEmpty, !unanswered.contains(id), asking.insert(id).inserted else { return nil }
+            return (row, row.expired.sorted())
         }
         if let ask { await renew(id, ask.0, ask.1) }
     }
 
-    private func renew(_ id: String, _ space: String, _ parts: [Int]) async {
+    private func renew(_ id: String, _ its: Row, _ parts: [Int]) async {
         var fresh: [Int: String]?, gone = false
         // Without an answer they wait: for the next time the app is awake, and asks what became of them.
-        do { fresh = try await addresses(id, space, parts) } catch is UploadOver { gone = true } catch {}
+        do { fresh = try await addresses(id, its.space, parts, its.session) } catch is UploadOver { gone = true } catch {}
         lock.withLock {
             asking.remove(id)
+            if fresh == nil { unanswered.insert(id) }
             change(id) { row in
                 if gone { row.lost = true }
                 for part in parts { if let url = fresh?[part], row.expired.remove(part) != nil { row.urls[part] = url } }
@@ -258,18 +284,20 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
 
     func allHeard() async {
         await whenHeard?()
-        let done = lock.withLock { () -> (@Sendable () -> Void)? in defer { woken = nil }; return woken }
-        done?()
+        wake.take()?()
     }
 
     /* With the lock held. A note that can't be written costs at worst a part that is sent twice. */
-    private func change(_ id: String, _ how: (inout Row) -> Void) {
-        guard var row = rows[id] else { return }
+    @discardableResult
+    private func change(_ id: String, _ how: (inout Row) -> Void) -> Bool {
+        guard var row = rows[id] else { return true }
         how(&row)
         rows[id] = row
-        try? write(row, id)
+        return (try? write(row, id)) != nil
     }
-    private func write(_ row: Row, _ id: String) throws { try JSONEncoder().encode(row).write(to: Self.list(directory(for: id)), options: .atomic) }
+    private func write(_ row: Row, _ id: String) throws { try store(JSONEncoder().encode(row), Self.list(directory(for: id))) }
+    /* A test's own, for a disk that is full. */
+    var store: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
 
     /* The session's delegate, which it holds for good. What it hears is taken in turn, and all of it before iOS is told so. */
     private final class Relay: NSObject, URLSessionDataDelegate, @unchecked Sendable {
