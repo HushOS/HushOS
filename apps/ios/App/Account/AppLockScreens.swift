@@ -365,23 +365,29 @@ private struct TurnOnLockSheet: View {
             if sending == nil {
                 do { guard try await Auth.recoveryKey().confirmed else { again(); return dismiss() } } catch { return self.error = ErrorWords.say(error) ?? AuthError.unreachable }
             }
-            guard let id = LockKeychain.make() else { return error = Self.notOn }
-            switch await LockKeychain.read(id, reason: "Turn on App lock") {
-            case .key(let key):
-                // Minutes may have gone since it was first asked.
-                if let words = await AppLockView.filesWait() { return error = words }
-                guard await AppLock.shared.turnOn(for: owner, id: id, key: key) else { return error = Self.notOn }
-                password = ""
-                done()
-                NoticeCenter.shared.show("App lock is on")
-                // The app left while this was going on: its time runs from then.
-                if AppLock.shared.isAway { LockWindow.left() }
-                // The lock's own look at them, for what is to be said of it. An app may have one open just now.
-                Task { if let words = FilesDomain.stillOpens(await FilesDomain.dropCopies()) { NoticeCenter.shared.show(words, untilRead: true, overLock: true) } }
-                dismiss()
-            case .refused: break
-            case .gone: error = Self.notOn
-            }
+            await turnOn(owner)
+            // The step was spent on the proof: the next press needs one of its own.
+            if sending != nil, AppLock.shared.state == .off { await step.renew() }
+        }
+    }
+
+    private func turnOn(_ owner: AccountOwner) async {
+        guard let id = LockKeychain.make() else { return error = Self.notOn }
+        switch await LockKeychain.read(id, reason: "Turn on App lock") {
+        case .key(let key):
+            // Minutes may have gone since it was first asked.
+            if let words = await AppLockView.filesWait() { return error = words }
+            guard await AppLock.shared.turnOn(for: owner, id: id, key: key) else { return error = Self.notOn }
+            password = ""
+            done()
+            NoticeCenter.shared.show("App lock is on")
+            // The app left while this was going on: its time runs from then.
+            if AppLock.shared.isAway { LockWindow.left() }
+            // The lock's own look at them, for what is to be said of it. An app may have one open just now.
+            Task { if let words = FilesDomain.stillOpens(await FilesDomain.dropCopies()) { NoticeCenter.shared.show(words, untilRead: true, overLock: true) } }
+            dismiss()
+        case .refused: break
+        case .gone: error = Self.notOn
         }
     }
 

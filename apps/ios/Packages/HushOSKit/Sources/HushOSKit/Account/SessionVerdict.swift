@@ -180,6 +180,8 @@ public enum SessionLaunch: Equatable, Sendable {
         /* Counts sign-ins begun: an answer asked for before one is about nobody. */
         let signIns: () -> Int
         let editorOpen: () -> Bool
+        /* Behind the app lock: no drive closes for an end there, but a removal wipes. */
+        let locked: () -> Bool
         let stands: (SharedKeychain.Session, SessionUser, SessionDevice?) -> Void
         let ended: (SharedKeychain.Session) -> Void
         let removed: @MainActor (SharedKeychain.Session) async -> Void
@@ -187,11 +189,11 @@ public enum SessionLaunch: Equatable, Sendable {
         let replaced: @MainActor (SharedKeychain.Session) -> Void
 
         public init(check: @escaping @MainActor (SharedKeychain.Session) async throws -> Auth.SessionCheck, stored: @escaping () -> SharedKeychain.Session?,
-                    verdict: @escaping (SharedKeychain.Session) -> SessionVerdict? = SessionVerdicts.of, signIns: @escaping () -> Int, editorOpen: @escaping () -> Bool, stands: @escaping (SharedKeychain.Session, SessionUser, SessionDevice?) -> Void,
+                    verdict: @escaping (SharedKeychain.Session) -> SessionVerdict? = SessionVerdicts.of, signIns: @escaping () -> Int, editorOpen: @escaping () -> Bool, locked: @escaping () -> Bool = { false }, stands: @escaping (SharedKeychain.Session, SessionUser, SessionDevice?) -> Void,
                     ended: @escaping (SharedKeychain.Session) -> Void, removed: @escaping @MainActor (SharedKeychain.Session) async -> Void,
                     replaced: @escaping @MainActor (SharedKeychain.Session) -> Void = { _ in }) {
             (self.check, self.stored, self.verdict, self.signIns, self.editorOpen) = (check, stored, verdict, signIns, editorOpen)
-            (self.stands, self.ended, self.removed, self.replaced) = (stands, ended, removed, replaced)
+            (self.locked, self.stands, self.ended, self.removed, self.replaced) = (locked, stands, ended, removed, replaced)
         }
     }
 
@@ -251,6 +253,9 @@ public enum SessionLaunch: Equatable, Sendable {
             let verdict = acts.verdict(session)
             switch (answer, verdict) {
             case (.removed?, _):
+                open = nil
+                await acts.removed(session)
+            case (_, .removed?) where acts.locked():
                 open = nil
                 await acts.removed(session)
             case (.ended?, _), (_, .ended?), (_, .removed?):

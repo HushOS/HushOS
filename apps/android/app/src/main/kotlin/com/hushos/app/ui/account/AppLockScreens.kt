@@ -255,7 +255,7 @@ private fun ProveSignIn(model: DriveViewModel, onBack: () -> Unit, onAgain: () -
             Button(enabled = !pending, onClick = {
                 tried = true
                 if (password.isEmpty()) return@Button
-                scope.withStep(holder, sheet) { twoStep -> model.turnOnAppLock(password, twoStep, stepGone = onAgain, failed = holder::failed) }
+                scope.withStep(holder, sheet) { twoStep -> model.turnOnAppLock(password, twoStep, stepGone = onAgain, renew = holder::renew, failed = holder::failed) }
             }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(if (flow.pending) "Turning on" else "Turn on") }
         }
     }

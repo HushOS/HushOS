@@ -737,13 +737,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     val app: Context get() = context
-    /* An editor is open: what it holds is put away before a lock (keepWork). */
-    val hasWork: Boolean get() = textEdit != null || imageEdit != null || ownChange.mutesSessionEnd || codesAwaited
+    /* An editor is open: what it holds is put away before a lock (keepWork). New recovery words nobody saved yet are nowhere else. */
+    val hasWork: Boolean get() = textEdit != null || imageEdit != null || ownChange.mutesSessionEnd || codesAwaited || heldWords != null
     /* Backup codes on screen, or a request out that may make them: they are shown this once. */
     private val codesAwaited: Boolean get() = twoStepFlow.pending || twoStepFlow.codes != null
 
     /* What is unsaved put away, on the main thread; false when it can't be (a picture's changes have no draft). */
-    fun keepWork(): Boolean = textEdit?.keepNow() != false && imageEdit?.let { it.edited || it.saving } != true && !ownChange.mutesSessionEnd && !codesAwaited
+    fun keepWork(): Boolean = textEdit?.keepNow() != false && imageEdit?.let { it.edited || it.saving } != true && !ownChange.mutesSessionEnd && !codesAwaited && heldWords == null
 
     /* Covered, and something could not be put away: the lock waits for it. */
     val unsaved: Boolean get() = com.hushos.app.data.account.AppLock.state.value == com.hushos.app.data.account.AppLock.State.COVERED && !keepWork()
@@ -790,7 +790,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     suspend fun readableKept(): List<Offline.Entry>? = withContext(Dispatchers.IO) { com.hushos.app.data.account.AppLock.readableKept(context) }
 
     /* The sign-in proved, the phone asked for the new lock key, and the pair sealed under it (AppLock.turnOn). */
-    fun turnOnAppLock(password: String, twoStep: com.hushos.app.data.account.StepAnswer?, stepGone: () -> Unit, failed: suspend (Throwable) -> String?) {
+    fun turnOnAppLock(password: String, twoStep: com.hushos.app.data.account.StepAnswer?, stepGone: () -> Unit, renew: suspend () -> Unit, failed: suspend (Throwable) -> String?) {
         if (twoStepFlow.pending) return
         twoStepFlow = twoStepFlow.started()
         val flow = twoStepSession
@@ -814,9 +814,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             }
             if (flow != twoStepSession) return@launch
             val on = turnOnLock(asked!!)
+            // The step was spent on the proof: the next press needs one of its own.
+            if (on != true && twoStep != null) renew()
             if (flow != twoStepSession) return@launch
             twoStepFlow = twoStepFlow.copy(pending = false, error = if (on == false) APP_LOCK_NOT_ON else null)
             if (on == true) notify("App lock is on")
+            // Its time was over already: the lock waited for this to be through (`codesAwaited`).
+            if (on == true) com.hushos.app.data.account.AppLock.putAwayAgain(context)
         }
     }
 
@@ -825,7 +829,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val lock = withContext(Dispatchers.IO) { runCatching { com.hushos.app.data.account.LockKeystore.make() }.getOrNull() } ?: return false
         return when (val read = com.hushos.app.ui.account.LockPrompt.read(context, lock, com.hushos.app.ui.account.LockPrompt.TURN_ON)) {
             is com.hushos.app.data.account.LockKeyRead.Key ->
-                withContext(Dispatchers.IO) { com.hushos.app.data.account.AppLock.turnOn(context, asked, lock, read.bytes) }.also { read.bytes.fill(0) }
+                withContext(Dispatchers.IO) { com.hushos.app.data.account.AppLock.turnOn(context, asked, lock, read.bytes) }.also {
+                    read.bytes.fill(0)
+                    // The app left while this was going on: its time runs from then.
+                    if (it) com.hushos.app.data.account.AppLock.rest(context)?.let { rest ->
+                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ com.hushos.app.data.account.AppLock.look(context) }, rest + 50)
+                    }
+                }
             com.hushos.app.data.account.LockKeyRead.Refused -> null
             com.hushos.app.data.account.LockKeyRead.Gone -> false
         }
@@ -1902,7 +1912,12 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         resume = open?.let { Resume(ownerOf(vault), it.id, it.node.workspaceId, imageEdit != null, textEdit?.let { edit -> edit.offer == null && edit.changed() } == true) } ?: resume
         val user = state.value.user
         letGoOfSession(locked = true)
-        _state.value = DriveState(gate = Gate.LOCKED, origin = state.value.origin, user = user, linkWaiting = pendingLink != null)
+        // What a notification or a shortcut asked for just now is gone to once this account is open again (`before`: only this one). A
+        // link waits for the session to be looked at, as ever.
+        val asked = state.value.request
+        val link = routed?.takeIf { asked != null && it.first == asked }?.second
+        if (link != null) pendingLink = link
+        _state.value = DriveState(gate = Gate.LOCKED, origin = state.value.origin, user = user, linkWaiting = pendingLink != null, request = asked.takeIf { link == null })
         // Unlocked before this ran.
         openAfterLock()
     }
@@ -3086,6 +3101,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* A link that waits, and when it was tapped. */
     private var pendingLink: Pair<String, Long>? = null
+    /* The request the last link became, and that link. */
+    private var routed: Pair<String?, Pair<String, Long>>? = null
 
     /*
      * A link the system handed the app (an https link to this server, or hushos://).
@@ -3121,6 +3138,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun routePendingLink() { pendingLink?.let { (link, tapped) -> pendingLink = null; route(link, tapped) } }
 
     private fun route(link: String, tapped: Long) {
+        routeNow(link, tapped)
+        routed = state.value.request to (link to tapped)
+    }
+
+    private fun routeNow(link: String, tapped: Long) {
         requestedAt = tapped
         val origin = state.value.origin
         when (val result = com.hushos.app.data.platform.AppLinks.parse(link, origin)) {

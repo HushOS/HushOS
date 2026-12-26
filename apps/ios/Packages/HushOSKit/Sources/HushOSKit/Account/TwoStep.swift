@@ -1532,13 +1532,15 @@ public struct StepUp: Sendable, Equatable {
         typed()
     }
 
-    public mutating func take(_ next: StepChallenge?, keep: Bool = false, passkeys: Bool = false, device: Bool = true) {
+    /* `spent`: the last one was taken, and a code from an app counts as wrong a second time. */
+    public mutating func take(_ next: StepChallenge?, keep: Bool = false, spent: Bool = false, passkeys: Bool = false, device: Bool = true) {
         challenge = next
         self.passkeys = passkeys
         self.device = device
         methods = next.map { StepOffer.methods($0, passkeys: passkeys, device: device) } ?? []
         tried = false
         if !keep || next == nil { draft = StepDraft(methods: methods) }
+        if spent { draft.totp = "" }
         // What was typed is kept for the new step; an approval is not: it was for the token before.
         if draft.approved?.token != next?.token { draft.approved = nil }
     }

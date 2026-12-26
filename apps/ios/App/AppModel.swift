@@ -169,12 +169,13 @@ final class AppModel {
             stored: { SharedKeychain.session },
             signIns: { [weak self] in self?.signInGeneration ?? 0 },
             editorOpen: { [weak self] in self?.driveStore?.editorOpen == true },
+            locked: { [weak self] in self?.state == .locked },
             stands: { [weak self] session, user, device in
                 self?.stands(session, user, device)
             },
             ended: { [weak self] session in
                 // Over for good while the drive shows what a 401 did: "You've been signed out", whose Sign in closes the drive.
-                // Behind the lock nothing is open: the start after the check follows it.
+                // Behind the lock nothing is open: the start after the check follows it. A removal wipes (`removed`).
                 guard let self, state != .locked, state != .signedIn || driveStore?.error != DriveStore.sessionEnded || SessionVerdicts.of(session) != .ended else { return }
                 sessionLost(ended: session)
             },
@@ -496,8 +497,12 @@ final class AppModel {
         didSet { driveStore?.editorLeft = { [weak self] in self?.sessionWatch.editorLeft() } }
     }
 
+    /* The lock screen is over the drive, or about to be. */
+    private(set) var shut = false
+
     /* The app lock's (AppLock): told of each change, and looked at as the app comes back. */
     func lockSays(_ lock: AppLock.State) {
+        shut = ![.off, .open].contains(lock)
         switch lock {
         case .locked: lockedAway()
         case .open, .off:

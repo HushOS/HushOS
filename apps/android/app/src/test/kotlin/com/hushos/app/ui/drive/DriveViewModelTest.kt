@@ -1729,6 +1729,49 @@ class DriveViewModelTest {
     }
 
     /*
+     * New recovery words nothing confirmed are on screen, over a session that goes on, as the app locks; and a notification is tapped just
+     * before a lock takes the drive. Fails if the words, which nothing else has, go with the lock, if the lock never comes once they are
+     * saved, or if the person ends up elsewhere than they asked for.
+     */
+    @Test
+    fun aLockKeepsNewWordsAndWhereThePersonWasGoing() {
+        val app = RuntimeEnvironment.getApplication()
+        val lock = com.hushos.app.data.account.AppLock
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val (asked, user) = Shared.session(app)!! to model.state.value.user!!
+        try {
+            assertTrue(lock.turnOn(app, asked, name, key))
+            model.rotated(com.hushos.app.data.account.Auth.RotatedKeys("new words", org.json.JSONObject().put("recoveryVersion", 2), 2, false, user, "a password here"), asked, stillOpen = true, user, model.foreground.stay)
+            Thread { lock.lock(app) }.apply { start(); join() }
+            assertEquals("off the main thread", com.hushos.app.data.account.AppLock.State.COVERED, lock.state.value)
+            settle()
+            assertEquals(com.hushos.app.data.account.AppLock.State.COVERED, lock.state.value)
+            assertTrue(lock.unlock(app, name, key))
+            settle()
+            assertEquals("new words", model.heldWords?.kit?.phrase)
+            model.heldWordsSaved()
+            lock.lock(app)
+            model.openRequest("devices")
+            eventually("locked") { model.state.value.gate == Gate.LOCKED }
+            assertTrue(lock.unlock(app, name, key))
+            eventually("open") { model.state.value.gate == Gate.SIGNED_IN }
+            assertEquals("devices", model.state.value.request)
+            model.clearRequest()
+
+            // A link: it may lead into something shared, so it waits until the server answered for the session.
+            until(model, "looked at") { !model.state.value.sessionPending }
+            lock.lock(app)
+            model.openLink("hushos://app/trash")
+            assertEquals("trash", model.state.value.request)
+            eventually("locked again") { model.state.value.gate == Gate.LOCKED }
+            assertEquals(null to true, model.state.value.request to model.state.value.linkWaiting)
+            assertTrue(lock.unlock(app, name, key))
+            eventually("gone to") { model.state.value.request == "trash" }
+        } finally { lock.forget() }
+    }
+
+    /*
      * The session ended, and the pair under the lock key is still there. Fails if the lock screen asks for a check that can open nothing
      * any more, or if it lets anybody past while there is a session, or while nobody knows.
      */

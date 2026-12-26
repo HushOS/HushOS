@@ -745,9 +745,10 @@ data class StepUp(
     /* The phrase's complaint is about whole words, and the one being typed isn't yet (`TypedPhrase.problem`): it goes until the next press. */
     fun typed(next: StepDraft) = copy(draft = next, error = "", tried = tried && next.shown(methods) != StepMethod.PHRASE)
 
-    fun take(next: StepChallenge?, keep: Boolean = false): StepUp {
+    /* `spent`: the last one was taken, and a code from an app counts as wrong a second time. */
+    fun take(next: StepChallenge?, keep: Boolean = false, spent: Boolean = false): StepUp {
         val offered = next?.methods.orEmpty()
-        val kept = if (keep && next != null) draft else StepDraft.of(offered)
+        val kept = if (keep && next != null) (if (spent) draft.copy(totp = "") else draft) else StepDraft.of(offered)
         // What was typed is kept for the new step; an approval is not: it was for the token before.
         return copy(challenge = next, methods = offered, tried = false, draft = if (kept.approved?.token != next?.token) kept.copy(approved = null) else kept)
     }

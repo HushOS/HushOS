@@ -261,6 +261,7 @@ extension OnFakeDrive {
             /* Runs while the question is out. */
             var meanwhile: (() -> Void)?
 
+            var locked = false
             private(set) var watch: SessionWatch!
 
             init(_ answers: [Auth.SessionCheck?]) {
@@ -275,7 +276,7 @@ extension OnFakeDrive {
                         guard !self.answers.isEmpty, let answer = self.answers.removeFirst() else { throw URLError(.timedOut) }
                         return answer
                     },
-                    stored: { [unowned self] in stored }, verdict: { [unowned self] _ in verdict }, signIns: { [unowned self] in signIns }, editorOpen: { [unowned self] in editorOpen },
+                    stored: { [unowned self] in stored }, verdict: { [unowned self] _ in verdict }, signIns: { [unowned self] in signIns }, editorOpen: { [unowned self] in editorOpen }, locked: { [unowned self] in locked },
                     stands: { [unowned self] _, user, _ in done.append("stands \(user.name)") },
                     ended: { [unowned self] _ in done.append("ended") },
                     removed: { [unowned self] _ in done.append("removed") },
@@ -384,6 +385,15 @@ extension OnFakeDrive {
             phone.meanwhile = { [weak phone] in phone?.verdict = heard }
             await phone.watch.ask(Self.session())
             #expect(phone.done == ["ended"])
+        }
+
+        /* The same behind the app lock, where no drive is open. Fails if what this phone kept waits for somebody to unlock it. */
+        @Test(arguments: [true, false]) @MainActor func aRemovalFilesHeardOfWipesBehindTheLock(answered: Bool) async {
+            let phone = Phone([answered ? Self.maya : nil])
+            phone.locked = true
+            phone.meanwhile = { [weak phone] in phone?.verdict = .removed }
+            await phone.watch.ask(Self.session())
+            #expect(phone.done == ["removed"])
         }
 
         /*

@@ -201,8 +201,12 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
         if (withContext(Dispatchers.IO) { AppLock.isLocked(context) }) { phase = Phase.LOCKED; return }
         if (withContext(Dispatchers.IO) { runCatching { Shared.session(context) }.getOrNull() } == null) { phase = Phase.SIGNED_OUT; return }
         phase = Phase.READY
-        chooseFolder()
+        looks++
+        chooseFolder(looks)
     }
+
+    /* Counts the drives this sheet opened: what was asked of one that a lock closed says nothing of the next. */
+    private var looks = 0
 
     /* The app's own check, asked for in the sheet. */
     suspend fun unlock(): LockKeyRead {
@@ -235,7 +239,7 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
      * The folder last added to, if it's still there; otherwise Files. A family folder's only once its family is checked
      * again here (SaveTargets.open); otherwise Files. Then the families are listed for the picker.
      */
-    private suspend fun chooseFolder() {
+    private suspend fun chooseFolder(look: Int) {
         val last = Places.last(context)
         val result = withContext(Dispatchers.IO) {
             // attempt, not runCatching: the block suspends (withContext), and a cancelled screen is not "no folder".
@@ -254,20 +258,21 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
                 top
             }
         }
-        if (phase != Phase.READY) return
+        if (phase != Phase.READY || look != looks) return
         result.onSuccess { folder = it; problem = null }.onFailure { error ->
             // Locked meanwhile: not a phone that is offline.
             if (error is AppLocked || over(error)) return ended()
             // Offline: your own last folder is used as it was (the queue waits for a connection); a family's never unchecked.
             if (last != null && last.family == null) folder = last else problem = Problems.of(error).alone
         }
-        loadFamilies()
+        loadFamilies(look)
     }
 
     /* The families for the picker; none when they can't be listed (your own drive still is). */
-    private suspend fun loadFamilies() {
+    private suspend fun loadFamilies(look: Int) {
         val saving = targets ?: return
         val found = withContext(Dispatchers.IO) { com.hushos.app.data.transfers.attempt { saving.families() } }
+        if (look != looks) return
         found.onSuccess { families.clear(); families.addAll(it) }.onFailure { if (it is AppLocked || over(it)) ended() }
     }
 

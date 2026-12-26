@@ -294,9 +294,9 @@ internal class StepUpHolder(private val model: DriveViewModel, purpose: StepPurp
     val ask = model.deviceAsk()
 
     /* A step to answer: a request made for the one before it is let go. */
-    private fun take(challenge: com.hushos.core.StepChallenge?, keep: Boolean = false) {
+    private fun take(challenge: com.hushos.core.StepChallenge?, keep: Boolean = false, spent: Boolean = false) {
         ask.stop()
-        step = step.take(if (!lasting) challenge else challenge?.copy(methods = challenge.methods.filter { it != StepMethod.DEVICE && it != StepMethod.BACKUP }), keep)
+        step = step.take(if (!lasting) challenge else challenge?.copy(methods = challenge.methods.filter { it != StepMethod.DEVICE && it != StepMethod.BACKUP }), keep, spent)
     }
 
     /* What was typed, or a way chosen under Use another way. Choosing another device is the press that asks it; choosing anything else lets a request go. */
@@ -365,6 +365,9 @@ internal class StepUpHolder(private val model: DriveViewModel, purpose: StepPurp
             asking = false
         }
     }
+
+    /* This step was taken by a proof whose change then didn't come: another one. Not to be had now, the next press says so. */
+    suspend fun renew() { model.stepChallenge(step.purpose).getOrNull()?.let { take(it, keep = true, spent = true) } }
 
     /* After a failed change: null when the step's own fields say what happened, else the words for the form. */
     suspend fun failed(error: Throwable): String? {

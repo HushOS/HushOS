@@ -16,6 +16,7 @@ struct MainView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var devicesAsked = false
     @State private var store: DriveStore?
     @State private var tab: MainTab = .home
     /* Settings is wanted on Home, once Home is on screen. */
@@ -185,7 +186,7 @@ struct MainView: View {
                 }
                 // A tap on a transfers notification: the list for a failure, else where the files are. With a text
                 // editor open, each waits for it (DriveStore.whenEditorAllows, as links do): Keep editing drops it.
-                .onChange(of: appeared ? TransferNotices.shared.opening : nil, initial: true) { _, target in
+                .onChange(of: now(TransferNotices.shared.opening), initial: true) { _, target in
                     guard let target else { return }
                     switch target {
                     case .transfers: TransferNotices.shared.opening = nil; store.whenEditorAllows { showingTransfers = true }
@@ -203,11 +204,15 @@ struct MainView: View {
                 }
                 // A tapped notice: Shared for a share, Settings for devices (pushed there), two-step sign-in and families, someone
                 // waiting to join their family's page with Let them in open, else as it was.
-                .onChange(of: appeared ? PhonePush.shared.opening : nil, initial: true) { _, target in
+                .onChange(of: now(PhonePush.shared.opening), initial: true) { _, target in
                     switch target {
                     case .shared: PhonePush.shared.opening = nil; store.route = .shared(byMe: false)
                     // Settings clears it once Devices is pushed; kept editing, it goes without being opened.
-                    case .devices: store.whenEditorAllows({ showSettings() }, dropped: { PhonePush.shared.opening = nil })
+                    // Asked once: the same tap is looked at again after an app lock.
+                    case .devices where devicesAsked: break
+                    case .devices:
+                        devicesAsked = store.editorOpen
+                        store.whenEditorAllows({ devicesAsked = false; showSettings() }, dropped: { devicesAsked = false; PhonePush.shared.opening = nil })
                     case .families, .account: PhonePush.shared.opening = nil; store.whenEditorAllows { showSettings() }
                     // The family's page is pushed in Settings (familyToOpen), and their Let them in opens once its list is read.
                     case let .letIn(groupId, waiting):
@@ -220,7 +225,7 @@ struct MainView: View {
                 }
                 // A Home Screen quick action (signed out, it waited for sign-in): Search, or the + menu's
                 // action in the folder last added to, or Files when that folder is gone.
-                .onChange(of: appeared ? QuickActions.shared.pending : nil, initial: true) { _, action in
+                .onChange(of: now(QuickActions.shared.pending), initial: true) { _, action in
                     guard let action else { return }
                     QuickActions.shared.pending = nil
                     if action == .search { store.whenEditorAllows { tab = .search }; return }
@@ -236,7 +241,7 @@ struct MainView: View {
                         store.route = .files(folder: folder == root ? nil : folder, preview: nil)
                     }
                 }
-                .onChange(of: appeared ? model.pendingLink : nil, initial: true) { _, url in
+                .onChange(of: now(model.pendingLink), initial: true) { _, url in
                     guard let url else { return }
                     model.pendingLink = nil
                     let tapped = model.linkTapped
@@ -280,6 +285,12 @@ struct MainView: View {
         .task { if let start = DebugStart.tab { tab = start } }
         #endif
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+
+    /* What a tap asked for, once it can be gone to: one that comes as the app locks waits for the unlock, and isn't dropped with the drive. */
+    private func now<Asked>(_ asked: Asked?) -> Asked? {
+        guard appeared, !model.shut, asked != nil, (try? AppLock.shared.requireOpen()) != nil else { return nil }
+        return asked
     }
 
     var body: some View {

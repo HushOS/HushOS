@@ -229,11 +229,11 @@ final class StepUpModel {
     }
 
     /* A step to answer: a request made for the one before it is let go, and another device is offered only with a key to ask it with. */
-    private func take(_ challenge: StepChallenge?, keep: Bool = false) {
+    private func take(_ challenge: StepChallenge?, keep: Bool = false, spent: Bool = false) {
         asking.stop()
         var challenge = challenge
         if lasting { challenge?.methods.removeAll { $0 == .backup || $0 == .device } }
-        step.take(challenge, keep: keep, passkeys: Passkeys.usableNow, device: !lasting && DeviceApprovals.ownKey != nil)
+        step.take(challenge, keep: keep, spent: spent, passkeys: Passkeys.usableNow, device: !lasting && DeviceApprovals.ownKey != nil)
     }
 
     /* Use another way. Choosing another device is the press that asks it; choosing anything else lets a request go. */
@@ -287,6 +287,9 @@ final class StepUpModel {
     func answer(_ sending: StepSending?) async throws -> StepAnswer? {
         try await sending?.answer(key: PasskeySheet.assert)
     }
+
+    /* This step was taken by a proof whose change then didn't come: another one. Not to be had now, the next press says so. */
+    func renew() async { if let challenge = try? await TwoStep.challenge(step.purpose) { take(challenge, keep: true, spent: true) } }
 
     /* After a failed change: nil when the step's own fields say what happened, else the words for the form. */
     func failed(_ error: Error) async -> String? {

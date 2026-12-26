@@ -104,6 +104,9 @@ object AppLock {
         return away.remaining(Shared.lockAfter(context))
     }
 
+    /* Turned on with the app off the screen already: how long until it is to be looked at. */
+    fun rest(context: Context): Long? = if (look(context) == State.OPEN) away.remaining(Shared.lockAfter(context)) else null
+
     /* Back on screen, before anything is shown. */
     fun entered(context: Context): State {
         putAwayAgain(context)
@@ -219,8 +222,8 @@ object AppLock {
                 val pair = Shared.openDevice(context)?.takeIf { it.bundle.userId.equals(session.userId, ignoreCase = true) } ?: return@storing false
                 val locked = runCatching { sealed(pair, lock, key) }.getOrNull() ?: return@storing false
                 Shared.replaceDevice(context, Shared.json(locked)).also {
-                    // Whoever turns it on is here: an absence that ended in a sign-in instead of the check is over.
-                    if (it) { held = Held(lock, key.copyOf()); away.back() }
+                    // An absence begun meanwhile goes on: it counts from when the app left (`rest`).
+                    if (it) held = Held(lock, key.copyOf())
                 }
             }
         }
@@ -279,7 +282,10 @@ object AppLock {
     }
 
     /* A sign-in's pair is stored: where that turned the lock off, its key goes, and the cover. */
-    internal fun signedIn(context: Context) { synchronized(turn) { if (Shared.lockedDevice(context) == null) forgetKey() } }
+    internal fun signedIn(context: Context) {
+        // Whoever signs in is here, in the check's place: the absence that led to it is over.
+        synchronized(turn) { if (Shared.lockedDevice(context) == null) { forgetKey(); away.back() } }
+    }
 
     /* The account left the phone. */
     internal fun forget() {

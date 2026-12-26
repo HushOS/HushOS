@@ -63,6 +63,8 @@ class AppLockTest {
         AppLock.clock = { now }
         AppLock.goOn = {}
         AppLock.aside = { it() }
+        // On screen, signed in: no absence of the test before goes on.
+        AppLock.entered(app)
     }
 
     @After
@@ -571,6 +573,32 @@ class AppLockTest {
             assertEquals(2, asked)
             assertEquals(AppLock.State.COVERED, AppLock.look(app))
         } finally { done() }
+    }
+
+    /*
+     * The app leaves while the lock is being turned on, which reads every kept file. Fails if that absence is forgotten, and whoever
+     * picks the phone up is let in; or if one that ended in a sign-in still counts.
+     */
+    @Test
+    fun leavingWhileItIsTurnedOnCounts() {
+        assertNull(AppLock.left(app))
+        now += 20_000
+        assertTrue(AppLock.turnOn(app, Shared.session(app)!!, ONE, key))
+        assertEquals("from when it began", 40_000L, AppLock.rest(app))
+        now += 40_000
+        assertEquals(AppLock.State.LOCKED, AppLock.entered(app))
+
+        val pair = deviceRemember(server.userId, server.accountKey, 1uL, 2uL, UUID.randomUUID().toString())
+        Shared.writeDevice(app, pair, signsIn = true)
+        assertTrue(AppLock.turnOn(app, Shared.session(app)!!, TWO, key))
+        assertEquals(AppLock.State.OPEN to null, AppLock.look(app) to AppLock.rest(app))
+
+        Shared.writeLockAfter(app, LockAfter.AT_ONCE)
+        AppLock.lock(app)
+        Shared.writeDevice(app, pair, signsIn = true)
+        AppLock.left(app)
+        assertTrue(AppLock.turnOn(app, Shared.session(app)!!, ONE, key))
+        assertEquals("at once", AppLock.State.LOCKED, AppLock.state.value)
     }
 
     /* Away for just under and just over each choice. Fails if it asks early, asks late, or a time set back gives it longer. */
