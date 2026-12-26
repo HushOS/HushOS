@@ -1,0 +1,98 @@
+apps/web/src/lib/trust/consent-backfill.test.ts
+  s_4677cab5ae2f49::t_72cc1e0a85ccf1 22,29,86-92
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_38ea17088b4fa8 22,206-207,4994-5043,5062-5077
+  s_4677cab5ae2f49::t_bde4834a571394 25-30,5118-5163
+  s_4677cab5ae2f49::t_a79cbda916949c 4931
+  s_4677cab5ae2f49::t_07d9d759628231 5044-5061
+  s_4677cab5ae2f49::t_bd987894be1944 5078-5117,5164-5165
+apps/web/src/lib/families/db-testkit.ts
+  s_4677cab5ae2f49::t_e6b0a2df97b023 4,73
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_a0e81da75db129 8-13,836
+packages/auth/src/api.ts
+  s_4677cab5ae2f49::t_8a698185b87fdc 9,137,141,261,263,270,291-293
+apps/web/src/lib/trust/own-identity.ts
+  s_4677cab5ae2f49::t_b74898bb224837 16,25,103-104,106,109
+  s_4677cab5ae2f49::t_a3ba1563fa2ceb 48,90
+packages/auth/src/client.ts
+  s_4677cab5ae2f49::t_24eb0450d17800 12,1434
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_be090fdc1a7eb2 163
+  s_4677cab5ae2f49::t_5b566609143146 32
+  s_4677cab5ae2f49::t_c1074d353fe480 26-31,33-35,328-329,338,1238,1246-1247,1571-1572,1574,1580,1676,2776,3178-3191,3194-3208,3255,3264-3267
+  s_4677cab5ae2f49::t_8f1177830f823d 3492-3493,3509
+apps/web/src/lib/trust/own-identity.test.ts
+  s_4677cab5ae2f49::t_b48e5406b13b29 17-18,25,74-85
+apps/web/src/lib/families/spaces.ts
+  s_4677cab5ae2f49::t_a957a7d59df010 220
+  s_4677cab5ae2f49::t_dd929622260235 20
+apps/web/src/lib/trust/contacts.renewed.test.ts
+  s_4677cab5ae2f49::t_60644a3489e280 1-112
+apps/web/src/lib/trust/rollback-marks.ts
+  s_4677cab5ae2f49::t_6407ac1f8e13b7 390
+packages/crypto/src/session.identity-v3.test.ts
+  s_4677cab5ae2f49::t_61edda4376613c 147-151,166-170
+  s_4677cab5ae2f49::t_1b0dee24bd9688 1-146,152-165,171-226
+apps/web/src/lib/trust/served-identities.test.ts
+  s_4677cab5ae2f49::t_2935bd8b5fc034 2,48,50-51
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_dddcf76d1eaca4 659-664,1789-1793,5083,5259-5260,5293,6949-6950,7107,7202-7207,7689-7699,7711-7728
+  s_1f49a929ffbb6e::t_33abd1867a178c 5084-5089,6127-6129,7451
+packages/crypto/src/session.rotation.test.ts
+  s_4677cab5ae2f49::t_e7426a085c5cc7 474,486-491
+packages/crypto/src/account/consent-due.ts
+  s_4677cab5ae2f49::t_f01bf78453eddf 2,7-8,20-24,58,63-64
+packages/crypto/src/trust/security.test.ts
+  s_4677cab5ae2f49::t_cc70194108aa10 12-18,102-132
+  s_4677cab5ae2f49::t_cf40beeb56fbb0 71
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_9f27cd3b33d9f8 19,107
+packages/drive/src/client.test.ts
+  s_4677cab5ae2f49::t_da721b7c584854 427,447,449
+  s_4677cab5ae2f49::t_f330a3977cc1d6 377-426,428-446,448,450-453
+apps/web/src/lib/groups/context.ts
+  s_4677cab5ae2f49::t_de15f89c454b52 10,207
+packages/crypto/src/account/identity-v3.ts
+  s_4677cab5ae2f49::t_96171c07ca03d1 21-24,26,51-53,443-495,517-526
+  s_4677cab5ae2f49::t_dc3cf384981e21 289-290
+packages/drive/src/client.shares.test.ts
+  s_4677cab5ae2f49::t_7f5025d6e5f567 346-412
+apps/web/src/lib/trust/contacts.ts
+  s_4677cab5ae2f49::t_5d74eefd652571 183-204,613-614
+packages/drive/src/client.grants.test.ts
+  s_4677cab5ae2f49::t_51126f246fdc82 7,41,122,215-216,218-220,224,226-229
+  s_4677cab5ae2f49::t_41812b6595b95a 214,217,221-223,225
+packages/crypto/src/trust/security.ts
+  s_4677cab5ae2f49::t_6a25aeb22f5a7d 12,39,41,51,53,77,80
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_7f395c53eeb37f 479
+  s_4677cab5ae2f49::t_8cd22666aba1e5 154-160,487,584,2438-2439,2442-2449,2788-2789
+apps/web/src/lib/trust/consent-backfill.ts
+  s_4677cab5ae2f49::t_58ab1258a5eb2b 38
+  s_4677cab5ae2f49::t_377c65a5cdd2f2 4,26
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9172a854eef3c4a2cddcb87eb5e8a1d8b714302c",
+  "prompts": {},
+  "sessions": {
+    "s_1f49a929ffbb6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b0a6-075d-76d3-9a81-f68362e6f1c7",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
