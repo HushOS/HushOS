@@ -478,7 +478,7 @@ class FamilySharingTest {
         assertEquals(2, puts.size)
         // A new role is said with that, rather than beside it.
         refusals = 5
-        assertEquals(FAMILY_UNLISTED, phone.vault.changeRole(file, grace, "viewer").left)
+        assertEquals(FAMILY_UNLISTED, phone.vault.changeRole(file, grace, "editor").left)
         refusals = 0
         assertNull(phone.vault.changeRole(file, grace, "editor").left)
     }
