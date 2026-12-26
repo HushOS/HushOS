@@ -16,6 +16,13 @@ class PhotoAsks<Key : Any>(
     private var wanted: List<Key> = emptyList()
     private val running = HashSet<Key>()
     private val later = HashMap<Key, Later>()
+    /*
+     * Whether what isn't on this phone is fetched. Not while hundreds of small ones fly by: what is here is drawn then, and the
+     * rest is asked for once the page rests.
+     */
+    var fetching = true
+        set(now) { field = now; if (now) away.clear() }
+    private val away = HashSet<Key>()
 
     /* In place of everything wanted before; what is on its way comes to its end. */
     fun want(keys: List<Key>) {
@@ -28,7 +35,10 @@ class PhotoAsks<Key : Any>(
         val begun = ArrayList<Key>()
         for (key in wanted) {
             if (running.size >= atOnce) break
-            if (key in running || held(key) || (later[key]?.at ?: now) > now) continue
+            if (key in running) continue
+            // Nothing is owed of these: not due again either, or the page would look for them without end.
+            if (key in away || held(key)) { later.remove(key); continue }
+            if ((later[key]?.at ?: now) > now) continue
             running.add(key)
             begun.add(key)
         }
@@ -55,11 +65,17 @@ class PhotoAsks<Key : Any>(
         later[key] = Later(later[key]?.tries ?: 0, now + UNOPENED)
     }
 
+    /* It isn't on this phone. */
+    fun isAway(key: Key) {
+        running.remove(key)
+        if (!fetching) away.add(key)
+    }
+
     /* The network is back: whatever waits is due. */
     fun again() = later.clear()
 
     /* Another session's: what is on its way is nobody's any more. */
-    fun forget() { wanted = emptyList(); running.clear(); later.clear() }
+    fun forget() { wanted = emptyList(); running.clear(); later.clear(); away.clear() }
 
     private companion object {
         const val FIRST = 10_000L

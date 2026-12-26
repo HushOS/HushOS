@@ -17,6 +17,7 @@ final class DateHandle: UIView {
     let press = UILongPressGestureRecognizer()
 
     private static let side: CGFloat = 44
+    private static let edge: CGFloat = 20
     private let bar = UIView()
     private let label = UILabel()
     private let pill = UIView()
@@ -54,8 +55,18 @@ final class DateHandle: UIView {
 
     private func borders() { bar.layer.borderColor = UIColor(Alpine.ground).resolvedColor(with: traitCollection).cgColor }
 
-    /* Unseen, it takes no tap from the photo under it. VoiceOver finds it by its place at any time, and leaves it where it can't. */
-    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { (seen || held || UIAccessibility.isVoiceOverRunning) && super.point(inside: point, with: event) }
+    /*
+     * Unseen, it takes no tap from the photo under it. VoiceOver finds it by its place at any time, and leaves it where it can't:
+     * its outer edge does for that, clear of the middle of the smallest photo.
+     */
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard super.point(inside: point, with: event) else { return false }
+        return seen || held || (UIAccessibility.isVoiceOverRunning && point.x >= bounds.width - Self.edge)
+    }
+    override var accessibilityActivationPoint: CGPoint {
+        get { UIAccessibility.convertToScreenCoordinates(CGRect(x: bounds.width - Self.edge / 2, y: bounds.midY, width: 0, height: 0), in: self).origin }
+        set {}
+    }
 
     private var seen: Bool { bar.alpha > 0 }
 

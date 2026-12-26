@@ -2,6 +2,40 @@ import Foundation
 import CoreGraphics
 import HushOSCore
 
+/* How large the photos are: at least this many stand in a row, and more where there is room for them at about `side` points. */
+public enum PhotoSize: Int, CaseIterable, Sendable {
+    case two = 2, three = 3, five = 5, eight = 8
+
+    static let key = "photoSize"
+    /* The one chosen on this phone, until the account leaves it: kept where Files, which signs in too, clears it as the app does. */
+    public static var kept: PhotoSize {
+        get { PhotoSize(rawValue: AppGroup.defaults.integer(forKey: key)) ?? .three }
+        set { AppGroup.defaults.set(newValue.rawValue, forKey: key) }
+    }
+
+    var side: CGFloat {
+        switch self {
+        case .two: 194
+        case .three: 128
+        case .five: 80
+        case .eight: 51
+        }
+    }
+    public var larger: PhotoSize? { Self.allCases.last { $0.rawValue < rawValue } }
+    public var smaller: PhotoSize? { Self.allCases.first { $0.rawValue > rawValue } }
+
+    func columns(width: CGFloat) -> Int { max(rawValue, Int(((width + PhotoPlaces.gap) / (side + PhotoPlaces.gap)).rounded())) }
+    public func tile(width: CGFloat) -> CGFloat {
+        let columns = columns(width: width)
+        return max(1, (width - PhotoPlaces.gap * CGFloat(columns - 1)) / CGFloat(columns))
+    }
+
+    /* The one that photos of this size are nearest to: as many times larger as the other is smaller. */
+    public static func nearest(to tile: CGFloat, width: CGFloat) -> PhotoSize {
+        allCases.min { abs(log($0.tile(width: width) / tile)) < abs(log($1.tile(width: width) / tile)) }!
+    }
+}
+
 /*
  * Where every photo of the timeline stands on the page, worked out from the months alone: tiles are squares and headings one
  * height, so nothing has to be drawn to know where 2014 is. The web's twin is apps/web/src/lib/photos/layout.ts.
@@ -23,15 +57,29 @@ public struct PhotoPlaces: Equatable, Sendable {
     public let heading: CGFloat
     public let months: [Month]
     public let width: CGFloat
+    /* How far the photos are moved aside: nothing, or less while fingers hold them larger than the page is wide for. */
+    public var left: CGFloat = 0
 
     public var height: CGFloat { months.last?.bottom ?? 0 }
     public var count: Int { months.last.map { $0.first + $0.count } ?? 0 }
     private var step: CGFloat { tile + Self.gap }
 
-    /* As many columns as fit at about 128 points, three at least. */
-    public init(_ counted: [PhotoMonth], width: CGFloat, heading: CGFloat) {
-        let columns = max(3, Int(((width + Self.gap) / (128 + Self.gap)).rounded()))
-        let tile = max(1, (width - Self.gap * CGFloat(columns - 1)) / CGFloat(columns))
+    public init(_ counted: [PhotoMonth], width: CGFloat, heading: CGFloat, size: PhotoSize = .three) {
+        self.init(counted, width: width, heading: heading, columns: size.columns(width: width), tile: size.tile(width: width))
+    }
+
+    /*
+     * While two fingers hold them at a size between two others: in the rows of the smaller, which reach across the page and beyond
+     * it. At a size's own tile they are exactly that size's, so one becomes the other without a jump.
+     */
+    public init(_ counted: [PhotoMonth], width: CGFloat, heading: CGFloat, pinchedTo tile: CGFloat) {
+        let sizes = PhotoSize.allCases
+        let tile = min(sizes[0].tile(width: width), max(sizes[sizes.count - 1].tile(width: width), tile))
+        let size = sizes.first { $0.tile(width: width) <= tile + 0.01 } ?? sizes[sizes.count - 1]
+        self.init(counted, width: width, heading: heading, columns: size.columns(width: width), tile: tile)
+    }
+
+    private init(_ counted: [PhotoMonth], width: CGFloat, heading: CGFloat, columns: Int, tile: CGFloat) {
         var top: CGFloat = 0
         months = counted.map { month in
             let rows = (Int(month.count) + columns - 1) / columns
@@ -59,7 +107,7 @@ public struct PhotoPlaces: Equatable, Sendable {
     public func frame(of photo: Int) -> CGRect {
         let month = months[month(of: photo)]
         let (row, column) = (photo - month.first).quotientAndRemainder(dividingBy: columns)
-        return CGRect(x: CGFloat(column) * step, y: month.top + heading + CGFloat(row) * step, width: tile, height: tile)
+        return CGRect(x: left + CGFloat(column) * step, y: month.top + heading + CGFloat(row) * step, width: tile, height: tile)
     }
 
     public func headingFrame(of month: Int) -> CGRect { CGRect(x: 0, y: months[month].top, width: width, height: heading) }
@@ -122,6 +170,34 @@ public struct PhotoPlaces: Equatable, Sendable {
         let opened = opened.flatMap { seen.contains($0) ? $0 : nil }
         guard top > 1 || opened != nil else { return [] }
         return ((opened.map { [$0] } ?? []) + seen.prefix(40).filter { $0 != opened }).map { ($0, frame(of: $0).minY - top) }
+    }
+
+    /* A photo and where in it, in parts of its side: what fingers hold. */
+    public struct Grip: Equatable, Sendable {
+        public let photo: Int
+        let x: CGFloat, y: CGFloat
+    }
+
+    /* The photo at a point, or the nearest to it. There must be one. */
+    public func grip(at point: CGPoint) -> Grip {
+        let month = months[month(at: point.y)]
+        let row = min(month.rows - 1, max(0, Int(((point.y - month.top - heading) / step).rounded(.down))))
+        let column = min(columns - 1, max(0, Int(((point.x - left) / step).rounded(.down))))
+        let photo = month.first + min(month.count - 1, row * columns + column)
+        let frame = frame(of: photo)
+        return Grip(photo: photo, x: min(1, max(0, (point.x - frame.minX) / tile)), y: min(1, max(0, (point.y - frame.minY) / tile)))
+    }
+
+    /*
+     * Puts what is held under a point of the screen: how high the page's top is then. Sideways only as far as the rows
+     * reach over the page's edges, so there is never a gap beside them.
+     */
+    public mutating func hold(_ grip: Grip, at point: CGPoint) -> CGFloat {
+        left = 0
+        let frame = frame(of: grip.photo)
+        let over = CGFloat(columns) * step - Self.gap - width
+        left = min(0, max(-max(0, over), point.x - frame.minX - grip.x * tile))
+        return frame.minY + grip.y * tile - point.y
     }
 
     /*

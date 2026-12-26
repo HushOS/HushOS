@@ -111,7 +111,8 @@ struct MainView: View {
                 .tabViewStyle(.sidebarAdaptable)
                 .sidebarWhereThereIsRoom(sidebar)
                 .onFinishedAppearing { appeared = true })
-                .tabBarMinimizeBehavior(.onScrollDown)
+                // With nothing to scroll the bar would stay the small one it was: photos made smaller, and all of them fit.
+                .tabBarMinimizeBehavior(store.photos.whole && tab == .photos ? .never : .onScrollDown)
                 .modifier(InfoBeside(store: store))
                 .environment(\.roomBeside, roomBeside)
                 .sheet(isPresented: $showingTransfers) {

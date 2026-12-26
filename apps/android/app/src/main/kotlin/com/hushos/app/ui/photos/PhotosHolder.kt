@@ -7,12 +7,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.hushos.app.data.photos.PhotoKeeper
 import com.hushos.app.data.photos.PhotoPlaces
+import com.hushos.app.data.photos.PhotoSize
 import com.hushos.app.data.photos.PhotoZones
 import com.hushos.app.data.photos.closePhotos
 import com.hushos.app.data.photos.isWhole
 import com.hushos.app.data.photos.keepPhotos
 import com.hushos.app.data.photos.keptPhotos
 import com.hushos.app.data.photos.photoKeeper
+import com.hushos.app.data.transfers.Reservations
 import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.Photo
@@ -26,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.ZoneId
 
 /* The photos as they are drawn: in order, as they were when it was asked for. `settled`: all of the drive was looked at by then, and read. */
@@ -82,6 +85,11 @@ class PhotosHolder(
     var now by mutableStateOf<PhotosNow?>(null)
         private set
     var drawn by mutableStateOf<PhotosNow?>(null)
+    /* One after the other, so the last chosen is the one that stays. */
+    private val writing = Dispatchers.IO.limitedParallelism(1)
+    /* How many stand in a row, everybody's alike; it goes with the account. */
+    var size by mutableStateOf(PhotoSize.kept(context.filesDir))
+        private set
     /* Where the page stands, over another tab and a turned phone too. */
     var list by mutableStateOf(LazyListState())
         private set
@@ -178,8 +186,16 @@ class PhotosHolder(
         of = null
         hear(null)
         turnTo(null)
+        size = PhotoSize.kept(context.filesDir)
         unanswered = false
         vault?.closePhotos()
+    }
+
+    fun show(next: PhotoSize) {
+        if (next == size) return
+        size = next
+        val account = pictures.vault()?.ledgerGeneration ?: return
+        scope.launch(writing) { runCatching { Reservations.whileAccount(account) { File(context.filesDir, PhotoSize.FILE).writeText(next.name) } } }
     }
 
     /*

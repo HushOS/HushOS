@@ -15,8 +15,14 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material.icons.outlined.ZoomOut
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
@@ -110,6 +116,7 @@ fun PhotosScreen(model: DriveViewModel, state: DriveState) {
         Column(Modifier.padding(padding).fillMaxSize()) {
             DestinationBar("Photos") {
                 if (shows == PhotosHolder.Shows.PHOTOS) IconButton(onClick = add.pickPhotos, enabled = state.rootId != null) { Icon(Icons.Outlined.AddPhotoAlternate, "Upload photos") }
+                if (shows == PhotosHolder.Shows.PHOTOS) Sizes(photos)
             }
             if (state.unreachable) OfflineCapsule()
             // Held sideways, clear of the camera, as the title is.
@@ -128,6 +135,16 @@ fun PhotosScreen(model: DriveViewModel, state: DriveState) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun Sizes(photos: PhotosHolder) = Box {
+    var open by remember { mutableStateOf(false) }
+    IconButton(onClick = { open = true }) { Icon(Icons.Outlined.MoreVert, "More") }
+    DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(16.dp), containerColor = Alpine.colors.menu) {
+        DropdownMenuItem(text = { Text("Larger photos") }, leadingIcon = { Icon(Icons.Outlined.ZoomIn, null) }, enabled = photos.size.larger != null, onClick = { open = false; photos.size.larger?.let(photos::show) })
+        DropdownMenuItem(text = { Text("Smaller photos") }, leadingIcon = { Icon(Icons.Outlined.ZoomOut, null) }, enabled = photos.size.smaller != null, onClick = { open = false; photos.size.smaller?.let(photos::show) })
     }
 }
 
