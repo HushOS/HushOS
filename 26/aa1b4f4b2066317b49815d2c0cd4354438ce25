@@ -1,0 +1,31 @@
+apps/ios/App/Photos/BackupPages.swift
+  s_4677cab5ae2f49::t_83287f540f652d 14,18-19,28-30
+apps/ios/App/Photos/BackupState.swift
+  s_4677cab5ae2f49::t_ac3fdd427b9faa 88-89,92-94
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/BackupDesk.swift
+  s_4677cab5ae2f49::t_b7c773a81831ce 53,226,232,262-263
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/BackupRun.swift
+  s_4677cab5ae2f49::t_71f64f42ba0655 49-50
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoList.swift
+  s_4677cab5ae2f49::t_1ad6e4405b0085 217-218
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/ThisPhone.swift
+  s_4677cab5ae2f49::t_e11176e0a9d442 16-18
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/BackupRunTests.swift
+  s_4677cab5ae2f49::t_9e58dd4fa5716b 140-142,1237-1238,1252,1254
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "26aa1b4f4b2066317b49815d2c0cd4354438ce25",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
