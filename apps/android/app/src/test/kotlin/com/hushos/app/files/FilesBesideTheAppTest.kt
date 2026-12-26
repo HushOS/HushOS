@@ -8,6 +8,7 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.LiveVaults
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.buildCatalogue
+import com.hushos.app.data.drive.openFromDevice
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.vault.Vault
 import org.junit.After
@@ -72,6 +73,12 @@ class FilesBesideTheAppTest {
         generateSequence { if (c.moveToNext()) c.getString(c.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME)) else null }.toList()
     }
 
+    /* Everything handed to this thread of the provider's until now is through. */
+    private fun HushOSDocumentsProvider.settled(thread: String) {
+        val executor = HushOSDocumentsProvider::class.java.getDeclaredField(thread).apply { isAccessible = true }.get(this) as java.util.concurrent.ExecutorService
+        executor.submit {}.get(30, java.util.concurrent.TimeUnit.SECONDS)
+    }
+
     private fun eventually(what: String, done: () -> Boolean) {
         val until = System.currentTimeMillis() + 10_000
         while (!done() && System.currentTimeMillis() < until) { System.gc(); Thread.sleep(20) }
@@ -126,9 +133,11 @@ class FilesBesideTheAppTest {
         server.file(trips, "Notes.txt", "1".toByteArray())
         val open = vault()
         val shown = android.provider.DocumentsContract.buildChildDocumentsUri(authority, trips)
-        val told = shadowOf(app.contentResolver).notifiedUris.count { it.uri == shown }
+        // The shadow's own list, which other threads add to meanwhile.
+        fun count(): Int { while (true) try { return shadowOf(app.contentResolver).notifiedUris.count { it.uri == shown } } catch (_: ConcurrentModificationException) {} }
+        val told = count()
         LiveVaults.app = open
-        eventually("Files isn't told") { shadowOf(app.contentResolver).notifiedUris.count { it.uri == shown } > told }
+        eventually("Files isn't told") { count() > told }
         assertEquals(listOf("Notes.txt"), provider.names(trips))
     }
 
@@ -213,6 +222,118 @@ class FilesBesideTheAppTest {
         assertTrue("not in the folder it was made in", provider.isChildDocument("root", made))
         provider.openDocument(made, "w", null).close()
         assertEquals(listOf("Notes.txt"), provider.names())
+    }
+
+    /*
+     * The app opens, and the server has no answer to what changed: Files lists the folder as the phone has it. Fails if Files isn't told
+     * once the app has read the drive after all: it would go on showing the folder as it was.
+     */
+    @Test
+    fun aFolderIsAskedForAgainOnceTheDriveCouldBeRead() {
+        server.file(server.root, "Notes.txt", "1".toByteArray())
+        vault()
+        server.file(server.root, "Later.txt", "2".toByteArray())
+        val provider = provider()
+        server.extraRoutes = { _, segments, _, _ -> if ("changes" in segments) 503 to org.json.JSONObject() else null }
+        val open = Vault(app, DriveApi(Shared.session(app)!!))
+        open.openFromDevice(open.rootId)
+        assertThrows(Exception::class.java) { open.buildCatalogue() }
+        LiveVaults.app = open
+        // What the app's opening tells Files is told before the listing, never taken for what comes later.
+        provider.settled("leaving")
+        val told = java.util.concurrent.atomic.AtomicInteger()
+        val listing = provider.queryChildDocuments("root", null, null as String?)
+        assertEquals(1, listing.count)
+        // What the listing itself asked for has had its turn, without an answer.
+        provider.refresh(android.provider.DocumentsContract.buildDocumentUri(authority, "root"), null, null)
+        listing.registerContentObserver(object : android.database.ContentObserver(null) {
+            override fun onChange(self: Boolean) { told.incrementAndGet() }
+        })
+        server.extraRoutes = null
+        open.buildCatalogue()
+        eventually("Files isn't told") { told.get() > 0 }
+        assertEquals(setOf("Later.txt", "Notes.txt"), provider.names().toSet())
+        listing.close()
+    }
+
+    /*
+     * Files listed the folder from the server while the app's drive couldn't be read. Then the app opens the tree on the phone, without an
+     * answer. Fails if Files is told then, for that tree may lack what Files shows, or isn't told once the server says that nothing more
+     * changed.
+     */
+    @Test
+    fun aFolderIsNotAskedForAgainWhileOnlyThePhonesTreeIsThere() {
+        server.file(server.root, "Notes.txt", "1".toByteArray())
+        vault()
+        val provider = provider()
+        server.extraRoutes = { _, segments, _, _ -> if ("changes" in segments) 503 to org.json.JSONObject() else null }
+        val open = Vault(app, DriveApi(Shared.session(app)!!))
+        assertThrows(Exception::class.java) { open.buildCatalogue() }
+        LiveVaults.app = open
+        provider.settled("leaving")
+        val told = java.util.concurrent.atomic.AtomicInteger()
+        val listing = provider.queryChildDocuments("root", null, null as String?)
+        provider.settled("background")
+        listing.registerContentObserver(object : android.database.ContentObserver(null) {
+            override fun onChange(self: Boolean) { told.incrementAndGet() }
+        })
+        server.extraRoutes = null
+        // The phone's copy is at the head by another vault of the app: the sync below has no changes to report.
+        vault()
+        server.beforeAnswer = { _, path -> if (path.contains("changes")) throw java.io.IOException("dropped") }
+        assertEquals(false, open.buildCatalogue())
+        provider.settled("leaving")
+        assertEquals("told of the phone's tree", 0, told.get())
+        server.beforeAnswer = null
+        assertEquals(emptySet<String>(), open.sync())
+        eventually("Files isn't told") { told.get() > 0 }
+        listing.close()
+    }
+
+    /* The same without the app: Files' own drive couldn't be read as the folder was listed. Fails if Files isn't told once it was. */
+    @Test
+    fun aFolderIsAskedForAgainOnceFilesCouldReadTheDrive() {
+        server.file(server.root, "Notes.txt", "1".toByteArray())
+        val provider = provider()
+        server.extraRoutes = { _, segments, _, _ -> if ("changes" in segments) 503 to org.json.JSONObject() else null }
+        val told = java.util.concurrent.atomic.AtomicInteger()
+        val listing = provider.queryChildDocuments("root", null, null as String?)
+        assertEquals(1, listing.count)
+        // What the listing itself asked for has had its turn, without an answer.
+        provider.refresh(android.provider.DocumentsContract.buildDocumentUri(authority, "root"), null, null)
+        listing.registerContentObserver(object : android.database.ContentObserver(null) {
+            override fun onChange(self: Boolean) { told.incrementAndGet() }
+        })
+        server.file(server.root, "Later.txt", "2".toByteArray())
+        server.extraRoutes = null
+        provider.pollOnce()
+        eventually("Files isn't told") { told.get() > 0 }
+        listing.close()
+    }
+
+    /*
+     * The server takes long to say what changed, and files are read one after another. Fails if each read puts a question of its own
+     * behind the one that waits: they would run one by one long after.
+     */
+    @Test
+    fun readsShareOneQuestion() {
+        server.file(server.root, "Notes.txt", "1".toByteArray())
+        val provider = provider()
+        LiveVaults.app = vault()
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val answer = java.util.concurrent.CountDownLatch(1)
+        server.beforeAnswer = { _, path -> if (path.contains("changes")) { asked.incrementAndGet(); answer.await(30, java.util.concurrent.TimeUnit.SECONDS) } }
+        try {
+            repeat(2) {
+                provider.queryRecentDocuments("hushos", null)?.close()
+                org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMinutes(1))
+            }
+        } finally {
+            answer.countDown()
+        }
+        provider.settled("background")
+        assertEquals(1, asked.get())
+        server.beforeAnswer = null
     }
 
     /*

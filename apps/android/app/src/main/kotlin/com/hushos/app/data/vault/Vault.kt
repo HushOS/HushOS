@@ -490,6 +490,8 @@ class Vault(internal val context: Context, val api: DriveApi) {
         }
     /* How often the drive had been refused (`Mirror.refusals`) when the catalogue was built: another number since, and it is of a drive that is gone. */
     @Volatile internal var catalogueUnder = -1
+    /* A build of the catalogue ended without one, and the feed hasn't been read to its head since. */
+    @Volatile internal var buildFailed = false
     /* The catalogue holds the whole drive as of its cursor: not one built from a mirror cut off mid-refill. */
     @Volatile internal var catalogueWhole = false
         set(value) {
