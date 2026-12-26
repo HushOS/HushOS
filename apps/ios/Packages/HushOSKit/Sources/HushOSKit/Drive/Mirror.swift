@@ -96,7 +96,8 @@ final class Mirror: AccountDatabase {
     ]
     /* Asked for again before each use: another process's long write refuses making them, and a wipe needs them there. */
     @discardableResult
-    private func makePhotos() -> Bool { Self.photoTables.sorted { $0.key < $1.key }.allSatisfy { exec("CREATE TABLE IF NOT EXISTS \($0.key) \($0.value)") } }
+    private func makePhotos() -> Bool { Self.photoTables.sorted { $0.key < $1.key }.allSatisfy { exec("CREATE TABLE IF NOT EXISTS \($0.key) \($0.value)") }
+        && exec("CREATE INDEX IF NOT EXISTS photos_lost ON photos_sent (space, folder) WHERE lost IS NOT NULL") }
 
     /* Thrown where the disk refused: a photo whose list isn't written must not be taken for one that has no row. */
     struct PhotosUnkept: Error {}
@@ -196,11 +197,12 @@ final class Mirror: AccountDatabase {
 
     /* The photos of this place that aren't backed up any more, and why: each once, one that goes up again among `notBackedUp`. */
     func photosLost(at place: PhotoTarget) throws -> [PhotoLoss: Int] { try Dictionary(photosLostOnes(at: place, edited: true).map { ($1, 1) }, uniquingKeysWith: +) }
-    /* A Live Photo is one of them, by its picture: what is lost of it as it is goes before what is of an earlier edit (`edited`), and what others did before the rest. */
-    func photosLostOnes(at place: PhotoTarget, edited: Bool) throws -> [PhotoRef: PhotoLoss] {
-        let rows = try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND (lost IS NOT NULL OR owed IS NOT NULL)", bind: [place.space, place.folder]) { listed($0) }
+    /* A Live Photo is one of them, by its picture: what is lost of it as it is goes before what is of an earlier edit (`edited`), and what others did before the rest. `here`: only of these files. */
+    func photosLostOnes(at place: PhotoTarget, edited: Bool, among here: Set<PhotoRef>? = nil) throws -> [PhotoRef: PhotoLoss] {
+        // Without the edits, over the index of those that are lost: a screen asks after every step.
+        let rows = try photos("SELECT \(Self.photoColumns) FROM photos_sent WHERE space = ? AND folder = ? AND \(edited ? "(lost IS NOT NULL OR owed IS NOT NULL)" : "lost IS NOT NULL")", bind: [place.space, place.folder]) { listed($0) }
         var all: [PhotoRef: (now: Bool, loss: PhotoLoss)] = [:]
-        for (photo, row) in rows where edited || row.sent.lost != nil {
+        for (photo, row) in rows where here?.contains(photo) != false {
             guard let why = row.sent.lost ?? row.sent.owed.first?.loss else { continue }
             let its = (now: row.sent.lost != nil, loss: why == .missing ? .notBackedUp : why), id = PhotoRef(id: photo.id)
             if let was = all[id], was.now && !its.now || was.now == its.now && was.loss == .lostThere { continue }
@@ -419,6 +421,11 @@ final class Mirror: AccountDatabase {
 
     func document(_ key: String) -> Data? {
         query("SELECT json FROM documents WHERE key = ?", bind: [key]) { blob($0, 0) }.first
+    }
+    /* As `document`, for whoever acts on there being none: thrown where that can't be told. */
+    func documentRead(_ key: String) throws -> Data? {
+        guard let rows = checkedQuery("SELECT json FROM documents WHERE key = ?", bind: [key], row: { blob($0, 0) }) else { throw PhotosUnkept() }
+        return rows.first
     }
 
     /*

@@ -219,8 +219,8 @@ struct PhotoList {
     func keepSeen(_ seen: BackupSeen?, at place: PhotoTarget) throws {
         try mirror.putPhotosSeen(seen.map { try String(decoding: JSONEncoder().encode($0), as: UTF8.self) }, at: place, gate: gate)
     }
-    /* Those the phone lists by these ids that no longer are there as they were sent. One edited since is not among them: HushOS lacks an earlier picture of it. */
-    func lostOnes(at place: PhotoTarget) throws -> [PhotoRef: PhotoLoss] { try mirror.photosLostOnes(at: place, edited: false) }
+    /* Those of these files that no longer are there as they were sent. One edited since is not among them: HushOS lacks an earlier picture of it. */
+    func lostOnes(at place: PhotoTarget, among here: Set<PhotoRef>) throws -> [PhotoRef: PhotoLoss] { try mirror.photosLostOnes(at: place, edited: false, among: here) }
     /* Where the photos of this place stand by what the phone knows, before anybody looks. One that is new, or goes up again, waits. */
     func stood(at place: PhotoTarget) throws -> (PickedPhoto) -> BackupStands {
         let sent = try mirror.photosSentOnes(at: place), held = try Dictionary(mirror.photosHeld(at: place).compactMap { id, its in Self.held(its).map { (id, $0) } }) { first, _ in first }

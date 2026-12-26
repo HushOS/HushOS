@@ -155,22 +155,37 @@ class PhotoBackupTest {
         sent("2", lost = PhotoLoss.MISSING)
         list.mayBeThere(target, "src", listOf(AskedPhoto(PhotoRef("3"), "new print"), AskedPhoto(PhotoRef("4"), "print")), emptyList())
         list.anyway(target, listOf(AskedPhoto(PhotoRef("4"), "print")))
+        list.mayBeThere(target, "off", listOf(AskedPhoto(PhotoRef("9"), "print")), emptyList())
         watch().listed(all + photo("4") + photo("5"))
         assertEquals(mapOf(BackupStands.HIDDEN to 1, BackupStands.WAITS to 3, BackupStands.MAY_BE_THERE to 1), list.found(target, listOf("src"))!!.seen.counts)
+        assertEquals("not of a folder that isn't asked about", listOf("3"), list.found(target, listOf("src"))!!.asked.map { it.photo.id })
         assertEquals("one no run has got to", false, list.found(target, listOf("src", "other"))!!.seen.whole)
         assertNull("none at all", list.found(target, listOf("other")))
     }
 
-    /* A folder is picked, and one inside it. Fails if its photos are counted and read twice, or if one beside it with a longer name goes. */
+    /*
+     * A folder is picked, and one inside it, whose app may give its folders any ids. Fails if its photos are counted or sent twice,
+     * or if they are left out once the one inside is taken off the list.
+     */
     @Test
-    fun aFolderInsideAnotherIsBackedUpWithIt() {
-        val (all, inside, beside) = listOf("primary:DCIM", "primary:DCIM/Camera", "primary:DCIM 2").map { DocumentsContract.buildTreeDocumentUri("photos.test", it) }
-        val elsewhere = DocumentsContract.buildTreeDocumentUri("others.test", "primary:DCIM/Camera")
-        assertTrue(Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(inside, all, beside, elsewhere), true)))
-        assertEquals(listOf(all, beside, elsewhere), Shared.photoBackup(app, server.userId)!!.folders)
-        val whole = DocumentsContract.buildTreeDocumentUri("photos.test", "primary:")
-        assertTrue(Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(all, whole), true)))
-        assertEquals(listOf(whole), Shared.photoBackup(app, server.userId)!!.folders)
+    fun aFolderInsideAnotherCountsOnce() {
+        val trip = DocumentsContract.buildTreeDocumentUri("photos.test", "42")
+        storage.entries["42"] = PickedFolderTest.Storage.Entry(FOLDER, Document.MIME_TYPE_DIR, "", null, 1)
+        storage.entries["trip.jpg"] = PickedFolderTest.Storage.Entry("42", "image/jpeg", "of the trip", 11, 2)
+        take("one", 1)
+        val list = PhotoList(app, vault.mirror, server.userId)
+        fun photos(): Int {
+            val its = Shared.photoBackup(app, server.userId)!!
+            val from = its.folders.map { PickedFolder(app.contentResolver, it, list::keyed, its.turns[it], its.besides(it)).source }
+            return list.found(PhotoTarget(server.workspace, camera, open = false), from)!!.seen.of(BackupStands.IN_HUSHOS)
+        }
+        assertTrue(Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(trip, tree), true)))
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+        assertEquals(Triple(setOf("one.jpg", "trip.jpg"), 2, 2), Triple(there(), puts, photos()))
+        choose(true)
+        storage.entries["late.jpg"] = PickedFolderTest.Storage.Entry("42", "image/jpeg", "of the trip too", 15, 3)
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+        assertEquals(Triple(setOf("one.jpg", "trip.jpg", "late.jpg"), 3, 3), Triple(there(), puts, photos()))
     }
 
     /* Two passes over a picked folder. Fails if a photo is left out, or if the second pass, with a vault of its own, sends one again. */
@@ -335,15 +350,179 @@ class PhotoBackupTest {
         shut = false
         onPut = {}
         server.extraRoutes = complete
-        // The run itself meets it, as it looks at the network: that is nothing to wait for Wi-Fi for.
-        var looks = 0
-        val met = PhotoBackup.run(app, { ask -> object : BackupPhone by ThisPhone(app, choice = ask) {
-            override fun now() = BackupNow(online = true, costly = true, low = false, asked = false).also { if (++looks == 3) shut = true }
-        } }, { Vault(app, vault.api) })
-        assertEquals(PhotoBackup.Outcome.RETRY to 3, met to looks)
-        shut = false
+        // As the network is looked at, before all, before a folder or by the run itself: that is nothing to wait for Wi-Fi for.
+        for (at in 1..3) {
+            var looks = 0
+            val met = PhotoBackup.run(app, { ask -> object : BackupPhone by ThisPhone(app, choice = ask) {
+                override fun now() = BackupNow(online = true, costly = true, low = false, asked = false).also { if (++looks == at) shut = true }
+            } }, { Vault(app, vault.api) })
+            assertEquals(PhotoBackup.Outcome.RETRY to at, met to looks)
+            shut = false
+        }
         assertEquals(PhotoBackup.Outcome.DONE, pass())
         assertEquals(setOf("one.jpg"), there())
+    }
+
+    /*
+     * Who is signed in, or the key of the list, can't be read for a while: before a pass, and in the middle of one. Fails if that
+     * passes for somebody else (the hourly look is cancelled then), for a pass that is done, or for a list that has no key yet: a
+     * new one would forget what is there, and which photos the person left out.
+     */
+    @Test
+    fun whatCantBeReadIsNoAnswer() {
+        PhotoBackup.follow(app)
+        val hourly = jobs().single().id
+        take("one", 1)
+        pass()
+        assertEquals(1, puts)
+        val held = Shared::class.java.getDeclaredField("opened").apply { isAccessible = true }
+        val plain = held.get(null) as SharedPreferences
+        var shut = ""
+        held.set(null, object : SharedPreferences by plain {
+            override fun getString(key: String?, default: String?) = if (key == shut) throw SecurityException("no key") else plain.getString(key, default)
+        })
+        for (what in listOf("session", "photo-list")) {
+            val worker = job()
+            shut = what
+            assertEquals(what, PhotoBackup.Outcome.RETRY, pass())
+            assertEquals(what, ListenableWorker.Result.retry(), runBlocking { worker.doWork() })
+            assertEquals(what, listOf(hourly) to 1, jobs().map { it.id } to puts)
+            shut = ""
+        }
+        take("two", 2)
+        val worker = job()
+        onPut = { shut = "session" }
+        assertEquals(ListenableWorker.Result.retry(), runBlocking { worker.doWork() })
+        shut = ""
+        onPut = {}
+        assertEquals(PhotoBackup.Outcome.RETRY, pass(vaultFor = { null }))
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+        assertEquals(setOf("one.jpg", "two.jpg") to emptySet<String>(), there() to server.uploadsHeld)
+        assertTrue(Shared.writePhotoBackup(app, server.userId, null))
+        assertEquals("what is left of it is let go of later", PhotoBackup.Outcome.RETRY, pass(vaultFor = { null }))
+        // Whose the phone's things are can't be read, either.
+        val owner = java.io.File(app.filesDir, "account-owner")
+        val whose = owner.takeIf { it.exists() }?.readBytes()
+        owner.delete()
+        assertTrue(owner.mkdir())
+        assertEquals(PhotoBackup.Outcome.RETRY, pass())
+        owner.delete()
+        whose?.let(owner::writeBytes)
+    }
+
+    /*
+     * The disk doesn't take a choice, though the store says from then on that it has it. Fails if the screen or a pass goes by it,
+     * also while it is being written: folders the person never got to see as chosen would go up, until the phone starts again.
+     */
+    @Test
+    fun aChoiceTheDiskRefusedNeverCounted() {
+        val held = Shared::class.java.getDeclaredField("opened").apply { isAccessible = true }
+        val plain = held.get(null) as SharedPreferences
+        var refuses = true
+        val met = java.util.concurrent.LinkedBlockingQueue<Boolean>()
+        held.set(null, object : SharedPreferences by plain {
+            override fun edit(): SharedPreferences.Editor = plain.edit().let { real -> object : SharedPreferences.Editor by real {
+                override fun putString(key: String?, value: String?) = apply { real.putString(key, value) }
+                override fun remove(key: String?) = apply { real.remove(key) }
+                override fun commit(): Boolean {
+                    real.commit()
+                    if (!refuses) return true
+                    // A pass that looks just now.
+                    Thread { met += Shared.photoBackup(app, server.userId)!!.mobileData }.apply { start(); join(200) }
+                    return false
+                }
+            } }
+        })
+        val before = Shared.photoBackup(app, server.userId)!!
+        for (its in listOf(BackupChoice(listOf(tree), false), null)) {
+            assertFalse(Shared.writePhotoBackup(app, server.userId, its))
+            assertEquals(before.record().toString(), Shared.photoBackup(app, server.userId)?.record()?.toString())
+        }
+        repeat(4) { assertEquals(true, met.poll(5, java.util.concurrent.TimeUnit.SECONDS)) }
+        refuses = false
+        assertTrue(Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(tree), false)))
+        assertFalse(Shared.photoBackup(app, server.userId)!!.mobileData)
+    }
+
+    /*
+     * Two large folders, and Android stops each pass long before the first is through. Fails if a pass begins with the same one
+     * again: the other's photos, or its edits, would wait until all of that one's are there.
+     */
+    @Test
+    fun aLargeFolderHoldsUpNoOther() {
+        val other = DocumentsContract.buildTreeDocumentUri("photos.test", "other")
+        storage.entries["other"] = PickedFolderTest.Storage.Entry(null, Document.MIME_TYPE_DIR, "", null, 1)
+        assertTrue(Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(tree, other), true)))
+        for ((how, day) in listOf("new" to 1L, "edited" to 2L)) {
+            for (n in 1..60) for (folder in listOf(FOLDER, "other")) storage.entries["$folder/$n.jpg"] =
+                PickedFolderTest.Storage.Entry(folder, "image/jpeg", "$how $n of $folder", "$how $n of $folder".length.toLong(), day)
+            val first = List(2) {
+                var stop = false
+                onPut = { stop = true }
+                val before = storage.read.size
+                assertThrows(JobStopped::class.java) { pass { if (stop) throw JobStopped() } }
+                storage.read[before].substringBeforeLast('/')
+            }
+            assertEquals(how, setOf(FOLDER, "other"), first.toSet())
+            onPut = {}
+            pass()
+        }
+        assertEquals("each once", 240, puts)
+    }
+
+    /*
+     * An older file in HushOS has to be read to know whether it is a photo here, and Android stops each pass among the new photos.
+     * Fails if no pass ever compares it: the phone would read its own photo again each time, for nothing.
+     */
+    @Test
+    fun whatHasToBeComparedGetsItsTurn() {
+        val other = DocumentsContract.buildTreeDocumentUri("photos.test", "other")
+        storage.entries["other"] = PickedFolderTest.Storage.Entry(null, Document.MIME_TYPE_DIR, "", null, 1)
+        assertTrue(Shared.writePhotoBackup(app, server.userId, BackupChoice(listOf(tree, other), true)))
+        server.file(camera, "old.jpg", "photo old".toByteArray(), mime = "image/jpeg")
+        take("old", 1)
+        val list = PhotoList(app, vault.mirror, server.userId)
+        fun compared() = BackupStands.IN_HUSHOS in list.stood(PhotoTarget(server.workspace, camera, open = false)).values
+        for (n in 1..2) {
+            assertFalse(compared())
+            storage.entries["other/$n.jpg"] = PickedFolderTest.Storage.Entry("other", "image/jpeg", "new $n", 5, n.toLong())
+            var stop = false
+            onPut = { stop = true }
+            assertThrows(JobStopped::class.java) { pass { if (stop) throw JobStopped() } }
+        }
+        assertTrue(compared())
+    }
+
+    /*
+     * A lock comes while an editor's text can't be put away, so the keys stay behind the lock screen. Fails if a pass under way
+     * goes on sending there.
+     */
+    @Test
+    fun aPassEndsBehindTheLockScreen() {
+        val lock = LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000003", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val key = randomBytes(32u)
+        val goOn = AppLock.goOn
+        AppLock.goOn = { it() }
+        val leaves = AppLock.keepsWork { false }
+        try {
+            assertTrue(AppLock.turnOn(app, Shared.session(app)!!, lock, key))
+            for (n in 1L..60L) take("photo $n", n)
+            onPut = { AppLock.lock(app) }
+            assertEquals(ListenableWorker.Result.success(), runBlocking { job().doWork() })
+            assertEquals(AppLock.State.COVERED, AppLock.look(app))
+            assertTrue("$puts", puts in 1..40)
+        } finally { leaves(); AppLock.forget(); AppLock.goOn = goOn }
+    }
+
+    /* She pressed "Back up now" on a low battery and opens the app again. Fails if the job that waits is replaced by one that heeds the battery. */
+    @Test
+    fun anUnlockLeavesWhatWasAskedFor() {
+        choose(false)
+        PhotoBackup.once(app, asked = true)
+        val asked = jobs().single().id
+        PhotoBackup.goOn(app)
+        assertEquals(2, jobs().size)
+        assertTrue(asked in jobs().map { it.id })
     }
 
     /*
@@ -645,16 +824,19 @@ class PhotoBackupTest {
         assertEquals(PhotoBackup.Outcome.RETRY, other)
     }
 
-    /* She left the family, or the folder is gone. Fails if the whole pass goes round and round for it, or if a family nobody could ask about is given up. */
+    /* She left the family, or the folder is gone. Fails if the whole pass goes round and round for it, if the screen says nothing of it, or if a family nobody could ask about is given up. */
     @Test
     fun aFolderThatIsGoneIsNotTriedAgain() {
         val family = "44444444-0000-4000-8000-000000000001"
         assertEquals(BackupSaved.Saved, vault.backup.choose("Phone") { listOf(BackupPlace(family, camera)) })
         PhotoList(app, vault.mirror, server.userId).keepFamily(family, "group")
-        fun with(error: Exception) = pass(vaultFor = { if (it) throw error else Vault(app, vault.api) })
-        assertEquals(PhotoBackup.Outcome.DONE, with(FamilyFailure.notInFamily))
-        assertEquals(PhotoBackup.Outcome.DONE, with(ApiError(409, "In the Trash.", "trashed")))
-        assertEquals(PhotoBackup.Outcome.RETRY, with(Unreachable()))
+        val list = PhotoList(app, vault.mirror, server.userId)
+        val from = PickedFolder(app.contentResolver, tree, list::keyed).source
+        fun with(error: Exception) = pass(vaultFor = { if (it) throw error else Vault(app, vault.api) }) to list.found(PhotoTarget(family, camera, open = false), listOf(from))!!.seen.end
+        // And the screen hears why, though no run began.
+        assertEquals(PhotoBackup.Outcome.RETRY to BackupEnd.LATER, with(Unreachable()))
+        assertEquals(PhotoBackup.Outcome.DONE to BackupEnd.GONE, with(FamilyFailure.notInFamily))
+        assertEquals(PhotoBackup.Outcome.DONE to BackupEnd.TRASH, with(ApiError(409, "In the Trash.", "trashed")))
     }
 
     /* Somebody else signs in while a job goes on. Fails if it backs up the rest all the same. */

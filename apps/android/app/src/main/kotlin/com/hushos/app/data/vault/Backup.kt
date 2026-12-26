@@ -245,7 +245,9 @@ class Backup internal constructor(private val vault: Vault) {
             return BackupRow.NoAnswer
         }
         // Not opened: the core says what that means. No age: nothing writes a yes before its share, so nothing waits to be tidied.
-        val opened = runCatching { documentOpen(context(vault.workspaceId, version.toULong()), vault.workspaceKey(), base64urlDecode(envelope)) }.getOrNull()
+        // The key before that: without it nobody can say that the record is broken.
+        val key = vault.workspaceKey()
+        val opened = runCatching { documentOpen(context(vault.workspaceId, version.toULong()), key, base64urlDecode(envelope)) }.getOrNull()
         return BackupRow.Served(version.toULong(), opened, null)
     }
 

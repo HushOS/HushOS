@@ -36,7 +36,7 @@ import Testing
     @Test func whatItWaitsForIsSaid() {
         #expect(seen(.costly) { ($0.waits, $0.compares, $0.noRoom, $0.size) = (2, 1, 4, 70) }.says() == .held(.costly, photos: 3, size: 70))
         #expect(seen(.costly) { $0.noRoom = 4 }.says() == .partly(done: 3, photos: 7), "nothing waits for it")
-        #expect(seen(.full) { $0.waits = 2 }.says() == .full(photos: 2))
+        #expect(seen(.full) { ($0.waits, $0.compares) = (2, 3) }.says() == .full(photos: 2), "those only compared may be there")
         #expect(seen(nil) { ($0.waits, $0.compares) = (1, 1) }.says() == .going(done: 3, photos: 5))
         #expect(seen(.later) { $0.compares = 1 }.says() == .checking(done: 3, photos: 4))
         #expect(seen(.gone).says() == .stuck(.gone), "the answer it needs comes first")

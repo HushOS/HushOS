@@ -171,6 +171,9 @@ class AccountStore(
         fun admits(context: Context, userId: String): Boolean =
             try { recorded(context.filesDir)?.equals(userId, ignoreCase = true) ?: true } catch (_: IOException) { false }
 
+        /* As `admits`, for whoever acts on a no: thrown where whose it is can't be read. */
+        fun admitsForSure(context: Context, userId: String): Boolean = recorded(context.filesDir)?.equals(userId, ignoreCase = true) ?: true
+
         /* Whether some of an account that signed out is still here. */
         fun leaving(context: Context): Boolean = leaving(context.filesDir)
         internal fun leaving(files: File): Boolean = File(files, LEAVING).exists()

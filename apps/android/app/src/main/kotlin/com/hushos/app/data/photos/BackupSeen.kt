@@ -59,15 +59,15 @@ data class BackupSeen(val counts: Map<BackupStands, Int>, val size: Long, val la
             BackupEnd.OFFLINE -> held(BackupHold.OFFLINE)
             BackupEnd.COSTLY -> held(BackupHold.COSTLY)
             BackupEnd.BATTERY -> held(BackupHold.BATTERY)
-            BackupEnd.FULL -> if (waiting == 0) over() else BackupSays.Full(waiting)
+            // Those that are only compared may be there, and need no room.
+            BackupEnd.FULL -> of(BackupStands.WAITS).let { if (it == 0) over() else BackupSays.Full(it) }
             else -> BackupSays.Stuck(end)
         }
     }
 
-    /* Two picked folders that go to the same one: what holds up either is said. */
-    operator fun plus(other: BackupSeen) = BackupSeen(
+    private operator fun plus(other: BackupSeen) = BackupSeen(
         BackupStands.entries.associateWith { of(it) + other.of(it) }.filterValues { it > 0 }, size + other.size,
-        listOfNotNull(last, other.last).maxOrNull(), if (end == null || other.end == null) null else minOf(end, other.end),
+        listOfNotNull(last, other.last).maxOrNull(), null,
         (lost.keys + other.lost.keys).associateWith { (lost[it] ?: 0) + (other.lost[it] ?: 0) }, unsound + other.unsound, whole && other.whole,
     )
 
@@ -77,6 +77,12 @@ data class BackupSeen(val counts: Map<BackupStands, Int>, val size: Long, val la
     companion object {
         /* No run has looked there yet. */
         val UNSEEN = BackupSeen(emptyMap(), 0, null, null, whole = false)
+
+        /* Several picked folders that go to the same one: what holds up any of them is said, also while no run has got to another yet. */
+        fun together(all: List<BackupSeen>): BackupSeen {
+            val ends = all.filter { it != UNSEEN }.map { it.end }
+            return all.reduce(BackupSeen::plus).copy(end = if (null in ends) null else ends.filterNotNull().minOrNull()?.takeIf { it != BackupEnd.THROUGH || ends.size == all.size })
+        }
 
         /* Null for one a later version wrote: the next run says it anew. */
         fun from(record: String): BackupSeen? = runCatching {
@@ -118,7 +124,8 @@ data class BackupLarge(val videos: Int, val sent: Long, val size: Long)
  * "Back up anyway" is for now (`PhotoList.anyway`).
  */
 data class BackupFound(val seen: BackupSeen, val asked: List<AskedPhoto>, val lost: Map<PhotoLoss, Int>, val large: BackupLarge?) {
-    fun says() = seen.says(lost.values.sum())
+    /* A file may be left out for now while its app fetches it anew. With a part of it on its way, not all is there. */
+    fun says() = seen.says(lost.values.sum()).let { if (it is BackupSays.Done && large != null) BackupSays.Going(it.photos, it.photos) else it }
 }
 
 /*

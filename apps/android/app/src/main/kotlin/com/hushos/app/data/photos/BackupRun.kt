@@ -124,6 +124,11 @@ class BackupRun internal constructor(
     private var larges = false
     private var newer: () -> Boolean = { false }
     private var check: () -> Unit = {}
+    /* No file is read from HushOS to compare it: that may take as long as a large video. */
+    private var onlyNew = false
+    /* How far the look at those that are in HushOS got, and when that was last written down. */
+    private var lookedTo: String? = null
+    private var keptAt = System.nanoTime()
     /* Of this round, what may be too large to be sent in one go. */
     private var videos = emptyList<PickedPhoto>()
     /* Missed one after another, by the photo or the store. */
@@ -171,6 +176,8 @@ class BackupRun internal constructor(
     private fun through(photos: () -> List<PickedPhoto>, newer: () -> Boolean, told: (Map<PhotoRef, BackupStands?>) -> Unit, check: () -> Unit, onlyNew: Boolean) {
         choice = list.choice(place)
         this.newer = newer
+        this.onlyNew = onlyNew
+        lookedTo = list.looked(target, library.source)
         held()
         vault.leftBackups().forEach(::letGo)
         agreed()
@@ -186,9 +193,11 @@ class BackupRun internal constructor(
             val all = photos().distinctBy { it.photo }.sortedByDescending { it.modified ?: Long.MIN_VALUE }
             val listed = all.mapTo(HashSet()) { it.photo }
             for (photo in stands.keys.filter { it !in listed }) stand(photo, null)
-            list.onlyAsked(target, library.source, listed)
+            // One that is left out only for now is still there: the person's yes to it stays, and so do its parts.
+            val here = listed + list.askedOf(target, library.source).filter(library::has)
+            list.onlyAsked(target, library.source, here)
             // Of another picked folder nothing is known here.
-            for (one in largeHere()) if (one.large!!.source == library.source && one.large.photo !in listed) letGo(one)
+            for (one in largeHere()) if (one.large!!.source == library.source && one.large.photo !in listed && !library.has(one.large.photo)) letGo(one)
             larges = false
             videos = all.filter(::isLarge)
             /*
@@ -205,8 +214,15 @@ class BackupRun internal constructor(
                 }
             }
             fun standing(vararg where: BackupStands) = all.filter { stands[it.photo] in where }
-            if (!step(all)) continue
+            // What HushOS hasn't got, by the phone's own list, before anything that is there is looked at again.
+            val stood = list.stood(target)
+            val (known, fresh) = all.partition { stood[it.photo].let { its -> its == BackupStands.IN_HUSHOS || its == BackupStands.HIDDEN } }
+            if (!step(fresh)) continue
             if (onlyNew) return
+            // From where the last run was cut short, and what lies before that at the end: asking a large library for every photo's
+            // mark may take longer than a job has, and neither the end of that nor what comes after it may wait for ever.
+            val at = lookedTo?.let { from -> known.indexOfFirst { name(it) == from } + 1 } ?: 0
+            if (!lookOn(known.drop(at)) { step(it) }) continue
             if (!readAgain(all.filterNot(::isLarge), library.source, AT_ONCE) { step(it, compareAll = true) }) continue
             // Once more: the second of a photo the library has twice is there by now, and the copies that held the phone's room are gone.
             // The large videos go only now.
@@ -232,6 +248,7 @@ class BackupRun internal constructor(
                 // Those HushOS hasn't got any more were called backed up by this run, and go up again.
                 if (!step(all.filter { it.photo in finder.missed })) continue
             }
+            if (!lookOn(known.take(at)) { step(it) }) continue
             if (standing(BackupStands.COMPARES).isNotEmpty()) held()
             return
         }
@@ -254,7 +271,6 @@ class BackupRun internal constructor(
         if (library.exact) return true
         val (ended, upTo) = list.reading(target, of) ?: return true
         if (upTo == null && now() - ended < MONTH_MS) return true
-        fun name(one: PickedPhoto) = "${one.photo.id} ${one.photo.role}"
         for (some in all.filter { upTo == null || name(it) > upTo }.sortedBy(::name).chunked(atOnce)) {
             if (!phone.charging) return true
             val more = step(some)
@@ -262,6 +278,24 @@ class BackupRun internal constructor(
             if (!more) return false
         }
         list.keepReading(target, of, now(), null)
+        return true
+    }
+
+    private fun name(one: PickedPhoto) = "${one.photo.id} ${one.photo.role}"
+    /* Looks at those that are in HushOS, and keeps how far that got. False when new ones came. */
+    private fun lookOn(known: List<PickedPhoto>, step: (List<PickedPhoto>) -> Boolean): Boolean {
+        for (some in known.chunked(AT_ONCE)) {
+            val more = step(some)
+            lookedTo = name(some.last())
+            // No write for each: a library that is through in a moment has no need of any.
+            if (System.nanoTime() - keptAt >= keepsEvery) {
+                list.keepLooked(target, library.source, lookedTo)
+                keptAt = System.nanoTime()
+            }
+            if (!more) return false
+        }
+        lookedTo = null
+        list.keepLooked(target, library.source, null)
         return true
     }
 
@@ -577,7 +611,7 @@ class BackupRun internal constructor(
     private fun finder(): PhotoFinder {
         val open = audience.isNotEmpty()
         finder?.let { (its, finder) -> if (its == open) return finder }
-        val made = PhotoFinder(vault, library, PhotoTarget(place.space, place.folder, open), { backupHeld(phone.now(), phone.mobileData) == null },
+        val made = PhotoFinder(vault, library, PhotoTarget(place.space, place.folder, open), { !onlyNew && backupHeld(phone.now(), phone.mobileData) == null },
             { broken -> photoReadAgain(broken.toUInt(), phone.charging, phone.hour.toUInt(), phone.now().asked) }, now)
         finder = open to made
         return made
@@ -613,6 +647,8 @@ class BackupRun internal constructor(
         fun <T> alone(body: () -> T): T? = if (!ONE.tryLock()) null else try { body() } finally { ONE.unlock() }
 
         private const val AT_ONCE = 50
+        /* How long a look goes on before it is written down how far it is. */
+        @Volatile var keepsEvery = 5_000_000_000L
         /* How much of the phone the copies may take while they are sent; a larger video goes alone. */
         private const val COPIES = 500L shl 20
         /* What stays free on the phone, whatever is sent. */

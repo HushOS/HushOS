@@ -537,6 +537,7 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 
 - Beside the parts of each upload (`local/photos-out/<upload>/`) lies `carried.json`: the addresses, which parts are there, the session they were sealed in. Closing the app from the app switcher takes every task from iOS, so each question what became of them (`carried`) gives iOS again whatever it hasn't got.
 - A task is named after its upload, a turn and its part. The turn changes when an upload is given anew or the mobile data setting changes, and an answer from an earlier one counts for nothing.
+- What can't be read is no answer: `carried` is nil where the folder can't be listed, an upload whose list can't be read is `going` and never `lost`, and `Vault.backupKept` throws. The word on mobile data lies apart (`local/photos-out/mobile-data`, there while it is allowed), for a start nobody has told yet.
 - The addresses of one upload run out together: that is one miss, and one question for all of them. After 30 misses an upload is `lost`.
 - `cancelAll` ends it with every other transfer. A tag that was ended is never taken again, and nothing goes out for a session that isn't the one in use now.
     - A session that is refused or replaced stops what iOS still has at once (`stopOthers`), and what is there of each upload is kept until that session is good again.

@@ -32,6 +32,9 @@ interface PhotoLibrary {
     /* The library's change mark of the photo as it is now; null where it gives none, and another once its id stands for another file. */
     fun mark(photo: PhotoRef): String?
 
+    /* Whether it was there as the library was listed last, also one it leaves out for now: a file that is still being written. */
+    fun has(photo: PhotoRef): Boolean = false
+
     /* The photo's bytes, as the phone has them; NoSuchPhoto for one the library doesn't hold any more. */
     fun open(photo: PhotoRef): InputStream
 }

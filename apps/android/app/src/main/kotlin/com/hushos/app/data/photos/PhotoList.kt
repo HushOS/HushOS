@@ -189,7 +189,7 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
     }
     private fun asksAny() = mirror.photosRead { db -> db.rawQuery("SELECT 1 FROM photos_asked LIMIT 1", null).use { it.moveToFirst() } }
     /* Those a screen counts, and may ask about: none with a yes. */
-    fun asked(place: PhotoTarget): List<AskedPhoto> = mirror.photosRead { db -> asked(db, place) }.filterValues { !it }.keys.toList()
+    fun asked(place: PhotoTarget, source: String? = null): List<AskedPhoto> = mirror.photosRead { db -> asked(db, place, source) }.filterValues { !it }.keys.toList()
     /* The person's yes, to these as they were counted. One that was edited since, or isn't asked about any more, isn't meant. */
     fun anyway(place: PhotoTarget, photos: List<AskedPhoto>) = mirror.photoRows { db ->
         for (one in photos) db.update("photos_asked", ContentValues().apply { put("anyway", true) }, "$ONE AND print = ?", arrayOf(*one(place, one.photo), one.print))
@@ -198,9 +198,11 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
     fun notAsked(place: PhotoTarget, photos: Collection<PhotoRef>) {
         if (photos.isNotEmpty() && asksAny()) mirror.photoRows { db -> photos.forEach { db.delete("photos_asked", ONE, one(place, it)) } }
     }
+    /* Of which photos of a library anything is asked, or was answered. */
+    fun askedOf(place: PhotoTarget, source: String): List<PhotoRef> = mirror.photosRead { db -> asked(db, place, source) }.keys.map { it.photo }
     /* Nor about any of a library that isn't in it now. */
     fun onlyAsked(place: PhotoTarget, source: String, here: Set<PhotoRef>) =
-        notAsked(place, mirror.photosRead { db -> asked(db, place, source) }.keys.map { it.photo }.filter { it !in here })
+        notAsked(place, askedOf(place, source).filter { it !in here })
     private fun asked(db: SQLiteDatabase, place: PhotoTarget, source: String? = null): Map<AskedPhoto, Boolean> =
         db.rawQuery("SELECT * FROM photos_asked WHERE space = ? AND folder = ?${if (source == null) "" else " AND source = ?"}", listOfNotNull(place.space.lowercase(), place.folder.lowercase(), source).toTypedArray()).use { rows ->
             generateSequence { if (rows.moveToNext()) AskedPhoto(photo(rows), rows.text("print")!!) to rows.flag("anyway") else null }.toMap()
@@ -260,15 +262,21 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
     fun keepReading(place: PhotoTarget, source: String, ended: Long, upTo: String?) = mirror.photoRows { say(it, reads(place, source), listOfNotNull("$ended", upTo).joinToString(" ")) }
     private fun reads(place: PhotoTarget, source: String) = "reading ${place.space.lowercase()} ${place.folder.lowercase()} $source"
 
+    /* How far the look at the photos that are in HushOS is, where the last one was cut short (`BackupRun.lookOn`). */
+    fun looked(place: PhotoTarget, source: String): String? = mirror.photosRead { said(it, looks(place, source)) }
+    fun keepLooked(place: PhotoTarget, source: String, upTo: String?) { if (upTo != null || looked(place, source) != null) mirror.photoRows { db -> put(db, looks(place, source), upTo) } }
+    private fun looks(place: PhotoTarget, source: String) = "looked ${place.space.lowercase()} ${place.folder.lowercase()} $source"
+    /* Which folder a pass took up last (`PhotoBackup.pass`), and whether it was cut short among the new photos. */
+    fun begun(): Pair<String?, Boolean> = mirror.photosRead { said(it, "begun") to (said(it, "begun new") != null) }
+    fun begins(turn: String, onlyNew: Boolean) = mirror.photoRows { say(it, "begun", turn); put(it, "begun new", if (onlyNew) "1" else null) }
+    fun newRoundOver() = mirror.photoRows { put(it, "begun new", null) }
+
     /* What the runs of a library to one folder found (`BackupWatch`); null: nothing is said of them any more. */
     fun seen(place: PhotoTarget, source: String): BackupSeen? = mirror.photosRead { said(it, "${sees(place)}$source") }?.let(BackupSeen::from)
-    fun keepSeen(place: PhotoTarget, source: String, seen: BackupSeen?) = mirror.photoRows { db ->
-        if (seen == null) db.delete("photos_state", "name = ?", arrayOf("${sees(place)}$source")) else say(db, "${sees(place)}$source", seen.record())
-        Unit
-    }
+    fun keepSeen(place: PhotoTarget, source: String, seen: BackupSeen?) = mirror.photoRows { db -> put(db, "${sees(place)}$source", seen?.record()) }
     /* Null before the first run. `sources`: the picked folders it is about; one no run has got to counts, or the others would be called all there is. */
     fun found(place: PhotoTarget, sources: Collection<String>): BackupFound? = sources.map { seen(place, it) }.takeIf { all -> all.any { it != null } }
-        ?.map { it ?: BackupSeen.UNSEEN }?.reduce(BackupSeen::plus)?.let { BackupFound(it, asked(place), lost(place), large(place)) }
+        ?.map { it ?: BackupSeen.UNSEEN }?.let(BackupSeen::together)?.let { BackupFound(it, sources.flatMap { one -> asked(place, one) }.distinct(), lost(place), large(place)) }
     /* When the last photo landed there, sent by this phone. */
     fun lastLanded(place: PhotoTarget): Long? = mirror.photosRead { said(it, lands(place)) }?.toLong()
     fun landed(place: PhotoTarget, at: Long) = mirror.photoRows { say(it, lands(place), "$at") }
@@ -317,6 +325,8 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
             db.insertWithOnConflict("photos_state", null, ContentValues().apply { put("name", name); put("value", value) }, SQLiteDatabase.CONFLICT_REPLACE)
         }
 
+        private fun put(db: SQLiteDatabase, name: String, value: String?) { if (value == null) db.delete("photos_state", "name = ?", arrayOf(name)) else say(db, name, value) }
+
         private fun leaving(space: String, folder: String) = "left ${space.lowercase()} ${folder.lowercase()}"
         private fun choice(db: SQLiteDatabase, space: String, folder: String) = said(db, leaving(space, folder))?.toIntOrNull() ?: 0
 
@@ -351,6 +361,8 @@ internal class PhotoList(context: Context, private val mirror: Mirror, userId: S
                 mark TEXT, print TEXT, blanked INTEGER NOT NULL, hidden INTEGER NOT NULL,
                 node_id TEXT NOT NULL, version_id TEXT NOT NULL, asked_at INTEGER NOT NULL, tried_at INTEGER NOT NULL DEFAULT 0, shared INTEGER NOT NULL,
                 lost TEXT, owed TEXT, PRIMARY KEY (space, folder, photo, role))""",
+            // A screen asks for these after every step of a run.
+            "CREATE INDEX IF NOT EXISTS photos_lost ON photos_sent (space, folder) WHERE lost IS NOT NULL",
             "CREATE TABLE IF NOT EXISTS photos_read (version_id TEXT PRIMARY KEY, print TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS photos_tried (version_id TEXT PRIMARY KEY, tries INTEGER NOT NULL)",
             "CREATE TABLE IF NOT EXISTS photos_waiting (upload_id TEXT PRIMARY KEY, record TEXT NOT NULL)",

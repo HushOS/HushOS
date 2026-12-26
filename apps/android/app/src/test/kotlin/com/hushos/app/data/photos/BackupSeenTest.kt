@@ -40,9 +40,9 @@ class BackupSeenTest {
         for (end in listOf(null, BackupEnd.LATER, BackupEnd.OFFLINE, BackupEnd.COSTLY, BackupEnd.BATTERY)) {
             val part = seen(end, IN_HUSHOS to 3).copy(whole = false)
             assertEquals("$end", false, part.says() is BackupSays.Done)
-            assertEquals("both $end", false, (seen(BackupEnd.THROUGH, IN_HUSHOS to 3) + part).says() is BackupSays.Done)
+            assertEquals("both $end", false, BackupSeen.together(listOf(seen(BackupEnd.THROUGH, IN_HUSHOS to 3), part)).says() is BackupSays.Done)
         }
-        assertEquals("a folder no run has got to", BackupSays.Going(3, 3), (seen(BackupEnd.THROUGH, IN_HUSHOS to 3) + BackupSeen.UNSEEN).says())
+        assertEquals("a folder no run has got to", BackupSays.Going(3, 3), BackupSeen.together(listOf(seen(BackupEnd.THROUGH, IN_HUSHOS to 3), BackupSeen.UNSEEN)).says())
         assertEquals(BackupSays.Checking(3, 4), seen(BackupEnd.THROUGH, IN_HUSHOS to 3, COMPARES to 1).says())
         assertEquals("the one that is missing goes up again", BackupSays.Going(3, 4),
             seen(null, IN_HUSHOS to 3, WAITS to 1).copy(lost = mapOf(PhotoLoss.MISSING to 1), unsound = 0).says(allLost = 1))
@@ -57,6 +57,7 @@ class BackupSeenTest {
         assertEquals(BackupSays.Full(2), seen(BackupEnd.FULL, IN_HUSHOS to 3, WAITS to 2).says())
         assertEquals(BackupSays.Going(3, 5), seen(null, IN_HUSHOS to 3, WAITS to 1, COMPARES to 1).says())
         assertEquals(BackupSays.Checking(3, 4), seen(BackupEnd.LATER, IN_HUSHOS to 3, COMPARES to 1).says())
+        assertEquals("those only compared may be there", BackupSays.Full(2), seen(BackupEnd.FULL, IN_HUSHOS to 3, WAITS to 2, COMPARES to 3).says())
         assertEquals("the answer it needs comes first", BackupSays.Stuck(BackupEnd.GONE), seen(BackupEnd.GONE, IN_HUSHOS to 3).says())
     }
 
@@ -64,9 +65,19 @@ class BackupSeenTest {
     @Test
     fun twoFoldersAreSaidAsOne() {
         val (all, some) = seen(BackupEnd.THROUGH, IN_HUSHOS to 3) to seen(BackupEnd.FULL, IN_HUSHOS to 1, WAITS to 2)
-        assertEquals(BackupSays.Full(2), (all + some).says())
-        assertEquals(BackupSays.Full(2), (some + all).says())
-        assertEquals(BackupSays.Going(4, 6), (all + some.copy(end = null)).says())
+        assertEquals(BackupSays.Full(2), BackupSeen.together(listOf(all, some)).says())
+        assertEquals(BackupSays.Full(2), BackupSeen.together(listOf(some, all)).says())
+        assertEquals(BackupSays.Going(4, 6), BackupSeen.together(listOf(all, some.copy(end = null))).says())
+        val trash = seen(BackupEnd.TRASH, IN_HUSHOS to 1)
+        for (order in listOf(listOf(all, trash, BackupSeen.UNSEEN), listOf(BackupSeen.UNSEEN, all, trash), listOf(all, BackupSeen.UNSEEN, trash))) assertEquals("one no run has got to", BackupSays.Stuck(BackupEnd.TRASH), BackupSeen.together(order).says())
+    }
+
+    /* A video is partly there, and its app leaves the file out for now. Fails if that is called all backed up. */
+    @Test
+    fun aVideoOnItsWayIsNotThere() {
+        val found = BackupFound(seen(BackupEnd.THROUGH, IN_HUSHOS to 3), emptyList(), emptyMap(), BackupLarge(1, 5, 10))
+        assertEquals(BackupSays.Going(3, 3), found.says())
+        assertEquals(BackupSays.Done(3, 5), found.copy(large = null).says())
     }
 
     /* Fails if the app, closed and opened, forgets what a run found, or trips over what a later version wrote. */
@@ -96,6 +107,7 @@ class BackupSeenTest {
         assertEquals("3 of 6 backed up", card.title)
         assertEquals(listOf("2 photos may already be in HushOS, in files that can’t be opened here." to BackupWait.MAYBE,
             "1 video is waiting: this phone doesn’t have enough free space to get it ready." to null), card.reasons.map { it.words to it.anyway })
+        assertEquals(listOf("1 photo couldn’t be sent. HushOS will try again."), card(IN_HUSHOS to 3, WAITS to 1).reasons.map { it.words })
         assertEquals("Last photo today · 3 photos and videos", card(IN_HUSHOS to 3).line)
         val gone = card(IN_HUSHOS to 5, lost = 2 to 3)
         assertEquals("3 of 5 backed up", gone.title)

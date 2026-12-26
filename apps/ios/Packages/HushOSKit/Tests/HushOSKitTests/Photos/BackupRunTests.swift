@@ -132,7 +132,9 @@ extension OnFakeDrive {
                 most = max(most, given.count)
             }
         }
-        func carried() async -> [String: BackupCarried] { lock.withLock { states } }
+        /* It can't say what it has. */
+        var silent = false
+        func carried() async -> [String: BackupCarried]? { lock.withLock { silent ? nil : states } }
         func forget(_ uploadId: String) async {
             lock.withLock {
                 states[uploadId] = nil
@@ -1195,6 +1197,18 @@ extension OnFakeDrive {
         let now = try seen()
         #expect(now.hidden == 1 && now.waits == 3 && now.mayBeThere == 1 && now.inHushOS == 1)
         #expect(now.lostThere == 1 && now.unreadable == 1 && now.unsound == 1)
+        // Which of them HushOS lost can't be read as a look ends: nothing is said of it then, and never that all is well.
+        one = watch()
+        one.listed([photo("3", live: true)])
+        let kept = try seen()
+        #expect(list.mirror.exec("ALTER TABLE photos_sent RENAME COLUMN lost TO away"))
+        one.ended(.through)
+        #expect(list.mirror.exec("ALTER TABLE photos_sent RENAME COLUMN away TO lost"))
+        #expect(try seen() == kept)
+        // Of a Live Photo that is a plain one by now, only the picture counts.
+        try sent("3")
+        watch().listed([photo("3")])
+        #expect(try seen().inHushOS == 1 && seen().unsound == 0 && seen().lostThere == 0)
         // Its video is gone from the phone, and what was asked of that with it.
         _ = try list.mayBeThere([AskedPhoto(photo: PhotoRef(id: "3", role: PhotoRef.video), print: "v")], clear: [], at: place)
         try list.only([PhotoRef(id: "3"), PhotoRef(id: "4")], at: place)
@@ -1533,7 +1547,7 @@ extension OnFakeDrive {
         })
         #expect(ran.ends == .stopped(.later))
         #expect(try await here.there().isEmpty && here.routes.held.isEmpty)
-        #expect(await here.system.carried().isEmpty)
+        #expect(await here.system.carried() == [:])
         #expect(try here.mirror().photosWaiting().isEmpty)
         #expect(try await here.run().standing(.inHushOS) == ["1"])
         #expect(try await here.there() == ["1"])
@@ -1690,7 +1704,7 @@ extension OnFakeDrive {
         here.gallery.take("1", "a photo", 1)
         here.system.whileSending = { here.share() }
         guard case .asks = try await here.run().ends else { Issue.record("nobody is asked"); return }
-        #expect(await here.system.carried().isEmpty, "what is sent takes up room on the phone")
+        #expect(await here.system.carried() == [:], "what is sent takes up room on the phone")
         #expect(try await here.there().isEmpty)
         here.system.whileSending = {}
         try await here.launch()
@@ -2007,7 +2021,7 @@ extension OnFakeDrive {
         })
         #expect(ran.ends == .notChosen)
         #expect(try await here.there().isEmpty && here.routes.held.isEmpty)
-        #expect(await here.system.carried().isEmpty)
+        #expect(await here.system.carried() == [:])
         #expect(try here.mirror().photosWaiting().isEmpty)
         #expect(try await here.vault.chooseBackup(name: "Phone") { $0 = [place] } == .saved)
         let begun = here.server.begins.count
@@ -2167,7 +2181,7 @@ extension OnFakeDrive {
         #expect(try await here.vault.chooseBackup(name: "Phone") { $0 = [place, other] } == .saved)
         here.gallery.take("1", "a photo", 1)
         await #expect(throws: CancellationError.self) { try await here.run(at: other, rest: { throw CancellationError() }) }
-        here.system.stuck = Set(await here.system.carried().keys)
+        here.system.stuck = Set(await here.system.carried()!.keys)
         #expect(here.system.stuck.count == 1)
         let ran = try await here.run()
         #expect(ran.ends == .through && ran.standing(.inHushOS) == ["1"])
@@ -2327,7 +2341,7 @@ extension OnFakeDrive {
         #expect(try await here.vault.chooseBackup(name: "Phone") { $0 = [place, other] } == .saved)
         here.gallery.take("1", "a photo", 1)
         await #expect(throws: CancellationError.self) { try await here.run(at: other, rest: { throw CancellationError() }) }
-        here.system.stuck = Set(await here.system.carried().keys)
+        here.system.stuck = Set(await here.system.carried()!.keys)
         try await here.sizes(500 << 20)
         #expect(try await here.run().ends == .stopped(.later))
         here.system.stuck = []
@@ -2926,7 +2940,7 @@ extension OnFakeDrive {
         let rests = Mutex(0)
         let ran = try await here.run(rest: {
             if rests.withLock({ $0 += 1; return $0 > 200 }) { throw URLError(.timedOut) }
-            let system = here.system, on = Set(await system.carried().keys)
+            let system = here.system, on = Set(await system.carried()!.keys)
             if system.sent == 1 {
                 // The photo is the one of a single part.
                 system.stuck = on.filter { (try? FileManager.default.contentsOfDirectory(atPath: system.directory(for: $0).path).count) == 1 }
@@ -3094,6 +3108,24 @@ extension OnFakeDrive {
         let parts = Set(here.system.puts).count
         #expect(parts > 6 && here.system.puts.count == parts + parts - 6)
         #expect(try await here.landed("1.MOV", video))
+    }
+
+    /* The disk won't say what the system has. Fails if a photo on its way is taken for lost, and given up at the server. */
+    @Test func aCarrierThatCantSayLosesNothing() async throws {
+        let here = try await Here()
+        defer { here.done() }
+        here.gallery.take("1", "photo 1", 1)
+        here.system.whileSending = { throw CancellationError() }
+        await #expect(throws: (any Error).self) { try await here.run() }
+        here.system.whileSending = {}
+        let list = try await PhotoList.open(for: here.vault, key: here.key)
+        let before = try list.waiting().map(\.upload.id)
+        here.system.silent = true
+        #expect(try await here.run().ends == .stopped(.later))
+        #expect(try list.waiting().map(\.upload.id) == before && before.count == 1)
+        here.system.silent = false
+        for id in before { here.system.says(id, .lost) }
+        #expect(try await here.run().standing(.inHushOS) == ["1"])
     }
 
     /* The system loses every wave. Fails if the run goes on for ever, or gives up what is there. */

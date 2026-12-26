@@ -39,9 +39,9 @@ sealed interface BackupStatus {
 /*
  * Why some photos aren't sent while all the others are there. The iPhone has two more, of Live Photos.
  * MAYBE: a file there that doesn't open on this phone may be the very photo. ROOM: a video the phone has too little free to
- * get ready. TOO_LARGE: for this server.
+ * get ready. TOO_LARGE: for this server. AGAIN: it couldn't be read or sent, and the next run tries once more.
  */
-enum class BackupWait(val anyway: Boolean = false) { MAYBE(anyway = true), ROOM, TOO_LARGE }
+enum class BackupWait(val anyway: Boolean = false) { MAYBE(anyway = true), ROOM, TOO_LARGE, AGAIN }
 
 /*
  * What the runs found, as the card says it. `day`: a time as words, "Last photo today, 09:12". Null where a question has to be
@@ -56,7 +56,7 @@ fun backupStatus(found: BackupFound, folder: String, day: (Long) -> String): Bac
         is BackupSays.Held -> BackupStatus.Held(says.hold, says.photos, formatBytes(says.size), large)
         is BackupSays.Full -> BackupStatus.Full(says.photos)
         is BackupSays.Partly -> BackupStatus.Partly(says.done, says.photos, losses(found, folder), mapOf(
-            BackupWait.MAYBE to asked.size, BackupWait.ROOM to seen.of(BackupStands.NO_ROOM), BackupWait.TOO_LARGE to seen.of(BackupStands.TOO_LARGE),
+            BackupWait.MAYBE to asked.size, BackupWait.ROOM to seen.of(BackupStands.NO_ROOM), BackupWait.TOO_LARGE to seen.of(BackupStands.TOO_LARGE), BackupWait.AGAIN to seen.of(BackupStands.WAITS),
         ).filterValues { it > 0 })
         is BackupSays.Stuck -> when (says.why) {
             BackupEnd.UNCHECKED -> BackupMatter.Unchecked
@@ -180,7 +180,7 @@ object BackupWords {
             ("${count(status.done)} of ${count(status.photos)} · " + (status.reopened?.let { "last backed up $it" } ?: "newest first")).takeIf { status.photos > 0 },
             status.large?.let(::large),
             "HushOS was closed. Open it now and then.".takeIf { status.wasClosed },
-        ).joinToString("\n"), part(status.done, status.photos))
+        ).joinToString("\n").ifEmpty { null }, part(status.done, status.photos))
         is BackupStatus.Checking -> BackupCard(BackupMark.SENDING, "Checking older photos", "${count(status.done)} of ${count(status.photos)}", part(status.done, status.photos))
         is BackupStatus.Older -> BackupCard(BackupMark.WAITING, older(status.photos), "Some may be photos you deleted there.")
         is BackupStatus.Held -> BackupCard(BackupMark.WAITING, when (status.hold) {
@@ -228,6 +228,7 @@ object BackupWords {
             if (photos == 1) "1 video is waiting: this phone doesn’t have enough free space to get it ready."
             else "${count(photos)} videos are waiting: this phone doesn’t have enough free space to get them ready."
         BackupWait.TOO_LARGE -> if (photos == 1) "1 video is too large for this server." else "${count(photos)} videos are too large for this server."
+        BackupWait.AGAIN -> if (photos == 1) "1 photo couldn’t be sent. HushOS will try again." else "${count(photos)} photos couldn’t be sent. HushOS will try again."
     }
 
     /* "1 video, 1.2 of 5 GB". */

@@ -42,8 +42,8 @@ public protocol BackupCarrier: Sendable {
      * what is on its way stops, and goes on over Wi-Fi.
      */
     func carry(_ uploadId: String, in space: String, urls: [Int: String], mobileData: Bool, for session: String) async throws
-    /* Everything it has. */
-    func carried() async -> [String: BackupCarried]
+    /* Everything it has. One it can't say anything of just now is still `going`; nil where it can't say what it has. */
+    func carried() async -> [String: BackupCarried]?
     /* Lets go of its files, and stops sending them. */
     func forget(_ uploadId: String) async
 }
@@ -871,7 +871,9 @@ public actor BackupRun {
      * folder isn't chosen any more is let go of, and so is what the system lost or never got.
      */
     private func settle(all: Bool = false) async throws {
-        let list = try await list(), carried = await carrier.carried()
+        // Not told, nothing is taken for lost.
+        guard let carried = await carrier.carried() else { throw Stop(ends: .stopped(.later)) }
+        let list = try await list()
         let rows = try await waiting()
         // The list lost its key, or was another account's.
         for id in carried.keys where !rows.contains(where: { $0.upload.id == id }) { await carrier.forget(id) }

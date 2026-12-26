@@ -38,6 +38,8 @@ enum BackupWait {
     case room
     /* For this server. */
     case tooLarge
+    /* It couldn't be read or sent, and the next run tries once more. */
+    case again
 
     /* "Back up anyway" stands under it. */
     var anyway: Bool { self == .maybe || self == .placeInVideo || self == .placeUnread }
@@ -57,7 +59,7 @@ extension BackupStatus {
         case .full(let photos): self = .full(photos: photos)
         case .partly(let done, let photos):
             let waits: [(why: BackupWait, photos: Int)] = [(.maybe, found.mayBeThere), (.placeInVideo, found.placeInVideo.count), (.placeUnread, found.placeUnread.count),
-                                                           (.room, found.seen.noRoom), (.tooLarge, found.seen.tooLarge)]
+                                                           (.room, found.seen.noRoom), (.tooLarge, found.seen.tooLarge), (.again, found.seen.waits)]
             self = .partly(done: done, photos: photos, lost: Self.losses(found, folder), waits: waits.filter { $0.photos > 0 })
         case .stuck(let why):
             let matter: BackupMatter? = switch why {
@@ -229,6 +231,11 @@ enum BackupWords {
         }
     }
 
+    private static func lines(_ all: [String?]) -> String? {
+        let said = all.compactMap(\.self)
+        return said.isEmpty ? nil : said.joined(separator: "\n")
+    }
+
     static func card(_ status: BackupStatus) -> BackupCard {
         switch status {
         case .done(let last, let photos): BackupCard(mark: .done, title: "Backed up", line: [last, items(photos)].compactMap(\.self).joined(separator: " · "))
@@ -238,9 +245,8 @@ enum BackupWords {
                        reasons: lost.map { BackupReason(words: loss($0)) } + waits.map { BackupReason(words: words($0.why, $0.photos), anyway: $0.why.anyway ? $0.why : nil) })
         case .sending(let done, let photos, let reopened, let wasClosed, let large):
             BackupCard(mark: .sending, title: "Backing up", // None counted yet.
-                       line: [photos == 0 ? nil : "\(done.formatted()) of \(photos.formatted()) · \(reopened.map { "last backed up \($0)" } ?? "newest first")",
-                                                                    large.map(words),
-                                                                    wasClosed ? "HushOS was closed. Open it now and then." : nil].compactMap { $0 }.joined(separator: "\n"),
+                       line: lines([photos == 0 ? nil : "\(done.formatted()) of \(photos.formatted()) · \(reopened.map { "last backed up \($0)" } ?? "newest first")",
+                                    large.map(words), wasClosed ? "HushOS was closed. Open it now and then." : nil]),
                        progress: part(done, photos))
         case .checking(let done, let photos): BackupCard(mark: .sending, title: "Checking older photos", line: "\(done.formatted()) of \(photos.formatted())", progress: part(done, photos))
         case .older(let photos): BackupCard(mark: .waiting, title: older(photos), line: "Some may be photos you deleted there.")
@@ -299,6 +305,7 @@ enum BackupWords {
             one ? "1 video is waiting: this iPhone doesn’t have enough free space to get it ready."
                 : "\(many) videos are waiting: this iPhone doesn’t have enough free space to get them ready."
         case .tooLarge: one ? "1 video is too large for this server." : "\(many) videos are too large for this server."
+        case .again: one ? "1 photo couldn’t be sent. HushOS will try again." : "\(many) photos couldn’t be sent. HushOS will try again."
         }
     }
 

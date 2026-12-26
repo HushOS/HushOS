@@ -107,7 +107,8 @@ public struct BackupSeen: Codable, Equatable, Sendable {
         case .offline: return held(.offline)
         case .costly: return held(.costly)
         case .battery: return held(.battery)
-        case .full: return waiting == 0 ? over : .full(photos: waiting)
+        // Those that are only compared may be there, and need no room.
+        case .full: return waits == 0 ? over : .full(photos: waits)
         case let end?: return .stuck(end)
         }
     }
@@ -171,6 +172,8 @@ final class BackupWatch: Sendable {
     private struct Now {
         var all: [PhotoRef: Its] = [:]
         var seen = BackupSeen()
+        /* Every file of them. */
+        var files: Set<PhotoRef> = []
         var unlooked = 0
         var listed = false
         var kept: BackupSeen?
@@ -208,6 +211,7 @@ final class BackupWatch: Sendable {
                 let was = now.all[one.photo]
                 now.put(one.photo, Its(stands: was?.stands ?? stood(one), size: one.size ?? 0, looked: was?.looked == true))
             }
+            now.files = Set(photos.flatMap(\.files))
             now.listed = true
             keep(&now, nil)
         }
@@ -230,7 +234,8 @@ final class BackupWatch: Sendable {
         var seen = was
         // One that stops before it could list anything knows only why.
         if now.listed {
-            let lost = ((try? list.lostOnes(at: place)) ?? [:]).filter { now.all[$0.key] != nil }
+            // Without them it would say that all is well.
+            guard let lost = try? list.lostOnes(at: place, among: now.files) else { return }
             seen = now.seen
             seen.lostThere = lost.values.count { $0 == .lostThere }
             seen.unreadable = lost.count - seen.lostThere
