@@ -1,6 +1,7 @@
 package com.hushos.app.data.photos
 
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.NetworkInfo
@@ -204,6 +205,48 @@ class PhotoBackupTest {
         assertEquals(ListenableWorker.Result.retry(), runBlocking { job().doWork() })
     }
 
+    /*
+     * The phone's store can't read the choice for a while: before a pass, and in the middle of one. Fails if that is taken for
+     * "off": the hourly look is cancelled then, and what was on its way let go of, without a word to the person.
+     */
+    @Test
+    fun aChoiceThatCantBeReadIsNotOff() {
+        val list = PhotoList(app, vault.mirror, server.userId)
+        fun waiting() = list.waiting().filterNot { it.left }.map { it.uploadId }
+        take("one", 1)
+        PhotoBackup.follow(app)
+        assertEquals(1, jobs().size)
+        list.wait(BackupSent("mine", server.workspace, camera, Copy("n", "v"), listOf("etag"), null, "sealed", source = PickedFolder(app.contentResolver, tree, list::keyed, Shared.photoBackup(app, server.userId)!!.turns[tree]).picking))
+        // As the Keystore refuses it: the item is there, and nothing opens it.
+        val store = Shared::class.java.getDeclaredField("opened").apply { isAccessible = true }
+        val plain = store.get(null) as SharedPreferences
+        var shut = true
+        store.set(null, object : SharedPreferences by plain {
+            override fun getString(key: String?, default: String?) = if (shut && key == "photo-backup") throw SecurityException("no key") else plain.getString(key, default)
+        })
+
+        PhotoBackup.follow(app)
+        assertEquals("the hourly look stays", 1, jobs().size)
+        assertEquals(PhotoBackup.Outcome.RETRY, pass())
+        assertEquals(ListenableWorker.Result.retry(), runBlocking { job().doWork() })
+        assertEquals(listOf("mine") to 0, waiting() to puts)
+
+        shut = false
+        val complete = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body -> if (path.last() == "complete-batch") 503 to JSONObject().put("message", "Down.") else complete(method, path, query, body) }
+        onPut = { shut = true }
+        val ended = runCatching { pass() }
+        assertTrue("$ended", ended.getOrNull() == PhotoBackup.Outcome.RETRY || ended.exceptionOrNull() is JobStopped)
+        assertEquals("one more is on its way", 1 to 1, puts to jobs().size)
+        assertEquals(2, waiting().size)
+        shut = false
+        onPut = {}
+        list.waited("mine")
+        server.extraRoutes = complete
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
+        assertEquals(setOf("one.jpg"), there())
+    }
+
     /* Backup is turned on again while a clean-up of what was left still opens the drive. Fails if it lets go of the new run's photos. */
     @Test
     fun aCleanUpThatComesLateTakesNothing() {
@@ -318,6 +361,19 @@ class PhotoBackupTest {
         val list = PhotoList(app, vault.mirror, server.userId).apply { keepFamily(family, "group") }
         list.wait(BackupSent("one", family, camera, Copy("n", "v"), listOf("etag"), null, "sealed", source = "off"))
         assertEquals(PhotoBackup.Outcome.DONE, pass(vaultFor = { if (it) throw FamilyFailure.notInFamily else Vault(app, vault.api) }))
+        assertEquals(emptyList<BackupSent>(), list.waiting())
+    }
+
+    /* The folder on the phone is picked still, and the one in HushOS no more. Fails if the server keeps its room for what was on its way there. */
+    @Test
+    fun whatWasOnItsWayToNowhereIsLetGoOf() {
+        val routes = server.extraRoutes!!
+        server.extraRoutes = { method, path, query, body -> if (path.last() == "abort") 200 to JSONObject().put("aborted", true) else routes(method, path, query, body) }
+        val list = PhotoList(app, vault.mirror, server.userId)
+        val from = PickedFolder(app.contentResolver, tree, list::keyed, Shared.photoBackup(app, server.userId)!!.turns[tree]).picking
+        list.wait(BackupSent("one", server.workspace, camera, Copy("n", "v"), listOf("etag"), null, "sealed", source = from))
+        assertEquals(BackupSaved.Saved, vault.backup.choose("Phone") { emptyList() })
+        assertEquals(PhotoBackup.Outcome.DONE, pass())
         assertEquals(emptyList<BackupSent>(), list.waiting())
     }
 

@@ -61,6 +61,9 @@ data class BackupChoice(val folders: List<Uri>, val mobileData: Boolean, val tur
     }
 }
 
+/* The choice can't be read just now. Nothing is cancelled or let go of by that, and nothing begun: a later look may read it. */
+class ChoiceUnread : Exception()
+
 /* The phone a photo backup runs on. `choice` is asked for anew each time: mobile data is taken back at once. `asked`: the person pressed Back up now. */
 class ThisPhone(private val context: Context, private val asked: Boolean = false, private val choice: () -> BackupChoice?) : BackupPhone {
     private val network = context.getSystemService(ConnectivityManager::class.java)
@@ -72,7 +75,7 @@ class ThisPhone(private val context: Context, private val asked: Boolean = false
         costly = network == null || network.isActiveNetworkMetered || network.getNetworkCapabilities(network.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true,
         low = low || power?.isPowerSaveMode == true, asked = asked,
     )
-    override val mobileData get() = choice()?.mobileData == true
+    override val mobileData get() = runCatching(choice).getOrNull()?.mobileData == true
 
     // Android keeps its last word on the battery for whoever asks.
     private val battery: Intent? get() = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -112,7 +115,7 @@ object PhotoBackup {
     fun follow(context: Context) {
         val session = Shared.session(context) ?: return
         val work = WorkManager.getInstance(context)
-        val choice = Shared.photoBackup(context, session.userId)
+        val choice = try { Shared.photoBackup(context, session.userId) } catch (_: ChoiceUnread) { return }
         if (choice == null || choice.folders.isEmpty()) {
             work.cancelAllWorkByTag(sessionTag(FamilyWalkWork.sessionKey(session)))
             // What is partly there holds room at the server until it is let go of.
@@ -128,8 +131,9 @@ object PhotoBackup {
     /* Now. `asked`: by the person, so a low battery doesn't hold it up, and it takes the place of one that wasn't. */
     fun once(context: Context, asked: Boolean) {
         val session = Shared.session(context) ?: return
-        val choice = Shared.photoBackup(context, session.userId)?.takeIf { it.folders.isNotEmpty() } ?: return
-        enqueue(context, session, asked, if (asked) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, network(choice))
+        // Not to be read just now: the job looks again.
+        val network = try { network(Shared.photoBackup(context, session.userId)?.takeIf { it.folders.isNotEmpty() } ?: return) } catch (_: ChoiceUnread) { NetworkType.UNMETERED }
+        enqueue(context, session, asked, if (asked) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, network)
     }
 
     /* A session that is over: its hourly look would come for ever, and do nothing. */
@@ -155,11 +159,13 @@ object PhotoBackup {
     ): Outcome {
         val user = Shared.session(context)?.userId ?: return Outcome.DONE
         val choice = { Shared.photoBackup(context, user) }
-        if (choice()?.folders.isNullOrEmpty()) return letGo(vaultFor(true), checkStop) { choice()?.folders.isNullOrEmpty() }
-        return try { pass(context, user, choice, phone, vaultFor, checkStop) } finally {
-            // Turned off meanwhile, when there may have been nothing yet to let go of.
-            if (choice()?.folders.isNullOrEmpty()) follow(context)
-        }
+        fun off() = choice()?.folders.isNullOrEmpty()
+        return try {
+            if (off()) letGo(vaultFor(true), checkStop, ::off) else try { pass(context, user, choice, phone, vaultFor, checkStop) } finally {
+                // Turned off meanwhile, when there may have been nothing yet to let go of.
+                if (runCatching(::off).getOrDefault(false)) follow(context)
+            }
+        } catch (_: ChoiceUnread) { Outcome.RETRY }
     }
 
     private fun pass(
@@ -176,7 +182,8 @@ object PhotoBackup {
         fun library(folder: Uri, its: BackupChoice) = PickedFolder(context.contentResolver, folder, list::keyed, its.turns[folder])
         var seen = picked
         // One taken off the list, or backup turned off: what waits of it may not become a file, so this pass is over.
-        fun standing(): BackupChoice = choice()?.takeIf { it.keeps(seen) } ?: throw JobStopped()
+        // Where it can't be read, neither: the next pass goes on with what waits.
+        fun standing(): BackupChoice = try { choice() } catch (_: ChoiceUnread) { null }?.takeIf { it.keeps(seen) } ?: throw JobStopped()
         fun check() { checkStop(); standing() }
         // By the choice as it is once no run goes on: another pass, which knew of more folders, may have left photos of one that
         // was taken off since.
@@ -207,6 +214,8 @@ object PhotoBackup {
                 val newer = seldom { from.changed() }
                 val ran = BackupRun(vault, from, place, phone(choice)).run({ from.photos(checkStop) }, newer, check = ::check, first = ::settle) ?: return Outcome.RETRY // Another one goes on still, perhaps the one this took the place of.
                 when (val ends = ran.ends) {
+                    // Also where the word on mobile data couldn't be read: that is nothing to wait for Wi-Fi for.
+                    is BackupEnds.Held -> choice()
                     is BackupEnds.Stopped -> if (ends.why == BackupStop.LATER) again = true
                     BackupEnds.Unchecked -> again = true
                     else -> Unit
