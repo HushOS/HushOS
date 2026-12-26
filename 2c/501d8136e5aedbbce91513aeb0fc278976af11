@@ -1,0 +1,19 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/KeptRowsTest.kt
+  s_845d5bcf501afc::t_bfd689a47ea6ad 185-188
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2c501d8136e5aedbbce91513aeb0fc278976af11",
+  "prompts": {},
+  "sessions": {
+    "s_845d5bcf501afc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b008-054f-7a82-9440-fcfc79b36399",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
