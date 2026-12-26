@@ -181,17 +181,22 @@ extension Vault {
 
     /*
      * The row `ref` names as the server has it now, wherever it went, after a `stale`: from the change feed of its drive, this
-     * account's own or a family's; in a share, its folder listed again. Nil when it isn't here any more.
+     * account's own or a family's; in a share, the shares, which bring its top's key, then the folder of what is
+     * below one, where that is here. Nil when it isn't here any more.
      */
-    private func readAgain(_ ref: NodeRef) async throws -> Opened? {
+    func readAgain(_ ref: NodeRef) async throws -> Opened? {
         if isFamilyWorkspace(ref.workspaceId) {
             try await outsideWriteTurn { await familyJudge?.recheck(ref.workspaceId) }
             _ = try await pullArea(ref.workspaceId.lowercased())
         } else if ref.workspaceId.lowercased() == workspace?.workspaceId.lowercased(), feedHasTree, mirror != nil {
             catalogueCaughtUp = false
             try await catchUpBeforeWriting()
-        } else if let folder = trustedRow(ref)?.node.parentId {
-            try await lookAgain(folder, in: ref.workspaceId)
+        } else {
+            let own = ref.workspaceId.lowercased() == workspace?.workspaceId.lowercased()
+            if !own { _ = try await outsideWriteTurn { try await mountShares() } }
+            if let folder = trustedRow(ref)?.node.parentId, own || (!sharedItself(ref) && trustedRow(NodeRef(workspaceId: ref.workspaceId, nodeId: folder)) != nil) {
+                try await lookAgain(folder, in: ref.workspaceId)
+            }
         }
         return trustedRow(ref)
     }
@@ -208,7 +213,7 @@ extension Vault {
     }
 
     /* The key this very row's envelope opens to; nil where that can't be told here. In a family folder, the ledger's, while it is this row's. */
-    private func rowKey(_ node: NodeView) -> Data? {
+    func rowKey(_ node: NodeView) -> Data? {
         if isFamilyWorkspace(node.workspaceId) {
             guard let served = try? node.servedKey(), areaLedger.holdsKeyOf(workspaceId: node.workspaceId, node: served) else { return nil }
             return areaLedger.nodeKey(workspaceId: node.workspaceId, nodeId: node.id)?.key
@@ -614,7 +619,7 @@ extension Vault {
                          "keyEnvelope": base64urlEncode(bytes: keyEnvelope), "metadataEnvelope": base64urlEncode(bytes: metadataEnvelope),
                          "metadataSignature": metadataSignature],
                 "versionId": versionId, "versionIdSeed": madeVersion.seed,
-                "contentKeyEnvelope": base64urlEncode(bytes: contentKeyEnvelope),
+                "contentKeyEnvelope": base64urlEncode(bytes: contentKeyEnvelope), "keyId": base64urlEncode(bytes: try historyKeyId(key: key)),
                 "versionSignature": versionSignature,
             ])
             progress(done + 1)
@@ -866,10 +871,7 @@ extension Vault {
         }
     }
 
-    /*
-     * An earlier version made current again. Nothing is sealed or signed: the version keeps its own
-     * record, and the node its key. A family folder takes it only while this device may write there.
-     */
+    /* An earlier version made the current one again, as a new one on top (`restored`, Versions.swift). A family folder takes it only while this device may write there. */
     public func restoreVersion(_ version: VersionListView, of nodeId: String) async throws -> Opened {
         return try await restoreVersion(version, of: try await resolve(nodeId).ref)
     }
@@ -877,12 +879,7 @@ extension Vault {
     /* As `rename(_ ref:)`: exactly the file `ref` names, never the own drive's of the same id. */
     public func restoreVersion(_ version: VersionListView, of ref: NodeRef) async throws -> Opened {
         return try await writing {
-            let item = try await exactRow(ref)
-            _ = try await familyTarget(item.node.workspaceId)
-            guard let key = nodeKey(of: item) else { throw notOpened() }
-            try await sendingIntoFamily(item.node.workspaceId)
-            let node = try await api.restoreVersion(version.id, workspaceId: item.node.workspaceId)
-            return try adopt(node, nodeKey: key, metadata: item.metadata, in: item.node.workspaceId)
+            try await restored(version, of: try await exactRow(ref))
         }
     }
 
@@ -1224,7 +1221,8 @@ extension Vault {
         try await sendingIntoFamily(workspace.workspaceId)
         var body: [String: Any] = [
             "node": nodeInput, "versionId": versionId, "versionIdSeed": madeVersion.seed, "objectId": objectId, "objectIdSeed": madeObject.seed,
-            "contentKeyEnvelope": base64urlEncode(bytes: version.envelope), "versionSignature": versionSignature,
+            "contentKeyEnvelope": base64urlEncode(bytes: version.envelope), "keyId": base64urlEncode(bytes: try historyKeyId(key: nodeKey)),
+            "versionSignature": versionSignature,
             "contentNonce": base64urlEncode(bytes: contentNonce),
             "contentSuite": Int(suite), "chunkCount": Int(layout.chunkCount), "ciphertextSize": String(layout.ciphertextSize),
         ]

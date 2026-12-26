@@ -84,6 +84,10 @@ final class RotationStub: @unchecked Sendable {
     var namesBefore: [String: NodeView] = [:]
     /* What other members' batches replaced, which a manager's phone may put back. */
     var replaced: ReplacedShelf?
+    /* Files' past keys, carried by key changes as the server does (PastShelf.swift); without it the server has none. */
+    var past: PastShelf?
+    /* Whether the account manages the family, as far as past keys go. */
+    var holder = true
     /* The answer to any batch that puts something of it back, instead of taking it, and how often it was given. */
     var refusesBack: String?
     var refusedBack = 0
@@ -269,6 +273,15 @@ extension FamilyServer {
                 json["metadataSignature"] = base64urlEncode(bytes: signature)
                 json["metadataSigner"] = ["id": family.creator.userId]
                 json["metadataRekey"] = NSNull()
+                guard let version = node.currentVersion, var current = json["currentVersion"] as? [String: Any] else { return }
+                let at = VersionContext(workspaceId: node.workspaceId, nodeId: id, versionId: version.id, objectId: version.objectId)
+                let content = try! versionOpen(ctx: at, suite: version.contentSuite, nodeKey: old, envelope: try! base64urlDecode(value: version.contentKeyEnvelope), rowSize: nil)
+                let again = try! versionReseal(ctx: at, suite: version.contentSuite, nodeKey: fresh, content: content)
+                let statement = VersionStatement(workspaceId: node.workspaceId, nodeId: id, versionId: version.id, objectId: version.objectId, contentSuite: version.contentSuite)
+                current["contentKeyEnvelope"] = base64urlEncode(bytes: again)
+                current["signature"] = base64urlEncode(bytes: try! versionSign(signingSeed: family.creator.keys.signingSeed, statement: statement, contentKeyEnvelope: again))
+                (current["signer"], current["rekey"]) = (["id": family.creator.userId], NSNull())
+                json["currentVersion"] = current
             }
             rotations.runs[runRoot]!.applied.insert(id)
         }
@@ -311,13 +324,15 @@ extension FamilyServer {
     func work(_ node: NodeView) -> [String: Any] {
         var json = self.node(json: node)
         json["depth"] = 0
-        json["versions"] = node.currentVersion.map { version -> [[String: Any]] in
+        let past = rotations.past?.history(node.id, before: node.prevKeyEpoch)
+        json["history"] = past?.work
+        json["versions"] = ([node.currentVersion].compactMap(\.self) + (past?.unnamed ?? [])).map { version -> [String: Any] in
             var row: [String: Any] = ["id": version.id, "objectId": version.objectId, "contentSuite": version.contentSuite, "contentKeyEnvelope": version.contentKeyEnvelope,
                                       "plaintextSize": NSNull(), "signer": version.signer.map { ["id": $0.id] } ?? NSNull(), "signature": version.signature ?? NSNull(),
                                       "rekey": (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(version.rekey))) ?? NSNull()]
             if version.unopened == true { row["unopened"] = true }
-            return [row]
-        } ?? []
+            return row
+        }
         json["shares"] = rotations.workShares[node.id] ?? [Any]()
         json["links"] = rotations.workLinks[node.id] ?? [Any]()
         if let before = rotations.namesBefore[node.id] {
@@ -390,6 +405,9 @@ extension FamilyServer {
         }
         guard rest.count == 4, rest[0] == "nodes", rest[2] == "rotation" else { return nil }
         let runRoot = rest[1]
+        if rotations.past != nil, rest[3] != "freeze", !query.contains(where: { $0.name == "pastKeys" && $0.value == "1" }) {
+            return (426, ["code": "unsupported", "message": "Update HushOS to finish this."])
+        }
         if method == "GET", rest[3] == "work" {
             let (request, hook) = lock.withLock { () -> (Int, (@Sendable (Int) -> Void)?) in
                 rotations.workRequests += 1
@@ -465,6 +483,7 @@ extension FamilyServer {
                 let rotated = wire["rotated"] as? [String: Any]
                 let putsBack = rotated?["metadataFromReplaced"] is NSNumber
                     || (rotated?["versions"] as? [[String: Any]])?.contains { $0["fromReplaced"] as? Bool == true } == true
+                    || rotations.past?.putsBack(id, rotated?["ring"] as? [String: Any]) == true
                 if putsBack, let refusal = rotations.refusesBack {
                     rotations.refusedBack += 1
                     results.append(["id": id, "status": refusal])
@@ -474,6 +493,13 @@ extension FamilyServer {
                 if let again, node.keyEpoch < run.target || again <= node.keyEpoch || node.prevKeyEnvelope == nil {
                     results.append(["id": id, "status": "unsupported"])
                     continue
+                }
+                // A file with past keys only from an app that says it knows them, and its past goes with its key.
+                if let rotated, let past = rotations.past {
+                    if let refused = past.take(node, rotated["ring"] as? [String: Any], fresh: again ?? run.target, by: family.member.userId, holder: rotations.holder) {
+                        results.append(["id": id, "status": refused])
+                        continue
+                    }
                 }
                 if rotated != nil { rotations.previousKeys["\(id)@\(node.keyEpoch)"] = keyOf(id) }
                 change(id) { json in

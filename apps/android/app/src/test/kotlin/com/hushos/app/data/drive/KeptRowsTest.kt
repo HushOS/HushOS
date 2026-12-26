@@ -182,7 +182,10 @@ class KeptRowsTest {
         for (id in ids) {
             val version = vault.versions(vault.resolve(id)).single()
             server.renameAs(id, "one.jpg", theirs, mime = "image/jpeg")
-            server.extraRoutes = { _, segments, _, _ -> if (segments.takeLast(1) == listOf("restore")) 200 to org.json.JSONObject().put("node", server.node(id).json()) else null }
+            server.extraRoutes = { _, segments, _, _ ->
+                val done = org.json.JSONObject().put("id", id).put("status", "restored").put("node", server.node(id).json())
+                if (segments.takeLast(1) == listOf("restore")) 200 to org.json.JSONObject().put("results", org.json.JSONArray().put(done)) else null
+            }
             vault.restoreVersion(version, id)
             vault.rename(id, "two.jpg")
             assertEquals("two.jpg" to theirs, server.record(id).run { name to attributes })
@@ -342,6 +345,21 @@ class KeptRowsTest {
         assertEquals(drawn.node.currentVersion!!.id, vault.openVersion(drawn).versionId)
         assertNull(unverifiedOf(vault.item(id)!!.node, trust))
         assertEquals("Kept.txt", vault.rename(id, "Kept.txt").name)
+    }
+
+    /* The same for an earlier version made the current one again. Fails if it is told that the file changed, for good. */
+    @Test
+    fun aVersionOfARowTheMirrorLostIsRestored() {
+        val folder = server.folder(server.root, "Trips")
+        val id = server.file(folder, "Plan.txt", "1".toByteArray())
+        val old = server.node(id).version!!.id
+        server.newVersion(id, "2".toByteArray())
+        val vault = vault()
+        vault.buildCatalogue()
+        val from = vault.versions(vault.item(id)!!).single { it.id == old }
+        onDisk("DELETE FROM nodes WHERE id = '$id'")
+        vault.restoreVersion(from, id)
+        assertEquals(old, server.node(id).version!!.id)
     }
 
     /*

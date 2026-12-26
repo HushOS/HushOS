@@ -1,0 +1,530 @@
+package com.hushos.app.data.vault
+
+import android.content.Context
+import com.hushos.app.data.FakeDrive
+import com.hushos.app.data.KeptShelf
+import com.hushos.app.data.PastShelf
+import com.hushos.app.data.Wrapped
+import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.NodeView
+import com.hushos.app.data.drive.DriveApi
+import com.hushos.app.data.drive.NotFound
+import com.hushos.app.data.drive.Shared
+import com.hushos.app.data.editor.ImageSave
+import com.hushos.app.data.editor.ImageVersions
+import com.hushos.app.data.editor.Purged
+import com.hushos.app.data.freshMirror
+import com.hushos.app.data.movedBy
+import com.hushos.app.data.transfers.ImageClean
+import com.hushos.core.GroupIntegrity
+import com.hushos.core.Integrity
+import com.hushos.core.Listed
+import com.hushos.core.RecordVerdict
+import com.hushos.core.VersionContext
+import com.hushos.core.VersionStatement
+import com.hushos.core.base64urlDecode
+import com.hushos.core.base64urlEncode
+import com.hushos.core.deviceRemember
+import com.hushos.core.historyKeyId
+import com.hushos.core.randomBytes
+import com.hushos.core.versionOpen
+import com.hushos.core.versionReseal
+import com.hushos.core.versionSign
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.File
+import java.util.UUID
+
+/*
+ * A file's earlier versions through a key change of this phone's in its own drive, and after it: opened, judged and restored, by a
+ * vault that holds none of the keys the change ended. Through the real Vault, DriveApi and core against FakeDrive, which keeps
+ * past keys as the server does (PastShelf).
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class PastKeysTest {
+    private val carol = "c1c26e88-6ce1-4df7-8255-6541e9bc5bdc"
+    private val server = FakeDrive()
+    private val past = PastShelf().also { server.past = it }
+    private val plans = server.folder(server.root, "Plans")
+    private val first = "first".toByteArray()
+    private val second = "second".toByteArray()
+    private val f = server.file(plans, "plan.txt", first)
+    private lateinit var vault: Vault
+    private val context: Context get() = RuntimeEnvironment.getApplication()
+
+    @Before
+    fun signIn() {
+        Shared::class.java.getDeclaredField("opened").apply { isAccessible = true }.set(null, context.getSharedPreferences("past-keys-test", Context.MODE_PRIVATE))
+        Shared.writeSession(context, Shared.Session(server.origin, server.token, server.userId, "me@example.org"))
+        Shared.writeDevice(context, deviceRemember(server.userId, server.accountKey, 1uL, 1uL, UUID.randomUUID().toString()))
+        freshMirror()
+        vault = phone()
+    }
+
+    @After
+    fun close() = server.close()
+
+    /* Another phone of this account: it holds no key but those the server's rows open. */
+    private fun phone() = Vault(context, DriveApi(Shared.session(context)!!)).also { it.listChildren(server.root); it.listChildren(plans) }
+    private fun Vault.file() = item(f)!!
+    private fun version(at: Int) = server.node(f).versions[at]
+    private fun changeKeys() = vault.rotate(vault.item(plans)!!)
+    private fun bytes(vault: Vault, id: String): ByteArray {
+        val listed = vault.versions(vault.file()).single { it.id == id }
+        return File(context.cacheDir, UUID.randomUUID().toString()).also { vault.download(f, it, listed) }.readBytes()
+    }
+
+    /*
+     * Two key changes with a save between them: every earlier version still opens to its own bytes on a phone that never had the
+     * keys that ended, and is as well attested as before. Fails if a change sends no past keys, forgets an older one, or signs no list.
+     */
+    @Test
+    fun earlierVersionsOpenAfterTwoKeyChanges() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        val then = version(0).id
+        vault = phone()
+        changeKeys()
+        server.newVersion(f, "third".toByteArray())
+        vault = phone()
+        changeKeys()
+        val fresh = phone()
+        val versions = fresh.versions(fresh.file())
+        assertEquals(listOf("third", "second", "first"), versions.map { String(bytes(fresh, it.id)) })
+        val read = fresh.read(versions, fresh.file())
+        assertEquals(listOf(null, Listed.LISTED, Listed.LISTED), read.map { it.listed })
+        assertTrue(read.all { it.confirmed && it.restoreAs == Integrity.VERIFIED })
+        assertEquals(2, past.entries.getValue(f).size)
+        assertEquals(setOf(old, then), past.names.keys - version(0).id)
+    }
+
+    /* A version saved by an app that didn't name its key: the change finds it, names it, and it is on the list. Fails if it is sealed again as the present one, or left out. */
+    @Test
+    fun aVersionWithoutANameIsFoundAndNamed() {
+        val old = version(0).id
+        val before = version(0).contentKeyEnvelope
+        server.newVersion(f, second)
+        val name = past.names.remove(old)!!
+        vault = phone()
+        changeKeys()
+        assertEquals(name, past.names[old])
+        assertEquals(before, server.node(f).versions.single { it.id == old }.contentKeyEnvelope)
+        val fresh = phone()
+        assertArrayEquals(first, bytes(fresh, old))
+        assertEquals(Listed.LISTED, fresh.read(fresh.versions(fresh.file()).filter { it.id == old }, fresh.file()).single().listed)
+    }
+
+    /*
+     * A version under a key the file had before somebody's move gave it another: only what the server kept of that move opens it,
+     * and the change goes and gets it. Fails if the ring goes out with a version said to be under no key, which nobody asks about again.
+     */
+    @Test
+    fun aVersionOnlyAKeptKeyOpensIsFoundInWhatWasKept() {
+        val old = version(0).id
+        val own = server.keyOf(f)
+        server.shelf = KeptShelf()
+        server.movedBy(carol, f, plans, Wrapped.Swapped(randomBytes(32u)))
+        // Saved since, by a phone that has the key of now.
+        server.renameAs(f, "plan.txt")
+        server.newVersion(f, second)
+        past.names.remove(old)
+        vault = phone()
+        changeKeys()
+        assertEquals(base64urlEncode(historyKeyId(own)), past.names[old]?.first)
+        val fresh = phone()
+        assertArrayEquals(first, bytes(fresh, old))
+    }
+
+    /* What was sent of a past nobody can read as one: the file waits, with the key it had. Fails if it is sealed again without its past. */
+    @Test
+    fun aPastThatCantBeReadKeepsTheFileWaiting() {
+        server.newVersion(f, second)
+        val had = server.node(f).keyEpoch
+        val real = server.extraRoutes
+        server.extraRoutes = { method, path, query, body ->
+            val answer = real?.invoke(method, path, query, body)
+            if (path.last() == "work") { past.names.replaceAll { id, (name, epoch) -> if (id == version(1).id) "x" to epoch else name to epoch } }
+            answer
+        }
+        vault = phone()
+        runCatching { changeKeys() }
+        assertEquals(had, server.node(f).keyEpoch)
+        assertTrue(server.rotationBatches.isNotEmpty() && server.rotationBatches.none { f in it })
+    }
+
+    /* A new version and a copy say which key they are under. Fails if either leaves its name out: the next key change would have to look for it. */
+    @Test
+    fun whatIsSavedNamesItsKey() {
+        fun named(id: String) = past.names[server.node(id).version!!.id] == base64urlEncode(historyKeyId(server.keyOf(id))) to server.node(id).keyEpoch
+        val saved = vault.upload(File(context.cacheDir, "new.txt").apply { writeText("new") }, "new.txt", "text/plain", plans, null).id
+        assertTrue(named(saved))
+        val copied = vault.copy(f, server.root).id
+        assertTrue(named(copied))
+    }
+
+    // Restoring.
+
+    /*
+     * An earlier version made the newest after a key change: a version of its own over the same stored bytes, under the file's key of
+     * now, signed as this person's. Fails if the old record is sent as it is, or signed as one nobody vouches for.
+     */
+    @Test
+    fun anEarlierVersionIsRestoredAsANewOne() {
+        val old = version(0)
+        server.newVersion(f, second)
+        vault = phone()
+        changeKeys()
+        vault = phone()
+        vault.restoreVersion(vault.versions(vault.file()).single { it.id == old.id }, f)
+        val now = server.node(f).version!!
+        assertNotEquals(old.id, now.id)
+        assertEquals(old.objectId, now.objectId)
+        assertEquals(base64urlEncode(historyKeyId(server.keyOf(f))) to server.node(f).keyEpoch, past.names[now.id])
+        versionOpen(VersionContext(server.workspace, f, now.id, now.objectId), now.suite, server.keyOf(f), base64urlDecode(now.contentKeyEnvelope), null)
+        val fresh = phone()
+        val read = fresh.read(fresh.versions(fresh.file()).take(1), fresh.file()).single()
+        assertEquals(RecordVerdict.Signed(GroupIntegrity(com.hushos.core.GroupVerdict.VERIFIED, null)), read.verdict)
+        assertArrayEquals(first, bytes(fresh, now.id))
+        // The one whose place it took is there to go back to.
+        assertArrayEquals(second, bytes(fresh, fresh.versions(fresh.file()).single { !it.current }.id))
+    }
+
+    /* A server without past keys puts the version itself in the present one's place, as every release has. Fails if the phone stops at "not supported". */
+    @Test
+    fun aServerWithoutTheRouteRestoresTheVersionItself() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        server.past = null
+        vault = phone()
+        vault.restoreVersion(vault.versions(vault.file()).single { it.id == old }, f)
+        assertEquals(old, server.node(f).version!!.id)
+    }
+
+    /* Refused for a key change that came between: read again and sent once more, by the id it was given first. Any other refusal is said, and nothing is sent again. */
+    @Test
+    fun aRestoreGoesOnceMoreAfterAKeyChange() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        vault = phone()
+        val from = vault.versions(vault.file()).single { it.id == old }
+        server.restoreRefusals.add("rotating" to "Keys are being rotated for this folder. Try again in a moment.")
+        vault.restoreVersion(from, f)
+        assertEquals(1, server.restores.map { it.getString("versionId") }.distinct().size)
+        assertEquals(2, server.restores.size)
+        // The list as it is now, the restored one on top.
+        val again = vault.versions(vault.file()).single { !it.current }
+        server.restoreRefusals.add("held" to "A group manager has paused changes to this folder.")
+        val refused = assertThrows(ApiError::class.java) { vault.restoreVersion(again, f) }
+        assertTrue(refused.held)
+        assertEquals(3, server.restores.size)
+        server.restoreRefusals.add("trashed" to "This item is in the Trash.")
+        assertEquals("trashed", assertThrows(ApiError::class.java) { vault.restoreVersion(again, f) }.code)
+        assertEquals(4, server.restores.size)
+    }
+
+    /* Somebody saved while the person looked at the list: their version isn't put aside unseen. Fails if the second try takes whatever is current by then. */
+    @Test
+    fun aRestoreStopsAtAVersionThePersonDidntSee() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        vault = phone()
+        val from = vault.versions(vault.file()).single { it.id == old }
+        server.newVersion(f, "theirs".toByteArray())
+        val theirs = version(0).id
+        assertEquals("stale", assertThrows(ApiError::class.java) { vault.restoreVersion(from, f) }.code)
+        assertEquals(theirs, server.node(f).version!!.id)
+        // Nor by a list read while it was saved, on which no version is the current one.
+        val there = server.node(f).version
+        server.node(f).version = null
+        val torn = vault.versions(vault.file()).single { it.id == old }
+        server.node(f).version = there
+        vault = phone()
+        assertEquals("stale", assertThrows(ApiError::class.java) { vault.restoreVersion(torn, f) }.code)
+        assertEquals(theirs, server.node(f).version!!.id)
+        // Nor once this phone has heard of it: the list on the screen is still the one from before.
+        vault = phone()
+        assertEquals("stale", assertThrows(ApiError::class.java) { vault.restoreVersion(from, f) }.code)
+        assertEquals(theirs, server.node(f).version!!.id)
+    }
+
+    /*
+     * Another device changed the file's keys since this phone read it, so what the server serves of the earlier version's key opens
+     * under one this phone doesn't have. Fails if the restore is given up for want of who wrote it.
+     */
+    @Test
+    fun aRestoreGoesOnAfterAKeyChangeThisPhoneHasntHeardOf() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        vault = phone()
+        changeKeys()
+        vault = phone()
+        val from = vault.versions(vault.file()).single { it.id == old }
+        phone().let { it.rotate(it.item(plans)!!) }
+        vault.restoreVersion(from, f)
+        assertArrayEquals(first, bytes(phone(), server.node(f).version!!.id))
+        assertEquals(1, server.restores.size)
+    }
+
+    /*
+     * A server without past keys restores whatever is current by then, so the phone looks itself. Fails if a save from between the
+     * list on screen and the restore is put aside unseen, or if a version sealed again for a key change this phone hasn't heard of
+     * isn't restored after another look.
+     */
+    @Test
+    fun aServerWithoutPastKeysIsLookedAtFirst() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        server.past = null
+        vault = phone()
+        val from = vault.versions(vault.file()).single { it.id == old }
+        server.newVersion(f, "theirs".toByteArray())
+        val theirs = version(0).id
+        assertEquals("stale", assertThrows(ApiError::class.java) { vault.restoreVersion(from, f) }.code)
+        assertEquals(theirs, server.node(f).version!!.id)
+        vault = phone()
+        val again = vault.versions(vault.file()).single { it.id == old }
+        val before = server.keyOf(f)
+        phone().let { it.rotate(it.item(plans)!!) }
+        // Such a server has every version sealed again with the file, which the test's own leaves out.
+        server.node(f).versions.single { it.id == old }.let {
+            val at = VersionContext(server.workspace, f, it.id, it.objectId)
+            val sealed = versionReseal(at, it.suite, server.keyOf(f), versionOpen(at, it.suite, before, base64urlDecode(it.contentKeyEnvelope), null))
+            it.contentKeyEnvelope = base64urlEncode(sealed)
+            it.signature = base64urlEncode(versionSign(server.me.keys.signingSeed, VersionStatement(server.workspace, f, it.id, it.objectId, it.suite), sealed))
+        }
+        vault.restoreVersion(again, f)
+        assertEquals(old, server.node(f).version!!.id)
+    }
+
+    /*
+     * A file somebody shared by itself, saved by them and its key changed since it was opened here: read again from what is shared,
+     * for the folder it is in is theirs. Fails if an editor is told that it changed, however often they try.
+     */
+    @Test
+    fun aFileSharedByItselfIsReadAgainFromTheShares() {
+        val theirs = server.folder(server.graceRoot, "Trips")
+        val menu = server.file(theirs, "Menu.txt", first)
+        server.shareWithMe(menu)
+        server.pinGrace()
+        vault = phone()
+        assertNotNull(vault.mountShares().single().root)
+        val old = server.node(menu).version!!.id
+        server.newVersion(menu, second)
+        val seen = server.node(menu).version!!.id
+        vault.restoreVersion(vault.versions(vault.item(menu)!!).single { it.id == old }, menu)
+        assertEquals(seen, server.restores.single().getString("expectedVersionId"))
+    }
+
+    /*
+     * The same of a file whose folder was shared as well and no more is, its keys changed with that: the folder's row is still
+     * here, and opens nothing now. Fails if the file is read again from that folder, or its key looked for there.
+     */
+    @Test
+    fun aFileStillSharedAfterItsFolderIsRestored() {
+        val trips = server.folder(server.graceRoot, "Trips")
+        val menu = server.file(trips, "Menu.txt", first)
+        server.shareWithMe(trips)
+        server.shareWithMe(menu)
+        server.pinGrace()
+        vault = phone()
+        assertTrue(vault.mountShares().all { it.root != null })
+        vault.listChildren(trips, server.graceWorkspace)
+        val old = server.node(menu).version!!.id
+        server.newVersion(menu, second)
+        vault.mountShares()
+        val from = vault.versions(vault.item(menu)!!).single { it.id == old }
+        val before = server.keyOf(menu)
+        server.startRun(trips, 900L)
+        for (id in listOf(trips, menu)) server.rekeyedElsewhere(trips, id)
+        for (id in listOf(trips, menu)) server.node(id).previous = null
+        server.shareRekeyed(menu, null)
+        server.stopSharingWithMe(trips)
+        // The earlier version is sealed again with the file, which the test's server leaves out.
+        server.node(menu).versions.single { it.id == old }.let {
+            val at = VersionContext(server.graceWorkspace, menu, it.id, it.objectId)
+            val sealed = versionReseal(at, it.suite, server.keyOf(menu), versionOpen(at, it.suite, before, base64urlDecode(it.contentKeyEnvelope), null))
+            it.contentKeyEnvelope = base64urlEncode(sealed)
+            it.signature = base64urlEncode(versionSign(server.grace.keys.signingSeed, VersionStatement(server.graceWorkspace, menu, it.id, it.objectId, it.suite), sealed))
+        }
+        server.extraRoutes = { _, segments, _, _ -> if (trips in segments) 404 to JSONObject().put("message", "Not found") else null }
+        vault.restoreVersion(from, menu)
+        assertEquals(old, server.restores.last().getString("fromVersionId"))
+        assertNotNull(vault.nodes.row(server.graceWorkspace, trips))
+    }
+
+    /*
+     * A file in a folder somebody shared, whose keys they changed since: its folder opens again only with the key the shares bring.
+     * Fails if the folder is listed alone, and the row read again is the old one under the key that ended.
+     */
+    @Test
+    fun aFileInASharedFolderIsReadAgainUnderItsNewKey() {
+        val trips = server.folder(server.graceRoot, "Trips")
+        val menu = server.file(trips, "Menu.txt", first)
+        server.shareWithMe(trips)
+        server.pinGrace()
+        vault = phone()
+        assertNotNull(vault.mountShares().single().root)
+        val held = vault.listChildren(trips, server.graceWorkspace).single()
+        server.startRun(trips, 900L)
+        for (id in listOf(trips, menu)) server.rekeyedElsewhere(trips, id)
+        for (id in listOf(trips, menu)) server.node(id).previous = null
+        server.shareRekeyed(trips, null)
+        assertEquals(server.node(menu).keyEpoch.toULong(), vault.readAgain(held)!!.node.keyEpoch)
+    }
+
+    /* Another device gave the account new signing keys: refused for the signature, the next try reads them. Fails if it signs with the ones from before again. */
+    @Test
+    fun aRestoreRefusedForItsSignatureReadsTheAccountsKeysAgain() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        vault = phone()
+        val from = vault.versions(vault.file()).single { it.id == old }
+        fun asked() = server.requests.count { it.startsWith("GET") && it.contains("/auth/identity") && !it.contains("/auth/identity/") }
+        server.restoreRefusals.add("bad-signature" to "This wasn’t signed by your keys.")
+        assertThrows(ApiError::class.java) { vault.restoreVersion(from, f) }
+        val before = asked()
+        vault.restoreVersion(from, f)
+        assertTrue(asked() > before)
+    }
+
+    /* A version that isn't listed: gone where this account is told of every one, and otherwise not this person's to restore. */
+    @Test
+    fun aVersionThatIsntListedIsGoneOnlyWhereAllAreTold() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        vault = phone()
+        val from = vault.versions(vault.file()).single { it.id == old }
+        server.node(f).versions.removeAll { it.id == old }
+        assertThrows(NotFound::class.java) { vault.restoreVersion(from, f) }
+        past.whole = false
+        assertEquals("forbidden", assertThrows(ApiError::class.java) { vault.restoreVersion(from, f) }.code)
+        assertTrue(server.restores.isEmpty())
+    }
+
+    /*
+     * A version that isn't on the list of its key opens, "couldn't be checked", and one made of it doesn't pass for its writer's.
+     * Fails if the version's own signature alone is asked.
+     */
+    @Test
+    fun aVersionThatIsntOnItsListCouldntBeChecked() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        val ended = server.keyOf(f)
+        vault = phone()
+        changeKeys()
+        // Its record sealed and signed once more under the ended key, after the list was made: its owner's, and not the one on the list.
+        version(1).let {
+            val at = VersionContext(server.workspace, f, it.id, it.objectId)
+            val again = versionReseal(at, it.suite, ended, versionOpen(at, it.suite, ended, base64urlDecode(it.contentKeyEnvelope), null))
+            it.contentKeyEnvelope = base64urlEncode(again)
+            it.signature = base64urlEncode(versionSign(server.me.keys.signingSeed, VersionStatement(server.workspace, f, it.id, it.objectId, it.suite), again))
+        }
+        val fresh = phone()
+        val listed = fresh.versions(fresh.file()).single { it.id == old }
+        val read = fresh.read(listOf(listed), fresh.file()).single()
+        assertEquals(Listed.UNLISTED to false, read.listed to read.confirmed)
+        assertArrayEquals(first, bytes(fresh, old))
+        assertEquals(Integrity.RESEALED, read.restoreAs)
+    }
+
+    /*
+     * The list that closed the key isn't signed by this account, in its own drive, where every key it ever had is known here: the
+     * version is on no list. Fails if it is read as one that may turn out signed yet, and can't be restored at all.
+     */
+    @Test
+    fun aListThisAccountDidntSignIsNone() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        vault = phone()
+        changeKeys()
+        past.entries.getValue(f).values.single().signature = base64urlEncode(ByteArray(64) { 7 })
+        val fresh = phone()
+        val read = fresh.read(fresh.versions(fresh.file()).filter { it.id == old }, fresh.file()).single()
+        assertEquals(Listed.UNLISTED to Integrity.RESEALED, read.listed to read.restoreAs)
+    }
+
+    /*
+     * Somebody's move gave the file another key at the same epoch: this phone, which holds the one from before, makes nothing under
+     * that. Fails if the key held is taken for the row's: nobody could open the version.
+     */
+    @Test
+    fun aRestoreGoesUnderTheKeyOfTheRowItNames() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        vault = phone()
+        val from = vault.versions(vault.file()).single { it.id == old }
+        server.shelf = KeptShelf()
+        server.movedBy(carol, f, plans, Wrapped.Swapped(randomBytes(32u)))
+        val present = server.node(f).version!!.id
+        repeat(2) { assertThrows(Exception::class.java) { vault.restoreVersion(from, f) } }
+        assertEquals(present, server.node(f).version!!.id)
+        // Told of the row it had, the server takes nothing: that it was sent at all is fine.
+        assertTrue(server.restores.none { it.getString("keyEnvelope") == server.node(f).keyEnvelope })
+    }
+
+    /* The row here has a key envelope that its folder's key doesn't open, only its name does. Fails if a version is made under a key nobody else gets from it. */
+    @Test
+    fun aRowWhoseKeyItsFolderDoesntOpenIsntRestored() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        vault = phone()
+        val from = vault.versions(vault.file()).single { it.id == old }
+        val row = vault.file()
+        server.node(f).keyEnvelope = base64urlEncode(randomBytes(72u))
+        vault.adoptWritten(NodeView.from(server.node(f).json()), vault.nodes.key(row)!!, row.metadata, row.node.workspaceId, f)
+        assertEquals(server.node(f).keyEnvelope, vault.file().node.keyEnvelope)
+        assertThrows(Exception::class.java) { vault.restoreVersion(from, f) }
+        assertTrue(server.restores.isEmpty())
+    }
+
+    // The list.
+
+    /* A history of several pages, each version with the past key it is under. Fails if the first page passes for all of it, or a page's keys are dropped. */
+    @Test
+    fun aLongHistoryIsReadToItsEnd() {
+        repeat(4) { server.newVersion(f, "v$it".toByteArray()) }
+        vault = phone()
+        changeKeys()
+        past.page = 2
+        val fresh = phone()
+        assertEquals(listOf("v3", "v2", "v1", "v0", "first"), fresh.versions(fresh.file()).map { String(bytes(fresh, it.id)) })
+        assertEquals(5, fresh.versionsNow(fresh.file())!!.size)
+        // Said on any page that this account isn't told of every version: no list to decide by.
+        past.whole = false
+        assertNull(fresh.versionsNow(fresh.file()))
+    }
+
+    /* Replace and delete, where the server doesn't tell of every version: not offered, and never said to be done. */
+    @Test
+    fun nothingIsSaidToBeDeletedFromAListThatIsntWhole() {
+        val kept = version(0).id
+        past.whole = false
+        val fresh = phone()
+        assertFalse(ImageClean.mayReplaceOriginal(fresh.versionsNow(fresh.file())))
+        val deleted = ArrayList<String>()
+        val history = object : ImageVersions {
+            override fun list() = fresh.versionsNow(fresh.file())
+            override fun discard(versionId: String, whileCurrent: String?) { deleted.add(versionId) }
+        }
+        assertEquals(Purged.SOME_LEFT, ImageSave.purgeEarlier(kept, history))
+        assertTrue(deleted.isEmpty())
+        past.whole = true
+        assertTrue(ImageClean.mayReplaceOriginal(fresh.versionsNow(fresh.file())))
+        assertEquals(Purged.ALL, ImageSave.purgeEarlier(kept, history))
+    }
+}

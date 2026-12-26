@@ -257,9 +257,13 @@ public enum ImageClean {
 
     /*
      * Whether this person may replace a file and delete the original: only when every version it has, the current one
-     * included, is theirs to delete. Otherwise the original would stay in the file's history after they were told it goes.
+     * included, is theirs to delete. Otherwise the original would stay in the file's history after they were told it goes. Nil:
+     * the server doesn't tell this account of every version, and never then.
      */
-    public static func mayReplaceOriginal(_ versions: [VersionListView]) -> Bool { !versions.isEmpty && versions.allSatisfy(\.deletable) }
+    public static func mayReplaceOriginal(_ versions: [VersionListView]?) -> Bool {
+        guard let versions else { return false }
+        return !versions.isEmpty && versions.allSatisfy(\.deletable)
+    }
 
     public static func notYoursToReplaceWords(_ name: String) -> String {
         "Only a family manager can delete the original of “\(name)”. Save a new file instead."
@@ -388,7 +392,8 @@ public enum ImageClean {
                    transform: @escaping @Sendable (Data, () throws -> Void) throws -> ImageConvert.Converted) async throws -> ImageConvert.Converted
         func sources(of item: Opened) async throws -> SaveSources
         func start(_ targets: [Opened], _ results: [PlannedResult]) async throws -> SaveRun
-        func versions(of item: Opened) async throws -> [VersionListView]
+        /* Every version the file has now; nil where the server doesn't tell of all of them. */
+        func versionsNow(of item: Opened) async throws -> [VersionListView]?
         /* Deleted only while `whileCurrent` is the file's current version (409 `stale` otherwise). */
         func discard(_ version: VersionListView, of item: Opened, whileCurrent: String) async throws
     }
@@ -467,7 +472,7 @@ public enum ImageClean {
             throw ImageConvertRefused("“\(item.name)” is over 64 MB, too large to clean.")
         }
         // Before anything is saved: a replacement whose original can't be deleted is never made.
-        if mode == .replace, !mayReplaceOriginal(try await drive.versions(of: file)) { throw ImageConvertRefused(notYoursToReplaceWords(item.name)) }
+        if mode == .replace, !mayReplaceOriginal(try await drive.versionsNow(of: file)) { throw ImageConvertRefused(notYoursToReplaceWords(item.name)) }
         let sources = try await drive.sources(of: file)
         try Task.checkCancellation()
         let run = try await drive.start([mode == .copy ? folder : file], [.fromSources(sourcesSize: file.size ?? 0, thumbnail: true)])
@@ -544,14 +549,14 @@ public enum ImageClean {
      * closed) ends it before the next deletion. The list is read again after: only `kept` may be left.
      */
     static func purgeEarlier(_ drive: some Drive, _ landed: Opened, kept: String, name: String) async throws -> Opened {
-        let history = ImageSave.History(versions: { try await drive.versions(of: landed) },
+        let history = ImageSave.History(versions: { try await drive.versionsNow(of: landed) },
                                         discard: { version, current in try await drive.discard(version, of: landed, whileCurrent: current) })
         let purged = await ImageSave.purge(keeping: kept, history: history, stillOn: { !Task.isCancelled })
         try Task.checkCancellation()
         if purged == .unsupported { throw ImageConvertRefused(purgeUnsupportedWords(name)) }
         guard purged == .deleted else { throw ImageConvertRefused(purgeWords(name)) }
-        let left = try await drive.versions(of: landed)
-        guard left.count == 1, left[0].id == kept, left[0].current else { throw ImageConvertRefused(purgeWords(name)) }
+        let left = try await drive.versionsNow(of: landed)
+        guard let left, left.count == 1, left[0].id == kept, left[0].current else { throw ImageConvertRefused(purgeWords(name)) }
         return landed
     }
 }
@@ -588,9 +593,7 @@ struct VaultCleanDrive: ImageClean.Drive {
     func start(_ targets: [Opened], _ results: [PlannedResult]) async throws -> SaveRun {
         try await SaveRun.start(writer: vault, targets: targets, results: results)
     }
-    func versions(of item: Opened) async throws -> [VersionListView] {
-        try await vault.api.versions(of: item.id, workspaceId: item.node.workspaceId)
-    }
+    func versionsNow(of item: Opened) async throws -> [VersionListView]? { try await vault.versionsNow(of: item.ref) }
     func discard(_ version: VersionListView, of item: Opened, whileCurrent: String) async throws {
         try await vault.discardVersion(version, of: item, whileCurrent: whileCurrent)
     }

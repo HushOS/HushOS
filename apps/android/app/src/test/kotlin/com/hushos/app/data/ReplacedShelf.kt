@@ -25,6 +25,8 @@ class ReplacedShelf {
     /* What was asked for, in order: `page`, `look`, `confirm`. */
     val asked = java.util.Collections.synchronizedList(ArrayList<String>())
     val isEmpty get() = rows.isEmpty()
+    /* The past keys of the files it has, once a test sets them. */
+    @Volatile var past: PastShelf? = null
 
     /* Of two batches the first one's stays: what the item's own writer sealed. */
     fun keep(old: FakeDrive.Node, by: String) { rows.getOrPut(old.id) { Was(old.json(), by) } }
@@ -34,7 +36,8 @@ class ReplacedShelf {
         asked.add(if (items == null) "page" else "look")
         val ids = rows.keys.filter { node(it) != null && items?.contains(it) != false }.sorted()
         val folders = ids.flatMap { above(node(it)!!) }.distinctBy { it.id }.filter { it.id !in ids }
-        return JSONObject().put("items", JSONArray(ids.map { view(node(it)!!).put("versions", versions(node(it)!!)).put("replaced", replaced(rows.getValue(it))) }))
+        return JSONObject().put("items", JSONArray(ids.map { view(node(it)!!).put("versions", versions(node(it)!!)).put("replaced", replaced(rows.getValue(it)))
+            .apply { past?.compared(node(it)!!)?.let { (past, earlier) -> put("past", past); for (version in earlier) getJSONArray("versions").put(row(version).put("earlier", true)) } } }))
             .put("above", JSONArray(folders.map(::view))).put("steps", JSONArray()).put("replacedSteps", JSONArray()).put("grants", JSONArray())
             .put("cut", false).put("nextCursor", JSONObject.NULL)
     }
@@ -44,7 +47,8 @@ class ReplacedShelf {
         val sent = body.getJSONArray("items").let { items -> (0 until items.length()).map(items::getJSONObject) }
         return JSONObject().put("results", JSONArray(sent.map { item ->
             val id = item.getString("id")
-            val fine = id in rows && item.getInt("changeSeq") == node(id)?.changeSeq
+            // Never one with past keys from an app that doesn't say that it compared them.
+            val fine = id in rows && (past?.entries?.get(id).isNullOrEmpty() || body.optBoolean("pastKeys")) && item.getInt("changeSeq") == node(id)?.changeSeq
             if (fine) rows.remove(id)
             JSONObject().put("id", id).put("status", if (fine) "confirmed" else "refused").apply { if (!fine) put("reason", "stale") }
         }))
@@ -54,7 +58,8 @@ class ReplacedShelf {
         for (name in listOf("prevKeyEnvelope", "prevKeyEpoch", "prevParentKeyEpoch")) if (!has(name)) put(name, JSONObject.NULL)
     }).put("needsNewKeys", false).put("keys", JSONArray()).put("names", JSONArray())
 
-    private fun versions(node: FakeDrive.Node) = JSONArray(listOfNotNull(node.version).map { it.json().apply { remove("status"); remove("chunkCount") } })
+    private fun versions(node: FakeDrive.Node) = JSONArray(listOfNotNull(node.version).map(::row))
+    private fun row(version: FakeDrive.Version) = version.json().apply { remove("status"); remove("chunkCount") }
 
     private fun replaced(was: Was): JSONObject {
         val row = was.row

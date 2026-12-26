@@ -119,6 +119,8 @@ final class BatchRoutes: @unchecked Sendable {
         guard opens(into, sent["audience"]) else { return refused(id, "audience-changed") }
         node["existing"] = false
         (one["node"], one["contentKeyEnvelope"], one["versionSignature"]) = (node, attach["contentKeyEnvelope"], attach["versionSignature"])
+        // One that names no key leaves none on the version, whatever its begin said.
+        one["keyId"] = attach["keyId"]
         // Which asks for the ids' seeds and both signatures.
         let again = single("uploads", one)
         guard again.0 == 200, let made = ((again.1 as? [String: Any])?["upload"] as? [String: Any])?["id"] as? String else { return refused(id, "bad-signature") }
