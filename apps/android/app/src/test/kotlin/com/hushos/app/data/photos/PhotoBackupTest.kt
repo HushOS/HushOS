@@ -235,16 +235,16 @@ class PhotoBackupTest {
         assertEquals(listOf("mine") to 0, waiting() to puts)
 
         shut = false
+        list.waited("mine")
         val complete = server.extraRoutes!!
         server.extraRoutes = { method, path, query, body -> if (path.last() == "complete-batch") 503 to JSONObject().put("message", "Down.") else complete(method, path, query, body) }
         onPut = { shut = true }
         val ended = runCatching { pass() }
         assertTrue("$ended", ended.getOrNull() == PhotoBackup.Outcome.RETRY || ended.exceptionOrNull() is JobStopped)
         assertEquals("one more is on its way", 1 to 1, puts to jobs().size)
-        assertEquals(2, waiting().size)
+        assertEquals(1, waiting().size)
         shut = false
         onPut = {}
-        list.waited("mine")
         server.extraRoutes = complete
         assertEquals(PhotoBackup.Outcome.DONE, pass())
         assertEquals(setOf("one.jpg"), there())
@@ -263,27 +263,25 @@ class PhotoBackupTest {
         try {
             assertTrue(AppLock.turnOn(app, Shared.session(app)!!, lock, key))
             PhotoBackup.follow(app)
-            take("one", 1)
-            val routes = server.extraRoutes!!
-            server.extraRoutes = { method, path, query, body -> if (path.last() == "complete-batch") 503 to JSONObject().put("message", "Down.") else routes(method, path, query, body) }
-            assertEquals(ListenableWorker.Result.retry(), runBlocking { job().doWork() })
-            val whole = server.uploadsHeld.toSet()
-            assertEquals(1 to 1, whole.size to puts)
-            take("two", 2)
-            onPut = { AppLock.lock(app) }
+            take("one", 2)
+            take("two", 1)
+            val list = PhotoList(app, vault.mirror, server.userId)
+            fun whole() = list.waiting().filterNot { it.left }.map { it.uploadId }
+            onPut = { if (puts == 2) AppLock.lock(app) }
             assertEquals(ListenableWorker.Result.success(), runBlocking { job().doWork() })
             onPut = {}
-            server.extraRoutes = routes
-            assertEquals(2, puts)
-            assertTrue(server.uploadsHeld.containsAll(whole))
-            val (before, held) = server.requests.size to server.uploadsHeld.toSet()
+            val held = whole()
+            assertEquals(1 to 2, held.size to puts)
+            val before = server.requests.size
             assertEquals(ListenableWorker.Result.success(), runBlocking { job().doWork() })
             assertEquals("nothing is asked for a locked drive", emptyList<String>(), server.requests.drop(before))
-            assertEquals(held to 1, server.uploadsHeld.toSet() to jobs().size)
+            assertEquals(held to 1, whole() to jobs().size)
 
             assertTrue(AppLock.unlock(app, lock, key))
             assertEquals("one at once, beside the hourly", 2, jobs().size)
             assertEquals(ListenableWorker.Result.success(), runBlocking { job().doWork() })
+            // The lock ended the drive this test had open.
+            vault = Vault(app, DriveApi(Shared.session(app)!!))
             assertEquals(setOf("one.jpg", "two.jpg"), there())
             assertEquals("the whole one was sent once", 3, puts)
         } finally { AppLock.forget(); AppLock.goOn = goOn }
