@@ -7,6 +7,7 @@ import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.drive.ScopedId
 import com.hushos.app.data.drive.VersionListView
+import com.hushos.app.data.drive.olderThan
 import com.hushos.app.data.drive.putId
 import com.hushos.app.data.families.FamilyFailure
 import com.hushos.app.data.families.FamilyWords
@@ -103,11 +104,13 @@ class ShownVersions(val item: Opened, val versions: List<VersionListView>, val s
 
 /*
  * A file's versions while a list or a viewer shows them: what was read last, and whether an answer is still out. What one may show
- * is decided here alone, by the row they were read under and the file's row as this phone has it now. An answer read under one key
- * says nothing once a later one is known of, by that row or by the server's word of any version. `ask` counts what was asked for
+ * is decided here alone, by the row they were read under and the file's row as this phone has it now, each whole: a move can give a
+ * file another key with no new epoch, and a rename another name record. Where those two aren't the same row, or the server speaks of a
+ * later key, nothing read before counts. The newest row seen is the one that is meant: one that is let go of is still known of, and
+ * one that lags behind what was read says nothing. `ask` counts what was asked for
  * (each number once): an older answer never takes a newer one's place.
  */
-data class VersionsOnScreen(val workspaceId: String, val id: String, val shown: ShownVersions? = null, private val given: Int = 0, private val out: Set<Int> = emptySet()) {
+data class VersionsOnScreen(val workspaceId: String, val id: String, val shown: ShownVersions? = null, val seen: Opened? = null, private val given: Int = 0, private val out: Set<Int> = emptySet()) {
     enum class Standing { COUNTS, CHECKING, UNCHECKED }
 
     val waiting: Boolean get() = out.isNotEmpty()
@@ -120,17 +123,17 @@ data class VersionsOnScreen(val workspaceId: String, val id: String, val shown: 
     fun answered(ask: Int, now: ShownVersions?): VersionsOnScreen = when {
         ask !in out -> this
         now == null || ask < given -> copy(out = out - ask)
-        else -> copy(shown = now, given = ask, out = out - ask)
+        else -> copy(shown = now, seen = seen?.takeUnless { it.node.olderThan(now.item.node) } ?: now.item, given = ask, out = out - ask)
     }
+
+    /* `live`: the file's row as this phone has it now; null where it holds none. */
+    fun saw(live: Opened?): VersionsOnScreen = if (live == null || seen != null && live.node.olderThan(seen.node)) this else copy(seen = live)
 
     /* What `version` is as it was read last; null where another record goes by its id by now, or none. */
     fun listed(version: VersionListView): VersionListView? = shown?.versions?.firstOrNull { it.id == version.id && it.record == version.record }
 
-    /* `live`: the file's row as this phone has it now; null where it holds none. */
-    fun standing(version: VersionListView, live: Opened?): Standing {
-        val known = shown?.takeUnless { read ->
-            read.behind || read.versions.any { it.unsure } || live != null && live.node.keyEpoch > read.item.node.keyEpoch
-        }
+    fun standing(version: VersionListView): Standing {
+        val known = shown?.takeUnless { read -> read.behind || read.versions.any { it.unsure } || seen?.node != read.item.node }
         return if (known != null && listed(version) != null) Standing.COUNTS else if (waiting) Standing.CHECKING else Standing.UNCHECKED
     }
 }

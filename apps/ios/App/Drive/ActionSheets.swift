@@ -406,17 +406,28 @@ struct VersionsSheet: View {
     private var sizes: [String: UInt64] { place.shown?.sizes ?? [:] }
     private var current: VersionListView? { versions.first(where: \.current) }
 
-    /* What the list and what is said of it rest on: whose it is, the file's present version and keys, and whom this person trusts. */
-    private var basis: String { "\(store.sessionKey) \(live.node.currentVersion?.id ?? "") \(live.node.keyEpoch) \(store.trustGeneration)" }
+    /* What the list rests on, asked for once for each: whose it is, the file's row, whole (also a key with no new epoch, or its name), and whom this person trusts. */
+    private struct Basis: Equatable {
+        let session: ObjectIdentifier
+        let node: NodeView
+        let trust: Int
+    }
+    private var basis: Basis { Basis(session: store.sessionKey, node: (live ?? place.seen ?? item).node, trust: store.trustGeneration) }
 
-    /* The item as the drive has it now: the file can be replaced elsewhere while this is open. The versions stay beside the row they were read with. */
-    private var live: Opened { store.known(shown.id, in: shown.node.workspaceId) ?? store.known(shown.id) ?? shown }
+    /* The item as the drive has it now: the file can be replaced elsewhere while this is open. */
+    private var live: Opened? { store.newestKnown(item.ref) }
+    private var now: VersionsOnScreen {
+        var now = place
+        now.saw(live)
+        return now
+    }
 
     /* Restore and Delete earlier version: changes to the file (FolderCapabilities.change). */
     private var changes: Bool { store.capabilities(of: shown).change }
     private var earlier: [VersionListView] { versions.filter { !$0.current && $0.status == "ready" } }
 
     var body: some View {
+        let now = now
         NavigationStack {
             List {
                 if let failure {
@@ -424,7 +435,7 @@ struct VersionsSheet: View {
                 }
                 if let current {
                     Section {
-                        versionRow(current, note: size(current)).itemRow()
+                        versionRow(current, in: now, note: size(current)).itemRow()
                     } header: {
                         SectionTitle("Current version")
                     }
@@ -448,7 +459,7 @@ struct VersionsSheet: View {
                                     }
                                 }.menuItems()
                             } label: {
-                                versionRow(version, note: restoring == version.id ? "Restoring…" : earlierNote(version), menu: restoring == nil)
+                                versionRow(version, in: now, note: restoring == version.id ? "Restoring…" : earlierNote(version), menu: restoring == nil)
                             }
                             .disabled(restoring != nil)
                             .itemRow()
@@ -487,7 +498,7 @@ struct VersionsSheet: View {
             .sheet(item: $sending) { version in SendCopySheet(item: shown, version: version).environment(store) }
             .fullScreenCover(item: $previewing) { preview in
                 let (item, version) = (place.shown?.item ?? shown, versions.first { $0.id == preview.id } ?? preview.first)
-                FileViewer(items: [item], start: item, version: version, versions: place, versionNote: earlierBanner(version), onRestore: changes ? {
+                FileViewer(items: [item], start: item, version: version, versions: now, versionNote: earlierBanner(version), onRestore: changes ? {
                     previewing = nil
                     restore(preview.picked(version))
                 } : nil, onAsked: {
@@ -506,15 +517,15 @@ struct VersionsSheet: View {
                 .id(Record(node: item.node, copy: version.copyName))
                 .environment(store)
             }
-            // Again when the current version or the file's keys change, and when whom this person trusts moves; what is listed,
+            // Again when the file's row is another one, and when whom this person trusts moves; what is listed,
             // previewed or asked stays meanwhile.
             .task(id: basis) { if previewing == nil { await load() } }
         }
     }
 
-    private func versionRow(_ version: VersionListView, note: String?, menu: Bool = false) -> some View {
+    private func versionRow(_ version: VersionListView, in now: VersionsOnScreen, note: String?, menu: Bool = false) -> some View {
         // Each version carries its own signature: an earlier one can be unverified when the current one is not.
-        let (provenance, rechecking) = store.said(of: version, in: place, unjudged: judged)
+        let (provenance, rechecking) = store.said(of: version, in: now, unjudged: judged)
         return HStack(spacing: Alpine.Space.s3) {
             FileMark(item: shown).opacity(version.current ? 1 : 0.7)
             VStack(alignment: .leading, spacing: 2) {
@@ -606,6 +617,7 @@ struct VersionsSheet: View {
     }
 
     private func load() async {
+        place.saw(live)
         let ask = place.asked()
         do {
             // Sizes are sealed in each version's envelope, which is opened for its own rather than read off the list.

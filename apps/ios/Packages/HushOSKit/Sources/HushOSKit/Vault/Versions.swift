@@ -68,14 +68,17 @@ public struct ShownVersions: Sendable {
 
 /*
  * A file's versions while a list or a viewer shows them: what was read last, and whether an answer is still out. What one may show
- * is decided here alone, by the row they were read under and the file's row as this phone has it now. An answer read under one key
- * says nothing once a later one is known of, by that row or by the server's word of any version. What is asked for is counted as it
+ * is decided here alone, by the row they were read under and the file's row as this phone has it now, each whole: a move can give a
+ * file another key with no new epoch, and a rename another name record. Where those two aren't the same row, or the server speaks of a
+ * later key, nothing read before counts. The newest row seen is the one that is meant: one that is let go of is still known of, and
+ * one that lags behind what was read says nothing. What is asked for is counted as it
  * begins: an older answer never takes a newer one's place.
  */
 public struct VersionsOnScreen: Sendable {
     public enum Standing: Sendable { case counts, checking, unchecked }
 
     public private(set) var shown: ShownVersions?
+    public private(set) var seen: Opened?
     private var count = 0
     private var given = 0
     private var out: Set<Int> = []
@@ -91,8 +94,17 @@ public struct VersionsOnScreen: Sendable {
     /* `now` is nil where there was no answer, or nothing new in it. False where a newer one was answered before it. */
     @discardableResult public mutating func answered(_ ask: Int, _ now: ShownVersions?) -> Bool {
         guard out.remove(ask) != nil, ask > given else { return false }
-        if let now { (shown, given) = (now, ask) }
+        if let now {
+            (shown, given) = (now, ask)
+            if seen.map({ $0.node.isOlder(than: now.item.node) }) ?? true { seen = now.item }
+        }
         return true
+    }
+
+    /* `live`: the file's row as this phone has it now; nil where it holds none. */
+    public mutating func saw(_ live: Opened?) {
+        guard let live, seen.map({ !live.node.isOlder(than: $0.node) }) ?? true else { return }
+        seen = live
     }
 
     /* What `version` is as it was read last; nil where another record goes by its id by now, or none. */
@@ -100,10 +112,9 @@ public struct VersionsOnScreen: Sendable {
         shown?.versions.first { $0.id == version.id && $0.copyName == version.copyName && $0.signature == version.signature }
     }
 
-    /* `live`: the file's row as this phone has it now; nil where it holds none. */
-    public func standing(of version: VersionListView, live: Opened?) -> Standing {
+    public func standing(of version: VersionListView) -> Standing {
         if let shown, listed(version) != nil, !shown.behind, !shown.versions.contains(where: { $0.unsure == true }),
-           (live?.node.keyEpoch ?? 0) <= shown.item.node.keyEpoch { return .counts }
+           seen?.node == shown.item.node { return .counts }
         return out.isEmpty ? .unchecked : .checking
     }
 }

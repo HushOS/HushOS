@@ -1489,6 +1489,16 @@ final class DriveStore {
         return latest.first(where: matches) ?? recents.first(where: matches)
     }
 
+    /* The newest row of an item this phone holds: also a family's as its feed brought it (search), and never another workspace's. */
+    func newestKnown(_ ref: NodeRef) -> Opened? {
+        let rows = [catalogue[ref.nodeId], familyIndexed[ref.nodeId]] + folders.values.map { $0.first { $0.ref == ref } } + mounts.map(\.root)
+            + [latest.first { $0.ref == ref }, recents.first { $0.ref == ref }]
+        return rows.reduce(nil as Opened?) { newest, row in
+            guard let row, row.ref == ref else { return newest }
+            return newest.map { $0.node.isOlder(than: row.node) } ?? true ? row : newest
+        }
+    }
+
     /* The shares, listed again. Answers the list's settling (settleKeptShares), for who waits for it; nil when nothing new came. */
     @discardableResult
     func refreshMounts() async -> Task<Void, Never>? {
@@ -1774,11 +1784,10 @@ final class DriveStore {
 
     /*
      * What the versions list and the viewer say of who wrote `version`, or that it is being checked: from what was read last and the
-     * file's row as it is now (`VersionsOnScreen`). `unjudged`: whether one its family said nothing of yet is said to be checked.
+     * newest row of the file seen (`VersionsOnScreen`). `unjudged`: whether one its family said nothing of yet is said to be checked.
      */
     func said(of version: VersionListView, in place: VersionsOnScreen, unjudged: Bool = true) -> (provenance: Provenance?, checking: Bool) {
-        let live = place.shown.flatMap { known($0.item.id, in: $0.item.node.workspaceId) }
-        switch place.standing(of: version, live: live) {
+        switch place.standing(of: version) {
         case .unchecked: return (.unchecked, false)
         case .checking: return (nil, true)
         case .counts:

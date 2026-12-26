@@ -41,6 +41,14 @@ class Trust private constructor(
     /* The address of each contact whose keys count, to check them by (Info's "Check it’s Maya"). */
     private val emails: Map<String, String> = emptyMap(),
 ) {
+    /* Whether both say the same of everybody: each load makes a new one. */
+    fun sameAs(other: Trust): Boolean {
+        fun same(a: TrustedKeys, b: TrustedKeys) =
+            a.seen == b.seen && a.current.contentEquals(b.current) && a.retired.size == b.retired.size && a.retired.indices.all { a.retired[it].contentEquals(b.retired[it]) }
+        return this === other || userId == other.userId && names == other.names && unchecked == other.unchecked && emails == other.emails &&
+            same(own, other.own) && contacts.keys == other.contacts.keys && contacts.all { (id, keys) -> same(keys, other.contacts.getValue(id)) }
+    }
+
     fun emailOf(signerId: String): String? = emails[signerId.lowercase()]?.ifEmpty { null }
 
     fun keysFor(signerId: String?): TrustedKeys? = when {
@@ -314,6 +322,8 @@ sealed interface TrustState {
     data object Loading : TrustState
     data class Ready(val trust: Trust) : TrustState
     data object Failed : TrustState
+
+    fun sameAs(other: TrustState): Boolean = this == other || this is Ready && other is Ready && trust.sameAs(other.trust)
 
     /*
      * The state after a load. Without a network the trust set already loaded stays (it is what this person trusted a

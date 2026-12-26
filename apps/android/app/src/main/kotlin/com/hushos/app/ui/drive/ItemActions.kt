@@ -700,9 +700,10 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, close:
     val current = model.itemIn(item.node.workspaceId, item.id) ?: item
     // Restore and Delete change the file: only where it may be changed here (a read-only family folder lists and sends).
     val changes = capabilitiesOf(model, state, item).change
-    // Again when the file is replaced or its keys are changed elsewhere, and when whom this person trusts couldn't be had and now can.
+    // Once for each row of the file there is, whatever changed in it: also a key with no new epoch, or its name. And when whom this person trusts couldn't be had and now can.
     // The old list stays until the new one is read: a file always has a version. Sizes are sealed in each version, opened for its own.
-    LaunchedEffect(item.id, current.node.currentVersion?.id, current.node.keyEpoch, state.trust is com.hushos.app.data.trust.TrustState.Failed, reload) {
+    val live = model.itemIn(item.node.workspaceId, item.id) ?: place?.seen ?: item
+    LaunchedEffect(item.id, live.node, state.trust is com.hushos.app.data.trust.TrustState.Failed, reload) {
         model.versions(current)
     }
     // Apart from the list, which may not be had again: what it carries never outlasts what that rests on.

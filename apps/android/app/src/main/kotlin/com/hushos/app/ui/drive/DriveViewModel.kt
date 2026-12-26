@@ -6036,7 +6036,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private suspend fun <T> versionsAsked(item: Opened, read: suspend ((com.hushos.app.data.vault.ShownVersions) -> Unit) -> T): T {
         val ask = ++versionAsks
         var now: com.hushos.app.data.vault.ShownVersions? = null
-        _state.update { s -> s.copy(versions = (s.versions?.takeIf { it.of(item) } ?: com.hushos.app.data.vault.VersionsOnScreen(item.node.workspaceId, item.id)).asked(ask)) }
+        _state.update { s -> s.copy(versions = (s.versions?.takeIf { it.of(item) } ?: com.hushos.app.data.vault.VersionsOnScreen(item.node.workspaceId, item.id)).saw(itemIn(item.node.workspaceId, item.id)).asked(ask)) }
         try { return read { now = it } } finally {
             val state = _state.updateAndGet { s -> s.copy(versions = s.versions?.let { if (it.of(item)) it.answered(ask, now) else it }) }
             // One that is open and isn't there any more closes, and it is said why.
@@ -6072,7 +6072,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* The mark's Try again over an earlier version on screen: the very one that is shown is checked again. */
     fun checkReading() {
         val (item) = state.value.reading?.marked ?: return
-        viewModelScope.launch { versions(item) }
+        viewModelScope.launch { versions(state.value.versions?.takeIf { it.of(item) }?.seen ?: item) }
     }
 
     /* Whether the server says every version of `item` is this person's to delete; no without an answer. */

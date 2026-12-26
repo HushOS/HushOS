@@ -478,9 +478,9 @@ class PastKeysTest {
 
     /*
      * What a version on screen may show is said of the row it was read under and of the row this phone has now: once that one has a
-     * later key, "Checking" while the versions are read again and "Couldn't check" where they can't be, in the list and over the
+     * later key, or is another row in any way (a key with no new epoch, another name), "Checking" while the versions are read again and "Couldn't check" where they can't be, in the list and over the
      * viewer. Fails if a later key is taken no notice of, if an older answer takes a newer one's place, or if another record that
-     * goes by its id is taken for the one that is on screen.
+     * goes by its id is taken for the one that is on screen. Also if a row that is let go of is forgotten, or one that lags behind counts.
      */
     @Test
     fun aVersionOnScreenSaysNothingOnceALaterKeyIsKnown() {
@@ -491,23 +491,52 @@ class PastKeysTest {
         val before = vault.shownVersions(held)
         val old = before.versions.single { !it.current }
         val read = VersionsOnScreen(server.workspace, f).asked(1).answered(1, before)
-        fun VersionsOnScreen.says(live: Opened): VersionMark? {
+        val ready = TrustState.Ready(vault.trust())
+        fun VersionsOnScreen.says(live: Opened?): VersionMark? {
             val marks = shown!!.versions.filterNot { vault.confirms(it, shown!!.item, vault.trust()) }.associate { it.id to unchecked }
-            return VersionMarks(this, live, false, shown!!.versions, marks).of(old, first = VersionMark.Checking)
+            return VersionMarks(saw(live), false, ready, 0, VersionMarks.Judged(shown!!, ready, 0, marks)).of(old, first = VersionMark.Checking)
         }
-        assertNull(read.says(held))
+        assertEquals(listOf(null, null), listOf(held, null).map { read.says(it) })
+        // Another key under the epoch it had, as a move can give it, and another name record: neither says which row is newer.
+        fun row(keyEnvelope: String = held.node.keyEnvelope, metadataEnvelope: String = held.node.metadataEnvelope) = held.copy(node = held.node.run {
+            NodeView(id, workspaceId, parentId, kind, keyEpoch, parentKeyEpoch, keyEnvelope, metadataVersion, metadataEnvelope, currentVersion, trashedAt, null, null, changeSeq, "",
+                envelopeSuite, metadataSigner, metadataSignature)
+        })
+        val same = VersionsOnScreen(server.workspace, f).asked(1).answered(1, ShownVersions(row(), before.versions, before.sizes))
+        assertEquals(listOf(null, unchecked, unchecked), listOf(row(), row(keyEnvelope = "swapped"), row(metadataEnvelope = "renamed")).map { same.says(it) })
         changeKeys()
         // This one let go of its row with the change.
         vault = phone()
         val live = vault.file()
         assertEquals(listOf(unchecked, VersionMark.Checking, unchecked), listOf(read, read.asked(2), read.asked(2).answered(2, null)).map { it.says(live) })
+        // Let go of, as a key change does with rows, it is still known of; one from before says nothing against what was read since.
+        assertEquals(unchecked, read.saw(live).says(null))
+        val since = read.asked(2).answered(2, vault.shownVersions(live))
+        assertEquals(listOf(null, null), listOf(since.says(held), since.saw(held).says(null)))
         // The server's word of any version is enough, though this phone's row hasn't moved yet.
         val told = ShownVersions(held, listOf(old) + vault.versions(live).filter { it.current }, before.sizes)
-        assertEquals(VersionsOnScreen.Standing.UNCHECKED, read.asked(2).answered(2, told).standing(old, held))
+        assertEquals(VersionsOnScreen.Standing.UNCHECKED, read.asked(2).answered(2, told).saw(held).standing(old))
         val again = read.asked(2).asked(3).answered(3, vault.shownVersions(live))
         assertEquals(listOf(null, null), listOf(again, again.answered(2, before)).map { it.says(live) })
         sealedOnceMore(ended)
         assertEquals(unchecked, again.answered(2, null).asked(4).answered(4, vault.shownVersions(live)).says(live))
+    }
+
+    /*
+     * What was found of a version was found by whom was trusted then. Fails if it is shown while it is judged again for somebody who
+     * isn't trusted any more or a family's member list that moved, or if it is judged again for a load that found the same people.
+     */
+    @Test
+    fun whatAVersionCarriesEndsWithWhomItWasJudgedBy() {
+        server.newVersion(f, second)
+        vault = phone()
+        val shown = vault.shownVersions(vault.file())
+        val place = VersionsOnScreen(server.workspace, f).asked(1).answered(1, shown)
+        val ready = TrustState.Ready(vault.trust())
+        fun says(family: Boolean, trust: TrustState, moves: Long) = VersionMarks(place, family, trust, moves, VersionMarks.Judged(shown, ready, 1, emptyMap())).of(shown.versions[1])
+        val other = TrustState.Ready(com.hushos.app.data.trust.Trust.of(server.me.id, ByteArray(32) { 1 }, emptyList(), emptyList()))
+        assertEquals(listOf(null, VersionMark.Checking, unchecked), listOf(TrustState.Ready(vault.trust()), other, TrustState.Failed).map { says(false, it, 2) })
+        assertEquals(listOf(null, VersionMark.Checking), listOf(1L, 2L).map { says(true, other, it) })
     }
 
     private val unchecked = VersionMark.Own(com.hushos.app.data.trust.Unverified.unchecked(server.me.id))

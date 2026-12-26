@@ -357,9 +357,9 @@ extension OnFakeDrive {
 
     /*
      * What a version on screen may show is said of the row it was read under and of the row this phone has now: once that one has a
-     * later key, it is being checked while the versions are read again, and couldn't be where they can't be, in the list and in the
+     * later key, or is another row in any way (a key with no new epoch, another name), it is being checked while the versions are read again, and couldn't be where they can't be, in the list and in the
      * viewer. Fails if a later key is taken no notice of, if an older answer takes a newer one's place, or if another record that goes
-     * by its id is taken for the one that is on screen.
+     * by its id is taken for the one that is on screen. Also if a row that is let go of is forgotten, or one that lags behind counts.
      */
     @Test func aVersionOnScreenSaysNothingOnceALaterKeyIsKnown() async throws {
         let sealed = current
@@ -369,29 +369,48 @@ extension OnFakeDrive {
         let old = try #require(before.versions.first { $0.id == sealed.id })
         var read = VersionsOnScreen()
         read.answered(read.asked(), before)
-        #expect(read.standing(of: old, live: held) == .counts)
+        func says(_ place: VersionsOnScreen, _ live: Opened?) -> VersionsOnScreen.Standing {
+            var place = place
+            place.saw(live)
+            return place.standing(of: old)
+        }
+        #expect([held, nil].map { says(read, $0) } == [.counts, .counts])
+        // Another key under the epoch it had, as a move can give it, and another name record: neither says which row is newer.
+        func row(_ field: String) throws -> Opened {
+            var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(held.node)) as? [String: Any])
+            json[field] = "another"
+            return Opened(node: try JSONDecoder().decode(NodeView.self, from: JSONSerialization.data(withJSONObject: json)), metadata: held.metadata, nodeKey: nil)
+        }
+        #expect(try ["keyEnvelope", "metadataEnvelope"].map { says(read, try row($0)) } == [.unchecked, .unchecked])
         try await changeKeys()
         let other = try await phone()
         let (live, fresh) = (other.file, try await other.vault.shownVersions(of: held.ref))
-        #expect(read.standing(of: old, live: live) == .unchecked)
+        #expect(says(read, live) == .unchecked)
+        // Let go of, as a key change does with rows, it is still known of; one from before says nothing against what was read since.
+        var since = read
+        since.saw(live)
+        #expect(says(since, nil) == .unchecked)
+        var moved = read
+        moved.answered(moved.asked(), fresh)
+        #expect([held, nil].map { says(moved, $0) } == [.counts, .counts])
         var failed = read
         let ask = failed.asked()
-        #expect(failed.standing(of: old, live: live) == .checking)
+        #expect(says(failed, live) == .checking)
         failed.answered(ask, nil)
-        #expect(failed.standing(of: old, live: live) == .unchecked)
+        #expect(says(failed, live) == .unchecked)
         // The server's word of any version is enough, though this phone's row hasn't moved yet.
         var told = read
         told.answered(told.asked(), ShownVersions(item: held, versions: [old] + fresh.versions.filter(\.current), sizes: before.sizes, whole: true))
-        #expect(told.standing(of: old, live: held) == .unchecked)
+        #expect(says(told, held) == .unchecked)
         var again = read
         let (older, newer) = (again.asked(), again.asked())
         again.answered(newer, fresh)
-        #expect(again.standing(of: old, live: live) == .counts)
+        #expect(says(again, live) == .counts)
         again.answered(older, before)
-        #expect(again.standing(of: old, live: live) == .counts)
+        #expect(says(again, live) == .counts)
         try sealedOnceMore(sealed)
         again.answered(again.asked(), try await other.vault.shownVersions(of: held.ref))
-        #expect(again.standing(of: old, live: live) == .unchecked)
+        #expect(says(again, live) == .unchecked)
     }
 
     /* This phone changed the keys itself, and let go of the row, while a list was on screen. Fails if the version is tried only as that list had it. */
