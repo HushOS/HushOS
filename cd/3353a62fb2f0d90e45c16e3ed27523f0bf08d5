@@ -1,0 +1,39 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Replaced.kt
+  s_273dae91a8c907::t_4d91610fbc8b8d 144,146-150
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_273dae91a8c907::t_21abd19daae9f1 605-606
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Versions.kt
+  s_273dae91a8c907::t_8f912fa6b4c65d 120-122
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_273dae91a8c907::t_5373ba9e9582bb 5988-5989
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyPastKeysTest.kt
+  s_273dae91a8c907::t_d8f9c31a7d0b92 336-339
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/PastKeysTest.kt
+  s_273dae91a8c907::t_f326c30563daba 442-456
+apps/ios/App/Drive/DriveStore.swift
+  s_273dae91a8c907::t_3ff492fabce0c2 3745-3748
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Replaced.swift
+  s_273dae91a8c907::t_ea7966995fe63d 139,141-147
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_273dae91a8c907::t_40443df6f62bc7 290-291
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Versions.swift
+  s_273dae91a8c907::t_e8d7aa9ebc6a15 237-240
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/PastKeysTests.swift
+  s_273dae91a8c907::t_9c7da13e69506a 344-359
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cd3353a62fb2f0d90e45c16e3ed27523f0bf08d5",
+  "prompts": {},
+  "sessions": {
+    "s_273dae91a8c907": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2aff2-48c3-79f3-8f8a-cef0fa75d951",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
