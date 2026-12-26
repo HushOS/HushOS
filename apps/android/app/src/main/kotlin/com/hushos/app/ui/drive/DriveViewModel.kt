@@ -1916,7 +1916,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun lockedAway() {
         val open = textEdit?.target ?: imageEdit?.target
         // An offer to restore that wasn't answered is made again.
-        resume = open?.let { Resume(ownerOf(vault), it.id, it.node.workspaceId, imageEdit != null, textEdit?.let { edit -> edit.offer == null && edit.changed() } == true) } ?: resume
+        resume = open?.let { Resume(ownerOf(vault), it.id, it.node.workspaceId, imageEdit != null, textEdit?.let { edit -> edit.offer == null && edit.unsaved } == true) } ?: resume
         val user = state.value.user
         letGoOfSession(locked = true)
         // What a notification or a shortcut asked for just now is gone to once this account is open again (`before`: only this one). A

@@ -61,6 +61,8 @@ class SharedTextEditTest {
 
     @After
     fun close() {
+        // As its screen goes: an editor left open would hold every later lock for its text.
+        androidx.lifecycle.ViewModelStore().apply { put("model", model) }.clear()
         model.viewModelScope.cancel()
         server.close()
     }
@@ -187,4 +189,54 @@ class SharedTextEditTest {
             assertEquals(null, model.state.value.notice)
         } finally { AppLock.forget(); server.extraRoutes = null }
     }
+
+    /*
+     * The app locks while a save is out, and the text was undone back to what it was before that save. Fails if the lock closes over it
+     * without a draft: the server has the version in between, and the last text is nowhere. `answered`: the save lands while HushOS is
+     * covered; otherwise it never answers, and fails if the keys are held for that for ever.
+     */
+    private fun undoneWhileSaving(answered: Boolean) {
+        val app = RuntimeEnvironment.getApplication()
+        val file = server.file(server.root, "t.txt", "mine".toByteArray())
+        model.refresh(server.root)
+        eventually("the file is listed") { model.state.value.folders[server.root]?.any { it.id == file } == true }
+        model.edit(model.state.value.folders.getValue(server.root).single { it.id == file })
+        val editor = model.textEdit!!
+        eventually("the text is open") { editor.phase == TextEdit.Phase.Editing }
+        val out = java.util.concurrent.CountDownLatch(1)
+        val answer = java.util.concurrent.CountDownLatch(1)
+        // Once it is done on the server, before the phone hears of it.
+        server.dropReply = { _, path ->
+            if (path.endsWith("/complete")) { out.countDown(); answer.await(60, java.util.concurrent.TimeUnit.SECONDS) }
+            false
+        }
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        try {
+            assertTrue(AppLock.turnOn(app, com.hushos.app.data.drive.Shared.session(app)!!, name, key))
+            editor.buffer.append(", and more")
+            editor.markEdited()
+            editor.save()
+            eventually("it is on the server") { out.count == 0L }
+            editor.buffer.delete(4, editor.buffer.length)
+            editor.markEdited()
+            AppLock.lock(app)
+            repeat(20) { main(); Thread.sleep(10) }
+            assertEquals("it waits for the save", AppLock.State.COVERED, AppLock.state.value)
+            if (answered) answer.countDown() else shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(11))
+            eventually("locked") { AppLock.state.value == AppLock.State.LOCKED && model.state.value.gate == Gate.LOCKED }
+            answer.countDown()
+            server.dropReply = null
+            assertTrue(AppLock.unlock(app, name, key))
+            eventually("the editor is open again") { model.textEdit.let { it != null && it !== editor && it.phase == TextEdit.Phase.Editing } }
+            val again = model.textEdit!!
+            assertEquals("mine", again.offer?.draft?.text ?: again.buffer.toString())
+        } finally { answer.countDown(); server.dropReply = null; AppLock.forget() }
+    }
+
+    @Test
+    fun aTextUndoneWhileItsSaveIsOutIsThereAfterALock() = undoneWhileSaving(answered = true)
+
+    @Test
+    fun aSaveThatNeverAnswersHoldsTheLockOnlyForAWhile() = undoneWhileSaving(answered = false)
 }

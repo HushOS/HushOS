@@ -550,6 +550,9 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         return true
     }
     var saving by mutableStateOf(false); private set
+    private val underWay = com.hushos.app.data.editor.SaveUnderWay(android.os.SystemClock::elapsedRealtime)
+    /* What goes with this editor if no draft keeps it: `changed`, or undone while a save was out that may have landed. */
+    val unsaved: Boolean get() = changed() || underWay.unsure
     var status by mutableStateOf<String?>(null); private set
     var failure by mutableStateOf<String?>(null); private set
     var stale by mutableStateOf<Stale?>(null)
@@ -584,6 +587,8 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
             closing = false
             closeAfter = landed
         }
+        // A lock that waited for this goes on.
+        if (underWay.settled()) AppLock.putAwayAgain(context)
     }
 
     fun markEdited() {
@@ -706,6 +711,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         val from = onTopOf ?: startedFrom
         val (using, send) = saveSession.save(from, System.currentTimeMillis())
         saving = true
+        underWay.began(over = true)
         failure = null
         status = null
         saveJob?.cancel()
@@ -730,6 +736,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
             if (!session.live(token)) return@launch
             if (gone) folderGone = true
             result.onSuccess { (bytes, done) ->
+                underWay.known()
                 when (done) {
                     is TextSaved.Stale -> stale = Stale(done.currentVersionId)
                     is TextSaved.Saved -> {
@@ -770,6 +777,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         val from = source
         val mine = toMine
         saving = true
+        underWay.began(over = false)
         failure = null
         saveJob?.cancel()
         saveJob = scope.launch {
@@ -809,6 +817,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                     folderGone = false
                     unchangeable = null
                 }
+                underWay.known()
                 source = TextEditing.signedAs(from, made.file, made.versionId, destination)
                 target = made.file
                 startedFrom = if (destination?.holds(made.file) == true) made.versionId else null
@@ -842,6 +851,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         status = null
         failure = null
         edited = false
+        underWay.known()
         buffer.clear()
         savedText = null
         saveState = null
@@ -866,7 +876,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         // A lookup that couldn't answer is asked again first: nothing is written over the draft it may have missed.
         if (draftUnread) return lookAgain(vault, file)
         val step = DraftRules.step(editable = phase == Phase.Editing, offering = offer != null, unread = draftUnread,
-            startedFrom = startedFrom, atBaseline = baseline == null || TextEditing.same(buffer, baseline))
+            startedFrom = startedFrom, atBaseline = baseline == null || !underWay.unsure && TextEditing.same(buffer, baseline))
         when (step) {
             DraftRules.Step.NONE -> return
             DraftRules.Step.REMOVE -> removeDraft(file)
@@ -940,7 +950,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
             cellEdit = null
             tableEdit { it.set(at.row.toUInt(), at.column.toUInt(), at.value) }
         }
-        if (!changed()) return true
+        if (!unsaved) return !awaited()
         // The file may not open again to give these back: only from here do they go into a new one. And what was typed before an older
         // draft was found (`lookAgain`) is in none: that one's answer comes first.
         if (toMine || offer != null) return false
@@ -948,7 +958,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         val vault = session.take()?.owner ?: return true
         if (draftUnread || phase != Phase.Editing) return false
         val draft = drafted() ?: return false
-        if (putAway == draft.text) return true
+        if (putAway == draft.text) return !awaited()
         if (puttingAway) return false
         puttingAway = true
         val file = target
@@ -962,6 +972,15 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
             AppLock.putAwayAgain(context)
         }
         return false
+    }
+    /* A save is out and the lock still waits for it; it is asked for again when the save settles, or once it waited long enough. */
+    private fun awaited(): Boolean {
+        val rest = underWay.holds() ?: return false
+        scope.launch {
+            delay(rest)
+            AppLock.putAwayAgain(context)
+        }
+        return true
     }
     /* The text the draft holds, written for the lock and nothing after it. */
     private var putAway: String? = null

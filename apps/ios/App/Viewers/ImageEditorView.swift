@@ -698,6 +698,8 @@ struct ImageEditorScreen: View {
     private func settled() {
         saving = false
         if !choosingStale { marking.answered() }
+        // A lock that waited for this goes on.
+        Task { await AppLock.shared.settle() }
     }
 
     private func saveVersion(onTopOf: String? = nil) async {

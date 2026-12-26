@@ -1787,12 +1787,16 @@ class DriveViewModelTest {
             lock.lock(app)
             for (ended in listOf(false, true)) {
                 if (ended) Shared.clearSession(app)
+                // Held here: a quick read is over before the view model is even made, and there is nothing left to wait for.
+                val seen = java.util.concurrent.CountDownLatch(1)
+                StartHooks.afterSessionRead = { seen.await(20, java.util.concurrent.TimeUnit.SECONDS) }
                 val next = DriveViewModel(app)
                 try {
                     assertEquals(com.hushos.app.ui.BehindLock.WAIT, screen(next))
+                    seen.countDown()
                     until(next, "known") { next.state.value.gate != Gate.CHECKING }
                     assertEquals(if (ended) com.hushos.app.ui.BehindLock.PASS else com.hushos.app.ui.BehindLock.ASK, screen(next))
-                } finally { next.viewModelScope.cancel() }
+                } finally { seen.countDown(); StartHooks.afterSessionRead = null; next.viewModelScope.cancel() }
             }
             assertEquals(com.hushos.app.ui.BehindLock.ASK, com.hushos.app.ui.behindLock(com.hushos.app.data.account.AppLock.State.UNKNOWN, Gate.SIGNED_OUT))
         } finally { lock.forget() }
