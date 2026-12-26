@@ -1,0 +1,86 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/PastKeysTests.swift
+  s_59932a25d466b0::t_275753acbb9a19 140-141
+  s_273dae91a8c907::t_9c7da13e69506a 142,345-359
+  s_4677cab5ae2f49::t_a95abab548ae13 360
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Replaced.kt
+  s_273dae91a8c907::t_4d91610fbc8b8d 144,146-150
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Versions.kt
+  s_273dae91a8c907::t_8f912fa6b4c65d 120-122
+  s_4677cab5ae2f49::t_6aff49adb3ba13 123-124
+apps/ios/App/Drive/DriveStore.swift
+  s_273dae91a8c907::t_3ff492fabce0c2 3745-3748
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/PastKeysTest.kt
+  s_273dae91a8c907::t_f326c30563daba 351,366,479-487,489-493
+  s_6d2ca79e9688f0::t_88695aa6433b9b 9,488
+  s_4677cab5ae2f49::t_81b6cf2ce6eb34 333-350,352-365,367-368
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Versions.swift
+  s_273dae91a8c907::t_e8d7aa9ebc6a15 237-240
+  s_4677cab5ae2f49::t_59d086eadf91ff 241
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyPastKeysTest.kt
+  s_273dae91a8c907::t_d8f9c31a7d0b92 336-339
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_273dae91a8c907::t_40443df6f62bc7 290-291
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Vault.kt
+  s_273dae91a8c907::t_21abd19daae9f1 605-606
+  s_a37d7cf3778f34::t_05cd76854eb3d6 3676-3679,3720-3721,3732
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_273dae91a8c907::t_5373ba9e9582bb 5988-5989
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Replaced.swift
+  s_273dae91a8c907::t_ea7966995fe63d 139,141-147
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/PhotoValue.swift
+  s_4677cab5ae2f49::t_5ad3d1e5f33679 190-192
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/AttributesTests.swift
+  s_4677cab5ae2f49::t_6804978fbb9eb6 77-78,80,83,96,100-108,225-228
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Trust/UpgradedContactTests.swift
+  s_4677cab5ae2f49::t_c003b0a2ab3963 336-343,349,354
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_a37d7cf3778f34::t_611961a2d6b1da 184-185,197
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "67da4715cf49d33bd483cb450757c4368990a279",
+  "prompts": {},
+  "sessions": {
+    "s_273dae91a8c907": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2aff2-48c3-79f3-8f8a-cef0fa75d951",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_59932a25d466b0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afe8-70b3-7f31-8c84-2500c1b80b10",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_6d2ca79e9688f0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a400d9ad64d5966b3",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_a37d7cf3778f34": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ad0de5b157cd24610",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
