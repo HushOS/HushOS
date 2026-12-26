@@ -1,0 +1,19 @@
+apps/android/app/src/test/kotlin/com/hushos/app/files/ProviderFamiliesTest.kt
+  s_03b60ded88f114::t_add188ca76c8a9 209-213
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a6fb9f35fcf6ab291caecac82007a9cb8686acbb",
+  "prompts": {},
+  "sessions": {
+    "s_03b60ded88f114": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afc4-9eef-7fe2-a0fb-ad19002de7c9",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
