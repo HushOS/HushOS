@@ -1158,17 +1158,17 @@ extension OnFakeDrive {
         func seen() throws -> BackupSeen { try #require(try list.seen(at: place, of: "src")) }
         func watch() -> BackupWatch { BackupWatch(list, at: place, of: "src") }
         func photo(_ id: String, live: Bool = false) -> PickedPhoto { PickedPhoto(photo: PhotoRef(id: id), name: "\(id).HEIC", mime: nil, size: 10, modified: nil, video: live ? .beside(mime: nil) : nil) }
-        func sent(_ id: String, role: String = "", hidden: Bool = false, lost: PhotoLoss? = nil) throws {
+        func sent(_ id: String, role: String = "", hidden: Bool = false, mark: String? = "1", lost: PhotoLoss? = nil) throws {
             try list.mirror.changePhoto(PhotoRef(id: id, role: role), at: place, era: "", gate: list.gate) { _ in
-                ListedPhoto(sent: PhotoSent(mark: "1", fingerprint: "print \(id)", blanked: false, hidden: hidden, lost: lost, owed: []), copy: PhotoCopy(id: id, versionId: "v"), askedAt: Date(), shared: false)
+                ListedPhoto(sent: PhotoSent(mark: mark, fingerprint: "print \(id)", blanked: false, hidden: hidden, lost: lost, owed: []), copy: PhotoCopy(id: id, versionId: "v"), askedAt: Date(), shared: false)
             }
         }
         // The library has them as they were read last.
-        var same = Set(["1", "2", "3"].flatMap { [PhotoRef(id: $0), PhotoRef(id: $0, role: PhotoRef.video)] })
+        let same = Dictionary(uniqueKeysWithValues: ["1", "2", "3"].flatMap { [(PhotoRef(id: $0), "1"), (PhotoRef(id: $0, role: PhotoRef.video), "1")] })
         let all = ["1", "2", "3"].map { photo($0) }
         for one in all { try sent(one.photo.id) }
         var one = watch()
-        one.listed(all, same: same)
+        one.listed(all, marks: same)
         one.told([PhotoRef(id: "1"): .inHushOS])
         #expect(try seen().says() == .going(done: 3, photos: 3), "two nobody looked at")
         one.ended(.through)
@@ -1178,7 +1178,7 @@ extension OnFakeDrive {
             watch().ended(end)
             #expect(try seen().says() == done, "before anything was listed")
             one = watch()
-            one.listed(all, same: same)
+            one.listed(all, marks: same)
             #expect(try seen().says() == done)
             one.told([PhotoRef(id: "1"): .inHushOS])
             one.ended(end)
@@ -1194,13 +1194,13 @@ extension OnFakeDrive {
         #expect(try list.mirror.photosLost(at: place) == [.notBackedUp: 1, .lostThere: 1])
         _ = try list.mayBeThere([AskedPhoto(photo: PhotoRef(id: "4"), print: "a"), AskedPhoto(photo: PhotoRef(id: "5"), print: "b")], clear: [], at: place, of: "src")
         try list.anyway([AskedPhoto(photo: PhotoRef(id: "5"), print: "b")], at: place)
-        watch().listed([photo("1"), photo("2"), photo("3", live: true), photo("4"), photo("5"), photo("6")], same: same)
+        watch().listed([photo("1"), photo("2"), photo("3", live: true), photo("4"), photo("5"), photo("6")], marks: same)
         let now = try seen()
         #expect(now.hidden == 1 && now.waits == 3 && now.mayBeThere == 1 && now.inHushOS == 1)
         #expect(now.lostThere == 1 && now.unreadable == 1 && now.unsound == 1)
         // Which of them HushOS lost can't be read as a look ends: nothing is said of it then, and never that all is well.
         one = watch()
-        one.listed([photo("3", live: true)], same: same)
+        one.listed([photo("3", live: true)], marks: same)
         let kept = try seen()
         #expect(list.mirror.exec("ALTER TABLE photos_sent RENAME COLUMN lost TO away"))
         one.ended(.through)
@@ -1210,31 +1210,38 @@ extension OnFakeDrive {
         // which can't go: of a Live Photo, that of either half.
         for edited in [false, true] {
             one = watch()
-            one.listed([photo("2"), photo("3", live: true)], same: same)
+            one.listed([photo("2"), photo("3", live: true)], marks: same)
             #expect(try seen().lostThere == 1 && seen().unreadable == 1)
             one.told([PhotoRef(id: "2"): edited ? .tooLarge : nil, PhotoRef(id: "3"): edited ? .mayBeThere : nil])
             #expect(try seen().lostThere == 0 && seen().unreadable == 0)
         }
         // Nor where only one half of it is the same.
-        watch().listed([photo("2"), photo("3", live: true)], same: [PhotoRef(id: "2"), PhotoRef(id: "3")])
+        watch().listed([photo("2"), photo("3", live: true)], marks: [PhotoRef(id: "2"): "1", PhotoRef(id: "3"): "1", PhotoRef(id: "3", role: PhotoRef.video): "2"])
         #expect(try seen().lostThere == 0 && seen().unreadable == 1)
+        // A look that can't tell takes the mark off the row, and answers as before.
+        one = watch()
+        one.listed([photo("2")], marks: same)
+        #expect(try seen().unreadable == 1)
+        try sent("2", mark: nil, lost: .missing)
+        one.told([PhotoRef(id: "2"): .waits])
+        #expect(try seen().unreadable == 0)
         // Nobody can say whether it is still here, and it isn't called backed up either.
         for (lost, unsound) in [(nil, 0), (.lostThere, 1)] as [(PhotoLoss?, Int)] {
             try sent("2", lost: lost)
             one = watch()
-            one.listed([photo("2")], same: [])
+            one.listed([photo("2")], marks: [:])
             one.ended(lost == nil ? .through : .held(.offline))
             #expect(try seen().unsound == unsound && seen().lostThere == 0)
         }
         // What they are is known by the words for it: a Live Photo is a photo.
         let clips = ["7", "8"].map { PickedPhoto(photo: PhotoRef(id: $0), name: "\($0).mov", mime: "video/quicktime", size: 5, modified: nil) }
         one = watch()
-        one.listed(clips + [photo("9"), photo("3", live: true)], same: same)
+        one.listed(clips + [photo("9"), photo("3", live: true)], marks: same)
         one.told([PhotoRef(id: "7"): .tooLarge, PhotoRef(id: "3"): .tooLarge, PhotoRef(id: "8"): .noRoom, PhotoRef(id: "9"): .noRoom])
         #expect(try seen().tooLarge == 2 && seen().videosTooLarge == 1 && seen().noRoom == 2 && seen().videosNoRoom == 1)
         // Of a Live Photo that is a plain one by now, only the picture counts.
         try sent("3")
-        watch().listed([photo("3")], same: same)
+        watch().listed([photo("3")], marks: same)
         #expect(try seen().inHushOS == 1 && seen().unsound == 0 && seen().lostThere == 0)
         // Its video is gone from the phone, and what was asked of that with it.
         _ = try list.mayBeThere([AskedPhoto(photo: PhotoRef(id: "3", role: PhotoRef.video), print: "v")], clear: [], at: place, of: "src")

@@ -136,8 +136,8 @@ class PhotoBackupTest {
         list.follow("")
         fun watch() = BackupWatch(list, target, "src", { marks[it.photo.id] ?: "1" })
         fun photo(id: String) = PickedPhoto(PhotoRef(id), "$id.jpg", "image/jpeg", 10, 1)
-        fun sent(id: String, hidden: Boolean = false, lost: PhotoLoss? = null) =
-            list.change(target, PhotoRef(id), "") { ListedPhoto(PhotoSent("1", "print $id", false, hidden, lost, emptyList()), Copy(id, "v"), 0, false) }
+        fun sent(id: String, hidden: Boolean = false, mark: String? = "1", lost: PhotoLoss? = null) =
+            list.change(target, PhotoRef(id), "") { ListedPhoto(PhotoSent(mark, "print $id", false, hidden, lost, emptyList()), Copy(id, "v"), 0, false) }
         val all = listOf("1", "2", "3").map(::photo)
         all.forEach { sent(it.photo.id) }
         watch().run { listed(all); told(mapOf(PhotoRef("1") to BackupStands.IN_HUSHOS)); assertTrue("two nobody looked at", says() is BackupSays.Going); ended(BackupEnds.Through) }
@@ -173,6 +173,20 @@ class PhotoBackupTest {
         }
         marks["2"] = "another"
         watch().listed(all)
+        assertEquals(mapOf(PhotoLoss.LOST_THERE to 1), lost())
+        // A look that can't tell takes the mark off the row, and answers as before.
+        marks.clear()
+        watch().run {
+            listed(all)
+            assertEquals(mapOf(PhotoLoss.LOST_THERE to 1, PhotoLoss.MISSING to 1), lost())
+            sent("2", mark = null, lost = PhotoLoss.MISSING)
+            told(mapOf(PhotoRef("2") to BackupStands.WAITS))
+            assertEquals(mapOf(PhotoLoss.LOST_THERE to 1), lost())
+        }
+        marks["2"] = "another"
+        // One that is found lost only now, and is as it was read.
+        sent("1")
+        watch().run { listed(all); sent("1", lost = PhotoLoss.LOST_THERE); ended(BackupEnds.Through) }
         assertEquals(mapOf(PhotoLoss.LOST_THERE to 1), lost())
         // Nobody can say whether it is still here, and it isn't called backed up either.
         sent("1")

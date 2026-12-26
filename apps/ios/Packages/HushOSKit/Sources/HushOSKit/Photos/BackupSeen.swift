@@ -203,8 +203,8 @@ final class BackupWatch: Sendable {
         var seen = BackupSeen()
         /* Every file of them. */
         var files: Set<PhotoRef> = []
-        /* Of what HushOS lost, those the library has under the mark they were read at last. Not one a look of this run found another answer for: it may have been edited just now. */
-        var same: Set<PhotoRef> = []
+        /* The library's marks of what HushOS had lost by then. Not of one a look of this run found another answer for: it may have been edited just now. */
+        var marks: [PhotoRef: String] = [:]
         var unlooked = 0
         var listed = false
         var kept: BackupSeen?
@@ -238,9 +238,9 @@ final class BackupWatch: Sendable {
         now = Mutex(Now(kept: try? list.seen(at: place, of: source)))
     }
 
-    func listed(_ photos: [PickedPhoto], same: Set<PhotoRef>) {
+    func listed(_ photos: [PickedPhoto], marks: [PhotoRef: String]) {
         now.withLock { now in
-            now.same = same
+            now.marks = marks
             let stood = (try? list.stood(at: place)) ?? { _ in .waits }
             let here = Set(photos.map(\.photo))
             for photo in now.all.keys where !here.contains(photo) { now.put(photo, nil) }
@@ -257,7 +257,7 @@ final class BackupWatch: Sendable {
         now.withLock { now in
             for (photo, stands) in some {
                 if stands == nil { now.files = now.files.filter { $0.id != photo.id } }
-                if stands != now.all[photo]?.stands { now.same = now.same.filter { $0.id != photo.id } }
+                if stands != now.all[photo]?.stands { now.marks = now.marks.filter { $0.key.id != photo.id } }
                 now.put(photo, stands.map { Its(stands: $0, size: now.all[photo]?.size ?? 0, looked: true, video: now.all[photo]?.video == true) })
             }
             keep(&now, nil)
@@ -276,9 +276,9 @@ final class BackupWatch: Sendable {
         // One that stops before it could list anything knows only why.
         if now.listed {
             // Without them it would say that all is well.
-            guard let all = try? list.lostOnes(at: place, among: now.files), let files = try? list.mirror.photosLostMarks(at: place).keys else { return }
-            // Of a Live Photo each half that is lost has to be the same.
-            let others = Set(files.filter { now.files.contains($0) && !now.same.contains($0) }.map(\.id)), sure = all.filter { !others.contains($0.key.id) }
+            guard let all = try? list.lostOnes(at: place, among: now.files), let files = try? list.mirror.photosLostMarks(at: place) else { return }
+            // Under the mark they were read at last: by the row as it is now, for a look may have taken it off. Of a Live Photo each half that is lost.
+            let others = Set(files.filter { now.files.contains($0) && ($1 == nil || $1 != now.marks[$0]) }.map(\.key.id)), sure = all.filter { !others.contains($0.key.id) }
             seen = now.seen
             seen.lostThere = sure.values.count { $0 == .lostThere }
             seen.unreadable = sure.count - seen.lostThere

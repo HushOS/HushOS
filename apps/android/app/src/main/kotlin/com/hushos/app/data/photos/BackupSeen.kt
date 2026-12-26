@@ -153,8 +153,8 @@ internal class BackupWatch(private val list: PhotoList, private val place: Photo
     private var listed = false
     /* Not listed for now, for their app fetches them anew: the question about them, or the yes, stands. */
     private var apart = emptyMap<PhotoRef, BackupStands>()
-    /* Of what HushOS lost, those the library lists under the mark they were read at last. Not one a look of this run found another answer for: it may have been edited just now. */
-    private val same = HashSet<PhotoRef>()
+    /* As the library lists them. Not one a look of this run found another answer for: it may have been edited just now. */
+    private val listing = HashMap<PhotoRef, PickedPhoto>()
     private var kept = list.seen(place, source)
 
     fun listed(photos: List<PickedPhoto>) {
@@ -165,16 +165,15 @@ internal class BackupWatch(private val list: PhotoList, private val place: Photo
         for ((photo, stands) in apart) put(photo, Its(stands, 0, looked = true, video = false))
         for (one in photos) all[one.photo].let { was -> put(one.photo, Its(was?.stands ?: stood[one.photo] ?: BackupStands.WAITS, one.size ?: 0, was?.looked == true, ItemKind.file(one.name, one.mime) == ItemKind.VIDEO)) }
         listed = true
-        same.clear()
-        val marks = list.lostMarks(place)
-        for (one in photos) marks[one.photo]?.let { if (it == mark(one)) same += one.photo }
+        listing.clear()
+        photos.associateByTo(listing) { it.photo }
         keep(null)
     }
 
     fun told(some: Map<PhotoRef, BackupStands?>) {
         for ((photo, now) in some) {
             val was = all[photo]
-            if (now != was?.stands) same -= photo
+            if (now != was?.stands) listing -= photo
             put(photo, (now ?: apart[photo])?.let { Its(it, was?.size ?: 0, looked = true, was?.video == true) })
         }
         keep(null)
@@ -198,6 +197,8 @@ internal class BackupWatch(private val list: PhotoList, private val place: Photo
         // One that stops before it could list anything knows only why.
         val now = if (!listed) was.copy(end = end) else {
             val lost = list.lostOnes(place).filterKeys { it in all }
+            // Under the mark they were read at last: by the row as it is now, for a look may have taken it off.
+            val same = if (lost.isEmpty()) emptySet() else list.lostMarks(place).filter { (photo, was) -> listing[photo]?.let(mark) == was }.keys
             BackupSeen(counts.filterValues { it > 0 }, size, list.lastLanded(place), end, lost.filterKeys { it in same }.values.groupingBy { it }.eachCount(),
                 lost.keys.count { all.getValue(it).stands == BackupStands.IN_HUSHOS }, end == BackupEnd.THROUGH || unlooked == 0, videos.filterValues { it > 0 })
         }

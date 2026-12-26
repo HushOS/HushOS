@@ -232,7 +232,7 @@ public actor BackupRun {
         do {
             try await through({
                 let all = try await photos()
-                watch.listed(all, same: try await self.same())
+                watch.listed(all, marks: try await self.marks(of: Set(all.flatMap(\.files))))
                 return all
             }, newer, told)
             ends = .through
@@ -242,11 +242,14 @@ public actor BackupRun {
         return BackupRan(ends: ends, photos: stands, restartedBy: restartedBy, withoutVideo: withoutVideo)
     }
 
-    /* Of the files HushOS lost, those the library has under the mark they were read at last. */
-    private func same() async throws -> Set<PhotoRef> {
-        var same: Set<PhotoRef> = []
-        for (file, mark) in try await list().mirror.photosLostMarks(at: target) where mark != nil { if await library.mark(of: file) == mark { same.insert(file) } }
-        return same
+    /* The library's marks of those of these files that HushOS lost. */
+    private func marks(of here: Set<PhotoRef>) async throws -> [PhotoRef: String] {
+        var marks: [PhotoRef: String] = [:]
+        for (file, mark) in try await list().mirror.photosLostMarks(at: target) where mark != nil && here.contains(file) {
+            try Task.checkCancellation()
+            marks[file] = await library.mark(of: file)
+        }
+        return marks
     }
 
     private func through(_ photos: @Sendable () async throws -> [PickedPhoto], _ newer: @Sendable () -> Bool, _ told: @Sendable ([PhotoRef: BackupStands?]) -> Void) async throws {
