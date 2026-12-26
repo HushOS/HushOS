@@ -1,0 +1,27 @@
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_8464eab2d4fe86 3843-3844,3846-3856,3860-3862,3864-3866
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_effa55befd9ac0 268-292
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/ShareWaiting.swift
+  s_4677cab5ae2f49::t_8468b8a6824232 35-37,39-40,42-45,47,63,65,68-70,72-74,76-77,79-88,90,94-96,98-99,103,105,107,112-114,116,120-129
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/ShareWaitingTests.swift
+  s_4677cab5ae2f49::t_1262a06eb27a0d 6-7,13,21,25-29,33,36,40-41,46,49,51,60,64,70-75,81-101
+apps/ios/Share/SaveModel.swift
+  s_4677cab5ae2f49::t_d7e1ddebe47d7f 34-37,114,123-130,275,280,367,372
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "69fcb0cecaa25464ef4d2de551ab7954805a1858",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
