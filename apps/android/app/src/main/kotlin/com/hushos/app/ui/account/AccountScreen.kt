@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
@@ -114,6 +115,7 @@ import com.hushos.app.ui.families.FamilyPart
 import com.hushos.app.ui.families.FamilyRoute
 import com.hushos.app.ui.families.FamilySettingsRows
 import com.hushos.app.ui.openWebPage
+import com.hushos.app.ui.photos.BackupPages
 import com.hushos.app.ui.readableWidth
 import com.hushos.app.ui.shareChooser
 import com.hushos.app.ui.sharing.PeopleSheet
@@ -136,7 +138,7 @@ private fun shortDate(iso: String?): String? = iso?.let {
 
 /* Settings' pages, each with the one Back leads to. */
 private enum class Page(val parent: Page?) {
-    MAIN(null), PROFILE(MAIN), PLAN(MAIN), TRASH(MAIN), SECURITY(MAIN), DEVICES(MAIN), NOTIFICATIONS(MAIN), APPEARANCE(MAIN), ADVANCED(MAIN), INVITE(MAIN), ABOUT(MAIN),
+    MAIN(null), PROFILE(MAIN), PLAN(MAIN), TRASH(MAIN), SECURITY(MAIN), DEVICES(MAIN), NOTIFICATIONS(MAIN), APPEARANCE(MAIN), ADVANCED(MAIN), INVITE(MAIN), ABOUT(MAIN), PHOTOS(MAIN),
     PASSWORD(SECURITY), PHRASE(SECURITY), TWO_STEP(SECURITY), APP_LOCK(SECURITY), RESET(ADVANCED), REPLACE(ADVANCED), BACKGROUND(ADVANCED), SERVER(ADVANCED),
 }
 
@@ -227,6 +229,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit
         Page.SERVER -> { SelfHostingScreen(model, state, signedIn = true, onBack = back); return }
         Page.INVITE -> { InviteScreen(model, state, back); return }
         Page.ABOUT -> { AboutScreen(state, back); return }
+        Page.PHOTOS -> { BackupPages(model, state, onPlan = { page = Page.PLAN }, onTrash = { page = Page.TRASH }, onBack = back); return }
         Page.MAIN -> {}
     }
     // A family's page, at its people, and a folder opened from it: Back from the folder is the page at its folders.
@@ -277,6 +280,7 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit
                 SettingsRow("Devices", count(state.deviceCount), Icons.Outlined.Devices) { page = Page.DEVICES }
                 // Hidden on a server with notifications off, or with no relay this app can use.
                 notifications?.let { SettingsRow("Notifications", if (it.phone) "On" else "Off", Icons.Outlined.Notifications) { page = Page.NOTIFICATIONS } }
+                if (BackupPages.OPEN) SettingsRow("Photos", icon = Icons.Outlined.Photo) { page = Page.PHOTOS }
                 SettingsRow("Appearance", Appearance.of(context).words, Icons.Outlined.LightMode) { page = Page.APPEARANCE }
                 SettingsRow("Advanced", icon = Icons.Outlined.Tune) { page = Page.ADVANCED }
             }

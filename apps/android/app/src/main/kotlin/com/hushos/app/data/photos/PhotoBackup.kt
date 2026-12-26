@@ -27,11 +27,13 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.hushos.app.data.FamilyWalkWork
+import com.hushos.app.data.account.Auth
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.jobVault
 import com.hushos.app.data.transfers.JobStopped
 import com.hushos.app.data.transfers.rethrowIfCancelled
+import com.hushos.app.data.vault.BackupSaved
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.dropBackup
@@ -52,13 +54,13 @@ import org.json.JSONObject
 
 /*
  * What the person chose for this phone alone as they turned photo backup on: the picked folders, as Android names them, and
- * whether it may use mobile data. Where the photos go is in the backup record (`Backup.places`). A folder's name is in it, so
+ * whether it may use mobile data, and whether videos go too. Where the photos go is in the backup record (`Backup.places`). A folder's name is in it, so
  * it lies where the session does, under the Keystore's key, and goes with the account (`Shared.photoBackup`). `turns`: another
  * word each time a folder is picked, written with the choice. What was on its way before a folder was taken off the list isn't
  * gone on with once it is picked again: the person may have deleted the photo in between.
  */
-data class BackupChoice(val folders: List<Uri>, val mobileData: Boolean, val turns: Map<Uri, String> = emptyMap()) {
-    fun record(): JSONObject = JSONObject().put("folders", JSONArray(folders.map(Uri::toString))).put("mobileData", mobileData)
+data class BackupChoice(val folders: List<Uri>, val mobileData: Boolean, val turns: Map<Uri, String> = emptyMap(), val videos: Boolean = true) {
+    fun record(): JSONObject = JSONObject().put("folders", JSONArray(folders.map(Uri::toString))).put("mobileData", mobileData).put("videos", videos)
         .put("turns", JSONObject().also { all -> for ((folder, turn) in turns) all.put(folder.toString(), turn) })
     /* As it is kept. A folder inside another one is backed up with it, and would be counted twice. */
     internal fun after(last: BackupChoice?): BackupChoice = copy(turns = folders.associateWith { last?.turns?.get(it) ?: UUID.randomUUID().toString() })
@@ -69,7 +71,7 @@ data class BackupChoice(val folders: List<Uri>, val mobileData: Boolean, val tur
 
     companion object {
         fun from(record: JSONObject) = BackupChoice(record.getJSONArray("folders").let { all -> List(all.length()) { Uri.parse(all.getString(it)) } }, record.getBoolean("mobileData"),
-            record.getJSONObject("turns").let { all -> all.keys().asSequence().associate { Uri.parse(it) to all.getString(it) } })
+            record.getJSONObject("turns").let { all -> all.keys().asSequence().associate { Uri.parse(it) to all.getString(it) } }, record.optBoolean("videos", true))
     }
 }
 
@@ -248,6 +250,8 @@ object PhotoBackup {
             return if (endsBackup(error)) ended(context) else Outcome.RETRY
         }
         if (places.isEmpty()) return letGo(own, checkStop) { own.backup.places().isEmpty() }
+        // Of several nobody could say which one was moved; this app chooses one.
+        places.singleOrNull()?.let { list.follows(PhotoTarget(it.space, it.folder, open = false)) }
         // Every folder's new photos go before any folder's large videos and before anything is compared, which may take days: a
         // round for those alone, and then one for the rest. Not where there is only one: a run keeps to that order by itself.
         // Each round begins after the folder that was taken up last in one of its kind, or one that takes all the time a job has would have every
@@ -266,7 +270,8 @@ object PhotoBackup {
         var at = 0
         while (at < all.size) {
             val (place, from) = all[at++]
-            val watch = BackupWatch(list, PhotoTarget(place.space, place.folder, open = false), from)
+            val target = PhotoTarget(place.space, place.folder, open = false)
+            val watch = BackupWatch(list, target, from)
             if (from !in over) try {
                 check()
                 // Asked anew, for the last folder may have ended with it: a family's is brought up to date as it is opened.
@@ -280,8 +285,12 @@ object PhotoBackup {
                     val others = if (onlyNew) null else seldom { pairs.any { (_, it) -> it !== from && it !in over && it.changed() } }
                     unread = false
                     // Null: another one goes on still, perhaps the one this took the place of.
-                    val ran = BackupRun(vault, from, place, phone(said)).run({ from.photos(checkStop).also(watch::listed) }, seldom { from.changed() }, watch::told,
-                        { check(); if (others?.invoke() == true) throw NewElsewhere() }, ::settle, onlyNew) ?: return Outcome.RETRY
+                    val ran = BackupRun(vault, from, place, phone(said)).run({
+                        val all = from.photos(checkStop)
+                        // Nothing is asked about one the person left out, nor is it one its app only fetches anew.
+                        list.wanted(target, all, standing().videos).also { its -> list.notAsked(target, all.map { it.photo } - its.mapTo(HashSet()) { it.photo }); watch.listed(its) }
+                    }, seldom { from.changed() }, watch::told,
+                        { check(); if (others?.invoke() == true) throw NewElsewhere() }, ::settle, onlyNew, { standing().videos }) ?: return Outcome.RETRY
                     if (ran.ends is BackupEnds.Held && unread) throw ChoiceUnread()
                     if (!onlyNew || ran.ends != BackupEnds.Through) watch.ended(ran.ends)
                     if (ran.ends != BackupEnds.Through) over += from
@@ -323,15 +332,21 @@ object PhotoBackup {
             // No run beside it, and asked again: turned on meanwhile, what waits by now may be of the new choice.
             BackupRun.alone {
                 if (!off()) return@alone Outcome.RETRY
-                PhotoList(vault.context, vault.mirror, vault.api.session.userId).onlyFrom(emptySet())
+                val list = PhotoList(vault.context, vault.mirror, vault.api.session.userId)
+                list.onlyFrom(emptySet())
                 vault.dropLeft(checkStop)
-                Outcome.DONE
+                // The record still names this phone where it couldn't be reached as backup was turned off.
+                if (!list.owes() || leaveRecord(vault, list, off)) Outcome.DONE else Outcome.RETRY
             } ?: Outcome.RETRY
         } catch (error: Exception) {
             error.rethrowIfCancelled()
             if (endsBackup(error)) ended(vault.context) else Outcome.RETRY
         }
     }
+
+    /* Takes this phone out of the backup record, if backup is still off by the time that is written. False where the server hasn't said yes to it. */
+    internal fun leaveRecord(vault: Vault, list: PhotoList, off: () -> Boolean): Boolean =
+        vault.backup.choose(Auth.deviceName(vault.context), then = { list.owes(false) }) { if (off()) emptyList() else it } == BackupSaved.Saved
 
     /* Asks until one question goes unanswered (`BackupRun.letGo`): the others are on the record of uploads to let go of. */
     private fun Vault.dropLeft(check: () -> Unit) {
@@ -340,7 +355,7 @@ object PhotoBackup {
     }
 
     /* Null where the family isn't known to this phone any more. No vault just now, or its session ended: the next pass, if there is one, asks again. */
-    private fun vaultOf(place: BackupPlace, own: Vault, list: PhotoList, vaultFor: (family: Boolean) -> Vault?): Vault? {
+    internal fun vaultOf(place: BackupPlace, own: Vault, list: PhotoList, vaultFor: (family: Boolean) -> Vault?): Vault? {
         if (place.space.equals(own.workspaceId, ignoreCase = true)) return own
         val group = list.family(place.space) ?: own.familyOf(place.space) ?: return null
         return (vaultFor(true) ?: throw StoreUnread()).also { FamilyUploads.open(it, group, place.space, place.folder) }

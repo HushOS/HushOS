@@ -143,6 +143,7 @@ class PhotoBackupTest {
         watch().run { listed(all); told(mapOf(PhotoRef("1") to BackupStands.IN_HUSHOS)); assertTrue("two nobody looked at", says() is BackupSays.Going); ended(BackupEnds.Through) }
         val done = says()
         assertTrue("$done", done is BackupSays.Done)
+        assertEquals("not of another no run has got to", BackupSays.Going(3, 3), list.found(target, listOf("src", "other"))!!.says())
         for (end in listOf(BackupEnds.Held(BackupHold.OFFLINE), BackupEnds.Stopped(BackupStop.LATER))) {
             watch().ended(end)
             assertEquals("before anything was listed", done, says())
@@ -191,9 +192,10 @@ class PhotoBackupTest {
         // Nobody can say whether it is still here, and it isn't called backed up either.
         sent("1")
         sent("2")
-        watch().run { listed(all); told(all.associate { it.photo to BackupStands.IN_HUSHOS }); ended(BackupEnds.Through) }
+        val two = all.take(2)
+        watch().run { listed(two); told(two.associate { it.photo to BackupStands.IN_HUSHOS }); ended(BackupEnds.Through) }
         sent("2", lost = PhotoLoss.LOST_THERE)
-        watch().run { listed(all); ended(BackupEnds.Held(BackupHold.OFFLINE)) }
+        watch().run { listed(two); ended(BackupEnds.Held(BackupHold.OFFLINE)) }
         assertEquals(1 to emptyMap<PhotoLoss, Int>(), list.found(target, listOf("src"))!!.seen.let { it.unsound to it.lost })
         sent("2", lost = PhotoLoss.MISSING)
         sent("1", lost = PhotoLoss.LOST_THERE)
@@ -201,7 +203,13 @@ class PhotoBackupTest {
         // One the person said yes to is left out for now, while its app fetches it anew, and so is one she wasn't asked about yet.
         list.mayBeThere(target, "partly", listOf(AskedPhoto(PhotoRef("6"), "print"), AskedPhoto(PhotoRef("10"), "print")), emptyList())
         list.anyway(target, listOf(AskedPhoto(PhotoRef("6"), "print")))
-        BackupWatch(list, target, "partly", { "1" }, { it.id == "6" }).run { listed(listOf(photo("3"), photo("6"))); listed(listOf(photo("3"))); told(mapOf(PhotoRef("3") to BackupStands.IN_HUSHOS, PhotoRef("6") to null)); ended(BackupEnds.Through) }
+        BackupWatch(list, target, "partly", { "1" }, { it.id == "6" }).run {
+            listed(listOf(photo("3"), photo("6")))
+            listed(listOf(photo("3")))
+            assertEquals("a run cut off here", 2, list.found(target, listOf("partly"))!!.seen.photos)
+            told(mapOf(PhotoRef("3") to BackupStands.IN_HUSHOS, PhotoRef("6") to null))
+            ended(BackupEnds.Through)
+        }
         assertEquals(mapOf(BackupStands.IN_HUSHOS to 1, BackupStands.WAITS to 1), list.found(target, listOf("partly"))!!.seen.counts)
         // A large video of another folder is on its way.
         list.wait(BackupSent("mine", server.workspace, camera, Copy("n", "v"), emptyList(), null, "sealed", source = "src", large = LargeSent("parts", PhotoRef("5"), "", null, false, 1, "src")))
@@ -215,6 +223,24 @@ class PhotoBackupTest {
         }
         assertEquals("one no run has got to", false, list.found(target, listOf("src", "other"))!!.seen.whole)
         assertNull("none at all", list.found(target, listOf("other")))
+    }
+
+    /*
+     * The person said yes to a photo that may be there already. One look can tell that it isn't, and the next can't tell again.
+     * Fails if that asks a second time, or if the yes holds for what was made of the photo since.
+     */
+    @Test
+    fun aYesOutlivesALook() {
+        val target = PhotoTarget(server.workspace, camera, open = false)
+        val list = PhotoList(app, vault.mirror, server.userId)
+        fun print(its: String) = listOf(AskedPhoto(PhotoRef("4"), its))
+        fun goes(its: String) = list.mayBeThere(target, "src", print(its), emptyList()).isNotEmpty()
+        assertFalse(goes("print"))
+        list.anyway(target, print("print"))
+        list.mayBeThere(target, "src", emptyList(), print("print"))
+        assertTrue(goes("print"))
+        list.mayBeThere(target, "src", emptyList(), print("edited"))
+        assertFalse(goes("print"))
     }
 
     /*
@@ -274,6 +300,7 @@ class PhotoBackupTest {
         pass()
         val done = found()!!.says() as BackupSays.Done
         assertEquals(60, done.photos)
+        assertTrue("when the last one landed", System.currentTimeMillis() - done.last!! < 600_000)
         assertEquals(BackupSays.Going(0, 60), steps.first())
         assertTrue("$steps", steps.any { it is BackupSays.Going && it.done > 0 })
         BackupWatch(list(), target, from).listed(from.photos {})
@@ -287,6 +314,19 @@ class PhotoBackupTest {
         assertEquals(BackupSays.Partly(58, 59), found()!!.says())
         assertEquals(mapOf(PhotoLoss.LOST_THERE to 1) to mapOf(PhotoLoss.LOST_THERE to 2), found()!!.run { seen.lost to lost })
         assertEquals(done.last, found()!!.seen.last)
+    }
+
+    /* Videos are off. Fails if a new one goes, or if one that is in HushOS already is counted as gone. */
+    @Test
+    fun withoutVideosOnlyThePhotosGo() {
+        val list = PhotoList(app, vault.mirror, server.userId)
+        val target = PhotoTarget(server.workspace, camera, open = false)
+        take("photo 1", 1)
+        pass()
+        val (there, new) = list.known(target).single() to PhotoRef("new")
+        val all = listOf(PickedPhoto(there, "a.mp4", "video/mp4", 1, 1), PickedPhoto(new, "b.mp4", "video/mp4", 1, 1), PickedPhoto(PhotoRef("photo"), "c.jpg", "image/jpeg", 1, 1))
+        assertEquals(listOf(there, PhotoRef("photo")), list.wanted(target, all, videos = false).map { it.photo })
+        assertEquals(all, list.wanted(target, all, videos = true))
     }
 
     /* The person takes mobile data back, or the folder off the list, while a pass goes on. Fails if anything of the next batch is still sent. */
@@ -349,6 +389,8 @@ class PhotoBackupTest {
         val other = BackupChoice(listOf(DocumentsContract.buildTreeDocumentUri("photos.test", OTHER)), true)
         storage.entries[OTHER] = PickedFolderTest.Storage.Entry(null, Document.MIME_TYPE_DIR, "", null, 1)
         for ((n, change) in listOf(null, other).withIndex()) {
+            // Turned off, this phone's folder in HushOS goes too.
+            assertEquals(BackupSaved.Saved, vault.backup.choose("Phone") { listOf(BackupPlace(server.workspace, camera)) })
             choose(true)
             take("photo $n", n + 1L)
             onPut = { assertTrue(Shared.writePhotoBackup(app, server.userId, change)) }
@@ -449,6 +491,13 @@ class PhotoBackupTest {
         assertEquals(ListenableWorker.Result.retry(), runBlocking { worker.doWork() })
         shut = ""
         onPut = {}
+        // As the folder is listed, when the next to ask is the job itself.
+        val again = job()
+        storage.onList = { shut = "session" }
+        assertEquals(ListenableWorker.Result.retry(), runBlocking { again.doWork() })
+        assertEquals("the folder was asked", "session", shut)
+        storage.onList = {}
+        shut = ""
         assertEquals(PhotoBackup.Outcome.RETRY, pass(vaultFor = { null }))
         assertEquals(PhotoBackup.Outcome.DONE, pass())
         assertEquals(setOf("one.jpg", "two.jpg") to emptySet<String>(), there() to server.uploadsHeld)
@@ -723,6 +772,7 @@ class PhotoBackupTest {
         assertEquals(setOf("late.jpg", "later.jpg", "long.mp4"), there())
         // The first is there before a part of the video goes, and the one that came meanwhile before its last.
         assertEquals("$files", listOf(0, 1) to 2, files.take(2) to files.last())
+        assertTrue("parts of the video after it: $files", files.count { it == 2 } > 1)
         assertEquals("nine parts and two photos", 11, puts)
     }
 

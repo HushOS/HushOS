@@ -77,6 +77,14 @@ Neither phone lets an app count photos or list albums before it is allowed to se
 2. **The phone's own question:** access to all photos on the iPhone; on Android the Camera folder, or the photo permission once Google has approved it.
 3. **The choices, with the real size,** below. **Allowing access starts nothing.** Backup begins at Turn on, and leaving here leaves it off.
 
+_Written on both phones 2026-12-26 and still closed: nothing in the apps leads to it. As built:_
+
+- The folder the person's other phones use is suggested first, else Photos in My files. That one is made only at Turn on.
+- Who can open the folder is read again if it couldn't be read before Turn on. If it can't be read then either, backup stays off.
+- **The question about older photos** comes only where the account has backed up before, or when another folder is chosen. On the first phone of an account they simply go up.
+- "Only new ones" and Today are remembered as a list of the photos that were on the phone then, by their ids. If the phone loses the key of that list, it can't tell any more which those were, and they are treated as new.
+- A phone turned off without a connection takes itself out of the record as soon as it has one.
+
 > **Back up photos**
 >
 > New photos and videos on this phone are saved to HushOS, encrypted.
@@ -93,7 +101,7 @@ Neither phone lets an app count photos or list albums before it is allowed to se
 
 - **Where** says who can see the photos, always: "Only you can see them", or for a family's folder "Everyone in Lindqvist family, now or later, will see new photos, with location and time." Section 3.3 has the rest.
 - **The size against the space left is shown before turning it on.** If it doesn't fit, the screen says so and offers Today, or a larger plan where one is sold. Finding out after 700 photos would be the worst first impression we could give.
-- iOS 27 gives each file's size directly. On iOS 26 the total is an estimate, and says "about".
+- iOS 27 gives each file's size directly. On iOS 26 the total is an estimate, 3 MB for a photo and 60 MB for a video, and says "about". Android does the same where a folder doesn't say how large its files are.
 - **What to back up** lists the phone's albums or folders. On the iPhone, Everything leaves out Hidden. On Android it is the Camera folder the person picked, with **Add a folder** for more. With the photo permission the phone's other folders are listed too, off.
 
 **Permission for only some photos.** Automatic backup can't work with it: Apple shows us only the chosen photos, and Android's grant is temporary. HushOS accepts the choice, backs up those, and says "HushOS can see only the photos you chose. New photos won't be backed up." with **Allow all photos**. Uploading by hand goes on working with no permission at all, as both stores require.

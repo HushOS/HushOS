@@ -93,6 +93,10 @@ final class Mirror: AccountDatabase {
             (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL, source TEXT NOT NULL, print TEXT NOT NULL,
             anyway INTEGER NOT NULL, PRIMARY KEY (space, folder, photo, role))
             """,
+        "photos_older": """
+            (space TEXT NOT NULL, folder TEXT NOT NULL, photo TEXT NOT NULL, role TEXT NOT NULL, off INTEGER NOT NULL,
+            PRIMARY KEY (space, folder, photo, role))
+            """,
         "photos_state": "(name TEXT PRIMARY KEY, value TEXT NOT NULL)",
         "photo_index": "(space TEXT NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (space, part))",
     ]
@@ -298,9 +302,14 @@ final class Mirror: AccountDatabase {
                     UPDATE photos_waiting SET record = json_set(record, '$.left', json('true')) WHERE CASE WHEN json_valid(record)
                     THEN lower(json_extract(record, '$.upload.space')) = ? AND lower(json_extract(record, '$.upload.folder')) = ? END
                     """, bind: [$0.space, $0.folder])
-                    && run("INSERT INTO photos_state (name, value) VALUES (?, '1') ON CONFLICT (name) DO UPDATE SET value = CAST(value AS INTEGER) + 1", bind: ["left \($0.space) \($0.folder)"])
+                    && chosenAnew("\($0.space) \($0.folder)")
             }
         }
+    }
+
+    /* The next choice of this folder is another one (`photosChoice`). */
+    private func chosenAnew(_ place: String) -> Bool {
+        run("INSERT INTO photos_state (name, value) VALUES (?, '1') ON CONFLICT (name) DO UPDATE SET value = CAST(value AS INTEGER) + 1", bind: ["left \(place)"])
     }
 
     /* The photos held back at a place (`HeldPhoto`), by the library's id, as they were put. */
@@ -350,6 +359,59 @@ final class Mirror: AccountDatabase {
         try keepingPhotos(gate) { photos.allSatisfy { run("UPDATE photos_asked SET anyway = 1 WHERE \(Self.onePhoto) AND print = ?", bind: Self.one($0.photo, place) + [$0.print]) } }
     }
 
+    func photosChosen() throws -> String? { try photoState("chosen") }
+    func putPhotosChosen(_ value: String?, gate: FamilyCopyGate) throws {
+        // Off: nothing that waits is finished any more, whatever is chosen next. In one step, for the app may end right after it.
+        let place = try value == nil ? photoState("goes to") : nil
+        try keepingPhotos(gate) {
+            guard value == nil else { return says("chosen", value!) }
+            return run("DELETE FROM photos_state WHERE name = 'chosen'", bind: [])
+                && exec("UPDATE photos_waiting SET record = json_set(record, '$.left', json('true')) WHERE json_valid(record)") && (place.map(chosenAnew) ?? true)
+        }
+    }
+    /* The photos that were on the phone as backup was turned on (`PhotoList.older`). */
+    func photosOlder(at place: PhotoTarget) throws -> [PhotoRef: Bool] {
+        let rows = try photos("SELECT photo, role, off FROM photos_older WHERE space = ? AND folder = ?", bind: [place.space, place.folder]) {
+            (PhotoRef(id: text($0, 0), role: text($0, 1)), sqlite3_column_int($0, 2) != 0)
+        }
+        return Dictionary(rows) { first, _ in first }
+    }
+    func putPhotosOlder(_ all: [PhotoRef], off: Bool, at place: PhotoTarget, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) {
+            run("DELETE FROM photos_older WHERE space = ? AND folder = ?", bind: [place.space, place.folder])
+                && all.allSatisfy { run("INSERT OR REPLACE INTO photos_older (space, folder, photo, role, off) VALUES (?, ?, ?, ?, ?)", bind: Self.one($0, place) + [off ? 1 : 0]) }
+                && says(Self.olderAt(place), "1")
+        }
+    }
+    private static func olderAt(_ place: PhotoTarget) -> String { "older \(place.space) \(place.folder)" }
+    func photosOlder(_ some: [PhotoRef], at place: PhotoTarget) throws -> [PhotoRef: Bool] {
+        try some.reduce(into: [:]) { all, photo in
+            all[photo] = try photos("SELECT off FROM photos_older WHERE \(Self.onePhoto)", bind: Self.one(photo, place)) { sqlite3_column_int($0, 0) != 0 }.first
+        }
+    }
+    /* Backup goes to this place from now on (`PhotoList.follows`). */
+    func photosFollow(to place: PhotoTarget, gate: FamilyCopyGate) throws {
+        let now = "\(place.space) \(place.folder)", last = try photoState("goes to"), said = try photoState(Self.olderAt(place)) != nil
+        if last == now { return }
+        let from = last?.split(separator: " ").map(String.init) ?? []
+        try keepingPhotos(gate) {
+            if from.count == 2, !said {
+                guard run("DELETE FROM photos_older WHERE space = ? AND folder = ?", bind: [place.space, place.folder]),
+                      run("UPDATE photos_older SET space = ?, folder = ? WHERE space = ? AND folder = ?", bind: [place.space, place.folder] + from),
+                      run("DELETE FROM photos_state WHERE name = ?", bind: ["older \(from[0]) \(from[1])"]), says(Self.olderAt(place), "1") else { return false }
+            }
+            return says("goes to", now)
+        }
+    }
+    func photosNotOlder(_ some: [PhotoRef], at place: PhotoTarget, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { some.allSatisfy { run("DELETE FROM photos_older WHERE \(Self.onePhoto)", bind: Self.one($0, place)) } }
+    }
+    func answerPhotosOlder(all: Bool, at place: PhotoTarget, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) {
+            run(all ? "DELETE FROM photos_older WHERE space = ? AND folder = ? AND off = 0" : "UPDATE photos_older SET off = 1 WHERE space = ? AND folder = ?", bind: [place.space, place.folder])
+        }
+    }
+
     /* How far the month's reading of a place's photos is, as `PhotoList` puts it. */
     func photosReading(at place: PhotoTarget, of source: String) throws -> String? { try photoState("reading \(place.space) \(place.folder) \(source)") }
     func putPhotosReading(_ value: String, at place: PhotoTarget, of source: String, gate: FamilyCopyGate) throws {
@@ -365,6 +427,20 @@ final class Mirror: AccountDatabase {
     /* When the last one this phone sent there landed, as `PhotoList` puts it. */
     func photosLanded(at place: PhotoTarget) throws -> String? { try photoState("landed \(place.space) \(place.folder)") }
     func putPhotosLanded(_ value: String, at place: PhotoTarget, gate: FamilyCopyGate) throws { try keepingPhotos(gate) { says("landed \(place.space) \(place.folder)", value) } }
+    /* Those that are in HushOS, or were. */
+    func photosKnown(at place: PhotoTarget) throws -> Set<PhotoRef> {
+        Set(try photos("SELECT photo, role FROM photos_sent WHERE space = ? AND folder = ?", bind: [place.space, place.folder]) { PhotoRef(id: text($0, 0), role: text($0, 1)) })
+    }
+    func photosKnownMarks(at place: PhotoTarget) throws -> [PhotoRef: String?] {
+        let rows = try photos("SELECT photo, role, mark FROM photos_sent WHERE space = ? AND folder = ? AND COALESCE(lost, '') != ?", bind: [place.space, place.folder, Self.losses[.missing]!]) {
+            (PhotoRef(id: text($0, 0), role: text($0, 1)), sqlite3_column_type($0, 2) == SQLITE_NULL ? nil : text($0, 2))
+        }
+        return Dictionary(rows) { first, _ in first }
+    }
+    func photosOwe() throws -> Bool { try photoState("owes the record") != nil }
+    func putPhotosOwe(_ record: Bool, gate: FamilyCopyGate) throws {
+        try keepingPhotos(gate) { record ? says("owes the record", "1") : run("DELETE FROM photos_state WHERE name = 'owes the record'", bind: []) }
+    }
     /* The files of a place that were sent or found, and don't go up again, as far as the phone knows; and whether each is hidden. */
     func photosSentOnes(at place: PhotoTarget) throws -> [PhotoRef: Bool] {
         let rows = try photos("SELECT photo, role, hidden FROM photos_sent WHERE space = ? AND folder = ? AND COALESCE(lost, '') != ?", bind: [place.space, place.folder, Self.losses[.missing]!]) {

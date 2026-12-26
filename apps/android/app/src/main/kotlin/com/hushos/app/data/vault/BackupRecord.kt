@@ -33,6 +33,8 @@ data class BackupOpener(
     val who: String, val shares: List<String> = emptyList(), val email: String? = null, val served: Boolean = false,
     /* One of this account's devices let them in: its own sealed list has them. */
     val noted: Boolean = false,
+    /* As the server has it, like `email`. */
+    val name: String? = null,
 ) {
     internal val viewer get() = BackupViewer(who, shares)
 
@@ -76,6 +78,9 @@ sealed interface BackupSaved {
     data class Wait(val state: BackupState) : BackupSaved
     /* It would pass the record's limit, so nothing was changed. */
     data object Full : BackupSaved
+
+    /* No later try helps: the record can't be used, and only a new one can (`Backup.startAgain`). */
+    val wantsNewRecord get() = this is Wait && (state == BackupState.BROKEN || state == BackupState.OLDER)
 }
 
 /* This phone can't say who can open a folder. Never taken for "nobody". */
@@ -110,7 +115,7 @@ internal class FolderSharing(
         family?.let { group -> add("family:${group.lowercase()}") { it.copy(served = true) } }
         for (id in over) {
             for (share in shares[id].orEmpty()) add("person:${share.granteeId.lowercase()}") {
-                it.copy(shares = it.shares + share.id.lowercase(), email = share.granteeEmail, served = true)
+                it.copy(shares = it.shares + share.id.lowercase(), email = share.granteeEmail, served = true, name = share.granteeName)
             }
             // The server lists one past its end too, and lets nobody in by it.
             for (link in links[id].orEmpty()) add("link:${link.id.lowercase()}") { it.copy(served = it.served || !link.ended && (byServer || opensStill(link, now))) }

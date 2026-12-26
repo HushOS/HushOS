@@ -28,6 +28,8 @@ public struct BackupOpener: Hashable, Sendable {
     public var shares: [String] = []
     /* A person's address, by the server's word; nil for somebody only this phone's list has. */
     public var email: String?
+    /* The same of their name. */
+    public var name: String?
     /* The server lets them in as well, so an upload has to name them. */
     public var served = false
     /* One of this account's devices let them in: its own sealed list has them. */
@@ -52,6 +54,7 @@ public struct BackupQuestion: Hashable, Sendable {
     let asked: BackupAsked
     /* This phone has just met the record: the answer is for all of its folders that others can open. */
     let first: Bool
+    public var isFirst: Bool { first }
 }
 
 public enum BackupDecision: Hashable, Sendable {
@@ -82,6 +85,9 @@ public enum BackupSaved: Equatable, Sendable {
     case wait(BackupState)
     /* It would pass the record's limit, so nothing was changed. */
     case full
+
+    /* No later try helps: the record can't be used, and only a new one can (`Vault.startBackupAgain`). */
+    public var wantsNewRecord: Bool { self == .wait(.broken) || self == .wait(.older) }
 }
 
 /* This phone can't say who can open a folder. Never taken for "nobody". */
@@ -145,6 +151,7 @@ struct FolderSharing: Sendable {
                 add("person:\(share.grantee.id.lowercased())") {
                     $0.shares.append(share.id.lowercased())
                     $0.email = share.grantee.email
+                    $0.name = share.grantee.name
                     $0.served = true
                 }
             }

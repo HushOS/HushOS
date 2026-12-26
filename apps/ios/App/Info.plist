@@ -57,6 +57,8 @@
 	<string>HushOS keeps your encrypted files available in the Files app.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>HushOS saves the photo you chose to your library.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>HushOS backs up the photos and videos you allow, encrypted before they leave this device.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIApplicationShortcutItems</key>

@@ -117,6 +117,19 @@ class Backup internal constructor(private val vault: Vault) {
      */
     fun places(noting: Boolean = true): List<BackupPlace> = chosen(read(noting))
 
+    /* The same as this phone last knew them, without a word of the server's. */
+    fun lastPlaces(): List<BackupPlace> = kept().to
+    /* Whether any device of the account ever backed up, this one before it was set up anew among them. */
+    fun everChosen(): Boolean = read(noting = false).state() != BackupState.NEW
+
+    /* The folders of the account's other devices, with whose they are; none while the record can't be gone by. */
+    fun others(): Map<BackupPlace, List<String>> {
+        val reading = read(noting = false)
+        if (reading.state() != BackupState.READY) return emptyMap()
+        val me = me()
+        return reading.devices().filter { it.id != me }.flatMap { one -> one.to.map { BackupPlace(it.space.lowercase(), it.folder.lowercase()) to one.name } }.groupBy({ it.first }, { it.second })
+    }
+
     /* By the record as `reading` has it, unless this phone knows of a later one: the choice made since may be another. */
     private fun chosen(reading: BackupReading): List<BackupPlace> = kept().let { kept ->
         entry(reading)?.to?.takeIf { reading.mark()?.let { BackupKept.follows(kept.mark, it) } != false } ?: kept.to
@@ -144,14 +157,15 @@ class Backup internal constructor(private val vault: Vault) {
      *
      * What this phone keeps of it on the disk is the word every vault goes by: only what stands there is ever put back into a
      * record that lost it. So a folder leaves it before the record is written, and a new one comes to it after. Thrown where the
-     * disk refuses that.
+     * disk refuses that. `then`: once it is saved, and before anybody else writes the record.
      */
-    fun choose(name: String, answering: BackupQuestion? = null, change: (List<BackupPlace>) -> List<BackupPlace>): BackupSaved {
+    fun choose(name: String, answering: BackupQuestion? = null, then: () -> Unit = {}, change: (List<BackupPlace>) -> List<BackupPlace>): BackupSaved {
         var to = emptyList<BackupPlace>()
-        val saved = write(whole = true, starts = true, choice = { name.takeIf { to.isNotEmpty() } to to }) { reading ->
+        val saved = write(whole = true, starts = true, choice = { name.takeIf { to.isNotEmpty() } to to }, then = then) { reading ->
             val before = entry(reading)?.to ?: if (reading.state() == BackupState.READY) kept().to else emptyList()
             to = change(before)
-            if (to.isEmpty()) listOf(BackupChange.DropDevice(me()))
+            // Nobody has a record begun only to be taken out of it.
+            if (to.isEmpty()) if (reading.state() == BackupState.NEW) emptyList() else listOf(BackupChange.DropDevice(me()))
             // The first folder's answer is about all there is, so meeting the record needs no second question.
             else listOf(BackupChange.Device(name, to)) + answering?.let(::yeses).orEmpty() +
                 listOfNotNull(answering?.takeIf { before.isEmpty() }?.let { BackupChange.Agree(it.asked) })
@@ -258,8 +272,8 @@ class Backup internal constructor(private val vault: Vault) {
      * of them stand or nothing is sent. `starts`: begins the account's first record where there is none. `choice`: this phone's
      * name and folders as `changes` has made them, for the write that is the person's own choice.
      */
-    private fun write(whole: Boolean = false, starts: Boolean = false, choice: (() -> Pair<String?, List<BackupPlace>>)? = null,
-                      changes: (BackupReading) -> List<BackupChange>): BackupSaved = vault.writing { WRITING.withLock { writeInTurn(whole, starts, choice, changes) } }
+    private fun write(whole: Boolean = false, starts: Boolean = false, choice: (() -> Pair<String?, List<BackupPlace>>)? = null, then: () -> Unit = {},
+                      changes: (BackupReading) -> List<BackupChange>): BackupSaved = vault.writing { WRITING.withLock { writeInTurn(whole, starts, choice, changes).also { if (it == BackupSaved.Saved) then() } } }
 
     private fun writeInTurn(whole: Boolean, starts: Boolean, choice: (() -> Pair<String?, List<BackupPlace>>)?, changes: (BackupReading) -> List<BackupChange>): BackupSaved {
         val drive = vault.workspaceId
@@ -267,8 +281,9 @@ class Backup internal constructor(private val vault: Vault) {
         repeat(BACKUP_TRIES) {
             val reading = read()
             val state = reading.state()
-            val begins = starts && state == BackupState.NEW
-            val write = reading.change((if (begins) listOf(BackupChange.Start(UUID.randomUUID().toString())) else emptyList()) + changes(reading))
+            val its = changes(reading)
+            val begins = starts && state == BackupState.NEW && its.isNotEmpty()
+            val write = reading.change((if (begins) listOf(BackupChange.Start(UUID.randomUUID().toString())) else emptyList()) + its)
             if (write.full) return BackupSaved.Full
             if (whole && false in write.applied) return if (state == BackupState.READY || begins) BackupSaved.AskAgain else BackupSaved.Wait(state)
             val document = write.document

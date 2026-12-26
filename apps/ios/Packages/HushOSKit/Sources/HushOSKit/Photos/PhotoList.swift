@@ -217,6 +217,44 @@ struct PhotoList {
         try mirror.putPhotosReading(["\(ended.timeIntervalSince1970)", upTo].compactMap(\.self).joined(separator: " "), at: place, of: source, gate: gate)
     }
 
+    /* What the person chose for this phone (`BackupChoice`); nil while backup is off. Throws where it can't be read: that is no word of theirs, and nothing is let go of for it. */
+    func chosen() throws -> BackupChoice? { try mirror.photosChosen().map { try JSONDecoder().decode(BackupChoice.self, from: Data($0.utf8)) } }
+    func choose(_ choice: BackupChoice?) throws { try mirror.putPhotosChosen(choice.map { try String(decoding: JSONEncoder().encode($0), as: UTF8.self) }, gate: gate) }
+
+    /*
+     * The photos that were on the phone as backup to a folder was turned on (docs/photos-design.md 3.2), where the person has to
+     * say first whether those HushOS hasn't got are to go up: false. True: she said no, or wanted only what comes from then on.
+     * By the photo and no date: one that came later may be old, and one that was edited later is still one of these.
+     */
+    func older(at place: PhotoTarget) throws -> [PhotoRef: Bool] { try mirror.photosOlder(at: place) }
+    /* Of these alone: a run asks for each few it takes up, of a list that may have 50,000. */
+    func older(_ some: [PhotoRef], at place: PhotoTarget) throws -> [PhotoRef: Bool] { try mirror.photosOlder(some, at: place) }
+    /*
+     * The place a pass goes to now. One nobody chose on this phone is the folder it went to before, which another device moved to
+     * another drive: what was said of the older photos there goes with it, or they would all go up.
+     */
+    func follows(_ place: PhotoTarget) throws { try mirror.photosFollow(to: place, gate: gate) }
+    func keepOlder(_ photos: [PhotoRef], off: Bool, at place: PhotoTarget) throws { try mirror.putPhotosOlder(photos, off: off, at: place, gate: gate) }
+    /* Those that are in HushOS, or were: nobody left them out. */
+    /* Whether the backup record may still name this phone though backup is off here. */
+    func owes() throws -> Bool { try mirror.photosOwe() }
+    func owes(_ record: Bool) throws { try mirror.putPhotosOwe(record, gate: gate) }
+    /* Every file that is there as far as the phone knows, with the library's mark it was sent or found at. */
+    func knownMarks(at place: PhotoTarget) throws -> [PhotoRef: String?] { try mirror.photosKnownMarks(at: place) }
+    func known(at place: PhotoTarget) throws -> Set<PhotoRef> { try mirror.photosKnown(at: place) }
+    /* They are in HushOS: like any other photo from now on. */
+    func notOlder(_ photos: [PhotoRef], at place: PhotoTarget) throws { if !photos.isEmpty { try mirror.photosNotOlder(photos, at: place, gate: gate) } }
+    /* "Back up all", or "Only new ones". */
+    func answerOlder(all: Bool, at place: PhotoTarget) throws { try mirror.answerPhotosOlder(all: all, at: place, gate: gate) }
+    /*
+     * Those of the phone that backup is about. Without videos, one that is in HushOS already is still looked after: it was
+     * counted as backed up, and somebody may delete it there. A Live Photo is a photo.
+     */
+    func wanted(_ photos: [PickedPhoto], videos: Bool, at place: PhotoTarget) throws -> [PickedPhoto] {
+        let older = try older(at: place), known = videos ? [] : try known(at: place)
+        return photos.filter { one in older[one.photo] != true && (videos || known.contains(one.photo) || !one.isVideo) }
+    }
+
     /* What the runs of a library to a place found (`BackupWatch`); nil: nothing is said of it any more, or a later version wrote it. */
     func seen(at place: PhotoTarget, of source: String) throws -> BackupSeen? { try mirror.photosSeen(at: place, of: source).flatMap { try? JSONDecoder().decode(BackupSeen.self, from: Data($0.utf8)) } }
     func keepSeen(_ seen: BackupSeen?, at place: PhotoTarget, of source: String) throws {
@@ -226,14 +264,16 @@ struct PhotoList {
     func lostOnes(at place: PhotoTarget, among here: Set<PhotoRef>) throws -> [PhotoRef: PhotoLoss] { try mirror.photosLostOnes(at: place, edited: false, among: here) }
     /* Where the photos of this place stand by what the phone knows, before anybody looks. One that is new, or goes up again, waits. */
     func stood(at place: PhotoTarget) throws -> (PickedPhoto) -> BackupStands {
-        let sent = try mirror.photosSentOnes(at: place), held = try Dictionary(mirror.photosHeld(at: place).compactMap { id, its in Self.held(its).map { (id, $0) } }) { first, _ in first }
+        let older = try older(at: place), sent = try mirror.photosSentOnes(at: place), held = try Dictionary(mirror.photosHeld(at: place).compactMap { id, its in Self.held(its).map { (id, $0) } }) { first, _ in first }
         // An edit too: its row is of the picture before.
         let asked = try Dictionary(mirror.photosAsked(at: place).map { ($0.photo, $1 ? BackupStands.waits : .mayBeThere) }) { first, _ in first }
         return { photo in
             let files = photo.files
             if files.count == 2, let its = held[photo.photo.id] { return its.anyway ? .waits : its.unread ? .placeUnread(its.asks) : .placeInVideo(its.asks) }
-            let stands = files.map { asked[$0] ?? sent[$0].map { $0 ? .hidden : .inHushOS } ?? .waits }
-            return [.mayBeThere, .waits, .hidden].first(where: stands.contains) ?? .inHushOS
+            // Whether HushOS has an older one is only known once a run looked.
+            let unknown: BackupStands = older[photo.photo] == nil ? .waits : .compares
+            let stands = files.map { asked[$0] ?? sent[$0].map { $0 ? .hidden : .inHushOS } ?? unknown }
+            return [.mayBeThere, .waits, .compares, .hidden].first(where: stands.contains) ?? .inHushOS
         }
     }
     /* When the last photo landed there, sent by this phone. */
