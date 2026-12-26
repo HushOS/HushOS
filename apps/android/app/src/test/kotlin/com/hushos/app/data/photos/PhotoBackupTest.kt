@@ -22,6 +22,8 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.FamilyWalkWork
 import com.hushos.app.data.account.AccountStore
+import com.hushos.app.data.account.AppLock
+import com.hushos.app.data.account.LockName
 import com.hushos.app.data.drive.ApiError
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
@@ -37,6 +39,7 @@ import com.hushos.app.data.vault.BackupSent
 import com.hushos.app.data.vault.LargeSent
 import com.hushos.app.data.vault.Vault
 import com.hushos.core.BackupPlace
+import com.hushos.core.randomBytes
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -245,6 +248,45 @@ class PhotoBackupTest {
         server.extraRoutes = complete
         assertEquals(PhotoBackup.Outcome.DONE, pass())
         assertEquals(setOf("one.jpg"), there())
+    }
+
+    /*
+     * The app is locked as a photo goes up, with another one there whole, and is still locked at the next hour. Fails if either look
+     * counts as failed or lets go of the whole one, if a drive is opened meanwhile, or if nothing begins at the unlock.
+     */
+    @Test
+    fun aLockedPhoneKeepsWhatWaits() {
+        val lock = LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000002", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val key = randomBytes(32u)
+        val goOn = AppLock.goOn
+        AppLock.goOn = { it() }
+        try {
+            assertTrue(AppLock.turnOn(app, Shared.session(app)!!, lock, key))
+            PhotoBackup.follow(app)
+            take("one", 1)
+            val routes = server.extraRoutes!!
+            server.extraRoutes = { method, path, query, body -> if (path.last() == "complete-batch") 503 to JSONObject().put("message", "Down.") else routes(method, path, query, body) }
+            assertEquals(ListenableWorker.Result.retry(), runBlocking { job().doWork() })
+            val whole = server.uploadsHeld.toSet()
+            assertEquals(1 to 1, whole.size to puts)
+            take("two", 2)
+            onPut = { AppLock.lock(app) }
+            assertEquals(ListenableWorker.Result.success(), runBlocking { job().doWork() })
+            onPut = {}
+            server.extraRoutes = routes
+            assertEquals(2, puts)
+            assertTrue(server.uploadsHeld.containsAll(whole))
+            val (before, held) = server.requests.size to server.uploadsHeld.toSet()
+            assertEquals(ListenableWorker.Result.success(), runBlocking { job().doWork() })
+            assertEquals("nothing is asked for a locked drive", emptyList<String>(), server.requests.drop(before))
+            assertEquals(held to 1, server.uploadsHeld.toSet() to jobs().size)
+
+            assertTrue(AppLock.unlock(app, lock, key))
+            assertEquals("one at once, beside the hourly", 2, jobs().size)
+            assertEquals(ListenableWorker.Result.success(), runBlocking { job().doWork() })
+            assertEquals(setOf("one.jpg", "two.jpg"), there())
+            assertEquals("the whole one was sent once", 3, puts)
+        } finally { AppLock.forget(); AppLock.goOn = goOn }
     }
 
     /* Backup is turned on again while a clean-up of what was left still opens the drive. Fails if it lets go of the new run's photos. */

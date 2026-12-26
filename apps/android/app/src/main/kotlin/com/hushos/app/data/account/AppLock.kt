@@ -178,7 +178,10 @@ object AppLock {
             }.also { look(context) }
         }
         // What waited for this goes on.
-        if (opened) goOn { runCatching { TransferQueue.goOn(context) } }
+        if (opened) goOn {
+            runCatching { TransferQueue.goOn(context) }
+            runCatching { com.hushos.app.data.photos.PhotoBackup.goOn(context) }
+        }
         return opened
     }
 

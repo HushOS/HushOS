@@ -25,6 +25,7 @@ import com.hushos.app.data.families.FamilyUploads
 import com.hushos.app.data.jobVault
 import com.hushos.app.data.transfers.JobStopped
 import com.hushos.app.data.transfers.rethrowIfCancelled
+import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.dropBackup
 import com.hushos.app.data.vault.familyOf
@@ -128,12 +129,21 @@ object PhotoBackup {
             .setConstraints(conditions).addTag(TAG).addTag(sessionTag(key)).setInputData(workDataOf(SESSION to key)).build())
     }
 
+    /*
+     * The app lock opened: what waited goes on now, and not at the next hour. In place of a job there is, for one that heard of
+     * the lock may still be on its way out.
+     */
+    fun goOn(context: Context) {
+        follow(context)
+        once(context, asked = false, ExistingWorkPolicy.REPLACE)
+    }
+
     /* Now. `asked`: by the person, so a low battery doesn't hold it up, and it takes the place of one that wasn't. */
-    fun once(context: Context, asked: Boolean) {
+    fun once(context: Context, asked: Boolean, policy: ExistingWorkPolicy = if (asked) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP) {
         val session = Shared.session(context) ?: return
         // Not to be read just now: the job looks again.
         val network = try { network(Shared.photoBackup(context, session.userId)?.takeIf { it.folders.isNotEmpty() } ?: return) } catch (_: ChoiceUnread) { NetworkType.UNMETERED }
-        enqueue(context, session, asked, if (asked) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP, network)
+        enqueue(context, session, asked, policy, network)
     }
 
     /* A session that is over: its hourly look would come for ever, and do nothing. */
@@ -165,7 +175,10 @@ object PhotoBackup {
                 // Turned off meanwhile, when there may have been nothing yet to let go of.
                 if (runCatching(::off).getOrDefault(false)) follow(context)
             }
-        } catch (_: ChoiceUnread) { Outcome.RETRY }
+        } catch (_: ChoiceUnread) { Outcome.RETRY } catch (_: SessionEnded) {
+            // The app is locked (`AppLocked`), or the session over. What waits stays, and the unlock begins again (`goOn`).
+            Outcome.DONE
+        }
     }
 
     private fun pass(
