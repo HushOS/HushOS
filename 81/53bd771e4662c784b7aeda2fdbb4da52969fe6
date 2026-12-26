@@ -1,0 +1,19 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/BackupRunTests.swift
+  s_30d435c558d0ca::t_c176a94a8ae06c 1167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8153bd771e4662c784b7aeda2fdbb4da52969fe6",
+  "prompts": {},
+  "sessions": {
+    "s_30d435c558d0ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b103-806e-7751-9e01-23a88f1457a0",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
