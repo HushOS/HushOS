@@ -397,8 +397,8 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         if (made.id == target.id) return
         target = made; held = null; clean = false; cleanMode = ImageClean.Mode.COPY; chosen = null
     }
-    /* Another place's sheet: the option starts off there. */
-    fun moveTo(folder: Opened) { target = folder; held = null; clean = false; cleanMode = ImageClean.Mode.COPY }
+    /* Another place's sheet: the option starts off there. Not under a share or link on its way, whose Review comes back to this one. */
+    fun moveTo(folder: Opened) { if (busy) return; target = folder; held = null; clean = false; cleanMode = ImageClean.Mode.COPY }
     /* `checked` given `asRole` on what onTarget says; what the sheet says of one made whose note in the settings failed. */
     suspend fun shareTo(current: Opened, cleaned: ImageClean.Cleaned?, checked: com.hushos.app.data.vault.CheckedGrantee, asRole: String, who: String): String? = try {
         if (cleaned == null) model.share(current, checked, asRole).getOrThrow()
@@ -638,7 +638,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
                     PersonRow(name, "From “$folderName”", seed, trailing = if (edit) "Can edit" else "Can view") { inherited = Triple(name, seed, folder) }
                 }
                 if (who.links > 0) Row(
-                    Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable { moveTo(folder) }.padding(horizontal = AlpineSpace.S4),
+                    Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(enabled = !busy) { moveTo(folder) }.padding(horizontal = AlpineSpace.S4),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.size(40.dp).background(alpine.tint, CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Link, null, tint = alpine.primary) }
@@ -713,7 +713,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
                     Text(name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = AlpineSpace.S4))
                 }
                 Text("$name gets in through “${folder.name}”. Change it there.", style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
-                androidx.compose.material3.FilledTonalButton(onClick = { inherited = null; moveTo(folder) }, modifier = Modifier.fillMaxWidth()) { Text("Open “${folder.name}”") }
+                androidx.compose.material3.FilledTonalButton(enabled = !busy, onClick = { inherited = null; moveTo(folder) }, modifier = Modifier.fillMaxWidth()) { Text("Open “${folder.name}”") }
             }
         }
     }

@@ -629,8 +629,9 @@ struct ShareItemSheet: View {
         }
     }
 
-    /* The same sheet, for the folder whose link or people reach this item. */
+    /* The same sheet, for the folder whose link or people reach this item. Not under a share or link on its way, whose Review comes back to this one. */
     private func retarget(to folder: Opened) {
+        guard !busy else { return }
         item = folder
         shares = []
         links = []
@@ -842,7 +843,7 @@ struct ShareItemSheet: View {
         error = ""
         let source = item
         let replaced = choice == .off ? held : nil
-        workCleans = choice != .off
+        workCleans = choice != .off || replaced != nil
         work = Task {
             do {
                 var made: (link: LinkView, url: URL)?
