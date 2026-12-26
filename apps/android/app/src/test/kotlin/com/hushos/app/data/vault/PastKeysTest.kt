@@ -477,31 +477,40 @@ class PastKeysTest {
     }
 
     /*
-     * The same while the version itself is on screen: Try again asks for the key that ended with its list, and the version is confirmed
-     * by it. Fails if only who ends the keys is asked again. Another record under its id is never what is on screen.
+     * What a version on screen may show is said of the row it was read under and of the row this phone has now: once that one has a
+     * later key, "Checking" while the versions are read again and "Couldn't check" where they can't be, in the list and over the
+     * viewer. Fails if a later key is taken no notice of, if an older answer takes a newer one's place, or if another record that
+     * goes by its id is taken for the one that is on screen.
      */
     @Test
-    fun aVersionOnScreenIsCheckedAgainAfterAKeyChange() {
+    fun aVersionOnScreenSaysNothingOnceALaterKeyIsKnown() {
         server.newVersion(f, second)
         val ended = server.keyOf(f)
         vault = phone()
         val held = vault.file()
-        val old = vault.versions(held).single { !it.current }
-        fun counts(shown: Pair<Opened, VersionListView>) = vault.confirms(shown.second, shown.first, vault.trust())
+        val before = vault.shownVersions(held)
+        val old = before.versions.single { !it.current }
+        val read = VersionsOnScreen(server.workspace, f).asked(1).answered(1, before)
+        fun VersionsOnScreen.says(live: Opened): VersionMark? {
+            val marks = shown!!.versions.filterNot { vault.confirms(it, shown!!.item, vault.trust()) }.associate { it.id to unchecked }
+            return VersionMarks(this, live, false, shown!!.versions, marks).of(old, first = VersionMark.Checking)
+        }
+        assertNull(read.says(held))
         changeKeys()
-        assertFalse(counts(vault.latest(held) to old))
-        val now = vault.toCheck(held, old)
-        assertTrue(counts(now) && now.second.record == old.record)
-        // What was found of it as it was says nothing of it as it is.
-        val marks = VersionMarks(listOf(old), mapOf(old.id to VersionMark.Own(com.hushos.app.data.trust.Unverified.unchecked(null))))
-        assertEquals(listOf(true, false), listOf(old, now.second).map { marks.of(it) is VersionMark.Own })
-        assertEquals(VersionMark.Checking to null, marks.of(now.second) to VersionMarks().of(old))
-        assertNull(VersionMarks(listOf(old)).of(old.copy(shownOver = null)))
+        // This one let go of its row with the change.
+        vault = phone()
+        val live = vault.file()
+        assertEquals(listOf(unchecked, VersionMark.Checking, unchecked), listOf(read, read.asked(2), read.asked(2).answered(2, null)).map { it.says(live) })
+        // The server's word of any version is enough, though this phone's row hasn't moved yet.
+        val told = ShownVersions(held, listOf(old) + vault.versions(live).filter { it.current }, before.sizes)
+        assertEquals(VersionsOnScreen.Standing.UNCHECKED, read.asked(2).answered(2, told).standing(old, held))
+        val again = read.asked(2).asked(3).answered(3, vault.shownVersions(live))
+        assertEquals(listOf(null, null), listOf(again, again.answered(2, before)).map { it.says(live) })
         sealedOnceMore(ended)
-        assertEquals(old, vault.toCheck(held, old).second)
-        server.node(f).versions.removeAt(1)
-        assertThrows(NotFound::class.java) { vault.toCheck(held, old) }
+        assertEquals(unchecked, again.answered(2, null).asked(4).answered(4, vault.shownVersions(live)).says(live))
     }
+
+    private val unchecked = VersionMark.Own(com.hushos.app.data.trust.Unverified.unchecked(server.me.id))
 
     /*
      * Who ends the keys of a file's drive isn't known: a version under a key that ended couldn't be checked, and the current one is as

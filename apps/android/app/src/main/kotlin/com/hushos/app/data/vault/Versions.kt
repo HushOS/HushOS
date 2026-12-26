@@ -101,6 +101,40 @@ class ShownVersions(val item: Opened, val versions: List<VersionListView>, val s
     val missing: String get() = if (whole) VersionWords.GONE else VersionWords.NOT_YOURS
 }
 
+/*
+ * A file's versions while a list or a viewer shows them: what was read last, and whether an answer is still out. What one may show
+ * is decided here alone, by the row they were read under and the file's row as this phone has it now. An answer read under one key
+ * says nothing once a later one is known of, by that row or by the server's word of any version. `ask` counts what was asked for
+ * (each number once): an older answer never takes a newer one's place.
+ */
+data class VersionsOnScreen(val workspaceId: String, val id: String, val shown: ShownVersions? = null, private val given: Int = 0, private val out: Set<Int> = emptySet()) {
+    enum class Standing { COUNTS, CHECKING, UNCHECKED }
+
+    val waiting: Boolean get() = out.isNotEmpty()
+
+    fun of(item: Opened): Boolean = item.id == id && item.node.workspaceId == workspaceId
+
+    fun asked(ask: Int): VersionsOnScreen = copy(out = out + ask)
+
+    /* Null: there was no answer, or nothing new in it. */
+    fun answered(ask: Int, now: ShownVersions?): VersionsOnScreen = when {
+        ask !in out -> this
+        now == null || ask < given -> copy(out = out - ask)
+        else -> copy(shown = now, given = ask, out = out - ask)
+    }
+
+    /* What `version` is as it was read last; null where another record goes by its id by now, or none. */
+    fun listed(version: VersionListView): VersionListView? = shown?.versions?.firstOrNull { it.id == version.id && it.record == version.record }
+
+    /* `live`: the file's row as this phone has it now; null where it holds none. */
+    fun standing(version: VersionListView, live: Opened?): Standing {
+        val known = shown?.takeUnless { read ->
+            read.behind || read.versions.any { it.unsure } || live != null && live.node.keyEpoch > read.item.node.keyEpoch
+        }
+        return if (known != null && listed(version) != null) Standing.COUNTS else if (waiting) Standing.CHECKING else Standing.UNCHECKED
+    }
+}
+
 /* The row as this phone holds it now: its key is the one that opens what is read of it. */
 fun Vault.latest(item: Opened): Opened = nodes.row(item.node.workspaceId, item.id) ?: item
 
@@ -131,18 +165,6 @@ fun Vault.renewed(item: Opened, version: VersionListView): ShownVersions? {
 private fun Vault.opened(item: Opened, listed: FileVersions) = ShownVersions(item, listed.versions, listed.versions.mapNotNull { version ->
     runCatching { version.id to openVersion(item, version).content.plaintextSize.toLong() }.getOrNull()
 }.toMap(), listed.whole)
-
-/*
- * The very version `version`, to be checked again: beside its file as that is now, with the key it is under and who ends its drive's
- * keys asked for again. Where another record goes by its id by now, or there is no answer, it stays as it was; one that isn't listed any more
- * is said to be `missing`.
- */
-fun Vault.toCheck(item: Opened, version: VersionListView): Pair<Opened, VersionListView> {
-    val again = orNull { lookedAgain(item) }
-    val found = again?.second?.versions?.let { all -> all.firstOrNull { it.id == version.id } ?: throw missing(again.second) }
-    val now = found?.takeIf { it.record == version.record }?.let { again!!.first to it } ?: (item to version)
-    return now.first to toCheck(ShownVersions(now.first, listOf(now.second), emptyMap())).versions.single()
-}
 
 private fun Vault.toCheck(shown: ShownVersions): ShownVersions {
     if (shown.behind) return unsure(shown)

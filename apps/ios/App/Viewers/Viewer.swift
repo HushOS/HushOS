@@ -16,10 +16,12 @@ struct FileViewer: View {
     /* Of `items`, the pictures and videos: the row has no other files. */
     private let beside: [Int]
     var version: VersionListView? = nil
+    /* The versions on screen it is one of, as they are now. */
+    var versions = VersionsOnScreen()
     var versionNote: String? = nil
     var onRestore: (() -> Void)? = nil
-    /* The earlier version was read under other keys than the list it came from had: that list as it is now. */
-    var onRenewed: ((ShownVersions) -> Void)? = nil
+    /* The earlier version is asked for, and may be read under other keys than the list it came from had: that list as it is then. */
+    var onAsked: DriveStore.VersionsAsked? = nil
     @State private var current: Opened
     /* Who can open a family item, as Info loads it (nil until loaded, and for anything else). */
     @State private var familyWho: FamilyWhoCanOpen.Answer?
@@ -82,13 +84,14 @@ struct FileViewer: View {
     @State private var width: CGFloat = 1
     @Environment(\.verticalSizeClass) private var heightClass
 
-    init(items: [Opened], start: Opened, version: VersionListView? = nil, versionNote: String? = nil, onRestore: (() -> Void)? = nil, onRenewed: ((ShownVersions) -> Void)? = nil, timeline: PhotoPages? = nil, at: Int = 0) {
+    init(items: [Opened], start: Opened, version: VersionListView? = nil, versions: VersionsOnScreen = VersionsOnScreen(), versionNote: String? = nil, onRestore: (() -> Void)? = nil, onAsked: DriveStore.VersionsAsked? = nil, timeline: PhotoPages? = nil, at: Int = 0) {
         let all = items.isEmpty ? [start] : items
         self.items = all
         beside = timeline == nil && version == nil ? all.indices.filter { [.image, .video].contains(ItemKind.of(all[$0])) } : []
         self.version = version
+        self.versions = versions
         self.versionNote = versionNote
-        self.onRenewed = onRenewed
+        self.onAsked = onAsked
         self.onRestore = onRestore
         _current = State(initialValue: start)
         _timeline = State(initialValue: timeline)
@@ -188,7 +191,7 @@ struct FileViewer: View {
     private var page: some View {
         VStack(spacing: 0) {
             // Nothing of the file that is open is said of one slid past; what it says keeps its height, or the picture would jump.
-            FileVerdict(item: current, version: version, namedBelow: received?.share.granter.id)
+            FileVerdict(item: current, version: version, versions: versions, namedBelow: received?.share.granter.id)
                 .opacity(passing == nil ? 1 : 0).accessibilityHidden(passing != nil)
                 .modifier(WithVideo(shown: barsShown, tapped: { playing?.change { $0.tapped() } }))
             ZStack {
@@ -264,7 +267,7 @@ struct FileViewer: View {
             // Paged past before it came down: the next page's task is the one that counts. A newer version the vault learned
             // comes down instead, and the viewer shows that row.
             do {
-                let copy = try await store.fetch(current, version: version, renewed: onRenewed, adopted: { current = $0 })
+                let copy = try await store.fetch(current, version: version, renewed: onAsked, adopted: { current = $0 })
                 // What the app draws itself, decided before the copy is shown: an animated image stays with QuickLook.
                 var kind = ViewerDrawing.kind(name: current.name, mime: current.metadata.mime)
                 if kind == .image, await Task.detached(operation: { ViewerDrawing.animated(at: copy) }).value { kind = nil }

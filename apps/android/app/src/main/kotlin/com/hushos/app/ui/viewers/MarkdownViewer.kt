@@ -85,7 +85,7 @@ import kotlinx.coroutines.withContext
  * it came from, so a family's clear-out (FamiliesModel.clear) closes it with the rest of what the family showed.
  */
 data class Reading(val uri: Uri, val file: Leaving, val workspace: String? = null, val older: Boolean = false,
-    /* An earlier version: its file, and which. What it carries is shown over it. */
+    /* An earlier version: its file and its record, as this copy was made. What it carries is the versions' on screen to say (DriveState.versions). */
     val marked: Pair<Opened, VersionListView>? = null) {
     val name: String get() = file.name
     val mime: String? get() = file.mime

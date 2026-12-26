@@ -66,6 +66,48 @@ public struct ShownVersions: Sendable {
     public var missing: String { whole ? VersionWords.gone : VersionWords.notYours }
 }
 
+/*
+ * A file's versions while a list or a viewer shows them: what was read last, and whether an answer is still out. What one may show
+ * is decided here alone, by the row they were read under and the file's row as this phone has it now. An answer read under one key
+ * says nothing once a later one is known of, by that row or by the server's word of any version. What is asked for is counted as it
+ * begins: an older answer never takes a newer one's place.
+ */
+public struct VersionsOnScreen: Sendable {
+    public enum Standing: Sendable { case counts, checking, unchecked }
+
+    public private(set) var shown: ShownVersions?
+    private var count = 0
+    private var given = 0
+    private var out: Set<Int> = []
+
+    public init() {}
+
+    public mutating func asked() -> Int {
+        count += 1
+        out.insert(count)
+        return count
+    }
+
+    /* `now` is nil where there was no answer, or nothing new in it. False where a newer one was answered before it. */
+    @discardableResult public mutating func answered(_ ask: Int, _ now: ShownVersions?) -> Bool {
+        guard out.remove(ask) != nil, ask > given else { return false }
+        if let now { (shown, given) = (now, ask) }
+        return true
+    }
+
+    /* What `version` is as it was read last; nil where another record goes by its id by now, or none. */
+    public func listed(_ version: VersionListView) -> VersionListView? {
+        shown?.versions.first { $0.id == version.id && $0.copyName == version.copyName && $0.signature == version.signature }
+    }
+
+    /* `live`: the file's row as this phone has it now; nil where it holds none. */
+    public func standing(of version: VersionListView, live: Opened?) -> Standing {
+        if let shown, listed(version) != nil, !shown.behind, !shown.versions.contains(where: { $0.unsure == true }),
+           (live?.node.keyEpoch ?? 0) <= shown.item.node.keyEpoch { return .counts }
+        return out.isEmpty ? .unchecked : .checking
+    }
+}
+
 extension TrustedKeys {
     var all: [Data] { [current] + retired }
 }

@@ -56,22 +56,37 @@ sealed interface VersionMark {
     data object Checking : VersionMark
 }
 
-/* What the versions on screen were found to carry, each only as the record it was then. */
-class VersionMarks(judged: List<com.hushos.app.data.drive.VersionListView> = emptyList(), private val marks: Map<String, VersionMark> = emptyMap()) {
+/*
+ * What the versions of a file carry, in the list and over the viewer alike: whether any may say anything is `place`'s to decide, and
+ * then what each was found to carry, only as the record it was then.
+ */
+class VersionMarks(private val place: com.hushos.app.data.vault.VersionsOnScreen?, private val live: Opened?, private val family: Boolean,
+    judged: List<com.hushos.app.data.drive.VersionListView> = emptyList(), private val marks: Map<String, VersionMark> = emptyMap()) {
     private val judged = judged.associateBy { it.id }
 
     /* `version`'s; `first`: what one carries that was never judged. */
-    fun of(version: com.hushos.app.data.drive.VersionListView, first: VersionMark? = null): VersionMark? {
-        val then = judged[version.id] ?: return first
-        return if (then.judgedOn == version.judgedOn) marks[version.id] else VersionMark.Checking
-    }
+    fun of(version: com.hushos.app.data.drive.VersionListView, first: VersionMark? = null): VersionMark? =
+        when (place?.standing(version, live) ?: com.hushos.app.data.vault.VersionsOnScreen.Standing.UNCHECKED) {
+            com.hushos.app.data.vault.VersionsOnScreen.Standing.UNCHECKED -> unchecked(version)
+            com.hushos.app.data.vault.VersionsOnScreen.Standing.CHECKING -> VersionMark.Checking
+            com.hushos.app.data.vault.VersionsOnScreen.Standing.COUNTS -> judged[version.id].let { then ->
+                if (then == null) first else if (then.judgedOn == place?.listed(version)?.judgedOn) marks[version.id] else VersionMark.Checking
+            }
+        }
+
+    private fun unchecked(version: com.hushos.app.data.drive.VersionListView): VersionMark =
+        (if (family) com.hushos.app.data.families.FamilyVerdict.unchecked.mark?.let { VersionMark.Family(it) } else null) ?: VersionMark.Own(Unverified.unchecked(version.signerId))
 }
 
-/* What `versions` of `item` carry, judged again whenever whom this person or their family trusts moves; the last ones stay until then. */
+/* What the versions of `item` last read carry, judged again whenever whom this person or their family trusts moves; the last ones stay until then. */
 @Composable
-fun versionMarks(model: DriveViewModel, state: DriveState, item: Opened, versions: List<com.hushos.app.data.drive.VersionListView>): VersionMarks {
-    val marks by androidx.compose.runtime.produceState(VersionMarks(), item, versions, state.trust, model.families.trustMoves) { value = VersionMarks(versions, model.versionMarks(item, versions)) }
-    return marks
+fun versionMarks(model: DriveViewModel, state: DriveState, item: Opened): VersionMarks {
+    val place = state.versions?.takeIf { it.of(item) }
+    val shown = place?.shown
+    val judged by androidx.compose.runtime.produceState(emptyList<com.hushos.app.data.drive.VersionListView>() to emptyMap<String, VersionMark>(), shown, state.trust, model.families.trustMoves) {
+        if (shown != null) value = shown.versions to model.versionMarks(shown.item, shown.versions)
+    }
+    return VersionMarks(place, model.itemIn(item.node.workspaceId, item.id), model.families.isFamilyItem(item), judged.first, judged.second)
 }
 
 /* `again`: its Try again was pressed. `checking`: the check of its writer is about to be shown. */

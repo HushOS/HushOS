@@ -1772,6 +1772,22 @@ final class DriveStore {
         isFamily(item) && familyVersions.verdict(of: item.ref, node: item.node, version: version) == nil
     }
 
+    /*
+     * What the versions list and the viewer say of who wrote `version`, or that it is being checked: from what was read last and the
+     * file's row as it is now (`VersionsOnScreen`). `unjudged`: whether one its family said nothing of yet is said to be checked.
+     */
+    func said(of version: VersionListView, in place: VersionsOnScreen, unjudged: Bool = true) -> (provenance: Provenance?, checking: Bool) {
+        let live = place.shown.flatMap { known($0.item.id, in: $0.item.node.workspaceId) }
+        switch place.standing(of: version, live: live) {
+        case .unchecked: return (.unchecked, false)
+        case .checking: return (nil, true)
+        case .counts:
+            guard let item = place.shown?.item, let listed = place.listed(version) else { return (.unchecked, false) }
+            let said = provenance(of: listed, in: item)
+            return (said, said == nil && (familyVersions.isRechecking(item.ref, listed.id) || unjudged && isUnjudged(listed, of: item)))
+        }
+    }
+
     func savedCopy(of version: VersionListView, in item: Opened) -> SavedCopy? {
         trust.savedCopy(of: version, in: item.node, family: isFamily(item))
     }
@@ -3947,15 +3963,21 @@ final class DriveStore {
         return directory.appendingPathComponent(row.name)
     }
 
+    /* Told as a version is about to be asked for, and then of its file's versions where they were read again. */
+    typealias VersionsAsked = () -> (ShownVersions?) -> Void
+
     /* What `fetch` reads: the file as it is now, or an earlier version, which may be under another key by now and is read as it is then, with the file. */
-    private func readable(_ asked: Opened, _ picked: VersionListView?, _ gate: FamilyCopyGate, _ renewed: ((ShownVersions) -> Void)?) async throws -> (Opened, VersionListView?) {
+    private func readable(_ asked: Opened, _ picked: VersionListView?, _ gate: FamilyCopyGate, _ renewed: VersionsAsked?) async throws -> (Opened, VersionListView?) {
         guard let picked else { return (await newest(asked), nil) }
+        let answered = renewed?()
+        var listed: ShownVersions?
+        defer { answered?(listed) }
         do {
             // A session that began meanwhile may not hold the file yet.
             try await vault.holdForCopy(asked)
             guard let now = try await vault.renewed(asked, picked) else { return (asked, picked) }
             try gate.check()
-            renewed?(now)
+            listed = now
             return (now.item, now.versions.first { $0.id == picked.id })
         } catch {
             heard(error)
@@ -3969,7 +3991,7 @@ final class DriveStore {
      * instead, once, and `adopted` hears of the row it is of, so the viewer shows the newer content
      * rather than a refusal on every Try again.
      */
-    func fetch(_ asked: Opened, version picked: VersionListView? = nil, renewed: ((ShownVersions) -> Void)? = nil, adopted: ((Opened) -> Void)? = nil) async throws -> URL {
+    func fetch(_ asked: Opened, version picked: VersionListView? = nil, renewed: VersionsAsked? = nil, adopted: ((Opened) -> Void)? = nil) async throws -> URL {
         // A family file's copy is kept to the family as it stands now: a wipe while it comes down leaves nothing.
         let gate = copyGate(asked)
         let (item, version) = try await readable(asked, picked, gate, renewed)

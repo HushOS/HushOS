@@ -2096,7 +2096,7 @@ class DriveViewModelTest {
     }
 
     /*
-     * A file renamed elsewhere while an earlier version of it is open: Try again checks the new row, and the copy goes to another app
+     * A file renamed elsewhere while an earlier version of it is open: Try again checks it beside the new row, and the copy goes to another app
      * under the name it has. Once the version is deleted, Try again closes it and says so. Fails if the name moves without the copy.
      */
     @Test
@@ -2118,8 +2118,10 @@ class DriveViewModelTest {
             other.listChildren(server.root); other.listChildren(trips)
             other.rename(file, "Other.txt")
         }
+        model.refresh(trips)
+        eventually("the new name is here") { model.itemIn(server.workspace, file)?.name == "Other.txt" }
         model.checkReading()
-        eventually("the new row is checked") { model.state.value.reading?.marked?.first?.name == "Other.txt" }
+        eventually("the new row is checked") { model.state.value.versions?.shown?.item?.name == "Other.txt" }
         assertEquals("Notes.md", model.state.value.reading?.file?.name)
         server.node(file).versions.removeAt(1)
         model.checkReading()

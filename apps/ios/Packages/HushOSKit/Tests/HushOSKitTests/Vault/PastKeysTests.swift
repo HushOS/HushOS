@@ -355,6 +355,45 @@ extension OnFakeDrive {
         #expect(try await late.vault.shownVersions(of: late.file.ref).versions.map { $0.confirmed != nil } == [true, false])
     }
 
+    /*
+     * What a version on screen may show is said of the row it was read under and of the row this phone has now: once that one has a
+     * later key, it is being checked while the versions are read again, and couldn't be where they can't be, in the list and in the
+     * viewer. Fails if a later key is taken no notice of, if an older answer takes a newer one's place, or if another record that goes
+     * by its id is taken for the one that is on screen.
+     */
+    @Test func aVersionOnScreenSaysNothingOnceALaterKeyIsKnown() async throws {
+        let sealed = current
+        try server.locked { try server.savedElsewhere(server.g) }
+        let (vault, held) = try await phone()
+        let before = try await vault.shownVersions(of: held.ref)
+        let old = try #require(before.versions.first { $0.id == sealed.id })
+        var read = VersionsOnScreen()
+        read.answered(read.asked(), before)
+        #expect(read.standing(of: old, live: held) == .counts)
+        try await changeKeys()
+        let other = try await phone()
+        let (live, fresh) = (other.file, try await other.vault.shownVersions(of: held.ref))
+        #expect(read.standing(of: old, live: live) == .unchecked)
+        var failed = read
+        let ask = failed.asked()
+        #expect(failed.standing(of: old, live: live) == .checking)
+        failed.answered(ask, nil)
+        #expect(failed.standing(of: old, live: live) == .unchecked)
+        // The server's word of any version is enough, though this phone's row hasn't moved yet.
+        var told = read
+        told.answered(told.asked(), ShownVersions(item: held, versions: [old] + fresh.versions.filter(\.current), sizes: before.sizes, whole: true))
+        #expect(told.standing(of: old, live: held) == .unchecked)
+        var again = read
+        let (older, newer) = (again.asked(), again.asked())
+        again.answered(newer, fresh)
+        #expect(again.standing(of: old, live: live) == .counts)
+        again.answered(older, before)
+        #expect(again.standing(of: old, live: live) == .counts)
+        try sealedOnceMore(sealed)
+        again.answered(again.asked(), try await other.vault.shownVersions(of: held.ref))
+        #expect(again.standing(of: old, live: live) == .unchecked)
+    }
+
     /* This phone changed the keys itself, and let go of the row, while a list was on screen. Fails if the version is tried only as that list had it. */
     @Test func aVersionOpensAfterThisPhonesOwnKeyChange() async throws {
         let old = current.id

@@ -247,7 +247,7 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
         }, updateOwed = model.updateOwed) {
             // As the image viewer says it of the file on screen, under the bar. The way to check its writer is the app's to show, beneath this.
             reading.marked?.let { (item, version) ->
-                val mark = com.hushos.app.ui.sharing.versionMarks(model, state, item, listOf(version))
+                val mark = com.hushos.app.ui.sharing.versionMarks(model, state, item)
                     .of(version, first = com.hushos.app.ui.sharing.VersionMark.Checking.takeIf { model.families.isFamilyItem(item) }) ?: return@let
                 Box(Modifier.padding(horizontal = AlpineSpace.S4).padding(bottom = AlpineSpace.S2)) {
                     com.hushos.app.ui.sharing.VersionMarkLabel(model, item, mark, again = model::checkReading, checking = model::closeReading)

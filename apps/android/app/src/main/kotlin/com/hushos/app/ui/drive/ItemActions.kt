@@ -685,14 +685,13 @@ fun SendCopy(model: DriveViewModel, state: DriveState, items: List<Opened>, dism
  * An earlier version can be previewed, restored, sent, or deleted (which asks).
  */
 @Composable
-fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismiss: () -> Unit) {
+fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, close: () -> Unit) {
     val alpine = Alpine.colors
-    var versions by remember { mutableStateOf<List<VersionListView>?>(null) }
-    // The row they were opened under.
-    var row by remember { mutableStateOf(item) }
+    val dismiss = { model.closeVersions(); close() }
+    val place = state.versions?.takeIf { it.of(item) }
+    val sizes = place?.shown?.sizes.orEmpty()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var sizes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var menu by retain { mutableStateOf<VersionListView?>(null) }
     var deleting by retain { mutableStateOf<VersionListView?>(null) }
     var restoring by remember { mutableStateOf<String?>(null) }
@@ -704,12 +703,11 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
     // Again when the file is replaced or its keys are changed elsewhere, and when whom this person trusts couldn't be had and now can.
     // The old list stays until the new one is read: a file always has a version. Sizes are sealed in each version, opened for its own.
     LaunchedEffect(item.id, current.node.currentVersion?.id, current.node.keyEpoch, state.trust is com.hushos.app.data.trust.TrustState.Failed, reload) {
-        val read = model.versions(current)
-        if (read != null) { versions = read.versions; sizes = read.sizes; row = read.item } else if (versions == null) versions = emptyList()
+        model.versions(current)
     }
     // Apart from the list, which may not be had again: what it carries never outlasts what that rests on.
-    val marks = com.hushos.app.ui.sharing.versionMarks(model, state, row, versions.orEmpty())
-    val markOf: (VersionListView) -> (@Composable () -> Unit)? = { v -> marks.of(v)?.let { mark -> { com.hushos.app.ui.sharing.VersionMarkLabel(model, row, mark, again = { reload++ }) } } }
+    val marks = com.hushos.app.ui.sharing.versionMarks(model, state, item)
+    val markOf: (VersionListView) -> (@Composable () -> Unit)? = { v -> marks.of(v)?.let { mark -> { com.hushos.app.ui.sharing.VersionMarkLabel(model, place?.shown?.item ?: item, mark, again = { reload++ }) } } }
     val when_ = { v: VersionListView -> runCatching { whenText(Instant.parse(v.createdAt).toEpochMilli()) }.getOrNull() ?: v.createdAt }
     Sheet(onDismissRequest = dismiss, full = true) {
         Column(Modifier.fillMaxWidth().heightIn(min = 400.dp).verticalScroll(rememberScrollState()).padding(bottom = AlpineSpace.S6)) {
@@ -720,7 +718,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
                     Text(item.name, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            val list = versions
+            val list = place?.shown?.versions ?: if (place?.waiting == false) emptyList() else null
             if (list == null) { Box(Modifier.fillMaxWidth().padding(AlpineSpace.S8), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return@Column }
             Subheader("Current version")
             list.filter { it.current }.forEach { v -> VersionRow(item, when_(v), sizes[v.id]?.let { formatBytes(it) }, mark = markOf(v)) }
@@ -742,7 +740,7 @@ fun VersionsSheet(model: DriveViewModel, state: DriveState, item: Opened, dismis
                         DropdownMenu(expanded = menu?.id == v.id, onDismissRequest = { menu = null }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
                             DropdownMenuItem(text = { Text("Preview") }, leadingIcon = { Icon(Icons.Outlined.Visibility, null) }, onClick = {
                                 menu = null
-                                scope.launch { model.open(context, current, v) { reload++ } }
+                                scope.launch { model.open(context, current, v) }
                             })
                             if (changes) DropdownMenuItem(text = { Text("Restore") }, leadingIcon = { Icon(Icons.Outlined.Restore, null) }, onClick = {
                                 menu = null; restoring = v.id
