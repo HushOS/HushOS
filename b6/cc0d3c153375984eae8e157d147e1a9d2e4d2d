@@ -1,0 +1,33 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Shared.kt
+  s_4677cab5ae2f49::t_78c6dc531404e1 265
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/BackupRun.kt
+  s_4677cab5ae2f49::t_d0a6ab16fefa36 222-225,251,284-285,287
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/BackupSeen.kt
+  s_4677cab5ae2f49::t_847f8a84f6fcb6 68,70,81-86,127-128
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoBackup.kt
+  s_4677cab5ae2f49::t_bbbd9177f803d8 24,191,253-255,259,261,274,306
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/PhotoList.kt
+  s_4677cab5ae2f49::t_52443c5ea46c6a 269-272,279
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/BackupRunTest.kt
+  s_4677cab5ae2f49::t_27ec782b8aa582 350-351,359-360,372-373,375
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/BackupSeenTest.kt
+  s_4677cab5ae2f49::t_0a1752a6c00ad1 43,45,68-80
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoBackupTest.kt
+  s_4677cab5ae2f49::t_419ae8a1573a74 473-495
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b6cc0d3c153375984eae8e157d147e1a9d2e4d2d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
