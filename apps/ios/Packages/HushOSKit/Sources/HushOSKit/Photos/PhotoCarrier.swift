@@ -103,16 +103,37 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
 
     /*
      * With the lock held: what is there on the disk, the rows of an earlier process taken in. Not once and for all, for before the
-     * phone's first unlock nothing there can be read. Answers those without a row: sealed, and the app was stopped before it gave them.
+     * phone's first unlock nothing there can be read. Answers those without a row: `ungiven`, sealed, and the app was stopped
+     * before it gave them; `unread`, given, and it can't be read just now what: nobody may call these lost. Nil where not even
+     * that can be told.
      */
-    private func read() -> [String] {
-        ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []).filter { id in
-            if rows[id] == nil {
-                rows[id] = try? JSONDecoder().decode(Row.self, from: Data(contentsOf: Self.list(directory(for: id))))
-                // It couldn't be read as the person said it.
-                if let may = mayUseMobileData, let row = rows[id], row.mobileData != may { allow(id, may) }
-            }
-            return rows[id] == nil
+    private func read() -> (ungiven: [String], unread: [String])? {
+        let all: [String]
+        do { all = try FileManager.default.contentsOfDirectory(atPath: root.path) } catch CocoaError.fileReadNoSuchFile { all = [] } catch { return nil }
+        // Left there, it would speak for the person at the next start.
+        if mayUseMobileData == false { say(mobileData: false) }
+        let may = mayUseMobileData ?? FileManager.default.fileExists(atPath: word.path)
+        var ungiven: [String] = [], unread: [String] = []
+        for id in all where id != word.lastPathComponent && rows[id] == nil {
+            do {
+                let row = try JSONDecoder().decode(Row.self, from: Data(contentsOf: Self.list(directory(for: id))))
+                rows[id] = row
+                // It couldn't be read, or written, as the person said it.
+                if row.mobileData != may, mayUseMobileData != nil || !may { allow(id, may) }
+            } catch CocoaError.fileReadNoSuchFile { ungiven.append(id) } catch is DecodingError { ungiven.append(id) } catch { unread.append(id) }
+        }
+        return (ungiven, unread)
+    }
+
+    /*
+     * The person's word on mobile data, apart from the uploads: it is there while they allow it. So a start that nobody has told
+     * yet, and an upload that couldn't be read as the word changed, go by it all the same.
+     */
+    private var word: URL { root.appendingPathComponent("mobile-data") }
+    private func say(mobileData: Bool) {
+        if !mobileData { try? FileManager.default.removeItem(at: word) } else {
+            try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try? store(Data(), word)
         }
     }
 
@@ -127,18 +148,22 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
             let row = Row(session: tag, space: space, mobileData: mobileData && mayUseMobileData != false, turn: UUID(), urls: urls)
             try write(row, uploadId)
             rows[uploadId] = row
+            // Or the next start, which nobody has told yet, would take it back.
+            if row.mobileData { say(mobileData: true) }
         }
         await send(uploadId)
     }
 
-    public func carried() async -> [String: BackupCarried] {
-        let ungiven = lock.withLock { read() }
+    public func carried() async -> [String: BackupCarried]? {
+        // What it doesn't know may be another session's: iOS stops with it, and is given again what is this one's.
+        guard let there = lock.withLock({ read() }) else { await stopOthers(); return nil }
         await endOthers()
         let running = await running()
         for id in lock.withLock({ Array(rows.keys) }) { await send(id, running) }
         return lock.withLock {
             var all = rows.mapValues { row -> BackupCarried in row.lost ? .lost : row.missing.isEmpty ? .sent(row.urls.keys.sorted().compactMap { row.etags[$0] }) : .going }
-            for id in ungiven where all[id] == nil { all[id] = .lost }
+            for id in there.ungiven where all[id] == nil { all[id] = .lost }
+            for id in there.unread where all[id] == nil { all[id] = .going }
             return all
         }
     }
@@ -154,14 +179,16 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         lock.withLock { if rows[uploadId] == nil { try? FileManager.default.removeItem(at: directory(for: uploadId)) } }
     }
 
-    /* The person's setting, for everything it has: what may no longer go over mobile data stops at once, and goes on over Wi-Fi. */
+    /* The person's setting, for everything it has, and for the next start: what may no longer go over mobile data stops at once, and goes on over Wi-Fi. */
     public func use(mobileData: Bool) async {
         let changed = lock.withLock {
-            // Also what an earlier process gave and nobody has asked about since, or the next start would go by its old word. Before the new one is set: `read` would go by it, and nothing be sent again.
+            // Also what an earlier process gave and nobody has asked about since: `read` may have taken the word back from it already, and then it goes out again as well.
+            let known = Set(rows.keys)
             _ = read()
+            var changed = Set(rows.keys).subtracting(known)
             mayUseMobileData = mobileData
-            let changed = rows.filter { $0.value.mobileData != mobileData }.map(\.key)
-            for id in changed { allow(id, mobileData) }
+            say(mobileData: mobileData)
+            for (id, row) in rows where row.mobileData != mobileData { changed.insert(id); allow(id, mobileData) }
             return changed
         }
         await stopOthers()
@@ -170,8 +197,8 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
 
     /* With the lock held. */
     private func allow(_ id: String, _ mobileData: Bool) {
-        if !change(id, { ($0.mobileData, $0.turn) = (mobileData, UUID()) }), !mobileData {
-            // The next start would read that it may: it goes from its beginning instead.
+        if !change(id, { ($0.mobileData, $0.turn) = (mobileData, UUID()) }), !mobileData, FileManager.default.fileExists(atPath: word.path) {
+            // The disk takes neither word, and the next start would read that it may: it goes from its beginning instead.
             rows[id]?.lost = true
             try? FileManager.default.removeItem(at: Self.list(directory(for: id)))
         }
@@ -182,9 +209,10 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
         lock.withLock { _ = read() }
         await letGo { _ in true }
         lock.withLock {
-            for id in read() { try? FileManager.default.removeItem(at: directory(for: id)) }
+            if let there = read() { for id in there.ungiven + there.unread { try? FileManager.default.removeItem(at: directory(for: id)) } }
             // That was this account's word.
             mayUseMobileData = nil
+            say(mobileData: false)
         }
         // Also those whose files another account's sign-in took already (`AccountStore.claim`): nobody knows of them any more.
         await cancel { _ in true }
@@ -196,8 +224,11 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
      * (`carried`).
      */
     public func stopOthers() async {
-        let now = signedIn()
-        await cancel { name in lock.withLock { rows[name.upload].map { $0.lost || $0.turn != name.turn || $0.session != now } ?? true } }
+        // Asked for each: another process may sign somebody else in while iOS says what it has.
+        await cancel { name in
+            let now = signedIn()
+            return lock.withLock { rows[name.upload].map { $0.lost || $0.turn != name.turn || $0.session != now } ?? true }
+        }
     }
 
     /* What another session left, whose sign-out this process didn't see. */
@@ -236,9 +267,13 @@ public final class PhotoCarrier: BackupCarrier, @unchecked Sendable {
     }
 
     private func cancel(_ which: (Name) -> Bool) async {
-        for task in await session.allTasks { if let name = Name(task.taskDescription), which(name) { task.cancel() } }
+        let all = await session.allTasks
+        whileListed()
+        for task in all { if let name = Name(task.taskDescription), which(name) { task.cancel() } }
     }
 
+    /* A test's own: what happens while iOS says what it has. */
+    var whileListed: () -> Void = {}
     /* A test's own: this process never knew of any. */
     func forgetRows() { lock.withLock { (rows, given) = ([:], []) } }
 

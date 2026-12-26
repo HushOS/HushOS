@@ -54,6 +54,7 @@ import com.hushos.app.data.trust.TrustUnavailable
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.SessionEnded
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.data.vault.settleUpload
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -1001,7 +1002,7 @@ object TransferQueue {
                            family: Family?, record: SaveRecord, pause: (Long) -> Unit, waiting: () -> Unit, progress: (Float) -> Unit,
                            now: () -> Long = System::currentTimeMillis, onBegun: (String) -> Unit = {}, drive: String? = null,
                            keeping: (() -> Unit) -> Boolean = { write -> write(); true }): Opened {
-        Reservations.settleAll(context) { uploadId, workspaceId -> vault.api.abortUpload(uploadId, workspaceId) }
+        Reservations.settleAll(context, vault::settleUpload)
         if (Reservations.landed(context, job)) throw Reservations.Landed()
         fun keep(write: () -> Unit) { if (!keeping(write)) throw JobStopped() }
         // Once, before any look: a video's can take half a minute. Asked after it: whether the job was stopped, or its account left.
@@ -1745,7 +1746,7 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
         while (true) {
             val earlier = runCatching { TransferQueue.slotKeys(applicationContext, slot).isNotEmpty() }.getOrDefault(true)
-            val settled = runCatching { Reservations.settleAll(applicationContext) { uploadId, workspaceId -> vault.api.abortUpload(uploadId, workspaceId) } }
+            val settled = runCatching { Reservations.settleAll(applicationContext, vault::settleUpload) }
             if (settled.isFailure) return Result.retry()
             // An earlier save of this file whose reservation is still unsettled (its abort unanswered, or still completing
             // after a lost connection, or gone with the family until its expiry) is waited for: no other save of it starts

@@ -1,6 +1,7 @@
 package com.hushos.app.data.photos
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
@@ -8,6 +9,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -16,6 +18,11 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
+import com.hushos.app.data.account.AppLock
+import com.hushos.app.data.drive.ApiError
+import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.StoreUnread
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
@@ -37,6 +44,7 @@ import com.hushos.core.backupHeld
 import java.time.LocalTime
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -52,7 +60,10 @@ import org.json.JSONObject
 data class BackupChoice(val folders: List<Uri>, val mobileData: Boolean, val turns: Map<Uri, String> = emptyMap()) {
     fun record(): JSONObject = JSONObject().put("folders", JSONArray(folders.map(Uri::toString))).put("mobileData", mobileData)
         .put("turns", JSONObject().also { all -> for ((folder, turn) in turns) all.put(folder.toString(), turn) })
-    internal fun after(last: BackupChoice?) = copy(turns = folders.associateWith { last?.turns?.get(it) ?: UUID.randomUUID().toString() })
+    /* As it is kept. A folder inside another one is backed up with it, and would be counted twice. */
+    internal fun after(last: BackupChoice?): BackupChoice = copy(turns = folders.associateWith { last?.turns?.get(it) ?: UUID.randomUUID().toString() })
+    /* The others by the ids their own app gives them: one that lies inside `folder` is read by itself, and not a second time with it. */
+    internal fun besides(folder: Uri): Set<String> = folders.filter { it != folder && it.authority == folder.authority }.mapTo(HashSet(), DocumentsContract::getTreeDocumentId)
     /* Whether each folder of `last` is on the list, and was all the time. */
     internal fun keeps(last: BackupChoice) = last.folders.all { it in folders && turns[it] == last.turns[it] }
 
@@ -63,7 +74,7 @@ data class BackupChoice(val folders: List<Uri>, val mobileData: Boolean, val tur
 }
 
 /* The choice can't be read just now. Nothing is cancelled or let go of by that, and nothing begun: a later look may read it. */
-class ChoiceUnread : Exception()
+class ChoiceUnread : StoreUnread()
 
 /* The phone a photo backup runs on. `choice` is asked for anew each time: mobile data is taken back at once. `asked`: the person pressed Back up now. */
 class ThisPhone(private val context: Context, private val asked: Boolean = false, private val choice: () -> BackupChoice?) : BackupPhone {
@@ -130,12 +141,14 @@ object PhotoBackup {
     }
 
     /*
-     * The app lock opened: what waited goes on now, and not at the next hour. In place of a job there is, for one that heard of
-     * the lock may still be on its way out.
+     * The app lock opened: what waited goes on now, and not at the next hour. After a job that runs, for one that heard of the
+     * lock may still be on its way out; one that waits goes by itself, and may be one the person asked for.
      */
     fun goOn(context: Context) {
         follow(context)
-        once(context, asked = false, ExistingWorkPolicy.REPLACE)
+        val key = FamilyWalkWork.sessionKey(Shared.session(context) ?: return)
+        val there = WorkManager.getInstance(context).getWorkInfosForUniqueWork("$ONCE:$key").get().map { it.state }
+        if (there.none { it == WorkInfo.State.ENQUEUED || it == WorkInfo.State.BLOCKED }) once(context, asked = false, ExistingWorkPolicy.APPEND_OR_REPLACE)
     }
 
     /* Now. `asked`: by the person, so a low battery doesn't hold it up, and it takes the place of one that wasn't. */
@@ -167,44 +180,62 @@ object PhotoBackup {
         vaultFor: (family: Boolean) -> Vault? = { jobVault(context, it) },
         checkStop: () -> Unit = {},
     ): Outcome {
-        val user = Shared.session(context)?.userId ?: return Outcome.DONE
+        val user = try { Shared.sessionForSure(context)?.userId ?: return Outcome.DONE } catch (_: StoreUnread) { return Outcome.RETRY }
         val choice = { Shared.photoBackup(context, user) }
         fun off() = choice()?.folders.isNullOrEmpty()
         return try {
-            if (off()) letGo(vaultFor(true), checkStop, ::off) else try { pass(context, user, choice, phone, vaultFor, checkStop) } finally {
+            if (off()) letGo(vaultFor(true) ?: return nobody(context, user), checkStop, ::off) else try { pass(context, user, choice, phone, vaultFor, checkStop) } finally {
                 // Turned off meanwhile, when there may have been nothing yet to let go of.
                 if (runCatching(::off).getOrDefault(false)) follow(context)
             }
-        } catch (_: ChoiceUnread) { Outcome.RETRY } catch (_: SessionEnded) {
+        } catch (_: StoreUnread) { Outcome.RETRY } catch (_: SQLiteException) { Outcome.RETRY } catch (_: NotAuthenticated) { ended(context) } catch (_: SessionEnded) {
             // The app is locked (`AppLocked`), or the session over. What waits stays, and the unlock begins again (`goOn`).
-            Outcome.DONE
+            ended(context)
         }
     }
+
+    /* There was no vault. Over where `user` left; else it couldn't be opened just now. */
+    private fun nobody(context: Context, user: String) = if (Shared.sessionForSure(context)?.userId.equals(user, ignoreCase = true)) Outcome.RETRY else Outcome.DONE
+
+    /* The drive says that its session is over, which it also says while nobody can tell who is signed in. */
+    private fun ended(context: Context) = try { Shared.sessionForSure(context); Outcome.DONE } catch (_: StoreUnread) { Outcome.RETRY }
 
     private fun pass(
         context: Context, user: String, choice: () -> BackupChoice?, phone: (choice: () -> BackupChoice?) -> BackupPhone,
         vaultFor: (family: Boolean) -> Vault?, checkStop: () -> Unit,
     ): Outcome {
-        fun held() = phone(choice).run { backupHeld(now(), mobileData) } != null
+        // Whether the word on mobile data couldn't be read as the phone was asked: that is nothing to wait for Wi-Fi for.
+        var unread = false
+        val said = { try { choice() } catch (error: ChoiceUnread) { unread = true; throw error } }
+        fun held(): Boolean {
+            unread = false
+            return (phone(said).run { backupHeld(now(), mobileData) } != null).also { if (it && unread) throw ChoiceUnread() }
+        }
         // Before anything is asked of the server: a job's vault brings the whole tree up to date.
         if (held()) return Outcome.DONE
-        val own = vaultFor(false) ?: return Outcome.DONE
+        val own = vaultFor(false) ?: return nobody(context, user)
         val list = PhotoList(context, own.mirror, user)
         // Turned off meanwhile: `run` sees to that.
         val picked = choice() ?: return Outcome.DONE
-        fun library(folder: Uri, its: BackupChoice) = PickedFolder(context.contentResolver, folder, list::keyed, its.turns[folder])
+        fun library(folder: Uri, its: BackupChoice) = PickedFolder(context.contentResolver, folder, list::keyed, its.turns[folder], its.besides(folder))
         var seen = picked
         // One taken off the list, or backup turned off: what waits of it may not become a file, so this pass is over.
         // Where it can't be read, neither: the next pass goes on with what waits.
         fun standing(): BackupChoice = try { choice() } catch (_: ChoiceUnread) { null }?.takeIf { it.keeps(seen) } ?: throw JobStopped()
-        fun check() { checkStop(); standing() }
+        fun check() {
+            checkStop()
+            // Also while an editor keeps the keys behind the lock screen, when the drive that is open here would go on.
+            AppLock.requireOpen(context)
+            standing()
+        }
         // By the choice as it is once no run goes on: another pass, which knew of more folders, may have left photos of one that
         // was taken off since.
         fun settle() {
             checkStop()
             // One look for both, or a folder taken off between two would go on.
             seen = standing()
-            list.onlyFrom(seen.folders.mapTo(HashSet()) { library(it, seen).picking })
+            val here = seen.folders.map { library(it, seen) }
+            list.onlyFrom(here.mapTo(HashSet()) { it.picking }, here.mapTo(HashSet()) { it.source })
             own.dropLeft(::check)
         }
         var again = false
@@ -214,35 +245,70 @@ object PhotoBackup {
             own.backup.places(noting = false)
         } catch (error: Exception) {
             error.rethrowIfCancelled()
-            return if (endsBackup(error)) Outcome.DONE else Outcome.RETRY
+            return if (endsBackup(error)) ended(context) else Outcome.RETRY
         }
         if (places.isEmpty()) return letGo(own, checkStop) { own.backup.places().isEmpty() }
-        everywhere@ for (place in places) for (folder in picked.folders) {
-            check()
-            // Asked anew, for the last folder may have ended with it: a family's is brought up to date as it is opened.
-            if (held()) break@everywhere
-            try {
-                val vault = vaultOf(place, own, list, vaultFor) ?: continue
-                val from = library(folder, picked)
-                val newer = seldom { from.changed() }
-                val ran = BackupRun(vault, from, place, phone(choice)).run({ from.photos(checkStop) }, newer, check = ::check, first = ::settle) ?: return Outcome.RETRY // Another one goes on still, perhaps the one this took the place of.
-                when (val ends = ran.ends) {
-                    // Also where the word on mobile data couldn't be read: that is nothing to wait for Wi-Fi for.
-                    is BackupEnds.Held -> choice()
-                    is BackupEnds.Stopped -> if (ends.why == BackupStop.LATER) again = true
-                    BackupEnds.Unchecked -> again = true
-                    else -> Unit
+        // Every folder's new photos go before any folder's large videos and before anything is compared, which may take days: a
+        // round for those alone, and then one for the rest. Not where there is only one: a run keeps to that order by itself.
+        // Each round begins after the folder that was taken up last in one of its kind, or one that takes all the time a job has would have every
+        // turn. After a pass that was stopped among the new ones, the next goes on without a round of theirs: what that finds
+        // only once a file is read from HushOS would be read anew on the phone each time.
+        val pairs = places.flatMap { place -> picked.folders.map { place to library(it, picked) } }
+        fun turn(of: Pair<BackupPlace, PickedFolder>) = "${of.first.space} ${of.first.folder} ${of.second.source}".lowercase()
+        val over = HashSet<PickedFolder>()
+        var onlyNew = pairs.size > 1 && !list.amongNew()
+        fun round(): List<Pair<BackupPlace, PickedFolder>> {
+            val last = list.begun(onlyNew)
+            val next = pairs.indexOfFirst { turn(it) == last } + 1
+            return pairs.drop(next) + pairs.take(next)
+        }
+        var all = round()
+        var at = 0
+        while (at < all.size) {
+            val (place, from) = all[at++]
+            val watch = BackupWatch(list, PhotoTarget(place.space, place.folder, open = false), from)
+            if (from !in over) try {
+                check()
+                // Asked anew, for the last folder may have ended with it: a family's is brought up to date as it is opened.
+                if (held()) break
+                if (pairs.size > 1) list.begins(turn(place to from), onlyNew)
+                val vault = vaultOf(place, own, list, vaultFor)
+                if (vault == null) {
+                    over += from
+                    watch.ended(BackupEnds.Stopped(BackupStop.FOLDER_GONE))
+                } else {
+                    val others = if (onlyNew) null else seldom { pairs.any { (_, it) -> it !== from && it !in over && it.changed() } }
+                    unread = false
+                    // Null: another one goes on still, perhaps the one this took the place of.
+                    val ran = BackupRun(vault, from, place, phone(said)).run({ from.photos(checkStop).also(watch::listed) }, seldom { from.changed() }, watch::told,
+                        { check(); if (others?.invoke() == true) throw NewElsewhere() }, ::settle, onlyNew) ?: return Outcome.RETRY
+                    if (ran.ends is BackupEnds.Held && unread) throw ChoiceUnread()
+                    if (!onlyNew || ran.ends != BackupEnds.Through) watch.ended(ran.ends)
+                    if (ran.ends != BackupEnds.Through) over += from
+                    if (ran.ends == BackupEnds.Unchecked || (ran.ends as? BackupEnds.Stopped)?.why == BackupStop.LATER) again = true
                 }
+            } catch (_: NewElsewhere) {
+                onlyNew = true
+                all = round()
+                at = 0
             } catch (error: Exception) {
                 error.rethrowIfCancelled()
                 // The session is over, or this app too old.
-                if (endsBackup(error)) return Outcome.DONE
+                if (endsBackup(error)) return ended(context)
+                over += from
                 // Out of the family, or the folder is gone: the next hour asks again, and nothing before it.
-                if (!FamilyUploads.removed(error) && !FamilyUploads.folderGone(error)) again = true
+                val gone = FamilyUploads.removed(error) || FamilyUploads.folderGone(error)
+                watch.ended(BackupEnds.Stopped(if (!gone) BackupStop.LATER else if (error is ApiError && error.code == "trashed") BackupStop.TRASH else BackupStop.FOLDER_GONE))
+                if (!gone) again = true
             }
+            if (at == all.size && onlyNew) { onlyNew = false; all = round(); at = 0 }
         }
+        list.newRoundOver()
         return if (again) Outcome.RETRY else Outcome.DONE
     }
+
+    /* New photos came to another picked folder: they go before what goes on in this one. It stops as a job that is stopped does. */
+    private class NewElsewhere : CancellationException("New photos came to another folder.")
 
     /* How long nobody looks whether new photos came. */
     @Volatile internal var betweenLooks = 10_000_000_000L
@@ -252,8 +318,7 @@ object PhotoBackup {
     }
 
     /* Nothing is backed up any more: the server hears of what was on its way, so that it keeps no room for it. */
-    private fun letGo(vault: Vault?, checkStop: () -> Unit, off: () -> Boolean): Outcome {
-        if (vault == null) return Outcome.DONE
+    private fun letGo(vault: Vault, checkStop: () -> Unit, off: () -> Boolean): Outcome {
         return try {
             // No run beside it, and asked again: turned on meanwhile, what waits by now may be of the new choice.
             BackupRun.alone {
@@ -264,7 +329,7 @@ object PhotoBackup {
             } ?: Outcome.RETRY
         } catch (error: Exception) {
             error.rethrowIfCancelled()
-            if (endsBackup(error)) Outcome.DONE else Outcome.RETRY
+            if (endsBackup(error)) ended(vault.context) else Outcome.RETRY
         }
     }
 
@@ -274,11 +339,11 @@ object PhotoBackup {
         for (one in leftBackups()) { check(); silent = !dropBackup(one, ask = !silent) }
     }
 
-    /* Null where the family isn't known to this phone any more. */
+    /* Null where the family isn't known to this phone any more. No vault just now, or its session ended: the next pass, if there is one, asks again. */
     private fun vaultOf(place: BackupPlace, own: Vault, list: PhotoList, vaultFor: (family: Boolean) -> Vault?): Vault? {
         if (place.space.equals(own.workspaceId, ignoreCase = true)) return own
         val group = list.family(place.space) ?: own.familyOf(place.space) ?: return null
-        return vaultFor(true)?.also { FamilyUploads.open(it, group, place.space, place.folder) }
+        return (vaultFor(true) ?: throw StoreUnread()).also { FamilyUploads.open(it, group, place.space, place.folder) }
     }
 }
 
@@ -286,15 +351,20 @@ class PhotoBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         // A job of a session that ended, before or while it goes on, does nothing for the one signed in now.
         val mine = inputData.getString(PhotoBackup.SESSION) ?: return@withContext Result.success()
-        fun stands() = Shared.session(applicationContext)?.let(FamilyWalkWork::sessionKey) == mine
-        if (!stands()) return@withContext Result.success().also { PhotoBackup.over(applicationContext, mine) }
+        // Null where that can't be told just now: nothing is sent then, and nothing cancelled.
+        fun stands() = try { Shared.sessionForSure(applicationContext)?.let(FamilyWalkWork::sessionKey) == mine } catch (_: StoreUnread) { null }
+        when (stands()) {
+            false -> return@withContext Result.success().also { PhotoBackup.over(applicationContext, mine) }
+            null -> return@withContext Result.retry()
+            true -> {}
+        }
         try {
             val done = PhotoBackup.run(applicationContext, { ThisPhone(applicationContext, inputData.getBoolean(PhotoBackup.ASKED, false), it) },
-                { family -> jobVault(applicationContext, family) { FamilyWalkWork.sessionKey(it) == mine } }) { if (isStopped || !stands()) throw JobStopped() }
+                { family -> jobVault(applicationContext, family) { FamilyWalkWork.sessionKey(it) == mine } }) { if (isStopped || stands() != true) throw JobStopped() }
             if (done == PhotoBackup.Outcome.RETRY) Result.retry() else Result.success()
         } catch (_: JobStopped) {
             // Still its session's: the choice changed, and the next goes by the new one.
-            if (isStopped || stands()) Result.retry() else Result.success()
+            if (isStopped || stands() != false) Result.retry() else Result.success()
         }
     }
 }

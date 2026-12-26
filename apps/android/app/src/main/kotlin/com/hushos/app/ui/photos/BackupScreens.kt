@@ -115,10 +115,10 @@ internal fun BackupChoicesScreen(rows: BackupRows, size: BackupSize, press: Back
 
 /* Settings › Photos: how backup is doing or what it waits for, then its settings. */
 @Composable
-internal fun BackupStatusScreen(card: BackupCard, rows: BackupRows, press: BackupPresses, actions: List<BackupAction>, onClose: () -> Unit = {}, onBack: () -> Unit) {
+internal fun BackupStatusScreen(card: BackupCard, rows: BackupRows, press: BackupPresses, actions: List<BackupAction>, onAnyway: (BackupWait) -> Unit = {}, onClose: () -> Unit = {}, onBack: () -> Unit) {
     AccountPage("Photos", onBack) {
         // What to do about it stands close under its card, and further from the settings below.
-        StatusCard(card, if (actions.isEmpty()) AlpineSpace.S4 else 0.dp, press.onFolder, onClose)
+        StatusCard(card, if (actions.isEmpty()) AlpineSpace.S4 else 0.dp, press.onFolder, onAnyway, onClose)
         Actions(*actions.toTypedArray(), above = AlpineSpace.S3)
         Choices(if (card.whoKnown) rows else rows.copy(others = null), press, on = rows.on)
     }
@@ -208,7 +208,7 @@ private fun Choices(rows: BackupRows, press: BackupPresses, on: Boolean?) = Sett
 }
 
 @Composable
-private fun StatusCard(card: BackupCard, below: Dp, onFolder: () -> Unit, onClose: () -> Unit) {
+private fun StatusCard(card: BackupCard, below: Dp, onFolder: () -> Unit, onAnyway: (BackupWait) -> Unit, onClose: () -> Unit) {
     val alpine = Alpine.colors
     SettingsGroup(below = below) {
         // Merged, the close button would be read as part of the words.
@@ -223,7 +223,12 @@ private fun StatusCard(card: BackupCard, below: Dp, onFolder: () -> Unit, onClos
         }
         // The folder a question is about, with who can open it: pressed, another one can be chosen.
         card.folder?.let { (name, who) -> SettingsRow(name, note = who, onClick = onFolder) }
-        for (reason in card.reasons) SettingsRow(reason)
+        for (reason in card.reasons) {
+            SettingsRow(reason.words)
+            reason.anyway?.let { which ->
+                SecondButton(onClick = { onAnyway(which) }, modifier = Modifier.padding(start = AlpineSpace.S4, end = AlpineSpace.S4, bottom = AlpineSpace.S3)) { Text("Back up anyway") }
+            }
+        }
     }
 }
 

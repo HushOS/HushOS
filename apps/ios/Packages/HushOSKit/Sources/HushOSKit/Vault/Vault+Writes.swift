@@ -1489,7 +1489,10 @@ extension Vault {
         do {
             // On record before it can land, so an app that ends right after still pays it. Where the disk refuses the note,
             // nothing lands: the record would go on speaking of the bytes before, and nobody would know.
-            if let owed = begun.owedPhoto { try owe(owed) }
+            if var owed = begun.owedPhoto {
+                owed.upload = begun.uploadId
+                try owe(owed)
+            }
             try onCompleting(begun.uploadId)
         } catch {
             neverLands()
@@ -1529,7 +1532,7 @@ extension Vault {
             let ended = switch error { case DriveAPIError.forbidden, DriveAPIError.notFound: true; default: false }
             if ended || begun.owedPhoto != nil && (!sent.went || Self.refusesUpload(error)) {
                 let fate = await api.abortUploadFate(uploadId: begun.uploadId, workspaceId: begun.workspaceId)
-                if fate == .aborted || (!inDoubt && (!sent.went || fate == .gone || fate == .denied)) { neverLands() }
+                if !inDoubt, !sent.went { neverLands() } else { aborted(begun.uploadId, fate, refused: !inDoubt) }
             }
             throw error
         }
@@ -1615,8 +1618,8 @@ extension Vault {
             if let ids = begun.ids {
                 let fate = await api.abortUploadFate(uploadId: ids.uploadId, workspaceId: ids.workspaceId)
                 if fate.unsettled { unreleased = ids.uploadId }
-                // The first time nobody answered (`uploadOnce`), so its note is still here.
-                if fate == .aborted, let version = ids.versionId { forget([version], of: NodeRef(workspaceId: ids.workspaceId, nodeId: ids.nodeId)) }
+                // Where nobody answered the first time (`uploadOnce`), its note is still here.
+                aborted(ids.uploadId, fate)
             }
             // A new file refused only because a key change reached its folder while it went up: sealed afresh.
             guard let replacing else { throw SaveRekeyed(unreleased: unreleased) }

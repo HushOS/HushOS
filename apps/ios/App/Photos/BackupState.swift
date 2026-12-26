@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import HushOSKit
 
 /*
  * What photo backup's screens show (docs/photos-design.md 3), and every word of it, in one place: Android's
@@ -7,20 +8,17 @@ import HushOSCore
  */
 enum BackupStatus {
     /* Nothing is outstanding: said only then. */
-    case done(last: String, photos: Int)
-    /*
-     * It ended, and some photos aren't in HushOS or no longer are. `maybe`: not sent, since a file there that doesn't open on this
-     * phone may be the very photo.
-     */
-    case partly(done: Int, photos: Int, lost: [BackupLoss], maybe: Int = 0)
+    case done(last: String?, photos: Int)
+    /* It ended, and some photos aren't in HushOS (`waits`; `videos`: how many of them are), or no longer are. */
+    case partly(done: Int, photos: Int, lost: [BackupLoss], waits: [(why: BackupWait, photos: Int, videos: Int)] = [])
     /* `reopened`: the last run was cut off and has just begun again, that being the day of the one before. */
-    case sending(done: Int, photos: Int, reopened: String? = nil, wasClosed: Bool = false)
+    case sending(done: Int, photos: Int, reopened: String? = nil, wasClosed: Bool = false, large: BackupLarge? = nil)
     /* The older photos on this phone are compared with HushOS; nothing of them is sent meanwhile. */
     case checking(done: Int, photos: Int)
     /* The older ones that aren't in HushOS, once that is known, and the question about them was put away. */
     case older(photos: Int)
     /* Nothing is sent or compared for now (the core's `backupHeld`). */
-    case held(BackupHold, photos: Int, size: String)
+    case held(BackupHold, photos: Int, size: String, large: BackupLarge? = nil)
     /* App lock is on, and HushOS is locked. */
     case locked
     case full(photos: Int)
@@ -28,6 +26,70 @@ enum BackupStatus {
     case somePhotos(photos: Int)
     /* The folder new photos go to needs an answer, or word of who can open it. */
     case folder(name: String, matter: BackupMatter)
+}
+
+/* Why some photos aren't sent while all the others are there. */
+enum BackupWait {
+    /* A file there that doesn't open on this phone may be the very photo. */
+    case maybe
+    /* A Live Photo whose video says where it was taken while its picture doesn't, or can't be asked. */
+    case placeInVideo, placeUnread
+    /* One the phone has too little free to get ready. */
+    case room
+    /* For this server. */
+    case tooLarge
+    /* It couldn't be read or sent, and the next run tries once more. */
+    case again
+
+    /* "Back up anyway" stands under it. */
+    var anyway: Bool { self == .maybe || self == .placeInVideo || self == .placeUnread }
+}
+
+extension BackupStatus {
+    /*
+     * What the runs found, as the card says it. `day`: a time as words, "Last photo today, 09:12". Nil where a question has to be
+     * named first, which whoever holds it does.
+     */
+    init?(_ found: BackupFound, folder: String, day: (Date) -> String) {
+        switch found.says() {
+        case .done(let photos, let last): self = .done(last: last.map(day), photos: photos)
+        case .going(let done, let photos): self = .sending(done: done, photos: photos, large: found.large)
+        case .checking(let done, let photos): self = .checking(done: done, photos: photos)
+        case .held(let hold, let photos, let size): self = .held(hold, photos: photos, size: formatBytes(Int64(clamping: size)), large: found.large)
+        case .full(let photos): self = .full(photos: photos)
+        case .partly(let done, let photos):
+            let seen = found.seen
+            let waits: [(why: BackupWait, photos: Int, videos: Int)] = [
+                (.maybe, found.mayBeThere, 0), (.placeInVideo, found.placeInVideo.count, 0), (.placeUnread, found.placeUnread.count, 0),
+                (.room, seen.noRoom, seen.videosNoRoom), (.tooLarge, seen.tooLarge, seen.videosTooLarge), (.again, seen.waits, 0),
+            ]
+            self = .partly(done: done, photos: photos, lost: Self.losses(found, folder), waits: waits.filter { $0.photos > 0 })
+        case .stuck(let why):
+            let matter: BackupMatter? = switch why {
+            case .unchecked: .unchecked
+            case .trash: .inTrash
+            case .gone: .gone
+            case .setAside: .cannotAdd
+            case .paused: .paused
+            case .app: .needsUpdate
+            case .server: .oldServer
+            default: nil
+            }
+            guard let matter else { return nil }
+            self = .folder(name: folder, matter: matter)
+        }
+    }
+
+    /* Those somebody deleted or changed, and those whose files are lost or damaged; of each the ones this phone still has first. */
+    private static func losses(_ found: BackupFound, _ folder: String) -> [BackupLoss] {
+        let there = found.lost[.lostThere] ?? 0, broken = found.lost.values.reduce(0, +) - there, seen = found.seen
+        let all: [(photos: Int, loss: BackupLoss)] = [
+            (seen.lostThere, .removed(photos: seen.lostThere, folder: folder, onPhone: true)), (seen.unreadable, .unreadable(photos: seen.unreadable, onPhone: true)),
+            (there - seen.lostThere, .removed(photos: there - seen.lostThere, folder: folder, onPhone: false)),
+            (broken - seen.unreadable, .unreadable(photos: broken - seen.unreadable, onPhone: false)),
+        ]
+        return all.filter { $0.photos > 0 }.map(\.loss)
+    }
 }
 
 /* Why new photos for the folder wait; all but `joined`, which only tells. */
@@ -46,9 +108,13 @@ enum BackupMatter {
     case unchecked
     /* The person's other devices keep it in a form this version can't read. */
     case needsUpdate
+    /* A server of the person's own that can't take photos this way yet. */
+    case oldServer
+    /* Another manager of the family paused this person's changes. */
+    case paused
 }
 
-/* Photos that were in HushOS and no longer are as they were sent. `onPhone`: this phone still has them. */
+/* Photos that were in HushOS and no longer are as they were sent. `onPhone`: this phone still has them; false where nobody can say. */
 enum BackupLoss {
     case removed(photos: Int, folder: String, onPhone: Bool)
     /* Their files are lost or damaged there. */
@@ -70,6 +136,13 @@ enum BackupMark {
     }
 }
 
+/* One line under a card. `anyway`: "Back up anyway" stands under it, for these photos. */
+struct BackupReason: Identifiable {
+    let words: String
+    var anyway: BackupWait?
+    var id: String { words }
+}
+
 struct BackupCard {
     var mark: BackupMark
     var title: String
@@ -77,7 +150,7 @@ struct BackupCard {
     var progress: Double?
     /* The folder a question is about, and who can open it. */
     var folder: (name: String, who: String)?
-    var reasons: [String] = []
+    var reasons: [BackupReason] = []
     /* Only tells: it stays until the person closes it. */
     var closes = false
     /* Whether anything can be said now of who sees new photos: the row that says so goes when not. */
@@ -162,20 +235,27 @@ enum BackupWords {
         }
     }
 
+    private static func lines(_ all: [String?]) -> String? {
+        let said = all.compactMap(\.self)
+        return said.isEmpty ? nil : said.joined(separator: "\n")
+    }
+
     static func card(_ status: BackupStatus) -> BackupCard {
         switch status {
-        case .done(let last, let photos): BackupCard(mark: .done, title: "Backed up", line: "\(last) · \(items(photos))")
-        case .partly(let done, let photos, let lost, let maybe):
+        case .done(let last, let photos): BackupCard(mark: .done, title: "Backed up", line: [last, items(photos)].compactMap(\.self).joined(separator: " · "))
+        case .partly(let done, let photos, let lost, let waits):
             // Only photos that may be there already: nothing went wrong with them.
-            BackupCard(mark: lost.isEmpty && maybe > 0 ? .waiting : .problem, title: "\(done.formatted()) of \(photos.formatted()) backed up",
-                       reasons: lost.map(loss) + (maybe > 0 ? [mayBeThere(maybe)] : []))
-        case .sending(let done, let photos, let reopened, let wasClosed):
-            BackupCard(mark: .sending, title: "Backing up", line: ["\(done.formatted()) of \(photos.formatted()) · \(reopened.map { "last backed up \($0)" } ?? "newest first")",
-                                                                    wasClosed ? "HushOS was closed. Open it now and then." : nil].compactMap { $0 }.joined(separator: "\n"),
+            BackupCard(mark: lost.isEmpty && !waits.isEmpty && waits.allSatisfy { $0.why == .maybe } ? .waiting : .problem, title: "\(done.formatted()) of \(photos.formatted()) backed up",
+                       reasons: lost.map { BackupReason(words: loss($0)) } + waits.map { BackupReason(words: words($0.why, $0.photos, $0.videos), anyway: $0.why.anyway ? $0.why : nil) })
+        case .sending(let done, let photos, let reopened, let wasClosed, let large):
+            BackupCard(mark: .sending, title: "Backing up", // None counted yet.
+                       line: lines([photos == 0 ? nil : "\(done.formatted()) of \(photos.formatted()) · \(reopened.map { "last backed up \($0)" } ?? "newest first")",
+                                    large.map(words), wasClosed ? "HushOS was closed. Open it now and then." : nil]),
                        progress: part(done, photos))
         case .checking(let done, let photos): BackupCard(mark: .sending, title: "Checking older photos", line: "\(done.formatted()) of \(photos.formatted())", progress: part(done, photos))
         case .older(let photos): BackupCard(mark: .waiting, title: older(photos), line: "Some may be photos you deleted there.")
-        case .held(let hold, let photos, let size): BackupCard(mark: .waiting, title: held(hold), line: "\(photos.formatted()) waiting, \(size)")
+        case .held(let hold, let photos, let size, let large):
+            BackupCard(mark: .waiting, title: held(hold), line: [photos == 0 ? nil : "\(photos.formatted()) waiting, \(size)", large.map(words)].compactMap(\.self).joined(separator: "\n"))
         case .locked: BackupCard(mark: .waiting, title: "Waiting until you unlock HushOS")
         case .full(let photos): BackupCard(mark: .full, title: "HushOS is full", line: photos == 1 ? "1 photo or video isn’t backed up." : "\(items(photos)) aren’t backed up.")
         case .somePhotos: BackupCard(mark: .problem, title: "Only the photos you chose", line: "New photos won’t be backed up.")
@@ -201,26 +281,54 @@ enum BackupWords {
         case .cannotOpen: BackupCard(mark: .problem, title: "You can’t open \(name) any more", line: waiting, whoKnown: false)
         case .unchecked: BackupCard(mark: .waiting, title: "Couldn’t check who can open \(name)", line: "New photos wait until HushOS can.", whoKnown: false)
         case .needsUpdate: BackupCard(mark: .waiting, title: "Update HushOS", line: "To keep backing up to \(name).")
+        case .oldServer: BackupCard(mark: .waiting, title: "This server needs an update", line: waiting)
+        case .paused: BackupCard(mark: .waiting, title: "New photos are waiting", line: "Another manager paused your changes in this family for now.")
         }
     }
 
     private static func loss(_ loss: BackupLoss) -> String {
         switch loss {
         case .removed(let photos, let folder, let onPhone):
-            (photos == 1 ? "1 backed-up photo was" : "\(photos.formatted()) backed-up photos were") + " deleted or changed in \(folder). " + still(photos, onPhone)
+            (photos == 1 ? "1 backed-up photo was" : "\(photos.formatted()) backed-up photos were") + " deleted or changed in \(folder)." + still(photos, onPhone)
         case .unreadable(let photos, let onPhone):
-            "HushOS can’t open " + (photos == 1 ? "1 backed-up photo. " : "\(photos.formatted()) backed-up photos. ") + still(photos, onPhone)
+            "HushOS can’t open " + (photos == 1 ? "1 backed-up photo." : "\(photos.formatted()) backed-up photos.") + still(photos, onPhone)
         }
     }
 
-    private static func mayBeThere(_ photos: Int) -> String {
-        photos == 1 ? "1 photo may already be in HushOS, in a file that can’t be opened here."
-            : "\(photos.formatted()) photos may already be in HushOS, in files that can’t be opened here."
+    private static func words(_ why: BackupWait, _ photos: Int, _ videos: Int) -> String {
+        let one = photos == 1, many = photos.formatted()
+        return switch why {
+        case .maybe: one ? "1 photo may already be in HushOS, in a file that can’t be opened here." : "\(many) photos may already be in HushOS, in files that can’t be opened here."
+        case .placeInVideo:
+            one ? "1 Live Photo is waiting: its video says where it was taken, its picture doesn’t."
+                : "\(many) Live Photos are waiting: their videos say where they were taken, their pictures don’t."
+        case .placeUnread:
+            one ? "1 Live Photo is waiting: HushOS can’t tell whether its video says where it was taken."
+                : "\(many) Live Photos are waiting: HushOS can’t tell whether their videos say where they were taken."
+        case .room:
+            one ? "\(kind(1, videos)) is waiting: this iPhone doesn’t have enough free space to get it ready."
+                : "\(kind(photos, videos)) are waiting: this iPhone doesn’t have enough free space to get them ready."
+        case .tooLarge: "\(kind(photos, videos)) \(one ? "is" : "are") too large for this server."
+        case .again: one ? "1 photo couldn’t be sent. HushOS will try again." : "\(many) photos couldn’t be sent. HushOS will try again."
+        }
     }
 
+    /* What they are, where the reason fits either. A Live Photo is a photo. */
+    private static func kind(_ all: Int, _ videos: Int) -> String {
+        let one = videos == 0 ? "photo" : videos == all ? "video" : "item"
+        return all == 1 ? "1 \(one)" : "\(all.formatted()) \(one)s"
+    }
+
+    /* "1 video, 1.2 of 5 GB". */
+    private static func words(_ large: BackupLarge) -> String {
+        let (sent, size) = (short(large.sent), short(large.size))
+        let of = sent.split(separator: " ").last == size.split(separator: " ").last ? String(sent.split(separator: " ").first ?? "") : sent
+        return "\(large.videos == 1 ? "1 video" : "\(large.videos.formatted()) videos"), \(of) of \(size)"
+    }
+    private static func short(_ bytes: UInt64) -> String { formatBytes(Int64(clamping: bytes)).replacing(".0 ", with: " ") }
+
     private static func still(_ photos: Int, _ onPhone: Bool) -> String {
-        if onPhone { return photos == 1 ? "It’s still on this phone." : "They’re still on this phone." }
-        return photos == 1 ? "It’s no longer on this phone." : "They’re no longer on this phone."
+        !onPhone ? "" : photos == 1 ? " It’s still on this phone." : " They’re still on this phone."
     }
 
     private static func items(_ photos: Int) -> String { photos == 1 ? "1 photo or video" : "\(photos.formatted()) photos and videos" }

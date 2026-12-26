@@ -25,9 +25,9 @@ data class PickedPhoto(val photo: PhotoRef, val name: String, val mime: String, 
  *
  * What the folder calls a file is its path, name and all, and the phone's list keeps no names: so a photo goes by `keyed` of it,
  * and the folder is read once to know which is which. With the folder's app in it, for another app's folder may use the same path.
- * `turn`: which time it was picked (`BackupChoice.turns`).
+ * `turn`: which time it was picked (`BackupChoice.turns`). `besides`: folders inside it that are none of its own (`BackupChoice.besides`).
  */
-class PickedFolder internal constructor(private val resolver: ContentResolver, private val tree: Uri, private val keyed: (String) -> String, private val turn: String? = null) : PhotoLibrary {
+class PickedFolder internal constructor(private val resolver: ContentResolver, private val tree: Uri, private val keyed: (String) -> String, private val turn: String? = null, private val besides: Set<String> = emptySet()) : PhotoLibrary {
     /* Paths aren't ids of the system's library, nor sizes and dates its marks: a phone that goes over to that one starts anew. */
     override val era = ERA
     override val source by lazy { keyed(tree.toString()) }
@@ -89,7 +89,7 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
             if (hidden && folder != root) continue
             here.filterTo(found) { it.photo.id !in known }
             known += ids
-            inside.filterTo(folders) { seen.add(it) }
+            inside.filterTo(folders) { it !in besides && seen.add(it) }
         }
         paths = known
         dates = dated
@@ -105,11 +105,15 @@ class PickedFolder internal constructor(private val resolver: ContentResolver, p
         asked { resolver.query(DocumentsContract.buildDocumentUriUsingTree(tree, folder), COLUMNS, null, null, null) }?.use { if (it.moveToFirst()) it.row().modified else null }
     } catch (_: RuntimeException) { null }
 
+    override fun has(photo: PhotoRef) = paths?.containsKey(photo.id) == true
+
     /* Its size and date, or null where the folder gives only one of them, or can't say now: then it is read. */
     override fun mark(photo: PhotoRef): String? {
         val row = try { path(photo)?.let(::row) } catch (error: PhotosClosed) { throw error } catch (_: IOException) { null }
-        return row?.takeUnless { it.partial }?.let { its -> its.size?.let { size -> its.modified?.let { "$size $it" } } }
+        return row?.takeUnless { it.partial }?.let { mark(it.size, it.modified) }
     }
+    override fun markOf(listed: PickedPhoto) = mark(listed.size, listed.modified)
+    private fun mark(size: Long?, modified: Long?) = size?.let { modified?.let { "$size $modified" } }
 
     override fun open(photo: PhotoRef): InputStream {
         val id = path(photo) ?: throw NoSuchPhoto()

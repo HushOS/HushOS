@@ -425,6 +425,24 @@ extension OnFakeDrive {
     }
 
     /*
+     * The record lost this phone's entry, and its own disk can't be read for a while. Fails if that counts as no folder chosen: all
+     * that waits would be let go of, without a word to the person.
+     */
+    @Test func aChoiceThatCantBeReadIsNotNone() async throws {
+        defer { done() }
+        let phone = try await phone()
+        let store = try #require(try await phone.vault.photoStore())
+        let mirror = try #require(Mirror(url: store.url))
+        try phone.served.elsewhere { _ in [.dropDevice(id: Self.phone)] }
+        #expect(mirror.exec("ALTER TABLE documents RENAME COLUMN json TO away"))
+        await #expect(throws: Mirror.PhotosUnkept.self) { try await phone.vault.backupPlaces() }
+        await #expect(throws: Mirror.PhotosUnkept.self) { try await phone.vault.backupCheck([]) }
+        #expect(mirror.exec("ALTER TABLE documents RENAME COLUMN away TO json"))
+        #expect(try await phone.vault.backupPlaces().count == 1)
+        #expect(try await phone.vault.backupCheck([]).chosen.count == 1)
+    }
+
+    /*
      * The person turns backup off on a phone whose disk is full. Fails if that is called saved, or sent to the server: the folder
      * still stands on the disk, and the next look would put it back into the record.
      */

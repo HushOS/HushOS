@@ -127,11 +127,11 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let store = Store(), carrier = store.carrier()
         try store.seal("a", 9 ... 12, carrier)
         try await carrier.carry("a", in: "s", urls: store.urls(9 ... 12), mobileData: false, for: "me")
-        try await until("sent") { await carrier.carried()["a"] == .sent((9 ... 12).map { "etag \($0)" }) }
+        try await until("sent") { await carrier.carried()?["a"] == .sent((9 ... 12).map { "etag \($0)" }) }
         #expect(store.parts == ["10", "11", "12", "9"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: carrier.directory(for: "a").path).filter { $0.hasPrefix("part-") }.isEmpty)
         await carrier.forget("a")
-        #expect(await carrier.carried().isEmpty)
+        #expect(await carrier.carried() == [:])
         #expect(!store.left("a"))
     }
 
@@ -147,7 +147,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try await until("one there") { !FileManager.default.fileExists(atPath: first.directory(for: "a").appendingPathComponent("part-1").path) }
         store.answers = { _ in 200 }
         let next = store.carrier()
-        try await until("sent") { await next.carried()["a"] == .sent(["etag 1", "etag 2", "etag 3"]) }
+        try await until("sent") { await next.carried()?["a"] == .sent(["etag 1", "etag 2", "etag 3"]) }
         #expect(store.parts.filter { $0 == "1" }.count == 1)
     }
 
@@ -167,8 +167,8 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try store.seal("a", 1 ... 40, carrier)
         try await carrier.carry("a", in: "s", urls: store.urls(1 ... 40), mobileData: false, for: "me")
         switch answer {
-        case "fresh": try await until("sent") { if case .sent(let etags) = await carrier.carried()["a"] { etags.count == 40 } else { false } }
-        case "gone": try await until("lost") { await carrier.carried()["a"] == .lost }
+        case "fresh": try await until("sent") { if case .sent(let etags) = await carrier.carried()?["a"] { etags.count == 40 } else { false } }
+        case "gone": try await until("lost") { await carrier.carried()?["a"] == .lost }
         default:
             try await until("asked") { !questions.value.isEmpty && store.requests.count == 40 }
             try await Task.sleep(for: .milliseconds(200))
@@ -179,7 +179,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
             for (seconds, asked) in [(0, 1), (20, 2), (35, 2), (60, 3), (3600, 4)] {
                 later.value = TimeInterval(seconds)
                 for _ in 0 ..< 5 {
-                    #expect(await carrier.carried()["a"] == .going)
+                    #expect(await carrier.carried()?["a"] == .going)
                     try await Task.sleep(for: .milliseconds(10))
                 }
                 #expect(questions.value.count == asked, "after \(seconds) seconds")
@@ -197,7 +197,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         store.renews = { parts in Dictionary(uniqueKeysWithValues: parts.map { ($0, store.url($0)) }) }
         try store.seal("a", 1 ... 1, carrier)
         try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
-        try await until("lost") { await carrier.carried()["a"] == .lost }
+        try await until("lost") { await carrier.carried()?["a"] == .lost }
         #expect(store.requests.count <= QueuePause.limit + 1)
     }
 
@@ -219,7 +219,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         #expect(again.url?.lastPathComponent == "2")
         #expect(!again.allowsCellularAccess && !again.allowsExpensiveNetworkAccess && !again.allowsConstrainedNetworkAccess)
         store.release()
-        try await until("sent") { await carrier.carried()["a"] == .sent(["etag 1", "etag 2"]) }
+        try await until("sent") { await carrier.carried()?["a"] == .sent(["etag 1", "etag 2"]) }
     }
 
     /*
@@ -249,7 +249,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         // Her sign-out came while the app wasn't running.
         store.who = "me again"
         let next = store.carrier()
-        #expect(await next.carried().isEmpty)
+        #expect(await next.carried() == [:])
         #expect(!store.left("b"))
     }
 
@@ -293,7 +293,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         carrier.forgetRows()
         try FileManager.default.removeItem(at: store.root)
         store.who = "her"
-        if ends { await carrier.end() } else { #expect(await carrier.carried().isEmpty) }
+        if ends { await carrier.end() } else { #expect(await carrier.carried() == [:]) }
         try await until("stopped") { store.stopped == 2 }
     }
 
@@ -310,7 +310,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try await until("stopped") { store.stopped == 2 }
         store.who = "me"
         store.answers = { _ in 200 }
-        try await until("sent") { await carrier.carried()["a"] == .sent(["etag 1", "etag 2"]) }
+        try await until("sent") { await carrier.carried()?["a"] == .sent(["etag 1", "etag 2"]) }
         #expect(store.parts == ["1", "2", "2"])
     }
 
@@ -330,11 +330,11 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         await carrier.forget("a")
         try store.seal("a", 1 ... 1, carrier)
         try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
-        try await until("sent") { await carrier.carried()["a"] == .sent(["etag 1"]) }
+        try await until("sent") { await carrier.carried()?["a"] == .sent(["etag 1"]) }
         store.slow = false
         try await until("answered") { asked.value == 1 }
         try await Task.sleep(for: .milliseconds(100))
-        #expect(await carrier.carried()["a"] == .sent(["etag 1"]))
+        #expect(await carrier.carried()?["a"] == .sent(["etag 1"]))
     }
 
     /* The person turns mobile data off as the next photo is being handed over. Fails if that one still goes over it. */
@@ -408,7 +408,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
     }
 
     /* What was on its way can't be read as the person turns mobile data off. Fails if it goes over it once it can, or at the next start. */
-    @Test func mobileDataTakenBackCountsForWhatCouldntBeRead() async throws {
+    @Test(arguments: [false, true]) func mobileDataTakenBackCountsForWhatCouldntBeRead(restarts: Bool) async throws {
         let store = Store(), carrier = store.carrier()
         store.answers = { _ in nil }
         try store.seal("a", 1 ... 1, carrier)
@@ -418,14 +418,69 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         let list = carrier.directory(for: "a").appendingPathComponent("carried.json").path
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: list)
         await carrier.use(mobileData: false)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: list)
-        #expect(await carrier.carried() == ["a": .going])
-        try await until("asked again") { store.requests.count == 2 }
-        #expect(!store.requests[1].allowsCellularAccess)
-        let next = store.carrier()
+        if restarts {
+            // It never could be read in that process.
+            #expect(await carrier.carried() == ["a": .going])
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: list)
+        } else {
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: list)
+            #expect(await carrier.carried() == ["a": .going])
+            try await until("asked again") { store.requests.count == 2 }
+            #expect(!store.requests[1].allowsCellularAccess)
+        }
+        let before = store.requests.count, next = store.carrier()
         _ = await next.carried()
-        try await until("asked again") { store.requests.count == 3 }
-        #expect(!store.requests[2].allowsCellularAccess)
+        try await until("asked again") { store.requests.count == before + 1 }
+        #expect(!store.requests[before].allowsCellularAccess)
+    }
+
+    /* The app starts anew. Fails if it forgets that the person allows mobile data, also where only the upload said so, or if the next account goes by their word. */
+    @Test(arguments: [true, false]) func mobileDataStaysAllowed(said: Bool) async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in nil }
+        if said { await carrier.use(mobileData: true) }
+        try store.seal("a", 1 ... 1, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: true, for: "me")
+        try await until("on its way") { store.requests.count == 1 }
+        let next = store.carrier()
+        #expect(await next.carried() == ["a": .going])
+        try await until("asked again") { store.requests.count == 2 }
+        #expect(store.requests[1].allowsCellularAccess)
+        await next.end()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: store.root.path).isEmpty)
+    }
+
+    /* Every part is there, and just then what was given can't be read, or not even what there is. Fails if it is called lost, and so given up at the server. */
+    @Test(arguments: [true, false]) func whatCantBeReadIsNotLost(its: Bool) async throws {
+        let store = Store(), carrier = store.carrier()
+        try store.seal("a", 1 ... 1, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await until("sent") { await carrier.carried()?["a"] == .sent(["etag 1"]) }
+        let path = its ? carrier.directory(for: "a").appendingPathComponent("carried.json").path : store.root.path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
+        let next = store.carrier(), said = await next.carried()
+        try FileManager.default.setAttributes([.posixPermissions: its ? 0o600 : 0o700], ofItemAtPath: path)
+        #expect(said == (its ? ["a": .going] : nil))
+        #expect(await next.carried() == ["a": .sent(["etag 1"])])
+    }
+
+    /* Another process signs somebody else in while iOS says what it has. Fails if the parts of the one before go on, also where the phone can't say what it has. */
+    @Test(arguments: [true, false]) func aSessionReplacedAsIOSAnswersStopsWhatIsOnItsWay(readable: Bool) async throws {
+        let store = Store(), carrier = store.carrier()
+        store.answers = { _ in nil }
+        try store.seal("a", 1 ... 1, carrier)
+        try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
+        try await until("on its way") { store.requests.count == 1 }
+        if readable {
+            carrier.whileListed = { store.who = "her" }
+            await carrier.stopOthers()
+        } else {
+            store.who = "her"
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: store.root.path)
+            #expect(await carrier.carried() == nil)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: store.root.path)
+        }
+        try await until("stopped") { await carrier.named().isEmpty }
     }
 
     /* New addresses for a hundred parts take two questions, and the session is replaced in between. Fails if the second goes out with the old one. */
@@ -509,7 +564,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         store.slow = false
         await first
         #expect(said.value == 1)
-        try await until("a sent") { await carrier.carried()["a"] == .sent(["etag 1"]) }
+        try await until("a sent") { await carrier.carried()?["a"] == .sent(["etag 1"]) }
 
         try store.seal("c", 1 ... 1, carrier)
         store.slow = true
@@ -532,10 +587,10 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try await until("on its way") { store.requests.count == 1 }
         carrier.store = { _, _ in throw CocoaError(.fileWriteOutOfSpace) }
         store.release()
-        try await until("there") { await carrier.carried()["a"] == .sent(["etag 1"]) }
+        try await until("there") { await carrier.carried()?["a"] == .sent(["etag 1"]) }
         store.answers = { _ in 200 }
         let next = store.carrier()
-        try await until("sent") { await next.carried()["a"] == .sent(["etag 1"]) }
+        try await until("sent") { await next.carried()?["a"] == .sent(["etag 1"]) }
         #expect(store.requests.count == 2)
     }
 
@@ -552,7 +607,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
             _ = await (asked, gone)
             #expect(!store.left(id))
         }
-        #expect(await carrier.carried().isEmpty)
+        #expect(await carrier.carried() == [:])
     }
 
     /* The phone can't write down that mobile data was turned off. Fails if the next start sends over it by what is written there. */
@@ -564,9 +619,10 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try await until("on its way") { store.requests.count == 2 }
         carrier.store = { _, _ in throw CocoaError(.fileWriteOutOfSpace) }
         await carrier.use(mobileData: false)
-        #expect(await carrier.carried() == ["a": .lost])
-        #expect(await store.carrier().carried() == ["a": .lost])
-        #expect(store.requests.count == 2)
+        try await until("asked again") { store.requests.count == 4 }
+        #expect(await store.carrier().carried() == ["a": .going])
+        try await until("asked again") { store.requests.count == 6 }
+        #expect(store.requests[2...].allSatisfy { !$0.allowsCellularAccess })
     }
 
     /* The next parts of a video, given under the same id. Fails if what the store still says of the last ones is taken for theirs. */
@@ -581,7 +637,7 @@ private final class Wire: URLProtocol, @unchecked Sendable {
         try store.seal("a", 1 ... 1, carrier)
         try await carrier.carry("a", in: "s", urls: store.urls(1 ... 1), mobileData: false, for: "me")
         await carrier.finished(old, from: store.url(1), status: 200, etag: "old", error: nil)
-        #expect(await carrier.carried()["a"] == .going)
+        #expect(await carrier.carried()?["a"] == .going)
     }
 
     /* Sealed, and the app was stopped before iOS had it. Fails if nobody hears of it: its files would stay for good. */

@@ -37,6 +37,8 @@ class PickedFolderTest {
         var granted = true
         /* How many files it handed over. */
         var opened = 0
+        /* Which, in order. */
+        val read = java.util.Collections.synchronizedList(ArrayList<String>())
         val extras = Bundle()
         /* A list that can't be had past this many rows. */
         var stops = Int.MAX_VALUE
@@ -75,6 +77,7 @@ class PickedFolderTest {
             val bytes = found(id).bytes
             if (id in shut) throw FileNotFoundException("Offline.")
             opened++
+            read += id
             val file = File.createTempFile("picked", null).apply { writeText(bytes); deleteOnExit() }
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         }
@@ -167,6 +170,19 @@ class PickedFolderTest {
             assertNull(picked().mark(gone))
             assertThrows(NoSuchPhoto::class.java) { picked().open(gone) }
         }
+    }
+
+    /* Still being written, or still to be fetched by its app. Fails if it is taken for a photo that is gone. */
+    @Test
+    fun aFileThatIsNotWholeYetIsThere() {
+        file("$camera/IMG_1.jpg")
+        file("$camera/IMG_2.jpg")
+        val folder = picked()
+        val (first, second) = folder.photos().map { it.photo }
+        storage.entries.getValue("$camera/IMG_1.jpg").partial = true
+        storage.entries.remove("$camera/IMG_2.jpg")
+        assertEquals(emptyList<PickedPhoto>(), folder.photos())
+        assertEquals(true to false, folder.has(first) to folder.has(second))
     }
 
     /* Taken for "every photo was deleted", the phone would say so of all of them. */

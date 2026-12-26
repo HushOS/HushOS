@@ -12,6 +12,7 @@ import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.transfers.EntryStream
 import com.hushos.app.data.transfers.SaveRuns
 import com.hushos.app.data.transfers.SaveUnchecked
+import com.hushos.app.data.vault.settleUpload
 import com.hushos.app.data.vault.EditSessionSave
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.transfers.Resumable
@@ -382,6 +383,48 @@ class PhotoValueTest {
         }
         assertTrue(runCatching { save(vault.resolve(g), photo.readBytes() + ByteArray(1)) }.isFailure)
         assertEquals(emptyList<String>(), versions())
+    }
+
+    /*
+     * Nobody could say what became of a refused save's upload, and the save run asks again as it cleans up. Fails if the note stays
+     * once the server let go of it, or has none it refused; if it goes though the save may have landed; or if an upload that was
+     * let go of counts as unknown because a page answers the second time.
+     */
+    @Test
+    fun aCleanUpThatHearsOfTheReleaseTakesTheNote() {
+        vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
+        vault = withoutTrust()
+        val stale = 409 to JSONObject().put("code", "stale").put("message", "This item changed.")
+        val page = 502 to JSONObject()
+        val no = 403 to JSONObject().put("code", "forbidden").put("message", "You can only view this.")
+        val let = 200 to JSONObject().put("aborted", true)
+        for ((name, answers, stays) in listOf(Triple("let go", listOf(stale, page, let), 0), Triple("none there", listOf(stale, page, no), 0), Triple("nobody knows", listOf(stale, page, page), 1),
+            Triple("in doubt, let go", listOf(page, page, let), 0), Triple("in doubt, none there", listOf(page, page, no), 1), Triple("said before", listOf(stale, let, 200 to JSONObject()), 0))) {
+            val (complete, first, second) = answers
+            // Refused, the save before told its vault that somebody else changed the file.
+            vault = withoutTrust()
+            val writer = com.hushos.app.data.transfers.VaultSaveWriter(vault) { throw IllegalStateException("not asked") }
+            var later = false
+            var upload = ""
+            server.falseReply = { _, path -> if (path.endsWith("/complete")) complete else if (path.endsWith("/abort")) (if (later) second else first) else null }
+            val saved = runCatching { save(vault.resolve(g), photo.readBytes() + ByteArray(1)) { upload = it } }
+            assertTrue("$name ${saved.exceptionOrNull()}", saved.isFailure && upload != "")
+            later = true
+            val fate = writer.abortUpload(upload, server.workspace, 0)
+            assertEquals(name, stays, versions().size)
+            if (name == "said before") assertEquals(com.hushos.app.data.transfers.SaveAbortFate.ABORTED, fate)
+            vault.owedPhotos.all().forEach(vault.owedPhotos::drop)
+        }
+        // The process ended before that clean-up: the start of the next one lets go of it by its own list.
+        server.falseReply = { _, path -> if (path.endsWith("/complete")) stale else if (path.endsWith("/abort")) page else null }
+        vault = withoutTrust()
+        var left = ""
+        runCatching { save(vault.resolve(g), photo.readBytes() + ByteArray(1)) { left = it } }
+        assertEquals(1, versions().size)
+        server.falseReply = { _, path -> if (path.endsWith("/abort")) let else null }
+        vault.settleUpload(left, server.workspace)
+        assertEquals("let go of at a start", 0, versions().size)
+        server.falseReply = null
     }
 
     /* The last look on this phone refuses the save, its note already written, and nothing goes out. Fails if the note stays, whatever becomes of the upload. */

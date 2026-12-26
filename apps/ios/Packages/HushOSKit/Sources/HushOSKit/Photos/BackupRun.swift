@@ -42,8 +42,8 @@ public protocol BackupCarrier: Sendable {
      * what is on its way stops, and goes on over Wi-Fi.
      */
     func carry(_ uploadId: String, in space: String, urls: [Int: String], mobileData: Bool, for session: String) async throws
-    /* Everything it has. */
-    func carried() async -> [String: BackupCarried]
+    /* Everything it has. One it can't say anything of just now is still `going`; nil where it can't say what it has. */
+    func carried() async -> [String: BackupCarried]?
     /* Lets go of its files, and stops sending them. */
     func forget(_ uploadId: String) async
 }
@@ -227,13 +227,29 @@ public actor BackupRun {
         guard Self.begins() else { return nil }
         defer { Self.ended() }
         (silent, failed, made, withoutVideo, twins, unsaid) = (false, 0, nil, 0, [], [])
-        let ends: BackupEnds
+        let ends: BackupEnds, watch = BackupWatch(try await list(), at: target, of: await library.source)
+        let told: @Sendable ([PhotoRef: BackupStands?]) -> Void = { watch.told($0); told($0) }
         do {
-            try await through(photos, newer, told)
+            try await through({
+                let all = try await photos()
+                watch.listed(all, marks: try await self.marks(of: Set(all.flatMap(\.files))))
+                return all
+            }, newer, told)
             ends = .through
         } catch let stop as Stop { ends = stop.ends } catch is PhotosClosed { ends = .photosClosed } catch is PhotoPlaceClosed { ends = .stopped(.folderGone) }
         tell(told)
+        watch.ended(ends)
         return BackupRan(ends: ends, photos: stands, restartedBy: restartedBy, withoutVideo: withoutVideo)
+    }
+
+    /* The library's marks of those of these files that HushOS lost. */
+    private func marks(of here: Set<PhotoRef>) async throws -> [PhotoRef: String] {
+        var marks: [PhotoRef: String] = [:]
+        for (file, mark) in try await list().mirror.photosLostMarks(at: target) where mark != nil && here.contains(file) {
+            try Task.checkCancellation()
+            marks[file] = await library.mark(of: file)
+        }
+        return marks
     }
 
     private func through(_ photos: @Sendable () async throws -> [PickedPhoto], _ newer: @Sendable () -> Bool, _ told: @Sendable ([PhotoRef: BackupStands?]) -> Void) async throws {
@@ -259,6 +275,7 @@ public actor BackupRun {
             for photo in stands.keys where !listed.contains(photo) { stand(photo, nil) }
             // Of another picked folder nothing is known here.
             let source = await library.source
+            try await list().only(Set(all.flatMap(\.files)), at: target, of: source)
             for one in try await waiting() where isHere(one) && one.large.map({ $0.source == source && !listed.contains($0.photo) }) == true { try await drop(one) }
             larges = false
             videos = all.filter(Self.mayBeLarge)
@@ -312,7 +329,8 @@ public actor BackupRun {
 
     private func stand(_ photo: PhotoRef, _ now: BackupStands?) {
         if now == nil { looked[photo] = nil }
-        if stands[photo] == now { return }
+        // One that is gone is always said: a screen may count it, though no look of this run got to it.
+        if let now, stands[photo] == now { return }
         stands[photo] = now
         untold[photo] = .some(now)
     }
@@ -465,7 +483,7 @@ public actor BackupRun {
 
     /* A video that may be too large to be copied before it is sent, by what the library says of it. A picture is copied whatever its size, and so is a Live Photo's video, which is a few seconds long. */
     private static func mayBeLarge(_ photo: PickedPhoto) -> Bool {
-        ItemKind.file(name: photo.name, mime: photo.mime) == .video && photo.video == nil && photo.size.map(backupIsLarge) != false
+        photo.isVideo && photo.video == nil && photo.size.map(backupIsLarge) != false
     }
     private static func isLarge(_ one: Going) -> Bool { mayBeLarge(one.photo) && backupIsLarge(size: one.size) }
 
@@ -766,7 +784,7 @@ public actor BackupRun {
         let list = try await list(), id = one.photo.photo.id
         // Changed since the look: the next one decides.
         guard one.files.allSatisfy({ goes, _ in files.contains { $0.role == goes.photo.role && $0.print == list.keyed(goes.fingerprint) } }) else { return false }
-        let its = HeldPhoto(era: one.files[0].goes.era, files: files, unread: unread)
+        let its = HeldPhoto(era: one.files[0].goes.era, source: await library.source, files: files, unread: unread)
         if let before = try list.held(id, at: target), before.anyway, before.asks == its.asks { return true }
         try list.holdBack(id, at: target, its)
         stand(one.photo.photo, Self.held(its))
@@ -869,7 +887,9 @@ public actor BackupRun {
      * folder isn't chosen any more is let go of, and so is what the system lost or never got.
      */
     private func settle(all: Bool = false) async throws {
-        let list = try await list(), carried = await carrier.carried()
+        // Not told, nothing is taken for lost.
+        guard let carried = await carrier.carried() else { throw Stop(ends: .stopped(.later)) }
+        let list = try await list()
         let rows = try await waiting()
         // The list lost its key, or was another account's.
         for id in carried.keys where !rows.contains(where: { $0.upload.id == id }) { await carrier.forget(id) }
@@ -972,6 +992,7 @@ public actor BackupRun {
         let list = try await list(), id = one.upload.id
         switch end {
         case .landed(let copy):
+            try list.landed(at: target, now())
             // Stopped before this, the next run finds the photo in HushOS by its fingerprint.
             if let its = going.removeValue(forKey: id) {
                 try await finder().landed(its.goes, as: copy)

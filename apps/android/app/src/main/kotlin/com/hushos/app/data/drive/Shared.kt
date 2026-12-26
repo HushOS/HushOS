@@ -18,6 +18,9 @@ import com.hushos.core.rememberedDeviceToJson
 import org.json.JSONArray
 import org.json.JSONObject
 
+/* What this phone keeps under its Keystore can't be read just now. That is no answer: nothing is cancelled, let go of or made anew for it. */
+open class StoreUnread : Exception()
+
 /*
  * What the app leaves for the documents provider: the session, the remembered
  * device that opens the account key, and the instance it talks to. Kept in an
@@ -103,6 +106,19 @@ object Shared {
             whileSessionReads?.invoke()
             if (com.hushos.app.data.transfers.Reservations.generation == generation) return session
         }
+    }
+
+    /* As `session`, for whoever acts on nobody being signed in: throws `StoreUnread` where that can't be told just now. */
+    fun sessionForSure(context: Context): Session? {
+        session(context)?.let { return it }
+        if (com.hushos.app.data.account.AccountStore.leaving(context)) return null
+        try {
+            val stored = prefs(context).getString(SESSION, null) ?: return null
+            val whose = try { JSONObject(stored).getString("userId") } catch (_: org.json.JSONException) { return null }
+            if (!com.hushos.app.data.account.AccountStore.admitsForSure(context, whose)) return null
+        } catch (_: Exception) { throw StoreUnread() }
+        // It answers by now, and didn't a moment ago.
+        return session(context) ?: throw StoreUnread()
     }
 
     /* Tests: runs once a session's preferences are read, before its generation is checked again. */
@@ -242,29 +258,40 @@ object Shared {
      * The key this phone's list of backed-up photos keeps their fingerprints under (PhotoList): random, made here the first
      * time, and gone with the account. Null unless `userId` is signed in: under the lock a wipe and a sign-in take, so none is
      * made after its account left, nor read by the next one. On disk before it is used: a list whose key was never written
-     * would be read again whole.
+     * would be read again whole. Throws `StoreUnread` where the one there is can't be read: a new one would forget which photos the
+     * person left out.
      */
     fun photoListKey(context: Context, userId: String): ByteArray? = com.hushos.app.data.account.SessionGuard.storing {
-        if (!readAccount(context, SESSION)?.optString("userId").equals(userId, ignoreCase = true)) return@storing null
-        val held = readAccount(context, PHOTO_LIST)
-        if (held != null) com.hushos.app.data.photos.PhotoList.key(held.optString("key"))?.let { return@storing it }
+        if (!sessionForSure(context)?.userId.equals(userId, ignoreCase = true)) return@storing null
+        val held = try { prefs(context).getString(PHOTO_LIST, null) } catch (_: Exception) { throw StoreUnread() }
+        if (held != null) runCatching { JSONObject(held) }.getOrNull()?.let { com.hushos.app.data.photos.PhotoList.key(it.optString("key")) }?.let { return@storing it }
         val made = randomBytes(32u)
         val written = runCatching { prefs(context).edit().putString(PHOTO_LIST, JSONObject().put("key", base64urlEncode(made)).toString()).commit() }.getOrDefault(false)
         if (written) made else null
     }
 
+    /* Held while the choice of photo backup is written, and read. */
+    private val CHOOSING = Any()
     /*
      * What `userId` chose for photo backup on this phone; null while it is off, or for an account that isn't signed in. Throws
      * `ChoiceUnread` where the store doesn't answer, or what is there can't be read: that is no word of the person's.
      */
     fun photoBackup(context: Context, userId: String): com.hushos.app.data.photos.BackupChoice? = try {
-        prefs(context).getString(PHOTO_BACKUP, null)?.let(::JSONObject)?.takeIf { it.getString("userId").equals(userId, ignoreCase = true) }?.let(com.hushos.app.data.photos.BackupChoice::from)
+        synchronized(CHOOSING) { prefs(context).getString(PHOTO_BACKUP, null) }?.let(::JSONObject)?.takeIf { it.getString("userId").equals(userId, ignoreCase = true) }?.let(com.hushos.app.data.photos.BackupChoice::from)
     } catch (_: Exception) { throw com.hushos.app.data.photos.ChoiceUnread() }
 
-    /* Null turns it off. False when it wasn't written, the account left meanwhile, or the one before can't be read: every folder would count as picked anew. */
+    /*
+     * Null turns it off. False when the disk didn't take it, the account left meanwhile, or the one before can't be read: every
+     * folder would count as picked anew. What was chosen before stands then, and no pass ever sees the other: the store says what
+     * it was told before the disk has it.
+     */
     fun writePhotoBackup(context: Context, userId: String, choice: com.hushos.app.data.photos.BackupChoice?): Boolean = com.hushos.app.data.account.SessionGuard.storing {
         if (!readAccount(context, SESSION)?.optString("userId").equals(userId, ignoreCase = true)) return@storing false
-        runCatching { prefs(context).edit().putString(PHOTO_BACKUP, choice?.after(photoBackup(context, userId))?.record()?.put("userId", userId)?.toString()).commit() }.getOrDefault(false)
+        synchronized(CHOOSING) {
+            val before = runCatching { prefs(context).getString(PHOTO_BACKUP, null) }.getOrElse { return@storing false }
+            fun put(its: String?) = prefs(context).edit().apply { if (its == null) remove(PHOTO_BACKUP) else putString(PHOTO_BACKUP, its) }.commit()
+            runCatching { put(choice?.after(photoBackup(context, userId))?.record()?.put("userId", userId)?.toString()) }.getOrDefault(false) || runCatching { put(before) }.let { false }
+        }
     }
 
     /* What this phone keeps of photo backup outside the mirror. */
