@@ -1,0 +1,35 @@
+apps/web/src/lib/drive/drive.ts
+  s_81760c17f703f1::t_f8cde4692e44ec 18,109
+apps/web/src/lib/families/spaces.ts
+  s_81760c17f703f1::t_61f8fc0ad4de72 19,222
+apps/web/src/lib/trust/contacts.renewed.test.ts
+  s_81760c17f703f1::t_2aa00d9caa6b36 47-48,98-99,102-106
+apps/web/src/lib/trust/contacts.ts
+  s_81760c17f703f1::t_be83a0012e1991 110-111,129,154,176-181,192-194
+packages/drive/src/client.family-shares.test.ts
+  s_81760c17f703f1::t_c94844b7421e2a 74,229-232,421-427
+packages/drive/src/client.grants.test.ts
+  s_81760c17f703f1::t_161b24587e01d8 230-270,546-555
+packages/drive/src/client.shares.test.ts
+  s_81760c17f703f1::t_1294a81ff7d69f 376-380,382,394-395,405,409,420-423
+packages/drive/src/client.test.ts
+  s_81760c17f703f1::t_b90befee7fa203 425-429,438
+packages/drive/src/client.ts
+  s_81760c17f703f1::t_3513cdaaec6e6d 665-666,1791-1796,1798,5082,5084-5087,5094-5101,5112,5114,5134-5137,5522,5535,6969,7222,7471-7479,7720,7725
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ee23640d7abdd71e9de6c60b2ef4eeab48d011b1",
+  "prompts": {},
+  "sessions": {
+    "s_81760c17f703f1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b133-aa61-7bf1-883c-e54aa5d57608",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
