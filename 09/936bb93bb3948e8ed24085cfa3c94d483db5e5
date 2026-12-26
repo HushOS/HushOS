@@ -1,0 +1,23 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/BackupDeskTest.kt
+  s_2352d59eb6a7f6::t_a1d64b1955ea15 26
+apps/ios/App/Photos/BackupPages.swift
+  s_2352d59eb6a7f6::t_2f740298bdeb8e 161
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/BackupRunTests.swift
+  s_2352d59eb6a7f6::t_b857c08ab40dd4 1283-1286
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "09936bb93bb3948e8ed24085cfa3c94d483db5e5",
+  "prompts": {},
+  "sessions": {
+    "s_2352d59eb6a7f6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b0e5-1d68-7231-b69c-a16aae0ab4b6",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
