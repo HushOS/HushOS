@@ -1,0 +1,41 @@
+apps/android/app/src/main/kotlin/com/hushos/app/HushOSApplication.kt
+  s_4677cab5ae2f49::t_36770dc0b384e4 12
+apps/android/app/src/main/kotlin/com/hushos/app/MainActivity.kt
+  s_4677cab5ae2f49::t_3eb420dab4dd0b 50-56
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/TwoStep.kt
+  s_4677cab5ae2f49::t_857f37fb8a16a9 1184-1197
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_150a78778399cd 156-173,206-207
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_32d3be00f1f0c8 140,212,216
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AppLockScreens.kt
+  s_4677cab5ae2f49::t_9d50530d3af980 1-245
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AppLockWatch.kt
+  s_4677cab5ae2f49::t_d822e55148f6df 1-54
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/PhraseGate.kt
+  s_4677cab5ae2f49::t_a9005ef915198b 40-41,44,55-57
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/SettingsPages.kt
+  s_4677cab5ae2f49::t_33bbb944d5b0ba 193-194,201
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/TwoStepScreen.kt
+  s_4677cab5ae2f49::t_8abc0c599ee528 588,593
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_6fe38fbc686cc1 154,721-827,971-973,993-994,1822,1824,1835-1859,1862-1867,1937,5225,5232,7106-7112
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  s_4677cab5ae2f49::t_62508d9f2eaf09 190-192,657,871,883-894,929-942
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a9a70da0ba8be24bbb2bb78b2ba1ec9b3cd24276",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
