@@ -1,0 +1,50 @@
+apps/web/src/lib/photos/offered.ts
+  s_4677cab5ae2f49::t_ac9036513353f3 13-20
+  s_4677cab5ae2f49::t_f57a2ef147513f 2-3,10-12,21-22
+apps/web/src/components/drive/viewers/preview.test.tsx
+  s_d63386aad549fd::t_a0b4738d1b8382 3,7,117,119,130-137,147-150
+apps/web/src/components/drive/viewers/preview.tsx
+  s_c243737c2294be::t_a238e296a14de9 101,206,242-243,282-285
+docs/photos-design.md
+  s_4677cab5ae2f49::t_758cbfc7da57b6 485
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_b395723cb1a4bd 407
+apps/web/src/lib/photos/offered.test.tsx
+  s_4677cab5ae2f49::t_44dd6b3451ef03 1-27
+apps/web/src/routes/s/$token.tsx
+  s_4677cab5ae2f49::t_f0c6414470ea44 559
+e2e/media-preview.spec.ts
+  s_4677cab5ae2f49::t_230b456f7b69ed 167-195
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2ecb3bfc14d6fded78502c48e283b4e546219204",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c243737c2294be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afa5-a059-7f93-9e76-c3ce74254e7c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_d63386aad549fd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afa1-6da8-7963-8b0d-51e914f1b955",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
