@@ -1,0 +1,29 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/photos/BackupDesk.kt
+  s_4677cab5ae2f49::t_65439d9b538edb 40-41,44-46,77,79,122-145,148-160,163,178-179,181-185
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/Backup.kt
+  s_4677cab5ae2f49::t_f660143a973224 124-131
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AccountScreen.kt
+  s_4677cab5ae2f49::t_cf3412a039ce66 43,118,141,231,282
+apps/android/app/src/main/kotlin/com/hushos/app/ui/photos/BackupPages.kt
+  s_4677cab5ae2f49::t_ba7906b1faa4e8 1-413
+apps/android/app/src/main/kotlin/com/hushos/app/ui/photos/BackupScreens.kt
+  s_4677cab5ae2f49::t_31e4859f07aec8 77,145
+apps/android/app/src/main/kotlin/com/hushos/app/ui/photos/BackupState.kt
+  s_4677cab5ae2f49::t_269c4b526fab7a 8,36-39,67,142,144,162-163,173-191,216-217
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "566cfb70446f414dbc508e288112dc6eeab6120d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
