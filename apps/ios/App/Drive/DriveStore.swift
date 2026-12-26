@@ -830,8 +830,8 @@ final class DriveStore {
      */
     var unsentFiles: Int? {
         let queue = BackgroundTransfers.shared, queued = queue.records.filter { $0.kind == .upload }
-        guard !queue.unread, let handed = ShareHandoff.unsent(of: account, queued: Set(queued.map(\.id))) else { return nil }
-        return unsentHere + queued.count { $0.state == .failed ? queue.canRetry($0) : $0.state != .done } + handed
+        guard !queue.unread, let handed = ShareHandoff.unsent(of: account, queued: Set(queued.map(\.id))), let waiting = ShareWaiting.count(of: account) else { return nil }
+        return unsentHere + queued.count { $0.state == .failed ? queue.canRetry($0) : $0.state != .done } + handed + waiting
     }
 
     /* Sends a failed upload again from the file it kept; the failed row makes way for the new one. */
@@ -1025,6 +1025,7 @@ final class DriveStore {
                     await self.sync()
                     // A start without network never learnt who can open what: asked now, not at the next change.
                     await self.refreshSharing()
+                    await self.takeShared()
                 } else if !reachable {
                     self.offline = true
                 }
@@ -2232,6 +2233,7 @@ final class DriveStore {
         await refreshRecents()
         await refreshTags()
         if trashes[.mine]?.loaded != true { await refreshTrash() }
+        await takeShared()
     }
 
     /* The server answered for the drive after it refused it, whoever asked: every screen that said so is read again by itself. */
@@ -3876,10 +3878,57 @@ final class DriveStore {
         }
     }
 
-    /* Queued: sealed and handed to iOS, which sends it even if the app is closed; the panel shows it. */
-    private func enqueue(_ item: Outgoing, in folder: String, family: BackgroundTransfers.Record.Family?, _ session: QueueSession) {
+    /*
+     * What Save to HushOS was handed while the app was locked (ShareWaiting): into Files itself, under free names, as the sheet said.
+     * What can't be taken stays for the next time HushOS comes to the front.
+     */
+    func takeShared() async { await sharedTakings.run() }
+    @ObservationIgnored private lazy var sharedTakings = OneAtATime { [weak self] in await self?.takeSharedOnce() }
+
+    private func takeSharedOnce() async {
+        ShareWaiting.sweep()
+        let waiting = ShareWaiting.count(of: account)
+        guard waiting != 0 else { return }
+        // Opened for this, and left again at once: until the queue has them, nothing else would go on with it.
+        await inBackground { await takeShared(waiting) }
+    }
+
+    private func takeShared(_ waiting: Int?) async {
+        // Locked again, signed out, or its session refused meanwhile: they wait as they are.
+        func stands() -> Bool { !closed && (try? AppLock.shared.requireOpen()) != nil && SharedKeychain.sessionInUse.map(AccountOwner.init) == account }
+        func sayWaiting() {
+            guard stands(), let waiting else { return }
+            notify(waiting == 1 ? "1 shared file is waiting to be added" : "\(waiting) shared files are waiting to be added")
+        }
+        let session = queueSession, queue = BackgroundTransfers.shared
+        // The names as the server has them now: this phone may not have heard of another device's new file. And those on their way
+        // before it is asked: one that lands meanwhile may be in neither.
+        guard let root = await loadRoot() else { return sayWaiting() }
+        var coming = queue.coming(into: root)
+        guard let folder = try? await vault.resolve(root), let listed = try? await vault.names(in: folder) else { return sayWaiting() }
+        guard stands(), session.stands else { return }
+        let said = await ShareWaiting.take(for: account) { file, copy in
+            guard stands(), session.stands else { return false }
+            if queue.holds(file.id) { return true }
+            // Copying the one before took a while: something else may be on its way there since.
+            coming += queue.coming(into: root)
+            let item = Outgoing(file: StagedFile(url: copy, name: file.name, type: file.mime.flatMap { UTType(mimeType: $0) }), name: FreeNames(taken: listed + coming).next(name: file.name))
+            coming.append(item.name)
+            return enqueue(item, in: root, family: nil, session, shared: file.id)
+        }
+        guard stands() else { return }
+        if said.lost > 0 { notify("Some files you shared couldn’t be added. Share them again.", untilRead: true) }
+        else if said.left > 0 { notify("Shared files couldn’t be added. HushOS tries again when you next open it.") }
+        else if said.taken > 0 { notify(said.taken == 1 ? "Adding the file you shared to Files" : "Adding the \(said.taken) files you shared to Files") }
+    }
+
+    /* Queued: sealed and handed to iOS, which sends it even if the app is closed; the panel shows it. False once the session ended, or
+     * (`shared`: what the sheet left, by its id) when it isn't on the disk there. */
+    @discardableResult private func enqueue(_ item: Outgoing, in folder: String, family: BackgroundTransfers.Record.Family?, _ session: QueueSession, shared: UUID? = nil) -> Bool {
         let sent = BackgroundTransfers.Sent(url: item.file.url, name: item.name, mime: item.file.type?.preferredMIMEType, replacing: item.replacing)
-        guard let id = BackgroundTransfers.shared.upload(sent, video: item.video, videoLeft: item.file.videoLeft, folderId: folder, family: family, in: session) else { return }
+        let queue = BackgroundTransfers.shared
+        guard let id = shared.map({ queue.adopt(sent, id: $0, folderId: folder, in: session) })
+            ?? queue.upload(sent, video: item.video, videoLeft: item.file.videoLeft, folderId: folder, family: family, in: session) else { return false }
         // Where Save to HushOS adds next, with its family (which it checks again), and the quick actions, which keep to your own drive.
         if let family {
             if let name = known(folder)?.name { Places.used(Places.Folder(id: folder, name: name, groupId: family.groupId, workspaceId: family.workspaceId.lowercased())) }
@@ -3887,6 +3936,7 @@ final class DriveStore {
             Places.used(folder, name: folder == rootId ? "Files" : known(folder)?.name ?? "Files")
         }
         pendingUpload(id, item, in: folder)
+        return true
     }
 
     /* Those kept for somebody's share, in turn. One that fails keeps its own row, with Retry, and the next goes on: only the session's end stops them all. */

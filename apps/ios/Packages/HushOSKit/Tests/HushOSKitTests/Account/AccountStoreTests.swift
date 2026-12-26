@@ -38,6 +38,7 @@ extension OfflineStore {
             root.appendingPathComponent("offline/node-a/version-1/Tax return.pdf"),
             root.appendingPathComponent("transfers/job-1/content"),
             root.appendingPathComponent("share-staging/sheet-1/Scan.pdf"),
+            root.appendingPathComponent("share-waiting/sheet-1/Scan.pdf"),
             root.appendingPathComponent("state/offline-entries.json"),
             root.appendingPathComponent("local/files-parents.json"),
             // The rollback marks, sealed, and the plaintext ones an earlier version kept across sign-outs.

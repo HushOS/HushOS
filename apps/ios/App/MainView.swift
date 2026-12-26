@@ -344,6 +344,8 @@ struct MainView: View {
             if store.route == nil { store.route = .node(id: editor.ref.nodeId) } else { resumeEditor(nil, instead: editor, in: store) }
         }
         .onChange(of: tab) { _, tab in model.tab = tab }
+        // What was shared to HushOS while it was locked.
+        .task(id: appeared && scenePhase == .active) { if appeared, scenePhase == .active { await store?.takeShared() } }
     }
 
     /* The editor to open again; none when something else was asked for, and what it had unsaved is said to be there. */

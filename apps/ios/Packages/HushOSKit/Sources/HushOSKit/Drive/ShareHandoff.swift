@@ -64,7 +64,8 @@ public struct ShareHandoff: Codable, Sendable, Equatable {
     public static func directory(_ id: UUID) -> URL { transfers.appendingPathComponent(id.uuidString, isDirectory: true) }
 
     /* Where the extension copies what it was handed, one folder per sheet, until Save seals it into `transfers`. */
-    public static var staging: URL { transfers.deletingLastPathComponent().appendingPathComponent("share-staging", isDirectory: true) }
+    public static var staging: URL { transfers.deletingLastPathComponent().appendingPathComponent(stagingName, isDirectory: true) }
+    static let stagingName = "share-staging"
 
     /* How long a note may be held before its extension must be gone. */
     static let heldAge: TimeInterval = 120
@@ -93,13 +94,19 @@ public struct ShareHandoff: Codable, Sendable, Equatable {
      */
     public static func sweepStaging(now: Date = Date(), in root: URL = staging, running: (Int32) -> Bool = processRuns) {
         let files = FileManager.default
-        for folder in (try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
-            let age = now.timeIntervalSince(lastTouched(folder))
-            let owner = owner(of: folder)
-            let stale: Bool
-            if let owner { stale = !running(owner) || age > ownedStagingAge } else { stale = age > unownedStagingAge }
-            if stale { try? files.removeItem(at: folder) }
-        }
+        for folder in (try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+            where isLeft(folder, now: now, running: running) { try? files.removeItem(at: folder) }
+    }
+
+    /* Whether the sheet that was filling this folder is gone. */
+    static func isLeft(_ folder: URL, now: Date, running: (Int32) -> Bool) -> Bool {
+        let age = now.timeIntervalSince(lastTouched(folder))
+        // Behind the phone's own lock the marker may be there and not to be read: that says nothing of its sheet.
+        // Read once, for it can go shut between two looks.
+        let marker: Data?
+        do { marker = try Data(contentsOf: folder.appendingPathComponent("owner")) } catch let error as CocoaError where error.code == .fileReadNoSuchFile { marker = nil } catch { return false }
+        guard let owner = marker.flatMap(pid) else { return age > unownedStagingAge }
+        return !running(owner) || age > ownedStagingAge
     }
 
     /*
@@ -136,8 +143,10 @@ public struct ShareHandoff: Codable, Sendable, Equatable {
     }
 
     static func owner(of folder: URL) -> Int32? {
-        (try? String(contentsOf: folder.appendingPathComponent("owner"), encoding: .utf8))
-            .flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        (try? Data(contentsOf: folder.appendingPathComponent("owner"))).flatMap(pid)
+    }
+    private static func pid(_ marker: Data) -> Int32? {
+        String(data: marker, encoding: .utf8).flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 
     /* The latest change to a folder or anything directly in it: a seal writing parts keeps it fresh. */

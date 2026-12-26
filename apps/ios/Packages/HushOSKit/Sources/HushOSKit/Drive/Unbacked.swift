@@ -17,7 +17,7 @@ public enum Unbacked {
     }
 
     /* The app group's folders that hold any of it. */
-    static let names = ["offline", "kept", "transfers", "share-staging", "state", "local", finderDownloads, finderFamilies]
+    static let names = ["offline", "kept", "transfers", "share-staging", ShareWaiting.folderName, "state", "local", finderDownloads, finderFamilies]
 
     /*
      * On a Mac, where the Finder extension decrypts a file before the system takes it: in the shared folder, so the app's
@@ -106,8 +106,10 @@ public enum Unbacked {
         guard let walk = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil) else { return }
         for case let item as URL in walk {
             // The editor's drafts keep the complete protection they were written with: unreadable once the phone locks.
-            // (The simulator records no class, so DraftsTests holds this walk to never reaching them.)
-            if item.lastPathComponent == DraftStore.folderName, item.deletingLastPathComponent().lastPathComponent == "local" {
+            // (The simulator records no class, so DraftsTests holds this walk to never reaching them.) What waits for the app lock too.
+            let within = item.deletingLastPathComponent().lastPathComponent
+            if item.lastPathComponent == DraftStore.folderName && within == "local" || within == ShareWaiting.folderName
+                || within == ShareHandoff.stagingName && ShareWaiting.isShut(item) {
                 walk.skipDescendants()
                 continue
             }
