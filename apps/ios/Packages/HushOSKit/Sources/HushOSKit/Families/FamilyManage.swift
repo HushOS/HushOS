@@ -318,7 +318,8 @@ extension FamilySync {
                 guard newKeysDue(groupId, due).contains(userId.lowercased()) else { throw error }
                 listed = try await listNewKeys(summary, newKeysCalls(groupId, due, only: [userId.lowercased()])) != .again
                 synced = false
-                let asked = heldUpBy(groupId, due)
+                // A family that couldn't be read is said by the sync that comes next.
+                let asked = try await lookForUnlinked(groupId) ? heldUpBy(groupId, due) : []
                 if !asked.isEmpty { throw FamilyFailure(message: try await changedWords(groupId, asked)) }
                 answer = .syncFirst
             }
@@ -1063,10 +1064,8 @@ extension FamilySync {
                     continue
                 }
             }
-            // Continue waits for somebody: whoever else started over since is found here, for it takes in all of them or nobody.
-            if !listsKeys, owing != nil, !accountsChanged(groupId).isEmpty {
-                keepForContinue(groupId, view, try unlinkedMembers(groupId, view, identities))
-            }
+            // Whatever comes of this call, whoever Continue is for is known from the very list and keys it is made from.
+            if owing != nil { try lookForUnlinked(groupId, view, identities) }
             if !listsKeys, let owing, case let asked = heldUpBy(groupId, owing), !asked.isEmpty {
                 let words = try await changedWords(groupId, asked)
                 refusals[groupId] = .continueFirst
@@ -1084,7 +1083,7 @@ extension FamilySync {
                 case ManageWords.notListed where owing != nil:
                     let changed = Set(Self.changedKeys(owing))
                     guard try removing(groupId).isDisjoint(with: changed) else { return .waiting }
-                    let asked = accountsChanged(groupId).intersection(changed).sorted()
+                    let asked = accountsChanged(groupId).sorted()
                     guard !asked.isEmpty else { return .refused(FamilyWords.error(error)) }
                     refusals[groupId] = .continueFirst
                     return .refused(try await changedWords(groupId, asked))

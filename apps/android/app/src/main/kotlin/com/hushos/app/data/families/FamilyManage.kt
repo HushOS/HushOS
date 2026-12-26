@@ -1232,8 +1232,8 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
             }
             return@repeat
         }
-        // Continue waits for somebody: whoever else started over since is found here, for it takes in all of them or nobody.
-        if (!listsKeys && owing != null && accountsChanged(groupId).isNotEmpty()) keepForContinue(groupId, view, unlinkedMembers(groupId, view, identities))
+        // Whatever comes of this call, whoever Continue is for is known from the very list and keys it is made from.
+        if (owing != null) lookForUnlinked(groupId, view, identities)
         if (!listsKeys && owing != null) {
             val asked = heldUpBy(groupId, owing)
             if (asked.isNotEmpty()) return Staged.Refused(head.changedWords(asked), continueFirst = true)
@@ -1251,7 +1251,7 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
                 NOT_LISTED -> {
                     val changed = owing?.foldIn.orEmpty().toSet()
                     if (removing(groupId).any { it in changed }) return Staged.Waiting
-                    val asked = accountsChanged(groupId) intersect changed
+                    val asked = accountsChanged(groupId)
                     if (asked.isEmpty()) Staged.Refused(FamilyWords.error(refused)) else Staged.Refused(head.changedWords(asked), continueFirst = true)
                 }
                 else -> Staged.Refused(FamilyWords.error(refused))
@@ -1655,6 +1655,8 @@ private fun FamilySync.inviteInTurn(summary: GroupSummary, email: String, roles:
             val due = api.managersDue(groupId)
             if (userId.lowercase() !in newKeysDue(groupId, due)) throw refused
             listed = listNewKeys(summary, newKeysCalls(groupId, due, setOf(userId.lowercase()))) != ListingStop.AGAIN
+            // A family that couldn't be read is said by the sync that comes next.
+            if (!lookForUnlinked(summary)) return@repeat
             heldUpBy(groupId, due).takeIf { it.isNotEmpty() }?.let { throw FamilyFailure(api.group(groupId).changedWords(it)) }
             return@repeat
         }

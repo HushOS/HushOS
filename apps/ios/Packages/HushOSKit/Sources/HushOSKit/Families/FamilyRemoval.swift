@@ -552,7 +552,7 @@ extension FamilySync {
                                                     accountKeyVersion: try await self.vault.accountKeyVersion(), kems: Self.kems(identities))
                     }
                     if case .needsCheck(let people) = call {
-                        let ask = try await self.asksFirst(groupId, view, people)
+                        let ask = try await self.asksFirst(groupId, people)
                         waitsForContinue = true
                         throw ask
                     }
@@ -602,6 +602,7 @@ extension FamilySync {
         let due = try await api.managersDue(summary.id)
         guard Self.changedKeys(due).contains(person),
               (due.grants ?? []).contains(where: { $0.userId.lowercased() == person }) || allAtOnce(summary.id, due) else { return nil }
+        if let stop = try await lookAgain(summary, turn) { return stop }
         guard unlinkedKeys[summary.id]?[person] == nil else { return turn.no(RemovalWords.continueFirst, try await changedWords(summary.id, [person])) }
         return turn.no(nil, RemovalWords.tryAgain)
     }
@@ -624,6 +625,7 @@ extension FamilySync {
         guard !done.changed else { return nil }
         let still = try await api.managersDue(summary.id)
         guard Self.changedKeys(still).contains(me) else { return nil }
+        if let stop = try await lookAgain(summary, turn) { return stop }
         let asked = heldUpBy(summary.id, still)
         if !asked.isEmpty { return turn.no(RemovalWords.continueFirst, try await changedWords(summary.id, asked)) }
         if done.refused, let words = done.said.last { return refused(summary, turn, words) }
@@ -712,6 +714,13 @@ extension FamilySync {
             return revised.cause == .noAnswer ? .pending(RemovalWords.keptForLater(summary.name)) : turn.unsure(ManageWords.couldntCheck(summary.name))
         default: return turn.unsure(ManageWords.couldntCheck(summary.name))
         }
+    }
+
+    /* Whom Continue is for, looked for before a removal says that it waits for it, which ends it: read now, or what stops the removal. */
+    private func lookAgain(_ summary: GroupSummary, _ turn: RemovalTurn) async throws -> RemovalEnd? {
+        if let stop = try await read(summary, turn) { return stop }
+        if let view = turn.view { try lookForUnlinked(summary.id, view, try await fetchIdentities(summary.id)) }
+        return nil
     }
 
     /* Throws unless `view` has them as the manager confirmed them. */

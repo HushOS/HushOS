@@ -708,7 +708,7 @@ class FamilyRemovalTest {
         if (linked) family.graceUpgrades() else family.graceStartsOver()
         graceIsOwed()
         fun remove() = phone.sync.removeMember(summary, graceId, "Grace", view(phone).members.single { it.userId.equals(graceId, ignoreCase = true) }, demoteFirst = true)
-        assertEquals(RemovalEnd.Failed("Something went wrong. Try again in a moment."), remove())
+        assertEquals(RemovalEnd.Failed(if (linked) "Something went wrong. Try again in a moment." else accountChanged("Grace")), remove())
         assertTrue(phone.sync.outbox.removals(family.member.id, family.groupId).isEmpty() && bodies("rosters").isEmpty())
         phone.sync.runDue(summary)
         if (!linked) {
@@ -846,6 +846,64 @@ class FamilyRemovalTest {
         assertEquals(ids, phone.sync.accountsChanged(summary.id))
         assertTrue(bodies("rosters").isEmpty())
     }
+
+    private enum class Act { FOLDER, INVITE, REMOVE_GRACE, REMOVE_ADA, REMOVE_SAM, CHECK }
+
+    /*
+     * Continue takes in everybody it is for, or is refused. So whatever is done while Grace and Ada wait for it, and whichever
+     * of them it met, both are offered it after, and pressing it for whoever is offered lands. `since`: Ada started over once a
+     * check had found Grace. Fails if one of them is left out.
+     */
+    private fun continueLandsForWhoeverItIsOffered(act: Act, owed: Boolean = false, upgraded: Boolean = false, manages: Boolean = false, many: Boolean = false, since: Boolean = false) {
+        val first = phone()
+        val ids = graceAndAda(first)
+        val ada = (ids - graceId.lowercase()).single()
+        if (manages) assertEquals(RoleEnd.Landed, first.sync.changeRole(summary, graceId, "Grace", MembersRole.GRANT))
+        family.graceStartsOver()
+        if (!since) family.startsOver("ada@example.org")
+        if (upgraded) family.mayaUpgraded()
+        val phone = if (upgraded) family.phone() else first
+        if (owed) graceIsOwed()
+        if (many) phone.sync.grantsPerCall = 0
+        if (since) {
+            assertEquals(emptyList<String>(), phone.sync.runDue(summary).said)
+            assertEquals(setOf(graceId.lowercase()), phone.sync.accountsChanged(summary.id))
+            family.startsOver("ada@example.org")
+        }
+        fun remove(id: String) {
+            val member = view(phone).members.single { it.userId.equals(id, ignoreCase = true) }
+            val end = phone.sync.removeMember(summary, id, "Them", member, demoteFirst = true)
+            assertTrue("$end", (end as? RemovalEnd.Failed)?.words?.contains("Press Continue first") == true)
+            assertTrue(phone.sync.outbox.removals(family.member.id, family.groupId).isEmpty())
+        }
+        when (act) {
+            Act.FOLDER -> assertEquals(FolderEnd.Refused(accountChanged(null)), phone.sync.createFolder(summary, "New"))
+            Act.INVITE -> assertThrows(FamilyFailure::class.java) { phone.sync.invite(summary, "ida@example.org", true) }
+            Act.REMOVE_GRACE -> remove(graceId)
+            Act.REMOVE_ADA -> remove(ada)
+            Act.REMOVE_SAM -> remove(samId)
+            Act.CHECK -> assertEquals(emptyList<String>(), phone.sync.runDue(summary).said)
+        }
+        val offered = phone.sync.accountsChanged(summary.id)
+        assertEquals(ids.map { it.lowercase() }.toSet(), offered)
+        val back = phone.sync.letBackIn(summary, offered.map { FamilyMemberRef(it, if (it == ada) "ada@example.org" else "grace@example.org", "Them") })
+        assertTrue("$back", back is LetBackIn.Landed && back.left.isEmpty())
+    }
+    @Test fun continueLandsAfterANewFolder() = continueLandsForWhoeverItIsOffered(Act.FOLDER)
+    @Test fun continueLandsAfterANewFolderWhileAKeyIsOwed() = continueLandsForWhoeverItIsOffered(Act.FOLDER, owed = true)
+    @Test fun continueLandsAfterAnInvitation() = continueLandsForWhoeverItIsOffered(Act.INVITE, owed = true, upgraded = true)
+    @Test fun continueLandsAfterARemovalOfOneOfThem() = continueLandsForWhoeverItIsOffered(Act.REMOVE_GRACE)
+    @Test fun continueLandsAfterARemovalOfTheOneOwedAKey() = continueLandsForWhoeverItIsOffered(Act.REMOVE_GRACE, owed = true, manages = true)
+    @Test fun continueLandsAfterARemovalOfTheOneOwedNothing() = continueLandsForWhoeverItIsOffered(Act.REMOVE_ADA, owed = true, upgraded = true)
+    @Test fun continueLandsAfterARemovalOfSomebodyElse() = continueLandsForWhoeverItIsOffered(Act.REMOVE_SAM, owed = true)
+    @Test fun continueLandsAfterARemovalByWhoUpgraded() = continueLandsForWhoeverItIsOffered(Act.REMOVE_SAM, owed = true, upgraded = true)
+    @Test fun continueLandsAfterARemovalWhereEveryonesKeysGoAtOnce() = continueLandsForWhoeverItIsOffered(Act.REMOVE_SAM, upgraded = true, many = true)
+    @Test fun continueLandsAfterACheckWithNothingToList() = continueLandsForWhoeverItIsOffered(Act.CHECK)
+    @Test fun continueLandsAfterACheckThatListsOnesOwn() = continueLandsForWhoeverItIsOffered(Act.CHECK, upgraded = true)
+    @Test fun continueLandsAfterACheckThatCantListOnesOwn() = continueLandsForWhoeverItIsOffered(Act.CHECK, owed = true, upgraded = true)
+    @Test fun continueLandsForWhoeverStartedOverSinceTheLastCheck() = continueLandsForWhoeverItIsOffered(Act.CHECK, owed = true, since = true)
+    @Test fun continueLandsAfterAnInvitationForWhoeverStartedOverSince() = continueLandsForWhoeverItIsOffered(Act.INVITE, owed = true, upgraded = true, since = true)
+    @Test fun continueLandsAfterARemovalForWhoeverStartedOverSince() = continueLandsForWhoeverItIsOffered(Act.REMOVE_SAM, owed = true, upgraded = true, since = true)
 
     /*
      * A new folder's key goes to everybody in the family, under the keys the list names: with new ones no link leads to it

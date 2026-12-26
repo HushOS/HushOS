@@ -31,7 +31,7 @@ import {
 import { guardTurn } from '@/lib/trust/guard-turn';
 import { sameSession, type GroupContext, type GroupNotice } from './context';
 import { sayRemoved, type KeptRemoval } from './kept-removals';
-import { flushOutbox } from './outbox';
+import { fillTheRest, flushOutbox } from './outbox';
 import { settlePin, type OpenedArea } from './pins';
 import {
     failedSync,
@@ -811,6 +811,7 @@ export async function syncLocked(
 ): Promise<SyncResult> {
     const notices: GroupNotice[] = [];
     let removed: KeptRemoval[] = [];
+    let full = false;
     try {
         // Accepted but not admitted: the join flow's (join.ts), never a sync's. Only where this
         // device has no record of the family: with one the join finished here, so it is synced as
@@ -824,6 +825,7 @@ export async function syncLocked(
             const flushed = await flushOutbox(ctx, groupId, options.own);
             if (flushed.wiped) return { status: 'wiped' };
             removed = flushed.removed;
+            full = flushed.full;
             notices.push(...flushed.notices);
         }
         for (let attempt = 0; attempt < 2; attempt++) {
@@ -867,6 +869,7 @@ export async function syncLocked(
                 await wiped(ctx, groupId);
                 return { status: 'waiting' };
             }
+            if (synced.status === 'accepted' && full) await fillTheRest(ctx, groupId);
             if (synced.status === 'accepted') await sayRemoved(ctx, removed, synced.view);
             return synced;
         }

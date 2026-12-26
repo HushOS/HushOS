@@ -92,7 +92,8 @@ Every roster call goes through one entry point: admissions, roles, the handover,
 - Nothing new is staged while any is unresolved: "An earlier change to {family} hasn’t reached the server yet. Try again once it has."
 - An admission held for keys the account has since replaced, whose person no longer waits on route 16, is retired so it blocks nobody. In the member list just synced it counts as landed, and quietly; otherwise "An earlier admission of {first} wasn’t sent; let them in again." Still waiting, or a read that didn't answer, keeps it.
 - A member list that leaves somebody owed a folder's key, whose new keys only Continue takes in, isn't kept: "Someone’s account changed. Press Continue first, then try again." The same is said, and nothing is kept, of a change that would give a folder key to somebody whose new keys no signed link leads to, owed one or not (a new folder). While that person's removal is confirmed on the device, the change waits for that instead.
-- Continue takes in everybody it is needed for at once, or nobody. So whoever finds the first of them offers it for all of them.
+- Continue takes in everybody it is needed for at once, or nobody. So one function a client works out whom it is for (`offerContinue` on the web, `lookForUnlinked` on the phones), from the list and the keys the waiting change was made from, or both read again where it made no call; what it finds replaces what was found before. When a removal ends because of it, the person it was about is offered too. A read that fails is never taken for "nobody": a removal then stays and goes on later.
+- A call brings 256 folder keys at most. What didn't fit is given right after any call that landed with that many, whoever made it, also one sent again later.
 - A store or list that can't be read throws. It never reads as empty, so nothing is signed again or skipped.
 
 ### Sending

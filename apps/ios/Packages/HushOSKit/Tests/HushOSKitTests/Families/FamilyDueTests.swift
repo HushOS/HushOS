@@ -626,6 +626,82 @@ extension OnFakeDrive {
             #expect(m.server.lock.withLock { m.server.manage.rosterCalls.isEmpty })
         }
 
+        /* What is done while Grace and Ada wait for Continue, whom it meets, and what is so before it. */
+        struct Waiting: Sendable, CustomTestStringConvertible {
+            enum Act: Sendable { case folder, invite, removeGrace, removeAda, removeSam, check }
+            let act: Act
+            var owed = false
+            var upgraded = false
+            var manages = false
+            var many = false
+            /* Ada started over once a check had found Grace. */
+            var since = false
+            var testDescription: String { "\(act) owed \(owed) upgraded \(upgraded) manages \(manages) many \(many) since \(since)" }
+
+            static let all: [Waiting] = [
+                Waiting(act: .folder), Waiting(act: .folder, owed: true), Waiting(act: .invite, owed: true, upgraded: true),
+                Waiting(act: .removeGrace), Waiting(act: .removeGrace, owed: true, manages: true), Waiting(act: .removeAda, owed: true, upgraded: true),
+                Waiting(act: .removeSam, owed: true), Waiting(act: .removeSam, owed: true, upgraded: true), Waiting(act: .removeSam, upgraded: true, many: true),
+                Waiting(act: .check), Waiting(act: .check, upgraded: true), Waiting(act: .check, owed: true, upgraded: true),
+                Waiting(act: .check, owed: true, since: true), Waiting(act: .invite, owed: true, upgraded: true, since: true),
+                Waiting(act: .removeSam, owed: true, upgraded: true, since: true),
+            ]
+        }
+
+        /*
+         * Continue takes in everybody it is for, or is refused. So whatever is done while Grace and Ada wait for it, and whichever
+         * of them it met, both are offered it after, and pressing it for whoever is offered lands. Fails if one of them is left out.
+         */
+        @Test(arguments: Waiting.all) func continueLandsForWhoeverItIsOffered(_ at: Waiting) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            try await Self.graceAndAda(m)
+            let known = m.server.lock.withLock { m.server.manage.people }
+            let ids = try Self.two.map { email in try #require(known[email]).person.userId.lowercased() }
+            if at.manages {
+                #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeRole(m.summary, userId: ids[0], first: "Grace", change: .grant) } == .landed)
+            }
+            _ = try Self.startOver(m, at.since ? [Self.two[0]] : Self.two)
+            let phone = at.upgraded ? try await Self.upgraded(m).phone : m.phone
+            defer { if at.upgraded { phone.done() } }
+            if at.owed {
+                m.server.lock.withLock {
+                    m.server.manage.asksGrants = true
+                    m.server.dueGrants = [["workspaceId": m.family.workspaceId, "userId": ids[0]]]
+                }
+            }
+            if at.many { await phone.sync.bringing(0) }
+            if at.since {
+                #expect(try await Self.due(m, on: phone).said.isEmpty)
+                #expect(await phone.sync.accountsChanged(m.family.groupId) == [ids[0]])
+                _ = try Self.startOver(m, [Self.two[1]])
+            }
+            func remove(_ id: String) async throws {
+                let member = try #require(try await Self.view(m, on: phone).members.first { $0.userId.lowercased() == id })
+                let end = try await FamilyManageTests.quickly { try await phone.sync.removeMember(m.summary, member, first: "Them", demoteFirst: true) }
+                guard case .failed(let words) = end else { return #expect(Bool(false), "\(end)") }
+                #expect(words.contains("Press Continue first"))
+                #expect(try phone.records.removals(userId: m.me, groupId: m.family.groupId).isEmpty)
+            }
+            switch at.act {
+            case .folder:
+                #expect(try await FamilyManageTests.quickly { try await phone.sync.createFolder(m.summary, name: "New") } == .refused(ManageWords.accountChanged(nil)))
+            case .invite:
+                await #expect(throws: FamilyFailure.self) {
+                    try await FamilyManageTests.quickly { try await phone.sync.invite(m.summary, email: "ida@example.com", manages: true) }
+                }
+            case .removeGrace: try await remove(ids[0])
+            case .removeAda: try await remove(ids[1])
+            case .removeSam: try await remove(m.family.creator.userId.lowercased())
+            case .check: #expect(try await Self.due(m, on: phone).said.isEmpty)
+            }
+            let offered = await phone.sync.accountsChanged(m.family.groupId)
+            #expect(offered == Set(ids))
+            let people = ids.indices.filter { offered.contains(ids[$0]) }.map { FamilyMemberRef(userId: ids[$0], email: Self.two[$0], name: "Them") }
+            let end = try await FamilyManageTests.quickly { try await phone.sync.letBackIn(m.summary, people) }
+            guard case .landed(_, left: []) = end else { return #expect(Bool(false), "\(end)") }
+        }
+
         /*
          * A new folder's key goes to everybody in the family, under the keys the list names: with new ones no link leads to it
          * waits for Continue, which is offered for all of them, and with somebody's removal confirmed here for that. Fails if
@@ -669,7 +745,7 @@ extension OnFakeDrive {
                 let member = try #require(try await Self.view(m).members.first { $0.userId.lowercased() == id })
                 return try await FamilyManageTests.quickly { try await m.phone.sync.removeMember(m.summary, member, first: "Grace", demoteFirst: true) }
             }
-            #expect(try await remove() == .failed(RemovalWords.tryAgain))
+            #expect(try await remove() == .failed(linked ? RemovalWords.tryAgain : ManageWords.accountChanged("Grace")))
             #expect(try m.phone.records.removals(userId: m.me, groupId: m.family.groupId).isEmpty)
             #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
             _ = try await Self.due(m)

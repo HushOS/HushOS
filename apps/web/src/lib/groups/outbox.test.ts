@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, test, vi } from 'vitest';
+import type { RosterCallBody } from '@hushos/crypto';
 import { keyCommitment, pinKeysOfServed } from '@hushos/crypto/pins';
 import {
     createFamily,
@@ -214,6 +215,43 @@ describe('refusals', () => {
 });
 
 describe('fixes that resend the same roster', () => {
+    test.each(['sent now', 'sent again at an open', 'sent again by a sync'])(
+        'a call that carried all the folder keys one can is followed by the rest, %s',
+        async (when) => {
+            const someone = 'b0b0b0b0-0000-4000-8000-000000000003';
+            for (const carried of [255, 256]) {
+                const h = harness();
+                await synced(h);
+                const { group } = h.ctx.api;
+                h.ctx.api.group = async (...asked) => ({
+                    ...(await group(...asked)),
+                    due: {
+                        grants: [{ workspaceId: AREA_2, userId: someone }],
+                    } as never,
+                });
+                const full = entry();
+                (full.body as RosterCallBody).grants = Array.from(
+                    { length: carried },
+                    () => ({}) as never,
+                );
+                if (when !== 'sent now') {
+                    h.server.script.push(...Array(4).fill(noAnswer()));
+                    expect((await sendChainCall(h.ctx, full)).status).toBe('pending');
+                    expect(h.server.grants).toEqual([]);
+                }
+                if (when === 'sent now') await sendChainCall(h.ctx, full);
+                else if (when.endsWith('open')) await resumeOutbox(h.ctx);
+                else await syncGroup(h.ctx, GROUP);
+                expect(await h.store.outbox(USER, GROUP)).toEqual([]);
+                expect(
+                    h.server.grants.flatMap(({ grants }) =>
+                        (grants as { granteeUserId: string }[]).map((at) => at.granteeUserId),
+                    ),
+                ).toEqual(carried === 256 ? [someone] : []);
+            }
+        },
+    );
+
     test('grants-due: the named grants go on route 22, then the same bytes', async () => {
         const h = harness();
         await synced(h);

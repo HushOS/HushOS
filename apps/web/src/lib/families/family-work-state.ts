@@ -27,10 +27,9 @@ export function setFamilyWork(groupId: string, next: Partial<FamilyWork>) {
     states.set(groupId, { ...(states.get(groupId) ?? IDLE), ...next });
     for (const listener of listeners) listener();
 }
-/* Found beside a pass, by a change asked for here: offered Continue with whoever the last pass found. */
+/* Everybody Continue is for, as last looked for (offerContinue): the page offers it for them all. */
 export function waitsForContinue(groupId: string, userIds: readonly string[]) {
-    const { needsCheck } = states.get(groupId) ?? IDLE;
-    setFamilyWork(groupId, { needsCheck: [...new Set([...needsCheck, ...userIds])] });
+    setFamilyWork(groupId, { needsCheck: [...userIds] });
 }
 export function documentsCleared(groupId: string, notices: readonly GroupNotice[]) {
     const { cleared } = states.get(groupId) ?? IDLE;

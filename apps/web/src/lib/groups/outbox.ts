@@ -362,6 +362,52 @@ export async function fillGrants(
 }
 
 /*
+ * The folder keys route 3 says are owed, under the family's lock: all together, or, where this device can't seal
+ * one of them, person by person: a member who doesn't manage isn't told whose new keys the list doesn't name yet.
+ * Fails where one failed.
+ */
+export async function fillEach(
+    ctx: GroupContext,
+    groupId: string,
+    missing: { workspaceId: string; userId: string }[],
+) {
+    const identities = await fetchIdentities(ctx, groupId);
+    const fill = (some: typeof missing) => fillGrants(ctx, groupId, { missing: some }, identities);
+    const people = new Set(missing.map((grant) => grant.userId));
+    let failed: unknown;
+    try {
+        return await fill(missing);
+    } catch (error) {
+        if (error instanceof GroupApiError || people.size < 2) throw error;
+    }
+    for (const userId of people)
+        try {
+            await fill(missing.filter((grant) => grant.userId === userId));
+        } catch (error) {
+            if (error instanceof GroupApiError) throw error;
+            failed = error;
+        }
+    if (failed) throw failed;
+}
+
+/* Whether a call that landed may have left folder keys that didn't fit into it (the worker cuts them at a call's most). */
+const leftSome = (entry: OutboxEntry) =>
+    ((entry.body as Partial<RosterCallBody>).grants?.length ?? 0) >= MAX_GRANTS_PER_CALL;
+
+/*
+ * Those, as route 3 names them, right after the family was synced over that call, whoever sent it and whenever it
+ * landed. Best effort: what can't be given now stays due, for the family's own work.
+ */
+export async function fillTheRest(ctx: GroupContext, groupId: string) {
+    try {
+        const { due } = await ctx.api.group(groupId);
+        if (due?.grants?.length) await fillEach(ctx, groupId, due.grants);
+    } catch {
+        // The change landed whatever stops this.
+    }
+}
+
+/*
  * Runs a worker step that needs the committed chain (and opened areas); after
  * a reload the worker has none until a sync, so it syncs once and tries again.
  */
@@ -530,6 +576,7 @@ async function landed(
     if (notices.length > 0) ctx.documentsCleared?.(entry.groupId, notices);
     if (mode.inSync) return { status: 'landed', head, sync: null, notices };
     const sync = await syncLocked(ctx, entry.groupId, { flush: false }).catch(() => null);
+    if (sync?.status === 'accepted' && leftSome(entry)) await fillTheRest(ctx, entry.groupId);
     if (removed && sync?.status === 'accepted') await sayRemoved(ctx, [removed], sync.view);
     return { status: 'landed', head, sync, notices };
 }
@@ -828,18 +875,22 @@ export async function dropHeldBack(ctx: GroupContext, groupId: string): Promise<
  * ones it has not let go of. Creations are left to resumeOutbox, and an
  * earlier version's held-back admission is never sent. `removed`: removals that
  * ended with one, now or before a list that couldn't be read, said once the
- * sync has the member list. `own`: SendMode's.
+ * sync has the member list. `full`: one landed that may owe more folder keys (fillTheRest).
+ * `own`: SendMode's.
  */
 export async function flushOutbox(ctx: GroupContext, groupId: string, own?: string) {
     const { entries, notices } = await loadOutbox(ctx, groupId);
+    let full = false;
     for (const entry of entries) {
         if (entry.state !== 'ready' || entry.route.kind === 'create') continue;
         const outcome = await sendLocked(ctx, entry, { inSync: true, own });
-        if (outcome.status === 'wiped') return { wiped: true, notices, removed: [] };
-        if (outcome.status === 'landed') notices.push(...outcome.notices);
+        if (outcome.status === 'wiped') return { wiped: true, notices, removed: [], full: false };
+        if (outcome.status !== 'landed') continue;
+        notices.push(...outcome.notices);
+        full ||= leftSome(entry);
     }
     const removed = (await keptRemovals(ctx, groupId)).filter((removal) => removal.landed);
-    return { wiped: false, notices, removed };
+    return { wiped: false, notices, removed, full };
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1043,7 +1094,9 @@ async function stageLocked(
                 groupId,
                 await changedMembers(sync.view, identities, other),
             );
-            await offerContinue(ctx, groupId, sync.view, identities);
+            const seen = { view: sync.view, identities };
+            if ((await offerContinue(ctx, groupId, seen, removal?.userId)).length > 0)
+                throw new ContinueFirst();
         }
         throw error;
     }
@@ -1068,7 +1121,7 @@ async function stageLocked(
             await ctx.rpc('groupDrop', { outboxId: staged.outboxId });
             if (op.kind !== 'foldIn') {
                 await noneBeingRemoved(ctx, groupId, blocked);
-                await offerContinue(ctx, groupId, sync.view, identities);
+                await offerContinue(ctx, groupId, { view: sync.view, identities });
                 throw new ContinueFirst();
             }
             const { needsCheck } = staged;
@@ -1309,29 +1362,14 @@ async function listNewKeys(
                 groupId,
                 behind.filter(({ userId }) => owed.has(userId)),
             );
-            await offerContinue(ctx, groupId, made.view, made.identities);
+            await offerContinue(ctx, groupId, made);
             throw new ContinueFirst();
         }
         if (staged.status !== 'sent') return false;
         if (staged.outcome.status !== 'landed') return staged.outcome.status === 'stale';
         await resealFolded(ctx, staged, members);
-        await fillTheRest(ctx, groupId, staged.entry.body as RosterCallBody);
     }
     return false;
-}
-
-/*
- * The folder keys that didn't fit into a call that landed, as route 3 names them. What can't be given now
- * stays due, for the family's own work or the next change.
- */
-async function fillTheRest(ctx: GroupContext, groupId: string, sent: RosterCallBody) {
-    if ((sent.grants?.length ?? 0) < MAX_GRANTS_PER_CALL) return;
-    try {
-        const missing = (await ctx.api.group(groupId)).due?.grants ?? [];
-        if (missing.length > 0) await fillGrants(ctx, groupId, { missing });
-    } catch (error) {
-        if (sessionOver(error)) throw error;
-    }
 }
 
 /* Signed out, or not in the family any more: never an answer about one step alone. */
@@ -1339,38 +1377,34 @@ export const sessionOver = (error: unknown) =>
     error instanceof GroupApiError && (error.status === 401 || error.code === 'not-member');
 
 /*
- * Everybody whose new keys no signed link leads to, from one answer of route 6: Continue takes all of them back
- * in at once or nobody (continueFoldIn). Not somebody a removal kept here is about, which goes first.
+ * The one place that says whom Continue is for. It takes back everybody whose new keys no signed link leads
+ * to, or nobody (continueFoldIn), so whoever finds that a change waits for it asks here, whichever of them it
+ * met: all of them are looked for, and the family's page has them before the words are said. Not somebody a
+ * removal kept here is about, which goes first, but for the one that ends with this (`ending`). `seen`: the
+ * list and the keys what waits was made from; without it both are read now, and a read that fails is thrown.
  */
-export async function unlinkedMembers(
+export async function offerContinue(
     ctx: GroupContext,
     groupId: string,
-    view: GroupView,
-    identities: Awaited<ReturnType<typeof fetchIdentities>>,
+    seen: { view: GroupView; identities: Awaited<ReturnType<typeof fetchIdentities>> } | null,
+    ending?: string,
 ) {
+    const { view, identities } = seen ?? (await listAndKeys(ctx, groupId));
     const removing = new Set((await beingRemoved(ctx, groupId)).keys());
-    const changed = await changedMembers(view, identities, removing);
-    if (changed.length === 0) return [];
+    if (ending) removing.delete(ending);
     const { foldInEntry } = await import('@hushos/crypto/group-trust');
     const unlinked: string[] = [];
-    for (const { userId, served, links } of changed) {
+    for (const { userId, served, links } of await changedMembers(view, identities, removing)) {
         const entry = view.members.find((member) => member.userId === userId)!;
         if ((await foldInEntry(entry, served, links, 1)).needsCheck) unlinked.push(userId);
     }
+    if (unlinked.length > 0) ctx.waitsForContinue?.(groupId, unlinked);
     return unlinked;
 }
-
-/* The family's page offers Continue for all of them, before the change that waits says so (`ContinueFirst`, thrown). */
-async function offerContinue(
-    ctx: GroupContext,
-    groupId: string,
-    view: GroupView,
-    identities: Awaited<ReturnType<typeof fetchIdentities>>,
-) {
-    const unlinked = await unlinkedMembers(ctx, groupId, view, identities);
-    if (unlinked.length === 0) return;
-    ctx.waitsForContinue?.(groupId, unlinked);
-    throw new ContinueFirst();
+async function listAndKeys(ctx: GroupContext, groupId: string) {
+    const synced = await syncGroup(ctx, groupId);
+    if (synced.status !== 'accepted') throw new Error('HushOS couldn’t check this right now.');
+    return { view: synced.view, identities: await fetchIdentities(ctx, groupId) };
 }
 
 /* The worker's refusal to seal to keys other than the ones an entry names (NOT_LISTED in packages/crypto's groups.ts). */
