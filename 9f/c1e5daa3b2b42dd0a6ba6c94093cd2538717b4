@@ -1,0 +1,45 @@
+apps/web/src/components/drive/range-drag.test.tsx
+  s_75a04343d987e4::t_8cca92eecb95d9 160-172
+apps/web/src/components/drive/range-drag.ts
+  s_4677cab5ae2f49::t_72c534f6f4db19 105
+apps/web/src/components/drive/viewers/preview.test.tsx
+  s_75a04343d987e4::t_888ead06569da4 5,157-234
+apps/web/src/components/drive/viewers/preview.tsx
+  s_4677cab5ae2f49::t_90ce4613b2b448 214,302-304,481-484,486,489,566,843
+apps/web/src/components/photos/photos-view.test.tsx
+  s_75a04343d987e4::t_4d814584fb3dfc 23-28,50,221-231
+apps/web/src/components/photos/photos-view.tsx
+  s_4677cab5ae2f49::t_ad64dbb60159a7 393,397-399,404
+apps/web/src/lib/photos/size.test.ts
+  s_75a04343d987e4::t_0e13d1130e250b 1-14
+apps/web/src/lib/photos/size.ts
+  s_4677cab5ae2f49::t_d239edf62e7794 2,8,10-13
+apps/web/src/lib/viewers/thumbnails.test.ts
+  s_75a04343d987e4::t_0877e0fc410919 115-166
+apps/web/src/lib/viewers/thumbnails.ts
+  s_75a04343d987e4::t_d1c531bb0d90fc 230-232,234,258-260,262-264,346,394-395
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9fc1e5daa3b2b42dd0a6ba6c94093cd2538717b4",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_75a04343d987e4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afd8-68b8-7313-876f-3bb9c8fbd7b3",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
