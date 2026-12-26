@@ -201,4 +201,33 @@ import Testing
         }
         #expect(ran.all.isEmpty)
     }
+
+    /* One picture that can't be had is said to be that, and the rest come. */
+    @Test func aPictureThatFailsDoesntStopTheRest() async throws {
+        var told: [String] = []
+        try await FilesPictures.serve([1, 2, 3]) { id in
+            if id == 2 { throw CocoaError(.fileNoSuchFile) }
+            return Data([UInt8(id)])
+        } answer: { id, got in told.append("\(id) \((try? got.get())?.count ?? -1)") }
+        #expect(told == ["1 1", "2 -1", "3 1"])
+    }
+
+    /* Files cancels while a picture is on its way. Fails if that is told as the picture's failure, or the request ends as if all had come. */
+    @Test func aCancelledRequestEndsAsCancelledAndTellsNothingMore() async throws {
+        let told = LockedSteps()
+        let (began, begin) = AsyncStream.makeStream(of: Void.self)
+        let request = Task {
+            try await FilesPictures.serve([1, 2, 3]) { id in
+                if id == 1 { return Data() }
+                begin.yield()
+                try? await Task.sleep(for: .seconds(600))
+                // As a request that was cut off may put it.
+                throw DriveAPIError.transport("cut off")
+            } answer: { id, _ in told.add(id) }
+        }
+        for await _ in began { break }
+        request.cancel()
+        await #expect(throws: CancellationError.self) { try await request.value }
+        #expect(told.all == [1])
+    }
 }

@@ -50,3 +50,22 @@ public actor Turns {
         if waiting.isEmpty { free += 1 } else { waiting.removeFirst().go.resume() }
     }
 }
+
+/* A request of Files' for several small pictures. */
+public enum FilesPictures {
+    /*
+     * One after another, each answer told on its own: one that can't be had doesn't stop the rest. A cancelled request throws,
+     * and tells nothing more of any picture.
+     */
+    public static func serve<ID>(_ ids: [ID], picture: (ID) async throws -> Data?, answer: (ID, Result<Data?, Error>) async -> Void) async throws {
+        for id in ids {
+            try Task.checkCancellation()
+            let got: Result<Data?, Error>
+            do { got = .success(try await picture(id)) } catch {
+                try Task.checkCancellation()
+                got = .failure(error)
+            }
+            await answer(id, got)
+        }
+    }
+}

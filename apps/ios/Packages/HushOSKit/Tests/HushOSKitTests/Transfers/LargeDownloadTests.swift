@@ -165,8 +165,7 @@ final class LoopbackStore: @unchecked Sendable {
         let queue = queue
         listener.newConnectionHandler = { [weak self] connection in
             connection.start(queue: queue)
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 16 << 10) { [weak self] data, _, _, _ in
-                let head = String(decoding: data ?? Data(), as: UTF8.self)
+            Self.head(connection, Data()) { [weak self] head in
                 let line = head.split(whereSeparator: \.isNewline).first { $0.lowercased().hasPrefix("range:") }
                 let ends = (line?.split(separator: "=").last ?? "").split(separator: "-").compactMap { Int($0) }
                 guard let self, ends.count == 2 else { return connection.cancel() }
@@ -192,6 +191,16 @@ final class LoopbackStore: @unchecked Sendable {
     }
 
     deinit { listener.cancel(); close(file) }
+
+    /* The request up to the empty line that ends it, in however many reads it comes. */
+    private static func head(_ connection: NWConnection, _ before: Data, _ whole: @escaping @Sendable (String) -> Void) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16 << 10) { data, _, ended, error in
+            let head = before + (data ?? Data())
+            if head.range(of: Data("\r\n\r\n".utf8)) != nil { return whole(String(decoding: head, as: UTF8.self)) }
+            guard !ended, error == nil, head.count < 64 << 10 else { return connection.cancel() }
+            Self.head(connection, head, whole)
+        }
+    }
 
     private func send(_ connection: NWConnection, from: Int, to: Int) {
         guard from < to else { return connection.send(content: nil, isComplete: true, completion: .contentProcessed { _ in connection.cancel() }) }

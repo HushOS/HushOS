@@ -588,26 +588,27 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         return progress
     }
 
-    /* Every location's small pictures, two at a time: Files asks for a folder's in many calls at once. */
+    /* Every location's small pictures are fetched two at a time: Files asks for a folder's in many calls at once. */
     private static let pictures = Turns(2)
 
     func fetchThumbnails(for itemIdentifiers: [NSFileProviderItemIdentifier], requestedSize size: CGSize,
                          perThumbnailCompletionHandler: @escaping (NSFileProviderItemIdentifier, Data?, Error?) -> Void,
                          completionHandler: @escaping (Error?) -> Void) -> Progress {
         let progress = Progress(totalUnitCount: Int64(itemIdentifiers.count))
+        let task: Task<Void, Never>
         if family != nil {
-            let task = Task {
+            task = Task {
                 do {
                     let source = try requireFamily()
-                    for identifier in itemIdentifiers {
-                        try Task.checkCancellation()
-                        do {
-                            guard let ref = FamilyFileIds.ref(identifier.rawValue) else { throw FamilyFilesError.notInFamily }
-                            let data = try await Self.pictures.run { try await source.thumbnail(ref) }
-                            try AppLock.shared.requireFilesAllowed()
-                            perThumbnailCompletionHandler(identifier, data, nil)
-                        } catch {
-                            perThumbnailCompletionHandler(identifier, nil, FamilyErrors.translate(error, domain: self.domain.identifier))
+                    try await FilesPictures.serve(itemIdentifiers) { identifier in
+                        guard let ref = FamilyFileIds.ref(identifier.rawValue) else { throw FamilyFilesError.notInFamily }
+                        let data = try await source.thumbnail(ref, turns: Self.pictures)
+                        try AppLock.shared.requireFilesAllowed()
+                        return data
+                    } answer: { identifier, got in
+                        switch got {
+                        case .success(let data): perThumbnailCompletionHandler(identifier, data, nil)
+                        case .failure(let error): perThumbnailCompletionHandler(identifier, nil, FamilyErrors.translate(error, domain: self.domain.identifier))
                         }
                         progress.completedUnitCount += 1
                     }
@@ -616,29 +617,29 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     completionHandler(FamilyErrors.translate(error, domain: self.domain.identifier))
                 }
             }
-            progress.cancellationHandler = { task.cancel() }
-            return progress
-        }
-        let task = Task {
-            do {
-                let vault = try requireVault()
-                for identifier in itemIdentifiers {
-                    try Task.checkCancellation()
-                    do {
-                        let data = try await Self.pictures.run { try await vault.thumbnail(identifier.rawValue) }
+        } else {
+            task = Task {
+                do {
+                    let vault = try requireVault()
+                    try await FilesPictures.serve(itemIdentifiers) { identifier in
+                        let data = try await vault.thumbnail(identifier.rawValue, turns: Self.pictures)
                         try AppLock.shared.requireFilesAllowed()
-                        perThumbnailCompletionHandler(identifier, data, nil)
-                    } catch {
+                        return data
+                    } answer: { identifier, got in
+                        switch got {
+                        case .success(let data): perThumbnailCompletionHandler(identifier, data, nil)
                         // Never that the item is gone: whether it is takes several questions, and its listing and its own request ask them.
-                        perThumbnailCompletionHandler(identifier, nil, Self.translate(await vault.verdict(of: error, on: nil)))
+                        case .failure(let error): perThumbnailCompletionHandler(identifier, nil, Self.translate(await vault.verdict(of: error, on: nil)))
+                        }
+                        progress.completedUnitCount += 1
                     }
-                    progress.completedUnitCount += 1
+                    completionHandler(nil)
+                } catch {
+                    completionHandler(Self.translate(error))
                 }
-                completionHandler(nil)
-            } catch {
-                completionHandler(Self.translate(error))
             }
         }
+        // Files hears the end of a cancelled request once, as cancelled (`translate`).
         progress.cancellationHandler = { task.cancel() }
         return progress
     }
