@@ -374,6 +374,7 @@ public enum Auth {
         )
         let device = reply.body["device"] as? [String: Any]
         let session = SharedKeychain.Session(origin: origin, token: token, userId: user.id)
+        var stored = false
         do {
             try await land(AccountOwner(userId: user.id, origin: origin), by: by) {
                 // A remembered device is kept (read after the claim, which removes another account's) only when it opens to this very
@@ -385,10 +386,11 @@ public enum Auth {
                 try AppLock.shared.signIn(stands ? nil : memory, person: { if case .person = by { true } else { false } }()) {
                     try SharedKeychain.write(SharedKeychain.configAccount, SharedKeychain.Config(origin: origin))
                     try SharedKeychain.write(SharedKeychain.sessionAccount, session)
+                    stored = true
                 }
             }
         } catch {
-            if (error is SignedOutMeanwhile || error is SessionBusy), mayEnd(attached: device?["attached"] as? Bool, stored: SharedKeychain.sessionLookup) {
+            if !stored, mayEnd(attached: device?["attached"] as? Bool, stored: SharedKeychain.sessionLookup) {
                 await endSession(origin: origin, token: token)
             }
             throw error
