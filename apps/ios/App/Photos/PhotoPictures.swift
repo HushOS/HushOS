@@ -14,6 +14,8 @@ final class PhotoPictures {
         init(_ photo: Photo) { (id, version) = (photo.id, photo.versionId) }
     }
     enum Held { case picture(UIImage), none }
+    /* A tile's side in pixels when its picture was made; one much larger needs another, and shows this one until it comes. */
+    private var sides: [Key: CGFloat] = [:]
 
     /* Another came, or it turned out there is none: for the page, and for the row under an open photo. */
     var came: ((Key) -> Void)?
@@ -39,11 +41,14 @@ final class PhotoPictures {
     subscript(_ photo: Photo) -> Held? { photo.thumbnail ? held[Key(photo)] : Held.none }
 
     /* What is on the screen, and what is just beside it: in place of what was asked for before. */
-    func show(_ photos: [Photo], beside: [Photo], side: CGFloat? = nil, for asker: AnyObject) {
+    func show(_ photos: [Photo], beside: [Photo], side: CGFloat? = nil, fetching: Bool = true, for asker: AnyObject) {
         self.asker = asker
-        if let side { self.side = side }
+        // The row's stand in for the open photo until it is there: never the smallest tiles' own.
+        self.side = side ?? max(self.side, 390)
         let (keys, near) = (photos.filter(\.thumbnail).map(Key.init), beside.filter(\.thumbnail).map(Key.init))
-        stay.show(keys, beside: near)
+        // The row is short, and the page is looked at again after it: its own stay.
+        stay.show(keys, beside: near, fewest: side == nil ? 60 : 24)
+        asks.fetching = fetching
         asks.want(keys + near)
         begin()
     }
@@ -64,23 +69,29 @@ final class PhotoPictures {
 
     func leave() {
         life += 1
-        (held, stay) = ([:], PhotosHeld())
+        (held, sides, stay) = ([:], [:], PhotosHeld())
         asks.forget()
         timer?.cancel()
     }
 
-    private func keepOnlyShown() { for key in stay.onlyShown() { held[key] = nil } }
+    private func keepOnlyShown() { drop(stay.onlyShown()) }
+    private func drop(_ keys: Set<Key>) { for key in keys { (held[key], sides[key]) = (nil, nil) } }
+    private func fits(_ key: Key) -> Bool {
+        guard case .picture? = held[key] else { return held[key] != nil }
+        return (sides[key] ?? 0) * 1.3 >= side
+    }
 
     private func begin() {
         guard let store, let session = store.beginSession() else { return }
-        let begun = asks.begin(now: .now) { held[$0] != nil }
+        let begun = asks.begin(now: .now, held: fits)
         if !begun.isEmpty { Task { [ids = begun.map(\.id), vault = store.vault] in await vault.wantPhotos(ids) } }
         for key in begun {
-            Task { [life, side] in
-                let answer = await Self.fetch(key, side: side, in: session, store)
+            Task { [life, side, here = !asks.fetching] in
+                let answer = await Self.fetch(key, side: side, here: here, in: session, store)
                 guard life == self.life, store.current(session) else { return }
                 switch answer {
-                case .came(let held): keep(key, held)
+                case .came(let held): keep(key, held, side: side)
+                case .away: asks.isAway(key)
                 case .notYet: asks.notYet(key, now: .now)
                 case .failed: asks.failed(key, now: .now)
                 }
@@ -95,25 +106,26 @@ final class PhotoPictures {
         }
     }
 
-    private func keep(_ key: Key, _ picture: Held) {
+    private func keep(_ key: Key, _ picture: Held, side: CGFloat) {
         asks.came(key)
-        held[key] = picture
-        for gone in stay.came(key) { held[gone] = nil }
+        (held[key], sides[key]) = (picture, side)
+        drop(stay.came(key))
         came?(key)
         cameToRow?()
     }
 
-    private enum Answer: Sendable { case came(Held), notYet, failed }
+    private enum Answer: Sendable { case came(Held), away, notYet, failed }
 
-    private static func fetch(_ key: Key, side: CGFloat, in session: DriveStore.Session, _ store: DriveStore) async -> Answer {
+    /* `here`: only what is kept on this phone. */
+    private static func fetch(_ key: Key, side: CGFloat, here: Bool, in session: DriveStore.Session, _ store: DriveStore) async -> Answer {
         do {
             let answer: (row: Bool, data: Data?)? = try await store.inSession(session) { vault in
                 guard case .there(let item) = await vault.photo(key.id, version: key.version) else { return (false, nil) }
-                return (true, try await vault.thumbnail(of: item))
+                return (true, here ? try await vault.keptThumbnail(of: item) : try await vault.thumbnail(of: item))
             }
             guard let answer else { return .failed }
             guard answer.row else { return .notYet }
-            guard let data = answer.data else { return .came(.none) }
+            guard let data = answer.data else { return here ? .away : .came(.none) }
             return .came(await decoded(data, side: side).map(Held.picture) ?? .none)
         } catch {
             return .failed
