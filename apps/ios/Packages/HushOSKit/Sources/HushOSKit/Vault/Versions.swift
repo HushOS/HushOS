@@ -113,10 +113,14 @@ extension DriveAPI {
         case "held": throw DriveAPIError.held(words)
         case "forbidden": throw DriveAPIError.forbidden(words)
         case "not-found", "gone": throw DriveAPIError.notFound(words)
+        case "bad-signature": throw VersionUnsigned(words: words)
         default: throw DriveAPIError.server(409, words)
         }
     }
 }
+
+/* Refused for its signature: this account's keys were replaced on another device since. */
+struct VersionUnsigned: Error { let words: String }
 
 /* What the web says of a restore that can't be (packages/drive). */
 enum VersionWords {
@@ -236,11 +240,14 @@ extension Vault {
             // Somebody who may only read by now isn't told of it, which doesn't mean that it is gone.
             throw listed.whole ? DriveAPIError.notFound(VersionWords.gone) : DriveAPIError.forbidden(VersionWords.notYours)
         }
+        // A server that keeps no past keys goes by no version it is sent to replace: a newer one on its list is told here.
+        guard from.shownOver == nil || from.shownOver == present else { throw DriveAPIError.stale(VersionWords.changed) }
+        // Before it is judged: keys replaced on another device since are the ones that no longer sign for this account.
+        let seed = try await signingIdentity().signingSeed
         let read = try await read([from], of: item)[0]
-        // Who wrote it, or who ended its key, can't be told now: signed so, it would keep the mark for good.
-        guard let restoreAs = read.restoreAs else { throw DriveAPIError.server(503, VersionWords.unsure) }
-        let sealed = try versionRestore(version: from.toRead(of: item.node), nodeKey: key, versionId: made.id, restoreAs: restoreAs,
-                                        signingSeed: try await signingIdentity().signingSeed)
+        // Who wrote it, or who ended its key, can't be told now: signed so, it would keep the mark for good. Or no key here opens it.
+        guard let restoreAs = read.restoreAs, read.content != nil else { throw DriveAPIError.server(503, VersionWords.unsure) }
+        let sealed = try versionRestore(version: from.toRead(of: item.node), nodeKey: key, versionId: made.id, restoreAs: restoreAs, signingSeed: seed)
         let file: [String: Any] = [
             "nodeId": item.id, "keyEnvelope": item.node.keyEnvelope, "fromVersionId": versionId, "expectedVersionId": present,
             "versionId": made.id, "versionIdSeed": made.seed, "contentKeyEnvelope": base64urlEncode(bytes: sealed.envelope),
@@ -252,6 +259,10 @@ extension Vault {
             // A server that keeps no past keys hasn't got it: there the version itself takes the present one's place.
             try await sendingIntoFamily(ws)
             node = try await api.restoreVersion(versionId, workspaceId: ws)
+        } catch let refused as VersionUnsigned {
+            // The next try reads the ones the server has now.
+            forgetIdentity()
+            throw DriveAPIError.server(409, refused.words)
         }
         guard node.id.lowercased() == item.id.lowercased() else { throw DriveAPIError.server(502, "HushOS answered with a different item. Refresh to see what was saved.") }
         return try adopt(node, nodeKey: key, metadata: item.metadata, in: ws)

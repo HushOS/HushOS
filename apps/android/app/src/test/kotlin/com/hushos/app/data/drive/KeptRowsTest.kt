@@ -238,6 +238,21 @@ class KeptRowsTest {
         assertEquals("Kept.txt", vault.rename(id, "Kept.txt").name)
     }
 
+    /* The same for an earlier version made the current one again. Fails if it is told that the file changed, for good. */
+    @Test
+    fun aVersionOfARowTheMirrorLostIsRestored() {
+        val folder = server.folder(server.root, "Trips")
+        val id = server.file(folder, "Plan.txt", "1".toByteArray())
+        val old = server.node(id).version!!.id
+        server.newVersion(id, "2".toByteArray())
+        val vault = vault()
+        vault.buildCatalogue()
+        val from = vault.versions(vault.item(id)!!).single { it.id == old }
+        onDisk("DELETE FROM nodes WHERE id = '$id'")
+        vault.restoreVersion(from, id)
+        assertEquals(old, server.node(id).version!!.id)
+    }
+
     /*
      * Someone else saves the file while it is edited here, and the mirror has theirs: a copy of what was edited is still signed as
      * the row it was opened as was checked. Fails if Save as a copy needs that row from a mirror that has only the newer one.

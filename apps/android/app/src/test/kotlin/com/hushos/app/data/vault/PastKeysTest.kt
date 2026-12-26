@@ -35,6 +35,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -268,6 +269,48 @@ class PastKeysTest {
         vault.restoreVersion(from, f)
         assertArrayEquals(first, bytes(phone(), server.node(f).version!!.id))
         assertEquals(1, server.restores.size)
+    }
+
+    /*
+     * A server without past keys restores whatever is current by then, so the phone looks itself. Fails if a save from between the
+     * list on screen and the restore is put aside unseen, or if a version sealed again for a key change this phone hasn't heard of
+     * isn't restored after another look.
+     */
+    @Test
+    fun aServerWithoutPastKeysIsLookedAtFirst() {
+        val old = version(0).id
+        server.newVersion(f, second)
+        server.past = null
+        vault = phone()
+        val from = vault.versions(vault.file()).single { it.id == old }
+        server.newVersion(f, "theirs".toByteArray())
+        val theirs = version(0).id
+        assertEquals("stale", assertThrows(ApiError::class.java) { vault.restoreVersion(from, f) }.code)
+        assertEquals(theirs, server.node(f).version!!.id)
+        vault = phone()
+        val again = vault.versions(vault.file()).single { it.id == old }
+        phone().let { it.rotate(it.item(plans)!!) }
+        vault.restoreVersion(again, f)
+        assertEquals(old, server.node(f).version!!.id)
+    }
+
+    /*
+     * A file somebody shared by itself, saved by them and its key changed since it was opened here: read again from what is shared,
+     * for the folder it is in is theirs. Fails if an editor is told that it changed, however often they try.
+     */
+    @Test
+    fun aFileSharedByItselfIsReadAgainFromTheShares() {
+        val theirs = server.folder(server.graceRoot, "Trips")
+        val menu = server.file(theirs, "Menu.txt", first)
+        server.shareWithMe(menu)
+        server.pinGrace()
+        vault = phone()
+        assertNotNull(vault.mountShares().single().root)
+        val old = server.node(menu).version!!.id
+        server.newVersion(menu, second)
+        val seen = server.node(menu).version!!.id
+        vault.restoreVersion(vault.versions(vault.item(menu)!!).single { it.id == old }, menu)
+        assertEquals(seen, server.restores.single().getString("expectedVersionId"))
     }
 
     /* Another device gave the account new signing keys: refused for the signature, the next try reads them. Fails if it signs with the ones from before again. */

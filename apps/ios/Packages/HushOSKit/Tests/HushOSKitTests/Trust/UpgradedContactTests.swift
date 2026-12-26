@@ -324,6 +324,28 @@ extension OnFakeDrive {
             return try await vault.mountShares().first?.root != nil
         }
 
+        /*
+         * What she shared is itself read again, after a change, from the list of what is shared: the folder it is in is hers. Fails
+         * if this phone keeps the row it had, or asks for her folder.
+         */
+        @Test func whatIsItselfSharedIsReadAgainFromTheShares() async throws {
+            defer { done() }
+            let vault = try await known()
+            #expect(try await opens(vault, sharedBy: "third", now: try contact("third"), upgrade: "upgrade", bytes: 5883))
+            let shared = try #require(try await vault.mountShares().first?.root)
+            let answer = try #require(server.routes)
+            for changed in 2 ... 3 {
+                server.routes = { method, path, body in
+                    guard let (status, said) = answer(method, path, body), var rows = said["shares"] as? [[String: Any]],
+                          var node = rows[0]["node"] as? [String: Any] else { return nil }
+                    (node["changeSeq"], node["parentId"]) = (changed, "0b6f8f0e-6d0a-4c53-9d0b-2f6b1f7f4a11")
+                    rows[0]["node"] = node
+                    return (status, said.merging(["shares": rows]) { $1 })
+                }
+                #expect(try await vault.readAgain(shared.ref)?.node.changeSeq == changed)
+            }
+        }
+
         @Test func whatSheSharedBeforeHerUpgradeStillOpensByTheLinkAndByNothingElse() async throws {
             defer { done() }
             let vault = try await known()

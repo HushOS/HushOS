@@ -110,7 +110,8 @@ internal fun Vault.restored(version: VersionListView, item: Opened): Opened {
 
 private fun changed() = ApiError(409, VersionWords.CHANGED, "stale")
 
-private fun Vault.restoreOnce(versionId: String, item: Opened, made: ScopedId): Opened {
+private fun Vault.restoreOnce(versionId: String, held: Opened, made: ScopedId): Opened {
+    val item = inFull(held)
     val ws = item.node.workspaceId
     val family = familyTarget(ws)
     val present = item.node.currentVersion?.id ?: throw changed()
@@ -122,9 +123,14 @@ private fun Vault.restoreOnce(versionId: String, item: Opened, made: ScopedId): 
     // Somebody who may only read by now isn't told of it, which doesn't mean that it is gone.
     val from = listed.versions.firstOrNull { it.id == versionId }
         ?: throw if (listed.whole) NotFound(VersionWords.GONE) else ApiError(403, VersionWords.NOT_YOURS, "forbidden")
-    // Who wrote it, or who ended its key, can't be told now: signed so, it would keep the mark for good.
-    val restoreAs = read(listOf(from), item).single().restoreAs ?: throw TrustUnavailable()
-    val sealed = versionRestore(from.toRead(item.node), key, made.id, restoreAs, identityKeys().signingSeed)
+    // A server that keeps no past keys goes by no version it is sent to replace: a newer one on its list is told here.
+    if (from.shownOver != null && from.shownOver != present) throw changed()
+    // Before it is judged: keys replaced on another device since are the ones that no longer sign for this account.
+    val seed = identityKeys().signingSeed
+    val read = read(listOf(from), item).single()
+    // Who wrote it, or who ended its key, can't be told now: signed so, it would keep the mark for good. Or no key here opens it.
+    val restoreAs = read.restoreAs?.takeIf { read.content != null } ?: throw TrustUnavailable()
+    val sealed = versionRestore(from.toRead(item.node), key, made.id, restoreAs, seed)
     val file = JSONObject().put("nodeId", item.id).put("keyEnvelope", item.node.keyEnvelope).put("fromVersionId", versionId).put("expectedVersionId", present)
         .putId(made).put("contentKeyEnvelope", base64urlEncode(sealed.envelope)).put("keyId", base64urlEncode(sealed.keyId))
         .put("versionSignature", base64urlEncode(sealed.signature))

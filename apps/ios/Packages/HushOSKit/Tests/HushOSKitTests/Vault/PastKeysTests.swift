@@ -206,6 +206,45 @@ extension OnFakeDrive {
         #expect(try await fresh.openVersion(now).content.key == first && now.node.currentVersion?.id == restored.node.currentVersion?.id)
     }
 
+    /*
+     * A server without past keys restores whatever is current by then, so the phone looks itself. Fails if a save from between the
+     * list on screen and the restore is put aside unseen, or if a version sealed again for a key change this phone hasn't heard of
+     * isn't restored after another look.
+     */
+    @Test func aServerWithoutPastKeysIsLookedAtFirst() async throws {
+        let old = current.id
+        try server.locked { try server.savedElsewhere(server.g) }
+        past.served = false
+        let (vault, file) = try await phone()
+        let from = try await listed(old, vault, file)
+        let theirs = try server.locked { try server.savedElsewhere(server.g) }
+        do {
+            _ = try await vault.restoreVersion(from, of: file.ref)
+            Issue.record("restored over a version nobody saw")
+        } catch DriveAPIError.stale {}
+        #expect(current.id == theirs)
+        let (later, now) = try await phone()
+        let again = try await listed(old, later, now)
+        try await changeKeys()
+        _ = try await later.restoreVersion(again, of: now.ref)
+        #expect(current.id == old)
+    }
+
+    /* Another device gave the account new signing keys: refused for the signature, the next try reads them. Fails if it signs with the ones from before again. */
+    @Test func aRestoreRefusedForItsSignatureForgetsTheKeysItSignedWith() async throws {
+        let old = current.id
+        try server.locked { try server.savedElsewhere(server.g) }
+        let (vault, file) = try await phone()
+        let from = try await listed(old, vault, file)
+        #expect(await vault.identity != nil)
+        past.refusals = [("bad-signature", "This wasn’t signed by your keys.")]
+        do {
+            _ = try await vault.restoreVersion(from, of: file.ref)
+            Issue.record("a signature the server refused was taken")
+        } catch DriveAPIError.server(409, _) {}
+        #expect(await vault.identity == nil)
+    }
+
     /* A version that isn't listed: gone where this account is told of every one, and otherwise not this person's to restore. */
     @Test func aVersionThatIsntListedIsGoneOnlyWhereAllAreTold() async throws {
         let old = current.id

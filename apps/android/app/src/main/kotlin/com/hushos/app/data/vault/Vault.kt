@@ -3703,7 +3703,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
 
     /*
      * An item as the server has it now, wherever it went, after a `stale`: from the change feed of its drive, this account's own
-     * or a family's; in a share, its folder listed again. Null when it isn't here any more.
+     * or a family's; in a share, its folder listed again, or for what is itself shared, the shares. Null when it isn't here any more.
      */
     internal fun readAgain(item: Opened): Opened? {
         val ws = item.node.workspaceId
@@ -3712,7 +3712,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
             catchUpFamily(group)
             areaNow(ws, group)
         } else if (ws.equals(workspaceId, ignoreCase = true)) pullForWrite()
-        else item.node.parentId?.let { list(it, ws, fresh = true) }
+        else item.node.parentId?.takeIf { nodes.row(ws, it) != null }.let { if (it != null) list(it, ws, fresh = true) else mountShares() }
         return nodes.row(ws, item.id)
     }
 
