@@ -1,0 +1,43 @@
+apps/web/src/lib/api/account-key-seal.db.test.ts
+  s_4677cab5ae2f49::t_1862ef205e512a 392-395
+apps/web/src/lib/api/auth.server.ts
+  s_e3b3259687dcae::t_6e5b8ed4f9c228 599
+apps/web/src/lib/api/client-minimums.test.ts
+  s_4677cab5ae2f49::t_78fc9d5e47c039 23,35
+apps/web/src/lib/api/two-step.db.test.ts
+  s_4677cab5ae2f49::t_22d21cc0a75e2b 1,825-826,828,837-840,842-843,845-857,862
+docs/phone-lock-design.md
+  s_4677cab5ae2f49::t_f25a7dd381dd32 243
+docs/two-step-design.md
+  s_4677cab5ae2f49::t_89be0cefe774fa 243,689-709
+packages/auth/src/tokens.ts
+  s_4677cab5ae2f49::t_0e6d7ae68909c4 30-31,70
+packages/auth/src/two-step.ts
+  s_e3b3259687dcae::t_8f4d1cee09f10a 18,1611-1615,1618-1624,1626-1629,1645
+packages/db/src/two-step.ts
+  s_4677cab5ae2f49::t_b9866d712e664c 983-984,991-999,1001-1002
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f3d4b33bec97fd698a19daa535a7bccc0ca19755",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_e3b3259687dcae": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afd2-d6ee-7d03-b716-57c274d9245d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
