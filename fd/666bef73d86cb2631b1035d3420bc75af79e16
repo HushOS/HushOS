@@ -1,0 +1,41 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyManage.kt
+  s_4677cab5ae2f49::t_dbc91682012d65 1198,1205,1208-1211,1213,1599-1601,1613-1616
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRemoval.kt
+  s_4677cab5ae2f49::t_58cce880d3b0c9 16-17,846-867,942,944-945,947-948,950-951,955-958,963-965,1105-1106,1110-1113,1120,1284-1285,1288,1327,1331,1376,1416-1421,1432,1434-1435,1438-1439,1441-1453,1457,1460-1464,1467-1468
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_3e23792ab13070 573
+apps/android/app/src/test/kotlin/com/hushos/app/data/FamilyFixture.kt
+  s_4677cab5ae2f49::t_22a8abbdce867c 220-221,586-592
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyRemovalTest.kt
+  s_4677cab5ae2f49::t_a281df82d9c75c 478,490,552-671,695,711,744,789,800-831,841-843
+apps/android/app/src/test/kotlin/com/hushos/app/ui/families/FamilyManageModelTest.kt
+  s_4677cab5ae2f49::t_00a5077ee1bfe4 172-200
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyCheck.swift
+  s_4677cab5ae2f49::t_752d816e94dc5d 90
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyDue.swift
+  s_4677cab5ae2f49::t_ff582da2747183 127,153-159,179-181,183,186,191-192,194-195,197,201,260,264-265,313-314,317,319-320,322-323,325-327,331-332,341-364
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_4677cab5ae2f49::t_6d2cff46e25e6f 300-301,312-315,1029,1031,1034,1042-1045
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyRemoval.swift
+  s_4677cab5ae2f49::t_04440b9d270751 595,600-602,604,609
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyDueTests.swift
+  s_4677cab5ae2f49::t_b802057c3cb81f 293,368-498,526,570,618,671-673
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyManageStub.swift
+  s_4677cab5ae2f49::t_44385c804a745d 62-63,642-647
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "fd666bef73d86cb2631b1035d3420bc75af79e16",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
