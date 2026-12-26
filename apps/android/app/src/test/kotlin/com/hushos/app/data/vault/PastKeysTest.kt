@@ -463,6 +463,14 @@ class PastKeysTest {
         phone().let { last -> assertThrows(NotAuthenticated::class.java) { last.shownVersions(last.file()) } }
     }
 
+    /* A version under a key that a phone which read the file before the last change never had, with another key change and a save after it. */
+    private fun savedBetweenTwoChanges(content: ByteArray) {
+        server.newVersion(f, content)
+        server.newVersion(f, "now".toByteArray())
+        vault = phone()
+        changeKeys()
+    }
+
     /*
      * The keys were changed since this phone read the file: the list and a version asked for by it are opened after another look at both.
      * Fails if the key held then is the only one tried. One that doesn't open under any key is looked at again once, and stands without a size.
@@ -473,19 +481,20 @@ class PastKeysTest {
         vault = phone()
         val behind = listOf(phone(), phone())
         changeKeys()
-        assertEquals(listOf(second.size.toLong(), first.size.toLong()), behind[0].let { it.shownVersions(it.file()) }.let { shown -> shown.versions.map { shown.sizes[it.id] } })
+        savedBetweenTwoChanges(second)
+        assertEquals(listOf(3L, second.size.toLong(), second.size.toLong(), first.size.toLong()), behind[0].let { it.shownVersions(it.file()) }.let { shown -> shown.versions.map { shown.sizes[it.id] } })
         val (late, held) = behind[1] to behind[1].file()
         val from = late.versions(held).single { it.id == version(1).id }
         assertEquals(false, from.confirmed)
         val now = late.renewed(held, from)!!
         assertEquals(true to true, now.versions.single { it.id == from.id }.confirmed to (from.id in now.sizes))
         assertNull(late.renewed(now.item, now.versions.single { it.id == from.id }))
-        assertArrayEquals(first, bytes(late, from.id))
+        assertArrayEquals(second, bytes(late, from.id))
         version(1).contentKeyEnvelope = base64urlEncode(ByteArray(80) { 7 })
         val fresh = phone()
         past.pages = 0
         val shown = fresh.shownVersions(fresh.file())
-        assertEquals(listOf(true, false) to 2, shown.versions.map { it.id in shown.sizes } to past.pages)
+        assertEquals(listOf(true, false, true, true) to 2, shown.versions.map { it.id in shown.sizes } to past.pages)
     }
 
     /*
@@ -498,6 +507,7 @@ class PastKeysTest {
         vault = phone()
         val late = listOf(phone(), phone())
         changeKeys()
+        savedBetweenTwoChanges(second)
         val from = late[0].versions(late[0].file()).single { it.id == version(1).id }
         server.node(f).versions.removeAt(1)
         past.whole = false

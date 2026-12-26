@@ -319,23 +319,33 @@ extension OnFakeDrive {
         #expect(try await marks() == [nil, .unchecked])
     }
 
+    /* A version saved between two key changes, with its content key: a phone that read the file before them never had its key. Another is saved after it. */
+    private func savedBetweenTwoChanges() async throws -> (id: String, content: Data) {
+        try await changeKeys()
+        try server.locked { try server.savedElsewhere(server.g) }
+        let (vault, file) = try await phone()
+        let made = (current.id, try await vault.openVersion(file).content.key)
+        try server.locked { try server.savedElsewhere(server.g) }
+        try await changeKeys()
+        return made
+    }
+
     /*
      * The keys were changed since this phone read the file: the list and a version asked for by it are opened after another look at both.
      * Fails if the key held then is the only one tried. One that doesn't open under any key is looked at again once, and stands without a size.
      */
     @Test func aVersionOpensAfterAKeyChangeThisPhoneHasntHeardOf() async throws {
-        let old = current.id
         try server.locked { try server.savedElsewhere(server.g) }
         let (lists, looks) = (try await phone(), try await phone())
-        try await changeKeys()
+        let (old, content) = try await savedBetweenTwoChanges()
         let shown = try await lists.vault.shownVersions(of: lists.file.ref)
-        #expect(shown.versions.count == 2 && shown.sizes.count == 2)
+        #expect(shown.versions.count == 4 && shown.sizes.count == 4)
         let from = try await listed(old, looks.vault, looks.file)
         #expect(from.confirmed == nil)
         let now = try #require(try await looks.vault.renewed(looks.file, from))
         let version = try #require(now.versions.first { $0.id == old })
         #expect(version.confirmed == true)
-        #expect(try await looks.vault.openVersion(now.item, version: version).content.key == first)
+        #expect(try await looks.vault.openVersion(now.item, version: version).content.key == content)
         #expect(try await looks.vault.renewed(now.item, version) == nil)
         try server.locked {
             var row = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(past.earlier[server.g]![0])) as? [String: Any])
@@ -345,7 +355,7 @@ extension OnFakeDrive {
         let (vault, file) = try await phone()
         past.pages = 0
         let damaged = try await vault.shownVersions(of: file.ref)
-        #expect(damaged.versions.map { damaged.sizes[$0.id] != nil } == [true, false] && past.pages == 2)
+        #expect(damaged.versions.map { damaged.sizes[$0.id] != nil } == [true, false, true, true] && past.pages == 2)
     }
 
     /*
@@ -353,10 +363,9 @@ extension OnFakeDrive {
      * to be. Deleted, it is.
      */
     @Test func aVersionNotToldOfIsntSaidToBeGone() async throws {
-        let old = current.id
         try server.locked { try server.savedElsewhere(server.g) }
         let late = [try await phone(), try await phone()]
-        try await changeKeys()
+        let (old, _) = try await savedBetweenTwoChanges()
         let from = try await listed(old, late[0].vault, late[0].file)
         past.earlier[server.g] = []
         for (phone, whole) in zip(late, [false, true]) {
