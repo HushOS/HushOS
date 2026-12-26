@@ -1,0 +1,73 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_56c5e5a14fedce 740-741,746,793,817-818,832-838
+  s_4677cab5ae2f49::t_7d5560f2dcd371 822-823,1915-1920,3104-3105,3141-3145
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/TwoStep.kt
+  s_4677cab5ae2f49::t_ab55fe77490ac6 748-749,751
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/SessionVerdict.swift
+  s_4677cab5ae2f49::t_1bdb12a73a448d 183-184,192,196,258-260
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/SaveToHushOS.kt
+  s_4677cab5ae2f49::t_21742aa7d7f5ec 204-205,208-210,242,261,268,272,275
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/SessionVerdictTests.swift
+  s_4677cab5ae2f49::t_81c9e339b26f75 264,279,390-398
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/TwoStepTests.swift
+  s_4677cab5ae2f49::t_9ed7918ae456d1 371-373
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/TwoStep.swift
+  s_4677cab5ae2f49::t_c20ccb34053b69 1535-1536,1543
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/AppLock.kt
+  s_4677cab5ae2f49::t_32ef054a5692d5 107-109,225-226,285-288
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_29213a598bbbd3 500-502,505
+  s_4677cab5ae2f49::t_896d90c95e0937 172,178
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/AppLockScreens.kt
+  s_4677cab5ae2f49::t_841cb062c58207 258
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/AppLockTest.kt
+  s_739014761b86f7::t_dcf560b9b76b3a 66-67
+  s_4677cab5ae2f49::t_0a99924d31d599 578-603
+apps/ios/App/MainView.swift
+  s_4677cab5ae2f49::t_fdf79db41b21f7 189,207,228,244,290-295
+  s_4677cab5ae2f49::t_78aa49ba087176 19,211-215
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/TwoStepTest.kt
+  s_4677cab5ae2f49::t_17e148213ba0ce 888-889
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_eb4e0ea5db4c54 161
+apps/ios/App/Account/TwoStep.swift
+  s_4677cab5ae2f49::t_aa4d3998888ae3 232,236,292
+  s_4677cab5ae2f49::t_b38aacf1caceb7 291,293
+apps/ios/App/Account/AppLockScreens.swift
+  s_4677cab5ae2f49::t_504d18f26440c3 368-390
+apps/android/app/src/main/kotlin/com/hushos/app/ui/account/TwoStepScreen.kt
+  s_4677cab5ae2f49::t_b1442269aadcf6 297,299,370
+  s_4677cab5ae2f49::t_d0d60d907bfe8e 369,371
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_e9c0f8fb3da307 1760-1764,1766-1770
+  s_4677cab5ae2f49::t_b3e67899ed2028 1765
+  s_4677cab5ae2f49::t_43985cd4b58c06 1731-1744,1748-1759,1771-1773
+  s_4677cab5ae2f49::t_84160859f8f3c6 1745
+  s_739014761b86f7::t_f85a7b6cea7555 1746-1747
+apps/ios/App/Transfers/TransferNotices.swift
+  s_4677cab5ae2f49::t_7dcc6fe9c5c299 103-105
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f2fff248cb95a08497046f0fdac95bf6e9b0e149",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_739014761b86f7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b0fa-a73f-7252-a496-4204e7216b4a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
