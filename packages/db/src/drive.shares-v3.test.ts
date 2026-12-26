@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { granteeKeysDigest, shareRecordStatement } from '@hushos/crypto/family-shares';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
@@ -7,13 +8,15 @@ import {
     createTestIdentity,
     holdOwnWorkspace,
     onVersion3,
+    replacedVersion2,
+    replacedVersion3,
     resetDatabase,
 } from '../test/helpers';
 import * as signed from '../test/signed';
 import { db } from './client';
 import * as drive from './drive';
 import * as rotations from './rotations';
-import { driveNodes, driveShares } from './schema';
+import { accountIdentities, driveNodes, driveShares } from './schema';
 
 /*
  * A share between two people of whom one or both are on version 3 keys
@@ -220,6 +223,103 @@ describe('a key change', () => {
                 prevKeyEpoch: node.keyEpoch,
             },
         ]);
+    });
+
+    /* A family's share: a record beside it that names the guest's keys as they are now. */
+    async function recorded(made: { id: string }, node: { id: string }) {
+        const [keys] = await db
+            .select()
+            .from(accountIdentities)
+            .where(eq(accountIdentities.userId, guest.userId));
+        const record = shareRecordStatement({
+            groupId: randomUUID(),
+            workspaceId: owner.workspaceId,
+            nodeId: node.id,
+            grantee: guest.userId,
+            granteeKeyDigest: await granteeKeysDigest({
+                encryptionPublicKey: new Uint8Array(keys!.encryptionPublicKey),
+                kemPublicKey: new Uint8Array(keys!.kemPublicKey!),
+            }),
+            role: 'viewer',
+            granterUserId: owner.userId,
+            granterKeyVersion: 1,
+            rosterVersion: 1,
+        });
+        await db
+            .update(driveShares)
+            .set({
+                record: Buffer.from(record),
+                recordSignature: randomBytes(3373),
+                recordMlDsaKey: randomBytes(1952),
+            })
+            .where(eq(driveShares.id, made.id));
+        return keys!;
+    }
+
+    test.each([
+        ['2-2', '2-3', '2-3'],
+        ['3-2', '3-3', '3-3'],
+    ] as const)(
+        'of a family, a %s share stays sealed to the keys its record names once they upgrade',
+        async (form, now, larger) => {
+            if (form === '3-2') await on('3-2');
+            const node = await folder(root);
+            const made = await shared(node, LENGTHS[form]);
+            const keys = await recorded(made, node);
+            const { ws, send } = await started(node);
+            await on(form === '3-2' ? '2-3' : now);
+            const work = await rotations.listRotationWork(ws);
+            expect(work.nodes[0]?.shares[0]).toMatchObject({
+                granteeIdentityVersion: 2,
+                granteeKeyVersion: keys.keyVersion,
+                granteePublicKey: keys.encryptionPublicKey,
+                granteeKemPublicKey: keys.kemPublicKey,
+                granteeSigningPublicKey: keys.signingPublicKey,
+            });
+            expect(await send([{ id: made.id, shareEnvelope: randomBytes(LENGTHS[larger]) }])).toBe(
+                'stale',
+            );
+            const fresh = randomBytes(LENGTHS[form]);
+            expect(await send([{ id: made.id, shareEnvelope: fresh }])).toBe('ok');
+            expect(await received()).toMatchObject([{ id: made.id, shareEnvelope: fresh }]);
+        },
+    );
+
+    test.each([
+        ['after an upgrade', { granteeIdentityVersion: 3, granteeKeyVersion: 3 }],
+        ['before one', { granteeIdentityVersion: 2, granteeKeyVersion: 2 }],
+    ])(
+        'of a family, names the present keys of somebody who replaced theirs %s',
+        async (when, present) => {
+            const node = await folder(root);
+            const made = await shared(node, LENGTHS['2-2']);
+            await recorded(made, node);
+            const { ws } = await started(node);
+            if (present.granteeIdentityVersion === 3) {
+                await on('2-3');
+                await replacedVersion3(guest.userId);
+            } else await replacedVersion2(guest.userId);
+            const work = await rotations.listRotationWork(ws);
+            // No app finds these in the record, so the share ends, as it always did after a replacement.
+            expect(work.nodes[0]?.shares[0], when).toMatchObject(present);
+        },
+    );
+
+    test('of a family, a share made after the upgrade is sealed to the new keys', async () => {
+        await on('2-3');
+        const node = await folder(root);
+        const made = await shared(node, LENGTHS['2-3']);
+        const keys = await recorded(made, node);
+        const { ws, send } = await started(node);
+        const work = await rotations.listRotationWork(ws);
+        expect(work.nodes[0]?.shares[0]).toMatchObject({
+            granteeIdentityVersion: 3,
+            granteeKeyVersion: 2,
+            granteePublicKey: keys.encryptionPublicKey,
+        });
+        expect(await send([{ id: made.id, shareEnvelope: randomBytes(LENGTHS['2-3']) }])).toBe(
+            'ok',
+        );
     });
 
     test('keeps the envelope it replaced open in the larger form too', async () => {

@@ -893,7 +893,8 @@ export type StageOutcome =
      */
     | { status: 'kept-other-keys'; entry: OutboxEntry }
     /* Nothing to sign (a fold-in where no chain reaches the served keys), over the member list `view`. */
-    | { status: 'nothing'; needsCheck: string[]; view: GroupView }
+    /* `blocked`: somebody it waits for comes back only with Continue, and no call after it can land before. */
+    | { status: 'nothing'; needsCheck: string[]; view: GroupView; blocked?: true }
     /*
      * An admission whose invitation now gives other roles than the ones the person was
      * shown (`expectRoles`): dropped before anything was kept or sent. `roles`: what it gives.
@@ -950,6 +951,10 @@ async function stageLocked(
         /* An admission's roles as the person was shown them: anything else is never sent. */
         expectRoles?: readonly GroupRole[];
         removal?: RemovalStage;
+        /* Members' new keys were put on the list for this change already: it goes over the list as it is. */
+        listed?: boolean;
+        /* How often another change got ahead of that list: it is made again, but not for ever. */
+        overtaken?: number;
         due?: boolean;
     },
 ): Promise<StageOutcome> {
@@ -967,8 +972,31 @@ async function stageLocked(
     identitiesRead.catch(() => {});
     sealRead.catch(() => {});
     const detail = await ctx.api.group(groupId);
-    if (detail.head.version !== sync.view.rosterVersion) return { status: 'not-synced', sync };
+    // The family key's own change moves it without a member list.
+    if (
+        detail.head.version !== sync.view.rosterVersion ||
+        detail.head.groupKeyVersion !== sync.view.groupKeyVersion
+    )
+        return { status: 'not-synced', sync };
     const identities = await identitiesRead;
+    // Those built from the list (a fold-in, a departure, a removal) take members' new keys in themselves.
+    if (!options.listed && typeof change !== 'function' && change.kind !== 'markLeft') {
+        const except = new Set(removal ? [removal.userId] : []);
+        const changed = await changedMembers(sync.view, identities, except);
+        // Theirs come with every folder's key: a folder that doesn't open here can still be deleted. Not
+        // before somebody who is owed another folder's key, whose new keys the server waits for.
+        const first =
+            change.kind === 'retire'
+                ? new Set([ctx.userId, ...stillOwed(detail, {}, change)])
+                : null;
+        if (changed.some(({ userId }) => first === null || first.has(userId))) {
+            const owed = owedKeys(detail);
+            const ahead = await listNewKeys(ctx, groupId, sync.view, identities, except, owed);
+            const overtaken = (options.overtaken ?? 0) + (ahead ? 1 : 0);
+            const listed = !ahead || overtaken >= LISTINGS;
+            return stageLocked(ctx, groupId, change, { ...options, listed, overtaken });
+        }
+    }
     await openGroupKey(ctx, groupId, { seal: await sealRead, identities });
     await removal?.over(sync.view);
     const op = typeof change === 'function' ? await change(sync.view, identities) : change;
@@ -994,6 +1022,25 @@ async function stageLocked(
     });
     if (staged.outboxId === null)
         return { status: 'nothing', needsCheck: staged.needsCheck, view: sync.view };
+    const owed = stillOwed(detail, staged.body, op);
+    if (owed.size > 0) {
+        const taken =
+            op.kind === 'foldIn'
+                ? op.members.filter(({ userId }) => !staged.needsCheck.includes(userId))
+                : [];
+        const others = new Set(taken.map((member) => member.userId));
+        const behind = await changedMembers(sync.view, identities, others);
+        const blocked = behind.filter(({ userId }) => owed.has(userId));
+        if (blocked.length > 0) {
+            await ctx.rpc('groupDrop', { outboxId: staged.outboxId });
+            if (op.kind !== 'foldIn') {
+                await noneBeingRemoved(ctx, groupId, blocked);
+                throw new ContinueFirst();
+            }
+            const { needsCheck } = staged;
+            return { status: 'nothing', needsCheck, view: sync.view, blocked: true };
+        }
+    }
     if (
         op.kind === 'admit' &&
         options.expectRoles &&
@@ -1174,6 +1221,148 @@ export async function markDepartedLeft(
     );
     await resealFolded(ctx, staged, members);
     return staged;
+}
+
+/*
+ * Members' new keys on the list before another change goes over it, under its lock: a folder's key
+ * and the family key are sealed to the keys an entry names, and this account signs with those. As
+ * the family's own work does at every open (foldIn, removal.ts), this account first. Whoever no
+ * signed link reaches stays as they are, and so does somebody a removal kept here is about. A call
+ * that doesn't land, or a removal's without an answer yet, leaves the change to fail or go through
+ * over the list there is. `true` where another change got ahead of it: whose keys are new is looked
+ * at again.
+ */
+async function listNewKeys(
+    ctx: GroupContext,
+    groupId: string,
+    view: GroupView,
+    identities: Awaited<ReturnType<typeof fetchIdentities>>,
+    except: ReadonlySet<string>,
+    owed: ReadonlySet<string>,
+): Promise<boolean> {
+    const left = new Set([...except, ...(await beingRemoved(ctx, groupId)).keys()]);
+    const changed = await changedMembers(view, identities, left);
+    for (const people of foldInCalls(ctx, changed, (member) => member.userId, owed)) {
+        const some = new Set(people.map((member) => member.userId));
+        let members: FoldInMember[] = [];
+        let staged: StageOutcome;
+        try {
+            staged = await stageLocked(
+                ctx,
+                groupId,
+                async (now, served) => {
+                    members = (await changedMembers(now, served, left)).filter((member) =>
+                        some.has(member.userId),
+                    );
+                    if (members.length === 0) return null;
+                    const keys = await takingKeys(ctx, groupId, members);
+                    return { kind: 'foldIn', members, ...keys };
+                },
+                { due: true },
+            );
+        } catch (error) {
+            if (error instanceof RemovalFirst) return false;
+            throw error;
+        }
+        if (staged.status === 'nothing' && !staged.blocked) continue;
+        // This account signs with the keys the list names, and they go on it only with those people's.
+        if (staged.status === 'nothing' && some.has(ctx.userId)) {
+            const behind = await changedMembers(view, identities, new Set([ctx.userId]));
+            await noneBeingRemoved(
+                ctx,
+                groupId,
+                behind.filter(({ userId }) => owed.has(userId)),
+            );
+            throw new ContinueFirst();
+        }
+        if (staged.status !== 'sent') return false;
+        if (staged.outcome.status !== 'landed') return staged.outcome.status === 'stale';
+        await resealFolded(ctx, staged, members);
+    }
+    return false;
+}
+
+/*
+ * This account's own new keys on the family's list, with whoever has to go with them (foldInCalls),
+ * for what only counts under the keys its entry names (an invitation): nothing where they are there
+ * already.
+ */
+export function listOwnKeys(ctx: GroupContext, groupId: string) {
+    return ctx.lock(groupId, async () => {
+        for (let listing = 0; listing < LISTINGS; listing++) {
+            const sync = await syncLocked(ctx, groupId);
+            if (sync.status !== 'accepted') return;
+            const identities = await fetchIdentities(ctx, groupId);
+            const owed = owedKeys(await ctx.api.group(groupId));
+            const others = sync.view.members
+                .map((member) => member.userId)
+                .filter((userId) => userId !== ctx.userId);
+            const own = await changedMembers(sync.view, identities, new Set(others));
+            if (own.length === 0) return;
+            const except = new Set(others.filter((userId) => !owed.has(userId)));
+            if (!(await listNewKeys(ctx, groupId, sync.view, identities, except, owed))) return;
+        }
+    });
+}
+
+/* How often a list of new keys is made again after another change got ahead of it. */
+const LISTINGS = 3;
+
+/* Who is owed a folder's key, as route 3 says. */
+export function owedKeys(detail: { due?: { grants: { userId: string }[] } | null }) {
+    return new Set(detail.due?.grants.map((grant) => grant.userId));
+}
+
+/*
+ * Whoever is owed the key of a folder that `body` neither replaces the key of nor deletes. With new
+ * keys the list doesn't name, nobody can be given it before they are listed: the server never takes the
+ * call, and kept, it would hold up every change after it.
+ */
+function stillOwed(
+    detail: { due?: { grants: { workspaceId: string; userId: string }[] } | null },
+    body: Partial<RosterCallBody>,
+    op: GroupStageOp,
+) {
+    const settled = new Set([
+        ...(body.rotations ?? []).map((rotation) => rotation.workspaceId),
+        ...(body.rotation ? [body.rotation.workspaceId] : []),
+        ...(op.kind === 'retire' ? [op.workspaceId] : []),
+    ]);
+    const owed = (detail.due?.grants ?? []).filter(({ workspaceId }) => !settled.has(workspaceId));
+    return new Set(owed.map((grant) => grant.userId));
+}
+
+/* The family's page offers Continue for whoever it waits for: until then the server takes no other list. */
+export class ContinueFirst extends Error {
+    override name = 'ContinueFirst';
+    constructor() {
+        super('Someone’s account changed. Press Continue first, then try again.');
+    }
+}
+
+/* floor(256 grants a call / 50 folders at most): everyone's folded-in keys fit, and five seals do. */
+export const FOLD_IN_PER_CALL = 5;
+
+/*
+ * Who goes in which call: this account in the first, since a later one is signed with the keys its
+ * fold-in names, and with it whoever is `owed` a folder's key. The server takes no member list
+ * while one is owed to somebody the call has none for, and it can be sealed to the listed keys alone.
+ */
+export function foldInCalls<T>(
+    ctx: GroupContext,
+    people: readonly T[],
+    id: (person: T) => string,
+    owed: ReadonlySet<string>,
+) {
+    const own = people.filter((person) => id(person) === ctx.userId);
+    const others = people.filter((person) => id(person) !== ctx.userId);
+    const first = [...own, ...others.filter((person) => owed.has(id(person)))];
+    const rest = others.filter((person) => !owed.has(id(person)));
+    const beside = Math.max(0, FOLD_IN_PER_CALL - first.length);
+    const calls = [[...first, ...rest.slice(0, beside)]];
+    for (let at = beside; at < rest.length; at += FOLD_IN_PER_CALL)
+        calls.push(rest.slice(at, at + FOLD_IN_PER_CALL));
+    return calls.filter((call) => call.length > 0);
 }
 
 export type FoldInMember = Extract<GroupStageOp, { kind: 'foldIn' }>['members'][number];

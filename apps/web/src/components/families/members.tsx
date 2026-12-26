@@ -61,6 +61,7 @@ import {
     type OutboxEntry,
     type StageOutcome,
 } from '@/lib/groups/outbox';
+import { fetchIdentities } from '@/lib/groups/sync';
 import { cue } from '@/lib/platform/sounds';
 import { SeatHelp, SeatNote } from './family-billing';
 import { FamilyCheckDialog, type FamilyMemberRef } from './family-check';
@@ -226,7 +227,8 @@ export function useMemberStandings(userId: string, groupId: string, view: GroupV
             settings.dataUpdatedAt,
             guardRevision(),
         ],
-        queryFn: () => memberStandings(userId, view!),
+        queryFn: () =>
+            memberStandings(userId, view!, () => fetchIdentities(familyContext(userId), groupId)),
         enabled: view !== null,
         staleTime: Infinity,
         retry: false,

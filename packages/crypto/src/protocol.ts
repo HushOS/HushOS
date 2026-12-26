@@ -54,6 +54,7 @@ export const GROUP_OPERATIONS = [
     'groupDrop',
     'groupGrants',
     'groupReseal',
+    'groupLargerKey',
     'groupVerify',
     'groupJoinCode',
     'groupTrustAs',

@@ -63,6 +63,7 @@ import {
     keepSteps,
     uuids,
 } from './kept';
+import { recordedKeys } from './family-shares';
 import { grantedByMember } from './membership';
 import {
     metadataRekeyedStatement,
@@ -422,6 +423,7 @@ async function workNodes(
                   ),
               )
         : [];
+    const recorded = await recordedKeys(tx, shares);
     return page.flatMap<RotationWorkNode>((row) => {
         const node = byId.get(row.id);
         if (!node) return [];
@@ -452,6 +454,21 @@ async function workNodes(
                     : {}),
                 shares: shares
                     .filter((s) => s.nodeId === row.id)
+                    .map((s) => {
+                        const before = recorded.get(s.id);
+                        return before
+                            ? {
+                                  ...s,
+                                  granteePublicKey: before.encryptionPublicKey,
+                                  granteeSigningPublicKey: before.signingPublicKey,
+                                  granteeMlDsaPublicKey: before.mlDsaPublicKey,
+                                  granteeKemPublicKey: before.kemPublicKey,
+                                  granteeKeysSignature: before.keysSignature,
+                                  granteeKeyVersion: before.keyVersion,
+                                  granteeIdentityVersion: before.version,
+                              }
+                            : s;
+                    })
                     .map((s) => ({
                         id: s.id,
                         granteeUserId: s.granteeUserId,
@@ -1146,7 +1163,11 @@ export async function rotateNodeIn(
     );
     const held = sealed.length
         ? await tx
-              .select({ id: driveShares.id, granteeUserId: driveShares.granteeUserId })
+              .select({
+                  id: driveShares.id,
+                  granteeUserId: driveShares.granteeUserId,
+                  record: driveShares.record,
+              })
               .from(driveShares)
               .where(
                   and(
@@ -1160,12 +1181,15 @@ export async function rotateNodeIn(
               )
         : [];
     const grantees = new Map(held.map((row) => [row.id, row.granteeUserId]));
+    const recorded = await recordedKeys(tx, held);
     const forms = sealed.flatMap((share) => {
         const granteeUserId = grantees.get(share.id);
         if (!granteeUserId) return [];
+        // A family's share, sealed to the keys its record names (recordedKeys).
+        const granteeVersion = recorded.get(share.id)?.version;
         return [share.shareEnvelope, share.prevShareEnvelope].flatMap((shareEnvelope) =>
             shareEnvelope && SHARE_ENVELOPE_LENGTHS.includes(shareEnvelope.length)
-                ? [{ granteeUserId, shareEnvelope }]
+                ? [{ granteeUserId, shareEnvelope, granteeVersion }]
                 : [],
         );
     });

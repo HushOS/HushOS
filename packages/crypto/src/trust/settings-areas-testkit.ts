@@ -4,7 +4,7 @@ import { createAreaLedger } from '../groups/area-ledger';
 import { createSettingsKey, openSettingsKey, SETTINGS_PAD_STEP } from './contacts';
 import { ROOT } from '../account/device-record-testkit';
 import { CHECKED, mlDsaKeysOf, pattern } from '../groups/group-testkit';
-import { pinAfter } from '../groups/group-trust';
+import { pinAfter, type AcceptedRosters } from '../groups/group-trust';
 import { sealAreaGrant, sealGroupKey } from '../groups/groups';
 import { decode, encode } from '../primitives/keys';
 import {
@@ -23,6 +23,7 @@ import {
     type GroupHost,
     type GroupMessage,
     type GroupResults,
+    type ListedSigner,
 } from '../groups/session-groups';
 import { settingsOpenFor } from './settings-marks';
 import { grantAreaKey, openAreaSelfGrant, type WorkspaceKeyEnvelope } from '../drive/workspace';
@@ -174,6 +175,9 @@ async function worker1() {
             signingKey: p1.signer.signingKey.slice(),
             mlDsaSecretKey: p1.signer.mlDsaSecretKey.slice(),
         }),
+        // Nobody here has upgraded: the list names the open identity.
+        asListed: (_chain: AcceptedRosters, sign: (signer: ListedSigner) => unknown) =>
+            sign({ keys: p1.signer, mlDsaPublicKey: decode(p1.served.mlDsaPublicKey) }),
         granteeSecrets: () => p1.secrets,
         ledger,
         workspaceKey: ledger.workspaceKey,

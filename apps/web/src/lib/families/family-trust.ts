@@ -1,6 +1,14 @@
 import type { AdmitInvitation, GroupRole, GroupView, PairCode } from '@hushos/crypto';
 import { rosterDigest } from '@hushos/crypto/groups';
-import { entryCommitment, keyCommitment, pinKeysOfServed, pinTrust } from '@hushos/crypto/pins';
+import { verifyUpgradeLink } from '@hushos/crypto/identity-v3';
+import {
+    entryCommitment,
+    keyCommitment,
+    pinKeysOfServed,
+    pinTrust,
+    servedKeyDigest,
+} from '@hushos/crypto/pins';
+import { sameKeyDigest } from '@hushos/crypto/fingerprint';
 import { INVITATION_DAYS } from '@hushos/groups/protocol';
 import type { QueryClient } from '@tanstack/react-query';
 import {
@@ -18,7 +26,8 @@ import { pinOf } from '@/lib/families/family-pin';
 import type { GroupContext } from '@/lib/groups/context';
 import { memberJoinCode } from '@/lib/groups/join';
 import type { PendingPerson } from '@/lib/families/families';
-import { fromBase64url, letIn } from '@/lib/groups/outbox';
+import type { MemberIdentity } from '@/lib/groups/api';
+import { fromBase64url, letIn, listOwnKeys } from '@/lib/groups/outbox';
 import { continueFoldIn, NotTheCheckedKeysError, whoComesBack } from '@/lib/groups/removal';
 import { fetchIdentities, fetchServed, syncGroup } from '@/lib/groups/sync';
 
@@ -41,17 +50,26 @@ export type MemberStanding = 'verified' | 'not-verified' | 'changed';
 export async function memberStandings(
     userId: string,
     view: Pick<GroupView, 'members'>,
+    /* Members' identities as route 6 serves them, asked for only where an entry has keys from before an upgrade. */
+    identities: () => Promise<ReadonlyMap<string, Pick<MemberIdentity, 'links'>>>,
 ): Promise<Map<string, MemberStanding>> {
     const [standings, pins] = await Promise.all([contactStandings(userId), contactPins(userId)]);
     const out = new Map<string, MemberStanding>();
+    let served: ReturnType<typeof identities> | null = null;
     for (const entry of view.members) {
         if (entry.userId.toLowerCase() === userId.toLowerCase()) continue;
+        const pin = pinOf(pins, entry.userId)?.pin ?? null;
         out.set(
             entry.userId,
             await memberStanding(
                 entry,
-                pinOf(pins, entry.userId)?.pin ?? null,
+                pin,
                 standings.get(entry.userId.toLowerCase()),
+                async () => {
+                    // No answer leaves only whoever it was asked about unchecked.
+                    served ??= identities();
+                    return (await served.catch(() => null))?.get(entry.userId)?.links ?? [];
+                },
             ),
         );
     }
@@ -63,13 +81,49 @@ export async function memberStanding(
     entry: GroupView['members'][number],
     pin: Pin | null,
     standing: { verified: boolean; changed: boolean } | undefined,
+    links: () => Promise<MemberIdentity['links']> = async () => [],
 ): Promise<MemberStanding> {
     if (standing?.changed) return 'changed';
     if (!pin || !standing?.verified) return 'not-verified';
     if (pin.trustedVia) return 'not-verified';
     if ((await pinTrust(pin)) !== 'verified') return 'not-verified';
     const [held, named] = await Promise.all([keyCommitment(pin), entryCommitment(entry)]);
-    return held !== null && held === named ? 'verified' : 'not-verified';
+    if (held !== null && held === named) return 'verified';
+    return (await beforeUpgrade(entry, held, await links())) ? 'verified' : 'not-verified';
+}
+
+/*
+ * Whether an entry still names the keys a contact's own upgrade replaced, which a manager's device
+ * hasn't put right yet: the upgrade's link leads from those to the ones the pin holds (`held`, its
+ * key commitment), and is signed with both. It names no ML-KEM key it replaced, and nothing is said
+ * of the entry's.
+ */
+async function beforeUpgrade(
+    entry: GroupView['members'][number],
+    held: string | null,
+    links: MemberIdentity['links'],
+) {
+    if (held === null) return false;
+    for (const link of links) {
+        if (!('kind' in link) || link.kind !== 'upgrade') continue;
+        const { signingPublicKey, oldMlDsaPublicKey: mlDsaPublicKey } = link;
+        const upgraded = await keyCommitment({
+            encryptionPublicKey: link.newEncryptionPublicKey,
+            signingPublicKey,
+            mlDsaPublicKeyHash: await servedKeyDigest(link.newMlDsaPublicKey),
+            kemPublicKeyHash: await servedKeyDigest(link.newKemPublicKey),
+        });
+        if (
+            link.oldKeyVersion === entry.keyVersion &&
+            link.oldEncryptionPublicKey === entry.encryptionPublicKey &&
+            signingPublicKey === entry.signingPublicKey &&
+            sameKeyDigest(await servedKeyDigest(mlDsaPublicKey), entry.mlDsaPublicKeyDigest) &&
+            upgraded === held &&
+            (await verifyUpgradeLink(entry.userId, link, { signingPublicKey, mlDsaPublicKey }))
+        )
+            return true;
+    }
+    return false;
 }
 
 /*
@@ -289,9 +343,13 @@ export async function signedInvitation(
     const input = { groupId, invitationId: id, email, roles, expiresAt };
     // Signed on the member list this device committed: a tab that hasn't synced the family yet
     // (opened on Invite someone straight away) syncs it first, as the Let them in check does.
+    // It counts under this account's present keys alone, which another device may have replaced
+    // since they were opened here, and which go on the list before it.
+    await ctx.openIdentity();
     const signed = await ctx.rpc('groupInviteSign', input).catch(async (error: unknown) => {
         const synced = await syncGroup(ctx, groupId);
         if (synced.status !== 'accepted') throw error;
+        await listOwnKeys(ctx, groupId);
         return ctx.rpc('groupInviteSign', input);
     });
     return { id, ...signed };

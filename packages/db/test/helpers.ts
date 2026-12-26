@@ -7,7 +7,7 @@ import {
     randomUUID,
     sign,
 } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, notInArray, sql } from 'drizzle-orm';
 import { Pool } from 'pg';
 import { SIZES } from '@hushos/crypto/sizes';
 import type { AddLinkSeal, CreateAddLink } from '../src/add-links';
@@ -15,6 +15,7 @@ import { db } from '../src/client';
 import type { CreateLink, CreateShare } from '../src/drive';
 import type { BeginSentFile } from '../src/sent-files';
 import {
+    areaGrants,
     accountKeys,
     accountIdentities,
     accountIdentityHistory,
@@ -165,6 +166,15 @@ export async function onLastConnection<T>(run: () => Promise<T>) {
     }
 }
 
+/* Somebody without a folder's key, as after a key change whose grant to them never came: owed it from then on. */
+export async function dropGrants(userId: string) {
+    await db.delete(areaGrants).where(eq(areaGrants.granteeUserId, userId));
+    const own = db.select({ id: personalWorkspaces.workspaceId }).from(personalWorkspaces);
+    await db
+        .delete(workspaceKeys)
+        .where(and(eq(workspaceKeys.userId, userId), notInArray(workspaceKeys.workspaceId, own)));
+}
+
 export async function closeDatabase() {
     await db.$client.end();
 }
@@ -304,10 +314,14 @@ export const onVersion3 = (userId: string) => nextIdentity(userId, 8000);
 /* And replaces those by hand, signing key and all, with the longer link that takes. */
 export const replacedVersion3 = (userId: string) =>
     nextIdentity(userId, 9382, { signingPublicKey: randomBytes(32) });
+/* The same by hand on version 2, which its person stays on. */
+export const replacedVersion2 = (userId: string) =>
+    nextIdentity(userId, 3373, { signingPublicKey: randomBytes(32) }, 2);
 async function nextIdentity(
     userId: string,
     linkBytes: number,
     signing: { signingPublicKey?: Buffer } = {},
+    version: 2 | 3 = 3,
 ) {
     const [old] = await db
         .select()
@@ -315,8 +329,8 @@ async function nextIdentity(
         .where(eq(accountIdentities.userId, userId));
     const next = {
         encryptionPublicKey: randomBytes(32),
-        kemPublicKey: randomBytes(1568),
-        mlDsaPublicKey: randomBytes(2592),
+        kemPublicKey: randomBytes(version === 3 ? 1568 : 1184),
+        mlDsaPublicKey: randomBytes(version === 3 ? 2592 : 1952),
     };
     await db.insert(accountIdentityHistory).values({
         ...old!,
@@ -332,9 +346,9 @@ async function nextIdentity(
         .set({
             ...next,
             ...signing,
-            version: 3,
+            version,
             keyVersion: old!.keyVersion + 1,
-            keysSignature: randomBytes(4691),
+            keysSignature: randomBytes(version === 3 ? 4691 : 3373),
             kemSignature: null,
         })
         .where(eq(accountIdentities.userId, userId));

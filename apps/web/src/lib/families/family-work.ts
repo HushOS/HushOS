@@ -68,6 +68,7 @@ export function startFamilyWork(
             const report = await runDue(ctx, groupId, {
                 manager: options.manager,
                 areas: result.areas,
+                largerKeyWaits: result.view.largerKeyWaits === true,
                 onLanded: () => (untold = true),
             });
             setFamilyWork(groupId, { error: null, needsCheck: report.needsCheck });

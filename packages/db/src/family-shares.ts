@@ -1,13 +1,18 @@
 import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { parseRoster, rosterEntry, type Roster } from '@hushos/crypto/groups';
 import { maySharePolicy } from '@hushos/crypto/policies';
-import { parseShareRecord, shareRecordStatement } from '@hushos/crypto/family-shares';
+import {
+    granteeKeysDigest,
+    parseShareRecord,
+    shareRecordStatement,
+} from '@hushos/crypto/family-shares';
 import { digest } from '@hushos/crypto/signatures';
 import { verifyIdentitySignature } from '@hushos/crypto/identity-signatures';
 import { endAddLinks } from './add-links-end';
 import { db } from './client';
 import type { Tx } from './drive';
 import { isFrozen } from './kept';
+import { upgradedFrom } from './upgraded';
 import {
     driveAddLinks,
     driveLinks,
@@ -189,6 +194,45 @@ export async function checkShareRecord(
     }
 }
 
+/*
+ * The keys a share's record names, where the person it is with has upgraded since: by share id, their
+ * identity of version 2 that the upgrade replaced. A record is signed by whoever shared, over the
+ * recipient's keys, and nothing the server holds can say to another manager's app that the new keys
+ * are theirs too. So a key change goes on sealing such a share to the keys it was made to, which the
+ * person's app keeps and opens (docs/identity-v3-design.md 3), until somebody who knows them shares
+ * it again. Keys replaced in any other way are named here for nobody: those shares end.
+ */
+export async function recordedKeys(
+    tx: Tx,
+    shares: { id: string; granteeUserId: string; record: Buffer | null }[],
+) {
+    const out = new Map<string, Awaited<ReturnType<typeof upgradedFrom>>[number]>();
+    const recorded = shares.filter((share) => share.record);
+    if (!recorded.length) return out;
+    const before = await upgradedFrom(tx, [...new Set(recorded.map((at) => at.granteeUserId))]);
+    for (const identity of before) {
+        if (!identity.kemPublicKey) continue;
+        const digest = await granteeKeysDigest({
+            encryptionPublicKey: new Uint8Array(identity.encryptionPublicKey),
+            kemPublicKey: new Uint8Array(identity.kemPublicKey),
+        });
+        for (const share of recorded)
+            if (
+                share.granteeUserId === identity.userId &&
+                namesKeys(share.record!, identity.userId, digest)
+            )
+                out.set(share.id, identity);
+    }
+    return out;
+}
+function namesKeys(statement: Buffer, grantee: string, granteeKeyDigest: string) {
+    try {
+        const record = parseShareRecord(new Uint8Array(statement));
+        return record.grantee === grantee && record.granteeKeyDigest === granteeKeyDigest;
+    } catch {
+        return false;
+    }
+}
 /*
  * Ends, in the transaction that stores a roster, every live share and link in
  * the family's folders whose maker the roster's sharing policy no longer

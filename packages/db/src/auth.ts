@@ -24,6 +24,7 @@ import {
 } from '@hushos/crypto/signatures-v3';
 import { SIZES } from '@hushos/crypto/sizes';
 import { db } from './client';
+import { isUpgradeLink } from './upgraded';
 import { departAllForDeletion } from './groups';
 import { ownStorage, poolName, storageFigures } from './pool';
 import { pgCode } from './readiness';
@@ -1899,10 +1900,6 @@ export async function getIdentity(userId: string) {
     return row ?? null;
 }
 
-const isUpgradeLink = and(
-    eq(accountIdentityHistory.version, 2),
-    sql`octet_length(${accountIdentityHistory.successionSignature}) = ${SIZES.identity[3].upgrade}`,
-);
 /*
  * The link that brought an account to the version 3 keys it has now, or null: on version 2, on
  * version 3 from the start, and once those keys were replaced, when the links are walked instead

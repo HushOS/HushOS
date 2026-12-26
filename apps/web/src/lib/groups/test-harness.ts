@@ -244,6 +244,7 @@ export function harness(
             status: 'accepted',
             view: {
                 rosterVersion: server.head,
+                groupKeyVersion: 1,
                 ownEntryWrongAt: [],
                 areas: { [AREA]: 1 },
                 retiredAreas: [],

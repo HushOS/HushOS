@@ -537,6 +537,8 @@ export type GroupView = {
      */
     policies: { sharing: SharingPolicy };
     unknownPolicies: boolean;
+    /* The family key is still of the smaller size, and this account is on version 3 (groupLargerKey). */
+    largerKeyWaits?: true;
 };
 
 type SealInput = {
@@ -806,6 +808,12 @@ export type GroupRequests = {
     };
     /* The current group key sealed again to holders on the committed chain (route 9). */
     groupReseal: { groupId: string; holders: { userId: string; kemPublicKey: string }[] };
+    /*
+     * The family key's own change to the larger size (docs/identity-v3-design.md 3), for route 10
+     * once groupOpenSeal opened the key: `kems` as route 6 serves the members' ML-KEM keys. Null
+     * when it isn't due. Nothing is kept of it: the call carries the new key to this account too.
+     */
+    groupLargerKey: { groupId: string; kems: Record<string, string> };
     groupVerify: {
         groupId: string;
         workspaceId: string;
@@ -1076,6 +1084,7 @@ export type GroupResults = {
     groupDrop: { dropped: boolean };
     groupGrants: { grants: GrantWire[] };
     groupReseal: { seals: SealWire[] };
+    groupLargerKey: { succession: SignedStatementWire; seals: SealWire[] } | null;
     groupVerify: {
         /* False: the member list isn't loaded or didn't verify, so an `unchecked` below says nothing of the record. */
         loaded: boolean;
@@ -1231,6 +1240,9 @@ type RekeyedNode = {
     links: Extract<RotatedNode, { links: unknown }>['links'];
 };
 
+/* Keys to sign a family's records with, and their ML-DSA public half. */
+export type ListedSigner = { keys: HybridSigningKey; mlDsaPublicKey: Uint8Array };
+
 /* What the session lends this module: its unlocked root, open identity and Drive keys. */
 export type GroupHost = {
     /* A 32-bit draw for the hidden join positions; the crypto RNG unless a test kit stands in for it. */
@@ -1243,6 +1255,8 @@ export type GroupHost = {
      */
     identity(): { userId: string; served: ServedIdentity; history: ServedIdentity[] };
     hybridKeys(): HybridSigningKey;
+    /* `sign` with the keys this account's entry on `chain` names: before a roster names an upgraded account's new ones, the ones they replaced. */
+    asListed<T>(chain: AcceptedRosters, sign: (signer: ListedSigner) => Promise<T>): Promise<T>;
     granteeSecrets(keyVersion: number): GranteeSecrets;
     ownSigner(): TrustedSigner;
     personalSigners(signers: DriveSigners): Map<string, TrustedSigner>;
@@ -1623,6 +1637,13 @@ function newGroupKeySet(own: ServedIdentity, replaced: GroupPublicKey | null = n
     if (replaced && groupKeySet(replaced) === 'ml-dsa-87') return 'ml-dsa-87';
     return isMlDsa87PublicKey(own.mlDsaPublicKey) ? 'ml-dsa-87' : 'ml-dsa-65';
 }
+/* Whether `kem` is the ML-KEM key `entry` names, of either version. */
+async function isListedKem(entry: RosterMember, kem: string) {
+    return memberRecipient(entry, decode(kem)).then(
+        () => true,
+        () => false,
+    );
+}
 function atRoster(chain: AcceptedRosters) {
     return { rosterVersion: chain.roster.rosterVersion, rosterDigest: chain.rosterDigest };
 }
@@ -1630,8 +1651,12 @@ function zeroPair(pair: GroupKeyPair | null) {
     pair?.signingKey.fill(0);
     pair?.mlDsaSecretKey.fill(0);
 }
-function viewOf(chain: AcceptedRosters): GroupView {
+function viewOf(chain: AcceptedRosters, own: ServedIdentity): GroupView {
     return {
+        ...(newGroupKeySet(own) !== groupKeySet(chain.groupKey) &&
+        groupKeySet(chain.groupKey) === 'ml-dsa-65'
+            ? { largerKeyWaits: true as const }
+            : {}),
         groupId: chain.groupId,
         kind: chain.kind,
         rosterVersion: chain.roster.rosterVersion,
@@ -2544,18 +2569,18 @@ export function createGroupSession(host: GroupHost) {
                           : null;
                 if (list === 'unreadable') {
                     const me = host.identity();
-                    const fresh = await replaceFamilyShares({
-                        chain: carryChain,
-                        workspaceId,
-                        mark: premark,
-                        served: {
-                            version: document.version,
-                            envelope: servedEnvelopeBytes(document.envelope),
-                        },
-                        writerUserId: me.userId,
-                        signer: host.hybridKeys(),
-                        signerMlDsaPublicKey: decode(me.served.mlDsaPublicKey),
-                    });
+                    const { version, envelope } = document;
+                    const fresh = await host.asListed(carryChain, ({ keys, mlDsaPublicKey }) =>
+                        replaceFamilyShares({
+                            chain: carryChain,
+                            workspaceId,
+                            mark: premark,
+                            served: { version, envelope: servedEnvelopeBytes(envelope) },
+                            writerUserId: me.userId,
+                            signer: keys,
+                            signerMlDsaPublicKey: mlDsaPublicKey,
+                        }),
+                    );
                     replaced.push({ workspaceId, kind: document.kind });
                     value = fresh.document;
                     mark = fresh.mark;
@@ -3223,7 +3248,7 @@ export function createGroupSession(host: GroupHost) {
         try {
             return {
                 status: 'accepted',
-                view: viewOf(chain),
+                view: viewOf(chain, host.identity().served),
                 record: await sealDeviceRecord(unlocked.root, userId, groupId, 'chains', {
                     v: 1,
                     cache: chain.cache,
@@ -3664,12 +3689,15 @@ export function createGroupSession(host: GroupHost) {
             granterUserId: me.userId,
             ...atRoster(chain),
         };
-        const envelope = await sealAreaGrant(key, ctx, {
-            chain,
-            areaIdSeed: idSeed,
-            granteeKemPublicKey: kemFor(member.userId, kems),
-            granter: host.hybridKeys(),
-        });
+        const granteeKemPublicKey = kemFor(member.userId, kems);
+        const envelope = await host.asListed(chain, ({ keys }) =>
+            sealAreaGrant(key, ctx, {
+                chain,
+                areaIdSeed: idSeed,
+                granteeKemPublicKey,
+                granter: keys,
+            }),
+        );
         return {
             workspaceId,
             workspaceKeyVersion: version,
@@ -3696,11 +3724,10 @@ export function createGroupSession(host: GroupHost) {
             sealerUserId: me.userId,
             ...atRoster(chain),
         };
-        const envelope = await sealGroupKey(seed, ctx, {
-            chain,
-            holderKemPublicKey: kemFor(holder.userId, kems),
-            sealer: host.hybridKeys(),
-        });
+        const holderKemPublicKey = kemFor(holder.userId, kems);
+        const envelope = await host.asListed(chain, ({ keys }) =>
+            sealGroupKey(seed, ctx, { chain, holderKemPublicKey, sealer: keys }),
+        );
         return {
             groupKeyVersion,
             holderUserId: holder.userId,
@@ -4434,6 +4461,79 @@ export function createGroupSession(host: GroupHost) {
         return { seals };
     }
 
+    /*
+     * A new ML-DSA-87 family key in place of an ML-DSA-65 one, tied to the head the chain has: due
+     * once this account manages the family with its present version 3 keys on the list. It is sealed
+     * to every manager under the keys their entry names, of either version, which an ML-KEM key
+     * shows by its digest, never the server's word.
+     */
+    async function largerKey(
+        input: GroupRequests['groupLargerKey'],
+    ): Promise<GroupResults['groupLargerKey']> {
+        requireGuardKept(input.groupId);
+        const chain = committed(input.groupId);
+        const { groupId } = chain;
+        const me = host.identity();
+        if (groupKeySet(chain.groupKey) !== 'ml-dsa-65') return null;
+        if (newGroupKeySet(me.served) !== 'ml-dsa-87') return null;
+        const own = rosterEntry(chain.roster, me.userId);
+        if (!activeWith(own, 'members')) return null;
+        const kems = { ...input.kems, [me.userId]: me.served.kemPublicKey };
+        const holders = chain.roster.members.filter((member) => activeWith(member, 'members'));
+        for (const holder of holders) {
+            const kem = kems[holder.userId];
+            if (!kem || !(await isListedKem(holder, kem))) return null;
+        }
+        const seed = seeds.get(seedSlot(groupId, chain.groupKeyVersion));
+        if (!seed) throw new CryptoError(NO_SEED);
+        const larger = newGroupSeed();
+        let old: GroupKeyPair | null = null;
+        let next: GroupKeyPair | null = null;
+        try {
+            old = await groupKeyPair(seed, 'ml-dsa-65');
+            next = await groupKeyPair(larger, 'ml-dsa-87');
+            const succession = await signGroupSuccession(
+                {
+                    groupId,
+                    oldVersion: chain.groupKeyVersion,
+                    newVersion: chain.groupKeyVersion + 1,
+                    oldEd25519PublicKey: old.publicKey.ed25519PublicKey,
+                    oldMlDsaPublicKey: old.publicKey.mlDsaPublicKey,
+                    newEd25519PublicKey: next.publicKey.ed25519PublicKey,
+                    newMlDsaPublicKey: next.publicKey.mlDsaPublicKey,
+                    lastRosterVersion: chain.roster.rosterVersion,
+                    lastRosterDigest: chain.rosterDigest,
+                    signerUserId: me.userId,
+                },
+                old,
+                host.hybridKeys(),
+            );
+            // Taken here as every member's app will take it, or nothing is sent.
+            const { identities } = ownIdentities();
+            const after = await acceptRosters({
+                groupId,
+                firstKeys: chain.groupKeys[0]!,
+                anchor: null,
+                pins: [],
+                rosters: [],
+                successions: [succession],
+                mlDsaKeys: await mlDsaKeysOf(identities),
+                me: { userId: me.userId, identities },
+                cache: chain.cache,
+            });
+            if (after.status !== 'accepted' || after.groupKeyVersion !== chain.groupKeyVersion + 1)
+                throw new CryptoError('The family’s new key would not be taken.');
+            const seals: SealWire[] = [];
+            for (const holder of holders)
+                seals.push(await sealTo(after, larger, after.groupKeyVersion, holder, kems));
+            return { succession: wire(succession), seals };
+        } finally {
+            larger.fill(0);
+            zeroPair(old);
+            zeroPair(next);
+        }
+    }
+
     async function verify(
         input: GroupRequests['groupVerify'],
     ): Promise<GroupResults['groupVerify']> {
@@ -4887,6 +4987,8 @@ export function createGroupSession(host: GroupHost) {
                 return { dropped: dropStaged(message.input.outboxId) };
             case 'groupGrants':
                 return grantsOwed(message.input);
+            case 'groupLargerKey':
+                return largerKey(message.input);
             case 'groupReseal':
                 return reseal(message.input);
             case 'groupVerify':

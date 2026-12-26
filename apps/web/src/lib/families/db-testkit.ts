@@ -74,13 +74,19 @@ export async function person() {
         Object.assign(keys.now, { identity: next.identity, history: [...history, identity] });
         await device.call('identityOpen', { userId: stored.userId, ...keys.now, refresh: true });
     };
+    /* The account moves to version 3 keys, open on `device` from then on. */
+    const upgradeKeys = async (device: { call: Opened['call'] }) => {
+        const { identity, link } = await keys.upgrade();
+        await replaceTestIdentity(stored.userId, publicIdentityOf(identity), link);
+        await device.call('identityOpen', { userId: stored.userId, ...keys.now, refresh: true });
+    };
     /* The account's keys made anew after it was reset: no link leads to them from the ones before. */
     const startOver = async () => {
         const fresh = await account(stored.userId);
         await resetTestIdentity(stored.userId, fresh.served);
         return fresh;
     };
-    return Object.assign(keys, { email: stored.email, replaceKeys, startOver });
+    return Object.assign(keys, { email: stored.email, replaceKeys, upgradeKeys, startOver });
 }
 type Opened = Awaited<ReturnType<Awaited<ReturnType<typeof account>>['device']>>;
 export type Person = Awaited<ReturnType<typeof person>>;
@@ -127,6 +133,14 @@ export async function deviceOf(who: Person, pins: Person[]) {
         rotateArea: asGroup((id: string, ws: string, call: never) =>
             groups.rotateArea(me, id, ws, call),
         ),
+        createArea: asGroup((id: string, call: never) => groups.createArea(me, id, call)),
+        deleteArea: asGroup((id: string, ws: string, call: never) =>
+            groups.deleteArea(me, id, ws, call),
+        ),
+        postGrants: asGroup((id: string, ws: string, grants: never) =>
+            groups.postGrants(me, id, ws, { grants }),
+        ),
+        postSuccession: asGroup((id: string, call: never) => groups.postSuccession(me, id, call)),
     } as unknown as GroupsApi;
     const driveApi = {
         capabilities: async () => drive.capabilities(),
@@ -315,7 +329,7 @@ export async function family() {
     const { groupId, outcome } = await createFamily(a.ctx, 'Lindqvist');
     if (outcome.status !== 'landed') console.log(JSON.stringify(outcome));
     expect(outcome.status).toBe('landed');
-    const admit = async (who: Person, roles: GroupRole[] = []) => {
+    const admit = async (who: Person, roles: GroupRole[] = [], by: Device = a) => {
         const token = randomBytes(32).toString('base64url');
         await groupsRepository.createInvitation({
             groupId,
@@ -328,7 +342,7 @@ export async function family() {
         });
         await groups.acceptInvitation(who.userId, token, '203.0.113.7');
         expect(
-            await stageChange(a.ctx, groupId, {
+            await stageChange(by.ctx, groupId, {
                 kind: 'admit',
                 userId: who.userId,
                 served: who.served,
