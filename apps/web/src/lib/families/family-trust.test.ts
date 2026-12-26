@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import type { ContactIdentity } from '@hushos/auth/api';
 import type { SettingsEnvelope } from '@hushos/crypto';
 import { parseRoster } from '@hushos/crypto/groups';
+import { publicIdentityOf } from '@hushos/crypto/identity-v3';
 import { pinTrust } from '@hushos/crypto/pins';
 import { QueryClient } from '@tanstack/react-query';
 import { describe, expect, test, vi } from 'vitest';
@@ -74,6 +75,7 @@ const {
 } = await import('./family-trust');
 
 const BOB_EMAIL = `${BOB}@example.com`;
+const noLinks = async () => new Map();
 
 /*
  * Alice's family with nobody else in it, her device running through lib/trust/contacts.ts as the app
@@ -202,7 +204,9 @@ describe('checking each other in a family', () => {
         await f.letBobIn();
         // Let in with no words: Alice holds Bob first seen, and the member list says Not verified.
         expect(await pinTrust((await f.settings()).contacts[BOB]!)).toBe('seen');
-        expect((await memberStandings(ALICE, await f.view())).get(BOB)).toBe('not-verified');
+        expect((await memberStandings(ALICE, await f.view(), noLinks)).get(BOB)).toBe(
+            'not-verified',
+        );
         const theirs = await bobsWords(f);
         const mine = await familyCheckCode(f.ctx, f.groupId, BOB);
         expect(mine).toMatchObject({ status: 'code', rosterVersion: 2 });
@@ -239,7 +243,7 @@ describe('checking each other in a family', () => {
         expect(await pinTrust(after.contacts[BOB]!)).toBe('verified');
         // This device's guard moved with it, and the member list says Verified.
         expect(await contactGuardEntry(ALICE, BOB)).toMatchObject({ verified: true });
-        expect((await memberStandings(ALICE, await f.view())).get(BOB)).toBe('verified');
+        expect((await memberStandings(ALICE, await f.view(), noLinks)).get(BOB)).toBe('verified');
     });
 
     test('They match reads the settings now, never a copy held from before', async () => {
@@ -294,7 +298,9 @@ describe('checking each other in a family', () => {
                 } as never,
             },
         });
-        expect((await memberStandings(ALICE, await f.view())).get(BOB)).toBe('not-verified');
+        expect((await memberStandings(ALICE, await f.view(), noLinks)).get(BOB)).toBe(
+            'not-verified',
+        );
         // They match again: the family's word goes, and the check is this person's own.
         expect(await familyCheckMatch(f.queryClient, ALICE, f.ctx, f.groupId, bob, shown)).toEqual({
             checked: true,
@@ -307,7 +313,16 @@ describe('checking each other in a family', () => {
         expect(pin.trustedVia ?? null).toBeNull();
         expect(pin.trustedViaFamily).toBeUndefined();
         expect(await pinTrust(pin as never)).toBe('verified');
-        expect((await memberStandings(ALICE, await f.view())).get(BOB)).toBe('verified');
+        expect((await memberStandings(ALICE, await f.view(), noLinks)).get(BOB)).toBe('verified');
+        // On an entry with other keys, his links decide. No answer leaves him unchecked, and fails nothing.
+        const view = await f.view();
+        const [other] = view.members.filter((member) => member.userId !== BOB);
+        const { encryptionPublicKey } = other!;
+        const members = view.members.map((member) =>
+            member.userId === BOB ? { ...member, encryptionPublicKey } : member,
+        );
+        const refused = async () => Promise.reject(new TypeError('Failed to fetch'));
+        expect((await memberStandings(ALICE, { members }, refused)).get(BOB)).toBe('not-verified');
     });
 
     test('the older-app path reads the old join code to the phone and writes nothing on this device, over keys the server planted too', async () => {
@@ -327,7 +342,9 @@ describe('checking each other in a family', () => {
         expect(f.stored.version).toBe(before);
         expect(await contactGuardEntry(ALICE, BOB)).toEqual(guard);
         expect((await f.settings()).familyChecks?.[f.groupId]).toEqual(record);
-        expect((await memberStandings(ALICE, await f.view())).get(BOB)).toBe('not-verified');
+        expect((await memberStandings(ALICE, await f.view(), noLinks)).get(BOB)).toBe(
+            'not-verified',
+        );
         // Taken as a family check's They match, the old code is no pair code: nothing saved.
         expect(
             await familyCheckMatch(f.queryClient, ALICE, f.ctx, f.groupId, bob, {
@@ -637,5 +654,73 @@ describe('who the member list shows as Verified (3.8)', () => {
         const elsewhere = { ...(await pinOf(await account(BOB))), userId: BOB };
         expect(await memberStanding(entry, elsewhere, agrees)).toBe('not-verified');
         expect(await memberStanding(entry, null, undefined)).toBe('not-verified');
+    });
+
+    test('a verified contact who upgraded stays verified until their entry has the new keys, by their own signed link', async () => {
+        const f = await aliceFamily();
+        await f.letBobIn();
+        const entry = (await f.view()).members.find((member) => member.userId === BOB)!;
+        const { pinOf } = await import('@/lib/groups/worker-testkit');
+        const people = f.server.people[BOB];
+        const { kemPublicKey, keysSignature } = people.served;
+        const replaced = { kemPublicKey, keysSignature };
+        const { identity, link } = await people.upgrade();
+        const served = publicIdentityOf(identity) as typeof people.served;
+        const pin = {
+            ...(await pinOf({ ...people, served })),
+            userId: BOB,
+        };
+        const agrees = { verified: true, changed: false };
+        const links = [{ kind: 'upgrade' as const, ...link, replaced }];
+        const standing = (
+            by: Partial<typeof pin> & { keysUpgradedAt?: string },
+            with_: unknown[],
+        ) => memberStanding(entry, { ...pin, ...by }, agrees, async () => with_ as typeof links);
+        // Followed here, or their words compared only after it.
+        expect(await standing({ keysUpgradedAt: '2026-12-23T00:00:00.000Z' }, links)).toBe(
+            'verified',
+        );
+        expect(await standing({}, links)).toBe('verified');
+        // Without the link, with one not signed by them, or for a pin of other keys: nothing says so.
+        expect(await standing({}, [])).toBe('not-verified');
+        const other = await (await account(BOB)).upgrade();
+        const forged = { ...links[0]!, signature: other.link.signature };
+        expect(await standing({}, [forged])).toBe('not-verified');
+        expect(await standing({}, [{ ...links[0]!, kind: 'succession' }])).toBe('not-verified');
+        const someone = await account(BOB);
+        // A checked pin of theirs with one key that isn't the upgrade's.
+        const stranger = someone.served;
+        for (const key of [
+            'encryptionPublicKey',
+            'signingPublicKey',
+            'mlDsaPublicKey',
+            'kemPublicKey',
+        ] as const) {
+            const by = await pinOf({ ...people, served: { ...served, [key]: stranger[key] } });
+            expect(await standing(by, links), key).toBe('not-verified');
+        }
+        // An entry with any key but the ones the upgrade replaced, its digests as a list writes them.
+        const listed = (hex: string) => Buffer.from(hex, 'hex').toString('base64url');
+        for (const by of [
+            { keyVersion: 0 },
+            { encryptionPublicKey: stranger.encryptionPublicKey },
+            { signingPublicKey: stranger.signingPublicKey },
+            { mlDsaPublicKeyDigest: listed((await pinOf(someone)).mlDsaPublicKeyHash!) },
+            { kemPublicKeyDigest: listed((await pinOf(someone)).kemPublicKeyHash!) },
+        ])
+            expect(
+                await memberStanding({ ...entry, ...by }, pin, agrees, async () => links),
+                Object.keys(by)[0],
+            ).toBe('not-verified');
+        // Another ML-KEM key, said to be theirs by a statement that isn't of it, or by nothing.
+        const wrong = {
+            ...entry,
+            kemPublicKeyDigest: listed((await pinOf(someone)).kemPublicKeyHash!),
+        };
+        for (const by of [{ kemPublicKey: stranger.kemPublicKey, keysSignature }, undefined]) {
+            const said = [{ ...links[0]!, replaced: by }] as typeof links;
+            expect(await memberStanding(wrong, pin, agrees, async () => said)).toBe('not-verified');
+            expect(await standing({}, [{ ...links[0]!, replaced: by }])).toBe('not-verified');
+        }
     });
 });

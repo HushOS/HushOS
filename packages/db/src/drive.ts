@@ -6251,11 +6251,14 @@ async function identityVersions(tx: Tx, userIds: string[]) {
         .where(inArray(accountIdentities.userId, userIds));
     return new Map(rows.map((row) => [row.userId, row.version]));
 }
-/* Whether each envelope is of the form its granter's and grantee's present keys ask for. */
+/*
+ * Whether each envelope is of the form its granter's and grantee's present keys ask for, or for the
+ * grantee those of `granteeVersion`, where the share is of keys they had before.
+ */
 export async function shareFormsHold(
     tx: Tx,
     granterUserId: string,
-    shares: { granteeUserId: string; shareEnvelope: Buffer }[],
+    shares: { granteeUserId: string; shareEnvelope: Buffer; granteeVersion?: number }[],
 ) {
     if (!shares.length) return true;
     const versions = await identityVersions(tx, [
@@ -6264,7 +6267,7 @@ export async function shareFormsHold(
     ]);
     const granter = versions.get(granterUserId);
     return shares.every((share) => {
-        const grantee = versions.get(share.granteeUserId);
+        const grantee = share.granteeVersion ?? versions.get(share.granteeUserId);
         return (
             granter !== undefined &&
             grantee !== undefined &&

@@ -513,7 +513,10 @@ describe('the links between a member’s keys (route 6)', () => {
         const other = await member();
         await admitted(fam, other);
         await succeedIdentity(other);
-        const upgrade = await upgradeIdentity(other);
+        // With the ML-KEM key it replaced and the statement that key was published with.
+        const { kemPublicKey, keysSignature } = other.who.served;
+        const replaced = { kemPublicKey, keysSignature };
+        const upgrade = { ...(await upgradeIdentity(other)), replaced };
         const replacement = await replaceIdentityV3(other);
         const served = await groups.getIdentities(fam.organizer.userId, fam.groupId, null);
         const theirs = served.identities.find((entry) => entry.userId === other.userId)!;

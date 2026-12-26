@@ -1,0 +1,520 @@
+import * as drive from '@hushos/drive/server';
+import * as groups from '@hushos/groups/server';
+import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { closeDatabase, dropGrants, resetDatabase } from '../../../../../packages/db/test/helpers';
+import { deviceOf, family, person, type Device, type Person } from '@/lib/families/db-testkit';
+import { invitedRolesFor, signedInvitation } from '@/lib/families/family-trust';
+import { GroupApiError } from '@/lib/groups/api';
+import { loadOutbox, stageChange } from '@/lib/groups/outbox';
+import { removeMember, runDue, takeLargerKey } from '@/lib/groups/removal';
+import { activeEntry, keepRemoval, type KeptRemoval } from '@/lib/groups/kept-removals';
+import { syncGroup, type AreaState } from '@/lib/groups/sync';
+
+/*
+ * Read when the domain loads, as packages/groups/test/setup.ts sets them: nothing here reaches
+ * Polar, a mail server or the store, whose settings any well-formed values satisfy.
+ */
+vi.hoisted(() => {
+    process.env.STORAGE_ENDPOINT ??= 'http://store.test';
+    process.env.STORAGE_BUCKET ??= 'hushos-test';
+    process.env.STORAGE_ACCESS_KEY_ID ??= 'test';
+    process.env.STORAGE_SECRET_ACCESS_KEY ??= 'test';
+    process.env.APP_ORIGIN ??= 'http://localhost:5173';
+    process.env.EMAIL_FROM ??= 'HushOS <hushos@hushos.test>';
+    process.env.BILLING_PROVIDER = 'none';
+    delete process.env.POLAR_ACCESS_TOKEN;
+    delete process.env.POLAR_WEBHOOK_SECRET;
+    process.env.EMAIL_ADAPTER = 'log';
+});
+beforeEach(resetDatabase);
+afterAll(closeDatabase);
+
+/* A family whose members move to version 3 keys, on the server and in the apps as they run. */
+type Family = Awaited<ReturnType<typeof family>>;
+const synced = async (device: Device, groupId: string) => {
+    const result = await syncGroup(device.ctx, groupId);
+    if (result.status !== 'accepted') throw new Error(result.status);
+    return result;
+};
+/* As the family's page starts it, from the list it just read. */
+const due = async (device: Device, groupId: string) => {
+    const { areas, view } = await synced(device, groupId);
+    const largerKeyWaits = view.largerKeyWaits === true;
+    return runDue(device.ctx, groupId, { manager: true, areas, largerKeyWaits });
+};
+const entry = async (device: Device, { groupId }: Family, who: Person) =>
+    (await synced(device, groupId)).view.members.find((at) => at.userId === who.userId)!;
+const sharing = (device: Device, { groupId }: Family, who: 'everyone' | 'managers') =>
+    stageChange(device.ctx, groupId, { kind: 'policies', policies: { sharing: who } });
+const removalOf = (who: Person, confirmed: KeptRemoval['confirmed']): KeptRemoval => ({
+    v: 1,
+    id: crypto.randomUUID(),
+    userId: who.userId,
+    first: 'Bob',
+    family: 'L',
+    at: Date.now(),
+    endsLapsed: [],
+    demote: false,
+    confirmed,
+    demoted: null,
+    outboxId: null,
+});
+const landed = { status: 'sent', outcome: { status: 'landed' } };
+const manages = async (f: Family, who: Person) =>
+    expect(
+        await stageChange(f.a.ctx, f.groupId, {
+            kind: 'roles',
+            userId: who.userId,
+            roles: ['members'],
+        }),
+    ).toMatchObject(landed);
+
+describe('members who upgraded', () => {
+    test('go on the list before the next change to it, the one who makes it first', async () => {
+        const f = await family();
+        await f.alice.upgradeKeys(f.a);
+        await f.bob.upgradeKeys(f.b);
+        expect(await sharing(f.a, f, 'managers')).toMatchObject(landed);
+        for (const who of [f.alice, f.bob])
+            expect(await entry(f.m, f, who)).toMatchObject({
+                keyVersion: 2,
+                encryptionPublicKey: who.now.identity.encryptionPublicKey,
+            });
+        // Nothing of it is left for the family's own work.
+        expect(await groups.getGroup(f.alice.userId, f.groupId)).toMatchObject({
+            due: { foldIn: [], grants: [] },
+        });
+        expect((await due(f.a, f.groupId)).needsCheck).toEqual([]);
+        // Bob opens the folder with them, on a device that never saw it.
+        const { ws } = await (await deviceOf(f.bob, [])).open(f.groupId);
+        expect(ws).toBe((await f.a.open(f.groupId)).ws);
+    });
+
+    test('somebody no signed link reaches stays as they are, and holds no change up', async () => {
+        const f = await family();
+        await f.alice.upgradeKeys(f.a);
+        await f.mallory.startOver();
+        expect(await sharing(f.a, f, 'managers')).toMatchObject(landed);
+        expect(await entry(f.a, f, f.mallory)).toMatchObject({ keyVersion: 1 });
+        expect(await entry(f.a, f, f.alice)).toMatchObject({ keyVersion: 2 });
+    });
+
+    test('an invitation is signed with the keys another device gave the account meanwhile', async () => {
+        const f = await family();
+        // Opened, and synced, before the upgrade.
+        const tab = await deviceOf(f.alice, []);
+        await synced(tab, f.groupId);
+        await f.alice.upgradeKeys(f.a);
+        const { email } = f.carol;
+        const signed = await signedInvitation(tab.ctx, f.groupId, email, ['members']);
+        await expect(
+            groups.invite(f.alice.userId, f.groupId, { email, roles: ['members'], ...signed }),
+        ).resolves.toBeDefined();
+    });
+
+    test('somebody a manager confirmed the removal of gets nothing new, and holds no change up', async () => {
+        const f = await family();
+        await f.alice.upgradeKeys(f.a);
+        await f.bob.upgradeKeys(f.b);
+        const { view } = await synced(f.a, f.groupId);
+        const confirmed = activeEntry(view, f.bob.userId)!;
+        await keepRemoval(f.a.ctx, f.groupId, removalOf(f.bob, confirmed));
+        expect(await sharing(f.a, f, 'managers')).toMatchObject(landed);
+        expect(await entry(f.a, f, f.alice)).toMatchObject({ keyVersion: 2 });
+        expect(await entry(f.a, f, f.bob)).toMatchObject({ keyVersion: 1 });
+    });
+
+    describe('one of them owed a folder’s key since before', () => {
+        const owes = (who: Person) => dropGrants(who.userId);
+        const kept = async (f: Family) => (await loadOutbox(f.a.ctx, f.groupId)).entries;
+
+        test('goes on the list with the one who invites', async () => {
+            const f = await family();
+            await f.alice.upgradeKeys(f.a);
+            await f.bob.upgradeKeys(f.b);
+            await owes(f.bob);
+            await signedInvitation(f.a.ctx, f.groupId, f.carol.email, ['members']);
+            for (const who of [f.alice, f.bob])
+                expect(await entry(f.a, f, who)).toMatchObject({ keyVersion: 2 });
+            expect(await groups.getGroup(f.alice.userId, f.groupId)).toMatchObject({
+                due: { foldIn: [], grants: [] },
+            });
+        });
+
+        test('goes on it with the family’s own work, whoever does that', async () => {
+            const f = await family();
+            await f.bob.upgradeKeys(f.b);
+            await owes(f.bob);
+            await owes(f.mallory);
+            // One who doesn't manage can't put him on it: what she can't give holds nothing up.
+            const { areas } = await synced(f.m, f.groupId);
+            const report = await runDue(f.m.ctx, f.groupId, { manager: false, areas });
+            expect(report.done).toEqual([]);
+            // A manager gives the others theirs all the same.
+            expect((await due(f.a, f.groupId)).done).toEqual(['grants', 'fold-in']);
+            expect(await groups.getGroup(f.alice.userId, f.groupId)).toMatchObject({
+                due: { foldIn: [], grants: [] },
+            });
+        });
+
+        test('takes nothing from the others owed one, on the device of somebody who doesn’t manage', async () => {
+            const f = await family();
+            const device = await deviceOf(f.alice, [f.carol]);
+            await f.admit(f.carol, [], device);
+            await f.bob.upgradeKeys(f.b);
+            await owes(f.bob);
+            await owes(f.carol);
+            const { areas } = await synced(f.m, f.groupId);
+            await runDue(f.m.ctx, f.groupId, { manager: false, areas });
+            const { due: left } = await groups.getGroup(f.alice.userId, f.groupId);
+            expect(left!.grants.map((grant) => grant.userId)).toEqual([f.bob.userId]);
+        });
+
+        test('goes on the list with the one who removes somebody', async () => {
+            const f = await family();
+            await manages(f, f.mallory);
+            await f.alice.upgradeKeys(f.a);
+            await f.bob.upgradeKeys(f.b);
+            await owes(f.bob);
+            const { view } = await synced(f.a, f.groupId);
+            const gone = await removeMember(f.a.ctx, f.groupId, {
+                confirmed: activeEntry(view, f.mallory.userId)!,
+                family: 'L',
+                demoteFirst: true,
+            });
+            expect(gone.status).toBe('removed');
+        });
+
+        test('with no link to their keys, keeps nothing that can’t land', async () => {
+            const f = await family();
+            await f.alice.upgradeKeys(f.a);
+            await f.mallory.startOver();
+            await owes(f.mallory);
+            await synced(f.a, f.groupId);
+            const invited = signedInvitation(f.a.ctx, f.groupId, f.carol.email, ['members']);
+            await expect(invited).rejects.toThrow('Press Continue first');
+            expect(await kept(f)).toEqual([]);
+            expect(await entry(f.a, f, f.alice)).toMatchObject({ keyVersion: 1 });
+            expect((await due(f.a, f.groupId)).needsCheck).toEqual([f.mallory.userId]);
+            expect(await kept(f)).toEqual([]);
+        });
+
+        test('with no link to their keys, no other change is kept before Continue', async () => {
+            const f = await family();
+            await manages(f, f.bob);
+            await f.mallory.startOver();
+            await owes(f.mallory);
+            for (let i = 0; i < 2; i++) {
+                await expect(sharing(f.a, f, 'managers')).rejects.toThrow(
+                    'Someone’s account changed. Press Continue first, then try again.',
+                );
+                expect(await kept(f)).toEqual([]);
+            }
+            const { view } = await synced(f.a, f.groupId);
+            const gone = await removeMember(f.a.ctx, f.groupId, {
+                confirmed: activeEntry(view, f.bob.userId)!,
+                family: 'L',
+                demoteFirst: true,
+            });
+            expect(gone).toMatchObject({ status: 'failed', code: 'continue' });
+            expect(await kept(f)).toEqual([]);
+            // Nobody is owed the key of a folder that goes.
+            const { workspaceId } = (await synced(f.a, f.groupId)).areas[0]!;
+            expect(
+                await stageChange(f.a.ctx, f.groupId, { kind: 'retire', workspaceId }),
+            ).toMatchObject(landed);
+        });
+
+        test('goes on it before another folder is deleted', async () => {
+            const f = await family();
+            expect(
+                await stageChange(f.a.ctx, f.groupId, { kind: 'area', name: 'Photos' }),
+            ).toMatchObject(landed);
+            const { workspaceId } = (await synced(f.a, f.groupId)).areas[0]!;
+            await f.bob.upgradeKeys(f.b);
+            await owes(f.bob);
+            expect(
+                await stageChange(f.a.ctx, f.groupId, { kind: 'retire', workspaceId }),
+            ).toMatchObject(landed);
+            expect(await entry(f.a, f, f.bob)).toMatchObject({ keyVersion: 2 });
+        });
+
+        test('while a manager removes them, another change waits for that, not for Continue', async () => {
+            const f = await family();
+            await f.alice.upgradeKeys(f.a);
+            await f.bob.upgradeKeys(f.b);
+            await owes(f.bob);
+            const { view } = await synced(f.a, f.groupId);
+            await keepRemoval(
+                f.a.ctx,
+                f.groupId,
+                removalOf(f.bob, activeEntry(view, f.bob.userId)!),
+            );
+            await expect(sharing(f.a, f, 'managers')).rejects.toThrow(
+                'Removing Bob isn’t finished',
+            );
+            expect(await kept(f)).toEqual([]);
+        });
+
+        test('with no link to their keys, no list with the others’ new ones is tried either', async () => {
+            const f = await family();
+            const more = [f.carol, f.dave, await person()];
+            const device = await deviceOf(f.alice, more);
+            for (const who of more) await f.admit(who, [], device);
+            for (const who of [f.alice, f.bob, ...more])
+                await who.upgradeKeys(await deviceOf(who, []));
+            // Continue takes both back at once, so both are named, whichever call they are in.
+            await f.mallory.startOver();
+            for (const who of more) await who.startOver();
+            await owes(f.mallory);
+            const { needsCheck } = await due(f.a, f.groupId);
+            const all = [f.mallory, ...more].map((who) => who.userId);
+            expect([...needsCheck].sort()).toEqual(all.sort());
+            expect(await kept(f)).toEqual([]);
+            await expect(sharing(f.a, f, 'managers')).rejects.toThrow('Press Continue first');
+        });
+    });
+
+    test('hold up no deleting of a folder that doesn’t open here', async () => {
+        const f = await family();
+        await f.bob.upgradeKeys(f.b);
+        await dropGrants(f.alice.userId);
+        const device = await deviceOf(f.alice, []);
+        const [{ workspaceId, opened }] = (await synced(device, f.groupId)).areas as [AreaState];
+        expect(opened).toBeNull();
+        expect(
+            await stageChange(device.ctx, f.groupId, { kind: 'retire', workspaceId }),
+        ).toMatchObject(landed);
+    });
+
+    test('are put on the list again where another change got ahead of theirs', async () => {
+        const f = await family();
+        await f.alice.upgradeKeys(f.a);
+        vi.spyOn(f.a.ctx.api, 'postRoster').mockRejectedValueOnce(
+            new GroupApiError('Another change landed first.', 409, 'stale', null),
+        );
+        expect(await sharing(f.a, f, 'managers')).toMatchObject(landed);
+        expect(await entry(f.a, f, f.alice)).toMatchObject({ keyVersion: 2 });
+    });
+
+    test('an invitation is signed with the keys the list names', async () => {
+        const f = await family();
+        await f.alice.upgradeKeys(f.a);
+        // A tab opened on Invite someone, which hasn't read the family yet.
+        const tab = await deviceOf(f.alice, []);
+        const signed = await signedInvitation(tab.ctx, f.groupId, f.carol.email, ['members']);
+        expect(await entry(f.b, f, f.alice)).toMatchObject({ keyVersion: 2 });
+        await groups.invite(f.alice.userId, f.groupId, {
+            email: f.carol.email,
+            roles: ['members'],
+            ...signed,
+        });
+        // Whoever lets her in applies the role it names.
+        await synced(f.a, f.groupId);
+        await expect(
+            invitedRolesFor(f.a.ctx, f.groupId, {
+                email: f.carol.email,
+                invitation: { ...signed, invitedBy: f.alice.userId },
+            } as never),
+        ).resolves.toEqual({ roles: ['members'], refused: false });
+    });
+});
+
+describe('the family’s key', () => {
+    test('goes with the list that names the new keys, in one pass', async () => {
+        const f = await family();
+        await f.alice.upgradeKeys(f.a);
+        expect((await due(f.a, f.groupId)).done).toEqual(['fold-in', 'larger-key']);
+    });
+
+    test('goes with that list in a tab opened before the upgrade', async () => {
+        const f = await family();
+        const tab = await deviceOf(f.alice, []);
+        await synced(tab, f.groupId);
+        await f.alice.upgradeKeys(f.a);
+        expect((await due(tab, f.groupId)).done).toEqual(['fold-in', 'larger-key']);
+    });
+
+    test('is asked about no more once nothing is due', async () => {
+        const f = await family();
+        expect((await due(f.a, f.groupId)).done).toEqual([]);
+        const asked = vi.spyOn(f.a.ctx.api, 'identities');
+        await synced(f.a, f.groupId);
+        const once = asked.mock.calls.length;
+        await due(f.a, f.groupId);
+        expect(asked).toHaveBeenCalledTimes(2 * once);
+    });
+
+    test('becomes the larger one with the first manager on the list with version 3 keys', async () => {
+        const f = await family();
+        await manages(f, f.bob);
+        await f.alice.upgradeKeys(f.a);
+        const before = (await synced(f.a, f.groupId)).view.rosterVersion;
+        // Bob has nothing to do with it, whose own keys are of the smaller size.
+        expect((await due(f.b, f.groupId)).done).toEqual(['fold-in']);
+        expect((await due(f.a, f.groupId)).done).toEqual(['larger-key']);
+        const { view } = await synced(f.a, f.groupId);
+        expect(view).toMatchObject({ groupKeyVersion: 2, rosterVersion: before + 1 });
+        expect((await due(f.a, f.groupId)).done).toEqual([]);
+        // He changes the family with it all the same, on a device that never had the one before.
+        const change = async (who: Person, now: 'everyone' | 'managers') =>
+            expect(await sharing(await deviceOf(who, []), f, now)).toMatchObject(landed);
+        await change(f.bob, 'managers');
+        // His own upgrade makes no other.
+        await f.bob.upgradeKeys(f.b);
+        expect((await due(f.b, f.groupId)).done).toEqual(['fold-in']);
+        await change(f.alice, 'everyone');
+        await change(f.bob, 'managers');
+        // And a member on version 2 keys reads it.
+        expect((await synced(f.m, f.groupId)).view.groupKeyVersion).toBe(2);
+    });
+
+    test('changed by another manager right before a change is signed, is taken first', async () => {
+        const f = await family();
+        await manages(f, f.bob);
+        await f.alice.upgradeKeys(f.a);
+        expect(await sharing(f.a, f, 'managers')).toMatchObject(landed);
+        const { group } = f.b.ctx.api;
+        let made = false;
+        f.b.ctx.api.group = async (id) => {
+            made ||= await takeLargerKey(f.a.ctx, id);
+            return group(id);
+        };
+        expect((await sharing(f.b, f, 'everyone')).status).toBe('not-synced');
+        expect(made).toBe(true);
+        expect(await sharing(f.b, f, 'everyone')).toMatchObject(landed);
+    });
+
+    test('waits without a word while this browser can’t open it or read its settings', async () => {
+        const f = await family();
+        await f.alice.upgradeKeys(f.a);
+        expect(await sharing(f.a, f, 'managers')).toMatchObject(landed);
+        const { api, settings } = f.a.ctx;
+        const keySeal = api.keySeal.bind(api);
+        const read = settings.read.bind(settings);
+        const post = vi.spyOn(api, 'postSuccession');
+        api.keySeal = async (id) => {
+            const seal = await keySeal(id);
+            return { ...seal, envelope: seal.envelope.replace(/^.{8}/, 'AAAAAAAA') };
+        };
+        expect((await due(f.a, f.groupId)).done).toEqual([]);
+        // Read for the sync a moment before, and not again right before it is made.
+        api.keySeal = async (id) => {
+            settings.read = async (options) => {
+                if (options?.fresh) throw new Error('No answer.');
+                return read(options);
+            };
+            return keySeal(id);
+        };
+        expect((await due(f.a, f.groupId)).done).toEqual([]);
+        expect(post).not.toHaveBeenCalled();
+        api.keySeal = keySeal;
+        settings.read = read;
+        expect((await due(f.a, f.groupId)).done).toEqual(['larger-key']);
+    });
+
+    test('refused by the server, rests before another is made', async () => {
+        const f = await family();
+        await f.alice.upgradeKeys(f.a);
+        expect(await sharing(f.a, f, 'managers')).toMatchObject(landed);
+        const post = vi
+            .spyOn(f.a.ctx.api, 'postSuccession')
+            .mockRejectedValueOnce(new GroupApiError('No.', 400, 'invalid', null));
+        for (let check = 0; check < 3; check++)
+            expect((await due(f.a, f.groupId)).done).toEqual([]);
+        expect(post).toHaveBeenCalledTimes(1);
+        const later = Date.now() + 31_000;
+        f.a.ctx.now = () => new Date(later);
+        expect((await due(f.a, f.groupId)).done).toEqual(['larger-key']);
+    });
+
+    test('made and not taken here, rests before another is made', async () => {
+        const f = await family();
+        await f.alice.upgradeKeys(f.a);
+        expect(await sharing(f.a, f, 'managers')).toMatchObject(landed);
+        const { rpc } = f.a.ctx;
+        const made = vi.fn();
+        f.a.ctx.rpc = (async (method: string, input: never) => {
+            if (method !== 'groupLargerKey' || made.mock.calls.length > 0)
+                return rpc(method as never, input);
+            made();
+            throw new Error('The family’s new key would not be taken.');
+        }) as unknown as typeof rpc;
+        expect((await due(f.a, f.groupId)).done).toEqual([]);
+        expect((await due(f.a, f.groupId)).done).toEqual([]);
+        expect(made).toHaveBeenCalledTimes(1);
+        const later = Date.now() + 31_000;
+        f.a.ctx.now = () => new Date(later);
+        expect((await due(f.a, f.groupId)).done).toEqual(['larger-key']);
+    });
+
+    test('waits for a folder’s key change that is running', async () => {
+        const f = await family();
+        const a = await f.a.open(f.groupId);
+        await f.alice.upgradeKeys(f.a);
+        const { folder } = await a.client.listFolder(a.rootId);
+        const [one] = await a.client.createFolderPath(folder, ['One']);
+        await drive.startRotation(f.alice.userId, a.ws, one!.id);
+        expect((await due(f.a, f.groupId)).done).not.toContain('larger-key');
+        const at = await f.a.open(f.groupId);
+        const { nodeId, targetEpoch } = at.state.view.rotation!;
+        await at.client.walkRotation({ nodeId, targetEpoch });
+        expect((await due(f.a, f.groupId)).done).toEqual(['larger-key']);
+    });
+
+    test('made by two devices at once, is one of theirs, which both go on with', async () => {
+        const f = await family();
+        await manages(f, f.bob);
+        await f.alice.upgradeKeys(f.a);
+        await f.bob.upgradeKeys(f.b);
+        expect(await sharing(f.a, f, 'managers')).toMatchObject(landed);
+        await synced(f.b, f.groupId);
+        const made = await Promise.all([
+            takeLargerKey(f.a.ctx, f.groupId),
+            takeLargerKey(f.b.ctx, f.groupId),
+        ]);
+        expect(made.filter(Boolean)).toHaveLength(1);
+        expect((await synced(f.a, f.groupId)).view.groupKeyVersion).toBe(2);
+        expect(await sharing(f.b, f, 'everyone')).toMatchObject(landed);
+        expect(await sharing(f.a, f, 'managers')).toMatchObject(landed);
+    });
+});
+
+describe('a share out of a family folder', () => {
+    test('is kept for somebody outside who upgraded, when the folder’s keys change', async () => {
+        const f = await family();
+        const a = await f.a.open(f.groupId);
+        const { folder } = await a.client.listFolder(a.rootId);
+        const [one] = await a.client.createFolderPath(folder, ['One']);
+        const { userId, served } = f.carol;
+        await a.client.share(one!, { userId, ...served }, 'viewer');
+        const [had] = (await drive.listSharedWithMe(userId)).shares;
+        const carol = await deviceOf(f.carol, []);
+        await f.carol.upgradeKeys(carol);
+        await f.alice.upgradeKeys(f.a);
+
+        const { view } = await synced(f.a, f.groupId);
+        const gone = await removeMember(f.a.ctx, f.groupId, {
+            confirmed: activeEntry(view, f.mallory.userId)!,
+            family: 'L',
+        });
+        expect(gone.status).toBe('removed');
+        const at = await f.a.open(f.groupId);
+        const run = at.state.view.rotation;
+        if (run) await at.client.walkRotation({ nodeId: run.nodeId, targetEpoch: run.targetEpoch });
+        const [has] = (await drive.listSharedWithMe(userId)).shares;
+        expect(has!.node.keyEpoch).toBeGreaterThan(had!.node.keyEpoch);
+        const { granter } = has!;
+        await carol.call('driveOpenShare', {
+            workspaceId: a.ws,
+            nodeId: one!.id,
+            keyEpoch: has!.node.keyEpoch,
+            granterUserId: f.alice.userId,
+            granterKeyVersion: granter.keyVersion,
+            granterSigningPublicKey: granter.signingPublicKey,
+            granterMlDsaPublicKey: granter.mlDsaPublicKey!,
+            granteeUserId: userId,
+            shareEnvelope: has!.shareEnvelope,
+        });
+    });
+});

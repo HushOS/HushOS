@@ -41,6 +41,7 @@ import {
     type GroupResults,
     type GroupRotationTrust,
     type GroupWriter,
+    type ListedSigner,
     type RecordJudge,
 } from './groups/session-groups';
 import type { ServedIdentity } from './groups/group-trust';
@@ -138,6 +139,8 @@ import {
     type ServedRekey,
     type Unopened,
 } from './groups/rotation-records';
+import type { AcceptedRosters } from './groups/group-trust';
+import { rosterEntry } from './groups/groups';
 import { FAMILY_FOLDER, createAreaLedger, type AreaLedger } from './groups/area-ledger';
 import {
     checkMark,
@@ -1588,6 +1591,8 @@ export function createCryptoSession() {
         signingPublicKey: string;
         kem: { publicKey: string; secretKey: Uint8Array<ArrayBuffer> } | null;
         served: ServedIdentity | null;
+        /* The keys this account's own upgrade replaced, still sealed: what `asListed` signs with. */
+        upgraded?: IdentityEnvelope;
     }[] = [];
     /*
      * An earlier identity's public keys as one of this account's own, for a
@@ -1669,6 +1674,35 @@ export function createCryptoSession() {
     }
     /* The same, with the key version a share to or from version 3 keys names. */
     const granterKeys = () => ({ ...hybridKeys(), keyVersion: identityKey!.keyVersion });
+    /*
+     * `sign` with the keys this account's entry on the family's member list names. That is the open
+     * identity, but for the time between this account's upgrade and the roster that puts its new
+     * keys on the list: until then what it signs for the family counts only under the ones the
+     * upgrade replaced (docs/identity-v3-design.md 3). Those are opened for this alone and zeroed
+     * after it. Keys replaced in any other way sign nothing.
+     */
+    async function asListed<T>(
+        chain: AcceptedRosters,
+        sign: (signer: ListedSigner) => Promise<T>,
+    ): Promise<T> {
+        const present = { keys: hybridKeys(), mlDsaPublicKey: identityMlDsaPublicKey() };
+        const { userId } = identityKey!;
+        const listed = rosterEntry(chain.roster, userId)?.keyVersion;
+        const envelope = identityHistory.find((earlier) => earlier.keyVersion === listed)?.upgraded;
+        if (!envelope) return sign(present);
+        if (!accountKey || unlockedUserId !== userId)
+            throw new CryptoError('Unlock your account first.');
+        const root = accountKey.slice();
+        const own = await openOwnIdentityKeys(root, userId, envelope).finally(() => root.fill(0));
+        try {
+            return await sign({
+                keys: { signingKey: own.signingKey, mlDsaSecretKey: own.mlDsaSecretKey! },
+                mlDsaPublicKey: decodeMlDsaPublicKey(envelope.mlDsa!.publicKey),
+            });
+        } finally {
+            for (const secret of Object.values(own)) secret?.fill(0);
+        }
+    }
     /* The open identity's ML-DSA public key, which its hybrid signatures verify under. */
     function identityMlDsaPublicKey() {
         if (!identityKey?.mlDsa)
@@ -2791,6 +2825,7 @@ export function createCryptoSession() {
             };
         },
         hybridKeys,
+        asListed,
         granteeSecrets(keyVersion) {
             const [identity] = granteeIdentities(keyVersion);
             return { privateKey: identity!.privateKey, kemSecretKey: identity!.kemSecretKey };
@@ -3212,6 +3247,12 @@ export function createCryptoSession() {
                         (await openIdentitySigningKey(root, userId, previous)).fill(0);
                         const previousKem = await openIdentityKemKey(root, userId, previous);
                         if (previousKem) opened.push(previousKem.secretKey);
+                        // Replaced by an upgrade alone: its Ed25519 key goes on in the version after it.
+                        const upgraded =
+                            previous.version === 2 &&
+                            identity.version === 3 &&
+                            previous.keyVersion + 1 === identity.keyVersion &&
+                            previous.signingPublicKey === identity.signingPublicKey;
                         earlier.push({
                             keyVersion: previous.keyVersion,
                             key: previousKey,
@@ -3219,6 +3260,7 @@ export function createCryptoSession() {
                             signingPublicKey: previous.signingPublicKey,
                             kem: previousKem,
                             served: await ownServed(root, userId, previous),
+                            ...(upgraded ? { upgraded: previous } : {}),
                         });
                     }
                     forgetIdentity();
@@ -3448,21 +3490,25 @@ export function createCryptoSession() {
                     throw new CryptoError(
                         'Nothing was shared. They need to sign in to HushOS once more first.',
                     );
-                const record = await signShareRecord(
-                    groups.familyChainOf(workspaceId),
-                    {
-                        workspaceId,
-                        nodeId,
-                        grantee: granteeUserId,
-                        granteeKeyDigest: await granteeKeysDigest({
-                            encryptionPublicKey: grantee.encryptionPublicKey,
-                            kemPublicKey: grantee.kemPublicKey,
-                        }),
-                        role: message.input.role ?? 'viewer',
-                        granterUserId,
-                    },
-                    hybridKeys(),
-                    identityMlDsaPublicKey(),
+                const granteeKeyDigest = await granteeKeysDigest({
+                    encryptionPublicKey: grantee.encryptionPublicKey,
+                    kemPublicKey: grantee.kemPublicKey,
+                });
+                const chain = groups.familyChainOf(workspaceId);
+                const record = await asListed(chain, ({ keys, mlDsaPublicKey }) =>
+                    signShareRecord(
+                        chain,
+                        {
+                            workspaceId,
+                            nodeId,
+                            grantee: granteeUserId,
+                            granteeKeyDigest,
+                            role: message.input.role ?? 'viewer',
+                            granterUserId,
+                        },
+                        keys,
+                        mlDsaPublicKey,
+                    ),
                 );
                 return { shareEnvelope: encode(envelope), record };
             }
@@ -3518,18 +3564,22 @@ export function createCryptoSession() {
                 let record: SignedShareRecord | undefined;
                 if (isArea(workspaceId)) {
                     if (!identityKey) throw new CryptoError('Open your identity first.');
-                    record = await signShareRecord(
-                        groups.familyChainOf(workspaceId),
-                        {
-                            workspaceId,
-                            nodeId,
-                            grantee: linkGrantee(linkId),
-                            granteeKeyDigest: '',
-                            role: 'viewer',
-                            granterUserId: identityKey.userId,
-                        },
-                        hybridKeys(),
-                        identityMlDsaPublicKey(),
+                    const granterUserId = identityKey.userId;
+                    const chain = groups.familyChainOf(workspaceId);
+                    record = await asListed(chain, ({ keys, mlDsaPublicKey }) =>
+                        signShareRecord(
+                            chain,
+                            {
+                                workspaceId,
+                                nodeId,
+                                grantee: linkGrantee(linkId),
+                                granteeKeyDigest: '',
+                                role: 'viewer',
+                                granterUserId,
+                            },
+                            keys,
+                            mlDsaPublicKey,
+                        ),
                     );
                 }
                 const node = writableNodeKey(workspaceId, nodeId);
@@ -3748,15 +3798,19 @@ export function createCryptoSession() {
                               envelope: servedEnvelopeBytes(family.served.envelope),
                           }
                         : null;
-                    const fresh = await replaceFamilyShares({
-                        chain: family.chain,
-                        workspaceId,
-                        mark: family.mark,
-                        served,
-                        writerUserId: identityKey.userId,
-                        signer: hybridKeys(),
-                        signerMlDsaPublicKey: identityMlDsaPublicKey(),
-                    });
+                    const { chain, mark } = family;
+                    const writerUserId = identityKey.userId;
+                    const fresh = await asListed(chain, ({ keys, mlDsaPublicKey }) =>
+                        replaceFamilyShares({
+                            chain,
+                            workspaceId,
+                            mark,
+                            served,
+                            writerUserId,
+                            signer: keys,
+                            signerMlDsaPublicKey: mlDsaPublicKey,
+                        }),
+                    );
                     report.replacement = {
                         document: fresh.document,
                         version: family.served?.version ?? 0,
@@ -3897,15 +3951,18 @@ export function createCryptoSession() {
                     chain.roster,
                     current,
                 );
-                const { document, verified } = await writeFamilyShares({
-                    chain,
-                    workspaceId,
-                    current,
-                    entries: message.input.entries,
-                    writerUserId: identityKey.userId,
-                    signer: hybridKeys(),
-                    signerMlDsaPublicKey: identityMlDsaPublicKey(),
-                });
+                const writerUserId = identityKey.userId;
+                const { document, verified } = await asListed(chain, ({ keys, mlDsaPublicKey }) =>
+                    writeFamilyShares({
+                        chain,
+                        workspaceId,
+                        current,
+                        entries: message.input.entries,
+                        writerUserId,
+                        signer: keys,
+                        signerMlDsaPublicKey: mlDsaPublicKey,
+                    }),
+                );
                 // The mark once this version is stored, for the caller to keep only then: the
                 // version it signed is the newest it has seen, so the list before the edit cannot
                 // be replayed at the next key change.
@@ -3923,17 +3980,20 @@ export function createCryptoSession() {
                     document: message.input.current,
                     documentVersion,
                 });
-                const repaired = await repairFamilyShares({
-                    chain,
-                    workspaceId,
-                    served,
-                    mark: message.input.mark ? checkMark(message.input.mark) : null,
-                    live: new Set(message.input.live),
-                    ended: message.input.ended,
-                    writerUserId: identityKey.userId,
-                    signer: hybridKeys(),
-                    signerMlDsaPublicKey: identityMlDsaPublicKey(),
-                });
+                const writerUserId = identityKey.userId;
+                const repaired = await asListed(chain, ({ keys, mlDsaPublicKey }) =>
+                    repairFamilyShares({
+                        chain,
+                        workspaceId,
+                        served,
+                        mark: message.input.mark ? checkMark(message.input.mark) : null,
+                        live: new Set(message.input.live),
+                        ended: message.input.ended,
+                        writerUserId,
+                        signer: keys,
+                        signerMlDsaPublicKey: mlDsaPublicKey,
+                    }),
+                );
                 return (
                     repaired && {
                         document: repaired.document,

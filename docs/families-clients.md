@@ -91,6 +91,7 @@ Every roster call goes through one entry point: admissions, roles, the handover,
 - Every kept call of the family is sent first. What each came to is kept to be said.
 - Nothing new is staged while any is unresolved: "An earlier change to {family} hasn’t reached the server yet. Try again once it has."
 - An admission held for keys the account has since replaced, whose person no longer waits on route 16, is retired so it blocks nobody. In the member list just synced it counts as landed, and quietly; otherwise "An earlier admission of {first} wasn’t sent; let them in again." Still waiting, or a read that didn't answer, keeps it.
+- A member list that leaves somebody owed a folder's key, whose new keys only Continue takes in, isn't kept: "Someone’s account changed. Press Continue first, then try again."
 - A store or list that can't be read throws. It never reads as empty, so nothing is signed again or skipped.
 
 ### Sending

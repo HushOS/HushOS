@@ -1,4 +1,4 @@
-import type { GroupView } from '@hushos/crypto';
+import type { CryptoResults, GroupView } from '@hushos/crypto';
 import { keyCommitment, pinKeysOfServed } from '@hushos/crypto/pins';
 import {
     GroupApiError,
@@ -31,6 +31,10 @@ import {
     waits,
 } from './kept-removals';
 import {
+    ContinueFirst,
+    FOLD_IN_PER_CALL,
+    foldInCalls,
+    owedKeys,
     changedMembers,
     fillGrants,
     loadOutbox,
@@ -45,7 +49,14 @@ import {
     type StageBuild,
     type StageOutcome,
 } from './outbox';
-import { fetchIdentities, syncGroup, type AreaState, type SyncResult } from './sync';
+import {
+    fetchIdentities,
+    openGroupKey,
+    syncGroup,
+    syncLocked,
+    type AreaState,
+    type SyncResult,
+} from './sync';
 import { waitsForList, waitsForUpdate } from './walks';
 
 /*
@@ -573,31 +584,47 @@ async function removeInTurn(
         onStep?.('demote');
         // A change of roles is signed with the keys the list names: this account's own new ones
         // go on it first.
-        if ((await ctx.api.group(groupId)).due?.foldIn?.includes(ctx.userId)) {
-            const mine = await foldInSome(ctx, groupId, [ctx.userId], stage);
+        const detail = await ctx.api.group(groupId);
+        const renewed = detail.due?.foldIn ?? [];
+        if (renewed.includes(ctx.userId)) {
+            // With whoever has to go with them (foldInCalls).
+            const owed = owedKeys(detail);
+            const beside = renewed.filter((id) => id !== userId && owed.has(id));
+            const first = new Set([ctx.userId, ...beside]);
+            const mine = await foldInSome(ctx, groupId, [...first], stage);
             if (mine.needsCheck.length > 0) return continueFirst(turn.removal);
             if (!mine.staged || mine.staged.status === 'nothing') return later;
             const stopped = await failure(mine.staged, turn, changed);
             if (stopped) return stopped;
         }
         const entry = activeEntry(synced.view, userId)!;
-        const demoted = await stageChange(
-            ctx,
-            groupId,
-            {
-                kind: 'roles',
-                userId,
-                roles: entry.roles.filter((role) => role !== 'members'),
-            },
-            {
-                removal: {
-                    ...stage,
-                    // The entry this leaves if it lands, kept before it is signed.
-                    over: async (view) =>
-                        note({ demoted: demotedEntry(requireConfirmed(view), view.rosterVersion) }),
+        let demoted: StageOutcome;
+        try {
+            demoted = await stageChange(
+                ctx,
+                groupId,
+                {
+                    kind: 'roles',
+                    userId,
+                    roles: entry.roles.filter((role) => role !== 'members'),
                 },
-            },
-        );
+                {
+                    removal: {
+                        ...stage,
+                        // The entry this leaves if it lands, kept before it is signed.
+                        over: async (view) =>
+                            note({
+                                demoted: demotedEntry(requireConfirmed(view), view.rosterVersion),
+                            }),
+                    },
+                },
+            );
+        } catch (error) {
+            if (error instanceof ContinueFirst) return continueFirst(turn.removal);
+            // Owed to the very person: another manager's list has to name their keys first.
+            if (error instanceof RemovalFirst) return later;
+            throw error;
+        }
         const stopped = await failure(demoted, turn, changed);
         if (stopped) return stopped;
         // Read again: the view from before the demotion would still say they manage the family.
@@ -790,7 +817,7 @@ export async function replaceKeys(ctx: GroupContext, groupId: string, workspaceI
  * (route 9). One's own fold-in is signed with the keys the old entry names
  * (the worker opens them from the history envelopes for that roster only).
  * Members no chain reaches come back in `needsCheck`: their words need
- * comparing again.
+ * comparing again. Whoever is `owed` a folder's key goes in the first call (foldInCalls).
  *
  * At most FOLD_IN_PER_CALL people a call: each is owed every live folder's
  * key under their new identity, which route 3 never names again, so those
@@ -798,32 +825,42 @@ export async function replaceKeys(ctx: GroupContext, groupId: string, workspaceI
  * grants don't, rather than cut them). Five people at the most folders a
  * family may have (GROUP_AREA_LIMIT_MAX, 50) is 250: sized for that ceiling,
  * never for a folder count read before the worker syncs again. A fold-in
- * rotates nothing, so this account is owed nothing beside them. This
- * account goes in the first call: a later one is signed with the keys its
- * fold-in names. The next call goes once one has landed.
+ * rotates nothing, so this account is owed nothing beside them. The next call goes once one has landed.
  */
 export async function foldIn(
     ctx: GroupContext,
     groupId: string,
     userIds: readonly string[],
     onLanded?: () => void,
+    owed: ReadonlySet<string> = new Set(),
 ) {
-    const own = userIds.filter((userId) => userId === ctx.userId);
-    const ordered = [...own, ...userIds.filter((userId) => userId !== ctx.userId)];
     const needsCheck: string[] = [];
     let landed = false;
-    for (let at = 0; at < ordered.length; at += FOLD_IN_PER_CALL) {
-        const some = await foldInSome(ctx, groupId, ordered.slice(at, at + FOLD_IN_PER_CALL));
-        needsCheck.push(...some.needsCheck);
+    const take = async (people: readonly string[]) => {
+        const some = await foldInSome(ctx, groupId, people);
+        needsCheck.push(...some.needsCheck.filter((userId) => !needsCheck.includes(userId)));
         landed ||= some.landed;
         if (some.landed) onLanded?.();
+        return some;
+    };
+    const calls = foldInCalls(ctx, userIds, (userId) => userId, owed);
+    for (const [at, people] of calls.entries()) {
+        const some = await take(people);
+        if (some.blocked) {
+            // None lands before Continue, which takes back everyone it is for at once: the others are
+            // looked at for that alone, beside this account, whose own keys sign.
+            const own = userIds.filter((userId) => userId === ctx.userId);
+            const rest = calls.slice(at + 1).flat();
+            for (let from = 0; from < rest.length; from += FOLD_IN_PER_CALL - 1) {
+                const next = await take([...own, ...rest.slice(from, from + FOLD_IN_PER_CALL - 1)]);
+                // One that was sent after all, the folder it waited for gone meanwhile, and has no answer.
+                if (next.stop && !next.blocked) break;
+            }
+        }
         if (some.stop) break;
     }
     return { needsCheck, landed };
 }
-
-/* floor(256 grants a call / 50 folders at most): everyone's folded-in keys fit, and five seals do. */
-export const FOLD_IN_PER_CALL = 5;
 
 /* `removal`: this account's own new keys, as a step of a removal, whose kept call is waited for like its others. */
 async function foldInSome(
@@ -850,21 +887,28 @@ async function foldInSome(
         // A removal of one of them was kept here since they were found due, or a call of one has no
         // answer yet.
         if (error instanceof RemovalFirst)
-            return { needsCheck: [], landed: false, stop: true, staged: null };
+            return { needsCheck: [], landed: false, stop: true, blocked: false, staged: null };
         throw error;
     }
     if (staged.status === 'nothing')
-        return { needsCheck: staged.needsCheck, landed: false, stop: false, staged };
+        return {
+            needsCheck: staged.needsCheck,
+            landed: false,
+            stop: staged.blocked === true,
+            blocked: staged.blocked === true,
+            staged,
+        };
     // Not landed (kept, refused, overtaken): nothing more is staged over it now.
     if (staged.status !== 'sent' || staged.outcome.status !== 'landed')
         return {
             needsCheck: staged.status === 'sent' ? staged.needsCheck : [],
             landed: false,
             stop: true,
+            blocked: false,
             staged,
         };
     await resealFolded(ctx, staged, members);
-    return { needsCheck: staged.needsCheck, landed: true, stop: false, staged };
+    return { needsCheck: staged.needsCheck, landed: true, stop: false, blocked: false, staged };
 }
 
 /*
@@ -903,12 +947,44 @@ export async function repairPreviousRoots(
     return repaired;
 }
 
+/* Signed out, or not in the family any more: never an answer about one step alone. */
+const sessionOver = (error: unknown) =>
+    error instanceof GroupApiError && (error.status === 401 || error.code === 'not-member');
+
 export type DueReport = {
     /* Members whose words need comparing again before their new keys are taken. */
     needsCheck: string[];
     /* What was done quietly, for tests and the family page. */
-    done: ('grants' | 'mark-left' | 'fold-in' | 'rotations' | 'repair')[];
+    done: ('grants' | 'mark-left' | 'fold-in' | 'rotations' | 'repair' | 'larger-key')[];
 };
+
+/*
+ * The folder keys owed, all together, or, where this device can't seal one of them, person by person:
+ * a member who doesn't manage isn't told whose new keys the list doesn't name yet. Fails where one failed.
+ */
+async function fillEach(
+    ctx: GroupContext,
+    groupId: string,
+    missing: { workspaceId: string; userId: string }[],
+) {
+    const fill = (some: typeof missing) =>
+        ctx.lock(groupId, () => fillGrants(ctx, groupId, { missing: some }));
+    const people = new Set(missing.map((grant) => grant.userId));
+    let failed: unknown;
+    try {
+        return await fill(missing);
+    } catch (error) {
+        if (sessionOver(error) || error instanceof GroupApiError || people.size < 2) throw error;
+    }
+    for (const userId of people)
+        try {
+            await fill(missing.filter((grant) => grant.userId === userId));
+        } catch (error) {
+            if (sessionOver(error) || error instanceof GroupApiError) throw error;
+            failed = error;
+        }
+    if (failed) throw failed;
+}
 
 /*
  * What route 3 says is due, done quietly (the plan, section 2): grants any
@@ -930,15 +1006,28 @@ export type DueReport = {
 export async function runDue(
     ctx: GroupContext,
     groupId: string,
-    options: { manager: boolean; areas: readonly AreaState[]; onLanded?: () => void },
+    options: {
+        manager: boolean;
+        areas: readonly AreaState[];
+        /* False where the family as just read says that its key needs no change of its own. */
+        largerKeyWaits?: boolean;
+        onLanded?: () => void;
+    },
 ): Promise<DueReport> {
     const report: DueReport = { needsCheck: [], done: [] };
     let due = (await ctx.api.group(groupId)).due;
     if (!due) return report;
-    if (due.grants.length > 0) {
-        await ctx.lock(groupId, () => fillGrants(ctx, groupId, { missing: due!.grants }));
-        report.done.push('grants');
-    }
+    // Not to somebody whose new keys the list doesn't name yet: theirs come with those (foldIn). What
+    // can't be given now stays due, and holds nothing else up.
+    const renewed = new Set(due.foldIn);
+    const missing = due.grants.filter((grant) => !renewed.has(grant.userId));
+    if (missing.length > 0)
+        try {
+            await fillEach(ctx, groupId, missing);
+            report.done.push('grants');
+        } catch (error) {
+            if (sessionOver(error)) throw error;
+        }
     if (!options.manager) return report;
     if (due.markLeft && due.markLeft.length > 0) {
         let marked: Awaited<ReturnType<typeof markDepartedLeft>>;
@@ -959,12 +1048,14 @@ export async function runDue(
         due = (await ctx.api.group(groupId)).due;
         if (!due) return report;
     }
+    let ownTaken = false;
     const removing = await beingRemoved(ctx, groupId);
     const changed = (due.foldIn ?? []).filter((userId) => !removing.has(userId));
     if (changed.length > 0) {
-        const folded = await foldIn(ctx, groupId, changed, options.onLanded);
+        const folded = await foldIn(ctx, groupId, changed, options.onLanded, owedKeys({ due }));
         report.needsCheck = folded.needsCheck;
         if (folded.landed) report.done.push('fold-in');
+        ownTaken = folded.landed && changed.includes(ctx.userId);
         due = (await ctx.api.group(groupId)).due;
         if (!due) return report;
     }
@@ -980,7 +1071,78 @@ export async function runDue(
         }
     }
     if ((await repairPreviousRoots(ctx, groupId, options.areas)) > 0) report.done.push('repair');
+    const waiting = due.markLeft?.length || due.foldIn?.length || due.rotations?.length;
+    // One's own new keys taken in just now may be of an upgrade this browser hadn't heard of.
+    const larger = options.largerKeyWaits !== false || ownTaken;
+    if (!waiting && larger && (await takeLargerKey(ctx, groupId))) {
+        report.done.push('larger-key');
+        options.onLanded?.();
+    }
     return report;
+}
+
+/*
+ * The family key's own change to the larger size, once this account is on the member list with
+ * version 3 keys (docs/identity-v3-design.md 3), which the worker judges from the list. Managers
+ * still on version 2 get it under the keys they have. Not while a folder's key change runs. No
+ * member list is written and no folder gets a new key. Nothing is kept of the call either: where it
+ * landed, this account's own seal came with it, whether or not the answer did, and where another
+ * manager's came first (`stale`), the next sync takes theirs and none is due any more. Nobody asked
+ * for it: what can't be opened yet leaves it for later without a word, and one that wasn't taken
+ * rests a while, never a new key at every check.
+ */
+const refusedAt = new Map<string, number>();
+const LARGER_KEY_REST_MS = 30_000;
+
+export async function takeLargerKey(ctx: GroupContext, groupId: string) {
+    return ctx.lock(groupId, async () => {
+        const refused = refusedAt.get(`${ctx.userId} ${groupId}`);
+        if (refused !== undefined && ctx.now().getTime() - refused < LARGER_KEY_REST_MS)
+            return false;
+        if ((await loadOutbox(ctx, groupId)).entries.length > 0) return false;
+        const sync = await syncLocked(ctx, groupId);
+        if (sync.status !== 'accepted' || !sync.view.largerKeyWaits) return false;
+        if (sync.areas.some((area) => area.view.rotation)) return false;
+        const identities = await fetchIdentities(ctx, groupId);
+        const kems: Record<string, string> = {};
+        for (const [userId, { identity }] of identities)
+            if (identity) kems[userId] = identity.kemPublicKey;
+        const { head } = await ctx.api.group(groupId);
+        if (
+            head.version !== sync.view.rosterVersion ||
+            head.groupKeyVersion !== sync.view.groupKeyVersion
+        )
+            return false;
+        let made: CryptoResults['groupLargerKey'];
+        let asked = false;
+        const rest = () => refusedAt.set(`${ctx.userId} ${groupId}`, ctx.now().getTime());
+        try {
+            const seal = await ctx.api.keySeal(groupId);
+            await openGroupKey(ctx, groupId, { seal, identities });
+            // The settings as they are now: the sync's may be the copy of a moment ago.
+            await ctx.settings.read({ fresh: true });
+            asked = true;
+            made = await ctx.rpc('groupLargerKey', { groupId, kems });
+        } catch (error) {
+            if (sessionOver(error)) throw error;
+            // Made, and not taken here: no other at the next check either.
+            if (asked) rest();
+            return false;
+        }
+        if (!made) return false;
+        try {
+            await ctx.api.postSuccession(groupId, {
+                expectedRevision: head.revision,
+                ...made,
+            });
+        } catch (error) {
+            if (!(error instanceof GroupApiError)) throw error;
+            if (error.status !== 0) rest();
+            return false;
+        }
+        await syncLocked(ctx, groupId);
+        return true;
+    });
 }
 
 /*

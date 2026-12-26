@@ -38,6 +38,8 @@ export type GroupOperation =
     | 'groupGrants'
     /* The current family key sealed again to holders whose keys were folded in (route 9). */
     | 'groupReseal'
+    /* The family key's own change to the larger size (route 10). */
+    | 'groupLargerKey'
     /* A family folder's previous top-folder key checked, and repaired when it does not open (route 28). */
     | 'groupPreviousRoot'
     /* Folders the family's member list names that aren't its own, which the worker ignored. */

@@ -4,10 +4,13 @@ import type * as Outbox from './outbox';
 import type { AreaState } from './sync';
 
 const staged: string[][] = [];
-let answer: 'landed' | 'kept' = 'landed';
+type Answer = 'landed' | 'kept' | 'blocked';
+let answer: Answer = 'landed';
+/* What the first calls get instead, in order. */
+let first: Answer[] = [];
 
 const identities = new Map(
-    Array.from({ length: 6 }, (_, at) => [
+    Array.from({ length: 10 }, (_, at) => [
         `user-${at}`,
         { identity: { userId: `user-${at}` }, links: [] },
     ]),
@@ -21,13 +24,18 @@ vi.mock('./outbox', async (original) => ({
     ) => {
         const { members } = await build(null, identities);
         staged.push(members.map((member) => member.userId));
-        return answer === 'landed'
+        const said = first.shift() ?? answer;
+        // Whoever is last in the call has no link to their keys.
+        const needsCheck = members.slice(-1).map((member) => member.userId);
+        if (said === 'blocked') return { status: 'nothing', needsCheck, view: null, blocked: true };
+        return said === 'landed'
             ? { status: 'sent', needsCheck: [], outcome: { status: 'landed', sync: null } }
             : { status: 'sent', needsCheck: [], outcome: { status: 'pending' } };
     },
 }));
 
-const { foldIn, FOLD_IN_PER_CALL, runDue } = await import('./removal');
+const { foldIn, runDue } = await import('./removal');
+const { FOLD_IN_PER_CALL, foldInCalls } = await import('./outbox');
 const store = { removals: async () => [] };
 const ctx = { userId: 'someone-else', store } as unknown as GroupContext;
 
@@ -41,6 +49,7 @@ describe('folding in many people', () => {
     beforeEach(() => {
         staged.length = 0;
         answer = 'landed';
+        first = [];
     });
 
     test('six people go in calls of at most five, each once the one before landed', async () => {
@@ -99,6 +108,44 @@ describe('folding in many people', () => {
         expect(staged).toEqual([ids.slice(0, 5)]);
     });
 
+    /* Fails if another is staged over one that went out meanwhile and has no answer. */
+    test('nothing is looked at after a call that was sent after all', async () => {
+        first = ['blocked', 'kept'];
+        const ids = Array.from({ length: 10 }, (_, at) => `user-${at}`);
+        await foldIn(ctx, 'group', ids);
+        expect(staged).toEqual([ids.slice(0, 5), ids.slice(5, 9)]);
+    });
+
+    /* Fails if the family is synced once more, for a family key that nothing here changed. */
+    test('somebody else’s new keys alone ask nothing about the family’s key', async () => {
+        const group = vi
+            .fn()
+            .mockResolvedValueOnce({ due: { grants: [], foldIn: ['user-0'] } })
+            .mockResolvedValue({ due: { grants: [], foldIn: [], rotations: [] } });
+        const lock = vi.fn().mockRejectedValue(new Error('Synced again.'));
+        const asking = { ...ctx, api: { group }, lock } as unknown as GroupContext;
+        const options = { manager: true, areas: [], largerKeyWaits: false };
+        expect((await runDue(asking, 'group', options)).done).toEqual(['fold-in']);
+    });
+
+    /* Fails if a later call goes without this account's own keys, which sign it and aren't on the list yet. */
+    test('after a call that waits for Continue, the rest are looked at beside the signer', async () => {
+        answer = 'blocked';
+        const ids = Array.from({ length: 6 }, (_, at) => `user-${at}`);
+        const signer = {
+            userId: 'user-5',
+            store,
+            identities: async () => ({ history: [] }),
+            openIdentity: async () => ({}),
+        } as unknown as GroupContext;
+        const found = await foldIn(signer, 'group', ids);
+        expect(found).toEqual({ needsCheck: ['user-3', 'user-4'], landed: false });
+        expect(staged).toEqual([
+            ['user-5', ...ids.slice(0, 4)],
+            ['user-5', 'user-4'],
+        ]);
+    });
+
     /*
      * The manager signing goes in the first call, wherever route 3 lists them: a later call is
      * signed with the keys their own fold-in names. Fails if their fold-in waits behind others
@@ -115,6 +162,19 @@ describe('folding in many people', () => {
         await foldIn(signer, 'group', ids);
         expect(staged[0]![0]).toBe('user-5');
         expect(staged.flat().sort()).toEqual([...ids].sort());
+    });
+
+    /* Fails if somebody owed a key waits for a later call: the server refuses the first without them. */
+    test('whoever is owed a folder’s key goes in the first call, however many', () => {
+        const ids = Array.from({ length: 7 }, (_, at) => `user-${at}`);
+        const signer = { ...ctx, userId: 'user-5' };
+        const calls = (...owed: string[]) =>
+            foldInCalls(signer, ids, (userId) => userId, new Set(owed));
+        expect(calls('user-6')).toEqual([
+            ['user-5', 'user-6', 'user-0', 'user-1', 'user-2'],
+            ['user-3', 'user-4'],
+        ]);
+        expect(calls(...ids)).toEqual([['user-5', ...ids.filter((id) => id !== 'user-5')]]);
     });
 
     /*

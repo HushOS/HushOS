@@ -51,6 +51,7 @@ import {
     sealDeviceRecord,
     type GrantWire,
     type GroupHost,
+    type ListedSigner,
     type GroupMessage,
     type GroupResults,
     type RosterCallBody,
@@ -273,6 +274,9 @@ export async function session(
             signingKey: who.signer.signingKey.slice(),
             mlDsaSecretKey: who.signer.mlDsaSecretKey.slice(),
         }),
+        // Nobody here has upgraded: the list names the open identity.
+        asListed: (_chain: AcceptedRosters, sign: (signer: ListedSigner) => unknown) =>
+            sign({ keys: who.signer, mlDsaPublicKey: decode(who.served.mlDsaPublicKey) }),
         granteeSecrets: () => who.secrets,
         ledger,
         workspaceKey: ledger.workspaceKey,
@@ -1408,6 +1412,9 @@ export async function sessionRun(steps: Json[]): Promise<string[]> {
             signingKey: p1.signer.signingKey.slice(),
             mlDsaSecretKey: p1.signer.mlDsaSecretKey.slice(),
         }),
+        // Nobody here has upgraded: the list names the open identity.
+        asListed: (_chain: AcceptedRosters, sign: (signer: ListedSigner) => unknown) =>
+            sign({ keys: p1.signer, mlDsaPublicKey: decode(p1.served.mlDsaPublicKey) }),
         granteeSecrets: () => p1.secrets,
     } as Json;
     let worker: ReturnType<typeof createGroupSession>;

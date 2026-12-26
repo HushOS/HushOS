@@ -9,7 +9,8 @@ import {
 } from '@hushos/crypto';
 import { createDeviceKey, rememberAccountKey } from '@hushos/crypto/device';
 import { fingerprint, hexBytes, keyDigest } from '@hushos/crypto/fingerprint';
-import { createIdentity, publicIdentity, type IdentityEnvelope } from '@hushos/crypto/identity';
+import { createIdentity, publicIdentity, type IdentityEnvelopeV2 } from '@hushos/crypto/identity';
+import { upgradeToV3, type AnyIdentityEnvelope } from '@hushos/crypto/identity-v3';
 import { groupWriteLock, type GroupContext, type GroupSettings } from './context';
 
 /*
@@ -47,7 +48,7 @@ export async function account(userId: string) {
     const root = crypto.getRandomValues(new Uint8Array(32));
     const identity = await createIdentity(root, userId);
     /* The identity a device opens, and the ones before it: a test that replaces the keys moves this on. */
-    const now: { identity: IdentityEnvelope; history: IdentityEnvelope[] } = {
+    const now: { identity: AnyIdentityEnvelope; history: AnyIdentityEnvelope[] } = {
         identity,
         history: [],
     };
@@ -109,7 +110,14 @@ export async function account(userId: string) {
         const locked = () => session.reset();
         return { call, settings, lock, locked, unlock };
     };
-    return { userId, identity, now, served: publicIdentity(identity), stored, device };
+    /* The account's own upgrade: its larger keys from here on, and the link that says so. */
+    const upgrade = async () => {
+        const before = now.identity as IdentityEnvelopeV2;
+        const next = await upgradeToV3(root, userId, before);
+        Object.assign(now, { identity: next.identity, history: [...now.history, before] });
+        return next;
+    };
+    return { userId, identity, now, served: publicIdentity(identity), stored, device, upgrade };
 }
 
 export async function pinOf(who: Awaited<ReturnType<typeof account>>): Promise<ContactPin> {

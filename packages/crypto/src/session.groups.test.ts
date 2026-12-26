@@ -298,6 +298,7 @@ function serverOf(created: CryptoResults['groupCreate']) {
     const signerKeys: Record<string, string> = {};
     return {
         rosters,
+        successions,
         async signer(...people: { served: { mlDsaPublicKey: string } }[]) {
             for (const who of people)
                 signerKeys[await digest(decode(who.served.mlDsaPublicKey))] =
@@ -5073,6 +5074,208 @@ describe('one’s own identity', () => {
                 selfGrant: null,
             }),
         ).resolves.toMatchObject({ version: 1 });
+    });
+
+    /* A person's upgrade: what the server serves of them from then on, and their device with it open. */
+    async function upgraded(who: Account) {
+        const old = who.identity as IdentityEnvelopeV2;
+        const { identity: now, link } = await upgradeToV3(who.root, who.userId, old);
+        const served = publicIdentityV3(now);
+        const links = [{ kind: 'upgrade' as const, ...link }];
+        await who.call('identityOpen', {
+            userId: who.userId,
+            identity: now,
+            history: [old],
+            refresh: true,
+        });
+        return { userId: who.userId, now, old, served, links, history: { served, links } };
+    }
+
+    test('until the list has their new keys, an upgraded manager signs with the ones it names', async () => {
+        const f = await family(['members']);
+        const { alice, bob, groupId, ws, area, server, marks } = f;
+        const policy = await alice.call('groupStage', {
+            groupId,
+            expectedRevision: f.head,
+            op: { kind: 'policies', policies: { sharing: 'everyone' } },
+            kems: { [BOB]: bob.served.kemPublicKey },
+        });
+        if (policy.outboxId === null) throw new Error('nothing staged');
+        await alice.call('groupDrop', { outboxId: policy.outboxId });
+        server.store(policy.body);
+        const up = await upgraded(alice);
+        await f.sync(alice, marks.alice);
+        await f.sync(bob, marks.bob);
+        const carol = await account(CAROL);
+
+        // A share out of the folder: Carol opens it under the new keys, and its record is by the listed ones.
+        await alice.call('driveOpenNodes', { workspaceId: ws, nodes: [f.rootListing] });
+        const at = { workspaceId: ws, nodeId: area.root.id, keyEpoch: 1 };
+        const sealed = await alice.call('driveSealShare', {
+            ...at,
+            granterUserId: ALICE,
+            granteeUserId: CAROL,
+            granteePublicKey: carol.served.encryptionPublicKey,
+            granteeKemPublicKey: carol.served.kemPublicKey,
+            granteeKeyVersion: 1,
+        });
+        const addedBy = (sharer: Partial<CryptoRequests['familyShareRecordCheck']['sharer']>) =>
+            carol.call('familyShareRecordCheck', {
+                workspaceId: ws,
+                nodeId: area.root.id,
+                granteeUserId: CAROL,
+                record: sealed.record!,
+                sharer: { userId: ALICE, ...up.served, ...sharer },
+            });
+        expect(await addedBy({ upgrade: up.links[0] })).toEqual({ verified: true });
+        const link = await alice.call('driveSealLink', { ...at, linkId: CHILD, password: null });
+        // So is the folder's list, which Bob reads with both in it.
+        const entries = await Promise.all(
+            [
+                { record: sealed.record!, grantee: CAROL },
+                { record: link.record!, grantee: `link:${CHILD}` },
+            ].map(async ({ record, grantee }) => ({
+                digest: await shareRecordDigest(decode(record.statement)),
+                nodeId: area.root.id,
+                grantee,
+            })),
+        );
+        const { document } = await alice.call('familySharesSign', {
+            workspaceId: ws,
+            current: null,
+            documentVersion: null,
+            rosters: [],
+            entries,
+            mark: null,
+        });
+        const read = await bob.call('familySharesCheck', {
+            workspaceId: ws,
+            document,
+            documentVersion: 1,
+            rosters: [],
+            mark: null,
+        });
+        expect(read.list?.entries).toHaveLength(2);
+
+        // The folder's key and the family's, given to Bob, open on a device that knows her present keys.
+        const { grants } = await alice.call('groupGrants', {
+            groupId,
+            missing: [{ workspaceId: ws, userId: BOB, kemPublicKey: bob.served.kemPublicKey }],
+        });
+        const { seals } = await alice.call('groupReseal', {
+            groupId,
+            holders: [{ userId: BOB, kemPublicKey: bob.served.kemPublicKey }],
+        });
+        const fresh = await bob.device();
+        await f.sync(fresh, marks.bob);
+        await expect(
+            fresh.call('groupOpenArea', {
+                groupId,
+                workspaceId: ws,
+                idSeed: area.idSeed,
+                servedVersion: 1,
+                grant: { ...grants[0]!, granterUserId: ALICE },
+                granterMlDsaPublicKey: up.served.mlDsaPublicKey,
+                granterHistory: up.history,
+                selfGrant: null,
+            }),
+        ).resolves.toMatchObject({ version: 1 });
+        await expect(
+            fresh.call('groupOpenSeal', {
+                groupId,
+                seal: { ...seals[0]!, sealerUserId: ALICE },
+                sealerMlDsaPublicKey: up.served.mlDsaPublicKey,
+                sealerHistory: up.history,
+            }),
+        ).resolves.toEqual({ groupKeyVersion: 1 });
+    });
+
+    test('keys replaced on purpose sign nothing for a family that lists them still', async () => {
+        const f = await family(['members']);
+        const { alice, bob, groupId } = f;
+        const { next } = await succeeded(alice);
+        await alice.call('identityOpen', {
+            userId: ALICE,
+            identity: next,
+            history: [alice.identity],
+            refresh: true,
+        });
+        await f.sync(alice, f.marks.alice);
+        await expect(
+            alice.call('groupReseal', {
+                groupId,
+                holders: [{ userId: BOB, kemPublicKey: bob.served.kemPublicKey }],
+            }),
+        ).rejects.toThrow();
+    });
+
+    test('the family key becomes the larger one with the first manager on the list with version 3 keys', async () => {
+        const f = await family(['members']);
+        const { alice, bob, groupId, server, marks } = f;
+        const ups = await upgraded(alice);
+        await server.signer(ups, bob);
+        await f.sync(alice, marks.alice);
+        // Bob manages the family too, and hasn't upgraded.
+        const kems = { [ALICE]: ups.served.kemPublicKey, [BOB]: bob.served.kemPublicKey };
+        const larger = (who: Device, over: Record<string, string> = {}) =>
+            who.call('groupLargerKey', { groupId, kems: { ...kems, ...over } });
+        // Not before she is on the list with hers.
+        expect(await larger(alice)).toBeNull();
+        const staged = await alice.call('groupStage', {
+            groupId,
+            expectedRevision: f.head,
+            op: { kind: 'foldIn', members: [ups], history: [ups.old] },
+            kems,
+        });
+        if (staged.outboxId === null) throw new Error('nothing staged');
+        server.store(staged.body);
+        await alice.call('groupDrop', { outboxId: staged.outboxId });
+        const { view } = await f.sync(alice, marks.alice);
+        expect(view.largerKeyWaits).toBe(true);
+        // It is never Bob's to make, whose own keys are of the smaller size.
+        expect((await f.sync(bob, marks.bob)).view.largerKeyWaits).toBeUndefined();
+        expect(await larger(bob)).toBeNull();
+        // The server’s word on Bob’s key counts for nothing, nor do larger ones his entry doesn't
+        // name yet: nobody is left without the new key.
+        const planted = await account(BOB);
+        const early = await upgraded(planted);
+        expect(await larger(alice, { [BOB]: planted.served.kemPublicKey })).toBeNull();
+        expect(await larger(alice, { [BOB]: early.served.kemPublicKey })).toBeNull();
+        expect(
+            await alice.call('groupLargerKey', { groupId, kems: { [ALICE]: kems[ALICE]! } }),
+        ).toBeNull();
+
+        const made = await larger(alice);
+        if (!made) throw new Error('not due');
+        const sealed = { groupKeyVersion: 2, rosterVersion: view.rosterVersion };
+        expect(made.seals).toMatchObject([
+            { holderUserId: ALICE, holderKeyVersion: 2, ...sealed },
+            { holderUserId: BOB, holderKeyVersion: 1, ...sealed },
+        ]);
+        server.successions.push(made.succession);
+        const taken = await f.sync(alice, marks.alice);
+        expect(taken.view).toMatchObject({ ...sealed, successionDue: false });
+        expect(taken.view.largerKeyWaits).toBeUndefined();
+        expect(await larger(alice)).toBeNull();
+        // Bob takes it, opens his seal with the keys he has, and the next change is signed with it.
+        expect((await f.sync(bob, marks.bob)).view.groupKeyVersion).toBe(2);
+        await bob.call('groupOpenSeal', {
+            groupId,
+            seal: { ...made.seals[1]!, sealerUserId: ALICE },
+            sealerMlDsaPublicKey: ups.served.mlDsaPublicKey,
+        });
+        const next = await bob.call('groupStage', {
+            groupId,
+            expectedRevision: f.head + 2,
+            op: { kind: 'area', name: 'Photos' },
+            kems,
+        });
+        if (next.outboxId === null) throw new Error('nothing staged');
+        server.store(next.body);
+        expect((await f.sync(alice, marks.alice)).view).toMatchObject({
+            groupKeyVersion: 2,
+            rosterVersion: view.rosterVersion + 1,
+        });
     });
 
     test('a family made after an upgrade names the maker’s new keys, and opens for them', async () => {
