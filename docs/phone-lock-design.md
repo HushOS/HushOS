@@ -280,6 +280,7 @@ At once, or after 1, 5 or 15 minutes. It counts from when HushOS leaves the scre
 - **It can ask sooner than set,** never later: if the system ends HushOS, the key is gone with it.
 - **Memory.** Swift and Kotlin can't promise that every copy of a key in memory is overwritten. We drop them; someone who can read a running phone's memory is outside what this stops.
 - **Pickers, the camera and the share sheet** that HushOS itself opened don't count as leaving, for up to five minutes. Otherwise "at once" would ask after every photo.
+- **Leaving while App lock is being turned on counts** from when HushOS was left: turning it on can wait for Files.
 - **A file handed to another app** (a video in a player) stays readable to that app until it closes it. Only that file's key is held for it.
 
 ### Locking loses no work
@@ -436,9 +437,9 @@ The page:
 The last two show only while the switch is on. HushOS in Files shows only once there is more than one choice.
 
 - Turning it on asks for the password, then the second step if two-step is on, or three words of the recovery phrase if they were never checked, then the phone's check.
-- One dialog first, on an iPhone where HushOS is in Files: "**Turn on App lock?**", and what will really happen: while HushOS stays listed, "HushOS files won't open in the Files app."; once it can leave, "HushOS leaves the Files app, and files you opened there are removed from it." Buttons Turn on and Cancel. The first doesn't speak of the copies Files had: HushOS takes them away (E4), and once the lock is off Files fetches them again, so nothing is lost by it.
+- One dialog first, on an iPhone where HushOS is in Files: "**Turn on App lock?**", and what will really happen: while HushOS stays listed, "HushOS files won't open in the Files app."; once it can leave, "HushOS leaves the Files app, and files you opened there are removed from it." Buttons Turn on and Cancel. The first doesn't speak of the copies Files had: HushOS takes them away (E4), and once the lock is off Files fetches them again, so nothing is lost by it. If another app holds some open past the last try, a notice says how many "can still be opened in the Files app", until it is read.
 - Choosing Ask first on the iPhone is the one choice that can't be understood without a line. Under the row, only when chosen: "The Files app keeps a copy of what you open there."
-- The lock screen: the mark, **Unlock**, and "Use your password". It asks by itself once when it appears, and once each time the person comes back to it.
+- The lock screen: the mark, **Unlock**, and "Use your password". It asks by itself once when it appears, and once each time the person comes back to it. Signed out for certain, there is nothing to unlock, and sign-in comes instead.
 - The system's prompt: "Unlock HushOS", "Show your recovery phrase".
 - A phone with no passcode: the switch is off and says "Set a passcode on this iPhone first" (Android: "Set a screen lock on this phone first").
 

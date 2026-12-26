@@ -241,7 +241,7 @@ final class DriveStore {
     @ObservationIgnored private var intentDropped: (@MainActor () -> Void)?
     @ObservationIgnored var editorOpen = false
     /* The app lock: the editor whose work was put away for it, the one to open again, and that this store's session ended by it. */
-    struct KeptEditor: Equatable { let ref: NodeRef, image: Bool, unsaved: Bool }
+    struct KeptEditor: Equatable { let ref: NodeRef, image: Bool, unsaved: Bool, grant: String? }
     @ObservationIgnored var keptAtLock: KeptEditor?
     @ObservationIgnored var resumeEditor: KeptEditor?
     @ObservationIgnored var lockedAway = false
@@ -264,7 +264,9 @@ final class DriveStore {
      */
     func editAccess(_ work: EditorWork) -> EditAccess {
         // A draft still offered is unsaved text too.
-        editAccess(file: work.target, grant: work.grant, unsaved: work.state.map { $0.edited || $0.draft != nil } ?? false)
+        // And one that came back after the app lock and is still being read.
+        let comes = resumeEditor.map { $0.ref == work.target.ref && $0.unsaved } ?? false
+        return editAccess(file: work.target, grant: work.grant, unsaved: comes || work.state.map { $0.edited || $0.draft != nil } ?? false)
     }
 
     /* The same for the image editor's held work. */
@@ -272,7 +274,7 @@ final class DriveStore {
         editAccess(file: work.target, grant: work.grant, unsaved: work.state?.unsaved ?? false)
     }
 
-    private func editAccess(file: Opened, grant: String?, unsaved: Bool) -> EditAccess {
+    func editAccess(file: Opened, grant: String?, unsaved: Bool) -> EditAccess {
         if isFamily(file) { return .family(removed: familyRemoved(file), write: familyWrite(workspace: file.node.workspaceId)) }
         guard let own = myWorkspace else { return .uncertain }
         if own.lowercased() == file.node.workspaceId.lowercased() { return .allowed }
@@ -3887,6 +3889,7 @@ final class DriveStore {
         if session.stands, !locked || went { notify(locked ? Self.stoppedByLock : Self.stopped, untilRead: true) }
     }
 
+    static let editorAway = "The file you were editing can’t be opened now. Your unsaved changes stay on this phone and come back with the file."
     static let stopped = "An upload stopped when you were signed out. Add it again."
     static let stoppedByLock = "An upload stopped when HushOS locked. Add it again."
 

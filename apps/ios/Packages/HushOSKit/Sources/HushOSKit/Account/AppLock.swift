@@ -124,6 +124,9 @@ public final class AppLock: @unchecked Sendable {
         return state
     }
 
+    /* It left the screen and isn't back. */
+    public var isAway: Bool { turn.withLock { away.isAway } }
+
     /* HushOS opened a picker, the camera or the share sheet itself: the way there and back isn't leaving it, for a while. */
     public func goingOut() { turn.withLock { away.goingOut() } }
 
@@ -213,8 +216,8 @@ public final class AppLock: @unchecked Sendable {
                   place.session().map(AccountOwner.init) == owner, opened.bundle.userId.lowercased() == owner.userId.lowercased(),
                   let locked = try? Self.sealed(DeviceMemory(deviceKey: opened.key, bundle: opened.bundle), id: id, key: key),
                   (try? place.write(.locked(locked))) != nil else { return false }
-            // Whoever turns it on is here: an absence that ended in a sign-in instead of the check is over.
-            turn.withLock { held = (id, key); away.back() }
+            // An absence begun meanwhile goes on: it counts from when the app left (`isAway`).
+            turn.withLock { held = (id, key) }
             return true
         }
         guard on == true else { return false }
@@ -272,6 +275,8 @@ public final class AppLock: @unchecked Sendable {
         }
         guard item == nil || signsIn else { throw SessionOver(locked: true) }
         try place.write(.open(SharedKeychain.Device(memory: memory)))
+        // The person signed in, in the check's place: whoever does is here, and the absence that led to it is over.
+        if signsIn { turn.withLock { away.back() } }
         forget()
     }
 
@@ -361,6 +366,8 @@ struct AwayClock {
         expected = out.map { (.zero ... Self.starts).contains(at - $0) } ?? false
         out = nil
     }
+
+    var isAway: Bool { since != nil }
 
     mutating func back() { (since, expected) = (nil, false) }
 

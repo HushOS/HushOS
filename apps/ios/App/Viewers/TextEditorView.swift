@@ -600,6 +600,7 @@ struct TextEditorScreen: View {
      * nothing is saved until access is confirmed again. Once the share ended or lets this person only view, what is
      * unsaved stays, to be copied out or let go by the person. Read from the store's observed shares and families.
      */
+    @State private var resumedGrant: String?
     private var access: EditAccess { heldWork().map { store.editAccess($0) } ?? .allowed }
     private var savable: Bool { access == .allowed || toMine }
     /*
@@ -692,7 +693,7 @@ struct TextEditorScreen: View {
                                 askingLeave: confirmLeave, draft: draft, draftSession: draftSession, textSource: textSource,
                                 table: table, showingTable: showTable)
         // The share that let this person edit, recorded once: a later listing says whether that grant itself went.
-        let work = heldWork() ?? EditorWork(file: item, box: editor, grant: store.editGrant(for: item))
+        let work = heldWork() ?? EditorWork(file: item, box: editor, grant: store.editGrant(for: item) ?? resumedGrant ?? store.resumeEditor.flatMap { $0.ref == item.ref ? $0.grant : nil })
         work.remember(state)
         store.editorWork.hold(work, key: item.ref, owner: store.vault)
     }
@@ -839,7 +840,7 @@ struct TextEditorScreen: View {
                 draft = found
                 // Back from the app lock: as it was, with nothing to answer.
                 if let at = store.resumeEditor, !at.image, at.ref == item.ref {
-                    store.resumeEditor = nil
+                    (resumedGrant, store.resumeEditor) = (at.grant, nil)
                     // An offer that wasn't answered is made again.
                     if found != nil, at.unsaved { restoreDraft() } else { offering = found != nil }
                 } else {
@@ -1096,7 +1097,7 @@ extension TextEditorScreen {
             finish()
         }
         let unsaved = changed()
-        store.keptAtLock = .init(ref: (target ?? item).ref, image: false, unsaved: unsaved)
+        store.keptAtLock = .init(ref: (target ?? item).ref, image: false, unsaved: unsaved, grant: heldWork()?.grant ?? store.editGrant(for: target ?? item))
         guard unsaved else { return true }
         // The file may not open again to give these back: only from here do they go into a new one. And what was typed before an older
         // draft was found (`lookAgain`) is in none: that one's answer comes first.

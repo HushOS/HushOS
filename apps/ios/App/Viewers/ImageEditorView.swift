@@ -888,7 +888,7 @@ struct ImageEditorScreen: View {
 
     /* A picture's changes have no draft: with any, or a save on its way, HushOS stays covered and keeps them. */
     private func keepNow() -> Bool {
-        store.keptAtLock = .init(ref: (target ?? item).ref, image: true, unsaved: false)
+        store.keptAtLock = .init(ref: (target ?? item).ref, image: true, unsaved: false, grant: nil)
         return !edited && !busy
     }
 

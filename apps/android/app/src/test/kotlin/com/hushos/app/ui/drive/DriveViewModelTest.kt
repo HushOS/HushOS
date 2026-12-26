@@ -1661,6 +1661,97 @@ class DriveViewModelTest {
     }
 
     /*
+     * The app comes back locked and asks the server, and is unlocked before that check has read what is stored. Fails if both open the
+     * drive: the later one closes what the first opened, an editor among it.
+     */
+    @Test
+    fun theCheckBehindTheLockOpensNothing() {
+        val app = RuntimeEnvironment.getApplication()
+        val lock = com.hushos.app.data.account.AppLock
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val (reading, go) = java.util.concurrent.CountDownLatch(1) to java.util.concurrent.CountDownLatch(1)
+        val answers = java.util.concurrent.atomic.AtomicInteger()
+        try {
+            assertTrue(lock.turnOn(app, Shared.session(app)!!, name, key))
+            lock.lock(app)
+            until(model, "locked") { model.state.value.gate == Gate.LOCKED }
+            server.extraRoutes = { _, segments, _, _ ->
+                if (segments != listOf("auth", "session")) null
+                else 200 to org.json.JSONObject().put("user", org.json.JSONObject().put("id", server.userId).put("name", "").put("email", "")).also { answers.incrementAndGet() }
+            }
+            val first = java.util.concurrent.atomic.AtomicBoolean(true)
+            StartHooks.afterSessionRead = { if (first.getAndSet(false)) { reading.countDown(); go.await(15, java.util.concurrent.TimeUnit.SECONDS) } }
+            model.resumed()
+            until(model, "reading") { reading.count == 0L }
+            assertTrue(lock.unlock(app, name, key))
+            until(model, "open") { model.state.value.gate == Gate.SIGNED_IN && answers.get() == 1 && !model.state.value.sessionPending }
+            val opened = model.currentVault
+            go.countDown()
+            until(model, "both answered") { answers.get() == 2 }
+            repeat(20) { main(); Thread.sleep(20) }
+            assertTrue(opened != null && !opened.closed && model.currentVault === opened)
+        } finally { go.countDown(); StartHooks.afterSessionRead = null; lock.forget(); server.extraRoutes = null }
+    }
+
+    /*
+     * The session ended, and the pair under the lock key is still there. Fails if the lock screen asks for a check that can open nothing
+     * any more, or if it lets anybody past while there is a session, or while nobody knows.
+     */
+    @Test
+    fun signedOutForCertainNoCheckIsAskedFor() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        val lock = com.hushos.app.data.account.AppLock
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        fun screen(of: DriveViewModel) = com.hushos.app.ui.behindLock(lock.look(app), of.state.value.gate)
+        try {
+            assertTrue(lock.turnOn(app, Shared.session(app)!!, name, com.hushos.core.randomBytes(32u)))
+            lock.lock(app)
+            for (ended in listOf(false, true)) {
+                if (ended) Shared.clearSession(app)
+                val next = DriveViewModel(app)
+                try {
+                    assertEquals(com.hushos.app.ui.BehindLock.WAIT, screen(next))
+                    until(next, "known") { next.state.value.gate != Gate.CHECKING }
+                    assertEquals(if (ended) com.hushos.app.ui.BehindLock.PASS else com.hushos.app.ui.BehindLock.ASK, screen(next))
+                } finally { next.viewModelScope.cancel() }
+            }
+            assertEquals(com.hushos.app.ui.BehindLock.ASK, com.hushos.app.ui.behindLock(com.hushos.app.data.account.AppLock.State.UNKNOWN, Gate.SIGNED_OUT))
+        } finally { lock.forget() }
+    }
+
+    /* What was typed into a search, over a lock. Fails if it is gone for the person who typed it, or there for whoever signs in after them. */
+    @Test
+    fun placesComeBackForTheirAccountAlone() {
+        val gate = androidx.compose.runtime.mutableStateOf(Gate.SIGNED_IN)
+        val owner = androidx.compose.runtime.mutableStateOf("anna")
+        val covered = androidx.compose.runtime.mutableStateOf(false)
+        var typed: androidx.compose.runtime.MutableState<String>? = null
+        Robolectric.buildActivity(ComponentActivity::class.java).setup().get().setContent {
+            com.hushos.app.ui.KeptPlaces(gate.value, owner.value, if (covered.value) ({}) else null) {
+                typed = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("") }
+            }
+        }
+        fun settle() = repeat(10) { main(); Thread.sleep(20) }
+        fun over(then: Gate, who: String): String {
+            typed!!.value = "divorce"
+            settle()
+            covered.value = true; gate.value = Gate.LOCKED
+            settle()
+            if (then == Gate.SIGNED_OUT) { covered.value = false; gate.value = then; settle() }
+            covered.value = false; gate.value = Gate.SIGNED_IN; owner.value = who
+            settle()
+            return typed!!.value
+        }
+        settle()
+        assertEquals("divorce", over(Gate.LOCKED, "anna"))
+        assertEquals("another account", "", over(Gate.LOCKED, "bert"))
+        assertEquals("signed out between", "", over(Gate.SIGNED_OUT, "bert"))
+        assertEquals("nor when the first one is back", "", over(Gate.LOCKED, "anna").let { typed!!.value })
+    }
+
+    /*
      * The app locks while another app still has a family's file open to write. Fails if the drive going off the screen ends the
      * session for the file pickers, which would then drop what that app saves.
      */

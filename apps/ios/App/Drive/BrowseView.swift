@@ -224,7 +224,7 @@ struct BrowseView: View {
         let unsaved = editor?.unsaved == true
         if link.paged { path = NavigationPath() }
         following = nil
-        store.notify(unsaved ? "The file you were editing can’t be opened now. Your unsaved changes stay on this phone and come back with the file." : "This isn’t available any more.", untilRead: unsaved)
+        store.notify(unsaved ? DriveStore.editorAway : "This isn’t available any more.", untilRead: unsaved)
     }
 }
 

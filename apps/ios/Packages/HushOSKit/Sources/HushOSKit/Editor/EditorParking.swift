@@ -190,6 +190,23 @@ public enum EditAccess: Sendable, Equatable {
         return held.role == "editor" ? .allowed : unsaved ? .viewOnly : .lost
     }
 
+    /* What an editor comes back to after the app lock: the editor, a wait until access is known, a word that it can't open now, or nothing. */
+    public enum Return: Sendable, Equatable { case open, wait, say, nothing }
+
+    /*
+     * `editable`: the viewer offers Edit. `fits`: the file is still one the editor takes. A file that may certainly not be changed any more
+     * opens all the same for what is unsaved, whose Save then makes a new file ("Save to My files").
+     */
+    public func returning(editable: Bool, fits: Bool, unsaved: Bool) -> Return {
+        if editable { return .open }
+        guard fits else { return unsaved ? .say : .nothing }
+        switch self {
+        case .allowed, .uncertain: return .wait
+        case .ended, .viewOnly: return unsaved ? .open : .nothing
+        case .lost: return unsaved ? .say : .nothing
+        }
+    }
+
     /*
      * A family folder's file: its family removed (the server said so, or the member list forked or refused it) is a
      * loss; otherwise the folder's write verdict now, the same one that offers Edit (nil without an accepted check). One

@@ -327,10 +327,11 @@ object TransferQueue {
     /*
      * Something taken that no upload has and nobody holds, its folder known to no one any more: in the queue as such a copy,
      * with a row (`adopt`), at once or when `session`'s account is signed in again. Refused by the disk, it stays where it is
-     * for the next sweep; it goes only with the account (`generation`).
+     * for the next sweep; it goes only with the account (`generation`). Whether it is still where it was.
      */
-    fun leaveTaken(context: Context, file: File, generation: Long, session: Shared.Session?, name: String = capturedName(file)) {
+    fun leaveTaken(context: Context, file: File, generation: Long, session: Shared.Session?, name: String = capturedName(file)): Boolean {
         if (leave(context, file, generation, session, name)) FailedTransfers.changed()
+        return file.exists()
     }
 
     /* Whether a row was written. */

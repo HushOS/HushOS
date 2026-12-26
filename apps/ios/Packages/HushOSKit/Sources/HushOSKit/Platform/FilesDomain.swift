@@ -369,22 +369,35 @@ public enum FilesDomain {
     /*
      * The app lock is on: the copies Files has of what is uploaded go, since Files opens one it has without asking anybody. Nothing
      * still to be sent goes with them. One an app has open just now stays: tried again here, at each start and each time HushOS comes back.
+     * How many are left after the last try; nil when that can't be told.
      */
-    public static func dropCopies(tries: [Duration] = [.zero, .seconds(3), .seconds(15)]) async {
+    @discardableResult
+    public static func dropCopies(tries: [Duration] = [.zero, .seconds(3), .seconds(15)]) async -> Int? {
+        var left: Int? = 0
         for wait in tries {
             try? await Task.sleep(for: wait)
-            guard AppLock.shared.isOn else { return }
-            var left = false
+            guard AppLock.shared.isOn else { return 0 }
             let found = await managers()
             // What can't be listed now is looked at again too.
-            if found == nil { left = true }
+            left = found == nil ? nil : 0
             for manager in found ?? [] {
-                guard let copies = await items(manager.enumeratorForMaterializedItems()) else { left = true; continue }
+                guard let copies = await items(manager.enumeratorForMaterializedItems()) else { left = nil; continue }
                 for item in copies where item.contentType != .folder {
-                    do { try await manager.evictItem(identifier: item.itemIdentifier) } catch { left = true }
+                    do { try await manager.evictItem(identifier: item.itemIdentifier) } catch { left = left.map { $0 + 1 } }
                 }
             }
-            if !left { return }
+            if left == 0 { return 0 }
+        }
+        return left
+    }
+
+    /* What is said once the lock is on, of the copies `dropCopies` had to leave; nothing where there are none. */
+    public static func stillOpens(_ left: Int?) -> String? {
+        switch left {
+        case 0?: nil
+        case 1?: "1 file can still be opened in the Files app."
+        case let left?: "\(left) files can still be opened in the Files app."
+        case nil: "Some files can still be opened in the Files app."
         }
     }
 

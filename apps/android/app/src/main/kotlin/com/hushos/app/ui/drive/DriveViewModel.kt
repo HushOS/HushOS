@@ -719,7 +719,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // And another device may be asking this one to confirm it's you: looked for whenever the app comes to the front.
         if (state.value.gate == Gate.SIGNED_IN) approvals.load()
         // Behind the lock a removal is all the server is asked about.
-        if (state.value.gate == Gate.LOCKED) return checkSession()
+        if (state.value.gate == Gate.LOCKED) { checkSession(behindLock = true); return }
         if (state.value.gate != Gate.SIGNED_OUT || state.value.signedOutNotice) return
         viewModelScope.launch {
             if (withContext(Dispatchers.IO) { Shared.session(context) } != null && state.value.gate == Gate.SIGNED_OUT) checkSession()
@@ -748,9 +748,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Covered, and something could not be put away: the lock waits for it. */
     val unsaved: Boolean get() = com.hushos.app.data.account.AppLock.state.value == com.hushos.app.data.account.AppLock.State.COVERED && !keepWork()
 
-    /* Which sign-in the screens' places belong to (HushOSApp). */
-    var places by mutableStateOf(0)
-        private set
+    /* Whose the screens' places are (HushOSApp): kept over a lock for that account alone. */
+    val placesOf: String get() = ownerOf(vault).orEmpty()
 
     /* "Use your password" on the lock screen: sign-in, in its place until Back or a sign-in. */
     var byPassword by mutableStateOf(false)
@@ -846,7 +845,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    private fun checkSession() {
+    private fun checkSession(behindLock: Boolean = false) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { runCatching { Auth.finishSignOut(context) }; Shared.origin(context) }?.let { origin -> _state.update { it.copy(origin = origin) } }
             val seen = com.hushos.app.data.account.SessionGuard.seen()
@@ -856,7 +855,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             val stored = withContext(Dispatchers.IO) { Shared.session(context).also { StartHooks.afterSessionRead?.invoke() } }
             // Locked, the password is what opens it, until there is a screen that asks the phone. Whether this phone was removed
             // from the account is asked all the same: then what it kept goes, locked or not.
-            val locked = stored != null && com.hushos.app.data.account.AppLock.isLocked(context)
+            // Asked behind the lock, it opens nothing, unlocked meanwhile or not: the unlock asks for itself.
+            val locked = stored != null && (behindLock || com.hushos.app.data.account.AppLock.isLocked(context))
             if (locked) stayShut()
             val opened = !locked && stored != null && state.value.gate == Gate.CHECKING
             if (opened) {
@@ -877,6 +877,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 return@launch
             }
             if (locked && check.getOrNull() !is com.hushos.app.data.account.SessionCheck.Removed) return@launch
+            // Opened since: a removal closes that drive as well.
+            if (locked && vault != null && stored != null) { sessionVerdict(stored, check.getOrNull(), seen); return@launch }
             when {
                 check.getOrNull() is com.hushos.app.data.account.SessionCheck.Removed -> {
                     // Removed from the account on another device: what this phone kept for it goes,
@@ -889,6 +891,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                     }
                     if (wiped == null) { checkSession(); return@launch }
                     resume = null
+                    letGoCopies()
                     filesAppChanged()
                     _state.update { it.copy(gate = Gate.SIGNED_OUT, signedOutNotice = true, removed = true) }
                 }
@@ -933,6 +936,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * on the phone isn't this account's to open (AccountStore.adopt).
      */
     private fun signedIn(user: SessionUser, session: Shared.Session?): Boolean {
+        val lockBefore = com.hushos.app.data.account.AppLock.state.value
         // A session from before AccountStore: the data on the phone is this account's. Where that can't be told or written down,
         // nothing opens: sign-in, and the stored session is looked at again as the app comes to the front.
         if (!com.hushos.app.data.account.AccountStore.of(context).adopt(user.id)) {
@@ -993,8 +997,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         userConfirmed = true
         filesAppChanged()
         // A sign-in in the check's place turned the lock off (AppLock.shaped).
-        val lockEnded = byPassword
-        if (lockEnded) { byPassword = false; places++ }
+        val lockEnded = byPassword || lockBefore != com.hushos.app.data.account.AppLock.State.OFF && !com.hushos.app.data.account.AppLock.isOn(context)
+        if (lockEnded) byPassword = false
         if (lockEnded || resume?.owner != ownerOf(vault)) resume = null
         // Nothing of another account carries over (DriveState.before). A start from the stored session (`session`) is
         // pending from the same update: nothing waiting for the gate sees it confirmed.
@@ -1005,6 +1009,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             )
         }
         refreshOffline()
+        showCopies()
         // Words checked on this phone while no session was left to say so, when they were this account's on this
         // server: that phrase's version, never whatever the account holds now. Best effort: unrecorded, they are asked about again.
         if (checkedVersion != null && theirs != null) viewModelScope.launch(Dispatchers.IO) { runCatching { Auth.confirmRecovery(theirs, checkedVersion) } }
@@ -1045,8 +1050,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private val hiddenWork = MutableStateFlow(emptySet<java.util.UUID>())
     /* The queue as last seen, for the failed jobs' kept copies. */
     private var lastInfos: List<androidx.work.WorkInfo> = emptyList()
-    /* Photos and scans the queue had no room for, each held by its row (`notKept`). */
-    private val stagedCopies = HashMap<String, File>()
+    /* Photos and scans the queue had no room for, each held by its row (`notKept`), and over a lock without one, for its account. */
+    private class Unkept(val file: File, val name: String, val owner: String?, val session: Shared.Session, val generation: Long, val again: () -> Unit)
+    private val stagedCopies = LinkedHashMap<String, Unkept>()
+    /* The lock's own try to hand them to the queue. */
+    private var handingOver: kotlinx.coroutines.Job? = null
 
     init { sweepStaged() }
 
@@ -1235,20 +1243,45 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * The session is over, or the model goes, and with it the rows shown: a photo or a scan one of them held waits in the queue
-     * for a row of `from`'s account; null: the account leaves, and its files with it.
+     * for a row of its account, or goes with that account (`generation`).
      */
-    private fun letGoCopies(from: Vault?) {
-        val names = state.value.transfers.associate { it.id to it.name }
-        val left = stagedCopies.toMap()
-        stagedCopies.clear()
-        left.values.forEach(com.hushos.app.data.transfers.WaitingCopies::release)
-        if (from != null) left.forEach { (row, file) -> leaveTaken(file, from, names[row]) }
+    private fun letGoCopies(but: String? = null) {
+        val left = stagedCopies.filterValues { but == null || it.owner != but }
+        left.forEach { (row, copy) ->
+            stagedCopies.remove(row)
+            com.hushos.app.data.transfers.WaitingCopies.release(copy.file)
+            Thread { com.hushos.app.data.TransferQueue.leaveTaken(context, copy.file, copy.generation, copy.session, copy.name) }.start()
+        }
+    }
+
+    /* Locked: the queue is asked once more, in case the app is stopped before the unlock. What it still refuses is held on to. */
+    private fun handOverCopies() {
+        val before = handingOver
+        handingOver = viewModelScope.launch {
+            before?.join()
+            for ((row, copy) in stagedCopies.toMap()) {
+                if (withContext(Dispatchers.IO) { com.hushos.app.data.TransferQueue.leaveTaken(context, copy.file, copy.generation, copy.session, copy.name) }) continue
+                stagedCopies.remove(row)
+                com.hushos.app.data.transfers.WaitingCopies.release(copy.file)
+            }
+        }
+    }
+
+    /* The drive is open again: what the queue never took has its rows back. Another account's waits for that one. */
+    private fun showCopies() {
+        letGoCopies(but = ownerOf(vault) ?: return)
+        val from = vault
+        viewModelScope.launch {
+            handingOver?.join()
+            if (vault !== from) return@launch
+            for ((row, copy) in stagedCopies.toMap()) if (state.value.transfers.none { it.id == row }) copyRow(row, copy)
+        }
     }
 
     /* Takes in-app rows off the panel, and the copies failed ones kept. */
     private fun removeTransfers(which: (TransferItem) -> Boolean) {
         val gone = state.value.transfers.filter(which)
-        gone.forEach { row -> stagedCopies.remove(row.id)?.let(::dropStaged) }
+        gone.forEach { row -> stagedCopies.remove(row.id)?.let { dropStaged(it.file) } }
         _state.update { s -> s.copy(transfers = s.transfers.filterNot(which)) }
     }
 
@@ -1397,7 +1430,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (own == null || stored == null || Auth.stillSignedIn(stored, own)) Shared.clearSession(context)
         }
         endFamilyCleanups()
-        letGoCopies(vault)
+        letGoCopies()
         vault?.close()
         vault = null
         families.reset()
@@ -1752,7 +1785,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // still before Auth.signOut wipes the account's copies; nothing here uses it after this.
         val ending = vault
         leftGeneration = ending?.ledgerGeneration
-        letGoCopies(null)
+        letGoCopies()
         vault = null
         families.reset()
         addLinks.reset()
@@ -1911,7 +1944,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         contactStep = null
         endSignup()
         endFamilyCleanups()
-        letGoCopies(vault)
+        if (locked) handOverCopies() else letGoCopies()
         // The lock closed it already, as one that opens again: closed as ended, an edit another app is still saving would be dropped.
         if (!locked) { vault?.close(); resume = null }
         vault = null
@@ -1972,7 +2005,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     override fun onCleared() {
         keepsWork()
         archiveBrowse?.close()
-        letGoCopies(vault)
+        letGoCopies()
         // The model going (not a rotation, which keeps it): the editor's session closes, its text and its work with it.
         endTextEdit()
         runCatching { connectivity.unregisterNetworkCallback(network) }
@@ -6679,25 +6712,32 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 val share = place.share
                 if (share != null) {
                     val held = hold(file, name, mime, folder, share, null, from, com.hushos.app.data.TransferQueue.captureJob(file))
-                    if (held != null) sendHeld(held, from) else if (current(pick)) notKept(file, name) { uploadTaken(file, folder, place) } else leaveTaken(file, from)
+                    if (held != null) sendHeld(held, from) else if (current(pick)) notKept(file, name, from) { uploadTaken(file, folder, place) } else leaveTaken(file, from)
                 }
                 else if (!queue(file, name, mime, folder, null, place.family, from, com.hushos.app.data.TransferQueue.captureJob(file))) {
-                    if (current(pick)) notKept(file, name) { uploadTaken(file, folder, place) } else leaveTaken(file, from)
+                    if (current(pick)) notKept(file, name, from) { uploadTaken(file, folder, place) } else leaveTaken(file, from)
                 }
             } finally {
-                if (file !in stagedCopies.values) com.hushos.app.data.transfers.WaitingCopies.release(file)
+                if (stagedCopies.values.none { it.file == file }) com.hushos.app.data.transfers.WaitingCopies.release(file)
             }
         }
     }
 
     /* A photo or a scan the disk had no room to queue: its row keeps `file` for the Retry (`again`) until it is removed. */
-    private fun notKept(file: File, name: String, again: () -> Unit) {
-        val ticket = begin("upload", name)
-        stagedCopies[ticket] = file
+    private fun notKept(file: File, name: String, from: Vault, again: () -> Unit) {
+        val copy = Unkept(file, name, ownerOf(from), from.api.session, from.ledgerGeneration, again)
+        val ticket = java.util.UUID.randomUUID().toString()
+        stagedCopies[ticket] = copy
+        // Locked meanwhile: the row comes with the unlock (`showCopies`).
+        if (vault != null) copyRow(ticket, copy)
+    }
+
+    private fun copyRow(ticket: String, copy: Unkept) {
+        _state.update { it.copy(transfers = it.transfers + TransferItem(ticket, "upload", copy.name, 0f)) }
         finish(ticket, failed = true, message = com.hushos.app.data.TransferQueue.NOT_KEPT, retry = {
             stagedCopies.remove(ticket)
             drop(ticket)
-            again()
+            copy.again()
         })
     }
 
@@ -6749,8 +6789,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             com.hushos.app.data.transfers.WaitingCopies.release(file)
             when {
                 moved.isSuccess -> leaveTaken(file, pick.from, name)
+                // Only locked meanwhile: it is no session's end, and nothing else would look for the scanner's file.
+                own?.isFile == true && pick.from != null && (current(pick) || pick.from.locked) -> notKept(own, name, pick.from) { uploadScan(pdf, folder, place, name) }
                 !current(pick) -> own?.let { leaveTaken(it, pick.from, name) }
-                own?.isFile == true -> notKept(own, name) { uploadScan(pdf, folder, place, name) }
                 else -> {
                     file.delete()
                     notify("Couldn’t read the scan. Try scanning again.")
@@ -6821,7 +6862,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * How many files that aren't uploaded a sign-out takes (TransferQueue.unsent, and scans that are still where the scanner left
      * them: `uploadScan` had no room to move them). Null when it can't be told.
      */
-    suspend fun unsentFiles(): Int? = stagedCopies.values.filter { it.parentFile?.name != com.hushos.app.data.TransferQueue.TAKEN }.let { scans -> withContext(Dispatchers.IO) {
+    suspend fun unsentFiles(): Int? = stagedCopies.values.map { it.file }.filter { it.parentFile?.name != com.hushos.app.data.TransferQueue.TAKEN }.let { scans -> withContext(Dispatchers.IO) {
         runCatching { com.hushos.app.data.TransferQueue.unsent(context) + scans.count { it.isFile } }.onFailure { android.util.Log.w("HushOS", "what isn't uploaded couldn't be counted: ${it.javaClass.name}") }.getOrNull()
     } }
 

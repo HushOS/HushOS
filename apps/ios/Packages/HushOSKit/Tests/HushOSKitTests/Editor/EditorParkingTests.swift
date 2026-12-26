@@ -69,6 +69,25 @@ import Testing
         #expect(!parking.isAway)
     }
 
+    /*
+     * The app is unlocked, and the file that was being edited may only be read by now. Fails if what was typed is left without a word or a way
+     * to save it, or if that is said before anybody knows.
+     */
+    @Test func whatWasTypedBeforeALockHasAWayOut() {
+        let shares = { (role: String) in [EditAccess.Grant(id: "g", role: role, opened: true)] }
+        func back(_ listing: [EditAccess.Grant]?, editable: Bool = false, fits: Bool = true, unsaved: Bool = true) -> EditAccess.Return {
+            EditAccess.share(grant: "g", listing: listing, unsaved: unsaved).returning(editable: editable, fits: fits, unsaved: unsaved)
+        }
+        #expect(back(nil) == .wait)
+        #expect(back(shares("editor")) == .wait, "Edit comes once the file is read")
+        #expect(back(shares("editor"), editable: true) == .open)
+        #expect(back(shares("viewer")) == .open, "Save to My files")
+        #expect(back([]) == .open)
+        #expect(back(shares("viewer"), unsaved: false) == .nothing)
+        #expect(back(shares("editor"), fits: false) == .say)
+        #expect(EditAccess.family(removed: true, write: nil).returning(editable: false, fits: true, unsaved: true) == .say)
+    }
+
     @Test func aCloseOrTheSessionsEndLeavesNothing() {
         let parking = EditorParking<Session, Work>()
         let session = Session()

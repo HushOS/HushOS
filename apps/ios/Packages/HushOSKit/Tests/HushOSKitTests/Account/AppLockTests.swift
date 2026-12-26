@@ -353,6 +353,36 @@ import Testing
         #expect(lock.state == .open, "turned on again after a sign-in in the check's place, the absence before it is over")
     }
 
+    /*
+     * The app leaves while the lock is being turned on, which waits for Files. Fails if that absence is forgotten, and whoever picks the
+     * phone up is let in.
+     */
+    @Test func leavingWhileItIsTurnedOnCounts() async throws {
+        let phone = try Phone(accountKey: randomBytes(length: 32)), lock = phone.start(), key = try randomBytes(length: 32)
+        #expect(await lock.entered() == .off && !lock.isAway)
+        #expect(await lock.left() == nil && lock.isAway)
+        phone.pass(20)
+        #expect(await lock.turnOn(for: AccountOwner(Self.session), id: Self.one, key: key))
+        #expect(await lock.left() == .seconds(40), "from when it began")
+        phone.pass(40)
+        #expect(await lock.entered() == .locked)
+
+        let other = try Phone(accountKey: randomBytes(length: 32)), atOnce = other.start()
+        other.after.withLock { $0 = .atOnce }
+        _ = await atOnce.left()
+        #expect(await atOnce.turnOn(for: AccountOwner(Self.session), id: Self.one, key: key))
+        #expect(throws: SessionOver.self) { try atOnce.requireOpen() }
+        #expect(await atOnce.settle() == .locked)
+    }
+
+    /* Fails if files that can still be opened go unsaid, or a lock that left none says there are some. */
+    @Test func whatFilesCanStillOpenIsSaid() {
+        #expect(FilesDomain.stillOpens(0) == nil)
+        #expect(FilesDomain.stillOpens(1) == "1 file can still be opened in the Files app.")
+        #expect(FilesDomain.stillOpens(3) == "3 files can still be opened in the Files app.")
+        #expect(FilesDomain.stillOpens(nil) == "Some files can still be opened in the Files app.")
+    }
+
     /* Fails if "At once" asks after every photo taken for HushOS, or if a picker left open keeps the drive open for good. */
     @Test func aPickerOfItsOwnIsNoLeavingForAWhile() async throws {
         let (phone, lock, key) = try await on()

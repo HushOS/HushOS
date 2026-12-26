@@ -373,6 +373,40 @@ class PickedNamesTest {
         assertTrue(!scan.exists() && queue.walkTopDown().any { it.isFile && it.readText() == "receipt" })
     }
 
+    /*
+     * The app locks over a scan the disk refused, and still refuses. Fails if the scan is left with the scanner, where nobody looks for
+     * it, if a sign-out doesn't count it meanwhile, or if it hasn't its row with Retry again after the unlock.
+     */
+    @Test
+    fun aScanTheDiskRefusesIsThereAfterALock() {
+        val lock = com.hushos.app.data.account.AppLock
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val scan = java.io.File(app.cacheDir, "scanner/1.pdf").apply { parentFile!!.mkdirs(); writeText("receipt") }
+        val inTheWay = TransferQueue.taken(app).apply { deleteRecursively(); writeText("") }
+        try {
+            onAFullDisk {
+                val upload = model.uploadScan(Uri.fromFile(scan), trips, name = "Scan 1.pdf")
+                eventually("tried") { upload.isCompleted }
+                assertTrue(lock.turnOn(app, Shared.session(app)!!, name, key))
+                lock.lock(app)
+                eventually("locked") { model.state.value.gate == Gate.LOCKED }
+                repeat(20) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(20) }
+                assertEquals("receipt" to 0, scan.readText() to failed().size)
+                assertTrue(lock.unlock(app, name, key))
+                eventually("its row is back") { model.state.value.gate == Gate.SIGNED_IN && failed().map { it.name } == listOf("Scan 1.pdf") }
+            }
+            inTheWay.delete()
+            assertEquals(1, unsent())
+            model.loadRoot()
+            model.refresh(trips)
+            eventually("listed") { model.state.value.folders[trips]?.size == 1 }
+            failed().single().retry!!()
+            eventually("queued") { queue.walkTopDown().any { it.isFile && it.readText() == "receipt" } }
+            assertTrue(!scan.exists())
+        } finally { lock.forget() }
+    }
+
     /* Two scans the disk refused, of one name, retried at once. Fails if one takes the other's place, or its name. */
     @Test
     fun twoScansRetriedAtOnceBothArrive() {
