@@ -51,6 +51,24 @@ import Testing
         #expect(parking.held(key: notes, owner: first) == nil)
     }
 
+    /*
+     * The app locks while the screens under an editor are being rebuilt. Fails if nobody answers for its work then, which the lock
+     * would throw away, or if the app can't lock with an editor on screen, which answers for itself, or after it closed.
+     */
+    @Test func workWithNoEditorOnScreenIsKnownToBeAway() {
+        let parking = EditorParking<Session, Work>(), session = Session()
+        #expect(!parking.isAway)
+        parking.hold(Work("a"), key: notes, owner: session)
+        #expect(!parking.isAway)
+        parking.park(key: notes)
+        #expect(parking.isAway)
+        parking.hold(Work("a"), key: notes, owner: session)
+        #expect(!parking.isAway)
+        parking.park(key: notes)
+        _ = parking.drop()
+        #expect(!parking.isAway)
+    }
+
     @Test func aCloseOrTheSessionsEndLeavesNothing() {
         let parking = EditorParking<Session, Work>()
         let session = Session()

@@ -51,6 +51,7 @@ class AppLockTest {
     private val key = randomBytes(32u)
     private var now = 1_000_000L
     private val goesOn = AppLock.goOn
+    private val aside = AppLock.aside
 
     private fun store() = Shared::class.java.getDeclaredField("opened").apply { isAccessible = true }
 
@@ -61,6 +62,7 @@ class AppLockTest {
         AccountStore.of(app).adopt(Shared.session(app)!!.userId)
         AppLock.clock = { now }
         AppLock.goOn = {}
+        AppLock.aside = { it() }
     }
 
     @After
@@ -69,6 +71,7 @@ class AppLockTest {
         AppLock.entered(app)
         AppLock.clock = android.os.SystemClock::elapsedRealtime
         AppLock.goOn = goesOn
+        AppLock.aside = aside
         server.close()
         assertEquals("routes the fake does not serve", emptyList<String>(), server.unknown)
     }
@@ -402,6 +405,44 @@ class AppLockTest {
     }
 
     /*
+     * An editor keeps the keys behind the lock screen while the hourly check runs with the open drive. Fails if it begins a family
+     * folder's key change then, if one begun before is left halfway, or if the unlock doesn't find what is still owed.
+     */
+    @Test
+    fun noKeyChangeBeginsBehindTheLockScreen() {
+        val family = FamilyFixture(server)
+        family.storePin(family.pin(listOf(family.r1, family.r2)))
+        val deep = server.file(server.folder(family.rootId, "Trips"), "Packing.txt", "deep".toByteArray())
+        val vault = vault()
+        assertTrue(vault.families.sync(family.summary) is com.hushos.app.data.families.FamilyState.Accepted)
+        vault.listChildren(family.rootId, family.workspaceId)
+        family.replaceKeys()
+        assertTrue(AppLock.turnOn(app, Shared.session(app)!!, ONE, key))
+        val done = AppLock.keepsWork { false }
+        val check = { com.hushos.app.data.FamilyWalkWork.run(app, vault, stop = {}) }
+        try {
+            server.beforeAnswer = { _, path -> if (path.startsWith("groups/")) AppLock.lock(app) }
+            check()
+            assertEquals(AppLock.State.COVERED, AppLock.look(app))
+            assertEquals("begun behind the lock screen", 0, server.rotationBatches.size)
+            assertTrue(server.running(family.rootId))
+
+            server.beforeAnswer = null
+            assertTrue(AppLock.unlock(app, ONE, key))
+            server.rotationBatch = 1
+            server.beforeRotationSend = { AppLock.lock(app) }
+            check()
+            assertEquals(AppLock.State.COVERED, AppLock.look(app))
+            assertFalse("left halfway", server.running(family.rootId))
+            assertEquals(100L, server.node(deep).keyEpoch)
+        } finally {
+            server.beforeAnswer = null
+            server.beforeRotationSend = null
+            done()
+        }
+    }
+
+    /*
      * Locked with the drive open. Fails if a vault from before still answers, if one made after does, if the kept files' list or a
      * readable copy stays, or if the lock ends the session or lets go of a family folder.
      */
@@ -435,6 +476,34 @@ class AppLockTest {
         assertTrue(vault().buildCatalogue())
         assertEquals("zebra.txt", vault().resolve(file).name)
         assertThrows(SessionEnded::class.java) { vault.resolve(file) }
+    }
+
+    /*
+     * On the main thread a lock leaves its closing and deleting to another, and the unlock comes before that ran. Fails if the main
+     * thread waits for it, if a drive from before is open beside the new one, or if what the unlock opened is let go of in its place.
+     */
+    @Test
+    fun anUnlockComesAfterAllOfTheLockBeforeIt() {
+        val later = ArrayList<() -> Unit>()
+        AppLock.aside = { later += it }
+        fun copy() = File(app.cacheDir, "opened/${UUID.randomUUID()}/zebra.txt").apply { parentFile!!.mkdirs(); writeText("one") }
+        assertTrue(AppLock.turnOn(app, Shared.session(app)!!, ONE, key))
+        val before = vault().also { it.unlockAccount() }
+        val read = copy()
+        AppLock.lock(app)
+        assertEquals(AppLock.State.LOCKED, AppLock.state.value)
+        assertThrows(AppLocked::class.java) { Vault.of(app, Shared.session(app)!!) }
+        assertTrue("on the main thread", read.exists())
+
+        assertTrue(AppLock.unlock(app, ONE, key))
+        assertThrows(SessionEnded::class.java) { before.unlockAccount() }
+        assertFalse(read.exists())
+        val after = vault()
+        val next = copy()
+        assertEquals(1, later.size)
+        later.forEach { it() }
+        assertArrayEquals(server.accountKey, after.unlockAccount())
+        assertTrue(next.exists())
     }
 
     /* Fails if anything goes on holding a drive that a lock ended: with a large one, a phone would run out of memory after a few locks. */

@@ -253,7 +253,7 @@ final class DriveStore {
     @ObservationIgnored let editorWork = EditorParking<Vault, EditorWork>()
     /* The image editor's work (its source bytes, operations and session), held the same way for a rebuild of the screens. */
     @ObservationIgnored let imageWork = EditorParking<Vault, ImageEditorWork>()
-    var editorParked: Bool { !imageWork.isEmpty && !imageWork.presented || !editorWork.isEmpty && !editorWork.presented }
+    var editorParked: Bool { imageWork.isAway || editorWork.isAway }
 
     /*
      * Whether the editor's held work may stay, and be saved (EditAccess), asked of the file being written, never of a
@@ -3883,9 +3883,8 @@ final class DriveStore {
     /* Picked files whose session ended by itself before the queue could have them: said, as nothing else will. After a sign-out, nothing is. */
     func sayStopped(dropping copies: [URL], in session: QueueSession) {
         // Only locked: one kept with its note has its row again, with Retry, once HushOS is open (`findUnsent`).
-        let locked = lockedAway && session.stands, going = locked ? copies.filter { !SharedUpload.isKept($0) } : copies
-        going.forEach(SharedUpload.drop)
-        if session.stands, !locked || !going.isEmpty { notify(locked ? Self.stoppedByLock : Self.stopped, untilRead: true) }
+        let locked = lockedAway && session.stands, went = SharedUpload.stopped(copies, locked: locked)
+        if session.stands, !locked || went { notify(locked ? Self.stoppedByLock : Self.stopped, untilRead: true) }
     }
 
     static let stopped = "An upload stopped when you were signed out. Add it again."

@@ -1,6 +1,7 @@
 package com.hushos.app.data.account
 
 import android.content.Context
+import android.os.Looper
 import com.hushos.app.data.TransferQueue
 import com.hushos.app.data.drive.DecryptedCopies
 import com.hushos.app.data.drive.FamilyCopies
@@ -117,7 +118,8 @@ object AppLock {
     /*
      * Locks: the lock screen first, then what is unsaved, then the keys and all that was opened with them. An editor whose work
      * can't be put away (no room) keeps the drive open behind the lock screen, and it is tried again as the app next leaves or comes back.
-     * `discarding`: the person said to let it go.
+     * `discarding`: the person said to let it go. On the main thread the keys go, and the rest is let go of aside: it waits for whoever
+     * is keeping a file, and deletes.
      */
     fun lock(context: Context, discarding: Boolean = false) {
         val mine = synchronized(turn) {
@@ -134,18 +136,31 @@ object AppLock {
                 if (!covered || attempt != mine || changing > 0) return
                 forgetKey()
             }
+            owed = context.applicationContext
             shown.value = State.LOCKED
-            // Whatever one of them does: the keys are gone, and it is locked.
-            runCatching { eachStep(listOf(
-                FamilySessions::lock,
-                // Under the lock it is read under: one being read just now with the key goes too.
-                { synchronized(FamilyCopies.LOCK) { KeptLists.clear() } },
-                { ArchiveSessions.shared.closeAll() },
-                { DecryptedCopies.dropAll(context.cacheDir) },
-                { FilesRoots.changed(context) },
-            )) }.onFailure { android.util.Log.w("HushOS", "something of the lock failed: ${it.javaClass.name}") }
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) aside(::letGo) else letGo()
     }
+
+    /*
+     * What the last lock has still to let go of, once: by the thread set aside for it, or before it by whoever opens a drive again (an
+     * unlock, a sign-in), whose own it would take otherwise.
+     */
+    internal fun letGo(): Unit = synchronized(ending) {
+        val context = owed ?: return
+        owed = null
+        // Whatever one of them does: the keys are gone, and it is locked.
+        runCatching { eachStep(listOf(
+            FamilySessions::lock,
+            // Under the lock it is read under: one being read just now with the key goes too.
+            { synchronized(FamilyCopies.LOCK) { KeptLists.clear() } },
+            { ArchiveSessions.shared.closeAll() },
+            { DecryptedCopies.dropAll(context.cacheDir) },
+            { FilesRoots.changed(context) },
+        )) }.onFailure { android.util.Log.w("HushOS", "something of the lock failed: ${it.javaClass.name}") }
+        Unit
+    }
+    private var owed: Context? = null
 
     /*
      * `change` brings a new pair with the server's answer: the lock screen comes as ever, and the key goes once the pair is
@@ -166,6 +181,7 @@ object AppLock {
     fun unlock(context: Context, lock: LockName, key: ByteArray): Boolean {
         // After a lock that is just letting go: it takes what was opened before, never what this opens.
         val opened = synchronized(ending) {
+            letGo()
             synchronized(turn) {
                 val item = Shared.lockedDevice(context)
                 val session = Shared.session(context)
@@ -185,6 +201,7 @@ object AppLock {
 
     /* Tests run it in place. */
     internal var goOn: (() -> Unit) -> Unit = { body -> Thread(body, "HushOSUnlocked").start() }
+    internal var aside: (() -> Unit) -> Unit = { body -> Thread(body, "HushOSLocked").start() }
 
     /*
      * Turned on for the account of `session`, read before the phone asked, with the lock key `lock`, which was made for this and read back through the phone's check. The one step that counts is

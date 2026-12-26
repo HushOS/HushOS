@@ -888,6 +888,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                         }
                     }
                     if (wiped == null) { checkSession(); return@launch }
+                    resume = null
                     filesAppChanged()
                     _state.update { it.copy(gate = Gate.SIGNED_OUT, signedOutNotice = true, removed = true) }
                 }
@@ -993,7 +994,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         filesAppChanged()
         // A sign-in in the check's place turned the lock off (AppLock.shaped).
         val lockEnded = byPassword
-        if (lockEnded) { byPassword = false; places++; resume = null }
+        if (lockEnded) { byPassword = false; places++ }
+        if (lockEnded || resume?.owner != ownerOf(vault)) resume = null
         // Nothing of another account carries over (DriveState.before). A start from the stored session (`session`) is
         // pending from the same update: nothing waiting for the gate sees it confirmed.
         _state.update {
@@ -1855,15 +1857,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
-    /* An editor open as the app locked, by its file: opened again at the unlock with what was unsaved. No name is kept. */
-    private data class Resume(val id: String, val workspace: String?, val image: Boolean, val unsaved: Boolean)
+    /* An editor open as the app locked, by its file: opened again at the unlock with what was unsaved, for the same account. No name is kept. */
+    private data class Resume(val owner: String?, val id: String, val workspace: String?, val image: Boolean, val unsaved: Boolean)
     private var resume: Resume? = null
 
     /* The app locked: everything opened goes as at a sign-out, and what is unsaved was put away before (AppLock.keepsWork). */
     private fun lockedAway() {
         val open = textEdit?.target ?: imageEdit?.target
         // An offer to restore that wasn't answered is made again.
-        resume = open?.let { Resume(it.id, it.node.workspaceId, imageEdit != null, textEdit?.let { edit -> edit.offer == null && edit.changed() } == true) } ?: resume
+        resume = open?.let { Resume(ownerOf(vault), it.id, it.node.workspaceId, imageEdit != null, textEdit?.let { edit -> edit.offer == null && edit.changed() } == true) } ?: resume
         val user = state.value.user
         letGoOfSession(locked = true)
         _state.value = DriveState(gate = Gate.LOCKED, origin = state.value.origin, user = user, linkWaiting = pendingLink != null)
@@ -1871,11 +1873,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         openAfterLock()
     }
 
+    private fun ownerOf(vault: Vault?): String? = vault?.api?.session?.let { "${it.userId.lowercase()} ${it.origin}" }
+
     private fun resumeEditing() {
         val at = resume ?: return
         viewModelScope.launch {
             // A family's file is there once its folders are listed.
-            val file = find(at.id, at.workspace) ?: (seek(at.id, System.nanoTime()) {} as? Sought.Here)?.item?.takeIf { at.workspace == null || it.node.workspaceId.equals(at.workspace, ignoreCase = true) }
+            val file = find(at.id, at.workspace) ?: (seek(at.id, System.nanoTime()) {} as? Sought.Here)?.item?.takeIf { at.workspace == null || it.node.workspaceId.equals(at.workspace, ignoreCase = true) } ?: find(at.id, at.workspace)
             // Locked again meanwhile: the next unlock's.
             if (resume !== at || vault == null) return@launch
             resume = null
@@ -1909,7 +1913,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         endFamilyCleanups()
         letGoCopies(vault)
         // The lock closed it already, as one that opens again: closed as ended, an edit another app is still saving would be dropped.
-        if (!locked) vault?.close()
+        if (!locked) { vault?.close(); resume = null }
         vault = null
         families.reset()
         addLinks.reset()

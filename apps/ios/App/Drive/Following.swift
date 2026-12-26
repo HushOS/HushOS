@@ -103,11 +103,12 @@ extension DriveStore {
      * nowhere: a family's folders are read only after the drive's, and with no connection nothing new is. It is nowhere once
      * the server gave the drive's changes, the families, each one's folders and what is in them, all asked for after `since`,
      * and it still isn't there, with no folder of somebody else's it could be in. `folder`: where the link says it is.
+     * `drive`: the only one it is looked for in, where that is known.
      * `looking`: told once that takes asking.
      */
-    func seek(_ id: String, in folder: Opened? = nil, since: ContinuousClock.Instant, looking: () -> Void = {}) async -> Sought {
+    func seek(_ id: String, in folder: Opened? = nil, of drive: String? = nil, since: ContinuousClock.Instant, looking: () -> Void = {}) async -> Sought {
         guard let session = beginSession() else { return .unknown(nil) }
-        if let found = await held(id, asking: false) { return found }
+        if let found = await held(id, of: drive, asking: false) { return found }
         guard current(session) else { return .unknown(nil) }
         looking()
         // What is in a folder somebody shares, only the folder's own listing says.
@@ -118,23 +119,23 @@ extension DriveStore {
                 guard let found = try await inSession(session, { try await $0.listChildren(of: at.nodeId, in: at.workspaceId).children.contains { $0.id == id } }) else { return .unknown(nil) }
                 named = found
             } catch { return .unknown(current(session) ? ErrorWords.say(error) : nil) }
-            if current(session), let found = await held(id, asking: false) { return found }
+            if current(session), let found = await held(id, of: drive, asking: false) { return found }
             // There, and not opening.
             if named || !current(session) { return .unknown(nil) }
         }
         let answered = await sync(session: session)
-        if current(session), let found = await held(id) { return found }
+        if current(session), let found = await held(id, of: drive) { return found }
         guard current(session) else { return .unknown(nil) }
         if !answered { return .unknown(offline ? FamilyWords.noAnswer : nil) }
         let unread = await familiesUnread(for: id, since: since, session: session)
-        if current(session), let found = await held(id) { return found }
+        if current(session), let found = await held(id, of: drive) { return found }
         guard current(session) else { return .unknown(nil) }
         if let unread { return .unknown(unread) }
         // It is here, under a folder that isn't, or doesn't open.
-        if await row(id) != nil { return .unknown(nil) }
+        if await row(id, in: drive) != nil { return .unknown(nil) }
         if await vault.holdsClosed(id) { return .unknown(nil) }
         await refreshMounts()
-        if current(session), let found = await held(id) { return found }
+        if current(session), let found = await held(id, of: drive) { return found }
         guard current(session) else { return .unknown(nil) }
         // No list asked for since the tap came: which shares there are can't be told.
         guard let asked = mountsAsked, asked >= since else { return .unknown(mountsError) }
@@ -145,8 +146,8 @@ extension DriveStore {
      * An item from what this phone holds, with the folders above it: nil when it, or a folder it must be in, isn't here.
      * `asking`: a row it doesn't hold may be looked for in its folder's listing, which asks the server.
      */
-    private func held(_ id: String, asking: Bool = true) async -> Sought? {
-        guard let item = await row(id, asking: asking), await !vault.unplaced(item.ref) else { return nil }
+    private func held(_ id: String, of drive: String?, asking: Bool = true) async -> Sought? {
+        guard let item = await row(id, in: drive, asking: asking), await !vault.unplaced(item.ref) else { return nil }
         // Taken away or in the Trash, itself or with a folder above it: a folder that isn't here any more ends no share's path.
         switch await vault.standing(of: item.ref) {
         case .held, .removed: return .trashed

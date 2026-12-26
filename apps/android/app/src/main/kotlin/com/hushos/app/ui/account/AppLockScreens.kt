@@ -49,8 +49,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.withResumed
 import com.hushos.app.R
 import com.hushos.app.data.account.AppLock
 import com.hushos.app.data.account.LockAfter
@@ -85,8 +85,8 @@ internal object LockPrompt {
 }
 
 /*
- * HushOS locked: nothing of the account behind it, and two ways on. It has the phone ask by itself once, as it appears, and
- * after that when the person asks.
+ * HushOS locked: nothing of the account behind it, and two ways on. It has the phone ask by itself once, as it appears and each
+ * time the person comes back to it, and after that when they ask.
  */
 @Composable
 internal fun LockScreen(model: DriveViewModel) {
@@ -103,10 +103,14 @@ internal fun LockScreen(model: DriveViewModel) {
         asking = true
         try { gone = model.unlock() == LockKeyRead.Gone } finally { asking = false }
     }
-    LaunchedEffect(Unit) {
-        // Not while the app is away: it locked there, and the prompt belongs to whoever opens it.
-        lifecycle.withResumed {}
-        if (!gone) unlock()
+    // Only once the app is in front: it locked while away, and the prompt belongs to whoever opens it. The prompt itself only pauses it.
+    var due by remember { mutableStateOf(true) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { due = true }
+    val at by lifecycle.currentStateFlow.collectAsState()
+    LaunchedEffect(at) {
+        if (at != Lifecycle.State.RESUMED || !due) return@LaunchedEffect
+        due = false
+        if (!gone) scope.launch { unlock() }
     }
     if (discarding) AlertDialog(
         onDismissRequest = { discarding = false },

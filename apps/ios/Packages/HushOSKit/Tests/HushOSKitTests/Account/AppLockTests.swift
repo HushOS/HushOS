@@ -64,6 +64,16 @@ import Testing
         return (phone, lock, key)
     }
 
+    /* Fails if an ordinary unlock forgets which of the waiting files were only opened: they would be told of as uploads that wait. */
+    @Test func whatFilesOnlyOpenedIsForgottenWithTheLockAlone() async throws {
+        let (_, lock, key) = try await on()
+        let opened = FilesOpened(file: FileManager.default.temporaryDirectory.appendingPathComponent("opened-\(UUID().uuidString).json"))
+        opened.note("a", changed: false)
+        #expect(!opened.clear(after: lock) && opened.read() == ["a"])
+        #expect(await lock.turnOff(id: Self.one, key: key))
+        #expect(opened.clear(after: lock) && opened.read().isEmpty)
+    }
+
     /* Fails if a full keychain leaves a lock nobody can open, or one taken for off that is on. */
     @Test func aRefusedWriteChangesNothing() async throws {
         let phone = try Phone(accountKey: try randomBytes(length: 32)), key = try randomBytes(length: 32)

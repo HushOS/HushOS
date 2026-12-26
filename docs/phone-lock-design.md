@@ -438,7 +438,7 @@ The last two show only while the switch is on. HushOS in Files shows only once t
 - Turning it on asks for the password, then the second step if two-step is on, or three words of the recovery phrase if they were never checked, then the phone's check.
 - One dialog first, on an iPhone where HushOS is in Files: "**Turn on App lock?**", and what will really happen: while HushOS stays listed, "HushOS files won't open in the Files app."; once it can leave, "HushOS leaves the Files app, and files you opened there are removed from it." Buttons Turn on and Cancel. The first doesn't speak of the copies Files had: HushOS takes them away (E4), and once the lock is off Files fetches them again, so nothing is lost by it.
 - Choosing Ask first on the iPhone is the one choice that can't be understood without a line. Under the row, only when chosen: "The Files app keeps a copy of what you open there."
-- The lock screen: the mark, **Unlock**, and "Use your password". It asks by itself once when it appears.
+- The lock screen: the mark, **Unlock**, and "Use your password". It asks by itself once when it appears, and once each time the person comes back to it.
 - The system's prompt: "Unlock HushOS", "Show your recovery phrase".
 - A phone with no passcode: the switch is off and says "Set a passcode on this iPhone first" (Android: "Set a screen lock on this phone first").
 

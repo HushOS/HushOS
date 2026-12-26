@@ -167,6 +167,24 @@ class SharedTextEditTest {
             eventually("the editor is open again") { model.textEdit.let { it != null && it !== editor && it.phase == TextEdit.Phase.Editing } }
             val again = model.textEdit!!
             assertEquals("mine, and more", again.offer?.draft?.text ?: again.buffer.toString())
-        } finally { AppLock.forget() }
+
+            // Fails if an editor of an account that was wiped off the phone comes back for whoever signs in next.
+            AppLock.lock(app)
+            eventually("locked again") { model.state.value.gate == Gate.LOCKED }
+            server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("auth", "session")) 200 to JSONObject("""{"user":null,"device":null,"removed":true}""") else null }
+            model.resumed()
+            eventually("removed") { model.state.value.gate == Gate.SIGNED_OUT && model.state.value.removed }
+            server.extraRoutes = null
+            FamilyFixture.signIn(server, "shared-text-edit-test")
+            model.clearSignedOut()
+            model.resumed()
+            eventually("signed in again") { model.state.value.gate == Gate.SIGNED_IN }
+            model.loadRoot()
+            model.refresh(server.root)
+            eventually("the file is listed again") { model.state.value.folders[server.root]?.any { it.id == file } == true }
+            repeat(20) { main(); Thread.sleep(20) }
+            assertTrue(model.textEdit == null)
+            assertEquals(null, model.state.value.notice)
+        } finally { AppLock.forget(); server.extraRoutes = null }
     }
 }

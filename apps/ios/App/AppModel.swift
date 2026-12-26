@@ -377,9 +377,9 @@ final class AppModel {
         // A new account (or a recovery) whose words this phone made and nobody checked yet: they come before the drive.
         wordsWaiting = WordsWaiting.isWaiting(for: user.id)
         state = .signedIn
+        if instead || resume?.owner != owner { resume = nil }
         if instead {
             byPassword = false
-            resume = nil
             // One that came while it was locked (`start` isn't on this way).
             if let url = deferredSignup { deferredSignup = nil; open(url) }
             NoticeCenter.shared.show("App lock is off now. Turn it on again in Settings.")
@@ -508,7 +508,7 @@ final class AppModel {
     /* Locked: what was open goes as at the end of a session, and nothing on the phone is touched. */
     private func lockedAway() {
         guard state == .signedIn else { return }
-        resume = Resume(tab: tab, editor: driveStore?.keptAtLock)
+        resume = Resume(owner: owner, tab: tab, editor: driveStore?.keptAtLock)
         driveStore?.lockedAway = true
         sessionClosed(locked: true)
         vault = nil
@@ -519,8 +519,8 @@ final class AppModel {
         }
     }
 
-    /* Where the person was as the app locked: their tab, and an editor that was open. */
-    struct Resume { let tab: MainTab, editor: DriveStore.KeptEditor? }
+    /* Where the person was as the app locked, for the same account alone: their tab, and an editor that was open. */
+    struct Resume { let owner: AccountOwner?, tab: MainTab, editor: DriveStore.KeptEditor? }
     @ObservationIgnored var resume: Resume?
     @ObservationIgnored var tab = MainTab.home
 
@@ -715,6 +715,7 @@ final class AppModel {
         let owing = AccountStore.shared.owe(owed)
         if let leaving = SharedKeychain.session, OwedWipe(leaving) == owed, SessionVerdicts.of(leaving) != .removed { SessionVerdicts.record(.ended, leaving) }
         sessionClosed()
+        resume = nil
         FamilySync.forget()
         let wipe = Task { await wipeNow(owed, owing: owing, showed: showed) }
         wiping = Task { _ = await wipe.value }

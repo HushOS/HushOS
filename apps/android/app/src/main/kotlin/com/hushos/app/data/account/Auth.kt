@@ -790,6 +790,8 @@ object Auth {
         } == true
         fun memory() = deviceRemember(user.id, accountKey, envelope.keyVersion, envelope.credentialVersion, UUID.randomUUID().toString())
         val person = by === SignInBy.Person
+        // Of the lock this may be made in the place of, before there is a new drive to take for its.
+        AppLock.letGo()
         val session = runCatching { SessionGuard.storing {
             by.require(context)
             // The last account's sign-out first, if something of it was left: until then nobody is signed in here (Shared.session).

@@ -99,7 +99,12 @@ public struct FilesOpened: Sendable {
         }
     }
 
-    func clear() { try? FileManager.default.removeItem(at: file) }
+    /* Once the lock is off, and not before: what is told of the files that wait goes by it. */
+    func clear(after lock: AppLock) -> Bool {
+        guard !lock.isOn else { return false }
+        try? FileManager.default.removeItem(at: file)
+        return true
+    }
 }
 
 /*
@@ -440,7 +445,8 @@ public enum FilesDomain {
 
     /* The app lock was turned off: what Files held on to goes on. */
     public static func lockOff() async {
-        FilesOpened.shared.clear()
+        // Asked at every sign-in and unlock too.
+        guard FilesOpened.shared.clear(after: .shared) else { return }
         await resume(after: [.serverUnreachable, .cannotSynchronize])
     }
 

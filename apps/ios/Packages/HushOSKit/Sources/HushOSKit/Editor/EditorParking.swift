@@ -89,6 +89,8 @@ import Foundation
     }
 
     public var isEmpty: Bool { current == nil }
+    /* Work whose editor isn't on screen: nobody else answers for it. */
+    public var isAway: Bool { current != nil && !presented }
 }
 
 /*

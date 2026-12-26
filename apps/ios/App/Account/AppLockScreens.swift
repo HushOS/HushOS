@@ -274,12 +274,15 @@ struct AppLockView: View {
             return NoticeCenter.shared.show("Files kept on this phone couldn’t be checked. Restart HushOS and try again.")
         }
         guard left.isEmpty else { return readable = left }
-        // Files could no longer send them.
-        guard let waiting = await FilesDomain.waiting(sure: true) else { return NoticeCenter.shared.show("The Files app couldn’t be checked. Try again.") }
-        if waiting > 0 {
-            return NoticeCenter.shared.show(waiting == 1 ? "1 file in Files hasn’t uploaded yet. Try again once it has." : "\(waiting) files in Files haven’t uploaded yet. Try again once they have.")
-        }
+        if let words = await Self.filesWait() { return NoticeCenter.shared.show(words) }
         await prove(asked: false)
+    }
+
+    /* Why the lock can't come on yet: Files could no longer send what it has. Nil: nothing waits. */
+    fileprivate static func filesWait() async -> String? {
+        guard let waiting = await FilesDomain.waiting(sure: true) else { return "The Files app couldn’t be checked. Try again." }
+        guard waiting > 0 else { return nil }
+        return waiting == 1 ? "1 file in Files hasn’t uploaded yet. Try again once it has." : "\(waiting) files in Files haven’t uploaded yet. Try again once they have."
     }
 
     /* With no second step, three of the recovery words first, if nobody ever checked them (`asked`: they just were, or it was closed). */
@@ -365,6 +368,8 @@ private struct TurnOnLockSheet: View {
             guard let id = LockKeychain.make() else { return error = Self.notOn }
             switch await LockKeychain.read(id, reason: "Turn on App lock") {
             case .key(let key):
+                // Minutes may have gone since it was first asked.
+                if let words = await AppLockView.filesWait() { return error = words }
                 guard await AppLock.shared.turnOn(for: owner, id: id, key: key) else { return error = Self.notOn }
                 password = ""
                 done()

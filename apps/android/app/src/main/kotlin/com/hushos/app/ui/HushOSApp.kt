@@ -159,7 +159,8 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
     val screens = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     if (shut && !model.byPassword) { com.hushos.app.ui.account.LockScreen(model); return }
     if (model.byPassword) {
-        BackHandler(model.recovery == null && model.signup == null, model::backToLock)
+        // A second step on its way would sign in all the same, and turn the lock off.
+        BackHandler(model.recovery == null && model.signup == null) { if (!model.stepBusy) model.backToLock() }
         // The drive is still held for an editor: not a glimpse of it behind sign-in.
         if (state.gate == Gate.SIGNED_IN || state.gate == Gate.CHECKING) { Noticed(model, state) { FormColumn { SignInScreen(model, state) } }; return }
     }

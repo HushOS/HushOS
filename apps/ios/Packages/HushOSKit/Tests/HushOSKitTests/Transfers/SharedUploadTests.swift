@@ -8,7 +8,7 @@ import Testing
  */
 struct SharedUploadTests {
     private let files = FileManager.default
-    private let anna = AccountOwner(userId: "anna", origin: "https://hushos.test"), ben = AccountOwner(userId: "ben", origin: "https://hushos.test")
+    private let anna = AccountOwner(userId: "anna-\(UUID().uuidString)", origin: "https://hushos.test"), ben = AccountOwner(userId: "ben", origin: "https://hushos.test")
     private let base = FileManager.default.temporaryDirectory.appendingPathComponent("shared-\(UUID().uuidString)", isDirectory: true)
     private var group: URL { base.appendingPathComponent("group", isDirectory: true) }
     private var root: URL { group.appendingPathComponent("transfers", isDirectory: true) }
@@ -27,6 +27,40 @@ struct SharedUploadTests {
         let halves = PhotoHalf.both()
         return SharedUpload(owner: owner, folderId: "f", workspaceId: "w", file: .init(name: "Scan.pdf", mime: "application/pdf", replaced: .init(id: "old", versionId: "v1"), half: live ? halves.picture : nil),
                             video: live ? .init(name: "Scan.mov", mime: "video/quicktime", replaced: nil, half: halves.video) : nil, videoLeft: false, addedAt: at)
+    }
+
+    /*
+     * Uploads into somebody's folder stop with the drive. Fails if a lock takes a file that only waits for the unlock, if one nothing
+     * would find again stays on the phone without a word, or if the end of the session leaves either.
+     */
+    @Test func aLockLeavesWhatIsFoundAgain() throws {
+        let noted = note(anna, live: true).keep(try picked("picture"), video: try picked("video"), in: root), asked = try picked("not answered yet")
+        let copies = [noted.file, try #require(noted.video)]
+        #expect(!SharedUpload.stopped(copies, locked: true), "nothing to tell of")
+        #expect(SharedUpload.stopped(copies + [asked], locked: true))
+        #expect(!files.fileExists(atPath: asked.path))
+        #expect(SharedUpload.kept(of: anna, in: root).map { [$0.file, $0.video].map { $0?.lastPathComponent } } == [copies.map(\.lastPathComponent)])
+        #expect(SharedUpload.stopped(copies, locked: false))
+        #expect(SharedUpload.kept(of: anna, in: root).isEmpty && !files.fileExists(atPath: noted.file.path))
+    }
+
+    /*
+     * The app locks, and the disk refuses to keep a scan. Fails if it goes, or isn't found at the unlock, for whom it was made and nobody
+     * else; or if one that was sent since comes back.
+     */
+    @Test func whatTheDiskRefusesIsFoundAtTheUnlock() throws {
+        try files.createDirectory(at: group, withIntermediateDirectories: true)
+        try Data().write(to: root)
+        let me = AccountOwner(userId: UUID().uuidString, origin: "https://hushos.test"), other = AccountOwner(userId: UUID().uuidString, origin: "https://hushos.test")
+        let scan = try picked("the only copy"), made = note(me)
+        #expect(made.keep(scan, video: nil, in: root).file == scan)
+        #expect(!SharedUpload.stopped([scan], locked: true))
+        #expect(SharedUpload.kept(of: other, in: root).isEmpty)
+        let found = SharedUpload.kept(of: me, in: root)
+        #expect(found.map(\.note) == [made] && found.map(\.file) == [scan])
+        #expect(try String(contentsOf: scan, encoding: .utf8) == "the only copy")
+        SharedUpload.drop(scan)
+        #expect(SharedUpload.kept(of: me, in: root).isEmpty)
     }
 
     @Test func theFileOutlastsAStopAndEverySweepOfAStart() throws {

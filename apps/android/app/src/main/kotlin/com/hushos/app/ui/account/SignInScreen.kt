@@ -172,8 +172,9 @@ fun SignInScreen(model: DriveViewModel, state: DriveState) {
         }
         // Sign-up runs here in the app, against the server above (SignupScreen); nothing on the way names plans or prices.
         // From a file picker it and recovery run in the app's own screens, where their emailed links open and the new words are shown.
+        // Not in the lock screen's place: somebody is signed in, and its emailed link would be refused.
         val signUpInApp = LocalSignUpInApp.current
-        SecondButton(onClick = signUpInApp ?: model::startSignup, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        if (!model.byPassword) SecondButton(onClick = signUpInApp ?: model::startSignup, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text(if (signUpInApp == null) "Create an account" else "Create an account in the HushOS app")
         }
         val recoverInApp = LocalRecoverInApp.current
