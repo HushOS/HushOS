@@ -916,6 +916,8 @@ See `docs/identity-pq-design.md`.
 - `DriveStore.trust` is a `TrustState`: pending (no marks), loaded, or failed. Failed marks every record "Couldn't check" with Try again, never no mark.
 - `VerdictCache` keys verdicts on everything they depend on, both envelopes included.
 - Earlier versions carry their own marks in the versions list and the viewer.
+    - Under a key that ended, a version counts only where that key's list names it (`Vault.shownVersions` says so in `confirmed`; a family's in its verdict, by the ledger's `versionRead`). Otherwise it says "Couldn't check", whoever signed it.
+    - One that doesn't open is looked for once more, with the file (`Vault.renewed`), before it is read or sent, and what is then said of it is said of the version read.
 
 ### Scoped ids
 

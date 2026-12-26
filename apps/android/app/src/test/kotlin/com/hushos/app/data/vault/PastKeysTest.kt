@@ -463,7 +463,7 @@ class PastKeysTest {
         fun count(closer: String?, trust: Trust = fresh.trust()) = shown.versions.map { fresh.confirms(it.copy(closer = closer), shown.item, trust) }
         assertEquals(listOf(true, true), count(shown.versions[1].closer))
         assertEquals(listOf(true, false), count(null))
-        val others = Trust.of(server.grace.id, server.grace.keys.signingPublicKey, emptyList(), emptyList())
+        val others = Trust.of(server.grace.id, base64urlDecode(server.grace.keys.signingPublicKey), emptyList(), emptyList())
         assertEquals(listOf(true, false), count(shown.versions[1].closer, others))
     }
 
