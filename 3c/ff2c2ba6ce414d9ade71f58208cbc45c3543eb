@@ -1,0 +1,39 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/AppLock.kt
+  s_18ba47bfbfd4b3::t_253732f67212ae 53-54,120,123,129-130,138,221-223
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Shared.kt
+  s_18ba47bfbfd4b3::t_0bd29687fb1c31 131
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySessions.kt
+  s_18ba47bfbfd4b3::t_bfa9876ecf6c09 15,23,25,117,122-123,125-127
+apps/android/app/src/main/kotlin/com/hushos/app/files/HushOSDocumentsProvider.kt
+  s_18ba47bfbfd4b3::t_77ba6f418c39a3 535,539,645,650
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_18ba47bfbfd4b3::t_6ed9d876400e71 721-722,731-732,812-813
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/AppLockTest.kt
+  s_18ba47bfbfd4b3::t_8a020806a0b03b 322,338-358,380-383
+apps/android/app/src/test/kotlin/com/hushos/app/files/ProviderFamiliesTest.kt
+  s_18ba47bfbfd4b3::t_103657e1541a54 188,190,200-208
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_18ba47bfbfd4b3::t_7feadde74ede74 570
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AppLock.swift
+  s_18ba47bfbfd4b3::t_1373bd3cd846b0 58-59,121-123,132-133,139-140,279-280
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/Resumable.swift
+  s_18ba47bfbfd4b3::t_ff715e4612e08e 47-51
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/AppLockTests.swift
+  s_18ba47bfbfd4b3::t_6e35d440ba3438 145,147,185-200,224-227
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3cff2c2ba6ce414d9ade71f58208cbc45c3543eb",
+  "prompts": {},
+  "sessions": {
+    "s_18ba47bfbfd4b3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afb6-9549-7e02-9afe-47e8690600ce",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
