@@ -236,6 +236,7 @@ class DeviceFirstTest {
         val listings = server.requests.count { it.startsWith("GET ") && it.endsWith("/children") }
         assertTrue("$listings listings of two folders", listings <= 2)
         assertTrue("$writes writes for two folders", writes <= 3)
+        vault.familyState.forgetPlaces()
         val next = vault()
         assertEquals(files.associateWith { folder }, files.associateWith { next.parents[it] })
     }
@@ -258,10 +259,26 @@ class DeviceFirstTest {
             writing = false
             writer.join()
         }
+        vault.familyState.forgetPlaces()
         assertEquals(5_000, vault().parents.size)
         // Cut short by a full disk or a phone that went off, as one an earlier version wrote in place can be.
         index.writeText(index.readText().dropLast(1_000))
+        vault.familyState.forgetPlaces()
         assertEquals(0, vault().parents.size)
+    }
+
+    /*
+     * Two vaults of the session, as the app's and the Files app's for families, each learn where something is. Fails if the later
+     * write leaves out what the other one learned: after a restart without a network that file couldn't be opened by its id.
+     */
+    @Test
+    fun whatOneVaultLearnsStaysWhenAnotherWritesTheIndex() {
+        val one = vault()
+        val other = vault()
+        one.rememberParent("file", "folder")
+        other.rememberParent("another", "folder")
+        one.familyState.forgetPlaces()
+        assertEquals(setOf("file", "another"), vault().parents.keys.toSet())
     }
 
     /*

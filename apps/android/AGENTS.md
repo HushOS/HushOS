@@ -676,6 +676,12 @@ Editing milestone 3 (docs/editing-design.md section 2, the builders' contract; t
 
 ## The Files app (DocumentsProvider)
 
+### Which drive Files reads
+
+- While the app has a vault, the provider reads that one (`LiveVaults.of`) and holds none: a phone's heap may not hold a large drive twice. Its own (`vault`) lasts only while the app has none. Never keep a vault past the request: an open file keeps its save's target and the account's generation instead.
+- The app's vault holds shares too. An id from another app goes through `nodeId`/`folderId`, which refuse what isn't in the account's own drive.
+- Family folders have a light vault of their own (`families`), whichever drive is read.
+
 ### Telling Files about changes
 
 - Files keeps a folder's listing until that folder's children URI is notified.
