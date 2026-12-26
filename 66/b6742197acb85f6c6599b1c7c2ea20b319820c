@@ -1,0 +1,33 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/AppLock.kt
+  s_4677cab5ae2f49::t_06955e2e04f1f7 255-256,261-263
+apps/android/app/src/main/kotlin/com/hushos/app/data/account/Auth.kt
+  s_4677cab5ae2f49::t_9941bd0c373a74 811-819,829-834
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/Shared.kt
+  s_4677cab5ae2f49::t_e729c7ba4e91bb 31,163-175,177-179
+apps/android/app/src/test/kotlin/com/hushos/app/data/account/AppLockTest.kt
+  s_4677cab5ae2f49::t_aa7bbe95e9f76f 168-183,217-220,226-228,292,295,300-301
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_320586495a577f 598
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Account/AppLock.swift
+  s_4677cab5ae2f49::t_b75f4995df3751 180-181,183,189-193,195,197-202,267-269
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/LockedTransfers.swift
+  s_4677cab5ae2f49::t_885b620ba8ca61 19-21
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/AppLockTests.swift
+  s_4677cab5ae2f49::t_76d2960ffdc978 25,47,140-154,271-289,420-428
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "66b6742197acb85f6c6599b1c7c2ea20b319820c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
