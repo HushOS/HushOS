@@ -1,0 +1,41 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRemoval.kt
+  s_4677cab5ae2f49::t_e769da1f117681 979,986
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilyRemovalTest.kt
+  s_4677cab5ae2f49::t_ac09513bdb7c65 799,802-807,818,832-849,858
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyDue.swift
+  s_4677cab5ae2f49::t_e6f4a1076cb3ce 719
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyDueTests.swift
+  s_4677cab5ae2f49::t_a3dbc6ce937d06 558-560,565-569,586-587,605-628,637-638
+apps/web/src/components/families/family-notices.test.tsx
+  s_4677cab5ae2f49::t_368ef8c1feab0e 14
+apps/web/src/lib/families/upgrade.db.test.ts
+  s_4677cab5ae2f49::t_c8f155a43437b0 225-246,267-290
+apps/web/src/lib/groups/outbox.test.ts
+  s_4677cab5ae2f49::t_35b9c6158e8ec9 309-336
+apps/web/src/lib/groups/outbox.ts
+  s_4677cab5ae2f49::t_1ae7304681bfbf 460-465,529-530,1280-1281,1287,1306,1312
+packages/crypto/fuzz/verdicts.ts
+  s_4677cab5ae2f49::t_f300b0d65f4c93 73,1087-1088,1115-1118
+packages/crypto/src/groups/entry-upgrade.ts
+  s_4677cab5ae2f49::t_d0f27e9da8226e 1,18-21,24,40,76
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyManage.swift
+  s_4677cab5ae2f49::t_1f219b3372b314 1066-1069
+apps/web/src/lib/groups/removal.ts
+  s_4677cab5ae2f49::t_9c0d87b1ce7d2b 170-173
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "215b4d1cdd60848acc1670572bc2101c0fc59835",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
