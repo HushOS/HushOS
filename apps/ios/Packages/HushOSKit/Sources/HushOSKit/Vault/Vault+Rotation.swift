@@ -586,7 +586,11 @@ extension Vault {
         let own: IdentityKeys
         do { own = try await servedIdentityKeys() } catch { throw AccountPartUnopened.words(error) == nil ? error : RotationError.unopened }
         let trusted: TrustedSigners
-        do { trusted = try await signers() } catch { throw AccountPartUnopened.words(error) == nil ? RotationError.untrusted : .unopened }
+        do { trusted = try await signers() } catch {
+            // Locked or signed out meanwhile: no word about whom to trust.
+            if error is SessionOver { throw error }
+            throw AccountPartUnopened.words(error) == nil ? RotationError.untrusted : .unopened
+        }
         // Whether a change of this item runs already: one started before a stop may have given its key to the person stopped.
         // Without an answer it may, so the change started below answers for no stop but by its top sealed here.
         let standing = Set(owed(root).map(\.token))

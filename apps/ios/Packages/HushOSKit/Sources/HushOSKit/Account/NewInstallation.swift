@@ -52,7 +52,7 @@ public enum NewInstallation {
     /* The wipe owed to what the deleted installation left: its session, or its keys alone; nil for neither. Failed when any of them can't be read. */
     private static func leftInKeychain() -> SharedKeychain.Lookup<OwedWipe> {
         guard case .read(let session) = SharedKeychain.sessionLookup,
-              case .read(let device) = SharedKeychain.lookup(SharedKeychain.deviceAccount, as: SharedKeychain.Device.self),
+              case .read(let device) = SharedKeychain.lookup(SharedKeychain.deviceAccount, as: SharedKeychain.DeviceItem.self),
               case .read(let identity) = SharedKeychain.lookup(SharedKeychain.deviceIdentityAccount, as: SharedKeychain.DeviceIdentity.self)
         else { return .failed }
         return .read(owed(session: session, keys: device != nil || identity != nil))

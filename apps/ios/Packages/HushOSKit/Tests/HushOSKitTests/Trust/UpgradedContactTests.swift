@@ -644,6 +644,23 @@ extension OnFakeDrive {
             #expect(sent.nodes.isEmpty)
         }
 
+        /*
+         * The app is locked as a key change begins, while it asks for this account's keys or for those from before: it ends as
+         * that and is owed, and nothing was sent. Fails if it is said as not knowing whom to trust, or goes on.
+         */
+        @Test(arguments: ["identity", "identity/history"])
+        func aKeyChangeTheAppIsLockedUnderEndsAsThat(asked: String) async throws {
+            defer { done() }
+            let phone = try await knownPhone()
+            server.people["maya@example.com"] = (fixture.userId, "Maya Lind", try fixture.envelope("second"))
+            let (item, sent) = try await trust.sharedFile(phone, server, with: fixture.userId)
+            try await upgradeMine()
+            let vault = phone.vault
+            server.meanwhile = { if $0 == "/api/auth/\(asked)" { vault.close(locked: true) } }
+            await #expect { try await vault.rotate(item) } throws: { ($0 as? SessionOver)?.locked == true && OwedRetry.passes($0) }
+            #expect(sent.nodes.isEmpty)
+        }
+
         /* The same, and this phone has read its new keys for something else while the change's work was on its way. Fails if the change goes on with those it began with. */
         @Test func aKeyChangeThatMeetsNewKeysOfThisAccountBeginsAgainWithThem() async throws {
             defer { done() }
@@ -709,6 +726,10 @@ extension OnFakeDrive {
             // Signed out meanwhile: said as that, not as shares that don't open.
             server.identityAnswer = (401, ["message": "Sign in again."])
             await #expect { try await opens(vault, sharedBy: "third", now: now, upgrade: nil, bytes: 6363, more: true) } throws: { endsSession($0) }
+            // The app locked at that question: said as that too.
+            server.identityAnswer = nil
+            server.meanwhile = { if $0 == "/api/auth/identity" { vault.close(locked: true) } }
+            await #expect { try await opens(vault, sharedBy: "second", now: now, upgrade: nil, bytes: 6363, more: true) } throws: { ($0 as? SessionOver)?.locked == true }
         }
 
         /* The keys from before can't be had for now: asked for once a listing, however many shares are shut. Fails if each asks again. */

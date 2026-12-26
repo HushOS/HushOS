@@ -367,6 +367,8 @@ extension Auth {
     public static func changePassword(as asked: SharedKeychain.Session, current: String, new: String, twoStep: StepAnswer? = nil) async throws {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
+        AppLock.shared.beginChange()
+        defer { AppLock.shared.endChange() }
         let registration = try opaqueStartRegistration(password: new)
         let opened = try await TypedPassword.open(current, in: asked) { _, request in
             let challenge = try await call("/api/auth/security/start", method: "POST", body: [
@@ -405,7 +407,7 @@ extension Auth {
         // The device memory names the credential version; remember the account key under the new one.
         let memory = try deviceRemember(userId: userId, accountKey: accountKey, keyVersion: sealed.keyVersion, credentialVersion: sealed.credentialVersion, deviceKeyId: UUID().uuidString.lowercased())
         // Not if the person signed out while the server was answering: no key of the account comes back then.
-        try await AccountWipe.ifHere(asked) { try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory)) }
+        try await AccountWipe.ifHere(asked) { try AppLock.shared.write(memory) }
     }
 
     /* Proves the password once more, then the server removes the account; what is on this phone is the caller's to wipe (`AppModel.deleted`). */
@@ -575,6 +577,8 @@ extension Auth {
     public static func rotateKeysKit(as asked: SharedKeychain.Session, email: String, password: String, twoStep: StepAnswer? = nil) async throws -> RotatedKeys {
         try await PasswordTurn.take()
         defer { PasswordTurn.shared.leaveSoon() }
+        AppLock.shared.beginChange()
+        defer { AppLock.shared.endChange() }
         // The password goes on under the new key as it opened the old one, so each try registers the one it proves.
         let opened = try await TypedPassword.open(password, in: asked) { password, request in
             let registration = try opaqueStartRegistration(password: password)
@@ -642,7 +646,7 @@ extension Auth {
         return try await rotated(owner: owner, email: email, phrase: phrase, recovery: kit, recoveryVersion: recovery.envelope.recoveryVersion, password: password, memory: memory,
                                  settled: Reset.settle(sent: sent, proved: proved)) { memory in
             // Never over what the phone remembers of an account signed in since, or after this one's wipe.
-            try await AccountWipe.ifHere(asked) { try SharedKeychain.write(SharedKeychain.deviceAccount, SharedKeychain.Device(memory: memory)) }
+            try await AccountWipe.ifHere(asked) { try AppLock.shared.write(memory) }
         }
     }
 

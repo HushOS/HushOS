@@ -723,6 +723,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
+    private fun stayShut() { if (state.value.gate == Gate.CHECKING) _state.update { it.copy(gate = Gate.SIGNED_OUT) } }
+
     private fun checkSession() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { runCatching { Auth.finishSignOut(context) }; Shared.origin(context) }?.let { origin -> _state.update { it.copy(origin = origin) } }
@@ -731,7 +733,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             // rule 1); the server's answer follows, and ends it as before if it ended. Only with no session stored does
             // the screen wait for the check.
             val stored = withContext(Dispatchers.IO) { Shared.session(context).also { StartHooks.afterSessionRead?.invoke() } }
-            val opened = stored != null && state.value.gate == Gate.CHECKING
+            // Locked, the password is what opens it, until there is a screen that asks the phone. Whether this phone was removed
+            // from the account is asked all the same: then what it kept goes, locked or not.
+            val locked = stored != null && com.hushos.app.data.account.AppLock.isLocked(context)
+            if (locked) stayShut()
+            val opened = !locked && stored != null && state.value.gate == Gate.CHECKING
             if (opened) {
                 // Read again here, on the main thread every view model's verdict runs on: another one (a file picker's) may
                 // have ended or replaced it since the read above. Then this check starts over from what is stored now.
@@ -749,6 +755,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 sessionVerdict(stored!!, check.getOrNull(), seen)
                 return@launch
             }
+            if (locked && check.getOrNull() !is com.hushos.app.data.account.SessionCheck.Removed) return@launch
             when {
                 check.getOrNull() is com.hushos.app.data.account.SessionCheck.Removed -> {
                     // Removed from the account on another device: what this phone kept for it goes,
@@ -810,6 +817,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             _state.update { it.copy(gate = Gate.SIGNED_OUT) }
             return false
         }
+        // Locked since it was asked about: nothing opens.
+        if (com.hushos.app.data.account.AppLock.isLocked(context)) { stayShut(); return false }
         // Asked first, before anything of the last session is dropped or the gate moves: never SIGNED_IN without a vault.
         val opened = if (session != null) Vault.of(context, session) ?: return false else null
         // A step left waiting (answered now, or passed over by a sign-in from another screen) is done with.
@@ -1707,7 +1716,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     private fun ended(from: Vault) {
         viewModelScope.launch(Dispatchers.Main) {
-            if (vault !== from) return@launch
+            // The app locked is no end: the session stands, and nobody is signed out.
+            if (vault !== from || from.locked) return@launch
             val asked = from.api.session
             if (Shared.session(context)?.let { Auth.stillSignedIn(it, asked) } != true) { sessionVerdict(asked); return@launch }
             // Still the one stored: the drive opens again under it at once, and the server says what it is worth.

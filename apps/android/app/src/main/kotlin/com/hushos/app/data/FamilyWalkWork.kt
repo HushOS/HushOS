@@ -11,6 +11,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.hushos.app.data.account.AppLock
 import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.pullForWrite
@@ -113,7 +114,7 @@ object FamilyWalkWork {
      */
     fun run(
         context: Context,
-        vault: Vault? = Shared.session(context)?.let { LiveVaults.of(it) ?: Vault.fromShared(context) },
+        vault: Vault? = Shared.session(context)?.takeUnless { AppLock.isLocked(context) }?.let { LiveVaults.of(it) ?: Vault.fromShared(context) },
         /* What lets the background check go: only this vault's session's work (tests watch it). */
         stop: () -> Unit = { vault?.let { cancelSession(context, it.api.session) } },
         /* Throws JobStopped once WorkManager stopped the job: checked between families, walks, batches and pages. */

@@ -611,6 +611,31 @@ class UpgradedContactTest {
         val before = asked()
         repeat(3) { assertTrue(vault.mountShares().none { it.root != null }) }
         assertEquals(before + 1, asked())
+        // The app locked at that question: the listing ends as that.
+        shares(by = "second", now = maya("second"), bytes = 6363, more = true)
+        server.beforeAnswer = { _, path -> if (path == "auth/identity") com.hushos.app.data.families.FamilySessions.lock() }
+        assertThrows(com.hushos.app.data.vault.SessionEnded::class.java) { vault.mountShares() }
+    }
+
+    /*
+     * The app is locked as a key change begins, while it asks for this account's keys or for those from before: it ends as that,
+     * and nothing was sent. Fails if it is said as not knowing whom to trust, or goes on.
+     */
+    @Test
+    fun aKeyChangeTheAppIsLockedUnderEndsAsThat() {
+        known()
+        vault.identityKeys()
+        server.upgradeMyKeys()
+        val folder = server.folder(server.root, "Trip")
+        for (asked in listOf("auth/identity", "auth/identity/history")) {
+            val open = Vault(RuntimeEnvironment.getApplication(), DriveApi(Shared.session(RuntimeEnvironment.getApplication())!!))
+            val item = open.resolve(folder)
+            server.beforeAnswer = { _, path -> if (path == asked) com.hushos.app.data.families.FamilySessions.lock() }
+            val ended = assertThrows(asked, Exception::class.java) { open.rotate(item) }
+            assertTrue("$asked: $ended", ended is com.hushos.app.data.vault.SessionEnded)
+            server.beforeAnswer = null
+        }
+        assertEquals(0, server.rotationBatches.size)
     }
 
     /* Others share the item at the same moment, and then her keys are what moved. Fails if the look at her keys starts the item's tries over. */

@@ -28,7 +28,8 @@ public struct SaveTargets: Sendable {
     let families: FamilySync
     let signedIn: @Sendable () -> SharedKeychain.Session?
 
-    public init(vault: Vault, families: FamilySync, signedIn: @escaping @Sendable () -> SharedKeychain.Session? = { SharedKeychain.session }) {
+    /* With App lock on there is nobody to save for from outside the app, also in a sheet that was open before. */
+    public init(vault: Vault, families: FamilySync, signedIn: @escaping @Sendable () -> SharedKeychain.Session? = { AppLock.shared.isOn ? nil : SharedKeychain.session }) {
         self.vault = vault
         self.families = families
         self.signedIn = signedIn

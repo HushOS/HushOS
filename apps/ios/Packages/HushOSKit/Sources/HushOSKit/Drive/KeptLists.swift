@@ -121,6 +121,9 @@ enum KeptLists {
         }
     }
 
+    /* The app was locked: the list and its key leave memory, and are read again after the unlock. */
+    static func letGo() { turn.withLock { (held, opened) = ([:], [:]) } }
+
     /* One that is there and can't be read is no missing one: asked again, and nothing is begun without it. */
     private static func inClear() -> State {
         do { return .clear(Clear(try Offline.clearLists() ?? KeptList())) } catch { return .unsure(.unreadable) }
@@ -152,8 +155,8 @@ enum KeptLists {
     }
 
     private static func signedIn() -> (userId: String, accountKey: Data)? {
-        guard let session = Auth.currentSession, let device = try? SharedKeychain.device?.open(),
-              let key = try? deviceRestore(bundle: device.bundle, deviceKey: device.key) else { return nil }
+        guard let session = Auth.currentSession, let device = try? AppLock.shared.device(),
+              let key = try? deviceRestore(bundle: device.bundle, deviceKey: device.deviceKey) else { return nil }
         return (session.userId, key)
     }
 
@@ -312,7 +315,8 @@ extension Vault {
         case .cannotTell(let doubt): throw doubt
         }
         let session = copySession, userId = self.session.userId
-        KeptLists.opened(key, userId: userId)
+        // Not once the app was locked meanwhile: the key would be back in memory.
+        guard session.whileOpen({ KeptLists.opened(key, userId: userId); return true }) == true else { throw SessionOver(locked: isLocked) }
         // Thousands of kept files take seconds.
         try await KeptLists.apart {
             let store = KeptStore(userId: userId, within: { body in try session.whileOpen { try body(); return true } ?? false })

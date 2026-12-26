@@ -15,8 +15,8 @@ struct SaveView: View {
         NavigationStack(path: $path) {
             Group {
                 switch model.phase {
-                case .signedOut:
-                    Text("Sign in to HushOS in the app first.")
+                case .signedOut, .locked:
+                    Text(model.phase == .locked ? "This doesn’t work while App lock is on. Add the file in HushOS." : "Sign in to HushOS in the app first.")
                         .font(.body).foregroundStyle(Alpine.inkMuted)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .padding(Alpine.Space.s6)

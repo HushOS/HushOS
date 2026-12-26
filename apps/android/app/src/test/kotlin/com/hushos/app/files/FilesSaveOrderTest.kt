@@ -1325,6 +1325,23 @@ class FilesSaveOrderTest {
         assertEquals("the second read served the version before the landing", "landed save", second)
     }
 
+    /* App lock is turned on while an app's file is being got. Fails if the app is handed it all the same. */
+    @Test
+    fun aLockTurnedOnMeanwhileKeepsWhatWasAskedFor() {
+        val provider = provider()
+        val notes = notes(provider)
+        val lock = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        provider.afterResolve = { assertTrue(com.hushos.app.data.account.AppLock.turnOn(app, Shared.session(app)!!, lock, com.hushos.core.randomBytes(32u))) }
+        try {
+            for (mode in listOf("r", "rw")) {
+                assertThrows(java.io.FileNotFoundException::class.java) { provider.openDocument(notes, mode, null) }
+                val pair = Shared.device(app)!!
+                assertTrue(Shared.replaceDevice(app, Shared.json(pair)))
+            }
+            assertNull("nothing of the file is taken for a save", WriteBacks.pending(app, slotOf(provider, notes)))
+        } finally { provider.afterResolve = null; com.hushos.app.data.account.AppLock.forget() }
+    }
+
     /*
      * Off screen, a file's first job lands its save while a second job of the file is still queued, so the summary waits
      * for it; the second finds nothing left to send. Its end posts the summary. Fails if a job that sent nothing ends

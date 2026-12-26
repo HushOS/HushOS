@@ -228,10 +228,11 @@ public final class DriveAPI: Sendable {
         try Task.checkCancellation()
         try calls.standing()
         dispatch.go()
+        let outlasts = SessionCalls.outlasts
         return try await withCheckedThrowingContinuation { [calls] done in
             let task = http.dataTask(with: request) { data, response, error in
-                if calls.over {
-                    done.resume(throwing: SessionOver())
+                if calls.isOver(outlasts: outlasts) {
+                    done.resume(throwing: calls.said)
                 } else if let data, let response {
                     done.resume(returning: (data, response))
                 } else {
@@ -247,7 +248,7 @@ public final class DriveAPI: Sendable {
     private func answer(_ request: URLRequest) async throws -> (Data, URLResponse) {
         try calls.standing()
         do {
-            let answer = try await http.data(for: request, delegate: calls)
+            let answer = try await http.data(for: request, delegate: calls.watching)
             try calls.standing()
             return answer
         } catch {
@@ -800,7 +801,7 @@ public final class DriveAPI: Sendable {
         // Its address was given for a while, so the store would take it all the same.
         try sessionStands()
         do {
-            (_, response) = try await http.upload(for: request, from: data, delegate: calls)
+            (_, response) = try await http.upload(for: request, from: data, delegate: calls.watching)
         } catch {
             try calls.standing()
             throw DriveAPI.noAnswer(error)
