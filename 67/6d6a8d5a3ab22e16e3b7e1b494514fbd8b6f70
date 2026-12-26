@@ -1,0 +1,19 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoBackupTest.kt
+  s_1f49a929ffbb6e::t_76848114b5425f 400
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "676d6a8d5a3ab22e16e3b7e1b494514fbd8b6f70",
+  "prompts": {},
+  "sessions": {
+    "s_1f49a929ffbb6e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b0a6-075d-76d3-9a81-f68362e6f1c7",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
