@@ -408,7 +408,18 @@ fun Vault.recentFromDevice(): Boolean = catalogueState == CatalogueState.READY |
  * is free. Returns whether the feed was pulled: false when the tree opened from
  * the phone alone because the server was out of reach, or nothing was built.
  */
-fun Vault.buildCatalogue(): Boolean = synchronized(syncLock) { unlessRefused { buildCatalogue(atHead = false) } }
+fun Vault.buildCatalogue(): Boolean = synchronized(syncLock) { unlessRefused { buildCatalogue(atHead = false) }.also { if (it) readAfterAll() } }
+
+/*
+ * The feed was read to its head. Files may have asked while a build had failed, and got what could be had: which folders differ is known
+ * to nobody, so it asks for all again. Never after a build from the phone alone: that tree may be older than what Files shows.
+ */
+private fun Vault.readAfterAll() {
+    if (!buildFailed) return
+    buildFailed = false
+    toldFiles.incrementAndGet()
+    LiveVaults.readAfterAll?.invoke(this)
+}
 
 /*
  * A build or a sync, under `syncLock`. The drive refused meanwhile, whoever heard it (Mirror.refusals): it ends with that
@@ -427,19 +438,12 @@ private fun <T> Vault.unlessRefused(body: () -> T): T {
 
 /* `atHead`: the caller's pull just reached the head, so the build files from the mirror as it stands rather than asking again. */
 private fun Vault.buildCatalogue(atHead: Boolean): Boolean = synchronized(syncLock) {
-    val pulled = try {
+    try {
         synchronized(familyState.buildTurn) { buildInTurn(atHead) }
     } catch (error: Throwable) {
         buildFailed = true
         throw error
     }
-    // Files asked while there was no tree, and got what could be had: which folders differ is known to nobody, so it asks for all again.
-    if (buildFailed) {
-        buildFailed = false
-        toldFiles.incrementAndGet()
-        LiveVaults.readAfterAll?.invoke(this)
-    }
-    pulled
 }
 
 private fun Vault.buildInTurn(atHead: Boolean): Boolean {
@@ -582,6 +586,7 @@ fun Vault.redrawn(owed: Map<String, Long>) {
 
 /* One sync, under `syncLock`: what it filed, as `sync` says, without what a preflight owes. */
 private fun Vault.syncOnce(): Set<String>? = unlessRefused { pullAndFile() }.also {
+    if (it != null) readAfterAll()
     // The feed says nothing of the backup record, which the photos' keeper asks for again in its own time.
     photos.news.nudge()
 }

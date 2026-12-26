@@ -73,6 +73,12 @@ class FilesBesideTheAppTest {
         generateSequence { if (c.moveToNext()) c.getString(c.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME)) else null }.toList()
     }
 
+    /* Everything handed to this thread of the provider's until now is through. */
+    private fun HushOSDocumentsProvider.settled(thread: String) {
+        val executor = HushOSDocumentsProvider::class.java.getDeclaredField(thread).apply { isAccessible = true }.get(this) as java.util.concurrent.ExecutorService
+        executor.submit {}.get(30, java.util.concurrent.TimeUnit.SECONDS)
+    }
+
     private fun eventually(what: String, done: () -> Boolean) {
         val until = System.currentTimeMillis() + 10_000
         while (!done() && System.currentTimeMillis() < until) { System.gc(); Thread.sleep(20) }
@@ -202,8 +208,7 @@ class FilesBesideTheAppTest {
         assertThrows(Exception::class.java) { open.buildCatalogue() }
         LiveVaults.app = open
         // What the app's opening tells Files is told before the listing, never taken for what comes later.
-        val leaving = HushOSDocumentsProvider::class.java.getDeclaredField("leaving").apply { isAccessible = true }.get(provider) as java.util.concurrent.ExecutorService
-        leaving.submit {}.get()
+        provider.settled("leaving")
         val told = java.util.concurrent.atomic.AtomicInteger()
         val listing = provider.queryChildDocuments("root", null, null as String?)
         assertEquals(1, listing.count)
@@ -216,6 +221,40 @@ class FilesBesideTheAppTest {
         open.buildCatalogue()
         eventually("Files isn't told") { told.get() > 0 }
         assertEquals(setOf("Later.txt", "Notes.txt"), provider.names().toSet())
+        listing.close()
+    }
+
+    /*
+     * Files listed the folder from the server while the app's drive couldn't be read. Then the app opens the tree on the phone, without an
+     * answer. Fails if Files is told then, for that tree may lack what Files shows, or isn't told once the server says that nothing more
+     * changed.
+     */
+    @Test
+    fun aFolderIsNotAskedForAgainWhileOnlyThePhonesTreeIsThere() {
+        server.file(server.root, "Notes.txt", "1".toByteArray())
+        vault()
+        val provider = provider()
+        server.extraRoutes = { _, segments, _, _ -> if ("changes" in segments) 503 to org.json.JSONObject() else null }
+        val open = Vault(app, DriveApi(Shared.session(app)!!))
+        assertThrows(Exception::class.java) { open.buildCatalogue() }
+        LiveVaults.app = open
+        provider.settled("leaving")
+        val told = java.util.concurrent.atomic.AtomicInteger()
+        val listing = provider.queryChildDocuments("root", null, null as String?)
+        provider.settled("background")
+        listing.registerContentObserver(object : android.database.ContentObserver(null) {
+            override fun onChange(self: Boolean) { told.incrementAndGet() }
+        })
+        server.extraRoutes = null
+        // The phone's copy is at the head by another vault of the app: the sync below has no changes to report.
+        vault()
+        server.beforeAnswer = { _, path -> if (path.contains("changes")) throw java.io.IOException("dropped") }
+        assertEquals(false, open.buildCatalogue())
+        provider.settled("leaving")
+        assertEquals("told of the phone's tree", 0, told.get())
+        server.beforeAnswer = null
+        assertEquals(emptySet<String>(), open.sync())
+        eventually("Files isn't told") { told.get() > 0 }
         listing.close()
     }
 
@@ -260,7 +299,7 @@ class FilesBesideTheAppTest {
         } finally {
             answer.countDown()
         }
-        Thread.sleep(1_000)
+        provider.settled("background")
         assertEquals(1, asked.get())
         server.beforeAnswer = null
     }
