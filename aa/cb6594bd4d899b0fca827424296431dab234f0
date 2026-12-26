@@ -1,0 +1,19 @@
+apps/android/app/src/main/kotlin/com/hushos/app/files/HushOSDocumentsProvider.kt
+  s_e16ba82a923189::t_5556618562eac0 91,99,112,122,127-129,297-298,322-329,349-354,398,401-402,412,420,462-464,466,486,505-506,521,526-529,531-534,536-537,556-557,616,630,632,815-816,830,832,834,838,846,849,860,863,871,874
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "aacb6594bd4d899b0fca827424296431dab234f0",
+  "prompts": {},
+  "sessions": {
+    "s_e16ba82a923189": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afc8-66bc-7603-8ce5-27eab0405290",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
