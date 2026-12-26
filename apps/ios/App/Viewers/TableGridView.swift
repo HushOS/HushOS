@@ -13,6 +13,10 @@ import UIKit
  * Row and Column. The + after the last row and after the last column adds one there. Cells past a short row's end are drawn,
  * never written.
  */
+/* A cell typed into, for the editor to finish as Done would: the app is about to lock. */
+@MainActor
+final class CellTyping { var finish: (() -> Void)? }
+
 struct TableGridView: View {
     let doc: TableDocument
     /* Moved on by every change: the rows on screen read the table again. */
@@ -23,6 +27,7 @@ struct TableGridView: View {
     let edit: (TableEditAction) -> Void
     /* A row or a column can't be moved where it was asked to: the table would be too large, and the text is as it was. */
     let refused: () -> Void
+    var typing: CellTyping?
 
     @State private var chosen: TableCellAt?
     @State private var editing: TableCellAt?
@@ -68,6 +73,13 @@ struct TableGridView: View {
                 if keep { edit(.set(row: at.row, column: at.column, value: value)) }
                 editing = nil
             }
+            .onAppear {
+                typing?.finish = editable ? {
+                    edit(.set(row: at.row, column: at.column, value: value))
+                    editing = nil
+                } : nil
+            }
+            .onDisappear { typing?.finish = nil }
         }
     }
 

@@ -118,6 +118,8 @@ struct ImageEditorScreen: View {
     @State private var closing = false
     @State private var work: Task<Void, Never>?
     @State private var session = EditSession<Vault>()
+    /* What the app lock asks before it takes the keys (AppLock.keepsWork). */
+    @State private var keeping: (() -> Void)?
 
     private var shown: Opened { target ?? item }
     private var edited: Bool { saveState.changed(marking.edit) }
@@ -168,8 +170,13 @@ struct ImageEditorScreen: View {
         // The header's row keeps its own family verdict, judged again whenever its family's trust dropped it.
         .onChange(of: heldKey, initial: true) { _, _ in store.holdForEditor(marked ?? shown) }
         .task(id: "\(heldKey)-\(unjudged)") { if unjudged { await store.judgeFamilyItems([marked ?? shown]) } }
-        .onAppear { store.editorOpen = true }
+        .onAppear {
+            store.editorOpen = true
+            keeping = AppLock.shared.keepsWork { await keepNow() }
+        }
         .onDisappear {
+            keeping?()
+            if store.lockedAway { ending = true }
             // A save on its way belongs to this screen's session: it stops with it, nothing published.
             session.close()
             decisions.letGo()
@@ -877,6 +884,12 @@ struct ImageEditorScreen: View {
         answer(false)
         forget()
         dismiss()
+    }
+
+    /* A picture's changes have no draft: with any, or a save on its way, HushOS stays covered and keeps them. */
+    private func keepNow() -> Bool {
+        store.keptAtLock = .init(ref: (target ?? item).ref, image: true, unsaved: false)
+        return !edited && !busy
     }
 
     private func end() {

@@ -9,7 +9,7 @@ import UIKit
  * can open one and Back always leads to Settings.
  */
 enum SettingsRoute: Hashable {
-    case profile, plan, trash, security, twoStep, devices, notifications, appearance, advanced, server, invite, about
+    case profile, plan, trash, security, twoStep, appLock, devices, notifications, appearance, advanced, server, invite, about
     /* Two-step sign-in's own pages: a way, one passkey of several, the backup codes, the recent activity. */
     case twoStepWay(StepKind), twoStepKey(String), backupCodes, twoStepActivity
 }
@@ -152,6 +152,7 @@ struct SecurityView: View {
     @Environment(DriveStore.self) private var store
     @State private var changingPassword = false
     @State private var showingPhrase = false
+    @State private var locks = false
 
     var body: some View {
         List {
@@ -162,12 +163,14 @@ struct SecurityView: View {
                 if let twoStep = store.accountTwoStep {
                     NavigationLink(value: SettingsRoute.twoStep) { SettingsRow(title: "Two-step sign-in", value: twoStep.on ? "On" : "Off") }.alpineRow()
                 }
+                NavigationLink(value: SettingsRoute.appLock) { SettingsRow(title: "App lock", value: locks ? "On" : "Off") }.alpineRow()
             }
         }
         .listStyle(.insetGrouped)
         .alpineGrouped()
         .navigationTitle("Sign-in and security")
         .screenChrome(title: "Sign-in and security")
+        .onAppear { locks = AppLock.shared.isOn }
         .sheet(isPresented: $changingPassword) { ChangePasswordSheet().environment(store) }
         .sheet(isPresented: $showingPhrase) { RecoveryPhraseSheet().environment(store) }
     }

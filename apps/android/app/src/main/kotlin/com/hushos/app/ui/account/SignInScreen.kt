@@ -2,6 +2,7 @@ package com.hushos.app.ui.account
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -120,6 +121,8 @@ fun SignInScreen(model: DriveViewModel, state: DriveState) {
     }
     // Self-hosting › Server address, from the gear: a screen of its own, as on iOS.
     if (editingOrigin) { SelfHostingScreen(model, state, signedIn = false) { editingOrigin = false }; return }
+    // In the lock screen's place, what is on its way would sign in all the same, and turn the lock off.
+    BackHandler(pending && model.byPassword) {}
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = AlpineSpace.S6),
         verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3),

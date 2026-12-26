@@ -47,6 +47,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /* Every way out of here to another app passes through this one. */
+    @Deprecated("The launchers and startActivity call it")
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        if (com.hushos.app.ui.account.AppLockWatch.comesBack(intent, requestCode)) com.hushos.app.data.account.AppLock.goingOut()
+        @Suppress("DEPRECATION") super.startActivityForResult(intent, requestCode, options)
+    }
+
     /* What is only for the person in front (the recovery phrase) counts on these two; a rotation is not leaving. */
     override fun onStart() {
         super.onStart()

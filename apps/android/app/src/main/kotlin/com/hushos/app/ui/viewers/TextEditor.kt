@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.hushos.app.data.account.AppLock
 import com.hushos.app.data.vault.sentBy
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.editor.DraftLookup
@@ -187,7 +188,9 @@ internal fun utf8Length(text: CharSequence): Long {
 class TextEdit(val item: Opened, private val context: Context, private val scope: CoroutineScope, opening: Vault,
                current: () -> Vault?, private val saved: (parentId: String?) -> Unit,
                private val refused: (com.hushos.app.data.drive.Shared.Session?) -> Unit = {},
-               private val drafts: DraftStore = DraftStore.of(context)) {
+               private val drafts: DraftStore = DraftStore.of(context),
+               /* Opened again after the app lock: what was unsaved comes back without a question. */
+               private var resumed: Boolean = false) {
     /* The account session this editor opened under: a 401 ends it only while it is still the one in use (refused). */
     private val signedIn = com.hushos.app.data.drive.Shared.session(context)
 
@@ -679,6 +682,8 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
             topOffset = 0
             selection = null
             textLines = null
+            // Once the text is there to be replaced.
+            if (resumed && draftAsked) { resumed = false; restoreDraft() }
             follow()
         }
     }
@@ -854,6 +859,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
     private fun writeDraft() {
         draftTurn?.cancel()
         draftTurn = null
+        putAway = null
         val vault = session.take()?.owner ?: return
         val file = target
         val baseline = savedText
@@ -865,15 +871,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
             DraftRules.Step.NONE -> return
             DraftRules.Step.REMOVE -> removeDraft(file)
             DraftRules.Step.WRITE -> {
-                val state = saveState ?: return
-                val base = startedFrom ?: return
-                val text = buffer.toString()
-                val chosen = selection ?: (android.text.Selection.getSelectionStart(buffer) to android.text.Selection.getSelectionEnd(buffer))
-                val draft = Draft(DraftFrame(base, state.format, System.currentTimeMillis().toULong()), text,
-                    chosen.takeIf { it.first >= 0 && it.second >= 0 }?.let { DraftSelection(it.first.toUInt(), it.second.toUInt()) },
-                    sourceVersionId,
-                    // A table's dialect goes with it: the file may change elsewhere before it is restored.
-                    table?.dialect)
+                val draft = drafted() ?: return
                 // Asked now: a sign-out's wipe before it lands keeps nothing of it.
                 val asked = drafts.generation
                 inOrder {
@@ -883,6 +881,18 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
                 }
             }
         }
+    }
+
+    /* The text as it is now, with what it is restored by. */
+    private fun drafted(): Draft? {
+        val state = saveState ?: return null
+        val base = startedFrom ?: return null
+        val chosen = selection ?: (android.text.Selection.getSelectionStart(buffer) to android.text.Selection.getSelectionEnd(buffer))
+        return Draft(DraftFrame(base, state.format, System.currentTimeMillis().toULong()), buffer.toString(),
+            chosen.takeIf { it.first >= 0 && it.second >= 0 }?.let { DraftSelection(it.first.toUInt(), it.second.toUInt()) },
+            sourceVersionId,
+            // A table's dialect goes with it: the file may change elsewhere before it is restored.
+            table?.dialect)
     }
 
     /*
@@ -919,6 +929,44 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
         }
     }
 
+    /*
+     * Whether what is unsaved is on the disk: the app is about to lock, and nothing can be sealed after. Where it isn't yet, it is
+     * written off the main thread, and the lock is asked for again once it landed.
+     */
+    fun keepNow(): Boolean {
+        // A cell still typed into goes into the table, as Done puts it there.
+        cellEdit?.let { at ->
+            if (saving || !TextEditing.writable(at.value)) return false
+            cellEdit = null
+            tableEdit { it.set(at.row.toUInt(), at.column.toUInt(), at.value) }
+        }
+        if (!changed()) return true
+        // The file may not open again to give these back: only from here do they go into a new one. And what was typed before an older
+        // draft was found (`lookAgain`) is in none: that one's answer comes first.
+        if (toMine || offer != null) return false
+        draftTurn?.cancel()
+        val vault = session.take()?.owner ?: return true
+        if (draftUnread || phase != Phase.Editing) return false
+        val draft = drafted() ?: return false
+        if (putAway == draft.text) return true
+        if (puttingAway) return false
+        puttingAway = true
+        val file = target
+        val asked = drafts.generation
+        inOrder {
+            val written = try { withContext(draftLane) { vault.writeDraft(drafts, draft, file, asked) } } finally { puttingAway = false }
+            draftNotKept = !written
+            if (!written) return@inOrder
+            ownsDraft = true
+            putAway = draft.text
+            AppLock.putAwayAgain(context)
+        }
+        return false
+    }
+    /* The text the draft holds, written for the lock and nothing after it. */
+    private var putAway: String? = null
+    private var puttingAway = false
+
     /* Written now: the app left the screen, a save landed, or a copy took the text elsewhere. */
     fun flushDraft() {
         writeDraft()
@@ -930,6 +978,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
      */
     private fun removeDraft(file: Opened, force: Boolean = false) {
         val vault = session.take()?.owner ?: return
+        putAway = null
         inOrder {
             if (!force && !ownsDraft) return@inOrder
             ownsDraft = false

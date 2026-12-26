@@ -35,7 +35,7 @@ public final class AppLock: @unchecked Sendable {
         var after: @Sendable () -> LockAfter
         /* The opened drive, once the keys are gone. */
         var letGo: @Sendable () -> Void
-        /* What was kept readable for an app that is always open. */
+        /* What was readable outside HushOS while it was always open; at each start with the lock on, too. */
         var turnedOn: @Sendable () -> Void
     }
 
@@ -50,7 +50,12 @@ public final class AppLock: @unchecked Sendable {
             ArchiveSessions.closeAll()
             TemporaryCopies.dropCached()
         },
-        turnedOn: { SharedKeychain.delete(PushContactNames.account) }
+        turnedOn: {
+            SharedKeychain.delete(PushContactNames.account)
+            #if canImport(FileProvider)
+            Task { await FilesDomain.dropCopies() }
+            #endif
+        }
     ))
 
     private let place: Place
@@ -84,6 +89,9 @@ public final class AppLock: @unchecked Sendable {
 
     /* On, or not to be told: for what has to stay shut while it is. */
     public var isOn: Bool { if case .read(let item) = place.read() { item?.locked != nil } else { true } }
+
+    /* The lock key to ask the phone for. */
+    public var lockId: String? { stored?.locked?.lock }
 
     /* How it stands, looked at now: also at the clock, since no timer runs while the phone sleeps. */
     public var state: State {
@@ -131,14 +139,15 @@ public final class AppLock: @unchecked Sendable {
     /*
      * Locks: the lock screen first, then what is unsaved, then the keys and all that was opened with them. An editor whose work
      * can't be put away (no room) keeps the drive open behind the lock screen, and it is tried again as the app next leaves or comes back.
+     * `discarding`: the person said to let it go.
      */
-    public func lock() async {
+    public func lock(discarding: Bool = false) async {
         guard [.open, .covered].contains(state) || turn.withLock({ held != nil }) else { return }
         let (mine, asked) = turn.withLock { covering = true; attempt += 1; return (attempt, Array(keepers.values)) }
         tell(.covered)
         var put = true
         for keep in asked { if await !keep() { put = false } }
-        guard put else { return }
+        guard put || discarding else { return }
         ending.withLock {
             let went = turn.withLock { () -> Bool in
                 // Opened again while the text was written: the check was passed since, and a later lock puts away for itself.
@@ -168,18 +177,29 @@ public final class AppLock: @unchecked Sendable {
      */
     @discardableResult
     public func unlock(id: String, key: Data) -> Bool {
-        guard let item = stored?.locked, item.lock == id, let userId = place.session()?.userId,
-              let pair = try? deviceUnlock(userId: userId, locked: item, lockKey: key), Self.opens(pair) else { return false }
-        // After a lock that is just letting go: it closes what was opened before, never what this opens.
+        // After a lock that is just letting go: it closes what was opened before, never what this opens. Asked only then whose the
+        // item is, and once more after: another sign-in may have come meanwhile, from Files' own process too.
         ending.withLock {
+            guard opens(id: id, key: key) else { return false }
             turn.withLock {
                 held = (id, key)
                 covering = false
                 away.back()
             }
+            guard opens(id: id, key: key) else {
+                turn.withLock { forgetKey() }
+                tell(state)
+                return false
+            }
             tell(.open)
+            return true
         }
-        return true
+    }
+
+    private func opens(id: String, key: Data) -> Bool {
+        guard let item = stored?.locked, item.lock == id, let userId = place.session()?.userId,
+              let pair = try? deviceUnlock(userId: userId, locked: item, lockKey: key) else { return false }
+        return Self.opens(pair)
     }
 
     /*
@@ -244,8 +264,9 @@ public final class AppLock: @unchecked Sendable {
         case .read(let found): item = found?.locked
         case .failed: if signsIn { item = nil } else { throw SessionOver(locked: true) }
         }
-        // Another account's lock isn't this one's: it goes with that account's pair.
-        if let item, let held = turn.withLock({ held?.id == item.lock ? held : nil }),
+        // Another account's lock isn't this one's: it goes with that account's pair. And a sign-in made in the check's place, over a
+        // key still held for unsaved work, says the check can't be passed: the lock goes.
+        if let item, let held = turn.withLock({ held?.id == item.lock && (!signsIn || now(item) == .open) ? held : nil }),
            !signsIn || (try? deviceUnlock(userId: memory.bundle.userId, locked: item, lockKey: held.key)) != nil {
             return try place.write(.locked(try Self.sealed(memory, id: held.id, key: held.key)))
         }

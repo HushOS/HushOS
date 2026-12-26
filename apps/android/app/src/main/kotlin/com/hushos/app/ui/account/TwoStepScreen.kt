@@ -281,8 +281,9 @@ internal fun StepLink(text: String, enabled: Boolean, onClick: () -> Unit) {
  * A change's step, for the forms: asked for when the form opens if the account has one, proved with
  * the change, and after a refusal either explained beside its field or asked for afresh. In memory
  * only: what is typed for a step never reaches saved state.
+ * `lasting`: only what can be answered again counts (App lock), so no backup code and no other device.
  */
-internal class StepUpHolder(private val model: DriveViewModel, purpose: StepPurpose) {
+internal class StepUpHolder(private val model: DriveViewModel, purpose: StepPurpose, private val lasting: Boolean = false) {
     var step by mutableStateOf(StepUp(purpose))
 
     /* The phone's sheet is up for this step's key: the form waits for it, and sends nothing meanwhile. */
@@ -295,7 +296,7 @@ internal class StepUpHolder(private val model: DriveViewModel, purpose: StepPurp
     /* A step to answer: a request made for the one before it is let go. */
     private fun take(challenge: com.hushos.core.StepChallenge?, keep: Boolean = false) {
         ask.stop()
-        step = step.take(challenge, keep)
+        step = step.take(if (!lasting) challenge else challenge?.copy(methods = challenge.methods.filter { it != StepMethod.DEVICE && it != StepMethod.BACKUP }), keep)
     }
 
     /* What was typed, or a way chosen under Use another way. Choosing another device is the press that asks it; choosing anything else lets a request go. */
@@ -585,12 +586,12 @@ internal fun RenameKeyDialog(model: DriveViewModel, key: TwoStepStatus.Method, o
 
 /* The password, asked again before any change to the step. */
 @Composable
-private fun ConfirmPassword(password: String, onChange: (String) -> Unit, tried: Boolean, enabled: Boolean) {
+internal fun ConfirmPassword(password: String, onChange: (String) -> Unit, tried: Boolean, enabled: Boolean) {
     PasswordField(password, onChange, "Password", error = if (tried && password.isEmpty()) "Enter your password." else null, enabled = enabled)
 }
 
 @Composable
-private fun FormBody(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+internal fun FormBody(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     Column(Modifier.padding(horizontal = AlpineSpace.S4), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S3), content = content)
 }
 

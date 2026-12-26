@@ -1661,6 +1661,53 @@ class DriveViewModelTest {
     }
 
     /*
+     * The app locks while another app still has a family's file open to write. Fails if the drive going off the screen ends the
+     * session for the file pickers, which would then drop what that app saves.
+     */
+    @Test
+    fun aLockedPhoneStillTakesWhatAnotherAppSaves() {
+        val app = RuntimeEnvironment.getApplication()
+        val lock = com.hushos.app.data.account.AppLock
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val session = com.hushos.app.data.families.FamilySessions.of(Shared.session(app)!!)
+        try {
+            assertTrue(lock.turnOn(app, Shared.session(app)!!, name, com.hushos.core.randomBytes(32u)))
+            lock.lock(app)
+            until(model, "off the screen") { model.state.value.gate == Gate.LOCKED }
+            assertTrue(session.closed && session.locked)
+        } finally { lock.forget() }
+    }
+
+    /*
+     * The emailed sign-up link comes while the app is locked, and the unlock learns that the session has ended. Fails if the link is
+     * refused with "You're signed in" before that, or used up while the phone may still be signed in.
+     */
+    @Test
+    fun aLockedPhoneDecidesOnASignUpLinkOnceItIsOpen() {
+        model.viewModelScope.cancel()
+        val app = RuntimeEnvironment.getApplication()
+        Shared.writeOrigin(app, server.origin)
+        val lock = com.hushos.app.data.account.AppLock
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        fun used() = server.requests.any { it.contains("auth/register/verify") }
+        assertTrue(lock.turnOn(app, Shared.session(app)!!, name, key))
+        lock.lock(app)
+        val next = DriveViewModel(app)
+        try {
+            next.openLink("hushos://register/complete#verify=${"t".repeat(43)}")
+            until(next, "locked") { next.state.value.gate == Gate.LOCKED }
+            repeat(20) { main(); Thread.sleep(20) }
+            assertEquals("nothing said while it is locked", null, next.state.value.notice)
+            assertFalse(used())
+            server.extraRoutes = { _, segments, _, _ -> if (segments == listOf("auth", "session")) 200 to org.json.JSONObject() else null }
+            assertTrue(lock.unlock(app, name, key))
+            until(next, "the link is used") { next.signup?.step is com.hushos.app.ui.account.SignupFlow.Step.LinkFailed }
+            assertTrue(used())
+        } finally { lock.forget(); server.extraRoutes = null; next.viewModelScope.cancel() }
+    }
+
+    /*
      * A link followed as the app starts, while the stored session is still being checked, waits for the answer. Confirmed,
      * it opens; ended, nothing of it opens and it waits for the next sign-in. Fails if a link is acted on under a session the
      * server hasn't confirmed (an invitation taken up, a share opened, under one that has ended), or if a confirmed start

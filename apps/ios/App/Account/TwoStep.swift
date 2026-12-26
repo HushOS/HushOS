@@ -214,7 +214,13 @@ final class StepUpModel {
     /* The request to another device, when that is how this step is answered (DeviceApproval.swift). */
     let asking = DeviceAskModel()
 
-    init(_ purpose: StepPurpose) { step = StepUp(purpose: purpose) }
+    /* Only what can be answered again counts (App lock): no backup code and no other device. */
+    private let lasting: Bool
+
+    init(_ purpose: StepPurpose, lasting: Bool = false) {
+        step = StepUp(purpose: purpose)
+        self.lasting = lasting
+    }
 
     /* The form opened: an account with the step sees its fields from the start. Quiet when that can't be told; the change's own refusal asks then. */
     func prepare() async {
@@ -225,7 +231,9 @@ final class StepUpModel {
     /* A step to answer: a request made for the one before it is let go, and another device is offered only with a key to ask it with. */
     private func take(_ challenge: StepChallenge?, keep: Bool = false) {
         asking.stop()
-        step.take(challenge, keep: keep, passkeys: Passkeys.usableNow, device: DeviceApprovals.ownKey != nil)
+        var challenge = challenge
+        if lasting { challenge?.methods.removeAll { $0 == .backup || $0 == .device } }
+        step.take(challenge, keep: keep, passkeys: Passkeys.usableNow, device: !lasting && DeviceApprovals.ownKey != nil)
     }
 
     /* Use another way. Choosing another device is the press that asks it; choosing anything else lets a request go. */
@@ -574,7 +582,7 @@ struct SignInStepView: View {
 /* MARK: The sheets of Settings › Two-step sign-in (its pages are in TwoStepPages.swift) */
 
 /* The password, asked again before any change to the step. */
-private struct ConfirmPassword: View {
+struct ConfirmPassword: View {
     @Binding var password: String
     let tried: Bool
 
@@ -587,7 +595,7 @@ private struct ConfirmPassword: View {
     }
 }
 
-private struct FormProblem: View {
+struct FormProblem: View {
     let text: String
     var body: some View {
         if !text.isEmpty { Section { Text(text).foregroundStyle(Alpine.danger).alpineRow() } }
@@ -595,7 +603,7 @@ private struct FormProblem: View {
 }
 
 /* A sheet's opening words, as the other account sheets say theirs. */
-private struct SheetIntro: View {
+struct SheetIntro: View {
     let text: String
     var body: some View {
         // A sheet whose title says it all has no opening words, and no empty section in their place.
@@ -603,7 +611,7 @@ private struct SheetIntro: View {
     }
 }
 
-private extension View {
+extension View {
     /*
      * A sheet's title in its bar. These are questions and instructions ("Remove this passkey or
      * security key?"), longer than a bar's title usually is: it shrinks to fit before it is cut off.
@@ -651,6 +659,27 @@ private struct RemoveOthersOffer: View {
 /* The removal of other devices, which runs behind the backup codes and never holds them or their sheet. */
 private typealias RemovingOthers = DeviceSetup.Removing
 
+/*
+ * A sheet whose backup codes are on screen, or on their way: they are shown this once, so it isn't swiped away, and the app lock
+ * leaves it open behind the lock screen.
+ */
+private struct StaysUp: ViewModifier {
+    @MainActor final class Held { var now = false, end: (() -> Void)? }
+    let held: Bool
+    @State private var state = Held()
+
+    func body(content: Self.Content) -> some View {
+        content.interactiveDismissDisabled(held)
+            .onChange(of: held, initial: true) { state.now = held }
+            .onAppear { if state.end == nil { state.end = AppLock.shared.keepsWork { [state] in await !state.now } } }
+            .onDisappear { state.end?(); state.end = nil }
+    }
+}
+
+private extension View {
+    func staysUp(while held: Bool) -> some View { modifier(StaysUp(held: held)) }
+}
+
 /* The backup codes a first method came with: shown once, with how the removal of the other devices behind them is going. */
 private struct TurnedOnCodes: View {
     let codes: [String]
@@ -668,7 +697,7 @@ private struct TurnedOnCodes: View {
     }
 }
 
-private func primaryRow(_ title: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+@MainActor func primaryRow(_ title: String, disabled: Bool, action: @escaping () -> Void) -> some View {
     Section {
         Button(action: action) { Text(title).frame(maxWidth: .infinity) }
             .buttonStyle(PrimaryCapsuleStyle()).disabled(disabled)
@@ -819,6 +848,7 @@ struct AuthenticatorSheet: View {
                     Section {
                         if let link = app.link {
                             Button("Open in authenticator app") {
+                                AppLock.shared.goingOut()
                                 openURL(link) { opened in
                                     if !opened { unopened = true }
                                 }
@@ -873,7 +903,7 @@ struct AuthenticatorSheet: View {
             .scrollDismissesKeyboard(.interactively)
             .stepSheetTitle(title)
             .toolbar { if codes == nil { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(pending) } } }
-            .interactiveDismissDisabled(codes != nil || pending)
+            .staysUp(while: codes != nil || pending)
             // Once the step is on (a new app, or an app beside a key) it is needed from the start: its fields are there when the sheet opens.
             .task { if mode != .on { await step.prepare() } }
             .task { if mode == .on { others = (try? await Devices.list())?.filter { !$0.current }.count } }
@@ -1129,7 +1159,7 @@ struct KeySheet: View {
             .scrollDismissesKeyboard(.interactively)
             .stepSheetTitle(title)
             .toolbar { if codes == nil { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(pending) } } }
-            .interactiveDismissDisabled(codes != nil || pending)
+            .staysUp(while: codes != nil || pending)
             // Once the step is on it is needed from the start: its fields are there when the sheet opens.
             .task { if !first { await step.prepare() } }
             .task { if first { others = (try? await Devices.list())?.filter { !$0.current }.count } }
@@ -1308,7 +1338,7 @@ struct DeviceMethodSheet: View {
                 }
             }
             // Never over a confirmation that is out, or codes not yet put away: the step could be on with nobody having seen them.
-            .interactiveDismissDisabled(pending || !setup.mayClose)
+            .staysUp(while: pending || !setup.mayClose)
             // Once the step is on it is needed from the start: its fields are there when the sheet opens.
             .task { if !setup.first { await step.prepare() } }
             .task { if setup.first { others = (try? await Devices.list())?.filter { !$0.current }.count } }
@@ -1540,7 +1570,7 @@ struct NewCodesSheet: View {
             .scrollDismissesKeyboard(.interactively)
             .stepSheetTitle(codes == nil ? "Make new backup codes?" : "Save your new backup codes")
             .toolbar { if codes == nil { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(pending) } } }
-            .interactiveDismissDisabled(codes != nil || pending)
+            .staysUp(while: codes != nil || pending)
             .task { await step.prepare() }
         }
     }

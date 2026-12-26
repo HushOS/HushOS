@@ -478,24 +478,33 @@ class PickedNamesTest {
         val looking = share()
         var offered = false
         val watch = androidx.compose.runtime.snapshots.Snapshot.registerGlobalWriteObserver { if (looking.folder != null) offered = true }
-        try { eventually("looked") { looking.problem != null } } finally { watch.dispose() }
+        try { eventually("looked") { looking.phase == SaveViewModel.Phase.LOCKED } } finally { watch.dispose() }
         assertFalse("the last folder showed on a locked phone", offered)
         server.beforeAnswer = null
         assertTrue(com.hushos.app.data.account.AppLock.unlock(app, lock, key))
         val open = share()
         eventually("opened") { open.folder != null && open.canSave }
+        // One nobody touches, and one whose save, gone wrong meanwhile, ends on a locked phone.
+        val idle = share()
+        val saving = share()
+        eventually("opened") { listOf(idle, saving).all { it.folder != null && it.canSave } }
+        assertTrue(saving.items.single().copy!!.delete())
+        saving.save()
         com.hushos.app.data.account.AppLock.lock(app)
         open.save()
         val shut = share()
+        val sheets = listOf(looking, open, shut, idle, saving)
         try {
-            for (sheet in listOf(looking, open, shut)) {
-                eventually("said") { sheet.problem == "Unlock HushOS first." }
+            for (sheet in sheets) {
+                eventually("asked for the check") { sheet.phase == SaveViewModel.Phase.LOCKED }
                 assertNull(sheet.folder)
-                assertEquals(SaveViewModel.Phase.READY, sheet.phase)
             }
             assertEquals(emptyList<String>(), queued())
             assertTrue("what was shared went with the lock", open.canSave && open.items.single().copy!!.isFile)
-        } finally { com.hushos.app.data.account.AppLock.forget(); listOf(looking, open, shut).forEach { it.viewModelScope.cancel() } }
+            // Opened in HushOS itself: the sheet goes on.
+            assertTrue(com.hushos.app.data.account.AppLock.unlock(app, lock, key))
+            eventually("went on") { idle.phase == SaveViewModel.Phase.READY && idle.folder != null }
+        } finally { com.hushos.app.data.account.AppLock.forget(); sheets.forEach { it.viewModelScope.cancel() } }
     }
 
     /*

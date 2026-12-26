@@ -109,7 +109,7 @@ object AppLock {
         return look(context).also { if (it == State.OPEN || it == State.OFF) away.back() }
     }
 
-    private fun putAwayAgain(context: Context) { if (now(context) == State.COVERED) lock(context) }
+    fun putAwayAgain(context: Context) { if (now(context) == State.COVERED) lock(context) }
 
     /* HushOS opened a picker, the camera or the share sheet itself: the way there and back isn't leaving it, for a while. */
     fun goingOut() = away.goingOut()
@@ -117,8 +117,9 @@ object AppLock {
     /*
      * Locks: the lock screen first, then what is unsaved, then the keys and all that was opened with them. An editor whose work
      * can't be put away (no room) keeps the drive open behind the lock screen, and it is tried again as the app next leaves or comes back.
+     * `discarding`: the person said to let it go.
      */
-    fun lock(context: Context) {
+    fun lock(context: Context, discarding: Boolean = false) {
         val mine = synchronized(turn) {
             if (now(context).let { it == State.OFF || it == State.LOCKED }) return
             covered = true
@@ -126,7 +127,7 @@ object AppLock {
         }
         shown.value = State.COVERED
         val put = synchronized(keepers) { keepers.toList() }.map { runCatching(it).getOrDefault(false) }
-        if (false in put) return
+        if (false in put && !discarding) return
         synchronized(ending) {
             synchronized(turn) {
                 // Opened again while the text was written: the check was passed since, and a later lock puts away for itself.
@@ -251,10 +252,14 @@ object AppLock {
     internal fun shaped(context: Context, memory: DeviceMemory, signsIn: Boolean): String = synchronized(turn) {
         val item = Shared.lockedDevice(context) ?: if (signsIn || !isOn(context)) return Shared.json(memory) else throw AppLocked()
         // Another account's lock isn't this one's: it goes with that account's pair.
-        val held = held?.takeIf { it.lock == item.name && (!signsIn || runCatching { deviceUnlock(memory.bundle.userId, item, it.key) }.isSuccess) }
+        // And one made in the check's place, over a key still held for unsaved work, says the check can't be passed: the lock goes.
+        val held = held?.takeIf { it.lock == item.name && (!signsIn || !covered && !away.isOver(Shared.lockAfter(context)) && runCatching { deviceUnlock(memory.bundle.userId, item, it.key) }.isSuccess) }
             ?: if (signsIn) return Shared.json(memory) else throw AppLocked()
         Shared.json(sealed(memory, held.lock, held.key))
     }
+
+    /* A sign-in's pair is stored: where that turned the lock off, its key goes, and the cover. */
+    internal fun signedIn(context: Context) { synchronized(turn) { if (Shared.lockedDevice(context) == null) forgetKey() } }
 
     /* The account left the phone. */
     internal fun forget() {

@@ -111,7 +111,8 @@ public struct SharedUpload: Codable, Sendable, Equatable {
     public static func isUnsure(_ file: URL) -> Bool { isKept(file) && FileManager.default.fileExists(atPath: asked(file).path) }
 
     private static func asked(_ file: URL) -> URL { file.appendingPathExtension("asked") }
-    private static func isKept(_ file: URL) -> Bool { FileManager.default.fileExists(atPath: file.deletingLastPathComponent().appendingPathComponent(note).path) }
+    /* It lies beside the queue's with its note: found again after a stop. */
+    public static func isKept(_ file: URL) -> Bool { FileManager.default.fileExists(atPath: file.deletingLastPathComponent().appendingPathComponent(note).path) }
 }
 
 extension Vault {

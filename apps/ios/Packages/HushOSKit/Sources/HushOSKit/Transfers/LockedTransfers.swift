@@ -16,4 +16,7 @@ public enum LockedTransfers {
         case .finish: upload && !family && !replacing
         }
     }
+
+    /* A refusal that may say the folder is gone: only the open drive can ask that, so the upload waits as it is and is refused again then. */
+    public static func waits(after error: Error) -> Bool { Vault.asksFolder(error) }
 }

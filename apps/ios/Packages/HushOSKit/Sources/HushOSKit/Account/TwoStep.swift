@@ -1249,6 +1249,33 @@ public enum TwoStep {
         return (body, session)
     }
 
+    /*
+     * That the person could sign in again, before App lock is turned on: the password and, with it on, the step, and that what a sign-in
+     * brings opens to the account key of `pair`, which the lock is to seal. One that doesn't would leave this phone with the last key
+     * that works. A server from before it says so. Whose it was proved for.
+     */
+    public static func proveSignIn(password: String, twoStep: StepAnswer?) async throws -> AccountOwner {
+        try await proveSignIn(password: password, twoStep: twoStep, as: Auth.session(), pair: AppLock.shared.device())
+    }
+
+    static func proveSignIn(password: String, twoStep: StepAnswer?, as asked: SharedKeychain.Session, pair: DeviceMemory?) async throws -> AccountOwner {
+        try await PasswordTurn.take()
+        defer { PasswordTurn.shared.leaveSoon() }
+        var (body, exportKey) = try await TypedPassword.proven(password, from: "/api/auth/two-step/reauth", as: asked, wrong: "That password isn’t right. Check it and try again.")
+        if let twoStep { body["twoStep"] = try twoStep.json() }
+        let reply = try await Auth.request("/api/auth/two-step/check", method: "POST", body: body, as: asked)
+        guard reply.status != 404 else { throw AuthError.message("This server needs an update first.") }
+        if let refusal = Auth.refusal(reply, whole: false, lost: "") { throw refusal }
+        guard let json = reply.body["envelope"] as? [String: Any] else { throw StepError.lost(StepWords.lostChange) }
+        let envelope = Auth.envelope(json)
+        guard let pair, var brought = try? accountUnlock(userId: asked.userId, exportKey: exportKey, envelope: envelope),
+              var held = try? deviceRestore(bundle: pair.bundle, deviceKey: pair.deviceKey) else { throw AuthError.message(notTheKey) }
+        defer { brought.wipe(); held.wipe() }
+        guard brought == held else { throw AuthError.message(notTheKey) }
+        return AccountOwner(asked)
+    }
+    static let notTheKey = "We couldn’t confirm that your password opens your files, so App lock stays off."
+
     /* A pending authenticator app, good for ten minutes: the key to type and the address to open. `twoStep` once the step is on (replacing the app). */
     public static func startAuthenticator(password: String, twoStep: StepAnswer? = nil) async throws -> TotpEnrolment {
         try await PasswordTurn.take()

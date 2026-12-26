@@ -37,11 +37,11 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 
 /*
  * The phone's own check: a face or a finger, or the PIN, pattern or password that unlocks it. The system's prompt, which
- * draws itself over the app; nothing of the face or finger reaches HushOS. Weak biometrics (most face unlocks) count: it
- * guards what is on screen, no key hangs on it.
+ * draws itself over the app; nothing of the face or finger reaches HushOS. Weak biometrics (most face unlocks) count where it
+ * guards what is on screen. With `key`, which the Keystore then lets answer once (App lock), only strong ones do.
  */
 internal object ScreenLock {
-    suspend fun ask(context: Context, title: String): ScreenLockAnswer {
+    suspend fun ask(context: Context, title: String, key: BiometricPrompt.CryptoObject? = null): ScreenLockAnswer {
         // No PIN, pattern or password on the phone: there is nothing to ask with.
         if (context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure != true) return ScreenLockAnswer.UNAVAILABLE
         return suspendCancellableCoroutine { waiting ->
@@ -52,8 +52,9 @@ internal object ScreenLock {
             val cancel = CancellationSignal()
             waiting.invokeOnCancellation { cancel.cancel() }
             try {
-                BiometricPrompt.Builder(context).setTitle(title)
-                    .setAllowedAuthenticators(Authenticators.BIOMETRIC_WEAK or Authenticators.DEVICE_CREDENTIAL).build().authenticate(cancel, context.mainExecutor, answered)
+                val prompt = BiometricPrompt.Builder(context).setTitle(title)
+                    .setAllowedAuthenticators((if (key == null) Authenticators.BIOMETRIC_WEAK else Authenticators.BIOMETRIC_STRONG) or Authenticators.DEVICE_CREDENTIAL).build()
+                if (key == null) prompt.authenticate(cancel, context.mainExecutor, answered) else prompt.authenticate(key, cancel, context.mainExecutor, answered)
             } catch (error: RuntimeException) {
                 android.util.Log.w("HushOS", "the phone's check could not be shown: ${error.javaClass.name}")
                 if (waiting.isActive) waiting.resume(ScreenLockAnswer.UNAVAILABLE)

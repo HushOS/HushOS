@@ -156,7 +156,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
-enum class Gate { CHECKING, SIGNED_OUT, SIGNED_IN }
+enum class Gate { CHECKING, SIGNED_OUT, LOCKED, SIGNED_IN }
 
 /*
  * What a link or a notice names ("files:<folder>:<file>" or "node:<id>"), looked for. `since`: when it was tapped
@@ -561,6 +561,7 @@ data class RestoreProblem(
  * refreshed after every write, plus thumbnails decrypted once and kept.
  */
 /* A write that didn't happen for want of a connection. */
+private const val APP_LOCK_NOT_ON = "App lock couldn’t be turned on. Free up some space, then try again."
 private const val OFFLINE_WRITE = "You’re offline. Try again once you’re connected."
 
 /* How many folders a family tag's view lists, at most, to find items this session hasn't opened yet. */
@@ -717,13 +718,133 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (state.value.gate == Gate.SIGNED_IN) viewModelScope.launch(Dispatchers.IO) { runCatching { com.hushos.app.data.PushTokens.catchUp(context) } }
         // And another device may be asking this one to confirm it's you: looked for whenever the app comes to the front.
         if (state.value.gate == Gate.SIGNED_IN) approvals.load()
+        // Behind the lock a removal is all the server is asked about.
+        if (state.value.gate == Gate.LOCKED) return checkSession()
         if (state.value.gate != Gate.SIGNED_OUT || state.value.signedOutNotice) return
         viewModelScope.launch {
             if (withContext(Dispatchers.IO) { Shared.session(context) } != null && state.value.gate == Gate.SIGNED_OUT) checkSession()
         }
     }
 
-    private fun stayShut() { if (state.value.gate == Gate.CHECKING) _state.update { it.copy(gate = Gate.SIGNED_OUT) } }
+    /* The app is locked (AppLock): the stored session's drive waits behind the lock screen. */
+    private fun stayShut() { if (state.value.gate == Gate.CHECKING) _state.update { it.copy(gate = Gate.LOCKED) } }
+
+    /* Unlocked, here or by the app's other screen, or signed in there: the drive is opened again, as a start opens it. */
+    private fun openAfterLock() {
+        if (state.value.gate != Gate.LOCKED || byPassword || com.hushos.app.data.account.AppLock.isLocked(context)) return
+        _state.update { it.copy(gate = Gate.CHECKING) }
+        checkSession()
+    }
+
+    val app: Context get() = context
+    /* An editor is open: what it holds is put away before a lock (keepWork). */
+    val hasWork: Boolean get() = textEdit != null || imageEdit != null || ownChange.mutesSessionEnd || codesAwaited
+    /* Backup codes on screen, or a request out that may make them: they are shown this once. */
+    private val codesAwaited: Boolean get() = twoStepFlow.pending || twoStepFlow.codes != null
+
+    /* What is unsaved put away, on the main thread; false when it can't be (a picture's changes have no draft). */
+    fun keepWork(): Boolean = textEdit?.keepNow() != false && imageEdit?.let { it.edited || it.saving } != true && !ownChange.mutesSessionEnd && !codesAwaited
+
+    /* Covered, and something could not be put away: the lock waits for it. */
+    val unsaved: Boolean get() = com.hushos.app.data.account.AppLock.state.value == com.hushos.app.data.account.AppLock.State.COVERED && !keepWork()
+
+    /* Which sign-in the screens' places belong to (HushOSApp). */
+    var places by mutableStateOf(0)
+        private set
+
+    /* "Use your password" on the lock screen: sign-in, in its place until Back or a sign-in. */
+    var byPassword by mutableStateOf(false)
+        private set
+
+    /* `discarding`: what could not be put away goes, as the person said. */
+    fun signInInstead(discarding: Boolean = false) {
+        byPassword = true
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { com.hushos.app.data.account.AppLock.lock(context, discarding) }
+            val email = withContext(Dispatchers.IO) { Shared.session(context)?.email }?.ifEmpty { null } ?: return@launch
+            if (byPassword) _state.update { it.copy(signInEmail = email) }
+        }
+    }
+
+    fun backToLock() {
+        byPassword = false
+        _state.update { it.copy(step = null, stepNotice = null, signInEmail = null) }
+    }
+
+    /* The phone asked, and HushOS opened if it said yes: where the drive went with the lock it is opened again, as a start opens it. */
+    suspend fun unlock(): com.hushos.app.data.account.LockKeyRead {
+        val (lock, read) = com.hushos.app.ui.account.LockPrompt.read(context, com.hushos.app.ui.account.LockPrompt.UNLOCK)
+        if (read !is com.hushos.app.data.account.LockKeyRead.Key || lock == null) return read
+        val opened = withContext(Dispatchers.IO) { com.hushos.app.data.account.AppLock.unlock(context, lock, read.bytes) }
+        read.bytes.fill(0)
+        // The phone gave a key that doesn't open what is stored: only a sign-in goes on.
+        if (!opened) return com.hushos.app.data.account.LockKeyRead.Gone
+        return read
+    }
+
+    /* Whether the recovery phrase is to be checked before App lock: with no second step, and never checked. Null: it can't be told now. */
+    suspend fun wordsBeforeAppLock(): Boolean? {
+        val status = twoStep { com.hushos.app.data.account.TwoStep.status(it) }.getOrNull() ?: return null
+        return if (status.on) false else recoveryWordsUnsaved()
+    }
+
+    suspend fun readableKept(): List<Offline.Entry>? = withContext(Dispatchers.IO) { com.hushos.app.data.account.AppLock.readableKept(context) }
+
+    /* The sign-in proved, the phone asked for the new lock key, and the pair sealed under it (AppLock.turnOn). */
+    fun turnOnAppLock(password: String, twoStep: com.hushos.app.data.account.StepAnswer?, stepGone: () -> Unit, failed: suspend (Throwable) -> String?) {
+        if (twoStepFlow.pending) return
+        twoStepFlow = twoStepFlow.started()
+        val flow = twoStepSession
+        viewModelScope.launch {
+            var asked: Shared.Session? = null
+            val proved = twoStep { asked = it; com.hushos.app.data.account.TwoStep.proveSignIn(it, password, twoStep, Shared.device(context)) }
+            val words = proved.exceptionOrNull()?.let { if (it is NotAuthenticated) null else failed(it) }
+            if (flow != twoStepSession) return@launch
+            // Turned off elsewhere since the step was asked for: begun again, with the recovery phrase looked at.
+            if (proved.isFailure && twoStep != null && twoStep { com.hushos.app.data.account.TwoStep.status(it) }.getOrNull()?.on == false) {
+                if (flow != twoStepSession) return@launch
+                twoStepFlow = twoStepFlow.copy(pending = false)
+                return@launch stepGone()
+            }
+            proved.exceptionOrNull()?.let { twoStepFlow = twoStepFlow.failed(it, words); return@launch }
+            // By the password alone: two-step is off, also where it was on a moment ago, and then the recovery phrase has to be known.
+            if (twoStep == null) when (recoveryWordsUnsaved()) {
+                false -> {}
+                true -> { if (flow == twoStepSession) { twoStepFlow = twoStepFlow.copy(pending = false); stepGone() }; return@launch }
+                null -> { if (flow == twoStepSession) twoStepFlow = twoStepFlow.copy(pending = false, error = com.hushos.app.data.platform.Problems.OFFLINE); return@launch }
+            }
+            if (flow != twoStepSession) return@launch
+            val on = turnOnLock(asked!!)
+            if (flow != twoStepSession) return@launch
+            twoStepFlow = twoStepFlow.copy(pending = false, error = if (on == false) APP_LOCK_NOT_ON else null)
+            if (on == true) notify("App lock is on")
+        }
+    }
+
+    /* Null: the person said no to the phone's check. */
+    private suspend fun turnOnLock(asked: Shared.Session): Boolean? {
+        val lock = withContext(Dispatchers.IO) { runCatching { com.hushos.app.data.account.LockKeystore.make() }.getOrNull() } ?: return false
+        return when (val read = com.hushos.app.ui.account.LockPrompt.read(context, lock, com.hushos.app.ui.account.LockPrompt.TURN_ON)) {
+            is com.hushos.app.data.account.LockKeyRead.Key ->
+                withContext(Dispatchers.IO) { com.hushos.app.data.account.AppLock.turnOn(context, asked, lock, read.bytes) }.also { read.bytes.fill(0) }
+            com.hushos.app.data.account.LockKeyRead.Refused -> null
+            com.hushos.app.data.account.LockKeyRead.Gone -> false
+        }
+    }
+
+    suspend fun turnOffAppLock() {
+        val (lock, read) = com.hushos.app.ui.account.LockPrompt.read(context, com.hushos.app.ui.account.LockPrompt.TURN_OFF)
+        when (read) {
+            is com.hushos.app.data.account.LockKeyRead.Key -> {
+                val off = lock != null && withContext(Dispatchers.IO) { com.hushos.app.data.account.AppLock.turnOff(context, lock, read.bytes) }
+                read.bytes.fill(0)
+                notify(if (off) "App lock is off" else "App lock couldn’t be turned off. Free up some space, then try again.")
+            }
+            com.hushos.app.data.account.LockKeyRead.Refused -> {}
+            // The phone has no screen lock any more: a sign-in is what turns it off.
+            com.hushos.app.data.account.LockKeyRead.Gone -> withContext(Dispatchers.IO) { com.hushos.app.data.account.AppLock.lock(context) }
+        }
+    }
 
     private fun checkSession() {
         viewModelScope.launch {
@@ -870,6 +991,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         ownChange = cleared
         userConfirmed = true
         filesAppChanged()
+        // A sign-in in the check's place turned the lock off (AppLock.shaped).
+        val lockEnded = byPassword
+        if (lockEnded) { byPassword = false; places++; resume = null }
         // Nothing of another account carries over (DriveState.before). A start from the stored session (`session`) is
         // pending from the same update: nothing waiting for the gate sees it confirmed.
         _state.update {
@@ -889,6 +1013,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             runCatching { com.hushos.app.data.PushTokens.catchUp(context) }
         }
         loadSearches()
+        resumeEditing()
+        if (lockEnded) notify("App lock is off now. Turn it on again in Settings.")
         watchQueue()
         // The queue says nothing new at a sign-in: read again, for this account's uploads still on it (their rows went with the last session).
         failedChanged.value++
@@ -1716,8 +1842,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      */
     private fun ended(from: Vault) {
         viewModelScope.launch(Dispatchers.Main) {
+            if (vault !== from) return@launch
             // The app locked is no end: the session stands, and nobody is signed out.
-            if (vault !== from || from.locked) return@launch
+            if (from.locked) { lockedAway(); return@launch }
             val asked = from.api.session
             if (Shared.session(context)?.let { Auth.stillSignedIn(it, asked) } != true) { sessionVerdict(asked); return@launch }
             // Still the one stored: the drive opens again under it at once, and the server says what it is worth.
@@ -1728,8 +1855,47 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         }
     }
 
+    /* An editor open as the app locked, by its file: opened again at the unlock with what was unsaved. No name is kept. */
+    private data class Resume(val id: String, val workspace: String?, val image: Boolean, val unsaved: Boolean)
+    private var resume: Resume? = null
+
+    /* The app locked: everything opened goes as at a sign-out, and what is unsaved was put away before (AppLock.keepsWork). */
+    private fun lockedAway() {
+        val open = textEdit?.target ?: imageEdit?.target
+        // An offer to restore that wasn't answered is made again.
+        resume = open?.let { Resume(it.id, it.node.workspaceId, imageEdit != null, textEdit?.let { edit -> edit.offer == null && edit.changed() } == true) } ?: resume
+        val user = state.value.user
+        letGoOfSession(locked = true)
+        _state.value = DriveState(gate = Gate.LOCKED, origin = state.value.origin, user = user, linkWaiting = pendingLink != null)
+        // Unlocked before this ran.
+        openAfterLock()
+    }
+
+    private fun resumeEditing() {
+        val at = resume ?: return
+        viewModelScope.launch {
+            // A family's file is there once its folders are listed.
+            val file = find(at.id, at.workspace) ?: (seek(at.id, System.nanoTime()) {} as? Sought.Here)?.item?.takeIf { at.workspace == null || it.node.workspaceId.equals(at.workspace, ignoreCase = true) }
+            // Locked again meanwhile: the next unlock's.
+            if (resume !== at || vault == null) return@launch
+            resume = null
+            if (file == null) {
+                if (at.unsaved && vault != null) notifyUntilRead("The file you were editing can’t be opened now. Your unsaved changes stay on this phone and come back with the file.")
+                return@launch
+            }
+            if (state.value.editing != null || state.value.editingImage != null) return@launch
+            if (at.image) editImage(file) else edit(file, resumed = at.unsaved)
+        }
+    }
+
     /* This model signed out: everything of its session dropped, the vault closed; the stored session is the verdict's to clear. */
     private fun signOutHere(notice: Boolean) {
+        letGoOfSession()
+        // A link still waiting (for this session's check) waits for the next sign-in instead.
+        _state.value = DriveState(gate = Gate.SIGNED_OUT, origin = state.value.origin, signedOutNotice = notice, linkWaiting = pendingLink != null)
+    }
+
+    private fun letGoOfSession(locked: Boolean = false) {
         endTwoStepFlow()
         endImagesPdf()
         endConvertImages()
@@ -1742,7 +1908,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         endSignup()
         endFamilyCleanups()
         letGoCopies(vault)
-        vault?.close()
+        // The lock closed it already, as one that opens again: closed as ended, an edit another app is still saving would be dropped.
+        if (!locked) vault?.close()
         vault = null
         families.reset()
         addLinks.reset()
@@ -1752,8 +1919,6 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         link = null
         endArchive()
         endTextEdit()
-        // A link still waiting (for this session's check) waits for the next sign-in instead.
-        _state.value = DriveState(gate = Gate.SIGNED_OUT, origin = state.value.origin, signedOutNotice = notice, linkWaiting = pendingLink != null)
     }
 
     /*
@@ -1801,6 +1966,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun clearError() = _state.update { it.copy(error = null) }
 
     override fun onCleared() {
+        keepsWork()
         archiveBrowse?.close()
         letGoCopies(vault)
         // The model going (not a rotation, which keeps it): the editor's session closes, its text and its work with it.
@@ -3185,7 +3351,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // A link that started the app comes before the stored session is restored, and the server may then say that session
         // has ended: decided once it has answered for it, so a signed-in phone never spends the one-use link, and one about to
         // be signed out never refuses it.
-        if (state.first { it.gate != Gate.CHECKING && !it.sessionPending }.gate == Gate.SIGNED_IN) {
+        // Nor while the app is locked: only the unlock says whether that session still stands.
+        if (state.first { it.gate != Gate.CHECKING && it.gate != Gate.LOCKED && !it.sessionPending }.gate == Gate.SIGNED_IN) {
             val who = state.value.user?.email?.ifEmpty { null }
             notifyUntilRead("You’re signed in${who?.let { " as $it" }.orEmpty()}. Sign out to create another account.")
             return@launch
@@ -5097,14 +5264,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         private set
 
     /* Edit: a text file this person may change opens in the editor, read afresh from the server. */
-    fun edit(item: Opened) {
+    fun edit(item: Opened, resumed: Boolean = false) {
         closeImageEditor()
         textEdit?.end()
         // Bound to the vault it opens under: a save never runs under a vault a later sign-in made.
         val opening = vault ?: return
         // A 401 under it goes to the session check with the session it opened under, as an archive's does.
         textEdit = TextEdit(item, context, viewModelScope, opening, current = { vault }, saved = { parent -> parent?.let { refresh(it) } },
-            refused = ::archiveRefused).also { it.load() }
+            refused = ::archiveRefused, resumed = resumed).also { it.load() }
         _state.update { it.copy(editing = item.id) }
     }
 
@@ -6979,7 +7146,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * before this constructor returns (the main dispatcher can run its continuation in place), so every property it touches
      * must be set up first. Here, after all of them.
      */
-    init { context.registerComponentCallbacks(leavesScreen); checkSession() }
+    private val keepsWork = com.hushos.app.ui.account.AppLockWatch.keeps(this)
+
+    init {
+        context.registerComponentCallbacks(leavesScreen)
+        viewModelScope.launch { com.hushos.app.data.account.AppLock.state.collect { openAfterLock() } }
+        checkSession()
+    }
 }
 
 /*

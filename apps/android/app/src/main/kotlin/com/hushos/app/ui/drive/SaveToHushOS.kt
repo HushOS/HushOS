@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,9 +45,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.hushos.app.data.account.AppLock
 import com.hushos.app.data.account.AppLocked
+import com.hushos.app.data.account.LockKeyRead
 import com.hushos.app.data.transfers.Background
 import com.hushos.app.data.drive.NotFound
 import com.hushos.app.data.vault.Opened
@@ -60,6 +63,7 @@ import com.hushos.app.data.drive.buildCatalogue
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.BackgroundAsk
 import com.hushos.app.ui.Button
+import com.hushos.app.ui.account.LockPrompt
 import com.hushos.app.ui.Sheet
 import com.hushos.app.ui.Subheader
 import com.hushos.app.ui.rememberBackgroundAccess
@@ -82,7 +86,7 @@ import kotlinx.coroutines.withContext
 class SaveViewModel(application: Application) : AndroidViewModel(application) {
     private val context get() = getApplication<Application>()
 
-    enum class Phase { OPENING, SIGNED_OUT, READY, SAVING, ASK, DONE }
+    enum class Phase { OPENING, SIGNED_OUT, LOCKED, READY, SAVING, ASK, DONE }
 
     /* One thing to save: its name, type and size, and the copy once it's made. */
     data class Item(val name: String, val mime: String?, val size: Long?, val copy: File? = null, val unreadable: Boolean = false) {
@@ -119,6 +123,13 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
         started = true
         val uris = streams(intent)
         val text = if (uris.isEmpty()) SharedText.of(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(), intent.getStringExtra(Intent.EXTRA_SUBJECT)) else null
+        // Locked with the sheet open, or opened by HushOS's own screen.
+        viewModelScope.launch {
+            AppLock.state.collect { lock ->
+                if (phase == Phase.READY && vault != null && lock != AppLock.State.OPEN && lock != AppLock.State.OFF) ended()
+                else if (phase == Phase.LOCKED && (lock == AppLock.State.OPEN || lock == AppLock.State.OFF)) opened()
+            }
+        }
         viewModelScope.launch {
             // The session store opens with Keystore work: off the main thread.
             val session = withContext(Dispatchers.IO) { runCatching { Shared.session(context) }.getOrNull() }
@@ -131,8 +142,7 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
                 items.addAll(withContext(Dispatchers.IO) { uris.map(::describe) })
                 copying = viewModelScope.launch(Dispatchers.IO) { copyAll(uris) }
             }
-            phase = Phase.READY
-            chooseFolder()
+            opened()
         }
     }
 
@@ -185,13 +195,47 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /* The sheet as it goes on: the folder, or the phone's check first while HushOS is locked. */
+    private suspend fun opened() {
+        problem = null
+        if (withContext(Dispatchers.IO) { AppLock.isLocked(context) }) { phase = Phase.LOCKED; return }
+        if (withContext(Dispatchers.IO) { runCatching { Shared.session(context) }.getOrNull() } == null) { phase = Phase.SIGNED_OUT; return }
+        phase = Phase.READY
+        chooseFolder()
+    }
+
+    /* The app's own check, asked for in the sheet. */
+    suspend fun unlock(): LockKeyRead {
+        val (lock, read) = LockPrompt.read(context, LockPrompt.UNLOCK)
+        if (read !is LockKeyRead.Key || lock == null) return read
+        val open = withContext(Dispatchers.IO) { AppLock.unlock(context, lock, read.bytes) }
+        read.bytes.fill(0)
+        // What it opened, the look at the lock goes on with (`start`).
+        return if (open) read else LockKeyRead.Gone
+    }
+
+    /* The sheet as it was before Save; not if the app locked while it saved. */
+    private suspend fun goOn() {
+        phase = Phase.READY
+        if (AppLock.state.value.let { it != AppLock.State.OPEN && it != AppLock.State.OFF }) ended()
+    }
+
+    /* What this sheet opened is gone: the app locked meanwhile, or the session is over. */
+    private suspend fun ended() {
+        val locked = withContext(Dispatchers.IO) { AppLock.isLocked(context) }
+        // Locked and opened again already: the drive is opened anew.
+        if (!locked && vault?.locked != true) { phase = Phase.SIGNED_OUT; return }
+        folder = null
+        root = null
+        families.clear()
+        if (locked) phase = Phase.LOCKED else opened()
+    }
+
     /*
      * The folder last added to, if it's still there; otherwise Files. A family folder's only once its family is checked
      * again here (SaveTargets.open); otherwise Files. Then the families are listed for the picker.
      */
     private suspend fun chooseFolder() {
-        // Asked before anything of the drive is shown.
-        if (withContext(Dispatchers.IO) { AppLock.isLocked(context) }) return locked()
         val last = Places.last(context)
         val result = withContext(Dispatchers.IO) {
             // attempt, not runCatching: the block suspends (withContext), and a cancelled screen is not "no folder".
@@ -210,6 +254,7 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
                 top
             }
         }
+        if (phase != Phase.READY) return
         result.onSuccess { folder = it; problem = null }.onFailure { error ->
             // Locked meanwhile: not a phone that is offline.
             if (error is AppLocked || over(error)) return ended()
@@ -218,18 +263,6 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
         }
         loadFamilies()
     }
-
-    /* The app is locked: no folder is offered, and nothing can be saved. */
-    private fun locked() {
-        folder = null
-        root = null
-        families.clear()
-        problem = "Unlock HushOS first."
-        phase = Phase.READY
-    }
-
-    /* What this sheet opened is gone: the app locked meanwhile, or the session is over. */
-    private suspend fun ended() { if (withContext(Dispatchers.IO) { AppLock.isLocked(context) }) locked() else phase = Phase.SIGNED_OUT }
 
     /* The families for the picker; none when they can't be listed (your own drive still is). */
     private suspend fun loadFamilies() {
@@ -283,13 +316,13 @@ class SaveViewModel(application: Application) : AndroidViewModel(application) {
                     families.removeAll { it.groupId.equals(target.groupId, ignoreCase = true) }
                 }
                 problem = if (error is TransferQueue.NotQueued) TransferQueue.NOT_KEPT else words(error)
-                phase = Phase.READY
+                goOn()
                 return@launch
             }
             if (lost.isNotEmpty()) {
                 problem = TransferQueue.notAddedWords(lost)
                 lost.clear()
-                phase = Phase.READY
+                goOn()
                 return@launch
             }
             handed = true
@@ -319,6 +352,7 @@ fun SaveToHushOS(model: SaveViewModel, close: () -> Unit, openApp: () -> Unit) {
                 Text("Sign in to HushOS in the app first.", style = MaterialTheme.typography.bodyLarge, color = alpine.inkMuted)
                 Button(onClick = openApp, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Open HushOS") }
             }
+            model.phase == SaveViewModel.Phase.LOCKED -> Locked(model, openApp)
             model.phase == SaveViewModel.Phase.ASK -> {
                 val access = rememberBackgroundAccess()
                 val prefs = LocalContext.current.getSharedPreferences("asked", android.content.Context.MODE_PRIVATE)
@@ -328,6 +362,29 @@ fun SaveToHushOS(model: SaveViewModel, close: () -> Unit, openApp: () -> Unit) {
             // Not once the app locked: the picker holds the folders it went through.
             picking && model.root != null -> FolderPicker(model, onPick = { model.folder = it; picking = false }, onBack = { picking = false })
             else -> Items(model, change = { picking = true })
+        }
+    }
+}
+
+/* App lock is on: the phone's check by itself once, then on a press. The files are being copied meanwhile. */
+@Composable
+private fun Locked(model: SaveViewModel, openApp: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var asking by remember { mutableStateOf(false) }
+    var gone by remember { mutableStateOf(false) }
+    suspend fun unlock() {
+        if (asking) return
+        asking = true
+        try { gone = model.unlock() == LockKeyRead.Gone } finally { asking = false }
+    }
+    LaunchedEffect(Unit) { unlock() }
+    Column(Modifier.padding(horizontal = AlpineSpace.S6).padding(bottom = AlpineSpace.S6), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S4)) {
+        Text("Save to HushOS", style = MaterialTheme.typography.titleLarge)
+        if (gone) {
+            Text("Sign in to HushOS in the app first.", style = MaterialTheme.typography.bodyLarge, color = Alpine.colors.inkMuted)
+            Button(onClick = openApp, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Open HushOS") }
+        } else {
+            Button(enabled = !asking, onClick = { scope.launch { unlock() } }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Unlock") }
         }
     }
 }
@@ -366,8 +423,9 @@ private fun Items(model: SaveViewModel, change: () -> Unit) {
                 modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2))
         }
         HorizontalDivider(color = alpine.divider, modifier = Modifier.padding(vertical = AlpineSpace.S2))
-        // Where it goes: the folder last added to, or Files; Change opens the picker.
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(enabled = !saving && model.root != null, onClick = change).padding(horizontal = AlpineSpace.S6),
+        val lock by AppLock.state.collectAsStateWithLifecycle()
+        // Where it goes: the folder last added to, or Files; Change opens the picker. Not once the app locked, while it still saves.
+        if (lock == AppLock.State.OPEN || lock == AppLock.State.OFF) Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(enabled = !saving && model.root != null, onClick = change).padding(horizontal = AlpineSpace.S6),
             verticalAlignment = Alignment.CenterVertically) {
             FolderMark()
             Column(Modifier.weight(1f).padding(start = AlpineSpace.S4)) {

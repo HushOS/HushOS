@@ -165,6 +165,22 @@ class AppLockTest {
         Shared.writeDevice(app, pair(server.accountKey), signsIn = true)
         assertEquals(AppLock.State.OFF, AppLock.look(app))
         assertArrayEquals(server.accountKey, accountKey())
+
+        // The same while the key is still held for what couldn't be put away; and the next lock isn't covered from its start.
+        assertTrue(AppLock.turnOn(app, Shared.session(app)!!, TWO, key))
+        val done = AppLock.keepsWork { false }
+        AppLock.lock(app)
+        assertEquals(AppLock.State.COVERED, AppLock.look(app))
+        Shared.writeDevice(app, pair(server.accountKey), signsIn = true)
+        done()
+        assertEquals(AppLock.State.OFF, AppLock.look(app))
+        assertArrayEquals(server.accountKey, accountKey())
+        assertTrue(AppLock.turnOn(app, Shared.session(app)!!, ONE, key))
+        assertEquals(AppLock.State.OPEN, AppLock.look(app))
+        // Signed in again with HushOS open: the lock stays on.
+        Shared.writeDevice(app, pair(next), signsIn = true)
+        assertEquals(AppLock.State.OPEN, AppLock.look(app))
+        assertArrayEquals(next, accountKey())
     }
 
     /*
@@ -198,11 +214,17 @@ class AppLockTest {
         // Refused by the disk, it isn't a sign-in: there would be a session whose drive never opens.
         Shared.writeDevice(app, com.hushos.core.DeviceMemory(randomBytes(32u), good.bundle))
         val real = store().get(null) as SharedPreferences
+        // Nor does it stay at the server, in the person's list of devices.
+        val asked = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        server.extraRoutes = { _, path, _, _ -> path.last().takeIf { it == "logout" || it == "devices" }?.let { asked += it; 200 to org.json.JSONObject() } }
+        answer.body.put("device", org.json.JSONObject().put("id", UUID.randomUUID().toString()).put("registered", false))
         try {
             store().set(null, Refusing(real, 1))
             org.junit.Assert.assertThrows(AuthFailure::class.java) { signIn() }
         } finally { store().set(null, real) }
         assertNull(Shared.session(app))
+        assertEquals(listOf("logout"), asked.toList())
+        answer.body.remove("device")
 
         // Nor over another account's lock: what is behind that one never opens for this session.
         signIn()
@@ -215,6 +237,7 @@ class AppLockTest {
             org.junit.Assert.assertThrows(AuthFailure::class.java) { signIn() }
         } finally { store().set(null, real) }
         assertNull(Shared.session(app))
+        assertEquals(listOf("logout", "logout"), asked.toList())
     }
 
     /*
@@ -266,14 +289,16 @@ class AppLockTest {
         try {
             store().set(null, object : SharedPreferences by unread { override fun edit() = throw SecurityException() })
             assertFalse(Shared.writeDevice(app, pair, signsIn = true))
+            // As Android does it: what the disk refused stands in this process, and the next write takes it along.
             store().set(null, object : SharedPreferences by unread {
                 override fun edit() = real.edit().let { edit -> object : SharedPreferences.Editor by edit {
-                    override fun putString(key: String?, value: String?) = this
+                    override fun putString(key: String?, value: String?) = apply { edit.putString(key, value) }
                     override fun remove(key: String?) = apply { edit.remove(key) }
                     override fun commit() = edit.commit() && false
                 } }
             })
-            assertFalse(Shared.writeDevice(app, pair, signsIn = true))
+            val other = deviceRemember(server.userId, randomBytes(32u), 1uL, 1uL, UUID.randomUUID().toString())
+            assertFalse(Shared.writeDevice(app, other, signsIn = true))
         } finally { store().set(null, real) }
         assertArrayEquals(pair.deviceKey, Shared.device(app)!!.deviceKey)
 

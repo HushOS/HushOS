@@ -338,8 +338,9 @@ struct FileViewer: View {
         // Presented again after an unfold or a resize tore the screens down (DriveStore.editorWork): the editor that was
         // open over this file comes back with its text, cursor and scroll.
         .onAppear {
-            if !presentHeldEditor() { presentHeldImageEditor() }
+            if !presentHeldEditor(), !presentHeldImageEditor() { resumeEditor() }
         }
+        .onChange(of: editable || imageEditable) { resumeEditor() }
         // What the editor held goes on when its own screen has gone (TextEditorScreen's onDisappear), never when
         // this viewer is covered by it: a link released then reaches .onChange(of: store.route) above.
         .onChange(of: editing == nil) { _, closed in
@@ -471,6 +472,18 @@ struct FileViewer: View {
         store.editorOpen = true
         editing = work.file
         return true
+    }
+
+    /* The editor that was open as the app locked, opened again over its file; it takes its draft by itself (TextEditorScreen.load). */
+    private func resumeEditor() {
+        guard editing == nil, imageEditing == nil, let at = store.resumeEditor, at.ref == current.ref, at.image ? imageEditable : editable else { return }
+        store.editorOpen = true
+        if at.image {
+            store.resumeEditor = nil
+            imageEditing = current
+        } else {
+            editing = current
+        }
     }
 
     /* The file an editor comes back over: one of these, or the photo of the timeline that was swiped to since the viewer opened. */

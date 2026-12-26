@@ -13,7 +13,8 @@ import UIKit
 @Observable
 @MainActor
 final class AppModel {
-    enum State: Equatable { case checking, signedOut, signedIn, deleted }
+    /* `locked`: signed in, and nothing of the account is open until the phone's check (AppLock). */
+    enum State: Equatable { case checking, signedOut, signedIn, locked, deleted }
 
     /* The simulator talks to the dev server on this Mac; a real phone talks to production unless the person changes it. */
     #if targetEnvironment(simulator)
@@ -85,7 +86,7 @@ final class AppModel {
      * shows with a vault in hand: a session that went out meanwhile is looked at again.
      */
     func start() async {
-        defer { if let url = deferredSignup { deferredSignup = nil; open(url) } }
+        defer { if state != .locked, let url = deferredSignup { deferredSignup = nil; open(url) } }
         // Installed again: what the deleted HushOS left in the keychain is a wipe owed. While that can't be told, nobody is signed in.
         // Waited for only then: a stored session is decided before the window begins to appear (`RootView.appearing`).
         if NewInstallation.unsettled { guard await NewInstallation.settle() else { state = .signedOut; return } }
@@ -130,6 +131,12 @@ final class AppModel {
                     return
                 case .mine: break
                 }
+                if (try? AppLock.shared.requireOpen()) == nil {
+                    self.owner = AccountOwner(session)
+                    state = .locked
+                    askWhileLocked()
+                    return
+                }
                 guard let user else {
                     guard openDrive(as: SessionUser(id: session.userId, name: "", email: LastEmail.placeholder(for: session, verdict: SessionVerdicts.of(session)), credentialVersion: 0, role: "member")) else { continue }
                     if SessionVerdicts.of(session) == .good { Task { await sessionWatch.ask(session) } } else { sessionWatch.keep(session) }
@@ -164,13 +171,19 @@ final class AppModel {
             },
             ended: { [weak self] session in
                 // Over for good while the drive shows what a 401 did: "You've been signed out", whose Sign in closes the drive.
-                guard let self, state != .signedIn || driveStore?.error != DriveStore.sessionEnded || SessionVerdicts.of(session) != .ended else { return }
+                // Behind the lock nothing is open: the start after the check follows it.
+                guard let self, state != .locked, state != .signedIn || driveStore?.error != DriveStore.sessionEnded || SessionVerdicts.of(session) != .ended else { return }
                 sessionLost(ended: session)
             },
             removed: { [weak self] session in await self?.forgetRemoved(session) },
             // Files stored another session while the launch's question was out: followed as coming back on screen follows it.
             replaced: { [weak self] _ in Task { await self?.checkAccount() } }
         ))
+        // New recovery words on screen, or a change of keys on its way: the lock waits for the person to be done with them.
+        _ = AppLock.shared.keepsWork { [weak self] in await self?.ownChange.mutesSessionEnd != true }
+        // An editor away while the screens are rebuilt (an unfold): it is there again in a moment, and answers for its work itself.
+        _ = AppLock.shared.keepsWork { [weak self] in await self?.driveStore?.editorParked != true }
+        AppLock.shared.onChange { [weak self] state in Task { @MainActor in self?.lockSays(state) } }
         accountChecks = OneAtATime { [weak self] in await self?.checkAccountOnce() }
         NetworkWatch.shared.observe { [weak self] online in
             if online { Task { @MainActor [weak self] in await self?.sessionWatch.again() } }
@@ -345,6 +358,7 @@ final class AppModel {
      * on the phone already claimed for it, by its sign-in (`Auth.land`) or by the look at what was stored (`SessionLaunch.claim`).
      */
     private func openDrive(as user: SessionUser) -> Bool {
+        let instead = byPassword
         guard let session = SharedKeychain.sessionInUse, AccountStore.shared.owner() == AccountOwner(session) else { return false }
         // A step left waiting (answered now, or passed over by a sign-in from the Files sheet) is done with.
         pendingStep = nil
@@ -363,6 +377,13 @@ final class AppModel {
         // A new account (or a recovery) whose words this phone made and nobody checked yet: they come before the drive.
         wordsWaiting = WordsWaiting.isWaiting(for: user.id)
         state = .signedIn
+        if instead {
+            byPassword = false
+            resume = nil
+            // One that came while it was locked (`start` isn't on this way).
+            if let url = deferredSignup { deferredSignup = nil; open(url) }
+            NoticeCenter.shared.show("App lock is off now. Turn it on again in Settings.")
+        }
         return true
     }
 
@@ -393,8 +414,15 @@ final class AppModel {
      */
     @ObservationIgnored private var accountChecks: OneAtATime!
 
+    /* A phone removed from the account loses what it kept, locked or not: asked here too, since nothing else asks behind the lock. */
+    private func askWhileLocked() {
+        guard wiping == nil, let session = SharedKeychain.session else { return }
+        Task { await sessionWatch.ask(session) }
+    }
+
     private func checkAccountOnce() async {
         if state == .signedOut { guard await NewInstallation.settle() else { return } }
+        if state == .locked { return askWhileLocked() }
         guard state == .signedIn || state == .signedOut, wiping == nil else { return }
         if state == .signedOut, let owed = AccountStore.shared.owed() {
             guard signingIn == 0, await wipe(owed) == .replaced else { return }
@@ -462,7 +490,62 @@ final class AppModel {
         didSet { driveStore?.editorLeft = { [weak self] in self?.sessionWatch.editorLeft() } }
     }
 
-    private func sessionClosed() {
+    /* The app lock's (AppLock): told of each change, and looked at as the app comes back. */
+    func lockSays(_ lock: AppLock.State) {
+        switch lock {
+        case .locked: lockedAway()
+        case .open, .off:
+            // A sign-in in the check's place opens the drive itself.
+            // A wipe that takes the lock with it goes on by itself.
+            guard state == .locked, !byPassword, wiping == nil else { break }
+            state = .checking
+            Task { await start() }
+        case .covered, .unknown: break
+        }
+        LockWindow.look()
+    }
+
+    /* Locked: what was open goes as at the end of a session, and nothing on the phone is touched. */
+    private func lockedAway() {
+        guard state == .signedIn else { return }
+        resume = Resume(tab: tab, editor: driveStore?.keptAtLock)
+        driveStore?.lockedAway = true
+        sessionClosed(locked: true)
+        vault = nil
+        state = .locked
+        // What UIKit shows by itself (a share sheet) names a file too.
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for window in scene.windows where window.windowLevel == .normal { window.rootViewController?.dismiss(animated: false) }
+        }
+    }
+
+    /* Where the person was as the app locked: their tab, and an editor that was open. */
+    struct Resume { let tab: MainTab, editor: DriveStore.KeptEditor? }
+    @ObservationIgnored var resume: Resume?
+    @ObservationIgnored var tab = MainTab.home
+
+    /* "Use your password" on the lock screen: sign-in in its place, until Cancel or a sign-in. */
+    private(set) var byPassword = false
+
+    /* What could not be put away: the lock waits for it, or the person lets it go. */
+    func signInInstead() async {
+        await AppLock.shared.lock(discarding: true)
+        // A change of the account still on its way keeps the drive open: the lock screen stays until that is through.
+        guard AppLock.shared.state != .covered else { return }
+        lockSays(AppLock.shared.state)
+        byPassword = true
+        LockWindow.look()
+    }
+
+    func backToLock() {
+        pendingStep = nil
+        stepNotice = ""
+        byPassword = false
+        lockSays(AppLock.shared.state)
+    }
+
+    /* `locked`: what is on its way goes on, as the lock left it (`Vault.close`). */
+    private func sessionClosed(locked: Bool = false) {
         // Before the vault goes: no download of the session, family or personal, writes again (TemporaryCopies.endAccount).
         TemporaryCopies.endAccount()
         // Every zip open in a viewer closes with the session, its downloads and reads stopped and its password wiped:
@@ -480,8 +563,8 @@ final class AppModel {
         // What lands from here on waits for the next drive on screen.
         if let driveStore { BackgroundTransfers.shared.landings.leave(driveStore) }
         // Last, whoever still holds them: the vault answers nobody any more, and the store keeps no name.
-        driveStore?.vault.close()
-        vault?.close()
+        driveStore?.vault.close(locked: locked)
+        vault?.close(locked: locked)
         driveStore?.empty()
         driveStore = nil
         signedUpHere = false
@@ -691,7 +774,7 @@ final class AppModel {
         case let .success(.register(token)):
             // A link that started the app comes before start() has restored any session: decided once it has, so a
             // signed-in phone never spends the one-use link.
-            if state == .checking { deferredSignup = url; return }
+            if state == .checking || state == .locked { deferredSignup = url; return }
             if state == .signedIn {
                 let who = user.map { $0.email.isEmpty ? "" : " as \($0.email)" } ?? ""
                 NoticeCenter.shared.show("You’re signed in\(who). Sign out to create another account.")
@@ -926,7 +1009,7 @@ final class AppModel {
 
 /* Time from the system to finish something after the app left the screen, until `end` or until the system wants it back. */
 @MainActor
-private final class BackgroundTime {
+final class BackgroundTime {
     private var task = UIBackgroundTaskIdentifier.invalid
 
     init(_ name: String) {

@@ -187,7 +187,11 @@ struct BrowseView: View {
             }
         case .node(let id):
             guard let found = await sought(id) else { return }
-            guard case .here(let item, let above) = found else { return gone(link) }
+            guard case .here(let item, let above) = found else {
+                let editor = store.resumeEditor.flatMap { $0.ref.nodeId == id ? $0 : nil }
+                if editor != nil { store.resumeEditor = nil }
+                return gone(link, unsaved: editor?.unsaved == true)
+            }
             trail = above + (item.isFolder && item.id != store.rootId ? [item] : [])
             file = item.isFolder ? nil : item
         default: return
@@ -215,11 +219,11 @@ struct BrowseView: View {
         return !link.answered
     }
 
-    private func gone(_ link: Following) {
+    private func gone(_ link: Following, unsaved: Bool = false) {
         guard shown(link) else { return }
         if link.paged { path = NavigationPath() }
         following = nil
-        store.notify("This isn’t available any more.")
+        store.notify(unsaved ? "The file you were editing can’t be opened now. Your unsaved changes stay on this phone and come back with the file." : "This isn’t available any more.", untilRead: unsaved)
     }
 }
 

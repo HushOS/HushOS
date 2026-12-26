@@ -135,6 +135,9 @@ struct TextEditorScreen: View {
     /* The last draft couldn't be kept: one quiet line. */
     @State private var draftNotKept = false
     @State private var draftTimer = DraftTimer()
+    /* What the app lock asks before it takes the keys (AppLock.keepsWork). */
+    @State private var keeping: (() -> Void)?
+    @State private var typing = CellTyping()
     /*
      * Whether this session owns the stored draft (it wrote it, or the person restored it): only then does a close, a save
      * back to the baseline, Open theirs or a copy remove it. An editor that wrote nothing never removes another's draft.
@@ -246,8 +249,14 @@ struct TextEditorScreen: View {
             if changed() { confirmLeave = true } else { close() }
         }
         // Up: a link or a notification waits for this editor (DriveStore.route), whatever covers or uncovers the viewer.
-        .onAppear { store.editorOpen = true }
+        .onAppear {
+            store.editorOpen = true
+            keeping = AppLock.shared.keepsWork { await keepNow() }
+        }
         .onDisappear {
+            keeping?()
+            // Its draft was written before the lock.
+            if store.lockedAway { ending = true }
             // A save still on its way belongs to this screen's session: it stops with it.
             session.close()
             work?.cancel()
@@ -386,7 +395,7 @@ struct TextEditorScreen: View {
                     .hiddenWhile(showTable && tableShowable)
                     if showTable, tableShowable, let doc = tableDoc, let format {
                         TableGridView(doc: doc, revision: tableRevision, editable: draft == nil && access != .uncertain && !saving,
-                                      format: format, edit: { tableEdit($0) }, refused: { failure = TableEditing.moveTooLarge })
+                                      format: format, edit: { tableEdit($0) }, refused: { failure = TableEditing.moveTooLarge }, typing: typing)
                     }
                 }
             }
@@ -828,7 +837,14 @@ struct TextEditorScreen: View {
                 // Offered only now, the table and its dialect installed: a Restore answered while the table was still being
                 // read would be overwritten by the opened version's.
                 draft = found
-                offering = found != nil
+                // Back from the app lock: as it was, with nothing to answer.
+                if let at = store.resumeEditor, !at.image, at.ref == item.ref {
+                    store.resumeEditor = nil
+                    // An offer that wasn't answered is made again.
+                    if found != nil, at.unsaved { restoreDraft() } else { offering = found != nil }
+                } else {
+                    offering = found != nil
+                }
                 if sideBySide { render() }
             case .readOnly(let reason, let text):
                 saveState = nil
@@ -1070,6 +1086,27 @@ extension TextEditorScreen {
             let asked = draftSession.asked()
             draftSession.write({ await vault.writeDraft(kept, of: file, asked: asked) }, kept: { draftNotKept = !$0 })
         }
+    }
+
+    /* The text as it is now is on the disk, sealed; false when it couldn't be put there. An offer still open is a draft already. */
+    fileprivate func keepNow() async -> Bool {
+        if let finish = typing.finish {
+            guard !saving, access != .uncertain else { return false }
+            typing.finish = nil
+            finish()
+        }
+        let unsaved = changed()
+        store.keptAtLock = .init(ref: (target ?? item).ref, image: false, unsaved: unsaved)
+        guard unsaved else { return true }
+        // The file may not open again to give these back: only from here do they go into a new one. And what was typed before an older
+        // draft was found (`lookAgain`) is in none: that one's answer comes first.
+        guard !toMine, draft == nil else { return false }
+        // Nor what no draft can be made of now (`draftTurn`).
+        guard target != nil, phase == .editing, startedFrom != nil, saveState != nil, !draftSession.unread else { return false }
+        editor.view?.unmarkText()
+        draftTimer.flush { draftTurn() }
+        await DraftLane.settled()
+        return !draftNotKept
     }
 
     /*

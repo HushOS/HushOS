@@ -137,7 +137,7 @@ private fun shortDate(iso: String?): String? = iso?.let {
 /* Settings' pages, each with the one Back leads to. */
 private enum class Page(val parent: Page?) {
     MAIN(null), PROFILE(MAIN), PLAN(MAIN), TRASH(MAIN), SECURITY(MAIN), DEVICES(MAIN), NOTIFICATIONS(MAIN), APPEARANCE(MAIN), ADVANCED(MAIN), INVITE(MAIN), ABOUT(MAIN),
-    PASSWORD(SECURITY), PHRASE(SECURITY), TWO_STEP(SECURITY), RESET(ADVANCED), REPLACE(ADVANCED), BACKGROUND(ADVANCED), SERVER(ADVANCED),
+    PASSWORD(SECURITY), PHRASE(SECURITY), TWO_STEP(SECURITY), APP_LOCK(SECURITY), RESET(ADVANCED), REPLACE(ADVANCED), BACKGROUND(ADVANCED), SERVER(ADVANCED),
 }
 
 /*
@@ -209,10 +209,11 @@ fun SettingsScreen(model: DriveViewModel, state: DriveState, onBack: (() -> Unit
         Page.PROFILE -> { ProfileScreen(model, state, back); return }
         Page.PLAN -> { PlanScreen(model, state, back); return }
         Page.TRASH -> { TrashScreen(model, state) { back(); model.refreshStorage() }; return }
-        Page.SECURITY -> { SecurityScreen(state, onPassword = { page = Page.PASSWORD }, onPhrase = { page = Page.PHRASE }, onTwoStep = { page = Page.TWO_STEP }, onBack = back); return }
+        Page.SECURITY -> { SecurityScreen(state, onPassword = { page = Page.PASSWORD }, onPhrase = { page = Page.PHRASE }, onTwoStep = { page = Page.TWO_STEP }, onAppLock = { page = Page.APP_LOCK }, onBack = back); return }
         Page.PASSWORD -> { PasswordScreen(model, back); return }
         Page.PHRASE -> { PhraseScreen(model, fresh = false, back); return }
         Page.TWO_STEP -> { TwoStepScreen(model, state) { back(); model.refreshTwoStep() }; return }
+        Page.APP_LOCK -> { AppLockScreen(model, back); return }
         Page.DEVICES -> { DevicesScreen(model, back); return }
         Page.NOTIFICATIONS -> { NotificationsScreen(notifications, back); return }
         Page.APPEARANCE -> { AppearanceScreen(back); return }

@@ -240,6 +240,7 @@ fun addInto(model: DriveViewModel, state: DriveState, folderId: String?, folderN
             .addOnSuccessListener { sender ->
                 if (!shown.get()) return@addOnSuccessListener
                 scanInto.value = pressed
+                com.hushos.app.data.account.AppLock.goingOut()
                 runCatching { scanner.launch(IntentSenderRequest.Builder(sender).build()) }
                     .onFailure { scanInto.value = null; scanning.set(false); model.notify("Couldn’t open the scanner. Try again.") }
             }

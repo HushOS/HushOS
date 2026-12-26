@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.FamilyFixture
+import com.hushos.app.data.account.AppLock
 import com.hushos.app.data.freshMirror
 import com.hushos.app.ui.drive.ClosesWithShare
 import com.hushos.app.ui.drive.DriveViewModel
@@ -138,5 +139,34 @@ class SharedTextEditTest {
         assertTrue("the editor is still open", model.textEdit === editor && model.state.value.editing == editor.target.id)
         assertEquals("theirs, and mine", editor.buffer.toString())
         assertTrue(editor.changed())
+    }
+
+    /*
+     * The app locks over a text with something typed into it, and is opened again. Fails if it locks before that is on the disk, if it
+     * never locks once it is, or if what was typed isn't there after the unlock.
+     */
+    @Test
+    fun whatWasTypedIsThereAgainAfterALock() {
+        val app = RuntimeEnvironment.getApplication()
+        val file = server.file(server.root, "t.txt", "mine".toByteArray())
+        model.refresh(server.root)
+        eventually("the file is listed") { model.state.value.folders[server.root]?.any { it.id == file } == true }
+        model.edit(model.state.value.folders.getValue(server.root).single { it.id == file })
+        val editor = model.textEdit!!
+        eventually("the text is open") { editor.phase == TextEdit.Phase.Editing }
+        editor.buffer.append(", and more")
+        editor.markEdited()
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        try {
+            assertTrue(AppLock.turnOn(app, com.hushos.app.data.drive.Shared.session(app)!!, name, key))
+            AppLock.lock(app)
+            assertEquals("not before it is written", AppLock.State.COVERED, AppLock.state.value)
+            eventually("locked") { AppLock.state.value == AppLock.State.LOCKED && model.state.value.gate == Gate.LOCKED }
+            assertTrue(AppLock.unlock(app, name, key))
+            eventually("the editor is open again") { model.textEdit.let { it != null && it !== editor && it.phase == TextEdit.Phase.Editing } }
+            val again = model.textEdit!!
+            assertEquals("mine, and more", again.offer?.draft?.text ?: again.buffer.toString())
+        } finally { AppLock.forget() }
     }
 }

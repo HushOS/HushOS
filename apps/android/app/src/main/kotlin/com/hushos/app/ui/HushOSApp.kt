@@ -153,6 +153,24 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 @Composable
 fun HushOSApp(model: DriveViewModel = viewModel()) {
     val state by model.state.collectAsStateWithLifecycle()
+    // Locked: nothing else is composed, so every sheet, dialog and menu goes with it. What was open is there again after the unlock.
+    val lock by com.hushos.app.data.account.AppLock.state.collectAsStateWithLifecycle()
+    val shut = lock != com.hushos.app.data.account.AppLock.State.OFF && lock != com.hushos.app.data.account.AppLock.State.OPEN
+    val screens = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    if (shut && !model.byPassword) { com.hushos.app.ui.account.LockScreen(model); return }
+    if (model.byPassword) {
+        BackHandler(model.recovery == null && model.signup == null, model::backToLock)
+        // The drive is still held for an editor: not a glimpse of it behind sign-in.
+        if (state.gate == Gate.SIGNED_IN || state.gate == Gate.CHECKING) { Noticed(model, state) { FormColumn { SignInScreen(model, state) } }; return }
+    }
+    // A sign-in in the check's place starts afresh: where the screens were may be another account's.
+    LaunchedEffect(model.places) { if (model.places > 0) screens.removeState(model.places - 1) }
+    screens.SaveableStateProvider(model.places) { Opened(model, state) }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun Opened(model: DriveViewModel, state: DriveState) {
     // New recovery words held in memory (a rotation's before its sign-in, or a reset's whose sign-in didn't happen):
     // in place of everything, the tabs included, so no tap leaves them. Nothing else on this phone can show them again.
     model.heldWords?.let { held ->
@@ -185,6 +203,8 @@ fun HushOSApp(model: DriveViewModel = viewModel()) {
     if (signedInAs != null && waitingFor?.equals(signedInAs, ignoreCase = true) == true) { Noticed(model, state) { WordsWaiting(model) }; return }
     when (state.gate) {
         Gate.CHECKING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
+        // Behind the lock screen, which is up; this is its "Use your password".
+        Gate.LOCKED -> Noticed(model, state) { FormColumn { SignInScreen(model, state) } }
         Gate.SIGNED_OUT -> Noticed(model, state) { FormColumn { if (state.accountDeleted) AccountDeletedScreen(onDone = model::clearSignedOut) else SignInScreen(model, state) } }
         Gate.SIGNED_IN -> {
             // This version is no longer served (AppUpdate): asked again whenever the app comes to the front, and nothing else is.

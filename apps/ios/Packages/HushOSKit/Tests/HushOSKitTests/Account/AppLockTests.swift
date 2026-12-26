@@ -22,6 +22,7 @@ import Testing
         let refuses = Mutex(false)
         /* The session is in use, and no kept file is readable. */
         let ready = Mutex(true)
+        let session = Mutex(AppLockTests.session)
         /* The keychain gives no answer. */
         let silent = Mutex(false)
         let after = Mutex(LockAfter.one)
@@ -43,7 +44,7 @@ import Testing
             AppLock(.init(
                 read: { self.silent.withLock { $0 } || self.item.withLock { $0 } != nil && self.stored == nil ? .failed : .read(self.stored) },
                 write: { new in if self.refuses.withLock({ $0 }) { throw Full() }; try self.store(new) },
-                session: { AppLockTests.session }, ready: { self.ready.withLock { $0 } }, alone: { $0() }, after: { self.after.withLock { $0 } },
+                session: { self.session.withLock { $0 } }, ready: { self.ready.withLock { $0 } }, alone: { $0() }, after: { self.after.withLock { $0 } },
                 letGo: { self.whileLettingGo.withLock { $0 }?(); self.letGo.add() }, turnedOn: { self.turnedOn.add() }
             ), clock: { self.now.withLock { $0 } })
         }
@@ -136,6 +137,21 @@ import Testing
             #expect(there == 4)
         }
         #expect(try opens(phone.start()) == signedIn)
+
+        // Made while the key is still held for what couldn't be put away: the lock is off, and nothing stays covered.
+        #expect(await locked.turnOn(for: AccountOwner(Self.session), id: Self.two, key: key))
+        let done = locked.keepsWork { false }
+        await locked.lock()
+        #expect(locked.state == .covered)
+        try locked.signIn(try Self.pair(next, version: 5), person: true) {}
+        done()
+        #expect(locked.state == .off)
+        #expect(try opens(locked) == next)
+        // With HushOS open the lock stays on.
+        #expect(await locked.turnOn(for: AccountOwner(Self.session), id: Self.one, key: key))
+        try locked.signIn(try Self.pair(signedIn, version: 6), person: true) {}
+        #expect(locked.state == .open)
+        #expect(try opens(locked) == signedIn)
     }
 
     /*
@@ -250,6 +266,25 @@ import Testing
         await withCheckedContinuation { next in Thread.detachNewThread { done.wait(); next.resume() } }
         #expect(said.withLock { $0 } == [.covered, .locked, .open])
         #expect(lock.state == .open)
+    }
+
+    /* Files signs another account in while an unlock waits for the lock to let go. Fails if the unlock then says HushOS is open. */
+    @Test func anUnlockOpensOnlyWhatIsStoredThen() async throws {
+        let (phone, lock, key) = try await on()
+        let said = Mutex<[AppLock.State]>([]), opened = Mutex<Bool?>(nil), done = DispatchSemaphore(value: 0)
+        lock.onChange { state in said.withLock { $0.append(state) } }
+        phone.whileLettingGo.withLock {
+            $0 = {
+                Thread.detachNewThread { let went = lock.unlock(id: Self.one, key: key); opened.withLock { $0 = went }; done.signal() }
+                Thread.sleep(forTimeInterval: 0.3)
+                phone.session.withLock { $0 = SharedKeychain.Session(origin: "https://hush.example", token: "two", userId: "99999999-2222-4333-8444-555555555555") }
+            }
+        }
+        await lock.lock()
+        await withCheckedContinuation { next in Thread.detachNewThread { done.wait(); next.resume() } }
+        #expect(opened.withLock { $0 } == false)
+        #expect(!said.withLock { $0 }.contains(.open))
+        #expect(lock.state == .locked)
     }
 
     /* Fails if a password changed as the app locks leaves the phone with a pair that no longer opens the account. */
@@ -380,6 +415,15 @@ import Testing
         }
         #expect(goes(.send) && goes(.send, family: true, expired: true) && goes(.finish) && goes(.send, upload: false))
         #expect(!goes(.seal) && !goes(.finish, family: true) && !goes(.finish, replacing: true) && !goes(.finish, upload: false) && !goes(.send, upload: false, expired: true))
+    }
+
+    /*
+     * The server refuses an upload while HushOS is locked. Fails if one whose folder may be gone ends there, with no way into Files, or
+     * if an answer that says nothing of a folder holds one back.
+     */
+    @Test func aFolderThatMayBeGoneIsAskedAboutAfterTheUnlock() {
+        #expect(LockedTransfers.waits(after: DriveAPIError.notFound("Gone.")) && LockedTransfers.waits(after: DriveAPIError.trashed("In the Trash.")))
+        #expect(!LockedTransfers.waits(after: URLError(.notConnectedToInternet)) && !LockedTransfers.waits(after: DriveAPIError.server(413, "Too large.")))
     }
 
     /* Fails if a choice the disk garbled, or one it never took, gives more time than was asked for. */

@@ -40,15 +40,15 @@ final class SceneDelegate: NSObject, UIWindowSceneDelegate {
 
     /* The app is off the screen: what was for the person in front (the recovery phrase, its kit) goes now. */
     func sceneDidEnterBackground(_ scene: UIScene) {
-        MainActor.assumeIsolated { Foreground.shared.left(); KitShare.close() }
+        MainActor.assumeIsolated { Foreground.shared.left(); KitShare.close(); LockWindow.left() }
     }
 
     func sceneWillEnterForeground(_ scene: UIScene) {
-        MainActor.assumeIsolated { Foreground.shared.entered() }
+        MainActor.assumeIsolated { Foreground.shared.entered(); LockWindow.entered() }
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
-        MainActor.assumeIsolated { PrivacyCover.hide() }
+        MainActor.assumeIsolated { PrivacyCover.hide(); LockWindow.active() }
     }
 
     func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem) async -> Bool {

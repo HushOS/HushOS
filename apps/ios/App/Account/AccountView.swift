@@ -213,6 +213,7 @@ struct SettingsPage: View {
         case .plan: PlansView()
         case .trash: TrashView()
         case .security: SecurityView()
+        case .appLock: AppLockView()
         case .twoStep: TwoStepView(settings: twoStep).onDisappear { Task { await store.loadTwoStep() } }
         case .twoStepWay(let kind): TwoStepWayView(settings: twoStep, kind: kind)
         case .twoStepKey(let id): TwoStepWayView(settings: twoStep, kind: .webauthn, keyId: id)
