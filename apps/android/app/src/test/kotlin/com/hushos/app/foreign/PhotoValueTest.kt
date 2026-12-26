@@ -388,10 +388,11 @@ class PhotoValueTest {
         vault.upload(photo, "g.jpg", "image/jpeg", server.root, vault.resolve(g))
         vault = withoutTrust()
         server.extraRoutes = { _, segments, _, _ -> if (segments.last() == "abort") 503 to JSONObject().put("message", "Down.") else null }
+        val before = server.requests.size
         val saved = runCatching { save(vault.resolve(g), photo.readBytes() + ByteArray(1)) { vault.beforeWriteGate = { throw GuardUnsaved() } } }
         vault.beforeWriteGate = null
         assertTrue("${saved.exceptionOrNull()}", saved.exceptionOrNull() is GuardUnsaved)
-        assertTrue(server.requests.none { it.endsWith("/complete") })
+        assertTrue(server.requests.drop(before).none { it.endsWith("/complete") })
         assertEquals(emptyList<String>(), versions())
     }
 
