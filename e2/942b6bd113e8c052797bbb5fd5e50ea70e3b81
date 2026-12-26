@@ -1,0 +1,21 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_e16ba82a923189::t_60274225c182c6 1398
+apps/android/app/src/test/kotlin/com/hushos/app/data/photos/PhotoBackupTest.kt
+  s_e16ba82a923189::t_a0a6925c41b962 156,159
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e2942b6bd113e8c052797bbb5fd5e50ea70e3b81",
+  "prompts": {},
+  "sessions": {
+    "s_e16ba82a923189": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2afc8-66bc-7603-8ce5-27eab0405290",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
