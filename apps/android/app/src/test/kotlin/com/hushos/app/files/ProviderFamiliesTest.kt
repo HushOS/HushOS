@@ -206,7 +206,11 @@ class ProviderFamiliesTest {
         provider.runFamilyLoad = { load -> Thread { load.run(); keeps += (held("served") as ThreadLocal<*>).get() }.apply { start(); join() } }
         familyRoots(provider)
         assertEquals("the loading thread keeps the vault", listOf<Any?>(null), keeps.distinct())
-        fun shown() = rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+        // A family is answered for without the drive, which is asked for here.
+        fun shown(): List<String?> {
+            provider.queryChildDocuments("root", null, null as String?)
+            return rows(provider.queryChildDocuments(folder, null, null as String?), Document.COLUMN_DOCUMENT_ID)
+        }
         assertEquals(listOf(file), shown())
         val first = held("vault") as Vault
         Vault.fromShared(app)!!.close()
@@ -696,6 +700,7 @@ class ProviderFamiliesTest {
         val notes = first.createDocument(trips, "text/plain", "Notes.txt")
         // The process restarts: a fresh provider and vault, and no index of where nodes sit.
         File(app.filesDir, "files-parents.json").delete()
+        com.hushos.app.data.families.FamilySessions.of(Shared.session(app)!!).forgetPlaces()
         val fresh = provider()
         val tree = DocumentsContract.buildTreeDocumentUri(authority, folder)
         ParcelFileDescriptor.AutoCloseInputStream(fresh.openFile(DocumentsContract.buildDocumentUriUsingTree(tree, notes), "r")).use { assertEquals(0, it.readBytes().size) }
