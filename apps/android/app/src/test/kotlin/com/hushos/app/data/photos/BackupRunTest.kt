@@ -337,7 +337,8 @@ class BackupRunTest {
     fun theRoundForNewPhotosComparesNothing() {
         server.file(camera, "a.HEIC", "a photo".toByteArray(), mime = "image/heic")
         gallery.take("a", "a photo", 1)
-        gallery.take("new", "another", 2)
+        // Of another length, or it might be that file.
+        gallery.take("new", "another photo", 2)
         fun round(onlyNew: Boolean) = BackupRun(vault, gallery, place, phone, now = { clock }).run({ gallery.listed() }, onlyNew = onlyNew)!!
         val ran = round(true)
         assertEquals(setOf("new") to setOf("a"), ran.standing(BackupStands.IN_HUSHOS) to ran.standing(BackupStands.COMPARES))
@@ -580,7 +581,7 @@ class BackupRunTest {
         val seen = HashMap<PhotoRef, BackupStands?>().also { all -> told.forEach(all::putAll) }
         assertEquals(ran.photos, seen.filterValues { it != null })
         assertEquals(59, ran.photos.size)
-        assertEquals("fifty, the one that is gone with the next, and the rest", listOf(50, 2, 9), told.map { it.size })
+        assertEquals("fifty, and the one that is gone with those that were not there yet", listOf(50, 11), told.map { it.size })
     }
 
     /*
@@ -895,10 +896,11 @@ class BackupRunTest {
     fun eachEditHasANameOfItsOwn() {
         fun edit(time: Int) { gallery.take("1", "edit $time", 1); gallery.photos["1"] = gallery.photos.getValue("1").copy(second = "$time") }
         gallery.take("1", "a photo", 1)
+        gallery.take("0", "another", 0)
         run()
         edit(2)
         // It lands, so that the server doesn't count as down.
-        gallery.take("0", "another", 0)
+        gallery.photos["0"] = gallery.photos.getValue("0").copy(first = "another, edited".toByteArray(), second = "2")
         val inner = server.extraRoutes!!
         server.extraRoutes = { method, path, query, body -> if (path.last() == "complete-batch") 503 to JSONObject().put("message", "Down.") else inner(method, path, query, body) }
         run()
@@ -913,7 +915,7 @@ class BackupRunTest {
         edit(4)
         run()
         val other = Vault(app, vault.api).also { it.listChildren(server.root) }
-        assertEquals(listOf("1 (edited 2).HEIC", "1 (edited 3).HEIC", "1 (edited).HEIC", "1.HEIC"), other.listChildren(camera).map { it.name }.filter { it != "0.HEIC" }.sorted())
+        assertEquals(listOf("1 (edited 2).HEIC", "1 (edited 3).HEIC", "1 (edited).HEIC", "1.HEIC"), other.listChildren(camera).map { it.name }.filter { it.startsWith("1") }.sorted())
         // Two of one name, as cameras give them, both edited.
         for (id in listOf("3", "4")) { gallery.names[id] = "IMG.HEIC"; gallery.take(id, "photo $id", 3) }
         run()
@@ -936,12 +938,15 @@ class BackupRunTest {
             run()
             photo(old, "IMG $ordinary", "now", 1, "2")
             photo(new, if (ordinary) "IMG $ordinary (edited)" else "IMG $ordinary", "now", 2, "2")
-            // The newer one is copied, and then there is no room for the other's copy beside it.
-            val copies = gallery.reads + 3
+            // The newer one is copied, and then there is no room for the other's copy beside it. One that is new goes with an edit
+            // only where there was no room for either as each was read first.
+            val both = gallery.reads + 2
+            val copies = both + if (ordinary) 3 else 1
             gallery.opened = { if (gallery.reads == copies) phone.room = 0 }
+            if (ordinary) phone.room = 0
             onStore = { method -> if (method == "PUT") phone.room = null; null }
             val before = server.begins.size
-            assertTrue(run().standing(BackupStands.IN_HUSHOS).containsAll(listOf(old, new)))
+            assertTrue(run(told = { if (gallery.reads == both) phone.room = null }).standing(BackupStands.IN_HUSHOS).containsAll(listOf(old, new)))
             assertEquals(2, server.begins.size - before)
             val names = Vault(app, vault.api).also { it.listChildren(server.root) }.listChildren(camera).map { it.name }
             assertEquals(listOf("IMG $ordinary (edited 2).HEIC", "IMG $ordinary (edited).HEIC"), names.filter { it.startsWith("IMG $ordinary (") }.sorted())
@@ -958,7 +963,9 @@ class BackupRunTest {
         gallery.photos["1"] = gallery.photos.getValue("1").copy(second = "2")
         gallery.names["2"] = "IMG (edited).HEIC"
         gallery.take("2", "another photo", 1)
-        assertEquals(setOf("1", "2"), run().standing(BackupStands.IN_HUSHOS))
+        // New photos go before edits, but not where there was no room for either.
+        phone.room = 0
+        assertEquals(setOf("1", "2"), run(told = { if (PhotoRef("1") in it) phone.room = null }).standing(BackupStands.IN_HUSHOS))
         val names = Vault(app, vault.api).also { it.listChildren(server.root) }.listChildren(camera).map { it.name }.sorted()
         assertEquals(listOf("IMG (edited 2).HEIC", "IMG (edited).HEIC", "IMG.HEIC"), names)
     }
