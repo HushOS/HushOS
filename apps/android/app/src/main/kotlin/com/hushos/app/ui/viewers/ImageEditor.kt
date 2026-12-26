@@ -224,11 +224,11 @@ fun imageSharingIn(place: FolderPlace, own: () -> ImageEditing.Sharing): ImageEd
  */
 class ImageEdit(val item: Opened, private val context: Context, private val scope: CoroutineScope, opening: Vault,
                 current: () -> Vault?, private val sharing: suspend (Vault, Opened) -> ImageEditing.Sharing, private val saved: (parentId: String?) -> Unit,
+                private val lane: com.hushos.app.data.editor.DraftLane,
                 private val refused: (com.hushos.app.data.drive.Shared.Session?) -> Unit = {}, private val resumed: Boolean = false) {
     private val drafts = DraftStore.of(context)
     /* The drafts' generation as this editor opened: after a wipe since, nothing of it is kept. */
     private val asked = drafts.generation
-    private var draftWork: Job? = null
     /* The changes kept for the lock: what this session has on the disk now, whether a write of them is on its way, and whether they are given up. */
     private var putAway: PictureEdit? = null
     private var puttingAway = false
@@ -413,7 +413,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         val vault = token.owner
         val (deviceMemory, heap) = memory
         work = scope.launch {
-            draftWork?.join()
+            // Another editor's too: changes discarded a moment ago are still being removed.
+            lane.settled()
             val opened = withContext(Dispatchers.IO) {
                 runCatching {
                     if (givenUp && !vault.removePicture(drafts, from)) throw Refusal(ImageEditing.FAILED, true)
@@ -691,13 +692,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         }
     }
 
-    private fun inOrder(work: suspend () -> Unit) {
-        val previous = draftWork
-        draftWork = scope.launch {
-            previous?.join()
-            work()
-        }
-    }
+    private fun inOrder(work: suspend () -> Unit) = lane.turn(scope, work)
 
     private fun settledSave(landed: Boolean) {
         saving = false

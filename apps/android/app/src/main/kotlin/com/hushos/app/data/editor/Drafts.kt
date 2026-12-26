@@ -32,6 +32,10 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /*
  * Drafts on the phone (docs/editing-design.md 3, "Draft"; Editing 1c; the web's lib/editor/drafts.ts, iOS's Drafts.swift): the text
@@ -176,6 +180,9 @@ class DraftStore(private val folder: File, private val now: () -> Long = System:
             true
         }.getOrDefault(false)
     }
+
+    /* Whether there is one, without a look at it: one too old or that doesn't open is found out as it is read. */
+    fun holdsPicture(place: DraftPlace, key: ByteArray): Boolean = file(place, key, PICTURE).exists()
 
     fun readPicture(place: DraftPlace, key: ByteArray): PictureLookup = synchronized(LOCK) {
         val record = runCatching { file(place, key, PICTURE) }.getOrNull() ?: return@synchronized PictureLookup.Unavailable
@@ -379,6 +386,26 @@ class SaveUnderWay(private val clock: () -> Long) {
 /* Where this account keeps `file`'s draft. */
 fun Vault.draftPlace(file: Opened) = DraftPlace.of(api.session.userId, file)
 
+/*
+ * Every editor's draft writes and removals, one after another in the order asked (iOS's DraftLane): the next editor of a file reads what
+ * is kept only once the one before it is done with it. The model's, handed to each editor.
+ */
+class DraftLane {
+    private var last: Job? = null
+
+    fun turn(scope: CoroutineScope, work: suspend () -> Unit) {
+        val job = synchronized(this) {
+            val previous = last
+            // Started once it is the last: what it asks for itself comes after it.
+            scope.launch(start = CoroutineStart.LAZY) { previous?.join(); work() }.also { last = it }
+        }
+        job.start()
+    }
+
+    /* Waits for everything asked so far. */
+    suspend fun settled() { synchronized(this) { last }?.join() }
+}
+
 /* Kept for `file`, on this phone only; false when it couldn't be. */
 fun Vault.writeDraft(store: DraftStore, draft: Draft, file: Opened, asked: Long = store.generation): Boolean =
     runCatching { store.write(draft, draftPlace(file), unlockAccount(), asked) }.getOrDefault(false)
@@ -396,6 +423,9 @@ fun Vault.keepPicture(store: DraftStore, work: PictureWork, bytes: ByteArray, fi
 
 fun Vault.keptPicture(store: DraftStore, file: Opened): PictureLookup =
     runCatching { store.readPicture(draftPlace(file), unlockAccount()) }.getOrDefault(PictureLookup.Unavailable)
+
+fun Vault.holdsPicture(store: DraftStore, file: Opened): Boolean =
+    runCatching { store.holdsPicture(draftPlace(file), unlockAccount()) }.getOrDefault(false)
 
 fun Vault.removePicture(store: DraftStore, file: Opened): Boolean =
     runCatching { store.removePicture(draftPlace(file), unlockAccount()) }.getOrDefault(false)

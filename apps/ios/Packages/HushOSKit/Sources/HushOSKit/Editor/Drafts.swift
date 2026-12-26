@@ -347,6 +347,9 @@ public enum DraftRules {
         return mine
     }
 
+    /* What is kept, read once everything asked for before has run: another editor's removal may still be on its way. */
+    public static func read<Answer: Sendable>(_ look: @escaping @Sendable () async -> Answer) async -> Answer { await turn(look).value }
+
     /* Waits for everything asked so far (tests). */
     public static func settled() async { await chain?.value }
 }

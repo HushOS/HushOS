@@ -132,6 +132,22 @@ import Testing
         #expect(await kept.drop(remove).value && !disk.withLock { $0 })
     }
 
+    /*
+     * Changes are discarded, and the picture is opened again while they are still being removed. Fails if the next editor reads them: it
+     * would show what was given up, and lose its record a moment later.
+     */
+    @MainActor @Test func theNextEditorReadsAfterTheLastOnesRemoval() async {
+        store().write(work, of: Data("picture".utf8), at: place, key: key)
+        let (store, place, key) = (store(), place, key)
+        #expect(store.holdsPicture(at: place, key: key))
+        KeptPicture(owned: true).drop {
+            try? await Task.sleep(for: .milliseconds(200))
+            return store.removePicture(at: place, key: key)
+        }
+        #expect(isAbsent(await DraftLane.read { store.picture(at: place, key: key) }))
+        #expect(!store.holdsPicture(at: place, key: key))
+    }
+
     @MainActor @Test func undoGoesBackToWhatWasSaved() {
         let marking = ImageMarking(width: 100, height: 100, kept: work)
         #expect(marking.edit == work.changes)

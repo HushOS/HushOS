@@ -187,6 +187,7 @@ internal fun utf8Length(text: CharSequence): Long {
  */
 class TextEdit(val item: Opened, private val context: Context, private val scope: CoroutineScope, opening: Vault,
                current: () -> Vault?, private val saved: (parentId: String?) -> Unit,
+               private val lane: com.hushos.app.data.editor.DraftLane,
                private val refused: (com.hushos.app.data.drive.Shared.Session?) -> Unit = {},
                private val drafts: DraftStore = DraftStore.of(context),
                /* Opened again after the app lock: what was unsaved comes back without a question. */
@@ -422,8 +423,6 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
     /* The write turn waiting to run; draft writes and removals run one at a time, in the order asked. */
     private var draftTurn: Job? = null
     private val draftLane = Dispatchers.IO.limitedParallelism(1)
-    /* Draft writes and removals, one after another in the order asked: a removal decides after the writes before it. */
-    private var draftWork: Job? = null
     /*
      * Whether this session owns the stored draft (it wrote it, or the person restored it): only then does a close, a save
      * back to the baseline, Open theirs or a copy remove it. An editor that wrote nothing never removes another's draft.
@@ -441,13 +440,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
     var contentUnknown by mutableStateOf(false); private set
 
     /* Runs `work` on the main thread after everything asked before it. */
-    private fun inOrder(work: suspend () -> Unit) {
-        val previous = draftWork
-        draftWork = scope.launch {
-            previous?.join()
-            work()
-        }
-    }
+    private fun inOrder(work: suspend () -> Unit) = lane.turn(scope, work)
 
     fun showSource() {
         previewing = false
@@ -635,6 +628,7 @@ class TextEdit(val item: Opened, private val context: Context, private val scope
             // text can be changed.
             val opened0 = opened.getOrNull()
             val looked = if (!draftAsked && opened0 != null && opened0.open is TextEditing.Open.Editable) {
+                lane.settled()
                 withContext(draftLane) { vault.readDraft(drafts, opened0.file) }
             } else null
             if (sessionRefused(opened.exceptionOrNull())) return@launch

@@ -133,6 +133,8 @@ struct ImageEditorScreen: View {
     private var contentUnknown: Bool { read != nil && pictureFrom != read?.node.currentVersion?.id }
     /* The share it was edited through before the lock. */
     @State private var resumedGrant: String?
+    /* What the lock left of this editor, until its picture is open. */
+    @State private var resumed: DriveStore.KeptEditor?
 
     private var shown: Opened { target ?? item }
     private var edited: Bool { saveState.changed(marking.edit) }
@@ -178,10 +180,7 @@ struct ImageEditorScreen: View {
             closeStep()
         }
         // Its family removed, or its share ended with nothing unsaved: the editor ends, its work gone.
-        .onChange(of: store.imageEditorAccessEnded) { _, _ in
-            dropKept(of: target ?? item)
-            end()
-        }
+        .onChange(of: store.imageEditorAccessEnded) { _, _ in end() }
         // What the editor holds, kept current in the store (DriveStore.imageWork), so a rebuild of the screens (an
         // unfold, a resize) loses none of it.
         .onChange(of: remembered) { _, _ in remember() }
@@ -211,6 +210,8 @@ struct ImageEditorScreen: View {
                 return
             }
             store.imageWork.release(key: item.ref)
+            // Not open yet: the viewer presents it again, as after the lock.
+            if !ending, let resumed { store.resumeEditor = resumed }
             forget()
             store.holdForEditor(nil)
             store.editorClosed()
@@ -555,15 +556,14 @@ struct ImageEditorScreen: View {
         let vault = token.owner
         let from = target ?? item
         // Changes the app lock put away come back with the picture they were made on: nothing is asked of the server for them.
-        if givenUp, await !vault.removePicture(of: from) {
+        if givenUp, await !DraftLane.read({ await vault.removePicture(of: from) }) {
             if session.live(token, current: store.vault) { phase = .failed(EditorWords.failed) }
             return
         }
         givenUp = false
-        let looked = await vault.keptPicture(of: from)
+        resumed = DriveStore.KeptEditor.take(&store.resumeEditor, for: item.ref, earlier: resumed)
+        let looked = await DraftLane.read { await vault.keptPicture(of: from) }
         guard session.live(token, current: store.vault) else { return }
-        let resumed = store.resumeEditor.flatMap { $0.image && $0.ref == item.ref ? $0 : nil }
-        defer { if let resumed, store.resumeEditor == resumed { (resumedGrant, store.resumeEditor) = (resumed.grant, nil) } }
         switch looked {
         case .absent: break
         case .unavailable:
@@ -576,9 +576,9 @@ struct ImageEditorScreen: View {
                 return
             }
             guard session.live(token, current: store.vault) else { return }
-            resumedGrant = resumed?.grant
+            let back = resumed != nil
             begin(data, opened, file: from, at: EditDestination(of: from, parent: work.parent), kept: work)
-            if resumed == nil { status = ImageWords.restored }
+            if !back { status = ImageWords.restored }
             return
         }
         do {
@@ -616,6 +616,7 @@ struct ImageEditorScreen: View {
 
     /* The picture is open: as the server has it, or as the lock put it away (`kept`), with its changes. */
     private func begin(_ data: Data, _ opened: ImageEditing.Source, file: Opened, at place: EditDestination?, kept: PictureWork? = nil) {
+        if let at = resumed { (resumedGrant, resumed) = (at.grant, nil) }
         bytes = data
         held.bytes = data
         source = opened
@@ -962,7 +963,7 @@ struct ImageEditorScreen: View {
     private func keepNow() async -> Bool {
         let file = target ?? item
         // Back from a lock and still being read: as it was then.
-        if let at = store.resumeEditor, at.image, at.ref == file.ref { store.keptAtLock = at; return true }
+        if let at = resumed ?? store.resumeEditor, at.image, at.ref == file.ref { store.keptAtLock = at; return true }
         store.keptAtLock = .init(ref: file.ref, image: true, unsaved: edited, offered: false, grant: heldWork()?.grant ?? store.editGrant(for: file) ?? resumedGrant)
         guard !busy else { return false }
         switch saveState.atLock(marking.edit) {

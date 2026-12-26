@@ -56,6 +56,8 @@ struct FileViewer: View {
     /* Read, and neither. */
     @State private var notText: String?
     @State private var notImage: String?
+    /* Unsaved changes to its picture are on this phone: Edit gives them back whatever the file holds by now. */
+    @State private var pictureKept: String?
     /* Moved on when something asks the viewer to go (a link): the editor asks about its changes, then closes. */
     @State private var leaveAsked = 0
     /* The file on screen (id and version) read as text although its name says nothing: offered Edit too. */
@@ -350,6 +352,11 @@ struct FileViewer: View {
             if !presentHeldEditor(), !presentHeldImageEditor() { resumeEditor() }
         }
         .onChange(of: editable || imageEditable) { resumeEditor() }
+        .task(id: "\(sniffKey(current))-\(imageEditing == nil)") {
+            let (key, file, vault) = (sniffKey(current), current, store.vault)
+            let kept = await DraftLane.read { await vault.holdsPicture(of: file) }
+            if sniffKey(current) == key { pictureKept = kept ? key : nil }
+        }
         // Or its file can't be changed any more, which only the shares' list or the family's check says.
         .onChange(of: returning) { resumeEditor() }
         // What the editor held goes on when its own screen has gone (TextEditorScreen's onDisappear), never when
@@ -509,11 +516,9 @@ struct FileViewer: View {
     private var returning: EditAccess.Return {
         guard let at = store.resumeEditor, at.ref == current.ref else { return .wait }
         return store.editAccess(file: current, grant: at.grant, unsaved: at.unsaved)
-            .returning(editable: at.image ? imageEditable || pictureKept(at) : editable, fits: fits(image: at.image), unsaved: at.unsaved)
+            .returning(editable: at.image ? imageEditable : editable, fits: fits(image: at.image), unsaved: at.unsaved,
+                       stored: at.image && version == nil, editTools: store.capabilities(of: current).editTools)
     }
-
-    /* A picture with changes put away has its bytes with them: the file's own needn't come down first, which they can't without a connection. */
-    private func pictureKept(_ at: DriveStore.KeptEditor) -> Bool { at.unsaved && version == nil && fits(image: true) && store.capabilities(of: current).editTools }
 
     /* Whether the file is one that editor takes, or that isn't known yet: another device may have put something else there since. */
     private func fits(image: Bool) -> Bool {
@@ -605,7 +610,7 @@ struct FileViewer: View {
      */
     private var imageEditable: Bool {
         ImageEditing.offersEdit(image: readAsImage == sniffKey(current), size: current.size, earlierVersion: version != nil,
-                                editTools: store.capabilities(of: current).editTools)
+                                editTools: store.capabilities(of: current).editTools, kept: pictureKept == sniffKey(current))
     }
 
     /* How many times the file's family was shown (FamilySync's checks): nil for a file in no family. */

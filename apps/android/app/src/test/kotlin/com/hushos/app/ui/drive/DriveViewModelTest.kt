@@ -1803,6 +1803,8 @@ class DriveViewModelTest {
             model.backToLock()
             eventually("open") { model.state.value.gate == Gate.SIGNED_IN }
             eventually("the invitation is back") { model.families.invitation == token }
+            // Beside what was asked for after it.
+            assertEquals("UPLOAD_FILES", model.state.value.request)
 
             // Closed by the person, it stays closed.
             model.families.invitation = null

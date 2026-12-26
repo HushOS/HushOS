@@ -101,8 +101,8 @@ import com.hushos.app.ui.drive.ItemActions
 import com.hushos.app.ui.drive.OPEN_ELSEWHERE
 import com.hushos.app.ui.drive.SendCopy
 import com.hushos.app.ui.drive.capabilitiesOf
-import com.hushos.app.ui.drive.editsAsImage
 import com.hushos.app.ui.drive.editsAsText
+import com.hushos.app.ui.drive.editsPicture
 import com.hushos.app.ui.drive.mimeOf
 import com.hushos.app.ui.drive.receivedVia
 import com.hushos.app.ui.drive.sheetLine
@@ -515,7 +515,8 @@ fun ImageViewer(model: DriveViewModel, state: DriveState, viewing: Viewing, clos
                         val handsOn = if (fromKept(current)) keptCopy(current) != null else can?.open == true
                         // Edit is for whoever may change the file: the same rule as its menu's.
                         if (can?.editTools == true) {
-                            val (text, image) = remember(current.node, current.metadata) { editsAsText(current) to editsAsImage(current) }
+                            val text = remember(current.node, current.metadata) { editsAsText(current) }
+                            val image = editsPicture(model, state, current)
                             if (text || image) IconButton(onClick = { if (text) model.edit(current) else model.editImage(current) }) { Icon(Icons.Outlined.Edit, EditorWords.EDIT) }
                         }
                         if (handsOn) IconButton(onClick = { send(current) }) { Icon(Icons.AutoMirrored.Outlined.Send, "Send a copy") }

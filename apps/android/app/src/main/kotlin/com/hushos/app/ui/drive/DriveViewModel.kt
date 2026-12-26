@@ -1,5 +1,6 @@
 package com.hushos.app.ui.drive
 
+import com.hushos.app.data.editor.holdsPicture
 import com.hushos.app.data.vault.shownVersions
 import com.hushos.app.data.vault.confirms
 import com.hushos.app.data.vault.latest
@@ -1930,6 +1931,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val asked = state.value.request
         val link = invited ?: routed?.takeIf { asked != null && it.request == asked }?.link
         if (link != null) pendingLink = link
+        if (invited != null) invitedAgain = invited
         _state.value = DriveState(gate = Gate.LOCKED, origin = state.value.origin, user = user, linkWaiting = pendingLink != null, request = asked.takeIf { link == null || invited != null })
         // Unlocked before this ran.
         openAfterLock()
@@ -3114,6 +3116,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* A link that waits, and when it was tapped. */
     private var pendingLink: Pair<String, Long>? = null
+    /* That link when it is an invitation's the lock took off the screen (`lockedAway`). */
+    private var invitedAgain: Pair<String, Long>? = null
     /* What the last link became, a request or an invitation, and that link. */
     private class Routed(val request: String?, val invitation: String?, val link: Pair<String, Long>)
     private var routed: Routed? = null
@@ -3149,7 +3153,17 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         route(link, tapped)
     }
 
-    private fun routePendingLink() { pendingLink?.let { (link, tapped) -> pendingLink = null; route(link, tapped) } }
+    private fun routePendingLink() {
+        val waiting = pendingLink ?: return
+        val again = waiting === invitedAgain
+        pendingLink = null
+        invitedAgain = null
+        if (!again) return route(waiting.first, waiting.second)
+        // The invitation alone comes back: what was asked for since goes on.
+        val link = (com.hushos.app.data.platform.AppLinks.parse(waiting.first, state.value.origin) as? com.hushos.app.data.platform.AppLinkResult.Open)?.link
+        families.invite((link as? com.hushos.app.data.platform.AppLink.Join)?.token)
+        routed = Routed(null, families.invitation, waiting)
+    }
 
     private fun route(link: String, tapped: Long) {
         routeNow(link, tapped)
@@ -5339,6 +5353,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (reached) closeArchive()
     }
 
+    private val draftLane = com.hushos.app.data.editor.DraftLane()
+
+    /* Whether unsaved changes to `item`'s picture are on this phone: Edit gives them back whatever another device has put in the file since. */
+    suspend fun holdsPicture(item: Opened): Boolean {
+        val vault = vault ?: return false
+        draftLane.settled()
+        return withContext(Dispatchers.IO) { vault.holdsPicture(com.hushos.app.data.editor.DraftStore.of(context), item) }
+    }
+
     /* The text editor's session (TextEdit): held here, so a rotation keeps the text; nothing of it outlives the session. */
     var textEdit: TextEdit? = null
         private set
@@ -5351,7 +5374,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val opening = vault ?: return
         // A 401 under it goes to the session check with the session it opened under, as an archive's does.
         textEdit = TextEdit(item, context, viewModelScope, opening, current = { vault }, saved = { parent -> parent?.let { refresh(it) } },
-            refused = ::archiveRefused, resumed = resumed).also { it.load() }
+            lane = draftLane, refused = ::archiveRefused, resumed = resumed).also { it.load() }
         _state.update { it.copy(editing = item.id) }
     }
 
@@ -5369,7 +5392,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val opening = vault ?: return
         imageEdit = com.hushos.app.ui.viewers.ImageEdit(item, context, viewModelScope, opening, current = { vault },
             sharing = { asking, file -> com.hushos.app.ui.viewers.imageSharing(this, asking, file) },
-            saved = { parent -> parent?.let { refresh(it) } }, refused = ::archiveRefused, resumed = resumed).also { it.load() }
+            saved = { parent -> parent?.let { refresh(it) } }, lane = draftLane, refused = ::archiveRefused, resumed = resumed).also { it.load() }
         _state.update { it.copy(editingImage = item.id) }
     }
 
@@ -6824,11 +6847,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * A photo the camera app wrote for this app, or a scan (TransferQueue.taken): the only copy there is. It goes up as it is,
      * without another copy on the way, and is gone from here only once the queue has it, or the person removes its row.
      */
-    fun uploadTaken(file: File, folder: String, place: com.hushos.app.data.transfers.UploadPlace = uploadPlace(folder), pick: Pick = Pick(vault, place)): kotlinx.coroutines.Job {
+    fun uploadTaken(file: File, folder: String, place: com.hushos.app.data.transfers.UploadPlace = uploadPlace(folder), pick: Pick = Pick(vault, place), locked: Locked? = behindTheLock()): kotlinx.coroutines.Job {
         com.hushos.app.data.transfers.WaitingCopies.claim(file)
         return viewModelScope.launch {
             try {
-                val from = pick.from?.takeIf { current(pick) } ?: return@launch leaveTaken(file, pick.from)
+                val from = pick.from?.takeIf { current(pick) } ?: return@launch leaveTaken(file, pick.from, locked = locked)
                 addedTo(folder, place)
                 val own = com.hushos.app.data.TransferQueue.capturedName(file)
                 val name = nameNow(own, folder, place, emptyList(), emptyList())
@@ -6867,12 +6890,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
-     * A photo taken while the drive never opened (`intoFolder`), or whose screen or session went meanwhile: a row offers it, for
-     * `from`'s account. Without one the app locked while the camera or the scanner was open: the account behind the lock's.
+     * The account behind the lock, whose camera or scanner was open as the app locked. Noted as the photo or the scan comes back: the
+     * lock may be opened while a scan is still being copied.
      */
-    fun leaveTaken(file: File, from: Vault?, name: String? = null) {
-        val (session, generation) = from?.let { it.api.session to it.ledgerGeneration }
-            ?: Shared.session(context).takeIf { state.value.gate == Gate.LOCKED }?.let { it to it.generation } ?: return
+    class Locked internal constructor(internal val session: Shared.Session)
+    private fun behindTheLock(): Locked? = if (state.value.gate == Gate.LOCKED) Shared.session(context)?.let(::Locked) else null
+
+    /*
+     * A photo taken while the drive never opened (`intoFolder`), or whose screen or session went meanwhile: a row offers it, for
+     * `from`'s account, or without one for the account it came back under (`locked`).
+     */
+    fun leaveTaken(file: File, from: Vault?, name: String? = null, locked: Locked? = behindTheLock()) {
+        val (session, generation) = from?.let { it.api.session to it.ledgerGeneration } ?: locked?.let { it.session to it.session.generation } ?: return
         Thread { com.hushos.app.data.TransferQueue.leaveTaken(context, file, generation, session, name ?: com.hushos.app.data.TransferQueue.capturedName(file)) }.start()
     }
 
@@ -6884,6 +6913,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun uploadScan(pdf: Uri, folder: String?, place: com.hushos.app.data.transfers.UploadPlace = uploadPlace(folder),
                    name: String = "Scan ${java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))}.pdf"): kotlinx.coroutines.Job {
         val pick = Pick(vault, place)
+        val locked = behindTheLock()
         // Its own place, whatever its name: two retried at once never meet.
         val file = com.hushos.app.data.TransferQueue.capture(context, name)
         return viewModelScope.launch {
@@ -6911,13 +6941,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 throw gone
             }
             // `uploadTaken` holds it from here, also once the session is over: it waits for the account then (`leaveTaken`).
-            if (moved.isSuccess && folder != null) return@launch uploadTaken(file, folder, place, pick).let {}
+            if (moved.isSuccess && folder != null) return@launch uploadTaken(file, folder, place, pick, locked).let {}
             com.hushos.app.data.transfers.WaitingCopies.release(file)
             when {
-                moved.isSuccess -> leaveTaken(file, pick.from, name)
+                moved.isSuccess -> leaveTaken(file, pick.from, name, locked)
                 // Only locked meanwhile: it is no session's end, and nothing else would look for the scanner's file.
                 own?.isFile == true && pick.from != null && (current(pick) || pick.from.locked) -> notKept(own, name, pick.from) { uploadScan(pdf, folder, place, name) }
-                !current(pick) -> own?.let { leaveTaken(it, pick.from, name) }
+                !current(pick) -> own?.let { leaveTaken(it, pick.from, name, locked) }
                 else -> {
                     file.delete()
                     notify("Couldn’t read the scan. Try scanning again.")

@@ -540,9 +540,12 @@ extension ImageEditing {
         TextEditing.speaksFor(landed, versionId: versionId, at: destination) ? landed : shown
     }
 
-    /* Whether the viewer offers the image editor: an image by its bytes, small enough, the current version, and the edit tools of its place. */
-    public static func offersEdit(image: Bool, size: UInt64?, earlierVersion: Bool, editTools: Bool) -> Bool {
-        image && !earlierVersion && (size ?? 0) <= maxBytes && editTools
+    /*
+     * Whether the viewer offers the image editor: an image by its bytes, small enough, the current version, and the edit tools of its
+     * place. `kept`: unsaved changes are on this phone with their picture, whatever another device has put in the file since.
+     */
+    public static func offersEdit(image: Bool, size: UInt64?, earlierVersion: Bool, editTools: Bool, kept: Bool = false) -> Bool {
+        (kept || image && (size ?? 0) <= maxBytes) && !earlierVersion && editTools
     }
 
     public static let savedPurged = "Saved. Earlier versions deleted."

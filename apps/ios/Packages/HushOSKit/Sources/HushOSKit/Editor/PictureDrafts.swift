@@ -78,6 +78,11 @@ extension DraftStore {
         return found
     }
 
+    /* Whether there is one, without a look at it: one too old or that doesn't open is found out as it is read. */
+    public func holdsPicture(at place: DraftPlace, key: Data) -> Bool {
+        (try? slot(place, key: key)).map { FileManager.default.fileExists(atPath: record($0).path) } ?? false
+    }
+
     private func pictureLocked(at place: DraftPlace, key: Data) -> PictureLookup {
         guard let slot = try? slot(place, key: key) else { return .unavailable }
         guard FileManager.default.fileExists(atPath: record(slot).path) else { return .absent }
@@ -209,6 +214,10 @@ extension Vault {
     public func keptPicture(of file: Opened, store: DraftStore = .shared) -> PictureLookup {
         guard let key = try? unlockAccount() else { return .unavailable }
         return store.picture(at: draftPlace(of: file), key: key)
+    }
+
+    public func holdsPicture(of file: Opened, store: DraftStore = .shared) -> Bool {
+        (try? unlockAccount()).map { store.holdsPicture(at: draftPlace(of: file), key: $0) } ?? false
     }
 
     public func removePicture(of file: Opened, store: DraftStore = .shared) -> Bool {

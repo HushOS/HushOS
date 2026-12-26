@@ -20,6 +20,8 @@ import Foundation
     private var current: Held?
     /* Whether the held work's editor is on screen now, or parked while the screens are rebuilt. */
     public private(set) var presented = false
+    /* What goes with work whose access is confirmed lost, whichever way that is found out: on screen, parked, or as it is presented again. */
+    public var lost: (Value) -> Void = { _ in }
 
     public init() {}
 
@@ -49,9 +51,11 @@ import Foundation
     public func waiting(owner: Owner, access: (NodeRef, Value) -> EditAccess = { _, _ in .allowed },
                         dropped: (Value) -> Void = { _ in }) -> (key: NodeRef, value: Value)? {
         guard let current else { return nil }
-        guard current.owner == ObjectIdentifier(owner), access(current.key, current.value) != .lost else {
+        let mine = current.owner == ObjectIdentifier(owner)
+        guard mine, access(current.key, current.value) != .lost else {
             self.current = nil
             presented = false
+            if mine { lost(current.value) }
             dropped(current.value)
             return nil
         }
@@ -67,6 +71,7 @@ import Foundation
     @discardableResult public func check(access: (NodeRef, Value) -> EditAccess) -> (value: Value, presented: Bool)? {
         guard let current, access(current.key, current.value) == .lost else { return nil }
         self.current = nil
+        lost(current.value)
         let wasPresented = presented
         presented = false
         return (current.value, wasPresented)
@@ -91,6 +96,25 @@ import Foundation
     public var isEmpty: Bool { current == nil }
     /* Work whose editor isn't on screen: nobody else answers for it. */
     public var isAway: Bool { current != nil && !presented }
+}
+
+/*
+ * An editor open as the app locked, for the unlock. `offered`: a draft was offered and not answered. `grant`: the share it was edited
+ * through, which nothing tells any more once that share only shows the file.
+ */
+public struct KeptEditor: Equatable, Sendable {
+    public let ref: NodeRef, image: Bool, unsaved: Bool, offered: Bool, grant: String?
+
+    public init(ref: NodeRef, image: Bool, unsaved: Bool, offered: Bool, grant: String?) {
+        (self.ref, self.image, self.unsaved, self.offered, self.grant) = (ref, image, unsaved, offered, grant)
+    }
+
+    /* What the image editor of `ref` takes from `waiting`, once: what it took is still its own (`earlier`) at the next try, where a read failed. */
+    public static func take(_ waiting: inout KeptEditor?, for ref: NodeRef, earlier: KeptEditor?) -> KeptEditor? {
+        guard let at = waiting, at.image, at.ref == ref else { return earlier }
+        waiting = nil
+        return at
+    }
 }
 
 /*
@@ -196,11 +220,13 @@ public enum EditAccess: Sendable, Equatable {
     /*
      * `editable`: the viewer offers Edit. `fits`: the file is still one the editor takes. A file that may certainly only be viewed by now
      * opens all the same for what is unsaved, whose Save then makes a new file ("Save to My files"). One whose share ended has no folder
-     * left to open it from, even where it is shared by itself.
+     * left to open it from, even where it is shared by itself. `stored`: the changes came with the picture they were made on, so what
+     * another device put in the file since (too large, no picture) says nothing of them: whoever may edit there (`editTools`) has them back.
      */
-    public func returning(editable: Bool, fits: Bool, unsaved: Bool) -> Return {
-        if editable { return .open }
-        guard fits else { return unsaved ? .say : .nothing }
+    public func returning(editable: Bool, fits: Bool, unsaved: Bool, stored: Bool = false, editTools: Bool = false) -> Return {
+        let stored = stored && unsaved
+        if editable || stored && editTools { return .open }
+        guard fits || stored else { return unsaved ? .say : .nothing }
         switch self {
         case .allowed, .uncertain: return .wait
         case .viewOnly: return unsaved ? .open : .nothing
