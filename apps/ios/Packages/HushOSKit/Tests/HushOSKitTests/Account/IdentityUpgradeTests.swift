@@ -173,6 +173,50 @@ extension OnFakeDrive {
         }
 
         /*
+         * A version 3 identity (the web's fixture) is this account's own like any other: opened as served beside the
+         * version 2 one it came from, which still opens what was sealed to its keys and is never taken again as the
+         * one in use, and replaced by another.
+         */
+        @Test func aVersionThreeIdentityIsOpenedAsServedAndReplacedByAnother() async throws {
+            defer { done() }
+            let fixture = try IdentityV3Fixture()
+            let root = try base64urlDecode(value: try #require(fixture.json["accountKey"] as? String))
+            let (before, now) = (try fixture.envelope("second"), try fixture.envelope("third"))
+            func device(_ server: IdentityServer) async -> Vault {
+                let session = SharedKeychain.Session(origin: "https://identity.test", token: "t", userId: fixture.userId)
+                _ = await vault(server)
+                Auth.testSession = session
+                let vault = Vault(api: DriveAPI(session: session, configuration: Auth.testTransport!), session: session, account: CopyEpoch())
+                await vault.adopt(accountKey: root)
+                return vault
+            }
+            let server = IdentityServer(stored: now)
+            server.history = [before]
+            let opened = try await device(server).allIdentities()
+            #expect(opened.map(\.identityVersion) == [3, 2])
+            #expect(opened.map(\.kemPublicKey) == [now.kem?.publicKey, before.kem?.publicKey])
+            #expect(server.upgrades.isEmpty)
+            // What goes over the wire (a new account key rewraps it) reads back whole.
+            #expect(Auth.identityEnvelope(from: Auth.json(now)) == now)
+            await #expect(throws: AuthError.message(IdentityMarks.downgraded)) {
+                _ = try await device(IdentityServer(stored: before)).identityKeys()
+            }
+            // Nor another version 2 one with as high a key version.
+            let beside = try identitySucceed(userId: fixture.userId, accountKey: root, current: before).identity
+            #expect(beside.keyVersion == now.keyVersion)
+            await #expect(throws: AuthError.message(IdentityMarks.downgraded)) {
+                _ = try await device(IdentityServer(stored: beside)).identityKeys()
+            }
+            let next = try await onLargeStack { [userId = fixture.userId] in try ownIdentitySucceed(userId: userId, accountKey: root, current: now) }
+            #expect(next.identity.version == 3 && next.identity.keyVersion == now.keyVersion + 1)
+            #expect(next.identity.signingPublicKey != now.signingPublicKey && next.consent == nil)
+            // Then the version 3 one it replaced opens beside it too.
+            let after = IdentityServer(stored: next.identity)
+            after.history = [before, now]
+            #expect(try await device(after).allIdentities().map(\.identityVersion) == [3, 3, 2])
+        }
+
+        /*
          * A read of whose signatures count that is waiting on the history, or on the settings, when
          * the identity is replaced (this device's succession, or one noticed from another): what it
          * had read is the identity before. Keeping it would leave the replaced key trusted as the

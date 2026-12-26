@@ -91,6 +91,7 @@ pub enum IdentityLink {
 
 /// What [`identity_upgrade_v3`] makes. Nothing is installed until the server takes it.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct IdentityUpgrade {
     pub identity: IdentityEnvelope,
     pub link: UpgradeLink,
@@ -474,6 +475,7 @@ pub fn identity_complete(
 /// assert_eq!(laptop.identity.signing_public_key, old.signing_public_key);
 /// # Ok::<(), hushos_core::CoreError>(())
 /// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn identity_upgrade_v3(
     user_id: String,
     account_key: Vec<u8>,
@@ -604,6 +606,80 @@ pub fn replacement_verify(user_id: String, link: ReplacementLink, signer: Succes
             ))
     };
     check().unwrap_or(false)
+}
+
+/// One of the account's own identities opened, whichever version it is: each
+/// private key proven to be the served public key's, and from version 2 on only
+/// once its keys statement holds. The web's `openOwnIdentityKeys`.
+///
+/// ```
+/// use hushos_core::*;
+/// let root = random_bytes(32)?;
+/// let old = identity_create("user-1".into(), root.clone(), 1)?;
+/// let new = identity_upgrade_v3("user-1".into(), root.clone(), old.clone())?.identity;
+/// let open = |identity| own_identity_open("user-1".into(), root.clone(), identity);
+/// assert_eq!((open(old)?.identity_version, open(new)?.identity_version), (2, 3));
+/// # Ok::<(), hushos_core::CoreError>(())
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn own_identity_open(
+    user_id: String,
+    account_key: Vec<u8>,
+    envelope: IdentityEnvelope,
+) -> CoreResult<IdentityKeys> {
+    let open = if envelope.version == 3 { identity_open_v3 } else { identity_open };
+    open(user_id, account_key, envelope)
+}
+
+/// One of the account's own identities, in any version, under a new account
+/// key: [`identity_rewrap`] and [`identity_rewrap_v3`], as the web's
+/// `rewrapOwnIdentity`.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn own_identity_rewrap(
+    user_id: String,
+    old_root: Vec<u8>,
+    new_root: Vec<u8>,
+    envelope: IdentityEnvelope,
+) -> CoreResult<IdentityEnvelope> {
+    let rewrap = if envelope.version == 3 { identity_rewrap_v3 } else { identity_rewrap };
+    rewrap(user_id, old_root, new_root, envelope)
+}
+
+/// The next identity, in the version the account has, with what the server
+/// takes beside it: [`identity_succeed`]'s, or [`identity_replace_v3`]'s,
+/// whose one signature is the new keys' too, so it has no consent of its own.
+///
+/// ```
+/// use hushos_core::*;
+/// let root = random_bytes(32)?;
+/// let current = identity_create_v3("user-1".into(), root.clone(), 4)?;
+/// let next = own_identity_succeed("user-1".into(), root, current)?;
+/// assert_eq!((next.identity.version, next.identity.key_version, next.consent), (3, 5, None));
+/// # Ok::<(), hushos_core::CoreError>(())
+/// ```
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn own_identity_succeed(
+    user_id: String,
+    account_key: Vec<u8>,
+    current: IdentityEnvelope,
+) -> CoreResult<OwnSuccession> {
+    if current.version == 3 {
+        let next = identity_replace_v3(user_id, account_key, current)?;
+        return Ok(OwnSuccession { identity: next.identity, signature: next.link.signature, consent: None });
+    }
+    let next = identity_succeed(user_id, account_key, current)?;
+    Ok(OwnSuccession { identity: next.identity, signature: next.signature, consent: Some(next.consent) })
+}
+
+/// What [`own_identity_succeed`] makes, for the server to store.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct OwnSuccession {
+    pub identity: IdentityEnvelope,
+    /// base64url.
+    pub signature: String,
+    /// base64url; none from version 3 on.
+    pub consent: Option<String>,
 }
 
 /* The keys on one side of a link. A reader knows no KEM key for the side before: a pin holds none. */
@@ -929,6 +1005,55 @@ pub(crate) mod tests {
         // Nor when the envelope says it is the other version.
         assert!(identity_open(user(), root.clone(), IdentityEnvelope { version: 2, ..identity }).is_err());
         assert!(identity_open_v3(user(), root, IdentityEnvelope { version: 3, ..old }).is_err());
+    }
+
+    #[test]
+    fn an_account_s_own_identities_open_move_and_are_replaced_in_the_version_they_have() {
+        let private = |keys: &IdentityKeys| {
+            [&keys.encryption_private_key, &keys.signing_seed, &keys.kem_seed, &keys.ml_dsa_seed]
+                .map(|secret| secret.to_vec())
+        };
+        let (root, old, next) = upgraded();
+        let new_root = random(32);
+        for envelope in [old.clone(), next.identity.clone()] {
+            let opened = own_identity_open(user(), root.clone(), envelope.clone()).unwrap();
+            let moved =
+                own_identity_rewrap(user(), root.clone(), new_root.clone(), envelope.clone()).unwrap();
+            // The same private keys, version and statement, under the new root only.
+            let same = own_identity_open(user(), new_root.clone(), moved.clone()).unwrap();
+            assert_eq!(private(&same), private(&opened));
+            assert_eq!((moved.version, &moved.keys_signature), (envelope.version, &envelope.keys_signature));
+            assert!(own_identity_open(user(), root.clone(), moved).is_err());
+            // Used only once its keys statement holds.
+            let mut other = envelope.clone();
+            other.keys_signature = if envelope.version == 2 {
+                next.identity.keys_signature.clone()
+            } else {
+                old.keys_signature.clone()
+            };
+            assert!(own_identity_open(user(), root.clone(), other).is_err());
+        }
+        let from_v2 = own_identity_succeed(user(), root.clone(), old.clone()).unwrap();
+        assert_eq!((from_v2.identity.version, from_v2.identity.key_version), (2, 4));
+        assert!(from_v2.consent.is_some());
+        let current = next.identity;
+        let from_v3 = own_identity_succeed(user(), root, current.clone()).unwrap();
+        assert_eq!((from_v3.identity.version, from_v3.identity.key_version), (3, current.key_version + 1));
+        assert_eq!(from_v3.consent, None);
+        let (was, is) = (public_v3(&current).unwrap(), public_v3(&from_v3.identity).unwrap());
+        let link = ReplacementLink {
+            old_key_version: was.key_version,
+            new_key_version: is.key_version,
+            old_encryption_public_key: was.encryption_public_key.clone(),
+            old_signing_public_key: was.signing_public_key.clone(),
+            old_ml_dsa_public_key: was.ml_dsa_public_key.clone(),
+            new_encryption_public_key: is.encryption_public_key,
+            new_signing_public_key: is.signing_public_key,
+            new_ml_dsa_public_key: is.ml_dsa_public_key,
+            new_kem_public_key: is.kem_public_key,
+            signature: from_v3.signature,
+        };
+        assert!(replacement_verify(user(), link, signer(&was)));
     }
 
     #[test]

@@ -47,10 +47,10 @@ pub struct ConsentDue {
     pub next_identity: IdentityEnvelope,
 }
 
-/* The public keys of a version 2 envelope that has them all; none otherwise. */
+/* The public keys of an envelope that has all four, version 2 or 3; none otherwise. */
 pub(crate) fn served_keys_of(envelope: &IdentityEnvelope) -> Option<ServedKeys> {
     match (envelope.version, &envelope.ml_dsa, &envelope.kem) {
-        (2, Some(ml_dsa), Some(kem)) => Some(ServedKeys {
+        (2 | 3, Some(ml_dsa), Some(kem)) => Some(ServedKeys {
             key_version: envelope.key_version,
             encryption_public_key: envelope.encryption_public_key.clone(),
             signing_public_key: envelope.signing_public_key.clone(),
@@ -88,6 +88,7 @@ fn names_new(envelope: &IdentityEnvelope, link: &SuccessionLink) -> bool {
 /// link names on that side (the first such identity in `identities`, in the
 /// order given). A link from a version 1 identity is never offered: it has no
 /// ML-DSA key to consent with, and the server answers it `not-upgraded`. Nor
+/// is one between version 3 identities, which both sign the link itself. Nor
 /// is a link whose keys are not the account's own envelopes. Nothing is
 /// verified here: [`AreaLedger::succession_consent_sign`] checks what it signs.
 ///
@@ -122,6 +123,7 @@ pub fn links_needing_consent(
     links: Vec<SuccessionLink>,
     identities: Vec<IdentityEnvelope>,
 ) -> Vec<ConsentDue> {
+    let identities: Vec<_> = identities.into_iter().filter(|envelope| envelope.version == 2).collect();
     links
         .into_iter()
         .filter(|link| link.consent.as_deref().is_none_or(str::is_empty))
@@ -283,6 +285,7 @@ impl AreaLedger {
 mod tests {
     use super::*;
     use crate::account::identity::succession_consent_verify;
+    use crate::account::identity_v3::{identity_create_v3, identity_replace_v3};
     use crate::groups::groups::tests::Person;
     use crate::primitives::bytes::decode;
 
@@ -410,6 +413,24 @@ mod tests {
         assert!(offered(vec![kem], x.envelopes()).is_empty());
         let ml_dsa = SuccessionLink { old_ml_dsa_public_key: x.c.served().ml_dsa_public_key, ..x.ab.clone() };
         assert!(offered(vec![ml_dsa], x.envelopes()).is_empty());
+        // Two version 3 identities, one replaced by the other: their link has no consent beside it.
+        let old = identity_create_v3(x.a.user_id.clone(), x.a.root.clone(), 4).unwrap();
+        let made = identity_replace_v3(x.a.user_id.clone(), x.a.root.clone(), old.clone()).unwrap();
+        let (o, n) = (served_keys_of(&old).unwrap(), served_keys_of(&made.identity).unwrap());
+        let replaced = SuccessionLink {
+            old_key_version: o.key_version,
+            new_key_version: n.key_version,
+            old_encryption_public_key: o.encryption_public_key,
+            old_signing_public_key: o.signing_public_key,
+            old_ml_dsa_public_key: o.ml_dsa_public_key,
+            new_encryption_public_key: n.encryption_public_key,
+            new_signing_public_key: n.signing_public_key,
+            new_ml_dsa_public_key: n.ml_dsa_public_key,
+            new_kem_public_key: n.kem_public_key,
+            signature: made.link.signature,
+            consent: None,
+        };
+        assert!(offered(vec![replaced], vec![old, made.identity]).is_empty());
         // An identity the account does not have: nothing to consent with.
         assert!(offered(vec![x.ab.clone()], vec![x.a.envelope.clone(), x.c.envelope.clone()]).is_empty());
     }

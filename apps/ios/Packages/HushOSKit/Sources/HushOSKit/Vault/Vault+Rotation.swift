@@ -581,8 +581,16 @@ extension Vault {
         // A family folder's walk goes only through the area ledger (iOS 4): never this personal rotation.
         try refuseFamilyWrite(root.workspaceId)
         // Every record is checked as it was before it is signed again: without whom to trust, nothing starts.
+        // This account's own keys first, as the server has them now: an identity another device replaced or upgraded would seal
+        // shares the server refuses, and what its keys signed is judged by the ones in use.
+        let own: IdentityKeys
+        do { own = try await servedIdentityKeys() } catch { throw AccountPartUnopened.words(error) == nil ? error : RotationError.unopened }
         let trusted: TrustedSigners
-        do { trusted = try await signers() } catch { throw AccountPartUnopened.words(error) == nil ? RotationError.untrusted : .unopened }
+        do { trusted = try await signers() } catch {
+            // Locked or signed out meanwhile: no word about whom to trust.
+            if error is SessionOver { throw error }
+            throw AccountPartUnopened.words(error) == nil ? RotationError.untrusted : .unopened
+        }
         // Whether a change of this item runs already: one started before a stop may have given its key to the person stopped.
         // Without an answer it may, so the change started below answers for no stop but by its top sealed here.
         let standing = Set(owed(root).map(\.token))
@@ -603,7 +611,7 @@ extension Vault {
                 // Nothing of this item, whatever goes out of that one.
                 var sentOfIt = false
                 var outcome = RotationOutcome()
-                if try await walk(left, other, trusted, outcome: &outcome, sent: &sentOfIt, spares: &spares, look: &look, progress: { _ in }) { finished = other.nodeId }
+                if try await walk(left, other, trusted, own, outcome: &outcome, sent: &sentOfIt, spares: &spares, look: &look, progress: { _ in }) { finished = other.nodeId }
                 return (RotationOutcome(skipped: outcome.skipped), done: false)
             } catch let error where !OwedRetry.passes(error) {
                 throw RotationError.blocked
@@ -613,7 +621,7 @@ extension Vault {
         // left out has lost access, and their owner is told.
         var outcome = RotationOutcome()
         do {
-            let done = try await walk(root, started, trusted, outcome: &outcome, sent: &sent, spares: &spares, look: &look, progress: progress)
+            let done = try await walk(root, started, trusted, own, outcome: &outcome, sent: &sent, spares: &spares, look: &look, progress: progress)
             if done { startedAfresh[Self.change(root, started.targetEpoch)] = nil }
             return (outcome, done)
         } catch let error where Self.mayHaveEnded(error) {
@@ -670,7 +678,7 @@ extension Vault {
     }
 
     /* The walk itself; whether it is done. `outcome` holds what the server took so far, whatever then stops it. */
-    private func walk(_ given: RekeyRoot, _ started: RotationView, _ trusted: TrustedSigners, outcome: inout RotationOutcome, sent: inout Bool,
+    private func walk(_ given: RekeyRoot, _ started: RotationView, _ trusted: TrustedSigners, _ own: IdentityKeys, outcome: inout RotationOutcome, sent: inout Bool,
                       spares: inout KeptSpares, look saved: inout WalkLook?, progress: @Sendable (Int) -> Void) async throws -> Bool {
         let (ws, rootId) = (given.workspaceId, given.id)
         // The stops in effect as this turn began, before whom to seal to is read: none lands before the turn is let go.
@@ -693,7 +701,9 @@ extension Vault {
             (root.isFolder, root.parentId) = (row?.isFolder ?? true, row?.parentId)
         }
         let target = started.targetEpoch
-        var look = saved.flatMap { $0.isOf(rootId, target) ? $0 : nil } ?? WalkLook(in: ws, of: rootId, to: target)
+        let before = saved.flatMap { $0.isOf(rootId, target) ? $0 : nil }
+        var look = before.flatMap { $0.signer == own.signingPublicKey ? $0 : nil } ?? WalkLook(in: ws, of: rootId, to: target, signer: own.signingPublicKey)
+        if before?.ownAside == true { look.ownAside = true }
         defer { saved = look }
         // The root's chain must be open: its parent key is what the new root key wraps under.
         // That chain and nothing beside it: an item that doesn't open in the same folder has no part in this.
@@ -703,8 +713,8 @@ extension Vault {
         while let folder = chain.first {
             do { rows = try await openWalkChain(folder, in: ws); break } catch DriveAPIError.trashed { chain.removeFirst() }
         }
-        // The identity, the pins and the ledger are only needed for shares and links: a subtree with none never asks for them.
-        var sharing: (keys: IdentityKeys, pins: [String: ContactPin], ledger: SharingLedger)?
+        // The pins and the ledger are only needed for shares and links: a subtree with none never asks for them.
+        var sharing: (pins: [String: ContactPin], ledger: SharingLedger)?
         var granteeKeys: [String: SealTo] = [:]
         var epochs: [String: UInt64] = opened.values(in: ws).mapValues { $0.node.keyEpoch }
         var previous: [String: (epoch: UInt64, key: Data)] = [:]
@@ -806,6 +816,8 @@ extension Vault {
             // The nodes of this batch given a key made here, not only wrapped again.
             var sealedAfresh: Set<String> = []
             var sending = false
+            // Whether the server refused an item that shares were sealed for.
+            var refused = false
             var applied = 0
             do {
             for entry in ready {
@@ -911,7 +923,7 @@ extension Vault {
                 let heldLedger = sharing?.ledger
                 if (!entry.shares.isEmpty || !entry.links.isEmpty), heldLedger.map({ !entry.holdsAll($0) }) ?? true {
                     let settings = try await loadSettings()
-                    sharing = (try await identityKeys(), settings.contacts, settings.ledger)
+                    sharing = (settings.contacts, settings.ledger)
                     // Still not in it: its maker (another device) may not have saved it yet, as the ledger goes after the grant. Left
                     // for a later page, and past the walk's rounds the change waits, as for any node it can't send.
                     // Not for ever: a maker stopped between the two never saves it, and nothing else records it, so ten minutes after this
@@ -922,7 +934,7 @@ extension Vault {
                 }
                 for share in sharing.map({ entry.ledgerShares($0.ledger) }) ?? [] {
                     // Sealed only to the pinned keys: a grantee whose served keys moved on is left out until this person checks again.
-                    guard let (keys, pins, _) = sharing else { continue }
+                    guard let (pins, _) = sharing else { continue }
                     let sealing: SealTo
                     do {
                         guard let pin = pins[share.granteeUserId] ?? pins.first(where: { $0.key.lowercased() == share.granteeUserId.lowercased() })?.value
@@ -943,7 +955,7 @@ extension Vault {
                         continue
                     }
                     let ctx = ShareContext(workspaceId: ws, nodeId: node.id, keyEpoch: target, granteeUserId: share.granteeUserId, granterUserId: session.userId)
-                    let sealed = try shareSealTo(ctx: ctx, nodeKey: fresh, granter: keys, grantee: sealing)
+                    let sealed = try shareSealTo(ctx: ctx, nodeKey: fresh, granter: own, grantee: sealing)
                     shares.append(["id": share.id, "shareEnvelope": base64urlEncode(bytes: sealed)])
                 }
                 var links: [[String: Any]] = []
@@ -985,11 +997,11 @@ extension Vault {
                 if waits { continue }
                 // A past key, or the key of an earlier version, that isn't found with what is here: as a link's secret.
                 if let past = entry.past {
-                    let own = OwnPast(workspaceId: ws, userId: session.userId, target: target, trusted: trusted, walker: try await signingIdentity())
-                    var ring = own.ring(of: entry, past, old: opens.key, fresh: fresh, kept: tried)
+                    let sealer = OwnPast(workspaceId: ws, userId: session.userId, target: target, trusted: trusted, walker: own)
+                    var ring = sealer.ring(of: entry, past, old: opens.key, fresh: fresh, kept: tried)
                     if !(ring.map { pastKeysWhole(ring: $0) } ?? false) {
                         guard let kept = spares.of(node) else { continue }
-                        ring = own.ring(of: entry, past, old: opens.key, fresh: fresh, kept: tried + kept)
+                        ring = sealer.ring(of: entry, past, old: opens.key, fresh: fresh, kept: tried + kept)
                     }
                     guard let ring else { continue }
                     rotated["ring"] = ring.wire
@@ -1008,6 +1020,8 @@ extension Vault {
                 batch.append(wire)
             }
             if !batch.isEmpty {
+                // Another identity since the turn began: nothing it sealed or judged goes out beside one the new keys sign.
+                guard try await identityKeys().keyVersion == own.keyVersion else { unstage(staged.keys); return false }
                 sending = true
                 sent = true
                 // Sent in parts by size, in order. Each part is settled as it lands, so a later part that stops undoes
@@ -1019,6 +1033,8 @@ extension Vault {
                     let kept = Set(results.filter { $0.status == "ok" || $0.status == "already" }.map(\.id))
                     applied += kept.count
                     outcome.rotated += kept.count
+                    let shared = Set(part.compactMap { (($0["rotated"] as? [String: Any])?["shares"] as? [Any])?.isEmpty == false ? $0["id"] as? String : nil })
+                    if results.contains(where: { $0.status == "stale" && shared.contains($0.id) }) { refused = true }
                     for result in results where result.status == "ok" {
                         for reason in leftOut[result.id] ?? [] where !outcome.skipped.contains(reason) { outcome.skipped.append(reason) }
                     }
@@ -1056,6 +1072,8 @@ extension Vault {
                 throw error
             }
             progress(outcome.rotated)
+            // An upgrade elsewhere keeps the signing key, so only a refused share tells of it: asked, and gone on with the new keys.
+            if refused, try await servedIdentityKeys().keyVersion != own.keyVersion { return false }
             // What didn't open is looked at with everything kept for it, in no turn, and the work read again from its top. What opens but
             // for a page still to be read: the others have their keys, and the walk goes on from here once it is.
             if look.walk.wanted() || spares.wanted { return false }

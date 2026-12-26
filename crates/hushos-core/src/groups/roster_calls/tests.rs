@@ -1,6 +1,6 @@
 use super::*;
 use crate::account::device_record::{FamilyGuard, ServedAcceptance, ServedChain};
-use crate::account::identity::identity_create;
+use crate::account::identity::{identity_create, identity_open};
 use crate::drive::drive::{metadata_open, node_open, WorkspaceGrant};
 use crate::groups::group_trust::{
     accept_rosters, pin_after, roster_check_next, GroupAnchor, GroupPin, RosterChain, VerifiedPin,
@@ -809,6 +809,18 @@ fn a_call_needs_the_account_the_committed_chain_members_the_seed_and_the_open_id
         f.kems(),
     );
     assert_eq!(message(foreign), OPEN_IDENTITY);
+    // The account's keys from before an upgrade already opened here: its signing key stays, and they sign nothing more.
+    for (later, ml_dsa) in [(1, "newer"), (0, "beside")] {
+        let mut me = f.me();
+        let mut now = f.p[0].served_keys();
+        now.key_version += later;
+        now.ml_dsa_public_key = ml_dsa.into();
+        me.identities = if later == 0 { vec![now] } else { vec![now, f.p[0].served_keys()] };
+        let kept = f.p[0].envelope.clone();
+        let (who, kems) = (f.p[1].user_id.clone(), f.kems());
+        let before = ledger.roles_body(me, kept, GROUP.into(), 7, who, MembersRole::Grant, kems);
+        assert_eq!(message(before), OPEN_IDENTITY);
+    }
     // A user id in capitals is the same person; one that is no id is refused before anything.
     let upper = f.p[1].user_id.to_uppercase();
     let call = staged(ledger.roles_body(

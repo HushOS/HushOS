@@ -13,6 +13,8 @@ struct WalkLook {
     let rootId: String
     /* Which change this is of: a walk that goes on in a later turn keeps what its looks said, another change begins afresh. */
     let targetEpoch: UInt64
+    /* The signing key in use as its looks were judged: another since, and they are judged again. */
+    let signer: String?
     let walk: WalkLooks
     /* Items given a key again: no work, so asked for by themselves and sent first, the one above before what is in it. */
     var extra: [RotationWorkNode] = []
@@ -21,7 +23,8 @@ struct WalkLook {
     /* What the server last answered `unsupported`, at the change number it was sent at (`updateFinishes`). */
     private(set) var unsupported: [String: Int] = [:]
 
-    init(in workspaceId: String, of rootId: String, to targetEpoch: UInt64) {
+    init(in workspaceId: String, of rootId: String, to targetEpoch: UInt64, signer: String? = nil) {
+        self.signer = signer
         (self.workspaceId, self.rootId, self.targetEpoch) = (workspaceId.lowercased(), rootId.lowercased(), targetEpoch)
         walk = WalkLooks(workspaceId: self.workspaceId, rootId: self.rootId, targetEpoch: targetEpoch)
     }

@@ -24,7 +24,8 @@
 //! FFI, and the self-grant is sealed under the root the ledger holds.
 
 use crate::account::consent::NOT_OWN_IDENTITY;
-use crate::account::identity::{identity_open, IdentityEnvelope};
+use crate::account::identity::IdentityEnvelope;
+use crate::account::identity_v3::own_identity_open;
 use crate::drive::drive::WorkspaceGrant;
 use crate::groups::area_ledger::{
     AreaLedger, AreaOpened, NOT_CHECKED_KEYS, NOT_LISTED, NOT_THE_FAMILYS, NO_ACCOUNT, NO_CHAIN,
@@ -344,7 +345,7 @@ impl AreaLedger {
             (None, Some(grant)) => {
                 let granter_key = grant.granter_ml_dsa_public_key.ok_or_else(|| input(GRANTER_KEY_NEEDED))?;
                 let reader_key_version = grant.holder.key_version;
-                let holder = identity_open(user_id.clone(), root.to_vec(), grant.holder)
+                let holder = own_identity_open(user_id.clone(), root.to_vec(), grant.holder)
                     .map_err(|_| input(NOT_OWN_IDENTITY))?;
                 let key = area_grant_open(
                     grant.envelope,

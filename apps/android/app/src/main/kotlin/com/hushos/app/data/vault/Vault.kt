@@ -192,7 +192,6 @@ import com.hushos.core.thumbnailRange
 import com.hushos.core.versionOpen
 import com.hushos.core.IdentityKeys
 import com.hushos.core.ShareContext
-import com.hushos.core.identityOpen
 import com.hushos.core.LinkContext
 import com.hushos.core.linkCreate
 import com.hushos.core.linkSecretOpen
@@ -209,6 +208,7 @@ import com.hushos.core.VersionStatement
 import com.hushos.core.contentSuite
 import com.hushos.core.historyKeyId
 import com.hushos.core.Integrity
+import com.hushos.core.ownIdentityOpen
 import com.hushos.core.settingsKeyCreate
 import com.hushos.core.settingsKeyOpen
 import com.hushos.core.versionSeal
@@ -632,7 +632,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // Each opened under the account key, which proves it is this account's own, not one the server added.
         history = {
             val accountKey = unlockAccount()
-            Auth.identityHistory(context, api.session).map { EarlierIdentity(it, runCatching { identityOpen(api.session.userId, accountKey, it) }) }.reversed()
+            Auth.identityHistory(context, api.session).map { EarlierIdentity(it, runCatching { ownIdentityOpen(api.session.userId, accountKey, it) }) }.reversed()
         },
     )
     /* Files sent through a link whose sizes were proven, and those the server was asked to take in without saying what came of it, by object (VaultTakingIn.kt). */
@@ -1114,6 +1114,9 @@ class Vault(internal val context: Context, val api: DriveApi) {
     internal fun trustForWrite(again: Boolean = false): Trust = try {
         trust()
     } catch (error: NotAuthenticated) {
+        throw error
+    } catch (error: SessionEnded) {
+        // Locked or signed out meanwhile: no word about whom to trust.
         throw error
     } catch (error: Unreachable) {
         throw error
@@ -1600,15 +1603,19 @@ class Vault(internal val context: Context, val api: DriveApi) {
      * while that is the file's current and only readable version, under the same lock every save takes; a server from
      * before refuses it outright. A share made whose note in the ledger then failed throws GrantUnrecorded with it.
      * Refused as out of date over an item that is as it was shown, it may be the person's keys that moved, by an upgrade just
-     * now: they are looked up and checked again, and it goes again if they did (`asShown`).
+     * now, or this account's own, by one on another device: both are read again, and it goes again if either did (`asShown`).
      */
     fun share(item: Opened, grantee: CheckedGrantee, role: String, expectedVersionId: String? = null, onSend: () -> Unit = {}): ShareResult = writing {
         var to = grantee
+        var own = identityKeys().keyVersion
         asShown(item, onSend, unexplained = {
             // As the family stands now: nobody is looked up for a share it no longer allows.
             shareableAsFamily(item)
             val now = checked(to.contact.userId, to.contact.email)
-            val moved = !now.keys.kemPublicKey.contentEquals(to.keys.kemPublicKey)
+            // An upgrade keeps the signing key, so no refused signature tells of this account's own.
+            val mine = servedIdentityKeys().keyVersion
+            val moved = mine != own || !now.keys.kemPublicKey.contentEquals(to.keys.kemPublicKey)
+            own = mine
             to = CheckedGrantee(now.contact, now.keys, to.trustChanged || now.trustChanged)
             moved
         }) { now, going -> shareOnce(now, to, role, expectedVersionId, going) }
@@ -1722,7 +1729,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val queued = seals.queued
         val settings = loadSettings()
         val ledger = settings.ledger
-        val keys = identityKeys()
+        val keys = servedIdentityKeys()
         // What is in the Trash, asked once and only when a ledger item can't be found: a trashed item is left out of its
         // folder's listing exactly as a deleted one is, but restored it would still hold the old keys.
         val trashed by lazy { trashedIds() }
@@ -1857,7 +1864,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
     private fun <T> inTurns(ws: String, root: String, turn: (KeyChange) -> T): T = KeyChange().use { change ->
         while (true) {
             // The next turn reads the work from its top, whatever the looks said.
-            try { return turn(change) } catch (_: KeptWanted) { change.spares.load(this, ws, root) } catch (_: LookWanted) { change.look?.let { takeLooks(it) } }
+            try { return turn(change) } catch (_: KeptWanted) { change.spares.load(this, ws, root) } catch (_: LookWanted) { change.look?.let { takeLooks(it) } } catch (_: KeysMoved) {}
         }
         @Suppress("UNREACHABLE_CODE") error("unreachable")
     }
@@ -2794,10 +2801,15 @@ class Vault(internal val context: Context, val api: DriveApi) {
     /* `change` to what this vault holds of the shares, while no later list than `mine` is here. */
     private fun <T> asNewest(mine: Taking, change: () -> T): T = synchronized(sharesLock) { if (sharesTaken !== mine) throw Overtaken() else change() }
 
+    /* The ends of shares' envelopes that didn't open here. */
+    private val sharesShut = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     private fun takeIn(shares: List<ShareView>, mine: Taking): List<ShareMount> {
         if (shares.isEmpty()) return emptyList<ShareMount>().also { asNewest(mine) { shareRoles = emptyList() } }
         val own = workspaceId
-        val identities = identities()
+        var identities = identities()
+        // This account's keys as the server has them now, once a share didn't open.
+        var renewed: Result<List<IdentityKeys>>? = null
         // The settings read once for the whole list, and one verdict per granter and the full identity served (MountPass).
         // Read up front, so settings that can't be had (offline, rolled back, signed out) fail the listing as before.
         val pass = MountPass().apply { settings = loadSettings() }
@@ -2817,8 +2829,27 @@ class Vault(internal val context: Context, val api: DriveApi) {
                 } catch (_: GuardUnreadable) {
                     throw GranterTrust.Unchecked()
                 }
-                val key = openShare(base64urlDecode(share.shareEnvelope), granter, name, identities,
+                fun open() = openShare(base64urlDecode(share.shareEnvelope), granter, name, identities,
                     ShareContext(share.workspaceId, share.node.id, share.keyEpoch, api.session.userId, share.granterId))
+                val key = try { open() } catch (shut: Exception) {
+                    // Sealed to keys another device gave this account since? Asked once a listing, and once for each envelope that doesn't open.
+                    val end = share.shareEnvelope.takeLast(64)
+                    if (end in sharesShut) throw shut
+                    val now = (renewed ?: runCatching { servedIdentityKeys(); identities() }.also { renewed = it }).getOrElse { error ->
+                        // No answer costs only what doesn't open: the rest is listed all the same.
+                        throw if (error is NotAuthenticated || error is SessionEnded) error else shut
+                    }
+                    // A later listing asks for itself.
+                    asNewest(mine) {}
+                    try {
+                        if (now[0].keyVersion == identities[0].keyVersion) throw shut
+                        identities = now
+                        open()
+                    } catch (still: Exception) {
+                        sharesShut.add(end)
+                        throw still
+                    }
+                }
                 // While a key change runs: the folder's key from before, sealed by the same granter and checked the same way,
                 // for what inside it still has the old one. One that doesn't open costs only that: never the share.
                 val before = share.prevKeyEpoch?.takeIf { it != share.keyEpoch }?.let { epoch ->

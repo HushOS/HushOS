@@ -3,12 +3,12 @@ package com.hushos.app.data.account
 import com.hushos.app.data.drive.Refused
 import com.hushos.core.IdentityEnvelope
 import com.hushos.core.IdentityKeys
-import com.hushos.core.IdentitySuccession
+import com.hushos.core.OwnSuccession
 import com.hushos.core.base64urlDecode
 import com.hushos.core.identityFingerprintOfKeys
-import com.hushos.core.identityOpen
-import com.hushos.core.identitySucceed
 import com.hushos.core.identityUpgrade
+import com.hushos.core.ownIdentityOpen
+import com.hushos.core.ownIdentitySucceed
 
 /* The identity served for a succession is not the one this device opened: nothing is signed over it. */
 class IdentityMoved : Refused("Nothing was changed", "Your keys changed on another device. Try again.")
@@ -22,7 +22,7 @@ class IdentityMoved : Refused("Nothing was changed", "Your keys changed on anoth
  *   ML-DSA seed that must open again to the same public key, the keys statement signed with both halves) and stored
  *   through `store`; a 409 means another device stored its upgrade first, and the identity `served` gives now is
  *   opened instead, so the account never ends with two ML-DSA keys;
- * - only a version 2 identity with all four keys is returned, and the marks rise to it.
+ * - only an identity with all four keys is returned (version 2 or 3), and the marks rise to it.
  * `upgraded` is called once this device's upgrade was stored (not when another device's was adopted).
  */
 fun openOwnIdentity(
@@ -34,7 +34,7 @@ fun openOwnIdentity(
     upgraded: () -> Unit = {},
 ): IdentityKeys {
     val envelope = served()
-    var opened = identityOpen(userId, accountKey, envelope)
+    var opened = ownIdentityOpen(userId, accountKey, envelope)
     marks.checkIdentity(userId, opened.keyVersion, opened.identityVersion)
     if (opened.identityVersion == 1u) {
         val next = identityUpgrade(userId, accountKey, envelope)
@@ -44,11 +44,11 @@ fun openOwnIdentity(
             if (error.status != 409) throw error
             served() to false
         }
-        opened = identityOpen(userId, accountKey, stored)
+        opened = ownIdentityOpen(userId, accountKey, stored)
         marks.checkIdentity(userId, opened.keyVersion, opened.identityVersion)
         if (ours && opened.identityVersion == 2u) upgraded()
     }
-    if (opened.identityVersion != 2u || opened.mlDsaPublicKey == null || opened.kemPublicKey == null)
+    if (opened.identityVersion < 2u || opened.mlDsaPublicKey == null || opened.kemPublicKey == null)
         throw AuthFailure("Your keys could not be upgraded. Try again.")
     marks.recordIdentity(userId, opened.keyVersion, opened.identityVersion)
     return opened
@@ -79,9 +79,9 @@ fun isOpened(opened: IdentityKeys, envelope: IdentityEnvelope): Boolean =
  * serves now only when it is that identity, since the core signs over whichever envelope it is given. Anything else
  * (an identity the account replaced, served again, or another device's newer one) is refused before anything is signed.
  */
-fun succeedOwnIdentity(userId: String, accountKey: ByteArray, opened: IdentityKeys, served: IdentityEnvelope): IdentitySuccession {
+fun succeedOwnIdentity(userId: String, accountKey: ByteArray, opened: IdentityKeys, served: IdentityEnvelope): OwnSuccession {
     if (!isOpened(opened, served)) throw IdentityMoved()
-    return identitySucceed(userId, accountKey, served)
+    return ownIdentitySucceed(userId, accountKey, served)
 }
 
 /* An earlier identity as the server served it (`stored`: the whole envelope), and its keys, or why they didn't open. */
@@ -160,7 +160,7 @@ internal class OpenedIdentities(private val open: () -> IdentityKeys, private va
                 shut.any { it.stored in unopened }.also { if (read != null) unopened = shut.map { it.stored }.toSet() }
             } ?: continue
             if (strict) shut.firstOrNull()?.let { throw AccountPartUnopened(lasting, it.keys.exceptionOrNull()!!) }
-            return listOf(current) + (loaded ?: opened).orEmpty().filter { it.signingPublicKey != current.signingPublicKey }
+            return listOf(current) + (loaded ?: opened).orEmpty().filter { it.keyVersion != current.keyVersion }
         }
     }
 }

@@ -24,7 +24,7 @@ extension Auth {
     }
 
     /* Installs a successor identity the current signing key vouched for; 409 when another device moved first. */
-    static func succeedIdentity(_ succession: IdentitySuccession, as owner: SharedKeychain.Session? = nil) async throws {
+    static func succeedIdentity(_ succession: OwnSuccession, as owner: SharedKeychain.Session? = nil) async throws {
         _ = try await call("/api/auth/identity/succession", method: "POST", body: [
             "identity": json(succession.identity), "signature": succession.signature,
         ], as: owner)
@@ -94,7 +94,7 @@ extension Vault {
             var shut: [IdentityEnvelope] = []
             for envelope in try await Auth.identityHistory(as: session) {
                 // Opening proves each is this account's own (sealed under its root, its keys matching), not one the server added.
-                do { earlier.append(try identityOpen(userId: session.userId, accountKey: accountKey, envelope: envelope)) } catch { shut.append(envelope) }
+                do { earlier.append(try ownIdentityOpen(userId: session.userId, accountKey: accountKey, envelope: envelope)) } catch { shut.append(envelope) }
             }
             try standing()
             // Forgotten while it was read: what didn't open belongs to the identity before, and says nothing of this one.
@@ -221,7 +221,7 @@ extension Vault {
             forgetIdentity()
             throw AuthError.message("Your keys changed on another device. Try again.")
         }
-        let succession = try identitySucceed(userId: session.userId, accountKey: try unlockAccount(), current: current)
+        let succession = try ownIdentitySucceed(userId: session.userId, accountKey: try unlockAccount(), current: current)
         try await Auth.succeedIdentity(succession, as: session)
         // From here the keys are replaced: what is left is re-sealing, which the next Drive open finishes if this one can't.
         ResealPending.set(for: succession.identity.signingPublicKey)
@@ -231,8 +231,9 @@ extension Vault {
             // Sealing takes the new keys only, so an earlier one that doesn't open holds nothing up.
             do { _ = try await allIdentities() } catch is AccountPartUnopened {}
             return try await upgradeShares()
-        } catch where Self.triesResealAgain(error) {
-            resealsOwed = true
+        } catch where !endsSession(error) {
+            // Asked again after a sync where that may help; else at the next open, for which the mark above stays.
+            resealsOwed = Self.triesResealAgain(error)
             return RotationOutcome(unfinished: true)
         }
     }
@@ -279,7 +280,7 @@ extension Vault {
         // The re-seals asked for so far: only these are acknowledged at the end, never one asked for while this pass ran.
         let requested = ResealTo.requests
         // The keys this pass seals under, read first: a key replacement begun while it runs is left for its own pass.
-        let keys = try await identityKeys()
+        let keys = try await servedIdentityKeys()
         let pending = ResealPending.isSet(for: keys.signingPublicKey)
         // Owed work (a key replacement's re-seal, whose marker this pass clears, or re-seals to followed keys, which it
         // acknowledges) is judged over what is shared and recorded now, so a share another device made since an

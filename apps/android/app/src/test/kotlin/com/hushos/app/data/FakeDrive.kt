@@ -103,6 +103,12 @@ class FakeDrive : AutoCloseable {
     /* "Replace keys", on Grace's device or the account's own: new keys the old ones signed for, and the link between them. */
     fun replaceGraceKeys(): Person = synchronized(lock) { replaced(grace, graceKey).also { grace = it; owners[graceWorkspace] = it } }
     fun replaceMyKeys(): Person = synchronized(lock) { myEarlier.add(me.envelope); replaced(me, accountKey).also { me = it } }
+    /* This account upgraded to larger keys on another device. */
+    fun upgradeMyKeys(): Person = synchronized(lock) {
+        myEarlier.add(me.envelope)
+        val next = com.hushos.core.identityUpgradeV3(me.id, accountKey, me.envelope).identity
+        Person(me.id, next, com.hushos.core.identityOpenV3(me.id, accountKey, next)).also { me = it }
+    }
     private fun replaced(from: Person, root: ByteArray): Person {
         val next = com.hushos.core.identitySucceed(from.id, root, from.envelope)
         val (old, new) = from.keys to identityOpen(from.id, root, next.identity)
