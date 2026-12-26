@@ -1,9 +1,10 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useSyncExternalStore, type ComponentProps } from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
+import { capabilitiesQueryOptions } from '@/lib/families/families-shell';
 import type * as Previews from '@/lib/viewers/previews';
 
 /* What each read of the file answers, by the key epoch of the row it is read from. */
@@ -113,9 +114,9 @@ function player() {
 
 /*
  * The row under an open photo is of the pictures and videos alone. Fails if another file of the folder
- * takes a place in it, or if one picture alone gets a row.
+ * takes a place in it, if one picture alone gets a row, or if there is one where the server has no Photos.
  */
-test('the row under a photo has the folder’s pictures and videos, and one alone has none', () => {
+test('the row under a photo has the folder’s pictures and videos, one alone has none, and none is there without Photos', async () => {
     const file = (id: string, mime: string) => ({ ...row(id, mime, 1), id });
     const [photo, note, video] = [
         file('a.jpg', 'image/jpeg'),
@@ -126,7 +127,14 @@ test('the row under a photo has the folder’s pictures and videos, and one alon
     const viewer = (files: DriveNode[], current: DriveNode) => (
         <Preview files={files} current={current} onChange={onChange} onDownload={() => {}} />
     );
-    const client = new QueryClient();
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    const offer = (photos?: true) =>
+        act(async () => {
+            client.setQueryData(capabilitiesQueryOptions.queryKey, { photos } as never);
+            // Whoever reads it is told a moment later.
+            await new Promise((resolve) => setTimeout(resolve));
+        });
+    await offer(true);
     const { rerender } = render(viewer([photo, note, video], photo), {
         wrapper: ({ children }) => (
             <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -136,6 +144,10 @@ test('the row under a photo has the folder’s pictures and videos, and one alon
     expect(slider()).toHaveAttribute('aria-valuetext', 'Photo, 1 of 2');
     fireEvent.change(slider()!, { target: { value: '2' } });
     expect(onChange).toHaveBeenCalledWith(video);
+    await offer();
+    expect(slider()).toBeNull();
+    await offer(true);
+    expect(slider()).not.toBeNull();
     rerender(viewer([photo, note, video], note));
     expect(slider()).toBeNull();
     rerender(viewer([photo, note], photo));

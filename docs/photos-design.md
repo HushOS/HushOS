@@ -482,7 +482,7 @@ Select shows as in Files: the iPhone's bar at the bottom, Android's at the top. 
 
 ### 4.5 The row under an open photo
 
-Under an open photo stands a row of small pictures, its neighbours, on all three apps. It is there from the Photos page, any folder, Recent, a share, a tag and search: the same files in the same order as a swipe goes through.
+Under an open photo stands a row of small pictures, its neighbours, on all three apps. It is there from the Photos page, any folder, Recent, a share, a tag and search: the same files in the same order as a swipe goes through. On the web it comes with Photos (`PHOTOS_ENABLED`); without it the viewer has none.
 
 - **Pictures and videos only.** Another kind of file in a folder is still gone past by a swipe and has no place in the row, and there is no row beside it. One picture alone has none either.
 - **A tap** opens that one, without passing those between. **Slid along,** the photo changes as each comes to the middle; let go, the row rests on one. A swipe on the photo takes the row with it. The one in the middle is wider, with a gap on both sides.

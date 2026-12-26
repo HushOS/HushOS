@@ -98,6 +98,7 @@ import { segmentOn, segmentTrack } from '@/components/ui/segment';
 import { editableFile, TEXT_EDIT_LIMIT, viewText } from '@/lib/editor/text-edit';
 import { atHand, type StandIn, useStandIn } from '@/lib/viewers/stand-in';
 import { swipeAllowed } from '@/lib/viewers/swipe';
+import { usePhotosInViewer } from '@/lib/photos/offered';
 import {
     inRow,
     PreviewRow,
@@ -202,6 +203,7 @@ export function Preview({
     editable,
     viewOnly,
     unasked = false,
+    visiting = false,
     resume = null,
     small,
     onPlace,
@@ -237,6 +239,8 @@ export function Preview({
     viewOnly?: (node: DriveNode) => boolean;
     /* A visitor's page and a report's: downloads there ask nothing about files that can run. */
     unasked?: boolean;
+    /* On a link's page, whose requests carry no session. */
+    visiting?: boolean;
     /*
      * Unsaved changes to `current`, a photo, from an editor that went with its page: its editor opens with
      * them, and the viewer closes with the editor.
@@ -275,8 +279,10 @@ export function Preview({
             ? current
             : editing.target
         : current;
-    // The row of small pictures: which one is in its middle while it slides, in place of the open photo.
-    const pictured = !version && !editing && current !== null && inRow(current) !== null;
+    // The row of small pictures, where Photos is: which one is in its middle while it slides, in place of the open photo.
+    const withPhotos = usePhotosInViewer(visiting);
+    const pictured =
+        withPhotos && !version && !editing && current !== null && inRow(current) !== null;
     const pictures = useMemo(() => (pictured ? files.filter(inRow) : []), [pictured, files]);
     const rowed =
         current !== null && pictures.length > 1 && pictures.some(({ id }) => id === current.id);
