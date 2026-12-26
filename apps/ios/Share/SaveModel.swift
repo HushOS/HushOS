@@ -1,6 +1,7 @@
 import Foundation
 import HushOSKit
 import Observation
+import UIKit
 import UniformTypeIdentifiers
 
 /*
@@ -14,7 +15,8 @@ import UniformTypeIdentifiers
 @MainActor
 @Observable
 final class SaveModel {
-    enum Phase: Equatable { case opening, signedOut, locked, ready, saving, done }
+    /* `left`: handed to HushOS as it came, which is locked. */
+    enum Phase: Equatable { case opening, signedOut, ready, saving, left, done }
 
     struct Item: Identifiable {
         let id = UUID()
@@ -29,7 +31,12 @@ final class SaveModel {
     var canSave: Bool { StagedSave.ready(items.map(\.copy))?.isEmpty == false }
 
     var phase: Phase = .opening
-    private static var shut: Phase { AppLock.shared.isOn && SharedKeychain.session != nil ? .locked : .signedOut }
+    /*
+     * App lock is on: whose the files are, which wait for HushOS (ShareWaiting). The lock key is the app's alone, so nothing can be
+     * sealed from here, and no folder is offered.
+     */
+    private var waiting: AccountOwner?
+    var locked: Bool { waiting != nil }
     var items: [Item] = []
     /* "Saves the link as a file." for a page or a link; "Saves the text as a file." for text. */
     var note: String?
@@ -43,12 +50,13 @@ final class SaveModel {
 
     private var vault: Vault?
     private var targets: SaveTargets?
-    private let staging: URL
+    private var staging: URL
 
     init() {
         NewInstallation.note()
         Unbacked.apply()
         ShareHandoff.sweepStaging()
+        ShareWaiting.sweep()
         staging = ShareHandoff.staging.appendingPathComponent(UUID().uuidString, isDirectory: true)
     }
 
@@ -60,17 +68,24 @@ final class SaveModel {
         // Suspended by a 401 somewhere: the server is asked before anyone is told to sign in.
         if let session = SharedKeychain.session, !SharedKeychain.isLeaving(session) { _ = await Auth.settled(session) }
         // The session's own family sync, none once that session ended: the gate every family call here goes through.
-        // The lock key is the app's alone: nothing can be sealed from here while the lock is on.
-        guard !AppLock.shared.isOn || SharedKeychain.session == nil else { phase = .locked; return }
-        guard let vault = Vault.fromKeychain(), let sync = FamilySync.shared(for: vault) else { phase = Self.shut; return }
-        self.vault = vault
-        targets = SaveTargets(vault: vault, families: sync)
+        if AppLock.shared.isOn, let session = SharedKeychain.sessionInUse {
+            waiting = AccountOwner(session)
+        } else {
+            guard let vault = Vault.fromKeychain(), let sync = FamilySync.shared(for: vault) else { phase = .signedOut; return }
+            self.vault = vault
+            targets = SaveTargets(vault: vault, families: sync)
+        }
         // Plaintext of what was shared, until it is sealed: never in a backup.
-        Unbacked.folder(ShareHandoff.staging)
-        try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
-        // This sheet's: another sheet's sweep leaves it while this process runs.
-        ShareHandoff.claim(staging)
+        if waiting != nil {
+            staging = ShareWaiting.sheet()
+        } else {
+            Unbacked.folder(ShareHandoff.staging)
+            try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            // This sheet's: another sheet's sweep leaves it while this process runs.
+            ShareHandoff.claim(staging)
+        }
         phase = .ready
+        guard let vault else { return await read(extensionItems) }
         async let place: Void = findFolder(vault)
         await read(extensionItems)
         await place
@@ -101,13 +116,32 @@ final class SaveModel {
     /* The families for the picker; none when they can't be listed (your own drive still is). */
     private func loadFamilies() async {
         guard let targets else { return }
-        do { families = try await targets.listFamilies() } catch is SaveTargets.SessionEnded { phase = Self.shut } catch {}
+        do { families = try await targets.listFamilies() } catch is SaveTargets.SessionEnded {
+            // A save under way finds out for itself, and says what came of it.
+            if phase != .saving { ended() }
+        } catch {}
     }
 
     /* The folders in a folder, for the picker: none in the trash, by name; a family folder's once its family is checked again. */
     func folders(in target: Places.Folder) async throws -> [Opened] {
         guard let targets else { return [] }
         return try await targets.folders(in: target)
+    }
+
+    /* Back in front: the lock may have been turned on in HushOS meanwhile. A save under way finds out for itself. */
+    func back() {
+        if vault != nil, phase == .ready, AppLock.shared.isOn { ended() }
+    }
+
+    /* What this sheet opened is over: the lock was turned on meanwhile, and the files wait for HushOS, or nobody is signed in. */
+    private func ended() {
+        // The families' answer may still come after that.
+        guard waiting == nil else { return }
+        guard AppLock.shared.isOn, let owner = vault.map({ AccountOwner($0.api.session) }), SharedKeychain.sessionInUse.map(AccountOwner.init) == owner else { phase = .signedOut; return }
+        (waiting, folder, root, families, problem) = (owner, nil, nil, [], nil)
+        (vault, targets) = (nil, nil)
+        ShareWaiting.shut(staging)
+        phase = .ready
     }
 
     // MARK: - Reading what was shared
@@ -135,12 +169,15 @@ final class SaveModel {
         // A page's PDF or web archive (Safari's Options) is the file; its address is not saved twice.
         if !files.isEmpty {
             items = files.map { provider, type in Item(name: Self.name(provider.suggestedName, type: type), mime: type.preferredMIMEType) }
+            let waits = waiting != nil
             await withTaskGroup(of: (Int, URL?, Int64?, String?).self) { group in
                 for (index, entry) in files.enumerated() {
                     let target = staging.appendingPathComponent(UUID().uuidString)
-                    group.addTask { await Self.copy(entry.0, type: entry.1, to: target).map { (index, $0.url, $0.size, $0.name) } ?? (index, nil, nil, nil) }
+                    group.addTask { await Self.copy(entry.0, type: entry.1, to: target, waits: waits).map { (index, $0.url, $0.size, $0.name) } ?? (index, nil, nil, nil) }
                 }
                 for await (index, url, size, name) in group {
+                    // The lock was turned on while this one was still coming.
+                    if !waits, waiting != nil, let url { ShareWaiting.protect(url) }
                     items[index].copy = url.map { .here($0) } ?? .unreadable
                     items[index].size = size
                     // A file shared from Files keeps its own name; a photo's suggested name gets its type's extension.
@@ -157,7 +194,7 @@ final class SaveModel {
         }
         guard let saved else { return }
         let target = staging.appendingPathComponent(UUID().uuidString)
-        let written = (try? Data(saved.body.utf8).write(to: target)) != nil
+        let written = (try? Data(saved.body.utf8).write(to: target, options: waiting == nil ? [] : .completeFileProtection)) != nil
         items = [Item(name: saved.name, size: Int64(saved.body.utf8.count), mime: "text/plain", copy: written ? .here(target) : .unreadable)]
         note = saved.link ? "Saves the link as a file." : "Saves the text as a file."
     }
@@ -201,10 +238,12 @@ final class SaveModel {
     }
 
     /* Copies the provider's file into the staging folder, on disk; nil when it couldn't be read. */
-    nonisolated private static func copy(_ provider: NSItemProvider, type: UTType, to target: URL) async -> (url: URL, size: Int64, name: String?)? {
+    nonisolated private static func copy(_ provider: NSItemProvider, type: UTType, to target: URL, waits: Bool) async -> (url: URL, size: Int64, name: String?)? {
         await withCheckedContinuation { continuation in
             _ = provider.loadFileRepresentation(for: type, openInPlace: false) { url, _, _ in
-                guard let url, (try? FileManager.default.copyItem(at: url, to: target)) != nil else { return continuation.resume(returning: nil) }
+                // A document that is really a folder can't be sealed: it is said, as one that couldn't be read.
+                guard let url, ShareWaiting.isFile(url),
+                      (try? waits ? ShareWaiting.copy(url, to: target) : FileManager.default.copyItem(at: url, to: target)) != nil else { return continuation.resume(returning: nil) }
                 let size = (try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? Int64) ?? nil
                 // The temporary file's name is the file's own when it came from Files.
                 let own = url.lastPathComponent
@@ -249,16 +288,17 @@ final class SaveModel {
      * the app, which shows them in the transfers list and finishes them.
      */
     func save() async {
+        if let waiting { return await leave(for: waiting) }
         guard canSave, let vault, let targets, let target = folder else { return }
         phase = .saving
         problem = nil
         // Signed out or another account mid-sheet: nothing is sealed, and nothing is offered.
-        guard targets.stands() else { phase = Self.shut; return }
+        guard targets.stands() else { return ended() }
         let listed: [Opened]
         if let family = target.family {
             // Checked again: a family that's gone or refused, or a folder that no longer opens, stops it in its own words.
             do { listed = try await targets.open(target) } catch {
-                if error is SaveTargets.SessionEnded { phase = Self.shut; return }
+                if error is SaveTargets.SessionEnded { return ended() }
                 if SaveTargets.notInFamily(error) { families.removeAll { $0.groupId.lowercased() == family.groupId.lowercased() } }
                 problem = StagedSave.words(error)
                 phase = .ready
@@ -306,7 +346,7 @@ final class SaveModel {
         }
         // What went to the queue leaves the sheet; what didn't stays, with why, to try again.
         items.removeAll { sent.contains($0.id) }
-        if notes.isEmpty, problem != nil { phase = .ready; return }
+        if notes.isEmpty, problem != nil { return stopped() }
         Places.used(target)
         // Small files land in a moment: finish them here, then let the app have the rest.
         let deadline = Date().addingTimeInterval(6)
@@ -335,9 +375,32 @@ final class SaveModel {
             try? note.write()
         }
         // Some saved, some not: the sheet stays on the ones that didn't, rather than closing as if all had.
-        if problem != nil { phase = .ready; return }
+        if problem != nil { return stopped() }
         phase = .done
         saved?()
+    }
+
+    /* Not all of it was saved. Where App lock was turned on meanwhile, that is why, and the rest waits for HushOS. */
+    private func stopped() {
+        phase = .ready
+        if AppLock.shared.isOn { ended() }
+    }
+
+    private func leave(for owner: AccountOwner) async {
+        let files = items.compactMap { item in if case .here(let copy) = item.copy { ShareWaiting.File(name: item.name, mime: item.mime, copy: copy) } else { nil } }
+        guard canSave, !files.isEmpty else { return }
+        problem = nil
+        phase = .saving
+        do {
+            // Off the screen's own thread: they are copied, and one may be large.
+            try await Task.detached { try ShareWaiting.leave(files, of: owner) { SharedKeychain.sessionInUse.map(AccountOwner.init) == owner } }.value
+            phase = .left
+        } catch CocoaError.userCancelled {
+            phase = .signedOut
+        } catch {
+            problem = StagedSave.words(error)
+            phase = .ready
+        }
     }
 
     /* Closed or saved: the staged copies go (saved ones were moved into the queue already). */

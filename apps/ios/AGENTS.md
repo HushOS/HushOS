@@ -1103,6 +1103,7 @@ A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`;
 - A staging folder, and a `transfers/<id>` folder before the file goes in to be sealed (`StagedSave`), names the extension process that made it (`ShareHandoff.claim`, a marker, never a lock).
 - It stays while that process may run: only ESRCH counts as gone. A sheet suspended mid-seal, whose folder holds the only copy, is never swept for being quiet.
 - A queue folder with no note (`handoff.json`, `shared.json`) and no transfer goes when its claimant is gone, or after a day (`sweepOrphans`, run by the app's queue).
+- With App lock on the sheet can seal nothing: it leaves the files in `share-waiting` (`ShareWaiting`), readable, under complete protection, and `DriveStore.takeShared` queues them after the unlock. Each keeps its id as the upload's, and the queue drops what it has as it reads its records, before anything is sent.
 - Adopting a note writes the queue's records first, and only then removes the note and the part files it read (`ShareHandoff.adopt`).
 
 ### File tools harness

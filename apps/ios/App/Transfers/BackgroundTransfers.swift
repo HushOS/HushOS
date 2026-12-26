@@ -199,6 +199,8 @@ final class BackgroundTransfers {
         let saved = (try? Data(contentsOf: list)).flatMap { try? JSONDecoder().decode([Record].self, from: $0) }
         unread = saved == nil && FileManager.default.fileExists(atPath: list.path)
         if let saved {
+            // Before any of them is sent, and its record goes: a file the queue has never comes again.
+            ShareWaiting.drop(Set(saved.map(\.id)))
             records = saved.filter { $0.state != .done }
             // Landed, and the app stopped before its folder went: the file in it goes now.
             for landed in saved where landed.state == .done { try? FileManager.default.removeItem(at: root.appendingPathComponent(landed.id.uuidString, isDirectory: true)) }
@@ -265,8 +267,42 @@ final class BackgroundTransfers {
         return id
     }
 
-    private func add(_ file: Sent, folderId: String, family: Record.Family?, half: PhotoHalf?, in session: QueueSession) -> UUID {
-        var record = Record(id: UUID(), kind: .upload, name: file.name, folderId: folderId, mime: file.mime, replacingId: file.replacing?.id)
+    /*
+     * As `upload`, for a file whose other copy goes once this answers: nil, and nothing queued, unless the file and its record are
+     * both on the disk. `id`: the file's own, for one that comes again because its other copy didn't go (`holds`).
+     */
+    func adopt(_ file: Sent, id: UUID, folderId: String, in session: QueueSession) -> UUID? {
+        guard session.keeps([file.url]) else { return nil }
+        // Of a try that was cut short before its record was written.
+        try? FileManager.default.removeItem(at: folder(id))
+        func size(_ url: URL) -> Int64? { (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? Int64 }
+        let whole = size(file.url), id = add(file, id: id, folderId: folderId, family: nil, half: nil, in: session)
+        guard let whole, record(id)?.size == whole, save() else {
+            records.removeAll { $0.id == id }
+            endMark(id)
+            try? FileManager.default.removeItem(at: folder(id))
+            save()
+            return nil
+        }
+        BackgroundAccess.shared.transferStarted()
+        Task { await pump() }
+        return id
+    }
+
+    func holds(_ id: UUID) -> Bool { record(id) != nil }
+    @ObservationIgnored private var naming = NamePasses()
+
+    /* Free names for files that go into `folder` one after another (`NamePasses`): what is on its way there, and what joins it until `endNaming`. */
+    func beginNaming(into folder: String) -> FreeNames { naming.begin(in: folder, taken: coming(into: folder)) }
+    func endNaming(_ names: FreeNames) { naming.end(names) }
+
+    /* The names of files on their way into `folder` as new ones, which its list doesn't have yet. */
+    func coming(into folder: String) -> [String] {
+        records.filter { $0.kind == .upload && $0.folderId == folder && $0.replacingId == nil && $0.state != .done }.map(\.name)
+    }
+
+    private func add(_ file: Sent, id: UUID = UUID(), folderId: String, family: Record.Family?, half: PhotoHalf?, in session: QueueSession) -> UUID {
+        var record = Record(id: id, kind: .upload, name: file.name, folderId: folderId, mime: file.mime, replacingId: file.replacing?.id)
         // Whose the files are, never whoever is signed in by now.
         record.owner = session.owner
         record.ownerPicked = true
@@ -284,6 +320,7 @@ final class BackgroundTransfers {
         let mark = WriteMarks.begin(.uploadStart)
         uploadMarks[record.id] = mark
         records.append(record)
+        naming.added(record.name, to: folderId)
         update(record.id) { $0.size = (try? FileManager.default.attributesOfItem(atPath: content.path)[.size] as? Int64) ?? nil }
         return record.id
     }
@@ -1132,6 +1169,7 @@ final class BackgroundTransfers {
             record.etags = ShareHandoff.landedParts(note.id, upload: note.sealed.uploadId)
             if record.etags.count == note.sealed.partCount { record.state = .finishing }
             records.append(record)
+            if let into = record.folderId { naming.added(record.name, to: into) }
             taken[note.id] = (note.sealed.uploadId, Array(record.etags.keys))
             added = true
         }

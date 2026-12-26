@@ -16,11 +16,14 @@ struct HushOSApp: App {
         // Decrypted copies and the lists naming them stay out of backups; a restore can drop the mark, so set it again.
         Unbacked.apply()
         ShareHandoff.sweepStaging()
+        ShareWaiting.sweep()
         // A recovery kit left behind, and decrypted copies.
         TemporaryCopies.sweep(launched: true)
         // What waited for the unlock goes on.
-        AppLock.shared.onChange { state in
+        AppLock.shared.onChange { [model] state in
             if state == .open { Task { @MainActor in await BackgroundTransfers.shared.look() } }
+            // Shared meanwhile, over a drive that was only covered: its screens are the same ones, and don't ask again.
+            if state == .open { Task { @MainActor in await model.driveStore?.takeShared() } }
             if state == .off { Task { await FilesDomain.lockOff() } }
         }
         // Before launch finishes, or iOS will not run it.

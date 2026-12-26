@@ -41,7 +41,7 @@ public struct AccountStore: Sendable {
      * device does, the cost the web accepted too (docs/integrity-design.md, "Rollback marks"). What was kept (`KeptOwed`),
      * and `state` with the lists that name it, go apart (`wiped`). */
     static let accountFiles = [
-        "transfers", "share-staging", Unbacked.finderDownloads, Unbacked.finderFamilies, "local/files-parents.json", "local/groups", "local/marks", "local/guard",
+        "transfers", "share-staging", ShareWaiting.folderName, Unbacked.finderDownloads, Unbacked.finderFamilies, "local/files-parents.json", "local/groups", "local/marks", "local/guard",
         "local/drafts", "local/photos-out", DiskJournal.path, DiskRefusals.path, SessionVerdicts.path, Offline.FamiliesFile.path, "local/settings-marks.json", "local/settings-marks.json.lock", "local/identity-marks.json", "local/identity-marks.json.lock",
     ]
 

@@ -15,8 +15,8 @@ struct SaveView: View {
         NavigationStack(path: $path) {
             Group {
                 switch model.phase {
-                case .signedOut, .locked:
-                    Text(model.phase == .locked ? "This doesn’t work while App lock is on. Add the file in HushOS." : "Sign in to HushOS in the app first.")
+                case .signedOut, .left:
+                    Text(model.phase == .left ? "Open HushOS to finish." : "Sign in to HushOS in the app first.")
                         .font(.body).foregroundStyle(Alpine.inkMuted)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .padding(Alpine.Space.s6)
@@ -30,13 +30,16 @@ struct SaveView: View {
             .navigationTitle("Save to HushOS")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: close).disabled(model.phase == .saving) }
+                ToolbarItem(placement: .cancellationAction) { Button(model.phase == .left ? "Done" : "Cancel", action: close).disabled(model.phase == .saving) }
             }
             .navigationDestination(for: Places.Folder.self) { folder in
                 FolderPicker(model: model, here: folder, path: $path)
             }
         }
         .tint(Alpine.primary)
+        // The folder picker's names go with it, and its button.
+        .onChange(of: model.locked) { _, locked in if locked { path = [] } }
+        .onReceive(NotificationCenter.default.publisher(for: .NSExtensionHostWillEnterForeground)) { _ in model.back() }
     }
 
     private var saving: Bool { model.phase == .saving }
@@ -69,6 +72,9 @@ struct SaveView: View {
                     Text("and \(model.items.count - shown.count) more").font(Theme.Text.callout).foregroundStyle(Alpine.inkMuted).alpineRow()
                 }
             }
+            if model.locked {
+                Section {} footer: { Text(model.problem ?? "Saves to Files once you open HushOS").foregroundStyle(model.problem == nil ? Alpine.inkMuted : Alpine.danger) }
+            } else {
             Section {
                 // Where it goes: the folder last added to, or Files; Change opens the picker.
                 Button {
@@ -91,10 +97,11 @@ struct SaveView: View {
             } footer: {
                 if let problem = model.problem { Text(problem).foregroundStyle(Alpine.danger) }
             }
+            }
             Section {
                 Button { Task { await model.save() } } label: { Text(saving ? "Saving…" : "Save").frame(maxWidth: .infinity) }
                     .buttonStyle(PrimaryCapsuleStyle())
-                    .disabled(saving || model.folder == nil || !model.canSave)
+                    .disabled(saving || model.folder == nil && !model.locked || !model.canSave)
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
         }
