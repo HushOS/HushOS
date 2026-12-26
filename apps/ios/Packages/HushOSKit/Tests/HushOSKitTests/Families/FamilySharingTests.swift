@@ -1016,10 +1016,10 @@ extension OnFakeDrive {
         @Test func aFileItsKeyChangeHasntReachedIsNotHandedBack() async throws {
             let (m, _) = try await Self.sharing()
             defer { m.phone.done() }
-            let file = try #require(try await m.phone.vault.listChildren(of: m.family.rootId).first { $0.id == m.family.fileId })
+            let file = try #require(try await m.phone.vault.children(of: m.family.rootId).first { $0.id == m.family.fileId })
             try m.server.replaceKeys()
             await #expect(throws: (any Error).self) { _ = try await m.phone.vault.openedToShareNow(file) }
-            #expect(try await m.phone.vault.listChildren(of: m.family.rootId).contains { $0.id == m.family.fileId })
+            #expect(try await m.phone.vault.children(of: m.family.rootId).contains { $0.id == m.family.fileId })
         }
 
         /*
