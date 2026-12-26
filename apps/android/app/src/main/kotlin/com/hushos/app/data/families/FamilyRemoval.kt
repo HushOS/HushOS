@@ -13,6 +13,8 @@ import com.hushos.app.data.trust.guardedStandings
 import com.hushos.app.data.trust.standingWith
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.accountKeyVersion
+import com.hushos.app.data.vault.SessionEnded
+import com.hushos.app.data.vault.familyPin
 import com.hushos.app.data.vault.familyTarget
 import com.hushos.app.data.vault.ownIdentities
 import com.hushos.app.data.vault.prepareLedger
@@ -234,8 +236,8 @@ sealed interface Rotated {
  * and whatever still doesn't open is said once the call lands.
  */
 private fun FamilySync.rotatingCall(summary: GroupSummary, names: (String) -> String?, beforeKept: (String) -> Unit = {},
-    goesOn: Boolean = false, build: (FamilyView, ULong, Map<String, MemberIdentity>) -> RosterCall): Rotated =
-    when (val staged = stageOver(summary, beforeKept, build = build)) {
+    goesOn: Boolean = false, listsKeys: Boolean = false, build: (FamilyView, ULong, Map<String, MemberIdentity>) -> RosterCall): Rotated =
+    when (val staged = stageOver(summary, beforeKept, listsKeys = listsKeys, build = build)) {
         // sendKept settles the entry's recheck (its documents read again) before it is first sent.
         is Staged.Call -> Rotated.Sent(sendKept(summary, staged.kept, names = names, goesOn = goesOn))
         is Staged.Refused -> Rotated.Refused(staged.words, staged.retry, staged.continueFirst)
@@ -410,7 +412,7 @@ private fun FamilySync.syncedView(summary: GroupSummary, turn: RemovalTurn): Pai
     else -> null to turn.unsure("Couldn’t check ${summary.name}. Try again.")
 }
 
-private fun manages(view: FamilyView, userId: String) = view.members.any { it.userId.equals(userId, ignoreCase = true) && "members" in it.roles }
+internal fun manages(view: FamilyView, userId: String) = view.members.any { it.userId.equals(userId, ignoreCase = true) && "members" in it.roles }
 internal fun inFamily(view: FamilyView, userId: String) = view.members.any { it.userId.equals(userId, ignoreCase = true) }
 
 /* What a removal says once they're out, wherever it ended. */
@@ -711,7 +713,7 @@ private fun FamilySync.removeInTurn(summary: GroupSummary, turn: RemovalTurn, na
         }
         val left = if (others.together) others.departed else emptyList()
         val sent = try {
-            rotatingCall(summary, named, ::link, goesOn = true) { signedOver, revision, identities ->
+            rotatingCall(summary, named, ::link, goesOn = true, listsKeys = true) { signedOver, revision, identities ->
                 if (!inFamily(signedOver, userId)) throw NotConfirmed(present = false)
                 requireBound(signedOver)
                 val call = takingKeys(groupId, signedOver, identities, left + userId) { members, history ->
@@ -841,9 +843,57 @@ internal fun accountChanged(first: String?) = "${first?.let { "$it’s" } ?: "So
 /* The most people whose new keys one call takes: each is owed every folder's key in it (256 grants a call, 50 folders at most), as on the web. */
 private const val NEW_KEYS_PER_CALL = 5
 
-/* Whose new keys each call takes: this account's own in the first, since a later one is signed with the keys that one names. */
-internal fun newKeysCalls(due: List<String>, me: String): List<List<String>> =
-    due.sortedByDescending { it.equals(me, ignoreCase = true) }.chunked(NEW_KEYS_PER_CALL)
+/*
+ * Whose new keys each call takes: this account's own in the first, since a later one is signed with the keys that one names,
+ * and with it whoever is `owed` a folder's key. The server takes no member list while one is owed to somebody the call has
+ * none for, and it can be sealed to the listed keys alone.
+ */
+internal fun newKeysCalls(due: List<String>, me: String, owed: Set<String> = emptySet()): List<List<String>> {
+    val (first, rest) = due.sortedByDescending { it.equals(me, ignoreCase = true) }.partition { it.equals(me, ignoreCase = true) || it in owed }
+    val beside = (NEW_KEYS_PER_CALL - first.size).coerceAtLeast(0)
+    return (listOf(first + rest.take(beside)) + rest.drop(beside).chunked(NEW_KEYS_PER_CALL)).filter { it.isNotEmpty() }
+}
+
+/*
+ * The calls that take the new keys route 3 names, or `only` those of some and of whoever has to go with them. None while a
+ * folder's key is owed to somebody whose new keys can't be taken here (Continue, or a removal, comes first): the server would
+ * take none of them.
+ */
+internal fun FamilySync.newKeysCalls(groupId: String, due: GroupDetail.Due, only: Set<String>? = null): List<NewKeysCall> {
+    val taken = newKeysDue(groupId, due)
+    val owed = due.grants.map { it.userId }.toSet()
+    if (due.foldIn.any { it in owed && it !in taken }) return emptyList()
+    return newKeysCalls(taken.filter { only == null || it in only || it in owed }, userId.lowercase(), owed).map { NewKeysCall(it, owed intersect it.toSet()) }
+}
+
+/*
+ * Whoever is owed a folder's key and has new keys the member list doesn't name, where `call` neither brings it nor replaces
+ * or deletes the folder: the server takes no such list, and nobody can be given the key before the list names theirs, so it
+ * would be kept here for good.
+ */
+internal fun keepsWaiting(due: GroupDetail.Due, call: com.hushos.core.StagedCall): Set<String> {
+    val sent = org.json.JSONObject(call.body)
+    fun rows(key: String) = sent.optJSONArray(key)?.let { list -> (0 until list.length()).map(list::getJSONObject) }.orEmpty()
+    val brought = rows("grants").mapTo(HashSet()) { it.getString("workspaceId").lowercase() to it.getString("granteeUserId").lowercase() }
+    val settled = (rows("rotations") + listOfNotNull(sent.optJSONObject("rotation"))).mapTo(HashSet()) { it.getString("workspaceId").lowercase() }
+    (call.route as? ChainRoute.Delete)?.let { settled += it.workspaceId.lowercase() }
+    return due.grants.filter { it.workspaceId !in settled && (it.workspaceId to it.userId) !in brought && it.userId in due.foldIn }.mapTo(HashSet()) { it.userId }
+}
+
+/*
+ * Who holds up this account's own new keys: somebody owed a folder's key goes on that list with them, and only Continue takes
+ * theirs in. Until then it can sign no member list or invitation, since the list names its keys from before.
+ */
+internal fun FamilySync.heldUpBy(groupId: String, due: GroupDetail.Due): Set<String> =
+    if (due.foldIn.none { it.equals(userId, ignoreCase = true) }) emptySet() else due.grants.map { it.userId }.toSet() intersect accountsChanged(groupId)
+
+/* One call's: whose new keys it takes, and whoever of them is owed a folder's key, which it has to bring. */
+internal class NewKeysCall(val people: List<String>, val owed: Set<String> = emptySet())
+
+/* Whom a call's body has a folder's key for. */
+private fun grantees(body: String): Set<String> = org.json.JSONObject(body).optJSONArray("grants")?.let { list ->
+    (0 until list.length()).mapTo(HashSet()) { list.getJSONObject(it).getString("granteeUserId").lowercase() }
+}.orEmpty()
 
 /*
  * Members' new keys taken into the member list (route 7, the web's foldIn), each only where their own signed link leads from
@@ -855,22 +905,29 @@ internal fun newKeysCalls(due: List<String>, me: String): List<List<String>> =
  * `due.markLeft`), with the succession when one managed the family, or lets `continued` back in.
  */
 private fun FamilySync.takeNewKeys(summary: GroupSummary, some: List<String>?, userIds: List<String> = emptyList(), names: (String) -> String? = { null },
-    beforeKept: (String) -> Unit = {}, goesOn: Boolean = false, continued: Continued = Continued()): NewKeys {
+    beforeKept: (String) -> Unit = {}, goesOn: Boolean = false, continued: Continued = Continued(), owed: Set<String> = emptySet()): NewKeys {
     val left = userIds.map { it.lowercase() }
     val ids = continued.ids
     var unlinked = emptyMap<String, String?>()
-    val sent = rotatingCall(summary, names, beforeKept, goesOn) { view, revision, identities ->
+    val sent = rotatingCall(summary, names, beforeKept, goesOn, listsKeys = true) { view, revision, identities ->
         continued.checked?.let { pin ->
             val id = pin.userId.lowercase()
             if (id !in left && inFamily(view, id) && identities[id]?.identity != null && !fits(pin.commitment, identities[id]?.commitment)) throw NotTheCheckedKeys()
         }
         val call = try {
-            takingKeys(summary.id, view, identities, left, some, ids) { members, history ->
+            fun of(some: List<String>?) = takingKeys(summary.id, view, identities, left, some, ids) { members, history ->
                 if (members.isEmpty() && left.isNotEmpty()) ledger.markLeftBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), summary.id, revision,
                     left, gatherLive(summary.id), vault.accountKeyVersion(), identities.kems())
                 else ledger.newKeysBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), history, summary.id, revision, members, ids, left,
                     if (left.isEmpty() && ids.isEmpty()) emptyList() else gatherLive(summary.id), vault.accountKeyVersion(), identities.kems())
             }
+            // Made without somebody owed a folder's key, whom no link leads to, it could never land: asked for alone, they are named.
+            val made = of(some)
+            val without = if (made is RosterCall.Staged) (owed - grantees(made.call.body)).filterTo(HashSet()) { id ->
+                // Not somebody another manager's list took in, or off, since they were read.
+                view.members.firstOrNull { it.userId.equals(id, ignoreCase = true) }?.let { it.commitment != identities[id]?.commitment } == true
+            } else emptySet()
+            if (without.isEmpty()) made else of(without.toList())
         } catch (refused: CoreException) {
             throw lookupToSay(refused.message, continued.failed) { identities[it]?.commitment }?.let { StageRefused(FamilyWords.error(it)) } ?: refused
         }
@@ -916,6 +973,31 @@ private fun FamilySync.keepForContinue(groupId: String, view: FamilyView, userId
 
 /* Whom Continue is offered for: not somebody a removal kept here is about, which goes first. */
 fun FamilySync.accountsChanged(groupId: String): Set<String> = unlinkedKeys[groupId]?.keys.orEmpty() - removing(groupId)
+
+/*
+ * The new keys of `calls` on the list before another change goes over it, in its turn (the web's listNewKeys): a folder's key
+ * and the family's are sealed to the keys an entry names, and this account signs with those. Whoever no signed link reaches
+ * stays as they are, and a refused call leaves the change to fail or go through over the list there is; one kept unanswered
+ * holds it, and one another change got ahead of is worked out anew.
+ */
+internal fun FamilySync.listNewKeys(summary: GroupSummary, calls: List<NewKeysCall>): ListingStop? {
+    for (call in calls) {
+        val taken = takeNewKeys(summary, call.people, owed = call.owed)
+        if (taken.unlinked.isNotEmpty() && call.owed.isNotEmpty()) return null
+        if (taken.unlinked.isNotEmpty()) continue
+        val sent = taken.sent
+        // Everyone's keys are the listed ones by now: another manager's device took them.
+        if (sent is Rotated.Refused && sent.words == UNCHANGED) continue
+        if (sent == Rotated.Wiped || (sent is Rotated.Sent && sent.end == CallEnd.Wiped)) return ListingStop.WIPED
+        if (outbox.list(userId, summary.id).isNotEmpty()) return ListingStop.WAITING
+        if (sent is Rotated.Sent && sent.end == CallEnd.Stale) return ListingStop.AGAIN
+        if (sent !is Rotated.Sent || sent.end != CallEnd.Landed) return null
+    }
+    return null
+}
+
+/* `AGAIN`: the list there is by now is another one than the calls were made for. */
+internal enum class ListingStop { WAITING, WIPED, AGAIN }
 
 /* What Continue on "Sam's account changed" came to; `lostRole`: whoever managed the family and doesn't now; `left`: who had left meanwhile. */
 sealed interface LetBackIn {
@@ -1056,23 +1138,28 @@ private fun FamilySync.pinServed(person: FamilyMemberRef): FailedLookup? {
 }
 
 /*
- * This account's own new keys on the member list, before a call that takes nobody's in: whoever signs one signs with the keys
- * the list names. Null once it names them; until then the removal waits, but for the server's no to that call. The call is
- * the removal's (`link`), so a no heard of later ends it too.
+ * This account's own new keys on the member list, with whoever has to go with them, before a call that takes nobody's in:
+ * whoever signs one signs with the keys the list names. Null once it names them; until then the removal waits, but for the
+ * server's no to that call. The call is the removal's (`link`), so a no heard of later ends it too.
  */
 private fun FamilySync.takeOwnKeys(summary: GroupSummary, turn: RemovalTurn, names: (String) -> String?, link: (String) -> Unit): RemovalEnd? {
-    fun due() = api.managersDue(summary.id).foldIn.any { it.equals(userId, ignoreCase = true) }
-    if (!due()) return null
-    val sent = takeNewKeys(summary, listOf(userId), names = names, beforeKept = link, goesOn = true).sent
+    fun due() = api.managersDue(summary.id).takeIf { due -> due.foldIn.any { it.equals(userId, ignoreCase = true) } }
+    val due = due() ?: return null
+    fun waits(): RemovalEnd {
+        val asked = heldUpBy(summary.id, due)
+        return if (asked.isEmpty()) RemovalEnd.Pending(keptForLater(summary.name)) else turn.no(CONTINUE_FIRST, accountChanged(asked.singleOrNull()?.let(names)))
+    }
+    val call = newKeysCalls(summary.id, due, setOf(userId.lowercase())).firstOrNull() ?: return waits()
+    val sent = takeNewKeys(summary, call.people, names = names, beforeKept = link, goesOn = true, owed = call.owed).sent
     val end = (sent as? Rotated.Sent)?.end
     return when {
         end == CallEnd.Landed -> null
         sent == Rotated.Wiped || end == CallEnd.Wiped -> RemovalEnd.Wiped
         end is CallEnd.Refused && !removalWaits(end.code) -> turn.refused(end.words, end.code, summary.name, end.said)
         // Another manager's phone may have taken them.
-        !due() -> null
+        due() == null -> null
         end is CallEnd.Refused -> turn.refused(end.words, end.code, summary.name, end.said)
-        else -> RemovalEnd.Pending(keptForLater(summary.name))
+        else -> waits()
     }
 }
 
@@ -1233,11 +1320,12 @@ internal fun FamilySync.repairPreviousRoots(summary: GroupSummary, view: FamilyV
 
 /*
  * What a manager's due work did, for the page: the departed marked left, folders given new keys, keys repaired, what to say,
- * whether it waited (`deferred`) for changes kept unanswered on this phone, whether members' new keys were taken in, and
- * whether a removal kept here went on and ended (`removed`).
+ * whether it waited (`deferred`) for changes kept unanswered on this phone, whether members' new keys were taken in, whether
+ * a removal kept here went on and ended (`removed`), whether the family's key became a larger one, and whether something was
+ * refused with nothing to say (`refused`), so that it rests like any refusal.
  */
 data class DueDone(val markedLeft: Boolean = false, val rotated: Int = 0, val repaired: Int = 0, val said: List<String> = emptyList(), val deferred: Boolean = false,
-    val tookKeys: Boolean = false, val removed: Boolean = false)
+    val tookKeys: Boolean = false, val removed: Boolean = false, val largerKey: Boolean = false, val refused: Boolean = false)
 
 /*
  * What route 3 says is due, done by a manager's device at each open of the family (the web's runDue): grants owed filled,
@@ -1275,10 +1363,12 @@ private class DuePass {
     var tookKeys = false
     var rotated = 0
     var removed = false
+    var largerKey = false
+    var refused = false
     val said = ArrayList<String>()
-    val changed: Boolean get() = marked || tookKeys || rotated > 0 || removed
+    val changed: Boolean get() = marked || tookKeys || rotated > 0 || removed || largerKey
 
-    fun done(repaired: Int = 0, deferred: Boolean = false) = DueDone(marked, rotated, repaired, said, deferred, tookKeys, removed)
+    fun done(repaired: Int = 0, deferred: Boolean = false) = DueDone(marked, rotated, repaired, said, deferred, tookKeys, removed, largerKey, refused)
 }
 
 private fun FamilySync.dueSteps(summary: GroupSummary, names: (String) -> String?, pass: DuePass, continued: (FamilyOutbox.Removal, RemovalEnd) -> Unit): DueDone {
@@ -1323,8 +1413,10 @@ private fun FamilySync.dueSteps(summary: GroupSummary, names: (String) -> String
         due = api.managersDue(summary.id)
     }
     // One that didn't land stops the rest.
-    for (some in newKeysCalls(newKeysDue(summary.id, due), userId)) {
-        val taken = takeNewKeys(summary, some, names = names)
+    for (call in newKeysCalls(summary.id, due)) {
+        val taken = takeNewKeys(summary, call.people, names = names, owed = call.owed)
+        // With somebody owed a folder's key, it stopped this account's own as well, which sign the next.
+        if (taken.unlinked.isNotEmpty() && call.owed.isNotEmpty()) break
         if (taken.unlinked.isNotEmpty()) continue
         when (val sent = taken.sent) {
             is Rotated.Sent -> when (val end = sent.end) {
@@ -1361,8 +1453,67 @@ private fun FamilySync.dueSteps(summary: GroupSummary, names: (String) -> String
     val repaired = view?.let { repairPreviousRoots(summary, it) } ?: 0
     // The folders' lists of shares as they are now (nothing is kept while someone who left couldn't be marked left).
     view?.let { seeFamilyShares(summary.id, it) }
+    // Last: a key change or a list still owed goes first, and whoever waits for Continue holds it.
+    if (view != null && largerKeyDue(view) && api.managersDue(summary.id).let { it.markLeft.isEmpty() && it.foldIn.isEmpty() && it.keyChanges.isEmpty() })
+        when (takeLargerKey(summary)) {
+            LargerKey.LANDED -> pass.largerKey = true
+            // Nobody asked for it, so nothing is said: it only rests like any refusal, never a new key at every check.
+            LargerKey.REFUSED -> pass.refused = true
+            LargerKey.WAITS -> {}
+        }
     return pass.done(repaired)
 }
+
+/*
+ * The family key's own change to the larger size (route 10, the web's takeLargerKey), once this account is on the member list
+ * with version 3 keys, which the core judges from the list. Managers still on version 2 get it under the keys they have. No
+ * member list is written and no folder gets a new key. Nothing is kept of the call either: where it landed, this account's
+ * own seal came with it, whether or not the answer did, and where another manager's came first (`stale`, or a seal of a later
+ * key than this list's), the next sync takes theirs and none is due any more.
+ */
+internal fun FamilySync.takeLargerKey(summary: GroupSummary): LargerKey {
+    val groupId = summary.id
+    val view = (syncRevised(summary).state as? FamilyState.Accepted)?.view ?: return LargerKey.WAITS
+    if (!largerKeyDue(view) || outbox.list(userId, groupId).isNotEmpty()) return LargerKey.WAITS
+    val identities = fetchIdentities(groupId)
+    val head = api.group(groupId)
+    val revision = head.revision ?: return LargerKey.WAITS
+    if (head.headVersion != view.rosterVersion.toLong() || head.headKeyVersion != view.groupKeyVersion.toLong()) return LargerKey.WAITS
+    // Nobody asked for this change: a key that can't be opened here yet leaves it for later, and says nothing.
+    val made = try {
+        if (!openGroupKey(groupId, identities)) {
+            syncRevised(summary)
+            return LargerKey.WAITS
+        }
+        // The settings as they are now, as before every call: the sync's may be the copy of a moment ago.
+        vault.familyPin(groupId)
+        ledger.largerKeyBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, revision.toULong(), identities.kems())
+    } catch (error: Exception) {
+        error.rethrowIfCancelled()
+        if (error is NotAuthenticated || error is SessionEnded || (error is GroupsApiError && error.isNotMember)) throw error
+        null
+    } ?: return LargerKey.WAITS
+    val answer = api.postSuccession(groupId, made)
+    if (answer.status == 404 && answer.code == "not-member") {
+        removedNow(groupId)
+        return LargerKey.WAITS
+    }
+    syncRevised(summary)
+    return when (answer.status) {
+        in 200..299 -> LargerKey.LANDED
+        0 -> LargerKey.WAITS
+        else -> LargerKey.REFUSED
+    }
+}
+
+internal enum class LargerKey { LANDED, REFUSED, WAITS }
+
+/*
+ * Whether this account manages the family with version 3 keys on the member list and the family's own key isn't one: then it
+ * changes. Not while a folder's key change is running.
+ */
+fun FamilySync.largerKeyDue(view: FamilyView): Boolean =
+    view.areas.none { it.rotating } && ledger.largerKeyWaits(vault.ownIdentities(), view.groupId)
 
 /*
  * The members whose new keys this phone can take in by itself: route 3's `due.foldIn`, less whoever a removal kept here is

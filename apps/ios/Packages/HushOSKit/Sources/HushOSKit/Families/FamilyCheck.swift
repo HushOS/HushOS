@@ -51,12 +51,14 @@ extension FamilySync {
      * Each member's standing on this phone (3.8): `verified` only when this account's own verified
      * pin of them (no `trustedVia`) agrees with the guard and its key commitment is their entry's
      * now; `changed` when the pin disagrees with the guard;
-     * anything else not verified. This account's own row has none. A guard that can't be read
+     * anything else not verified. An entry that still names the keys their own upgrade replaced counts as their entry of
+     * now (the core's word on their links): no manager's phone has put it right yet. This account's own row has none. A guard that can't be read
      * throws: nobody is shown verified.
      */
     public func memberStandings(_ view: FamilyView) async throws -> [String: MemberStanding] {
         // One read of the settings and the guard: the verdict and the keys compared with the entry are the same pin's.
         let standings = try await vault.guardedStandings()
+        var served: [String: MemberIdentity]?
         var out: [String: MemberStanding] = [:]
         for member in view.members where member.userId.lowercased() != userId.lowercased() {
             let id = member.userId.lowercased()
@@ -66,8 +68,23 @@ extension FamilySync {
                 continue
             }
             guard let standing, standing.verified, standing.pin.trustedVia == nil, standing.pin.trust == .verified,
-                  let held = standing.pin.commitment, held == member.commitment else {
+                  let held = standing.pin.commitment else {
                 out[id] = .notVerified
+                continue
+            }
+            if held != member.commitment {
+                // No answer says nothing of the others: only who the question was about waits, unchecked, for the next look. Not in
+                // the family any more is an answer, and let go of as a sync's.
+                if served == nil {
+                    do { served = try await fetchIdentities(view.groupId) } catch {
+                        if (error as? GroupsAPIError)?.isNotMember == true { _ = await removedNow(view.groupId) }
+                        if endsSession(error) || ErrorWords.isCancellation(error) || (error as? GroupsAPIError)?.isNotMember == true { throw error }
+                        try await vault.standing()
+                        served = [:]
+                    }
+                }
+                let before = ledger.entryBeforeUpgrade(groupId: view.groupId, rosterDigest: view.rosterDigest, userId: id, pinned: held, links: served?[id]?.links ?? [])
+                out[id] = before ? .verified : .notVerified
                 continue
             }
             out[id] = .verified

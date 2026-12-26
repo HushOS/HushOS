@@ -4128,6 +4128,11 @@ pub fn served_identity_of(v: &Value) -> PublicIdentity {
     }
 }
 
+/* Links of version 2's kind, as a member's history takes them. */
+fn signed(links: Vec<SuccessionLink>) -> Vec<IdentityLink> {
+    links.into_iter().map(IdentityLink::from).collect()
+}
+
 pub fn link_json(l: &SuccessionLink) -> Value {
     json!({
         "oldKeyVersion": l.old_key_version, "newKeyVersion": l.new_key_version,
@@ -4831,7 +4836,7 @@ pub fn seal_cases() -> Vec<SealCase> {
             .unwrap();
     f.roster(&o, vec![owner.clone(), active(&a2, &[GroupRole::Members])], None);
     let keys_f = served_ml_dsa(&[&o, &a, &a2]);
-    let a_history = SignerHistory { served: served_keys(&a2), links: vec![link.clone()] };
+    let a_history = SignerHistory { served: served_keys(&a2), links: signed(vec![link.clone()]) };
     let junk_link = SuccessionLink {
         old_encryption_public_key: g.served.encryption_public_key.clone(),
         signature: e(&[0u8; 3373]),
@@ -4872,7 +4877,10 @@ pub fn seal_cases() -> Vec<SealCase> {
         fc.clone(),
         folded.clone(),
         &a2,
-        Some(SignerHistory { links: vec![junk_link.clone(), link.clone(), junk_link], ..a_history.clone() }),
+        Some(SignerHistory {
+            links: signed(vec![junk_link.clone(), link.clone(), junk_link]),
+            ..a_history.clone()
+        }),
         (1, 1),
         None,
         e(&seed),
@@ -4887,7 +4895,7 @@ pub fn seal_cases() -> Vec<SealCase> {
         fc.clone(),
         folded.clone(),
         &a2,
-        Some(SignerHistory { links: vec![twin_link, link.clone()], ..a_history.clone() }),
+        Some(SignerHistory { links: signed(vec![twin_link, link.clone()]), ..a_history.clone() }),
         (1, 1),
         None,
         refused(),
@@ -4895,7 +4903,8 @@ pub fn seal_cases() -> Vec<SealCase> {
     // a2 replaced in turn and not folded in. A seal under a2's keys (the entry's) still opens with
     // the served a3.
     let (a3, link23) = succeed(&a2);
-    let a3_history = SignerHistory { served: served_keys(&a3), links: vec![link.clone(), link23.clone()] };
+    let a3_history =
+        SignerHistory { served: served_keys(&a3), links: signed(vec![link.clone(), link23.clone()]) };
     let with_a2 = accepted_of(&f, &[&o, &a, &a2]);
     let by_a2 =
         group_key_seal(seed.clone(), key_ctx(&o, &a, &with_a2), with_a2.clone(), o.kem(), a2.keys.clone())
@@ -4923,7 +4932,10 @@ pub fn seal_cases() -> Vec<SealCase> {
         fc.clone(),
         folded.clone(),
         &a2,
-        Some(SignerHistory { served: served_keys(&a3), links: vec![link.clone(), one_sided(&link23)] }),
+        Some(SignerHistory {
+            served: served_keys(&a3),
+            links: signed(vec![link.clone(), one_sided(&link23)]),
+        }),
         (1, 1),
         None,
         e(&seed),
@@ -4963,7 +4975,7 @@ pub fn seal_cases() -> Vec<SealCase> {
         rc,
         by_a3,
         &a4,
-        Some(SignerHistory { served: served_keys(&a4), links: vec![link.clone(), link23, link34] }),
+        Some(SignerHistory { served: served_keys(&a4), links: signed(vec![link.clone(), link23, link34]) }),
         (1, 1),
         None,
         refused(),
@@ -5020,7 +5032,7 @@ pub fn seal_cases() -> Vec<SealCase> {
         key_seal_ctx_json(&key_ctx(&g, &o, &with_o2)),
         by_o2,
         &o2,
-        Some(SignerHistory { served: served_keys(&o2), links: vec![o_link] }),
+        Some(SignerHistory { served: served_keys(&o2), links: signed(vec![o_link]) }),
         (3, 1),
         None,
         refused(),
@@ -5194,7 +5206,7 @@ pub fn seal_cases() -> Vec<SealCase> {
         grant_ctx_json(&planted_grant),
         by_planted_grant,
         &child,
-        Some(SignerHistory { served: served_keys(&child), links: vec![planted_link.clone()] }),
+        Some(SignerHistory { served: served_keys(&child), links: signed(vec![planted_link.clone()]) }),
         (3, 1),
         None,
         refused(),
@@ -5259,7 +5271,7 @@ pub fn seal_cases() -> Vec<SealCase> {
                 grant_ctx_json(&first_grant),
                 envelope.clone(),
                 &child,
-                Some(SignerHistory { served: served_keys(&child), links: vec![link] }),
+                Some(SignerHistory { served: served_keys(&child), links: signed(vec![link]) }),
                 (3, 1),
                 None,
                 expected,
@@ -5377,7 +5389,7 @@ pub fn seal_cases() -> Vec<SealCase> {
         key_seal_ctx_json(&key_ctx(&o, &a, &as_adult)),
         by_planted,
         &a2,
-        Some(SignerHistory { served: served_keys(&a2), links: vec![link, planted_junk] }),
+        Some(SignerHistory { served: served_keys(&a2), links: signed(vec![link, planted_junk]) }),
         (1, 1),
         None,
         refused(),
@@ -5716,7 +5728,11 @@ fn reader_identities() -> OwnIdentities {
 }
 
 fn history_json(h: &SignerHistory) -> Value {
-    json!({ "served": served_keys_json(&h.served), "links": h.links.iter().map(link_json).collect::<Vec<_>>() })
+    let link = |link: &IdentityLink| match link {
+        IdentityLink::Succession(link) => link_json(link),
+        other => panic!("the shared cases hold version 2's links only: {other:?}"),
+    };
+    json!({ "served": served_keys_json(&h.served), "links": h.links.iter().map(link).collect::<Vec<_>>() })
 }
 
 pub fn seal_case_json(c: &SealCase) -> Value {
@@ -5751,7 +5767,7 @@ pub fn seal_case_from(v: &Value) -> SealCase {
         signer_ml_dsa_public_key: s(v, "signerMlDsaPublicKey"),
         history: v["history"].as_object().map(|_| SignerHistory {
             served: served_keys_of(&v["history"]["served"]),
-            links: v["history"]["links"].as_array().unwrap().iter().map(link_of).collect(),
+            links: signed(v["history"]["links"].as_array().unwrap().iter().map(link_of).collect()),
         }),
         reader: (n(&v["reader"], "n") as u8, n(&v["reader"], "keyVersion") as u8),
         claim: (s(&v["claim"], "userId"), n(&v["claim"], "keyVersion")),

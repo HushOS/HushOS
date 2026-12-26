@@ -9,11 +9,12 @@ import com.hushos.app.data.platform.AppLinks
 import com.hushos.app.data.vault.RotationWorkNode
 import com.hushos.core.GroupPublicKey
 import com.hushos.core.GroupSignature
+import com.hushos.core.IdentityLink
 import com.hushos.core.ServedKeys
 import com.hushos.core.SignedGroupStatement
-import com.hushos.core.SuccessionLink
 import com.hushos.core.WorkspaceGrant
 import com.hushos.core.base64urlDecode
+import com.hushos.core.identityLinksRead
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -143,7 +144,9 @@ data class GroupSummary(val id: String, val kind: String, val name: String, val 
  * Route 3: the family's members as the server names them (rosters carry no names), and the head's revision a roster call
  * is built against (0 when the server sent none).
  */
-data class GroupDetail(val members: List<Member>, val revision: Long? = null, val headVersion: Long? = null, val due: Due? = null, val seats: Seats? = null) {
+data class GroupDetail(val members: List<Member>, val revision: Long? = null, val headVersion: Long? = null, val due: Due? = null, val seats: Seats? = null,
+    /* The family key's version: its own change moves this and the revision, and makes no list. */
+    val headKeyVersion: Long? = null) {
     data class Member(val userId: String, val name: String, val email: String?, val state: String, val roles: List<String>)
 
     /* The family's places: taken, and how many it has. */
@@ -156,8 +159,8 @@ data class GroupDetail(val members: List<Member>, val revision: Long? = null, va
     /*
      * What route 3 says is due, as a manager's device does it (the web's runDue): the departed to mark left, the family
      * folders owed new keys, who holds whom (route 27), and the members whose keys aren't the ones the member list names.
-     * A member's due lists none of them. `whole`: it names who left and whose keys are other ones, as every manager is told;
-     * without both it says nothing about either (managersDue).
+     * A member's due lists none of them. `whole`: it names who left, whose keys are other ones and who is owed a folder's key,
+     * as every manager is told; without all three it says nothing about any (managersDue).
      */
     data class Due(val markLeft: List<String>, val rotations: List<String>, val holds: List<Hold>, val grants: List<Owed> = emptyList(), val foldIn: List<String> = emptyList(),
         val whole: Boolean = true) {
@@ -190,8 +193,10 @@ data class GroupDetail(val members: List<Member>, val revision: Long? = null, va
                         val user = owed.optString("userId").lowercase().takeIf(FamilyRecords::valid) ?: return@mapNotNull null
                         Due.Owed(workspace, user)
                     },
-                    due.optJSONArray("foldIn").strings().map { it.lowercase() }.filter(FamilyRecords::valid), whole = ids(due, "markLeft") && ids(due, "foldIn"))
-            }, Seats.from(json.optJSONObject("seats")))
+                    due.optJSONArray("foldIn").strings().map { it.lowercase() }.filter(FamilyRecords::valid), whole = ids(due, "markLeft") && ids(due, "foldIn") && due.optJSONArray("grants")?.let { list ->
+                        (0 until list.length()).all { list.optJSONObject(it)?.let { owed -> FamilyRecords.valid(owed.optString("workspaceId").lowercase()) && FamilyRecords.valid(owed.optString("userId").lowercase()) } == true }
+                    } == true)
+            }, Seats.from(json.optJSONObject("seats")), json.optJSONObject("head")?.takeIf { it.has("groupKeyVersion") }?.getLong("groupKeyVersion"))
 
         private fun ids(due: JSONObject, key: String): Boolean =
             due.optJSONArray(key)?.let { list -> (0 until list.length()).all { (list.opt(it) as? String)?.lowercase()?.let(FamilyRecords::valid) == true } } == true
@@ -265,14 +270,14 @@ class RosterPage(val rosters: List<SignedGroupStatement>, val successions: List<
 }
 
 /*
- * Route 6's row: a member's current identity (none for an account that is gone) and their succession links. `keysSignature`:
+ * Route 6's row: a member's current identity (none for an account that is gone) and the links from their earlier ones. `keysSignature`:
  * their own signature over those keys, which the member list takes new ones by.
  */
-class MemberIdentity(val userId: String, val identity: ServedKeys?, val links: List<SuccessionLink>, private val keysSignature: String? = null) {
+class MemberIdentity(val userId: String, val identity: ServedKeys?, val links: List<IdentityLink>, private val keysSignature: String? = null) {
     /* As the core takes them into the member list; null for an account that is gone, or keys served without their signature. */
     val memberKeys: com.hushos.core.MemberKeys? get() = identity?.let { keys ->
         keysSignature?.let { com.hushos.core.MemberKeys(userId.lowercase(), com.hushos.core.PublicIdentity(keys.keyVersion, keys.encryptionPublicKey, keys.signingPublicKey,
-            keys.mlDsaPublicKey, keys.kemPublicKey, it), links.map { link -> com.hushos.core.IdentityLink.Succession(link) }) }
+            keys.mlDsaPublicKey, keys.kemPublicKey, it), links) }
     }
 
     /* Their keys as a member list entry's `commitment` puts them; null when they make none. */
@@ -285,17 +290,14 @@ class MemberIdentity(val userId: String, val identity: ServedKeys?, val links: L
          */
         fun from(json: JSONObject): MemberIdentity? =
             if (json.has("identity") && json.isNull("identity")) MemberIdentity(json.getString("userId"), null, emptyList())
-            else try { served(json) } catch (_: org.json.JSONException) { null }
+            else try { served(json) } catch (_: org.json.JSONException) { null } catch (_: com.hushos.core.CoreException) { null }
 
         private fun served(json: JSONObject) = MemberIdentity(
             json.getString("userId"),
             json.getJSONObject("identity").let { ServedKeys(it.getLong("keyVersion").toULong(), it.getString("encryptionPublicKey"), it.getString("signingPublicKey"),
                 it.getString("mlDsaPublicKey"), it.getString("kemPublicKey")) },
-            json.getJSONArray("links").let { links -> (0 until links.length()).map(links::getJSONObject) }.map {
-                SuccessionLink(it.getLong("oldKeyVersion").toULong(), it.getLong("newKeyVersion").toULong(), it.getString("oldEncryptionPublicKey"),
-                    it.getString("oldSigningPublicKey"), it.getString("oldMlDsaPublicKey"), it.getString("newEncryptionPublicKey"), it.getString("newSigningPublicKey"),
-                    it.getString("newMlDsaPublicKey"), it.getString("newKemPublicKey"), it.getString("signature"), if (it.isNull("consent")) null else it.optString("consent").ifEmpty { null })
-            },
+            // One this app can't read refuses them all: nothing is judged around it.
+            identityLinksRead(json.getJSONArray("links").toString()),
             json.optJSONObject("identity")?.optString("keysSignature")?.ifEmpty { null },
         )
     }
@@ -544,6 +546,9 @@ class GroupsApi(private val session: Shared.Session, private val calls: com.hush
         if (!FamilyRecords.valid(workspaceId.lowercase())) return CallAnswer(400, "invalid", null, "Please try again.")
         return raw("/groups/${id(groupId)}/areas/${workspaceId.lowercase()}/grants", "POST", body)
     }
+
+    /* 10: a new family key on the member list there is, as the core made it. */
+    fun postSuccession(groupId: String, body: String): CallAnswer = raw("/groups/${id(groupId)}/key-successions", "POST", body)
 
     private fun raw(path: String, method: String, body: String): CallAnswer {
         val status: Int

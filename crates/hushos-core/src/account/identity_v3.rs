@@ -46,7 +46,7 @@ struct Seeds {
 
 /// An upgrade from version 2, as the server serves it. The Ed25519 key is
 /// named once, because it stays.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct UpgradeLink {
     pub old_key_version: u64,
@@ -63,7 +63,7 @@ pub struct UpgradeLink {
 }
 
 /// A version 3 identity replaced by another, as the server serves it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReplacementLink {
     pub old_key_version: u64,
@@ -81,7 +81,7 @@ pub struct ReplacementLink {
 }
 
 /// One step of an identity from the keys it had to the keys it has.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum IdentityLink {
     Succession(SuccessionLink),

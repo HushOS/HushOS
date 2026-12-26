@@ -345,6 +345,54 @@ extension OnFakeDrive {
         }
 
         /*
+         * Somebody whose words were compared upgraded, and the member list still names the keys they had: they stay Verified
+         * until a manager's phone puts the new ones on it, as long as their signed link says so. Fails if everybody reads Not
+         * verified on the day they upgrade, or without a link too.
+         */
+        @Test func aCheckedMembersOwnUpgradeKeepsThemVerified() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            let id = m.grace.userId.lowercased()
+            let chain = m.server.lock.withLock { m.server.chain }
+            try m.server.storeSettings(pin: try m.family.pin(through: chain), contacts: [try pinned(m.grace.userId, m.grace.keys, name: "Grace")])
+            let phone = try await m.family.phone(m.server)
+            defer { phone.done() }
+            func standing() async throws -> MemberStanding? {
+                guard case .accepted(let view) = await phone.sync.sync(m.summary) else { throw FamilyFailure(message: "not accepted") }
+                return try await phone.sync.memberStandings(view)[id]
+            }
+            #expect(try await standing() == .verified)
+            _ = try m.server.replaceKeys(of: FamilyManageTests.graceEmail, upgrading: true)
+            _ = try await phone.vault.addContact(email: FamilyManageTests.graceEmail)
+            #expect(try await standing() == .verified)
+            // As of the last read of the settings, which the look at how she stands made.
+            #expect(await phone.vault.knownPins()[id]?.keysUpgradedAt != nil)
+            // Her words compared for the first time after it: the pin says nothing of an upgrade, and her link still does.
+            let now = try m.server.lock.withLock { try #require(m.server.manage.people[FamilyManageTests.graceEmail]).person.keys }
+            try m.server.storeSettings(pin: try m.family.pin(through: chain), contacts: [try pinned(m.grace.userId, now, name: "Grace")])
+            let checkedSince = try await m.family.phone(m.server)
+            defer { checkedSince.done() }
+            guard case .accepted(let listed) = await checkedSince.sync.sync(m.summary) else { throw FamilyFailure(message: "not accepted") }
+            #expect(try await checkedSince.sync.memberStandings(listed)[id] == .verified)
+            // No answer about her keys: she waits, and the others are shown all the same.
+            guard case .accepted(let view) = await phone.sync.sync(m.summary) else { throw FamilyFailure(message: "not accepted") }
+            var waiting = try await phone.sync.memberStandings(view)
+            waiting[id] = .notVerified
+            m.server.lock.withLock { m.server.manage.identitiesFail = true }
+            #expect(try await phone.sync.memberStandings(view) == waiting)
+            m.server.lock.withLock {
+                m.server.manage.identitiesFail = false
+                m.server.manage.links = [:]
+            }
+            #expect(try await standing() == .notVerified)
+            // Not in the family any more, says the answer about her keys: let go of, never taken for no answer.
+            m.server.lock.withLock { m.server.notMember = true }
+            await #expect { _ = try await phone.sync.memberStandings(view) } throws: { ($0 as? GroupsAPIError)?.isNotMember == true }
+            #expect(await phone.sync.acceptedChain(m.family.groupId) == nil)
+        }
+
+        /*
          * A verified pin that agrees with this phone's guard but holds other keys than the member's
          * entry: the member is not Verified, decided from the one guarded read (the standing and the
          * keys compared with the entry are the same pin's). Fails if the label skips the comparison

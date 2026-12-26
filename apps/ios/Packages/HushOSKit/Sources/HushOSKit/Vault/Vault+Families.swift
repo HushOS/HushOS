@@ -214,6 +214,23 @@ extension Vault {
     }
 
     /*
+     * The keys this account signs with for a family (its id, or one of its folders'): those in use, but for the time between
+     * this account's upgrade and the member list that names its new ones, when only the ones it replaced count there (the
+     * core says which).
+     */
+    func listedKeys(_ family: String) async throws -> IdentityKeys {
+        guard let listed = areaLedger.listedKeyVersion(me: try await ownIdentities(), family: family),
+              let keys = try await allIdentities().first(where: { $0.keyVersion == listed }) else { return try await identityKeys() }
+        return keys
+    }
+
+    /* The same as the server serves them, for the calls the ledger opens them in. */
+    func listedIdentity(_ family: String) async throws -> IdentityEnvelope {
+        guard let listed = areaLedger.listedKeyVersion(me: try await ownIdentities(), family: family) else { return try await currentIdentityEnvelope() }
+        return try await identityEnvelope(atKeyVersion: listed)
+    }
+
+    /*
      * This account's identity envelope at `version`, for the ledger to open under the account
      * root (a grant is opened there, never here): the one in use, or an earlier one as the server
      * serves the history (the ledger's open proves it is this account's own).

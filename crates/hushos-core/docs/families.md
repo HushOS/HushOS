@@ -247,7 +247,7 @@ The model: every device verifies the roster chain from version 1, or continues f
 - It walks links of all three kinds (`IdentityLink`): version 2's successions, the upgrade to version 3, and the replacements after it.
     - An upgrade or a replacement is signed by both identities, so it is its own consent.
     - A replacement starts at exactly the key version it names. Two upgrades to the same keys are no fork.
-    - The exported functions still take version 2's links only. `MemberHistory`, `fold_in_entry` and `writer_trust` take them all, for the apps' upgrade.
+    - What the apps hand over (`SignerHistory`, `GroupWriter`, `MemberKeys`) carries all three. `group_writer_trust` and `roster_entry_fold_in`, which no app calls, take version 2's only.
 - `succession_path` is crate-private, the twin of `packages/crypto/src/groups/succession-path.ts`.
 - It is the group core's own walk along a member's links.
     - Each link is verified once (memoized per call site) by its successor consent (`succession_consent_verify`).

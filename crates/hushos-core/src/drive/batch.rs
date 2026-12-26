@@ -570,7 +570,11 @@ mod tests {
             object_id: id(n + 2_000_000),
         };
         let envelope = match suite {
-            3 => version_seal(ctx.clone(), node_key.to_vec(), random(32), size, n as u32 % 2 * 700).unwrap().envelope,
+            3 => {
+                version_seal(ctx.clone(), node_key.to_vec(), random(32), size, n as u32 % 2 * 700)
+                    .unwrap()
+                    .envelope
+            }
             _ => version_reseal(
                 ctx.clone(),
                 1,

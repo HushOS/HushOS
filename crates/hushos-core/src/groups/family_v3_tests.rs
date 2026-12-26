@@ -19,8 +19,8 @@ use super::groups::{
     area_grant_kind_v2, area_grant_open_earlier, area_grant_seal, area_grant_statement, group_key_seal,
     group_key_seal_statement, group_public_key_of, group_sign_as, open_area_grant, open_group_key,
     parse_succession, roster_bytes, succession_bytes, verify_group, AreaGrantContext, GroupKeySealContext,
-    GroupKeySet, GroupKeySuccession, GroupRole, GroupSignature, MemberHistory, MemberStatus, Roster,
-    RosterMember, SealedBy, SignedGroupStatement,
+    GroupKeySet, GroupKeySuccession, GroupRole, GroupSignature, MemberStatus, Roster, RosterMember, SealedBy,
+    SignedGroupStatement, SignerHistory,
 };
 use super::invitation::{
     group_invitation_email_digest, invited_roles_on, sign_invitation, AdmitInvitation, GroupInvitation,
@@ -368,7 +368,7 @@ impl Seal<'_> {
     ) -> CoreResult<Vec<u8>> {
         let served: ServedKeys = now.served_keys();
         let ml_dsa = now.ml_dsa();
-        let history = links.map(|links| MemberHistory { served, links });
+        let history = links.map(|links| SignerHistory { served, links });
         let by = SealedBy { ml_dsa_public_key: &ml_dsa, history };
         let reader = (self.to.user_id.as_str(), self.to.keys.key_version);
         match self.kind {

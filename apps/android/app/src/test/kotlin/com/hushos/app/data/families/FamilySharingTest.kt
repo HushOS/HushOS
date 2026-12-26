@@ -520,6 +520,30 @@ class FamilySharingTest {
     private fun liveRecord(shareId: String) = shareRecordOf(server.liveShares.single { it.second.getString("id") == shareId }.second.optJSONObject("record"))!!
 
     /*
+     * Maya upgraded, and the member list still names the keys she had: what she shares from a family folder is recorded and
+     * listed with those, so every member reads it as hers, and with her new ones once the list names them. Fails if it is
+     * signed with keys the list doesn't know: her share would read as not from a member, and end with the next key change.
+     */
+    @Test
+    fun aShareMadeBeforeTheListNamesMyNewKeysIsSignedWithTheOldOnes() {
+        val (_, file, grace) = sharing()
+        val before = family.member.keys.keyVersion
+        family.mayaUpgraded()
+        val phone = family.phone()
+        accepted(phone)
+        fun signedAt(shareId: String) = com.hushos.core.shareRecordParse(liveRecord(shareId).statement).granterKeyVersion
+        val first = phone.vault.share(phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == file.id }, grace, "viewer")
+        assertEquals(before, signedAt(first.share.id))
+        assertEquals(listOf(com.hushos.core.shareRecordDigest(liveRecord(first.share.id))), listed(phone))
+        assertTrue(phone.sync.runDue(family.summary).tookKeys)
+        accepted(phone)
+        assertEquals("still hers", 1, listed(phone).size)
+        val second = phone.vault.share(phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == file.id }, grace, "editor")
+        assertEquals(server.me.keys.keyVersion, signedAt(second.share.id))
+        assertEquals(listOf(com.hushos.core.shareRecordDigest(liveRecord(second.share.id))), listed(phone))
+    }
+
+    /*
      * A new role for someone already shared with replaces their share's record on the family's list in the same edit:
      * the list then names the new record alone, and ending the share leaves it naming neither. Fails if the old record
      * stays listed (a key change would carry the old role, which nobody can end from here).

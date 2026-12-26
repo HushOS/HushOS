@@ -5,6 +5,7 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.trust.lookup
 import com.hushos.app.data.trust.theyMatch
+import com.hushos.app.data.vault.ownIdentities
 import com.hushos.core.GroupRole
 import com.hushos.core.MemberStatus
 import com.hushos.core.MembersRole
@@ -17,6 +18,8 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -70,6 +73,9 @@ class FamilyRemovalTest {
         return phone
     }
 
+    /* Maya takes managing from Sam, who keeps billing: she alone manages the family, under the new key that call brings. */
+    private fun samStopsManaging(phone: FamilyFixture.Phone) =
+        assertEquals(RoleEnd.Landed, phone.sync.changeRole(summary, samId, "Sam", MembersRole.TAKE))
     private fun view(phone: FamilyFixture.Phone) = (phone.sync.sync(summary) as FamilyState.Accepted).view
     private fun kept(phone: FamilyFixture.Phone) = phone.sync.outbox.list(family.member.id, family.groupId)
     /* Grace's entry as Maya's page shows it: the membership a removal is confirmed against. */
@@ -429,6 +435,528 @@ class FamilyRemovalTest {
     }
 
     /*
+     * Maya, who manages the family alone, upgraded to version 3 keys: her phone puts them on the list at the next open, and
+     * the family's own key changes to the larger size right after, with no list of its own and no folder's keys replaced;
+     * the change after it is signed with that key. Fails if the key stays small, or a second one is made.
+     */
+    @Test
+    fun theFamilysKeyGrowsOnceItsManagerHasUpgraded() {
+        samStopsManaging(phone())
+        family.callBodies.clear()
+        family.rotatingCalls.clear()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        val done = phone.sync.runDue(summary)
+        assertTrue(done.tookKeys && done.largerKey)
+        assertEquals(listOf("rosters"), family.rotatingCalls.map { it.first })
+        val sent = family.keySuccessions.single()
+        assertEquals(setOf("expectedRevision", "succession", "seals"), sent.keys().asSequence().toSet())
+        assertEquals(mayaId, sent.getJSONArray("seals").getJSONObject(0).getString("holderUserId"))
+        assertEquals("an ML-DSA-87 key", 2592, base64urlDecode(family.creatorChain().groupKey().mlDsaPublicKey).size)
+        assertFalse(phone.sync.largerKeyDue(view(phone)))
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+        assertEquals(PolicyEnd.Landed, phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.EVERYONE))
+        assertEquals(com.hushos.core.SharingPolicy.EVERYONE, family.creatorChain().policies().sharing)
+        assertEquals(1, family.keySuccessions.size)
+    }
+
+    /*
+     * Sam manages the family too, still on version 2 keys: its key changes all the same, and he gets it under the keys he has.
+     * An answer without his keys changes nothing, and it is tried again. Fails if his not opening HushOS keeps the family's key
+     * small, or he is left without it.
+     */
+    @Test
+    fun aManagerWhoHasntUpgradedGetsTheLargerKeyToo() {
+        phone()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        family.samsRowUnread = true
+        // Sam's keys couldn't be had: nothing is made around him.
+        assertThrows(FamilyFailure::class.java) { phone.sync.runDue(summary) }
+        assertTrue(family.keySuccessions.isEmpty())
+        family.samsRowUnread = false
+        assertNull(phone.sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
+        assertTrue(phone.sync.largerKeyDue(view(phone)))
+        // Not while a folder's key change is running.
+        val running = com.hushos.app.data.families.SpaceRotation("run", family.rootId, 100uL)
+        assertFalse(phone.sync.largerKeyDue(view(phone).let { it.copy(areas = it.areas.map { area -> area.copy(rotation = running) }) }))
+        val other = family.phone()
+        view(other)
+        assertTrue(phone.sync.runDue(summary).largerKey)
+        val seals = family.keySuccessions.single().getJSONArray("seals")
+        assertEquals(setOf(mayaId.lowercase(), samId.lowercase()), (0 until seals.length()).map { seals.getJSONObject(it).getString("holderUserId").lowercase() }.toSet())
+        // Another phone of hers, on the way to make one as well, sees it was changed since and makes none.
+        assertFalse(other.sync.openGroupKey(family.groupId, other.sync.fetchIdentities(family.groupId)))
+        assertEquals(LargerKey.WAITS, other.sync.takeLargerKey(summary))
+        assertFalse(other.sync.largerKeyDue(view(other)))
+        assertEquals(1, family.keySuccessions.size)
+    }
+
+    /*
+     * The answer to the family key's own change says this account isn't in the family any more: what was opened of it goes at
+     * once. Fails if that waits for another answer to say so.
+     */
+    @Test
+    fun aRemovalToldByTheFamilyKeysOwnChangeIsTaken() {
+        phone()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments.lastOrNull() == "key-successions") 404 to JSONObject().put("code", "not-member").put("message", "You are not in this group.")
+            else served?.invoke(method, segments, query, body)
+        }
+        assertFalse(phone.sync.runDue(summary).largerKey)
+        assertNull(phone.sync.acceptedChain(family.groupId))
+    }
+
+    /*
+     * Grace upgraded, and Maya changes who may share before anything put Grace's keys on the list: they go on first, by a
+     * list of their own, and the change over it. Fails if the change is made around them.
+     */
+    @Test
+    fun aChangeListsNewKeysFirst() {
+        val phone = phone()
+        family.graceUpgrades()
+        assertEquals(PolicyEnd.Landed, phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.EVERYONE))
+        val lists = bodies("rosters").map { body -> roster(body).members.single { it.userId == graceId }.keyVersion to roster(body).policies.isNotEmpty() }
+        val now = server.grace.keys.keyVersion
+        assertEquals("her keys, then the setting", listOf(now to false, now to true), lists)
+        assertTrue(kept(phone).isEmpty())
+    }
+
+    /* Nothing of Grace's can go on: the change is made over the list there is, once. Fails if it never lands, or tries for ever. */
+    @Test
+    fun aChangeGoesOnBesideKeysNoLinkLeadsTo() {
+        val phone = phone()
+        family.graceStartsOver()
+        assertEquals(PolicyEnd.Landed, phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.EVERYONE))
+        assertEquals(1, bodies("rosters").size)
+        assertEquals(setOf(graceId), phone.sync.unlinkedKeys[summary.id]?.keys)
+    }
+
+    /*
+     * Maya invites somebody just after her upgrade: her keys go on the list first, since an invitation counts under the
+     * keys it names. Fails if it can't be signed, or is signed with keys the list doesn't name.
+     */
+    @Test
+    fun anInvitationWaitsForOnesOwnNewKeys() {
+        phone()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        phone.sync.invite(summary, "ada@example.org", true)
+        assertEquals(server.me.keys.keyVersion, roster(bodies("rosters").single()).members.single { it.userId == mayaId }.keyVersion)
+        assertEquals("ada@example.org", family.invites.single().getString("email"))
+    }
+
+    /* Grace is owed a folder's key, and the server takes no member list until she has it. */
+    private fun graceIsOwed() {
+        family.asksGrants = true
+        family.dueGrants = listOf(family.workspaceId to graceId.lowercase())
+        family.callBodies.clear()
+        family.rotatingCalls.clear()
+    }
+
+    /*
+     * Grace is owed a folder's key, and she and Maya have upgraded since: her key can be sealed to the listed keys alone, so
+     * hers go on the list in the same call as Maya's. Fails if a list without her is kept, which can't land and holds up every
+     * change after it.
+     */
+    @Test
+    fun whoeverIsOwedAKeyGoesOnTheListWithTheOneWhoInvites() {
+        phone()
+        family.graceUpgrades()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        graceIsOwed()
+        phone.sync.invite(summary, "ada@example.org", true)
+        val listed = roster(bodies("rosters").single()).members.associate { it.userId to it.keyVersion }
+        assertEquals(server.me.keys.keyVersion to server.grace.keys.keyVersion, listed[mayaId] to listed[graceId])
+        assertEquals(1, family.invites.size)
+        assertTrue(kept(phone).isEmpty())
+    }
+
+    /*
+     * The same, with no link to Grace's keys: nothing is kept that can't land, and Continue is offered. Fails if Maya's own
+     * keys are signed onto a list the server would never take.
+     */
+    @Test
+    fun nothingIsKeptWhileAKeyIsOwedToSomebodyNoLinkLeadsTo() {
+        phone()
+        family.graceStartsOver()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        graceIsOwed()
+        // The second time as well, where it is known by then.
+        repeat(2) {
+            val said = assertThrows(FamilyFailure::class.java) { phone.sync.invite(summary, "ada@example.org", true) }
+            assertEquals(accountChanged("Grace"), said.message)
+            assertEquals(PolicyEnd.Refused(accountChanged("Grace")), phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.EVERYONE))
+            assertTrue(bodies("rosters").isEmpty() && kept(phone).isEmpty())
+        }
+        assertEquals(setOf(graceId), phone.sync.accountsChanged(summary.id))
+        // The page offers it: no notice comes with every check.
+        assertEquals(emptyList<String>(), phone.sync.runDue(summary).said)
+    }
+
+    /*
+     * Grace is owed a folder's key and only Continue takes her new keys in: another change says so and isn't kept, the first
+     * time and once it is known, and a removal that has to take somebody's managing first ends with it. Continue then lands.
+     * Fails if one is kept that the server never takes, which holds up Continue as well.
+     */
+    @Test
+    fun nothingIsKeptThatWaitsForContinue() {
+        val phone = phone()
+        family.graceStartsOver()
+        graceIsOwed()
+        val words = accountChanged("Grace")
+        repeat(2) {
+            assertEquals(PolicyEnd.Refused(words), phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.EVERYONE))
+            assertTrue(kept(phone).isEmpty())
+        }
+        val sam = view(phone).members.single { it.userId.equals(samId, ignoreCase = true) }
+        assertEquals(RemovalEnd.Failed(words), phone.sync.removeMember(summary, samId, "Sam", sam, demoteFirst = true))
+        assertTrue(bodies("rosters").isEmpty() && family.rotatingCalls.isEmpty() && family.callBodies.isEmpty())
+        // Kept from before, it isn't gone on with at every look either.
+        goesOnToAnEnd(phone, sam)
+        val back = FamilyMemberRef(graceId.lowercase(), "grace@example.org", "Grace Hopper")
+        assertTrue(phone.sync.letBackIn(summary, listOf(back)) is LetBackIn.Landed)
+    }
+
+    /*
+     * The same removal by an account that upgraded too: its own keys can't go on the list before Grace's, so it ends with the
+     * same words. Fails if it waits for something that never comes by itself.
+     */
+    @Test
+    fun aRemovalEndsWhereOnesOwnKeysWaitForContinue() {
+        phone()
+        family.graceStartsOver()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        graceIsOwed()
+        val sam = view(phone).members.single { it.userId.equals(samId, ignoreCase = true) }
+        val end = phone.sync.removeMember(summary, samId, "Sam", sam, demoteFirst = true, names = { "Grace".takeIf { _ -> it.equals(graceId, ignoreCase = true) } })
+        assertEquals(RemovalEnd.Failed(accountChanged("Grace")), end)
+        goesOnToAnEnd(phone, sam)
+    }
+
+    /*
+     * More people than one call takes have new keys, and the first call waits for Continue: Maya's own are in it, which sign
+     * the next. Fails if that one is tried all the same, and says that it was refused at every check.
+     */
+    @Test
+    fun noListGoesAfterOneThatWaitsForContinue() {
+        val first = phone()
+        val names = listOf("Henry", "Ada", "Ida", "Jens")
+        for (name in names) {
+            val email = "${name.lowercase()}@example.org"
+            val person = server.another(email, "$name Vale")
+            family.waiting(person, email, "$name Vale")
+            assertEquals(LetIn.Landed, first.sync.letIn(summary, family.pendingRows.map(PendingPerson::from).single()))
+        }
+        for (name in names) family.replacesTheirKeys("${name.lowercase()}@example.org")
+        family.graceStartsOver()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        graceIsOwed()
+        assertEquals(emptyList<String>(), phone.sync.runDue(summary).said)
+        assertEquals(setOf(graceId), phone.sync.accountsChanged(summary.id))
+    }
+
+    private fun goesOnToAnEnd(phone: FamilyFixture.Phone, sam: FamilyMember) {
+        phone.sync.outbox.keepRemoval(family.member.id, family.groupId, FamilyOutbox.Removal(samId.lowercase(), "Sam", emptyList(), true, FamilyOutbox.Membership.of(sam)))
+        phone.sync.exclusive(summary.id) { phone.sync.continueRemovals(summary, { null }) { _, _ -> } }
+        assertTrue(phone.sync.outbox.removals(family.member.id, family.groupId).isEmpty())
+    }
+
+    /*
+     * What a list still owes: whoever has new keys and is owed the key of a folder the call doesn't bring them, but for one it
+     * replaces or deletes. Fails if deleting a folder waits for its own key, or somebody who can be given theirs holds a change up.
+     */
+    @Test
+    fun whomAListKeepsWaiting() {
+        val (grace, ada) = "6f1c0a52-3f0b-4d3e-9a51-0c7a5f4b2d10" to "0b9f7f0e-2a55-4a63-8c1e-51d2f6a7c3e4"
+        val (trips, bills) = "c2a1f8d4-7b36-4f9e-8d20-9e1b6c5a4f33" to "d4b2c9e1-5a47-4c8f-9b31-8f2a7d6e5c44"
+        val due = GroupDetail.Due(emptyList(), emptyList(), emptyList(), listOf(GroupDetail.Due.Owed(trips, grace), GroupDetail.Due.Owed(bills, ada)), listOf(grace))
+        fun waits(route: com.hushos.core.ChainRoute, body: String) = keepsWaiting(due, com.hushos.core.StagedCall("o", route, body, "e", emptyList(), emptyList()))
+        val rosters = com.hushos.core.ChainRoute.Rosters
+        assertEquals(setOf(grace), waits(rosters, "{}"))
+        assertEquals(setOf(grace), waits(rosters, """{"grants":[{"workspaceId":"$bills","granteeUserId":"$grace"}]}"""))
+        assertEquals(emptySet<String>(), waits(rosters, """{"grants":[{"workspaceId":"$trips","granteeUserId":"$grace"}]}"""))
+        assertEquals(emptySet<String>(), waits(rosters, """{"rotations":[{"workspaceId":"$trips"}]}"""))
+        assertEquals(emptySet<String>(), waits(com.hushos.core.ChainRoute.Rotation(trips), """{"rotation":{"workspaceId":"$trips"}}"""))
+        assertEquals(emptySet<String>(), waits(com.hushos.core.ChainRoute.Delete(trips), "{}"))
+        assertEquals(setOf(grace), waits(com.hushos.core.ChainRoute.Delete(bills), "{}"))
+    }
+
+    /*
+     * Another manager's list took in whoever was owed a key since that was read: Maya's own keys still go on. Fails if the
+     * call is dropped for somebody who isn't waiting any more.
+     */
+    @Test
+    fun onesOwnNewKeysGoOnWhereTheOwedOneIsListedByNow() {
+        phone()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        family.callBodies.clear()
+        val grace = graceId.lowercase()
+        assertNull(phone.sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId.lowercase(), grace), setOf(grace)))))
+        assertEquals(server.me.keys.keyVersion, roster(bodies("rosters").single()).members.single { it.userId == mayaId }.keyVersion)
+    }
+
+    /*
+     * An answer that leaves out who is owed a folder's key is none: no list is made from it. Fails if it is read as nobody, and
+     * Maya's keys go on a list alone that can't land.
+     */
+    @Test
+    fun nothingIsSignedWithoutWhoIsOwedAKey() {
+        phone()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        family.callBodies.clear()
+        familyRead(withoutDue("grants"))
+        assertThrows(Exception::class.java) { phone.sync.invite(summary, "ada@example.org", true) }
+        assertTrue(bodies("rosters").isEmpty())
+    }
+
+    /*
+     * The same again, where Maya removes Sam: her keys go on the list with Grace's before his managing is taken. Fails if the
+     * removal waits for ever behind a list that can't land.
+     */
+    @Test
+    fun whoeverIsOwedAKeyGoesOnTheListWithTheOneWhoRemoves() {
+        phone()
+        family.graceUpgrades()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        graceIsOwed()
+        phone.sync.removeMember(summary, samId, "Sam", view(phone).members.single { it.userId.equals(samId, ignoreCase = true) }, demoteFirst = true)
+        val listed = roster(bodies("rosters").first()).members.associate { it.userId to it.keyVersion }
+        assertEquals(server.me.keys.keyVersion to server.grace.keys.keyVersion, listed[mayaId] to listed[graceId])
+        assertTrue("nothing went on", family.rotatingCalls.size > 1)
+    }
+
+    /*
+     * Another change gets ahead of the list with Maya's new keys: that list is made again, and then the change. Fails if the
+     * change is made over the keys from before, which can't sign it any more.
+     */
+    @Test
+    fun newKeysOvertakenOnTheirWayAreListedBeforeTheChange() {
+        phone()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        family.callBodies.clear()
+        family.rotatingCalls.clear()
+        family.rotatingAnswers.add { _, _ -> 409 to JSONObject().put("code", "stale").put("message", "Another change to the family landed first.") }
+        assertEquals(PolicyEnd.Landed, phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.EVERYONE))
+        val now = server.me.keys.keyVersion
+        assertEquals(listOf(now to false, now to false, now to true),
+            bodies("rosters").map { body -> roster(body).members.single { it.userId == mayaId }.keyVersion to roster(body).policies.isNotEmpty() })
+    }
+
+    /*
+     * The server's answer leaves out which version the family's key has: it may have changed since this phone's sync, so no
+     * change is signed with the one it holds, nor a larger one made. Fails if that is read as no change of it.
+     */
+    @Test
+    fun nothingIsSignedWithoutTheFamilyKeysVersion() {
+        phone()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        assertNull(phone.sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
+        val sent = bodies("rosters").size
+        val back = familyRead { (status, json) -> status to JSONObject(json.toString()).apply { getJSONObject("head").remove("groupKeyVersion") } }
+        assertTrue(phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.EVERYONE) != PolicyEnd.Landed)
+        assertEquals(sent, bodies("rosters").size)
+        assertFalse(phone.sync.runDue(summary).largerKey)
+        assertTrue(family.keySuccessions.isEmpty())
+        back()
+        assertTrue(phone.sync.runDue(summary).largerKey)
+    }
+
+    /*
+     * Maya's settings can't be read right before the family's key changes: none is made, whatever the sync before it read, and
+     * nothing is said. The next check makes it. Fails if a copy from before is enough to sign one.
+     */
+    @Test
+    fun theFamilyKeysOwnChangeReadsTheSettingsAfresh() {
+        phone()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        assertNull(phone.sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments.last() == "key-seal") server.failSettingsReads = true
+            served?.invoke(method, segments, query, body)
+        }
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+        assertTrue(family.keySuccessions.isEmpty())
+        server.extraRoutes = served
+        server.failSettingsReads = false
+        assertTrue(phone.sync.runDue(summary).largerKey)
+    }
+
+    /*
+     * Maya upgraded on another device while this phone was open, which still holds the keys before: an invitation it makes
+     * then goes under the new ones, on the list first. Fails if it is signed with the old ones, which the server refuses.
+     */
+    @Test
+    fun anInvitationFromAPhoneLeftOpenGoesUnderTheNewKeys() {
+        val phone = phone()
+        assertEquals(1, phone.vault.identities(strict = true).size)
+        family.mayaUpgraded()
+        phone.sync.invite(summary, "ada@example.org", true)
+        assertEquals(server.me.keys.keyVersion, roster(bodies("rosters").single()).members.single { it.userId == mayaId }.keyVersion)
+        assertEquals(1, family.invites.size)
+    }
+
+    /*
+     * The same, and another phone of hers has put the new keys on the list by then: this one makes the invitation over that
+     * list. Fails if it says the keys don't match.
+     */
+    @Test
+    fun anInvitationLooksAgainWhereTheNewKeysAreListedAlready() {
+        val phone = phone()
+        assertEquals(1, phone.vault.identities(strict = true).size)
+        family.mayaUpgraded()
+        assertNull(family.phone().sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
+        val lists = bodies("rosters").size
+        phone.sync.invite(summary, "ada@example.org", true)
+        assertEquals(1, family.invites.size)
+        assertEquals(lists, bodies("rosters").size)
+    }
+
+    /*
+     * This phone opens the family's key for a change, and another phone of Maya's gives the family its larger one before the
+     * next look: the new one is opened too. Fails if the page says that another manager needs to open the family.
+     */
+    @Test
+    fun aKeyChangedAfterItWasOpenedIsOpenedAgain() {
+        phone()
+        family.mayaUpgraded()
+        val first = family.phone()
+        assertNull(first.sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
+        val made = largerKey(first)
+        val phone = family.phone()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments.last() == "key-seal") {
+                family.onRosters = { family.onRosters = null; lands(made) }
+                server.extraRoutes = served
+            }
+            served?.invoke(method, segments, query, body)
+        }
+        assertEquals(PolicyEnd.Landed, phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.EVERYONE))
+        assertEquals(1, family.standaloneSuccessions)
+    }
+
+    /* The family key's own change as `phone` would send it now, and that call landing at the server. */
+    private fun largerKey(phone: FamilyFixture.Phone): JSONObject {
+        view(phone)
+        val identities = phone.sync.fetchIdentities(family.groupId)
+        assertTrue(phone.sync.openGroupKey(family.groupId, identities))
+        return JSONObject(phone.sync.ledger.largerKeyBody(phone.vault.ownIdentities(), server.me.envelope, family.groupId, family.revision.toULong(), identities.kems())!!)
+    }
+    private fun lands(made: JSONObject) = server.extraRoutes!!.invoke("POST", listOf("groups", family.groupId, "key-successions"), emptyMap(), made)!!.first
+
+    /*
+     * Another phone of Maya's gives the family its larger key between this one's sync and the head it signs a change for: no
+     * list says so, only the key's version. Fails if the change is signed with the key before, and refused.
+     */
+    @Test
+    fun aFamilyKeyChangedSinceTheSyncIsTakenBeforeAChange() {
+        phone()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        assertNull(phone.sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
+        val other = family.phone()
+        val made = largerKey(other)
+        family.callBodies.clear()
+        family.rotatingCalls.clear()
+        var landed = 0
+        val asked = java.util.concurrent.atomic.AtomicBoolean()
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "GET" && segments == listOf("groups", family.groupId) && asked.compareAndSet(false, true)) landed = lands(made)
+            served?.invoke(method, segments, query, body)
+        }
+        assertEquals(PolicyEnd.Landed, phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.EVERYONE))
+        assertEquals(200, landed)
+        assertEquals(1, bodies("rosters").size)
+    }
+
+    /*
+     * The server's answer leaves out whose keys are other ones, or everything due: a change waits for a whole one, with
+     * nothing sent, and whom Continue is for stays remembered. Fails if that is read as nobody's keys being new.
+     */
+    @Test
+    fun aChangeWaitsForAWholeAnswerOfWhatIsDue() {
+        val phone = phone()
+        family.graceStartsOver()
+        assertEquals(PolicyEnd.Landed, phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.EVERYONE))
+        val sent = bodies("rosters").size
+        for (left in listOf(withoutDue("foldIn"), withoutDue())) {
+            val back = familyRead(left)
+            assertThrows(GroupsApiError::class.java) { phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.MANAGERS) }
+            back()
+            assertEquals(sent, bodies("rosters").size)
+            assertEquals(setOf(graceId), phone.sync.accountsChanged(summary.id))
+        }
+        assertEquals(PolicyEnd.Landed, phone.sync.setSharing(summary, com.hushos.core.SharingPolicy.MANAGERS))
+    }
+
+    /*
+     * The family's key isn't sealed to Maya where its own change to the larger size is due: nobody asked for that change, so it
+     * waits without a word, and is made once the key opens. Fails if the page says something about it.
+     */
+    @Test
+    fun theFamilyKeysOwnChangeWaitsWithoutAWord() {
+        phone()
+        family.mayaUpgraded()
+        assertNull(family.phone().sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
+        val phone = family.phone()
+        val seal = family.keySeal
+        family.keySeal = null
+        val done = phone.sync.runDue(summary)
+        assertEquals(emptyList<String>(), done.said)
+        assertFalse(done.largerKey)
+        family.keySeal = seal
+        assertTrue(phone.sync.runDue(summary).largerKey)
+    }
+
+    /* The same where the seal served doesn't open: waited for without a word as well. Fails if the page says something about it. */
+    @Test
+    fun aSealThatDoesntOpenWaitsWithoutAWord() {
+        phone()
+        family.mayaUpgraded()
+        assertNull(family.phone().sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
+        val phone = family.phone()
+        val seal = family.keySeal!!
+        family.keySeal = JSONObject(seal.toString()).put("envelope", base64urlEncode(ByteArray(base64urlDecode(seal.getString("envelope")).size)))
+        assertEquals(DueDone(), phone.sync.runDue(summary))
+        family.keySeal = seal
+        assertTrue(phone.sync.runDue(summary).largerKey)
+    }
+
+    /*
+     * The server refuses the family key's own change: nothing is said of it, and the checks after it are told to leave it a
+     * while. Fails if every check makes another key and sends it.
+     */
+    @Test
+    fun aRefusedChangeOfTheFamilyKeyRests() {
+        phone()
+        family.mayaUpgraded()
+        val phone = family.phone()
+        assertNull(phone.sync.listNewKeys(summary, listOf(NewKeysCall(listOf(mayaId)))))
+        val served = server.extraRoutes
+        server.extraRoutes = { method, segments, query, body ->
+            if (method == "POST" && segments.lastOrNull() == "key-successions") 400 to JSONObject().put("code", "invalid").put("message", "The change was refused.")
+            else served?.invoke(method, segments, query, body)
+        }
+        assertEquals(DueDone(refused = true), phone.sync.runDue(summary))
+    }
+
+    /*
      * Six people's new keys, this account's last on the server's list: five a call, its own in the first. Fails if they go
      * in one call, whose folder keys wouldn't fit, or if its own wait for a call it can't sign without them.
      */
@@ -437,6 +965,9 @@ class FamilyRemovalTest {
         val others = (1..5).map { "00000000-0000-4000-8000-00000000000$it" }
         val calls = newKeysCalls(others + mayaId, mayaId.uppercase())
         assertEquals(listOf(listOf(mayaId) + others.take(4), others.drop(4)), calls)
+        // Whoever is owed a folder's key goes with it, however many: a list without one of them lands nowhere.
+        assertEquals(listOf(listOf(mayaId, others[4]) + others.take(3), listOf(others[3])), newKeysCalls(others + mayaId, mayaId, setOf(others[4])))
+        assertEquals(listOf(listOf(mayaId) + others), newKeysCalls(others + mayaId, mayaId, others.toSet()))
     }
 
     /*

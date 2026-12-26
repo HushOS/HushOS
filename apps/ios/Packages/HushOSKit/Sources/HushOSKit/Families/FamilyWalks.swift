@@ -348,7 +348,7 @@ extension Vault {
                     if carry.carry.unreadable() {
                         if !listReplaced {
                             listReplaced = true
-                            try await replaceUnreadableList(workspaceId, carry: carry, writer: walker)
+                            try await replaceUnreadableList(workspaceId, carry: carry, writer: try await listedKeys(workspaceId))
                         }
                     } else if let mark = carry.carry.mark() {
                         try await keepMark(workspaceId, mark)
