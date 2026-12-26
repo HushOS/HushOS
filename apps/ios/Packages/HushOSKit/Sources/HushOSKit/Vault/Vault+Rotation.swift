@@ -993,11 +993,11 @@ extension Vault {
                 if waits { continue }
                 // A past key, or the key of an earlier version, that isn't found with what is here: as a link's secret.
                 if let past = entry.past {
-                    let own = OwnPast(workspaceId: ws, userId: session.userId, target: target, trusted: trusted, walker: try await signingIdentity())
-                    var ring = own.ring(of: entry, past, old: opens.key, fresh: fresh, kept: tried)
+                    let sealer = OwnPast(workspaceId: ws, userId: session.userId, target: target, trusted: trusted, walker: own)
+                    var ring = sealer.ring(of: entry, past, old: opens.key, fresh: fresh, kept: tried)
                     if !(ring.map { pastKeysWhole(ring: $0) } ?? false) {
                         guard let kept = spares.of(node) else { continue }
-                        ring = own.ring(of: entry, past, old: opens.key, fresh: fresh, kept: tried + kept)
+                        ring = sealer.ring(of: entry, past, old: opens.key, fresh: fresh, kept: tried + kept)
                     }
                     guard let ring else { continue }
                     rotated["ring"] = ring.wire
