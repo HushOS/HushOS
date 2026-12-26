@@ -1222,8 +1222,8 @@ fun Vault.openedToShareNow(item: Opened): Opened {
     if (!isFamilyWorkspace(item.node.workspaceId)) return item
     try { writableKey(item) } catch (moved: Exception) {
         return listedNow(item)?.takeIf { it.name == item.name && it.node.currentVersion?.id == item.node.currentVersion?.id }
-            // Asked again: a manager may have turned sharing off since the first check.
-            ?.also { requireShareableNow(it) } ?: throw moved
+            // Asked again: a manager may have turned sharing off since the first check, and a key change under way may not have reached it yet.
+            ?.also { requireShareableNow(it); writableKey(it) } ?: throw moved
     }
     return item
 }

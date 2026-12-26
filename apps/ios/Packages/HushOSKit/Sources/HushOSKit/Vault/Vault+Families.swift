@@ -418,8 +418,9 @@ extension Vault {
         guard isFamilyWorkspace(item.node.workspaceId) else { return item }
         do { _ = try await writableKey(of: item) } catch {
             guard let now = try await listedNow(item), now.name == item.name, now.node.currentVersion?.id == item.node.currentVersion?.id else { throw error }
-            // Asked again: a manager may have turned sharing off since the first check.
+            // Asked again: a manager may have turned sharing off since the first check, and a key change under way may not have reached it yet.
             try await requireMayShareNow(now)
+            _ = try await writableKey(of: now)
             return now
         }
         return item

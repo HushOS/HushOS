@@ -1010,6 +1010,19 @@ extension OnFakeDrive {
         }
 
         /*
+         * The folder has new keys, and the change of them hasn't reached the file: it opens, and can't be shared yet. Fails if it is
+         * handed back as one that can: somebody would be added for a share that is refused right after.
+         */
+        @Test func aFileItsKeyChangeHasntReachedIsNotHandedBack() async throws {
+            let (m, _) = try await Self.sharing()
+            defer { m.phone.done() }
+            let file = try #require(try await m.phone.vault.listChildren(of: m.family.rootId).first { $0.id == m.family.fileId })
+            try m.server.replaceKeys()
+            await #expect(throws: (any Error).self) { _ = try await m.phone.vault.openedToShareNow(file) }
+            #expect(try await m.phone.vault.listChildren(of: m.family.rootId).contains { $0.id == m.family.fileId })
+        }
+
+        /*
          * The same, and the family stops all sharing between this phone's check and the listing that opens the file again.
          * Fails if the file is handed back to be shared by what the check had found.
          */

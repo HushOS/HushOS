@@ -211,6 +211,21 @@ class FamilySharingTest {
     }
 
     /*
+     * The folder has new keys, and the change of them hasn't reached the file: it opens, and can't be shared yet. Fails if
+     * somebody is added for a share that is refused right after.
+     */
+    @Test
+    fun aFileItsKeyChangeHasntReachedAddsNobody() {
+        val (phone, _) = mayShare()
+        val file = phone.vault.listChildren(family.rootId, family.workspaceId).single { it.id == family.fileId }
+        server.another("henry@example.org", "Henry")
+        family.replaceKeys()
+        assertThrows(Exception::class.java) { phone.vault.addForShare(file, "henry@example.org") }
+        assertTrue(phone.vault.contacts().none { it.email == "henry@example.org" })
+        assertTrue(server.sharesMade.isEmpty())
+    }
+
+    /*
      * The same, and a manager stops all sharing between the first check and the listing that opens the file again. Fails if
      * somebody is added for a share the family doesn't allow any more.
      */
