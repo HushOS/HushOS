@@ -36,10 +36,13 @@ public protocol PhotoLibrary: Sendable {
     func read(_ photo: PhotoRef, into take: @escaping @Sendable (Data) throws -> Void) async throws
     /* A file with just those bytes, to be read at any place in it; nil where the library has none that the app may open. */
     func file(of photo: PhotoRef) async throws -> PhotoFile?
+    /* What the last listing had to leave out though it is on the phone, by every name it may be listed under later. */
+    func unlisted() async -> [PhotoRef]
     /* What isn't on the phone itself may be fetched for as long as this says so. */
     func loads(_ may: @escaping @Sendable () -> Bool) async
 }
 public extension PhotoLibrary {
+    func unlisted() async -> [PhotoRef] { [] }
     func loads(_ may: @escaping @Sendable () -> Bool) async {}
 }
 

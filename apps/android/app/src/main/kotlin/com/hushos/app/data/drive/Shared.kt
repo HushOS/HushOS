@@ -309,6 +309,7 @@ object Shared {
     /* What this phone keeps of photo backup outside the mirror. */
     fun clearPhotos(context: Context) {
         runCatching { prefs(context).edit().remove(PHOTO_LIST).remove(PHOTO_BACKUP).commit() }
+        runCatching { com.hushos.app.data.photos.PickedFolder.release(context, but = emptyList()) }
     }
 
     /*

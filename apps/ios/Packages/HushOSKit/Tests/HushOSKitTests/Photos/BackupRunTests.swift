@@ -42,6 +42,9 @@ extension OnFakeDrive {
         var sizes = true
         /* Those that were edited before backup ever saw them. */
         var edited: Set<String> = []
+        /* Those it can't list yet. */
+        var unnamed: [String] = []
+        func unlisted() async -> [PhotoRef] { unnamed.map { PhotoRef(id: $0) } }
         /* What the original of some is called once they are edited. */
         var originals: [String: PhotoRef] = [:]
         /* The names of some; else they are named by their ids. */
@@ -2700,6 +2703,49 @@ extension OnFakeDrive {
         here.gallery.take("1 original", "as taken", 1)
         _ = try await here.desk.pass()
         #expect(here.system.sent == 0)
+    }
+
+    /* Photos hadn't named the files of one as backup was turned on. Fails if it goes up later as if it were new, or if one that is there already is counted as older. */
+    @Test func whatCantBeListedYetIsOlderToo() async throws {
+        let here = try await Here(chosen: false)
+        defer { here.done() }
+        here.gallery.take("1", "a photo", 1)
+        #expect(try await here.desk.choose(BackupChoice(), at: here.place, answering: nil, fromToday: false) == .saved)
+        _ = try await here.desk.pass()
+        #expect(here.system.sent == 1)
+        try await here.desk.turnOff()
+        here.gallery.unnamed = ["1", "2"]
+        #expect(try await here.desk.choose(BackupChoice(), at: here.place, answering: nil, fromToday: true) == .saved)
+        here.gallery.unnamed = []
+        here.gallery.take("2", "photo 2", 2)
+        here.gallery.take("3", "photo 3", 3)
+        _ = try await here.desk.pass()
+        #expect(here.system.sent == 2)
+        #expect(try await here.desk.look()?.found?.seen.photos == 2)
+    }
+
+    /* A record nobody can read, met before Turn on. Fails if that passes for something that helps itself, or if a new record doesn't get past it. */
+    @Test func aRecordNobodyCanReadIsBegunAnewAtTurnOn() async throws {
+        let here = try await Here(chosen: false)
+        defer { here.done() }
+        #expect(try await here.desk.choose(BackupChoice(), at: here.place, answering: nil, fromToday: false) == .saved)
+        try await here.desk.turnOff()
+        here.served.stored?.envelope = base64urlEncode(bytes: Data(repeating: 1, count: 64))
+        let met = try await here.desk.choose(BackupChoice(), at: here.place, answering: nil, fromToday: false)
+        #expect(met.wantsNewRecord, "\(met)")
+        #expect(try await here.desk.look() == nil)
+        #expect(try await here.desk.startAgain() == .saved)
+        #expect(try await here.desk.choose(BackupChoice(), at: here.place, answering: nil, fromToday: false) == .saved)
+        #expect(!BackupSaved.wait(.later).wantsNewRecord && !BackupSaved.wait(.noAnswer).wantsNewRecord)
+    }
+
+    /* Fails if the next setup begins with what the last one chose. */
+    @Test func aSetupIsForgottenOnceBackupIsOff() {
+        var draft = BackupDraft()
+        (draft.goal, draft.fromToday, draft.choice.videos) = (BackupGoal(name: "Summer"), true, false)
+        #expect(draft.after(was: false, on: false).goal != nil && draft.after(was: true, on: true).goal != nil, "it goes on")
+        let next = draft.after(was: true, on: false)
+        #expect(next.goal == nil && !next.fromToday && next.choice.videos)
     }
 
     /*

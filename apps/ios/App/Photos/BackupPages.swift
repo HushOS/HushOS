@@ -50,14 +50,17 @@ final class BackupModel {
     private(set) var loaded = false
     private var missed = false
     /* What is chosen before Turn on. */
-    private(set) var choice = BackupChoice()
-    private(set) var goal: BackupGoal?
-    private(set) var fromToday = false
+    private var draft = BackupDraft()
+    var choice: BackupChoice { draft.choice }
+    var goal: BackupGoal? { draft.goal }
+    var fromToday: Bool { draft.fromToday }
     private(set) var takes: BackupTakes?
     /* The choices, on top of what it does. */
     var choosing = false
     /* The older photos' question was put away: it stays on the page. */
     var putAway = false
+    /* The backup record can't be used, and Turn on needs a new one: asked first. */
+    var anew = false
     var problem: String?
     /* Something the person pressed is being done: no second press meanwhile. */
     private(set) var busy = false
@@ -75,6 +78,11 @@ final class BackupModel {
         do {
             let now = try await desk.look()
             guard mine == looks else { return }
+            if view != nil, now == nil {
+                measuring?.cancel()
+                draft = draft.after(was: true, on: false)
+                (takes, putAway) = (nil, false)
+            }
             view = now
         } catch {
             // What was chosen couldn't be read: that isn't "off", and the page stays empty until it is known.
@@ -105,6 +113,7 @@ final class BackupModel {
         // Who can open it changed meanwhile: the page shows who it is now, and is asked again.
         case .askAgain: "Who can see this folder has just changed. Check it and try again."
         case .full: "Too many devices back up already. Turn it off on one of them first."
+        case .wait(.later): "Update HushOS to back up photos."
         case .wait: "Something went wrong. Try again in a moment."
         }
     }
@@ -121,7 +130,7 @@ final class BackupModel {
             let its = (try? await desk.suggested()) ?? BackupGoal(name: BackupDesk.photos, unknown: true)
             // Late, it never takes the place of one the person picked.
             if goal == nil {
-                goal = its
+                draft.goal = its
                 measure()
             }
         }
@@ -141,23 +150,37 @@ final class BackupModel {
         }
     }
     func start(today: Bool) {
-        fromToday = today
+        draft.fromToday = today
         measure()
     }
-    func turnOn(today: Bool) {
+    /* `anew`: the person said yes to a new record. */
+    func turnOn(today: Bool, anew: Bool = false) {
         guard let to = goal else { return }
-        act({ [self] in choosing = false; PhotoBackup.go(vault) }) { [self] in
-            // Never on an unread answer: who can open it is asked again, and shown before the next press.
+        act({ [self] in if !self.anew { choosing = false; PhotoBackup.go(vault) } }) { [self] in
             var now = to
+            if anew {
+                if let said = Self.words(try await desk.startAgain()) { return said }
+                // The yes is to the new record, and to who was named.
+                if let place = to.place, !to.unknown {
+                    let its = try await desk.goal(place, name: to.name)
+                    if its.question?.folders == to.question?.folders, !its.unknown { (now, draft.goal) = (its, its) }
+                }
+            }
+            let shown = now
+            // Never on an unread answer: who can open it is asked again, and shown before the next press.
             if to.unknown { now = if let place = to.place { try await desk.goal(place, name: to.name) } else { try await desk.suggested() } }
             if now.unknown { return "Couldn’t check who can open \(to.name). Try again in a moment." }
-            if now != to {
-                goal = now
+            if now != shown {
+                draft.goal = now
                 if now.question != nil { return Self.words(.askAgain) }
             }
             let place = if let its = now.place { its } else { try await desk.photosFolder() }
             let saved = try await desk.choose(choice, at: place, answering: now.question, fromToday: today)
-            if saved == .askAgain { goal = try await desk.goal(place, name: now.name) }
+            if saved == .askAgain { draft.goal = try await desk.goal(place, name: now.name) }
+            if saved.wantsNewRecord, !anew {
+                self.anew = true
+                return nil
+            }
             return Self.words(saved)
         }
     }
@@ -167,7 +190,7 @@ final class BackupModel {
     func turnOff() { act({ [self] in PhotoBackup.go(vault, asked: true) }) { [self] in try await desk.turnOff(); return nil } }
     func change(_ to: @escaping @Sendable (inout BackupChoice) -> Void) {
         if view == nil {
-            to(&choice)
+            to(&draft.choice)
             measure()
         } else { act({ [self] in PhotoBackup.go(vault) }) { [self] in try await desk.change(to); return nil } }
     }
@@ -259,7 +282,7 @@ final class BackupModel {
             let space = if let its = here.workspaceId { its } else { try await vault.loadWorkspace().workspaceId }
             let to = try await desk.goal(BackupPlace(space: space, folder: here.id), name: here.name)
             if view == nil {
-                goal = to
+                draft.goal = to
                 measure()
                 done()
             } else if to.unknown { problem = "Couldn’t check who can open \(to.name). Try again in a moment." } else if to.question != nil { return to } else { move(to, done) }
@@ -338,7 +361,7 @@ struct BackupPages: View {
 
     private func status(_ view: BackupView) -> some View {
         let its = BackupModel.status(view, family: family(view.group))
-        var older: Int? { if case .older(let photos) = its { photos } else { nil } }
+        var older: Int? { if case .older(let photos, _, _) = its { photos } else { nil } }
         return BackupStatusView(card: BackupWords.card(its), rows: rows, press: press, actions: actions(its, view)) { model.anyway($0) }
             .navigationDestination(item: $page, destination: opened)
             .sheet(isPresented: Binding { older != nil && !model.putAway } set: { if !$0 { model.putAway = true } }) {
@@ -346,8 +369,15 @@ struct BackupPages: View {
             }
     }
 
+    private var turnsOnToday: Bool { model.fromToday || !size.fits }
     private var choices: some View {
-        BackupChoicesView(rows: rows, size: size, press: press, onTurnOn: { model.turnOn(today: model.fromToday || !size.fits) }, onPlan: onPlan)
+        BackupChoicesView(rows: rows, size: size, press: press, onTurnOn: { model.turnOn(today: turnsOnToday) }, onPlan: onPlan)
+            .alert("Set up photo backup again?", isPresented: $model.anew) {
+                Button("Set up again") { model.turnOn(today: turnsOnToday, anew: true) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("HushOS can’t use what your devices chose before. Your other devices will ask you again.")
+            }
     }
 
     @ViewBuilder private func opened(_ page: Page) -> some View {

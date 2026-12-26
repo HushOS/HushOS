@@ -31,6 +31,7 @@ import com.hushos.app.data.photos.BackupAsks
 import com.hushos.app.data.photos.BackupAudience
 import com.hushos.app.data.photos.BackupChoice
 import com.hushos.app.data.photos.BackupDesk
+import com.hushos.app.data.photos.BackupDraft
 import com.hushos.app.data.photos.BackupGoal
 import com.hushos.app.data.photos.BackupTakes
 import com.hushos.app.data.photos.BackupView
@@ -50,6 +51,7 @@ import com.hushos.app.ui.drive.formatSpace
 import com.hushos.app.ui.drive.whenText
 import com.hushos.core.BackupHold
 import com.hushos.core.BackupPlace
+import com.hushos.core.BackupState
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -65,10 +67,9 @@ import kotlinx.coroutines.withContext
  */
 object BackupPages { const val OPEN = false }
 
-internal class BackupModel(application: Application) : AndroidViewModel(application) {
+internal class BackupModel @JvmOverloads constructor(application: Application, private val desk: BackupDesk = BackupDesk(application)) : AndroidViewModel(application) {
     enum class At { INTRO, CHOICES, STATUS, WHAT, FOLDER, WHO }
 
-    private val desk = BackupDesk(application)
     private val context get() = getApplication<Application>()
 
     /* The pages gone through, the one shown last. */
@@ -77,17 +78,17 @@ internal class BackupModel(application: Application) : AndroidViewModel(applicat
     var view by mutableStateOf<BackupView?>(null)
         private set
     /* What is chosen before Turn on. */
-    var choice by mutableStateOf(BackupChoice(emptyList(), mobileData = false))
-        private set
-    var goal by mutableStateOf<BackupGoal?>(null)
-        private set
-    var fromToday by mutableStateOf(false)
-        private set
+    private var draft by mutableStateOf(BackupDraft())
+    val choice get() = draft.choice
+    val goal get() = draft.goal
+    val fromToday get() = draft.fromToday
     var takes by mutableStateOf<BackupTakes?>(null)
         private set
     /* The older photos' question was put away: it stays on the page. */
     var putAway by mutableStateOf(false)
     var problem by mutableStateOf<String?>(null)
+    /* The backup record can't be used, and Turn on needs a new one: asked first. */
+    var anew by mutableStateOf(false)
     /* Another folder that others can open, chosen while backup is on: they are named before anything goes there. */
     var asked by mutableStateOf<BackupGoal?>(null)
     /* Something the person pressed is being done: no second press meanwhile. */
@@ -110,13 +111,26 @@ internal class BackupModel(application: Application) : AndroidViewModel(applicat
         if (opening == this.opening) return
         this.opening = opening
         listing?.cancel()
+        targets = null
+        pages = emptyList(); view = null; trail = emptyList(); folders = null; problem = null; asked = null
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { attempt { desk.picked(emptyList()) } }
+            if (!first()) problem = Problems.SERVER
+        }
+        forget()
+    }
+    /* Nothing of the last setup is in the next. */
+    private fun forget() {
         measuring?.cancel()
         suggesting?.cancel()
         mending = false
-        targets = null
-        pages = emptyList(); view = null; goal = null; takes = null; trail = emptyList(); folders = null; fromToday = false; putAway = false; problem = null; asked = null
-        choice = BackupChoice(emptyList(), mobileData = false)
-        viewModelScope.launch { if (!first()) problem = Problems.SERVER }
+        draft = BackupDraft(); takes = null; putAway = false; anew = false
+    }
+    /* The page is gone: what was picked and never turned on is given back. */
+    fun left() {
+        opening = null
+        forget()
+        viewModelScope.launch { withContext(Dispatchers.IO) { attempt { desk.picked(emptyList()) } } }
     }
     /* False where the phone couldn't read what was chosen: that isn't "off", and the page stays empty until it is known. */
     suspend fun first(): Boolean = look().also { if (it && pages.isEmpty()) pages = listOf(if (view == null) At.INTRO else At.STATUS) }
@@ -134,8 +148,8 @@ internal class BackupModel(application: Application) : AndroidViewModel(applicat
         val mine = ++looks
         val now = attempt { withContext(Dispatchers.IO) { desk.look() } }.getOrElse { return false }
         if (mine != looks) return true
-        // Turned off, or signed out, elsewhere in the app.
-        if (now == null && pages.lastOrNull() == At.STATUS) pages = listOf(At.INTRO)
+        // Turned off, or signed out: here or elsewhere in the app.
+        if (now == null && view != null) { forget(); pages = listOf(At.INTRO) }
         view = now
         return true
     }
@@ -158,7 +172,7 @@ internal class BackupModel(application: Application) : AndroidViewModel(applicat
         // Who can open it changed meanwhile: the page shows who it is now, and is asked again.
         BackupSaved.AskAgain -> "Who can see this folder has just changed. Check it and try again."
         BackupSaved.Full -> "Too many devices back up already. Turn it off on one of them first."
-        is BackupSaved.Wait -> Problems.SERVER
+        is BackupSaved.Wait -> if (saved.state == BackupState.LATER) "Update HushOS to back up photos." else Problems.SERVER
     }
 
     // Turning it on.
@@ -171,19 +185,23 @@ internal class BackupModel(application: Application) : AndroidViewModel(applicat
         fun with(all: List<Uri>) = if (tree in all) all else if (lost in all) all.map { if (it == lost) tree else it } else all + tree
         attempt { context.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION) }.onFailure { problem = words(PhotosClosed()); return }
         if (view != null) { change { it.copy(folders = with(it.folders)) }; return }
-        choice = choice.copy(folders = (choice.folders + tree).distinct())
+        draft = draft.copy(choice = choice.copy(folders = (choice.folders + tree).distinct()))
         if (pages.lastOrNull() == At.INTRO) go(At.CHOICES)
         measure()
         if (goal == null && suggesting?.isActive != true) suggesting = viewModelScope.launch {
             val its = attempt { withContext(Dispatchers.IO) { desk.suggested() } }.getOrElse { BackupGoal(BackupDesk.PHOTOS, unknown = true) }
             // Late, it never takes the place of one the person picked.
-            if (goal == null) { goal = its; measure() }
+            if (goal == null) { draft = draft.copy(goal = its); measure() }
         }
     }
     /* The next folder picked is one that can't be read, chosen again. */
     var mending = false
     fun without(folder: Uri) {
-        if (view != null) change { it.copy(folders = it.folders - folder) } else { choice = choice.copy(folders = choice.folders - folder); measure() }
+        if (view != null) { change { it.copy(folders = it.folders - folder) }; return }
+        draft = draft.copy(choice = choice.copy(folders = choice.folders - folder))
+        measure()
+        val left = choice.folders
+        viewModelScope.launch { withContext(Dispatchers.IO) { attempt { desk.picked(left) } } }
     }
     private fun measure() {
         measuring?.cancel()
@@ -195,18 +213,24 @@ internal class BackupModel(application: Application) : AndroidViewModel(applicat
             attempt { withContext(Dispatchers.IO) { if (today) BackupTakes(0, 0) else desk.takes(asked.folders, asked.videos, goal?.place) } }.fold({ takes = it }) { problem = words(it) }
         }
     }
-    fun start(today: Boolean) { fromToday = today; measure() }
+    fun start(today: Boolean) { draft = draft.copy(fromToday = today); measure() }
 
-    fun turnOn(today: Boolean) {
-        val to = goal ?: return
-        act({ pages = listOf(At.STATUS) }) {
+    /* `anew`: the person said yes to a new record. */
+    fun turnOn(today: Boolean, anew: Boolean = false) {
+        var to = goal ?: return
+        act({ if (!this.anew) pages = listOf(At.STATUS) }) {
+            if (anew) {
+                words(desk.startAgain())?.let { return@act it }
+                // The yes is to the new record, and to who was named.
+                if (to.place != null && !to.unknown) desk.goal(to.place!!, to.group, to.name).takeIf { !it.unknown && it.question?.folders == to.question?.folders }?.let { its -> to = its; viewModelScope.launch { draft = draft.copy(goal = its) } }
+            }
             // Never on an unread answer: who can open it is asked again, and shown before the next press.
-            val now = if (to.unknown && to.place != null) desk.goal(to.place, to.group, to.name) else if (to.unknown) desk.suggested() else to
+            val now = if (to.unknown && to.place != null) desk.goal(to.place!!, to.group, to.name) else if (to.unknown) desk.suggested() else to
             if (now.unknown) return@act "Couldn’t check who can open ${to.name}. Try again in a moment."
-            if (now != to) { viewModelScope.launch { goal = now }; if (now.question != null) return@act words(BackupSaved.AskAgain) }
+            if (now != to) { viewModelScope.launch { draft = draft.copy(goal = now) }; if (now.question != null) return@act words(BackupSaved.AskAgain) }
             val saved = desk.choose(choice, now.place ?: desk.photosFolder(), now.group, now.question, today)
-            if (saved == BackupSaved.AskAgain && now.place != null) desk.goal(now.place, now.group, now.name).let { viewModelScope.launch { goal = it } }
-            words(saved)
+            if (saved == BackupSaved.AskAgain && now.place != null) desk.goal(now.place, now.group, now.name).let { viewModelScope.launch { draft = draft.copy(goal = it) } }
+            if (saved.wantsNewRecord && !anew) { this.anew = true; null } else words(saved)
         }
     }
 
@@ -214,7 +238,7 @@ internal class BackupModel(application: Application) : AndroidViewModel(applicat
 
     fun turnOff() = act({ pages = listOf(At.INTRO) }) { desk.turnOff(); null }
     fun change(to: (BackupChoice) -> BackupChoice) {
-        if (view == null) { choice = to(choice); measure() } else act { desk.change(to); null }
+        if (view == null) { draft = draft.copy(choice = to(choice)); measure() } else act { desk.change(to); null }
     }
     fun answer() {
         val asks = view?.asks as? BackupAsks.Question ?: return
@@ -311,7 +335,7 @@ internal class BackupModel(application: Application) : AndroidViewModel(applicat
                 desk.goal(BackupPlace(here.workspaceId ?: Vault.fromShared(context)?.workspaceId ?: throw SaveTargets.SessionEnded(), here.id), here.groupId, here.name)
             } }.getOrElse { busy = false; problem = words(it); return@launch }
             busy = false
-            if (view == null) { goal = to; measure(); back() }
+            if (view == null) { draft = draft.copy(goal = to); measure(); back() }
             else if (to.unknown) problem = "Couldn’t check who can open ${to.name}. Try again in a moment."
             else if (to.question != null) asks(to) else move(to)
         }
@@ -351,13 +375,14 @@ internal fun BackupPages(drive: DriveViewModel, state: DriveState, onPlan: () ->
     // The phone's own picker, at its camera's folder where it can begin there.
     val phone = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree -> if (tree == null) model.mending = false else model.picked(tree) }
     val camera = { phone.launch(DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:DCIM/Camera")) }
-    val back = { if (!(model.pages.lastOrNull() == BackupModel.At.FOLDER && model.up()) && !model.back()) onBack() }
+    val back = { if (!(model.pages.lastOrNull() == BackupModel.At.FOLDER && model.up()) && !model.back()) { model.left(); onBack() } }
     BackHandler { back() }
     var making by retain { mutableStateOf<String?>(null) }
 
     val view = model.view
     val family = { group: String? -> drive.families.list?.firstOrNull { it.id == group }?.name }
     val rows = rows(model, family)
+    val today = { model.fromToday || !size(model, state).fits }
     val press = BackupPresses(
         onBackup = { if (!it) model.turnOff() }, onWhat = { model.go(BackupModel.At.WHAT) }, onFolder = { model.openPicker() }, onStart = { model.start(!model.fromToday) },
         onWho = { model.go(BackupModel.At.WHO) }, onVideos = { on -> model.change { it.copy(videos = on) } }, onMobileData = { on -> model.change { it.copy(mobileData = on) } },
@@ -365,7 +390,7 @@ internal fun BackupPages(drive: DriveViewModel, state: DriveState, onPlan: () ->
     when (model.pages.lastOrNull()) {
         null -> AccountPage("Photos", back) {}
         BackupModel.At.INTRO -> BackupIntroScreen(camera, back)
-        BackupModel.At.CHOICES -> BackupChoicesScreen(rows, size(model, state), press, { model.turnOn(model.fromToday || !size(model, state).fits) }, onPlan, back)
+        BackupModel.At.CHOICES -> BackupChoicesScreen(rows, size(model, state), press, { model.turnOn(today()) }, onPlan, back)
         BackupModel.At.STATUS -> if (view != null) {
             val status = BackupModel.status(view, family(view.group))
             BackupStatusScreen(BackupWords.card(status), rows, press, actions(model, view, status, camera, onPlan, onTrash), onAnyway = { model.anyway() }, onBack = back)
@@ -383,6 +408,11 @@ internal fun BackupPages(drive: DriveViewModel, state: DriveState, onPlan: () ->
             confirmButton = { TextButton(onClick = { model.asked = null; model.move(to) }) { Text("Use this folder") } }, dismissButton = { TextButton(onClick = { model.asked = null }) { Text("Cancel") } },
         )
     }
+    if (model.anew) AlertDialog(
+        onDismissRequest = { model.anew = false }, title = { Text("Set up photo backup again?") },
+        text = { Text("HushOS can’t use what your devices chose before. Your other devices will ask you again.") },
+        confirmButton = { TextButton(onClick = { model.anew = false; model.turnOn(today(), anew = true) }) { Text("Set up again") } }, dismissButton = { TextButton(onClick = { model.anew = false }) { Text("Cancel") } },
+    )
     making?.let { draft ->
         AlertDialog(
             onDismissRequest = { making = null }, title = { Text("New folder") },

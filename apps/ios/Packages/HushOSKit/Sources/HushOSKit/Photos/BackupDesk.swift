@@ -34,6 +34,16 @@ public struct BackupView: Sendable {
     public let group: String?
 }
 
+/* What the person chooses before Turn on. */
+public struct BackupDraft: Sendable {
+    public var choice = BackupChoice()
+    public var goal: BackupGoal?
+    public var fromToday = false
+    public init() {}
+    /* `was`, `on`: whether backup was on at the look before, and is now. Turned off, the next setup begins with nothing of the last. */
+    public func after(was: Bool, on: Bool) -> BackupDraft { was && !on ? BackupDraft() : self }
+}
+
 /* A folder photos could go to. `place` is nil for one that is made as backup is turned on; `question`: who can open it (`BackupDesk.question`). */
 public struct BackupGoal: Equatable, Sendable {
     public let name: String
@@ -224,12 +234,22 @@ public struct BackupDesk: Sendable {
         let all = try await photos()
         if try list.chosen() == nil || !last.contains(where: { $0.space == target.space && $0.folder == target.folder }) {
             // One that is edited later has its original beside it from then on, which was here all the same.
-            let here = try await missing(all, at: target).flatMap { [$0.photo, $0.original].compactMap(\.self) }
+            var here = try await missing(all, at: target).flatMap { [$0.photo, $0.original].compactMap(\.self) }
+            // And one the library can't list yet is here already.
+            let marks = try list.knownMarks(at: target)
+            for one in await library.unlisted() {
+                if let mark = marks[one] ?? nil, await library.mark(of: one) == mark { continue }
+                here.append(one)
+            }
             try list.keepOlder(before || fromToday ? here : [], off: fromToday, at: target)
         }
         // On before anybody else may write the record: a pass that still tidies up after the last time finds it on (`letGo`).
         let kept = try await KeptChoice(self.list())
-        let saved = try await vault.chooseBackup(name: await name(), answering: question, saved: { try kept.choose(choice, at: target) }) { $0 = [place] }
+        let name = await name()
+        func save() async throws -> BackupSaved { try await vault.chooseBackup(name: name, answering: question, saved: { try kept.choose(choice, at: target) }) { $0 = [place] } }
+        var saved = try await save()
+        // A record that looks broken is read once more before that is believed.
+        if saved == .wait(.again) { saved = try await save() }
         // What there is to do is said from now on, also where the first run has to wait.
         if saved == .saved { try BackupWatch(list, at: target, of: source).listed(list.wanted(all, videos: choice.videos, at: target), marks: [:]) }
         return saved

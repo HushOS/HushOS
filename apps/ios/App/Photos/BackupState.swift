@@ -15,8 +15,8 @@ enum BackupStatus {
     case sending(done: Int, photos: Int, reopened: String? = nil, wasClosed: Bool = false, large: BackupLarge? = nil)
     /* The older photos on this phone are compared with HushOS; nothing of them is sent meanwhile. */
     case checking(done: Int, photos: Int)
-    /* The older ones that aren't in HushOS, once that is known, and the question about them was put away. */
-    case older(photos: Int)
+    /* The older ones that aren't in HushOS, once that is known, and the question about them was put away. What else is wrong is said with it. */
+    case older(photos: Int, lost: [BackupLoss] = [], waits: [(why: BackupWait, photos: Int, videos: Int)] = [])
     /* Nothing is sent or compared for now (the core's `backupHeld`). */
     case held(BackupHold, photos: Int, size: String, large: BackupLarge? = nil)
     /* App lock is on, and HushOS is locked. */
@@ -61,14 +61,9 @@ extension BackupStatus {
         case .checking(let done, let photos): self = .checking(done: done, photos: photos)
         case .held(let hold, let photos, let size): self = .held(hold, photos: photos, size: formatBytes(Int64(clamping: size)), large: found.large)
         case .full(let photos): self = .full(photos: photos)
-        case .older(let photos): self = .older(photos: photos)
+        case .older(let photos): self = .older(photos: photos, lost: Self.losses(found, folder), waits: Self.waits(found))
         case .partly(let done, let photos):
-            let seen = found.seen
-            let waits: [(why: BackupWait, photos: Int, videos: Int)] = [
-                (.maybe, found.mayBeThere, 0), (.placeInVideo, found.placeInVideo.count, 0), (.placeUnread, found.placeUnread.count, 0),
-                (.room, seen.noRoom, seen.videosNoRoom), (.tooLarge, seen.tooLarge, seen.videosTooLarge), (.again, seen.waits, 0),
-            ]
-            self = .partly(done: done, photos: photos, lost: Self.losses(found, folder), waits: waits.filter { $0.photos > 0 })
+            self = .partly(done: done, photos: photos, lost: Self.losses(found, folder), waits: Self.waits(found))
         case .stuck(.photosClosed): self = .unseen
         case .stuck(let why):
             let matter: BackupMatter? = switch why {
@@ -86,6 +81,14 @@ extension BackupStatus {
         }
     }
 
+    private static func waits(_ found: BackupFound) -> [(why: BackupWait, photos: Int, videos: Int)] {
+        let seen = found.seen
+        let all: [(why: BackupWait, photos: Int, videos: Int)] = [
+            (.maybe, found.mayBeThere, 0), (.placeInVideo, found.placeInVideo.count, 0), (.placeUnread, found.placeUnread.count, 0),
+            (.room, seen.noRoom, seen.videosNoRoom), (.tooLarge, seen.tooLarge, seen.videosTooLarge), (.again, seen.waits, 0),
+        ]
+        return all.filter { $0.photos > 0 }
+    }
     /* Those somebody deleted or changed, and those whose files are lost or damaged; of each the ones this phone still has first. */
     private static func losses(_ found: BackupFound, _ folder: String) -> [BackupLoss] {
         let there = found.lost[.lostThere] ?? 0, broken = found.lost.values.reduce(0, +) - there, seen = found.seen
@@ -308,20 +311,24 @@ enum BackupWords {
         return said.isEmpty ? nil : said.joined(separator: "\n")
     }
 
+    private static func reasons(_ lost: [BackupLoss], _ waits: [(why: BackupWait, photos: Int, videos: Int)]) -> [BackupReason] {
+        lost.map { BackupReason(words: loss($0)) } + waits.map { BackupReason(words: words($0.why, $0.photos, $0.videos), anyway: $0.why.anyway ? $0.why : nil) }
+    }
+
     static func card(_ status: BackupStatus) -> BackupCard {
         switch status {
         case .done(let last, let photos): BackupCard(mark: .done, title: "Backed up", line: [last, items(photos)].compactMap(\.self).joined(separator: " · "))
         case .partly(let done, let photos, let lost, let waits):
             // Only photos that may be there already: nothing went wrong with them.
             BackupCard(mark: lost.isEmpty && !waits.isEmpty && waits.allSatisfy { $0.why == .maybe } ? .waiting : .problem, title: "\(done.formatted()) of \(photos.formatted()) backed up",
-                       reasons: lost.map { BackupReason(words: loss($0)) } + waits.map { BackupReason(words: words($0.why, $0.photos, $0.videos), anyway: $0.why.anyway ? $0.why : nil) })
+                       reasons: reasons(lost, waits))
         case .sending(let done, let photos, let reopened, let wasClosed, let large):
             BackupCard(mark: .sending, title: "Backing up", // None counted yet.
                        line: lines([photos == 0 ? nil : "\(done.formatted()) of \(photos.formatted()) · \(reopened.map { "last backed up \($0)" } ?? "newest first")",
                                     large.map(words), wasClosed ? "HushOS was closed. Open it now and then." : nil]),
                        progress: part(done, photos))
         case .checking(let done, let photos): BackupCard(mark: .sending, title: "Checking older photos", line: "\(done.formatted()) of \(photos.formatted())", progress: part(done, photos))
-        case .older(let photos): BackupCard(mark: .waiting, title: older(photos), line: "Some may be photos you deleted there.")
+        case .older(let photos, let lost, let waits): BackupCard(mark: .waiting, title: older(photos), line: "Some may be photos you deleted there.", reasons: reasons(lost, waits))
         case .held(let hold, let photos, let size, let large):
             BackupCard(mark: .waiting, title: held(hold), line: [photos == 0 ? nil : "\(photos.formatted()) waiting, \(size)", large.map(words)].compactMap(\.self).joined(separator: "\n"))
         case .locked: BackupCard(mark: .waiting, title: "Waiting until you unlock HushOS")

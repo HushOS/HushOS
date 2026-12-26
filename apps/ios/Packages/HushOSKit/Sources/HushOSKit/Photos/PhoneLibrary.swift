@@ -33,6 +33,8 @@ public actor PhoneLibrary: PhotoLibrary {
     /* What was read of each photo, at the mark it had: the files behind one take Photos a while to name, and there may be 50,000. */
     private var read: [String: (mark: String?, photos: [PickedPhoto])] = [:]
     private var marks: (at: Int, all: [String: String]) = (-1, [:])
+    /* Those whose files Photos hadn't named yet when it was last asked for all of them. */
+    private var unnamed: [String] = []
 
     /* Whether an original may come down from iCloud now. */
     private var may: @Sendable () -> Bool = { false }
@@ -44,6 +46,8 @@ public actor PhoneLibrary: PhotoLibrary {
     /* Photos gives an app the place, whichever photos it lets it see. */
     public func whole() async -> Bool { true }
 
+    public func unlisted() async -> [PhotoRef] { unnamed.flatMap(Its.names) }
+
     public func photos() async throws -> [PickedPhoto] {
         guard [.all, .some].contains(Self.access) else { throw PhotosClosed() }
         let at = changes.count
@@ -53,7 +57,7 @@ public actor PhoneLibrary: PhotoLibrary {
         options.includeAllBurstAssets = true
         options.includeAssetSourceTypes = .typeUserLibrary
         let assets = PHAsset.fetchAssets(with: options)
-        var now: [String: String] = [:], next: [String: (mark: String?, photos: [PickedPhoto])] = [:], all: [PickedPhoto] = []
+        var now: [String: String] = [:], next: [String: (mark: String?, photos: [PickedPhoto])] = [:], all: [PickedPhoto] = [], without: [String] = []
         for index in 0 ..< assets.count {
             if index.isMultiple(of: 500) { try Task.checkCancellation() }
             autoreleasepool {
@@ -61,11 +65,11 @@ public actor PhoneLibrary: PhotoLibrary {
                 now[id] = mark
                 let its = if let mark, let before = read[id], before.mark == mark { before.photos } else { Self.picked(asset) }
                 // One whose files Photos hasn't named yet is looked at again.
-                if !its.isEmpty { next[id] = (mark, its) }
+                if its.isEmpty { without.append(id) } else { next[id] = (mark, its) }
                 all += its
             }
         }
-        (read, marks) = (next, (at, now))
+        (read, marks, unnamed) = (next, (at, now), without)
         return all
     }
 
@@ -194,6 +198,9 @@ enum Its: Equatable {
     static func of(_ id: String) -> (String, Its) {
         if id.hasSuffix(ofOriginal) { (String(id.dropLast(ofOriginal.count)), .original) } else if id.hasSuffix(ofRaw) { (String(id.dropLast(ofRaw.count)), .raw) } else { (id, .now) }
     }
+
+    /* Every name a photo of Photos' may be listed under. */
+    static func names(of id: String) -> [PhotoRef] { ["", ofOriginal, ofRaw].map { PhotoRef(id: id + $0) } }
 
     /* Where that file is among them; nil for one that isn't there. */
     static func file(_ types: [PHAssetResourceType], _ which: Its, video: Bool) -> Int? {

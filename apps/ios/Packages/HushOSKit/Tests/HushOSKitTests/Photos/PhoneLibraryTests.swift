@@ -53,4 +53,10 @@ struct PhoneLibraryTests {
         #expect(Its.of("A/L0/001 raw") == ("A/L0/001", .raw) && Its.of("A/L0/001 original") == ("A/L0/001", .original) && Its.of("A/L0/001") == ("A/L0/001", .now))
         #expect(Its.file(files.map(\.type), .raw, video: false) == 1 && Its.file([.photo], .raw, video: false) == nil)
     }
+
+    /* Fails if a photo whose files aren't named yet could later be listed under a name nobody left out. */
+    @Test func everyNameAPhotoCanHaveIsKnown() {
+        let files = [file(.photo, "IMG_1.HEIC", .heic), file(.fullSizePhoto, "FullSizeRender.heic", .heic), file(.alternatePhoto, "IMG_1.DNG", .rawImage)]
+        #expect(Set(Its.photos("1", files, live: false, taken: nil).map(\.photo)) == Set(Its.names(of: "1")))
+    }
 }

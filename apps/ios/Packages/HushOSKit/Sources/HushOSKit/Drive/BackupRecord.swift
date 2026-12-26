@@ -85,6 +85,9 @@ public enum BackupSaved: Equatable, Sendable {
     case wait(BackupState)
     /* It would pass the record's limit, so nothing was changed. */
     case full
+
+    /* No later try helps: the record can't be used, and only a new one can (`Vault.startBackupAgain`). */
+    public var wantsNewRecord: Bool { self == .wait(.broken) || self == .wait(.older) }
 }
 
 /* This phone can't say who can open a folder. Never taken for "nobody". */

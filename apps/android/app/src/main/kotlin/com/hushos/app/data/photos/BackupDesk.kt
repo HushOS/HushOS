@@ -44,6 +44,9 @@ data class BackupView(
     val closed: List<Uri> = emptyList(),
 )
 
+/* What the person chooses before Turn on. */
+data class BackupDraft(val choice: BackupChoice = BackupChoice(emptyList(), mobileData = false), val goal: BackupGoal? = null, val fromToday: Boolean = false)
+
 /* A folder photos could go to. `place` is null for one that is made as backup is turned on; `question`: who can open it (`BackupDesk.question`). */
 data class BackupGoal(val name: String, val place: BackupPlace? = null, val group: String? = null, val question: BackupQuestion? = null, val unknown: Boolean = false)
 
@@ -194,15 +197,18 @@ class BackupDesk internal constructor(
         val photos = choice.folders.map { folder -> library(folder, list, choice.folders).let { it to it.photos() } }
         if (!here) list.keepOlder(target(place), if (before || fromToday) {
             val marks = list.knownMarks(target(place))
-            photos.flatMap { (from, all) -> missing(from, all, marks) }.map { it.photo }
+            // And one whose file isn't whole yet is here already.
+            photos.flatMap { (from, all) -> missing(from, all, marks).map { it.photo } + from.unlisted }
         } else emptyList(), off = fromToday)
-        val saved = vault.backup.choose(Auth.deviceName(context), answering, then = {
+        fun save() = vault.backup.choose(Auth.deviceName(context), answering, then = {
             // On before anybody else may write the record: a job that still tidies up after the last time finds it on (`leaveRecord`).
             // And its folder from now on, not from the first pass: another device may move it before one can begin.
             write(user, choice)
             list.follows(target(place))
             list.owes(false)
         }) { listOf(place) }
+        // A record that looks broken is read once more before that is believed.
+        val saved = save().let { if (it == BackupSaved.Wait(BackupState.AGAIN)) save() else it }
         if (saved == BackupSaved.Saved) {
             // What there is to do is said from now on, also where the first run has to wait.
             for ((from, all) in photos) BackupWatch(list, target(place), from).listed(list.wanted(target(place), all, choice.videos))
@@ -230,7 +236,15 @@ class BackupDesk internal constructor(
         write(user, choice)
         begin(choice)
     }
-    private fun write(user: String, choice: BackupChoice?) = check(Shared.writePhotoBackup(context, user, choice)) { "This couldn’t be saved on this phone." }
+    private fun write(user: String, choice: BackupChoice?) {
+        check(Shared.writePhotoBackup(context, user, choice)) { "This couldn’t be saved on this phone." }
+        PickedFolder.release(context, but = choice?.folders.orEmpty())
+    }
+    /* The folders picked for a setup are these now: any other that backup doesn't use is given back. */
+    fun picked(folders: List<Uri>) {
+        val saved = try { Shared.sessionForSure(context)?.userId?.let(::choice)?.folders.orEmpty() } catch (_: ChoiceUnread) { return } catch (_: StoreUnread) { return }
+        PickedFolder.release(context, but = saved + folders)
+    }
     private fun begin(choice: BackupChoice?) {
         PhotoBackup.follow(context)
         if (choice != null) PhotoBackup.once(context, asked = false)

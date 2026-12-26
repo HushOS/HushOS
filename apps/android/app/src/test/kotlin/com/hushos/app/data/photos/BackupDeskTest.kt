@@ -1,5 +1,7 @@
 package com.hushos.app.data.photos
 
+import android.net.Uri
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import androidx.work.Configuration
@@ -15,6 +17,7 @@ import com.hushos.app.data.freshMirror
 import com.hushos.app.data.transfers.Resumable
 import com.hushos.app.data.vault.BackupSaved
 import com.hushos.app.data.vault.Vault
+import com.hushos.app.ui.photos.BackupModel
 import com.hushos.core.BackupHold
 import com.hushos.core.BackupNow
 import com.hushos.core.BackupPlace
@@ -35,6 +38,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /* What the backup screens ask for and change (BackupDesk.kt), over the passes that do the sending. */
@@ -343,4 +347,91 @@ class BackupDeskTest {
     }
 
     private companion object { const val FOLDER = "primary:DCIM/Camera" }
+
+    /* Fails if a file that was still being copied as backup was turned on from today goes up once it is whole. */
+    @Test
+    fun whatIsStillBeingCopiedIsOlderToo() {
+        take("one")
+        storage.entries["$FOLDER/old.jpg"] = PickedFolderTest.Storage.Entry(FOLDER, "image/jpeg", "ph", 2, 1, partial = true)
+        val place = turnOn(fromToday = true)
+        take("old", "new")
+        pass()
+        assertEquals(setOf("new.jpg"), there(place))
+    }
+
+    /* A record nobody can read, met before backup was ever on here. Fails if Turn on can only say that something went wrong, or if a yes doesn't get past it. */
+    @Test
+    fun aRecordNobodyCanReadIsBegunAnewAtTurnOn() {
+        take("one")
+        val place = turnOn()
+        desk.turnOff()
+        record = record!!.first + 1 to com.hushos.core.base64urlEncode(ByteArray(64) { 1 })
+        val met = desk.choose(choice, place, null, null, fromToday = false)
+        assertTrue("$met", met.wantsNewRecord)
+        assertNull("nothing is on", desk.look())
+        val model = opened()
+        model.picked(tree)
+        settled { model.goal != null }
+        model.turnOn(today = false)
+        settled { model.anew }
+        assertNull("$model", model.view)
+        model.anew = false
+        model.turnOn(today = false, anew = true)
+        settled { model.view != null }
+        assertEquals(null, model.problem)
+        assertEquals(BackupModel.At.STATUS, model.pages.last())
+    }
+
+    /*
+     * The setup page. Fails if a folder that was taken out comes back at the next setup, or if the phone goes on giving HushOS a
+     * folder nobody chose: one of a setup that was left, one taken out, all of them once backup is off or the account is gone.
+     */
+    @Test
+    fun onlyFoldersInUseAreKept() {
+        take("one")
+        val other = DocumentsContract.buildTreeDocumentUri("photos.test", "other")
+        storage.entries["other"] = PickedFolderTest.Storage.Entry(null, Document.MIME_TYPE_DIR, "", null, 1)
+        fun open() = app.contentResolver.persistedUriPermissions.map { it.uri }.toSet()
+        var model = opened()
+        model.picked(tree)
+        model.picked(other)
+        settled { model.goal != null }
+        assertEquals(setOf(tree, other), open())
+        model.without(other)
+        settled { open() == setOf(tree) }
+        model.left()
+        settled { open().isEmpty() }
+        model = opened()
+        model.picked(tree)
+        settled { model.goal != null }
+        model.turnOn(today = false)
+        settled { model.view != null }
+        model.picked(other)
+        settled { model.view!!.choice.folders == listOf(tree, other) }
+        model.without(tree)
+        settled { model.view!!.choice.folders == listOf(other) }
+        assertEquals(setOf(other), open())
+        opened()
+        assertEquals("opened again while it is on", setOf(other), open())
+        model.turnOff()
+        settled { model.pages == listOf(BackupModel.At.INTRO) }
+        assertEquals(emptySet<Uri>(), open())
+        model.picked(other)
+        settled { model.goal != null }
+        assertEquals("the one taken out stays out", listOf(other), model.choice.folders)
+        Shared.clearPhotos(app)
+        assertEquals(emptySet<Uri>(), open())
+    }
+    private fun opened() = BackupModel(app, desk).also { model -> model.begin("${System.nanoTime()}"); settled { model.pages.isNotEmpty() } }
+    /* What the page does goes over other threads and comes back to this one. */
+    private fun settled(until: () -> Boolean) {
+        val end = System.nanoTime() + 20_000_000_000
+        while (!until()) {
+            shadowOf(Looper.getMainLooper()).idle()
+            check(System.nanoTime() < end) { "It never came to that." }
+            Thread.sleep(5)
+        }
+        // And whatever that set off.
+        repeat(20) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+    }
 }

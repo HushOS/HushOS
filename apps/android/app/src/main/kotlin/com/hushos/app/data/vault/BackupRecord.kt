@@ -78,6 +78,9 @@ sealed interface BackupSaved {
     data class Wait(val state: BackupState) : BackupSaved
     /* It would pass the record's limit, so nothing was changed. */
     data object Full : BackupSaved
+
+    /* No later try helps: the record can't be used, and only a new one can (`Backup.startAgain`). */
+    val wantsNewRecord get() = this is Wait && (state == BackupState.BROKEN || state == BackupState.OLDER)
 }
 
 /* This phone can't say who can open a folder. Never taken for "nobody". */

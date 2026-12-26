@@ -26,8 +26,8 @@ sealed interface BackupStatus {
     data class Sending(val done: Int, val photos: Int, val reopened: String? = null, val wasClosed: Boolean = false, val large: BackupLarge? = null) : BackupStatus
     /* The older photos on this phone are compared with HushOS; nothing of them is sent meanwhile. */
     data class Checking(val done: Int, val photos: Int) : BackupStatus
-    /* The older ones that aren't in HushOS, once that is known, and the question about them was put away. */
-    data class Older(val photos: Int) : BackupStatus
+    /* The older ones that aren't in HushOS, once that is known, and the question about them was put away. What else is wrong is said with it. */
+    data class Older(val photos: Int, val lost: List<BackupLoss> = emptyList(), val waits: Map<BackupWait, Int> = emptyMap(), val videos: Map<BackupWait, Int> = emptyMap()) : BackupStatus
     /* Nothing is sent or compared for now (the core's `backupHeld`). */
     data class Held(val hold: BackupHold, val photos: Int, val size: String, val large: BackupLarge? = null) : BackupStatus
     /* App lock is on, and HushOS is locked. */
@@ -56,16 +56,18 @@ enum class BackupWait(val anyway: Boolean = false) { MAYBE(anyway = true), ROOM,
  */
 fun backupStatus(found: BackupFound, folder: String, day: (Long) -> String): BackupStatus? {
     val (seen, asked, _, large) = found
+    val waits = mapOf(
+        BackupWait.MAYBE to asked.size, BackupWait.ROOM to seen.of(BackupStands.NO_ROOM), BackupWait.TOO_LARGE to seen.of(BackupStands.TOO_LARGE), BackupWait.AGAIN to seen.of(BackupStands.WAITS),
+    ).filterValues { it > 0 }
+    val videos = mapOf(BackupWait.ROOM to (seen.videos[BackupStands.NO_ROOM] ?: 0), BackupWait.TOO_LARGE to (seen.videos[BackupStands.TOO_LARGE] ?: 0))
     return when (val says = found.says()) {
         is BackupSays.Done -> BackupStatus.Done(says.last?.let(day), says.photos)
         is BackupSays.Going -> BackupStatus.Sending(says.done, says.photos, large = large)
         is BackupSays.Checking -> BackupStatus.Checking(says.done, says.photos)
         is BackupSays.Held -> BackupStatus.Held(says.hold, says.photos, formatBytes(says.size), large)
         is BackupSays.Full -> BackupStatus.Full(says.photos)
-        is BackupSays.Older -> BackupStatus.Older(says.photos)
-        is BackupSays.Partly -> BackupStatus.Partly(says.done, says.photos, losses(found, folder), mapOf(
-            BackupWait.MAYBE to asked.size, BackupWait.ROOM to seen.of(BackupStands.NO_ROOM), BackupWait.TOO_LARGE to seen.of(BackupStands.TOO_LARGE), BackupWait.AGAIN to seen.of(BackupStands.WAITS),
-        ).filterValues { it > 0 }, mapOf(BackupWait.ROOM to (seen.videos[BackupStands.NO_ROOM] ?: 0), BackupWait.TOO_LARGE to (seen.videos[BackupStands.TOO_LARGE] ?: 0)))
+        is BackupSays.Older -> BackupStatus.Older(says.photos, losses(found, folder), waits, videos)
+        is BackupSays.Partly -> BackupStatus.Partly(says.done, says.photos, losses(found, folder), waits, videos)
         is BackupSays.Stuck -> if (says.why == BackupEnd.PHOTOS_CLOSED) BackupStatus.Unseen else when (says.why) {
             BackupEnd.UNCHECKED -> BackupMatter.Unchecked
             BackupEnd.TRASH -> BackupMatter.InTrash
@@ -220,12 +222,15 @@ object BackupWords {
 
     fun older(photos: Int) = if (photos == 1) "1 photo isn’t in HushOS" else "${count(photos)} photos aren’t in HushOS"
 
+    private fun reasons(lost: List<BackupLoss>, waits: Map<BackupWait, Int>, videos: Map<BackupWait, Int>) =
+        lost.map { BackupReason(loss(it)) } + waits.map { (why, photos) -> BackupReason(waits(why, photos, videos[why] ?: 0), why.takeIf { it.anyway }) }
+
     fun card(status: BackupStatus): BackupCard = when (status) {
         is BackupStatus.Done -> BackupCard(BackupMark.DONE, "Backed up", listOfNotNull(status.last, items(status.photos)).joinToString(" · "))
         is BackupStatus.Partly -> BackupCard(
             // Only photos that may be there already: nothing went wrong with them.
             if (status.lost.isEmpty() && status.waits.keys == setOf(BackupWait.MAYBE)) BackupMark.WAITING else BackupMark.PROBLEM, "${count(status.done)} of ${count(status.photos)} backed up",
-            reasons = status.lost.map { BackupReason(loss(it)) } + status.waits.map { (why, photos) -> BackupReason(waits(why, photos, status.videos[why] ?: 0), why.takeIf { it.anyway }) },
+            reasons = reasons(status.lost, status.waits, status.videos),
         )
         is BackupStatus.Sending -> BackupCard(BackupMark.SENDING, "Backing up", listOfNotNull(
             // None counted yet.
@@ -234,7 +239,7 @@ object BackupWords {
             "HushOS was closed. Open it now and then.".takeIf { status.wasClosed },
         ).joinToString("\n").ifEmpty { null }, part(status.done, status.photos))
         is BackupStatus.Checking -> BackupCard(BackupMark.SENDING, "Checking older photos", "${count(status.done)} of ${count(status.photos)}", part(status.done, status.photos))
-        is BackupStatus.Older -> BackupCard(BackupMark.WAITING, older(status.photos), "Some may be photos you deleted there.")
+        is BackupStatus.Older -> BackupCard(BackupMark.WAITING, older(status.photos), "Some may be photos you deleted there.", reasons = reasons(status.lost, status.waits, status.videos))
         is BackupStatus.Held -> BackupCard(BackupMark.WAITING, when (status.hold) {
             BackupHold.OFFLINE -> "Waiting for a connection"
             BackupHold.COSTLY -> "Waiting for Wi-Fi"

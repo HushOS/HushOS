@@ -125,6 +125,16 @@ class BackupSeenTest {
         assertNull("nothing is said of a folder nobody backs up to", BackupSeen.end(BackupEnds.NotChosen))
     }
 
+    /* Older photos wait for an answer. Fails if that hides what else isn't in HushOS any more, or never got there. */
+    @Test
+    fun theQuestionHidesNoTrouble() {
+        val found = BackupFound(seen(BackupEnd.THROUGH, IN_HUSHOS to 5, OLDER to 2, TOO_LARGE to 1).copy(lost = mapOf(PhotoLoss.LOST_THERE to 1), unsound = 1, videos = mapOf(TOO_LARGE to 1)), listOf(AskedPhoto(PhotoRef("9"), "")), mapOf(PhotoLoss.LOST_THERE to 1), null)
+        val card = BackupWords.card(backupStatus(found, "Summer") { "" }!!)
+        assertEquals("2 photos aren’t in HushOS", card.title)
+        assertEquals("${card.reasons}", 3, card.reasons.size)
+        assertEquals("what can be done about them stays", 1, card.reasons.count { it.anyway != null })
+    }
+
     /* Fails if photos wait and the card gives no reason, gives one a button that does nothing for it, or takes an unanswered question for trouble. */
     @Test
     fun eachReasonHasItsWordsAndOnlyOneAButton() {
