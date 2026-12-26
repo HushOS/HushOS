@@ -302,6 +302,11 @@ class FamilyPastKeysTest {
             fresh.sync.verdicts(shown.versions, shown.item.node, family.groupId).map { it.mark?.label }
         }
         assertEquals(listOf(null, null), marks())
+        // One read before the file's key was known says nothing, whoever signed it.
+        open().let { fresh ->
+            val shown = fresh.vault.shownVersions(fresh.file())
+            assertTrue(fresh.sync.verdicts(shown.versions.map { it.copy(unsure = true) }, shown.item.node, family.groupId).all { it.mark?.label == FamilyVerdict.unchecked.mark?.label })
+        }
         server.node(deep).versions[1].let {
             val at = VersionContext(family.workspaceId, deep, it.id, it.objectId)
             val again = versionReseal(at, it.suite, ended, versionOpen(at, it.suite, ended, base64urlDecode(it.contentKeyEnvelope), null))

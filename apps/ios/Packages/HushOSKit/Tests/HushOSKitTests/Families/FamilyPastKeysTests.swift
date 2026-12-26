@@ -343,6 +343,12 @@ extension OnFakeDrive {
                 return await reader.sync.verdicts(of: shown.versions, in: shown.item.node, groupId: b.family.groupId).map { $0.mark?.label }
             }
             #expect(try await marks() == [nil, nil])
+            // One read before the file's key was known says nothing, whoever signed it.
+            let (early, _) = try await fresh(b)
+            defer { early.done() }
+            var before = try await early.vault.shownVersions(of: b.ref)
+            for at in before.versions.indices { before.versions[at].unsure = true }
+            #expect(await early.sync.verdicts(of: before.versions, in: before.item.node, groupId: b.family.groupId).allSatisfy { $0.mark?.label == FamilyVerdict.unchecked.mark?.label })
             let at = VersionContext(workspaceId: b.family.workspaceId, nodeId: b.family.photo.id, versionId: old.id, objectId: old.objectId)
             let content = try versionOpen(ctx: at, suite: old.contentSuite, nodeKey: ended, envelope: try base64urlDecode(value: old.contentKeyEnvelope), rowSize: nil)
             let again = try versionReseal(ctx: at, suite: old.contentSuite, nodeKey: ended, content: content)

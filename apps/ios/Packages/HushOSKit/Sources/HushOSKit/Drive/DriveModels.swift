@@ -284,6 +284,10 @@ public struct VersionListView: Codable, Sendable, Identifiable, Hashable {
     public var shownOver: String? = nil
     /* By whom what its signature says counts, as the versions list read it (`shownVersions`); nil where it doesn't. A family's says so with its verdict. */
     public var confirmed: ConfirmedBy? = nil
+    /* The file's key as it is now wasn't known when this was read: what opened it says nothing, and it couldn't be checked. */
+    public var unsure: Bool? = nil
+    /* The epoch of the key its record is under, or of the present one its past key is under, whichever is later. */
+    var seenEpoch: UInt64 { max(keyEpoch ?? 0, pastKey?.keyEpoch ?? 0) }
 
     public var deletable: Bool { mayDelete != false }
     /* The folder its readable copy is in: this record's own, so what is said of one is never shown over a copy made from another. */

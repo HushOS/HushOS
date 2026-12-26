@@ -499,6 +499,8 @@ class PastKeysTest {
         assertNull(VersionMarks(listOf(old)).of(old.copy(shownOver = null)))
         sealedOnceMore(ended)
         assertEquals(old, vault.toCheck(held, old).second)
+        server.node(f).versions.removeAt(1)
+        assertThrows(NotFound::class.java) { vault.toCheck(held, old) }
     }
 
     /*
@@ -529,6 +531,26 @@ class PastKeysTest {
         var asked = 0
         server.extraRoutes = { _, segments, _, _ -> if (segments.lastOrNull() == "history" && ++asked == 2) 401 to JSONObject().put("message", "Sign in.") else null }
         assertThrows(NotAuthenticated::class.java) { late.shownVersions(late.file()) }
+    }
+
+    /*
+     * The keys were changed since this phone read the file, a version was sealed again after that, and the second look gets no answer:
+     * it opens with the key held here, and no version counts. Fails if that key passes for the present one. With an answer it isn't on
+     * its list, and the others count.
+     */
+    @Test
+    fun withoutAnAnswerNoVersionCounts() {
+        server.newVersion(f, second)
+        val ended = server.keyOf(f)
+        vault = phone()
+        val late = phone()
+        changeKeys()
+        sealedOnceMore(ended)
+        var asked = 0
+        server.extraRoutes = { _, segments, _, _ -> if (segments.lastOrNull() == "history" && ++asked == 2) 503 to JSONObject().put("message", "Busy.") else null }
+        fun counts() = late.shownVersions(late.file()).let { shown -> (version(1).id in shown.sizes) to shown.versions.map { late.confirms(it, shown.item, late.trust()) } }
+        assertEquals(true to listOf(false, false), counts())
+        assertEquals(true to listOf(true, false), counts())
     }
 
     /* A version under a key that a phone which read the file before the last change never had, with another key change and a save after it. */

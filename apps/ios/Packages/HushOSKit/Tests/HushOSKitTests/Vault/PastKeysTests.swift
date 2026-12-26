@@ -337,6 +337,24 @@ extension OnFakeDrive {
         #expect(try await vault.shownVersions(of: file.ref).versions.map { $0.confirmed != nil } == [true, false])
     }
 
+    /*
+     * The keys were changed since this phone read the file, a version was sealed again after that, and the second look gets no answer:
+     * it opens with the key held here, and no version counts. Fails if that key passes for the present one. With an answer it isn't on
+     * its list, and the others count.
+     */
+    @Test func withoutAnAnswerNoVersionCounts() async throws {
+        let old = current
+        try server.locked { try server.savedElsewhere(server.g) }
+        let late = try await phone()
+        try await changeKeys()
+        try sealedOnceMore(old)
+        past.left = 1
+        let alone = try await late.vault.shownVersions(of: late.file.ref)
+        #expect(alone.sizes[old.id] != nil && alone.versions.allSatisfy { $0.confirmed == nil && $0.unsure == true })
+        past.left = nil
+        #expect(try await late.vault.shownVersions(of: late.file.ref).versions.map { $0.confirmed != nil } == [true, false])
+    }
+
     /* This phone changed the keys itself, and let go of the row, while a list was on screen. Fails if the version is tried only as that list had it. */
     @Test func aVersionOpensAfterThisPhonesOwnKeyChange() async throws {
         let old = current.id
@@ -379,12 +397,12 @@ extension OnFakeDrive {
         #expect(try await looks.vault.openVersion(now.item, version: version).content.key == content)
         #expect(try await looks.vault.renewed(now.item, version) == nil)
         // No connection for it: that is what is said, not that it doesn't open.
-        past.away = true
+        past.left = 0
         do {
             _ = try await cut.vault.renewed(cut.file, from)
             Issue.record("a version was read again without a connection")
         } catch DriveAPIError.transport {}
-        past.away = false
+        past.left = nil
         try server.locked {
             var row = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(past.earlier[server.g]![0])) as? [String: Any])
             row["contentKeyEnvelope"] = base64urlEncode(bytes: Data(repeating: 7, count: 80))

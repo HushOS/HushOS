@@ -354,13 +354,17 @@ data class VersionListView(
     val shownOver: String? = null,
     /* Under a past key: who ends the keys of its drive, as the versions list was told (`shownVersions`); null while that isn't known. */
     val closer: String? = null,
+    /* The file's key as it is now wasn't known when this was read: what opened it says nothing, and it couldn't be checked. */
+    val unsure: Boolean = false,
 ) {
+    /* The epoch of the key its record is under, or of the present one its past key is under, whichever is later; 0 where the server says neither. */
+    val seenEpoch: Long by lazy { maxOf(JSONObject(served).optLong("keyEpoch"), pastKey?.let { JSONObject(it).optLong("keyEpoch") } ?: 0) }
     /* The folder its readable copy is in: this record's own, so what is said of one is never shown over a copy made from another. */
     val copyName: String get() = "$id-${contentKeyEnvelope.takeLast(22)}"
     /* The record itself and who signed it. */
     val record: List<String?> by lazy { listOf(id, objectId, contentKeyEnvelope, "$contentSuite") + said("signer", "signature") }
     /* All that a judgement of it rests on: also what its file's keys and their lists say of it. */
-    val judgedOn: List<String?> by lazy { record + said("rekey", "keyId", "keyEpoch") + pastKey + closer }
+    val judgedOn: List<String?> by lazy { record + said("rekey", "keyId", "keyEpoch") + pastKey + closer + "$unsure" }
 
     private fun said(vararg names: String) = JSONObject(served).let { row -> names.map { row.opt(it)?.toString() } }
 

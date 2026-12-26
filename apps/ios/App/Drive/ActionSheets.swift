@@ -392,6 +392,10 @@ struct VersionsSheet: View {
     @State private var shown: Opened
     /* The list read again while a preview covers this. */
     @State private var asking: Task<Void, Never>?
+    /* Counts what the list was asked for or given: an answer to an older one never takes a newer one's place. */
+    @State private var asked = 0
+    /* A family has said what it can of these versions: one it said nothing of isn't shown as if nothing were wrong with it. */
+    @State private var judged = false
 
     init(item: Opened) {
         self.item = item
@@ -487,6 +491,7 @@ struct VersionsSheet: View {
                     previewing = nil
                     restore(preview.picked)
                 } : nil, onRenewed: { now in
+                    asked += 1
                     show(now)
                     Task { await store.judgeFamilyVersions(now.versions, of: now.item) }
                 })
@@ -508,7 +513,7 @@ struct VersionsSheet: View {
     private func versionRow(_ version: VersionListView, note: String?, menu: Bool = false) -> some View {
         // Each version carries its own signature: an earlier one can be unverified when the current one is not.
         let provenance = store.provenance(of: version, in: shown)
-        let rechecking = provenance == nil && store.familyVersions.isRechecking(shown.ref, version.id)
+        let rechecking = provenance == nil && (store.familyVersions.isRechecking(shown.ref, version.id) || judged && store.isUnjudged(version, of: shown))
         return HStack(spacing: Alpine.Space.s3) {
             FileMark(item: shown).opacity(version.current ? 1 : 0.7)
             VStack(alignment: .leading, spacing: 2) {
@@ -541,8 +546,7 @@ struct VersionsSheet: View {
     /* Days left: 30 from when it was replaced (its supersededAt), as the server counts them. */
     private func daysLeft(_ version: VersionListView) -> Int? {
         guard let replaced = parseDate(version.supersededAt) else { return nil }
-        let gone = Calendar.current.date(byAdding: .day, value: 30, to: replaced) ?? replaced
-        return max(0, Calendar.current.dateComponents([.day], from: .now, to: gone).day ?? 0)
+        return max(0, 30 - Int(max(0, Date.now.timeIntervalSince(replaced)) / 86_400))
     }
 
     private func earlierNote(_ version: VersionListView) -> String {
@@ -571,7 +575,14 @@ struct VersionsSheet: View {
     private func show(_ now: ShownVersions) {
         (versions, sizes, shown, failure) = (now.versions, now.sizes, now.item, nil)
         // The one on screen with them: as it is now, and read again where its record is another.
-        if let open = previewing, let version = now.versions.first(where: { $0.id == open.id }) { previewing = Preview(item: now.item, version: version, over: open.over) }
+        guard let open = previewing else { return }
+        if let version = now.versions.first(where: { $0.id == open.id }) {
+            previewing = Preview(item: now.item, version: version, over: open.over)
+        } else {
+            // It isn't there any more: it closes, and it is said why.
+            previewing = nil
+            store.notify(now.missing)
+        }
     }
 
     /* A version on screen and the file it was listed with, which are judged together. */
@@ -586,17 +597,27 @@ struct VersionsSheet: View {
             version.shownOver = over
             return version
         }
-        var record: String { "\(item.node.changeSeq ?? 0) \(version.copyName)" }
+        /* The file's row as it was judged with, whole: what somebody shared has no count of its changes. */
+        var record: Record { Record(node: item.node, copy: version.copyName) }
+
+        struct Record: Hashable {
+            let node: NodeView
+            let copy: String
+        }
     }
 
     private func load() async {
+        asked += 1
+        let mine = asked
         do {
             // Sizes are sealed in each version's envelope, which is opened for its own rather than read off the list.
             let now = try await store.vault.shownVersions(of: item.ref)
             // Whoever asks next is already on its way, and what it reads stands.
             try Task.checkCancellation()
+            guard mine == asked else { return }
             show(now)
         } catch {
+            guard mine == asked else { return }
             if let words = ErrorWords.say(error) { failure = words }
             store.heard(error)
         }
@@ -605,6 +626,7 @@ struct VersionsSheet: View {
         loaded = true
         // A family folder's versions are judged by the family's member list, as its rows are.
         await store.judgeFamilyVersions(versions, of: shown)
+        if !Task.isCancelled { judged = true }
     }
 }
 

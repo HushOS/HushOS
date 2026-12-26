@@ -6024,18 +6024,30 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun reportsGoTo(state: DriveState): String = if (state.origin.removePrefix("https://").removePrefix("www.").startsWith("hushos.com")) "the HushOS team" else "the people who run this server"
 
     /* A file's versions for the versions list, and whom this person trusts as of now: what each carries follows from both (`versionMarks`). */
-    suspend fun versions(item: Opened): com.hushos.app.data.vault.ShownVersions? = io { it.shownVersions(it.latest(item)) }?.also { refreshTrust() }
+    suspend fun versions(item: Opened): com.hushos.app.data.vault.ShownVersions? = io { it.shownVersions(it.latest(item)) }?.also { shown ->
+        // One that is open and isn't there any more closes, and it is said why.
+        val open = state.value.reading?.marked?.takeIf { (row) -> row.id == item.id && row.node.workspaceId == item.node.workspaceId }
+        if (open != null && shown.versions.none { it.id == open.second.id }) closeGone(shown.missing)
+        refreshTrust()
+    }
+
+    private fun closeGone(why: String) {
+        closeReading()
+        notify(why)
+    }
 
     /* What each of them carries, by id: none for a version nothing is wrong with, or while whom to trust loads. */
     suspend fun versionMarks(item: Opened, versions: List<VersionListView>): Map<String, com.hushos.app.ui.sharing.VersionMark> {
         if (families.isFamilyItem(item)) return families.versionMarks(item, versions).mapValues { com.hushos.app.ui.sharing.VersionMark.Family(it.value) }
         val trust = state.value.trust
-        val vault = vault ?: return emptyMap()
+        // Without an answer none is ever as if nothing were wrong with it.
+        fun unchecked() = versions.associate { it.id to com.hushos.app.ui.sharing.VersionMark.Own(com.hushos.app.data.trust.Unverified.unchecked(it.signerId)) }
+        val vault = vault ?: return unchecked()
         // The name's record may have to be read back from the phone's storage.
         return withContext(Dispatchers.IO) {
             versions.mapNotNull { version ->
                 val mark = try { com.hushos.app.data.trust.markOf(version, item.node, trust) { vault.confirms(version, item, it) } }
-                catch (_: com.hushos.app.data.vault.SessionEnded) { return@withContext emptyMap() }
+                catch (_: com.hushos.app.data.vault.SessionEnded) { return@withContext unchecked() }
                 catch (error: Exception) { error.rethrowIfCancelled(); com.hushos.app.data.trust.Unverified.unchecked(version.signerId) }
                 mark?.let { version.id to com.hushos.app.ui.sharing.VersionMark.Own(it) }
             }.toMap()
@@ -6046,8 +6058,16 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun checkReading() {
         val (uri, marked) = state.value.reading?.let { it.uri to (it.marked ?: return) } ?: return
         viewModelScope.launch {
-            val now = io { it.toCheck(marked.first, marked.second) } ?: return@launch
-            _state.update { if (it.reading?.uri == uri) it.copy(reading = it.reading.copy(file = now.first.leaving(now.second.id), marked = now)) else it }
+            var gone: String? = null
+            val now = io {
+                try { it.toCheck(marked.first, marked.second) } catch (error: Exception) {
+                    if (error !is com.hushos.app.data.drive.NotFound && (error as? com.hushos.app.data.drive.ApiError)?.code != "forbidden") throw error
+                    null.also { gone = error.message }
+                }
+            }
+            gone?.let { if (state.value.reading?.uri == uri) closeGone(it) }
+            // The name stays the copy's own, which is what another app is handed.
+            if (now != null) _state.update { if (it.reading?.uri == uri) it.copy(reading = it.reading.copy(marked = now)) else it }
         }
     }
 

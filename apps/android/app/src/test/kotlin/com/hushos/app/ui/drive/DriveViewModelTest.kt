@@ -2096,6 +2096,37 @@ class DriveViewModelTest {
     }
 
     /*
+     * A file renamed elsewhere while an earlier version of it is open: Try again checks the new row, and the copy goes to another app
+     * under the name it has. Once the version is deleted, Try again closes it and says so. Fails if the name moves without the copy.
+     */
+    @Test
+    fun anOpenVersionKeepsItsCopysNameAndClosesOnceItIsGone() {
+        servesFiles()
+        val app = RuntimeEnvironment.getApplication()
+        val file = server.file(trips, "Notes.md", "first".toByteArray())
+        server.newVersion(file, "second".toByteArray())
+        model.refresh(trips)
+        eventually("the folder is listed") { model.state.value.folders[trips]?.size == 2 }
+        val row = model.state.value.folders.getValue(trips).single { it.id == file }
+        val listed = model.viewModelScope.async { model.versions(row) }
+        eventually("the versions are listed") { listed.isCompleted }
+        val fetched = model.viewModelScope.async { model.fetchToOpen(row, listed.getCompleted()!!.versions.single { !it.current }) }
+        eventually("it came down") { fetched.isCompleted }
+        // As openWith shows it, where a provider says how large it is.
+        fetched.getCompleted()!!.let { model.read(it.uri, it.file, it.row.node.workspaceId, it.row to it.version!!) }
+        com.hushos.app.data.vault.Vault(app, com.hushos.app.data.drive.DriveApi(com.hushos.app.data.drive.Shared.session(app)!!)).let { other ->
+            other.listChildren(server.root); other.listChildren(trips)
+            other.rename(file, "Other.txt")
+        }
+        model.checkReading()
+        eventually("the new row is checked") { model.state.value.reading?.marked?.first?.name == "Other.txt" }
+        assertEquals("Notes.md", model.state.value.reading?.file?.name)
+        server.node(file).versions.removeAt(1)
+        model.checkReading()
+        eventually("it closed") { model.state.value.reading == null }
+    }
+
+    /*
      * The phone is turned while a tapped file is asked about: the question stays, and the yes opens the file. A tap whose screen went
      * while the file came down opens nothing over the next one. Fails if the question ends with its screen, or if every tap outlives it.
      */

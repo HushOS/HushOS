@@ -1783,13 +1783,11 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         }
     }
 
-    /* What a family file's versions carry, by id; none once the session moved on. */
+    /* What a family file's versions carry, by id. Couldn't check for each while its family isn't known here, or once the session moved on. */
     suspend fun versionMarks(item: Opened, versions: List<com.hushos.app.data.drive.VersionListView>): Map<String, FamilyMark> {
-        val groupId = familyOf(item) ?: return emptyMap()
-        val s = begin() ?: return emptyMap()
-        val judged = gate.run(s) { s.owner.families.verdicts(versions, item.node, groupId) } ?: return emptyMap()
-        if (!gate.current(s)) return emptyMap()
-        val verdicts = judged.getOrElse { error -> error.rethrowIfCancelled(); versions.map { FamilyVerdict.unchecked } }
+        val (groupId, s) = familyOf(item) to begin()
+        val judged = if (groupId != null && s != null) gate.run(s) { s.owner.families.verdicts(versions, item.node, groupId) }?.takeIf { gate.current(s) } else null
+        val verdicts = judged?.getOrElse { error -> error.rethrowIfCancelled(); null } ?: versions.map { FamilyVerdict.unchecked }
         return versions.zip(verdicts).mapNotNull { (version, verdict) -> verdict.mark?.let { version.id to it } }.toMap()
     }
 

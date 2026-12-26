@@ -30,8 +30,8 @@ final class PastShelf {
     var entries: [String: [Entry]] = [:]
     /* Whether an account is told of every version (`whole`), and how many a page has. */
     var whole = true
-    /* No connection for a page of it. */
-    var away = false
+    /* So many pages more, then no connection for one; nil: always there. */
+    var left: Int?
     var page = 100
     /* The last page names the first one as the next: the list goes round, for so many pages. */
     var rounds = 0
@@ -151,7 +151,8 @@ final class PastShelf {
 
     /* A page of a file's versions, newest first, after the version `after`. */
     func page(_ node: NodeView, after: String?, json: (VersionView) throws -> Any) throws -> [String: Any] {
-        if away { throw URLError(.notConnectedToInternet) }
+        if left == 0 { throw URLError(.notConnectedToInternet) }
+        left = left.map { $0 - 1 }
         let all = [node.currentVersion].compactMap(\.self) + (earlier[node.id] ?? [])
         let rest = after.flatMap { after in all.firstIndex { $0.id == after } }.map { Array(all.dropFirst($0 + 1)) } ?? all
         let some = Array(rest.prefix(page))

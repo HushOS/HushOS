@@ -42,7 +42,7 @@ public struct FileVersions: Sendable {
         let current = versions.first(where: \.current)?.id ?? ""
         self.versions = versions.map { row in
             var row = row
-            (row.shownOver, row.confirmed) = (current, nil)
+            (row.shownOver, row.confirmed, row.unsure) = (current, nil, nil)
             return row
         }
         self.whole = whole
@@ -57,6 +57,13 @@ public struct ShownVersions: Sendable {
     public let item: Opened
     public var versions: [VersionListView]
     public let sizes: [String: UInt64]
+    /* False where this account isn't told of every version. */
+    public let whole: Bool
+
+    /* Whether the server speaks of a later key than the row they opened under has. */
+    var behind: Bool { versions.contains { $0.seenEpoch > item.node.keyEpoch } }
+    /* That one of them isn't there any more, in words. */
+    public var missing: String { whole ? VersionWords.gone : VersionWords.notYours }
 }
 
 extension TrustedKeys {
@@ -213,11 +220,17 @@ extension Vault {
      */
     public func shownVersions(of ref: NodeRef) async throws -> ShownVersions {
         let item = try await exactRow(ref)
-        var shown = opened(item, try await versions(of: ref))
-        if shown.versions.contains(where: { $0.status == "ready" && $0.unopened != true && shown.sizes[$0.id] == nil }), let (row, listed) = try await orNil({ try await lookedAgain(item) }) {
-            shown = opened(row, listed.versions)
-        }
-        return try await confirmed(shown)
+        let shown = opened(item, try await history(of: ref))
+        guard shown.behind || shown.versions.contains(where: { $0.status == "ready" && $0.unopened != true && shown.sizes[$0.id] == nil }) else { return try await confirmed(shown) }
+        // Without an answer the key held here may be one that ended, and what it opens would pass for being under the present one.
+        guard let (row, listed) = try await orNil({ try await lookedAgain(item) }) else { return unsure(shown) }
+        return try await confirmed(opened(row, listed))
+    }
+
+    private func unsure(_ shown: ShownVersions) -> ShownVersions {
+        var shown = shown
+        for at in shown.versions.indices { (shown.versions[at].unsure, shown.versions[at].confirmed) = (true, nil) }
+        return shown
     }
 
     /*
@@ -237,22 +250,24 @@ extension Vault {
         } catch let shut as CoreError {
             guard let (row, listed) = try await lookedAgain(item) else { throw shut }
             guard listed.versions.contains(where: { $0.id == version.id }) else { throw VersionWords.missing(listed) }
-            return try await confirmed(opened(row, listed.versions))
+            return try await confirmed(opened(row, listed))
         }
     }
 
-    private func opened(_ row: Opened, _ listed: [VersionListView]) -> ShownVersions {
-        ShownVersions(item: row, versions: listed, sizes: listed.reduce(into: [:]) { $0[$1.id] = try? openVersion(row, version: $1).content.plaintextSize })
+    private func opened(_ row: Opened, _ listed: FileVersions) -> ShownVersions {
+        ShownVersions(item: row, versions: listed.versions, sizes: listed.versions.reduce(into: [:]) { $0[$1.id] = try? openVersion(row, version: $1).content.plaintextSize }, whole: listed.whole)
     }
 
     private func confirmed(_ shown: ShownVersions) async throws -> ShownVersions {
+        if shown.behind { return unsure(shown) }
         if isFamilyWorkspace(shown.item.node.workspaceId) { return shown }
         var shown = shown
         let judged = try await orNil { try await judged(shown.versions, of: shown.item) }
         for at in shown.versions.indices {
             let ended = shown.versions[at].pastKey != nil
-            // One that nothing opens says nothing of the key it is under, so no list was asked for either.
-            let counts = shown.sizes[shown.versions[at].id] != nil && judged.map { $0.reads[at].confirmed } ?? !ended
+            // One that nothing opens says nothing of the key it is under, so no list was asked for either. It opens now: a size from before says nothing.
+            let counts = judged.map { $0.reads[at].confirmed && $0.reads[at].content != nil }
+                ?? (!ended && (try? openVersion(shown.item, version: shown.versions[at])) != nil)
             shown.versions[at].confirmed = counts ? ConfirmedBy(closer: ended ? judged?.closer?.userId : nil, keys: ended ? judged?.closer?.keys?.all ?? [] : []) : nil
         }
         return shown

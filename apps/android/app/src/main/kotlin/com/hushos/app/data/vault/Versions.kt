@@ -91,18 +91,28 @@ fun Vault.read(versions: List<VersionListView>, item: Opened): List<VersionRead>
 
 /*
  * A file's versions as the versions list shows them, each opened for its size: `item` is the row they opened under, and one that
- * doesn't open has no size. Whether what the signature of one says counts is `confirms`' to say, or its family's.
+ * doesn't open has no size. Whether what the signature of one says counts is `confirms`' to say, or its family's. Not `whole`: this
+ * account isn't told of all of them.
  */
-class ShownVersions(val item: Opened, val versions: List<VersionListView>, val sizes: Map<String, Long>)
+class ShownVersions(val item: Opened, val versions: List<VersionListView>, val sizes: Map<String, Long>, val whole: Boolean = true) {
+    /* Whether the server speaks of a later key than the row they opened under has. */
+    internal val behind: Boolean get() = versions.any { it.seenEpoch > item.node.keyEpoch.toLong() }
+    /* That one of them isn't there any more, in words. */
+    val missing: String get() = if (whole) VersionWords.GONE else VersionWords.NOT_YOURS
+}
 
 /* The row as this phone holds it now: its key is the one that opens what is read of it. */
 fun Vault.latest(item: Opened): Opened = nodes.row(item.node.workspaceId, item.id) ?: item
 
 fun Vault.shownVersions(item: Opened): ShownVersions {
-    val shown = opened(item, versions(item))
+    val shown = opened(item, api.history(item.id, item.node.workspaceId))
     val shut = shown.versions.any { it.status == "ready" && !it.unopened && it.id !in shown.sizes }
-    return toCheck(if (shut) orNull { lookedAgain(item) }?.let { (row, listed) -> opened(row, listed.versions) } ?: shown else shown)
+    if (!shut && !shown.behind) return toCheck(shown)
+    // Without an answer the key held here may be one that ended, and what it opens would pass for being under the present one.
+    return orNull { lookedAgain(item) }?.let { (row, listed) -> toCheck(opened(row, listed)) } ?: unsure(shown)
 }
+
+private fun unsure(shown: ShownVersions) = ShownVersions(shown.item, shown.versions.map { it.copy(unsure = true) }, shown.sizes, shown.whole)
 
 /*
  * An earlier version about to be read, asked for as a list on screen had it: null where it opens so. Where nothing here opens it,
@@ -115,27 +125,31 @@ fun Vault.renewed(item: Opened, version: VersionListView): ShownVersions? {
     val shut = try { openVersion(held, version); return null } catch (error: CoreException) { error }
     val (row, listed) = lookedAgain(held) ?: throw shut
     if (listed.versions.none { it.id == version.id }) throw missing(listed)
-    return toCheck(opened(row, listed.versions))
+    return toCheck(opened(row, listed))
 }
 
-private fun Vault.opened(item: Opened, listed: List<VersionListView>) = ShownVersions(item, listed, listed.mapNotNull { version ->
+private fun Vault.opened(item: Opened, listed: FileVersions) = ShownVersions(item, listed.versions, listed.versions.mapNotNull { version ->
     runCatching { version.id to openVersion(item, version).content.plaintextSize.toLong() }.getOrNull()
-}.toMap())
+}.toMap(), listed.whole)
 
 /*
  * The very version `version`, to be checked again: beside its file as that is now, with the key it is under and who ends its drive's
- * keys asked for again. Where another record goes by its id by now, or none does, it stays as it was.
+ * keys asked for again. Where another record goes by its id by now, or there is no answer, it stays as it was; one that isn't listed any more
+ * is said to be `missing`.
  */
 fun Vault.toCheck(item: Opened, version: VersionListView): Pair<Opened, VersionListView> {
-    val now = orNull { lookedAgain(item) }?.let { (row, listed) -> listed.versions.firstOrNull { it.record == version.record }?.let { row to it } } ?: (item to version)
+    val again = orNull { lookedAgain(item) }
+    val found = again?.second?.versions?.let { all -> all.firstOrNull { it.id == version.id } ?: throw missing(again.second) }
+    val now = found?.takeIf { it.record == version.record }?.let { again!!.first to it } ?: (item to version)
     return now.first to toCheck(ShownVersions(now.first, listOf(now.second), emptyMap())).versions.single()
 }
 
 private fun Vault.toCheck(shown: ShownVersions): ShownVersions {
+    if (shown.behind) return unsure(shown)
     val ws = shown.item.node.workspaceId
     if (isFamilyWorkspace(ws) || shown.versions.none { it.pastKey != null }) return shown
     val closer = orNull { closer(ws) }
-    return ShownVersions(shown.item, shown.versions.map { it.copy(closer = closer) }, shown.sizes)
+    return ShownVersions(shown.item, shown.versions.map { it.copy(closer = closer) }, shown.sizes, shown.whole)
 }
 
 /*
@@ -143,6 +157,7 @@ private fun Vault.toCheck(shown: ShownVersions): ShownVersions {
  * only one the list of that key names, closed by who ends that drive's keys. Asks nobody.
  */
 fun Vault.confirms(version: VersionListView, item: Opened, trust: com.hushos.app.data.trust.Trust): Boolean {
+    if (version.unsure) return false
     val key = nodes.key(item) ?: return false
     val closer = version.closer ?: if (version.pastKey == null) "" else return false
     val own = item.node.workspaceId.equals(workspaceId, ignoreCase = true)
