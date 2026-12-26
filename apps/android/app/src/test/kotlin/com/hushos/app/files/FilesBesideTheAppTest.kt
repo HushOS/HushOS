@@ -8,6 +8,7 @@ import com.hushos.app.data.FamilyFixture
 import com.hushos.app.data.LiveVaults
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.drive.buildCatalogue
+import com.hushos.app.data.drive.openFromDevice
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.vault.Vault
 import org.junit.After
@@ -126,9 +127,11 @@ class FilesBesideTheAppTest {
         server.file(trips, "Notes.txt", "1".toByteArray())
         val open = vault()
         val shown = android.provider.DocumentsContract.buildChildDocumentsUri(authority, trips)
-        val told = shadowOf(app.contentResolver).notifiedUris.count { it.uri == shown }
+        // The shadow's own list, which other threads add to meanwhile.
+        fun count(): Int { while (true) try { return shadowOf(app.contentResolver).notifiedUris.count { it.uri == shown } } catch (_: ConcurrentModificationException) {} }
+        val told = count()
         LiveVaults.app = open
-        eventually("Files isn't told") { shadowOf(app.contentResolver).notifiedUris.count { it.uri == shown } > told }
+        eventually("Files isn't told") { count() > told }
         assertEquals(listOf("Notes.txt"), provider.names(trips))
     }
 
@@ -210,42 +213,89 @@ class FilesBesideTheAppTest {
         server.beforeAnswer = null
     }
 
-    /* Deleted for good elsewhere, and the app has read that. Fails if Files, without a network, still takes a save for what it made once. */
+    /*
+     * Files made two files, and in the app, which hasn't read of them, one goes to the Trash and the folder of the other does. Fails if
+     * Files, without a network, still takes a save for either: it would go into the Trash.
+     */
+    @Test
+    fun aFileTrashedInTheAppIsNotOpened() {
+        val trips = server.folder(server.root, "Trips")
+        val provider = provider()
+        provider.names()
+        val open = vault()
+        server.beforeAnswer = { _, path -> if (path.contains("changes")) throw java.io.IOException("dropped") }
+        val inside = provider.createDocument(trips, "text/plain", "Day 1.txt")
+        LiveVaults.app = open
+        eventually("Files keeps its own beside the app's") { provider.own() == null }
+        val made = provider.createDocument("root", "text/plain", "Notes.txt")
+        open.trash(made)
+        open.trash(trips)
+        server.beforeAnswer = { _, _ -> throw java.io.IOException("dropped") }
+        for (id in listOf(made, inside)) assertThrows(FileNotFoundException::class.java) { provider.openDocument(id, "w", null) }
+        server.beforeAnswer = null
+    }
+
+    /* The server refuses the drive as it is asked what changed, and the file is gone. Fails if Files goes by what it made before the refusal. */
+    @Test
+    fun aFileMadeBeforeTheDriveWasRefusedIsAskedFor() {
+        val provider = provider()
+        provider.names()
+        LiveVaults.app = vault()
+        server.beforeAnswer = { _, path -> if (path.contains("changes")) throw java.io.IOException("dropped") }
+        val made = provider.createDocument("root", "text/plain", "Notes.txt")
+        // The look that followed it has had its turn, without an answer.
+        provider.refresh(android.provider.DocumentsContract.buildDocumentUri(authority, "root"), null, null)
+        server.beforeAnswer = null
+        LiveVaults.app!!.forget(LiveVaults.app!!.workspaceId, made)
+        server.bury(made)
+        server.extraRoutes = { _, segments, _, _ -> if ("changes" in segments) 404 to org.json.JSONObject().put("code", "not-found").put("message", "gone") else null }
+        assertThrows(FileNotFoundException::class.java) { provider.openDocument(made, "w", null) }
+        server.extraRoutes = null
+    }
+
+    /* Deleted for good elsewhere, and the app opened since. Fails if Files, without a network, still takes a save for what it made once. */
     @Test
     fun aFileMadeAndGoneSinceIsNotOpened() {
         val provider = provider()
         provider.names()
-        val open = vault()
+        server.beforeAnswer = { _, path -> if (path.contains("changes")) throw java.io.IOException("dropped") }
         val made = provider.createDocument("root", "text/plain", "Notes.txt")
-        LiveVaults.app = open
-        eventually("Files keeps its own beside the app's") { provider.own() == null }
+        provider.refresh(android.provider.DocumentsContract.buildDocumentUri(authority, "root"), null, null)
+        server.beforeAnswer = null
         server.bury(made)
-        open.sync()
+        LiveVaults.app = vault()
+        eventually("Files keeps its own beside the app's") { provider.own() == null }
         server.beforeAnswer = { _, _ -> throw java.io.IOException("dropped") }
         assertThrows(FileNotFoundException::class.java) { provider.openDocument(made, "w", null) }
         server.beforeAnswer = null
     }
 
     /*
-     * The app opens without a network or a copy of the drive, so Files gets no listing. Fails if Files isn't told once the app has
-     * read the drive after all: it would go on showing the folder as failed.
+     * The app opens, and the server has no answer to what changed: Files lists the folder as the phone has it. Fails if Files isn't told
+     * once the app has read the drive after all: it would go on showing the folder as it was.
      */
     @Test
     fun aFolderIsAskedForAgainOnceTheDriveCouldBeRead() {
         server.file(server.root, "Notes.txt", "1".toByteArray())
+        vault()
+        server.file(server.root, "Later.txt", "2".toByteArray())
         val provider = provider()
-        server.beforeAnswer = { _, _ -> throw java.io.IOException("dropped") }
+        server.extraRoutes = { _, segments, _, _ -> if ("changes" in segments) 503 to org.json.JSONObject() else null }
         val open = Vault(app, DriveApi(Shared.session(app)!!))
-        LiveVaults.app = open
+        open.openFromDevice(open.rootId)
         assertThrows(Exception::class.java) { open.buildCatalogue() }
-        assertThrows(FileNotFoundException::class.java) { provider.names() }
-        val shown = android.provider.DocumentsContract.buildChildDocumentsUri(authority, "root")
-        fun told() = shadowOf(app.contentResolver).notifiedUris.count { it.uri == shown }
-        val before = told()
-        server.beforeAnswer = null
+        LiveVaults.app = open
+        val told = java.util.concurrent.atomic.AtomicInteger()
+        val listing = provider.queryChildDocuments("root", null, null as String?)
+        assertEquals(1, listing.count)
+        listing.registerContentObserver(object : android.database.ContentObserver(null) {
+            override fun onChange(self: Boolean) { told.incrementAndGet() }
+        })
+        server.extraRoutes = null
         open.buildCatalogue()
-        eventually("Files isn't told") { told() > before }
-        assertEquals(listOf("Notes.txt"), provider.names())
+        eventually("Files isn't told") { told.get() > 0 }
+        assertEquals(setOf("Later.txt", "Notes.txt"), provider.names().toSet())
+        listing.close()
     }
 
     /*

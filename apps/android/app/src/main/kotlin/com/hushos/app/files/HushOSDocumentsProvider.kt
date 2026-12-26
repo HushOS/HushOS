@@ -29,6 +29,7 @@ import com.hushos.app.data.transfers.WriteBacks
 import com.hushos.app.data.drive.pullForWrite
 import com.hushos.app.data.drive.sync
 import com.hushos.app.data.drive.buildCatalogue
+import com.hushos.app.data.drive.confirmedGone
 import com.hushos.app.data.trust.SharedLoad
 import com.hushos.app.data.trust.TrustState
 import com.hushos.app.data.drive.whole
@@ -191,32 +192,36 @@ class HushOSDocumentsProvider : DocumentsProvider() {
     }
 
     /*
-     * What Files made in the drive, by id, as last known: the app's vault may have read its tree before, and without a network nothing
-     * else says that the file is there, or where a save of it goes.
+     * What Files made in the drive, by id, as last known, and how often the drive had been refused by then: the app's vault may have
+     * read its tree before, and without a network nothing else says that the file is there, or where a save of it goes.
      */
-    private val made = LinkedHashMap<String, Opened>()
+    private val made = LinkedHashMap<String, Pair<Opened, Int>>()
     private fun made(row: Opened, vault: Vault): String = synchronized(made) {
         // Its session ended meanwhile: `letGo` has been here or comes yet, and nothing of it stays.
-        if (!vault.closed) made[row.id] = row
+        if (!vault.closed) made[row.id] = row to vault.mirror.refusals
         if (made.size > LISTED_KEPT) made.remove(made.keys.first())
         row.id
     }
 
-    /* As `vault` has them by now: one its feed has reached and that isn't there is gone. */
+    /* As `vault` has them by now. One it only doesn't have stays: a sync puts rows down and takes them up again. */
     private fun madeNow(vault: Vault) = synchronized(made) {
-        for (row in made.values.toList()) {
-            val now = vault.nodes.row(row.node.workspaceId, row.id)
-            if (now != null) made[row.id] = now else if (named(row, vault)) made.remove(row.id)
+        try {
+            for ((id, kept) in made.entries.map { it.key to it.value }) {
+                val now = vault.nodes.row(kept.first.node.workspaceId, id)
+                if (now != null) made[id] = now to kept.second else if (vault.confirmedGone(id)) made.remove(id)
+            }
+        } catch (_: com.hushos.app.data.vault.SessionEnded) {
         }
     }
 
-    /* The feed as `vault` read it is past the row: the vault has it, or it is gone. */
-    private fun named(row: Opened, vault: Vault) = (row.node.changeSeq ?: 0) <= vault.catalogueCursor
-
-    /* A file or folder made here that `vault` hasn't read of yet. */
+    /* A file or folder made here that `vault` hasn't read of yet: once its feed is past the change, it has it, or it is gone. */
     private fun madeUnread(id: String, vault: Vault): Opened? {
         this.vault?.let(::madeNow)
-        return synchronized(made) { made[id] }?.takeIf { it.node.workspaceId == vault.workspaceId && !named(it, vault) }
+        val (row, refusals) = synchronized(made) { made[id] } ?: return null
+        return row.takeIf {
+            it.node.workspaceId == vault.workspaceId && refusals == vault.mirror.refusals && (it.node.changeSeq ?: 0) > vault.catalogueCursor
+                && !vault.confirmedGone(id) && it.node.parentId?.let(vault::confirmedGone) != true
+        }
     }
 
     /* The session of `from`, whoever made that vault, is gone: what is held of it goes. By now the next session's may be here, which stays. */
@@ -733,7 +738,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             val kept = vault.keptCopy(item)
             return ParcelFileDescriptor.open(cached(vault, id, item.node.currentVersion?.id, kept, item.node.workspaceId), ParcelFileDescriptor.MODE_READ_ONLY)
         }
-        val edit = personalEdit(vault, id, mode)
+        val edit = personalEdit(vault, id, mode, item)
         // Opened only while the account it was made for is still here (under the wipe's lock): a mode that creates would
         // otherwise make the file again after a sign-out.
         // Not the vault itself: the other app may keep the file open long after the app let go of it.
@@ -809,12 +814,11 @@ class HushOSDocumentsProvider : DocumentsProvider() {
      * app last wrote, not landed yet); else the server's version, checked first (currentVersion), so an edit never builds
      * on a version replaced since.
      */
-    internal fun personalEdit(vault: Vault, id: String, mode: String): File {
+    internal fun personalEdit(vault: Vault, id: String, mode: String, opened: Opened = own(id, vault)): File {
         // Durable (filesDir/edits): a save that couldn't be kept is retried from it, whatever clears the cache meanwhile.
         // Made, filled and its target written only while the account it opens for is still here (under the wipe's lock,
         // each step): after a sign-out (another account signed in since, say) nothing of it is written, what was made goes,
         // and the open fails. The target names the account, so no later start takes it for another account's.
-        val opened = own(id, vault)
         val ctx = context!!
         fun <T> forItsAccount(body: () -> T): T = com.hushos.app.data.transfers.Reservations.whileAccount(vault.ledgerGeneration, body) ?: throw authenticationRequired()
         val edit = forItsAccount {
@@ -960,9 +964,7 @@ class HushOSDocumentsProvider : DocumentsProvider() {
             return@guarded
         }
         val vault = requireVault()
-        val id = nodeId(documentId, vault)
-        vault.trash(id, drive = vault.workspaceId)
-        synchronized(made) { made.remove(id) }
+        vault.trash(nodeId(documentId, vault), drive = vault.workspaceId)
     }
 
     override fun removeDocument(documentId: String, parentDocumentId: String) = deleteDocument(documentId)
