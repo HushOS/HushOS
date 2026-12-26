@@ -1,0 +1,45 @@
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_7f56232a9ce458 251
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_131549f8a294cc 2325
+apps/android/app/src/main/kotlin/com/hushos/app/ui/sharing/Unverified.kt
+  s_4677cab5ae2f49::t_8d1ca8ffece9a6 14,94-95
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_bc2e1c07cb8afc 32,2101-2102,2128-2147,2151-2153
+apps/ios/App/Drive/ActionSheets.swift
+  s_4677cab5ae2f49::t_af6c15ff3dfb15 305-306,355,417,419,422,499,505,582-590,624
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_d9d723ba684f1f 1492-1496
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Trust/Integrity.swift
+  s_4677cab5ae2f49::t_d9ec497ffe9cb1 343-344,347-349
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Versions.swift
+  s_4677cab5ae2f49::t_6898ddecac390a 84-86,102-104,111-119
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/PastKeysTests.swift
+  s_4677cab5ae2f49::t_93b2729a6c1259 324-327,400-411
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_e594fec2f60e80::t_25c7d54b474a8d 347-348,4736,4738-4740,6045-6069,6074-6081
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b53d77449b5a108638701057c58c9895850aaa6a",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_e594fec2f60e80": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b0f5-7ff8-75d3-90c3-9a2f8365c005",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
