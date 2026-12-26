@@ -102,9 +102,9 @@ public enum Resumable {
     /*
      * Fetches chunks `0 ..< count` into `destination`, each `chunkBytes` of plaintext but
      * the last, continuing a `.part` left by an earlier try from its last whole chunk.
-     * `fetch` returns one chunk's plaintext; it is retried through `run`.
+     * `fetch` returns one chunk, to be written piece by piece; it is retried through `run`.
      */
-    public static func download(
+    public static func download<Chunk: DownloadedChunk>(
         isolation: isolated (any Actor)? = #isolation,
         to destination: URL,
         count: UInt64,
@@ -121,7 +121,7 @@ public enum Resumable {
         finish: Bool = true,
         /* How many whole chunks a `.part` holds; all of them means that nothing is missing, whatever its length. */
         held: ((URL) throws -> UInt64)? = nil,
-        fetch: (UInt64) async throws -> Data
+        fetch: (UInt64) async throws -> Chunk
     ) async throws {
         let files = FileManager.default
         func guarded(_ body: () throws -> Void) throws { if let gate { try gate.perform(body) } else { try body() } }
@@ -141,8 +141,8 @@ public enum Resumable {
             while index < count {
                 try Task.checkCancellation()
                 let chunk = index
-                let plaintext = try await run(online: online, sleep: sleep, onExpired: onExpired) { try await fetch(chunk) }
-                try guarded { try handle.write(contentsOf: plaintext) }
+                let fetched = try await run(online: online, sleep: sleep, onExpired: onExpired) { try await fetch(chunk) }
+                try fetched.write { piece in try guarded { try handle.write(contentsOf: piece) } }
                 progress(size.map { FileProgress.fraction(size: $0, through: index + 1) } ?? Double(index + 1) / Double(count))
                 index += 1
             }

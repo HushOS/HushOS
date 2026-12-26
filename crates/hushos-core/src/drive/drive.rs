@@ -1418,7 +1418,7 @@ pub(crate) fn chunk_nonce(content: &Content, index: u64) -> CoreResult<[u8; NONC
     Ok(nonce)
 }
 
-fn chunk_context(content: &Content, index: u64, chunk_count: u64) -> Vec<u8> {
+pub(crate) fn chunk_context(content: &Content, index: u64, chunk_count: u64) -> Vec<u8> {
     context(&[
         json!("hushos/drive/content"),
         json!(content.suite),
@@ -1430,7 +1430,7 @@ fn chunk_context(content: &Content, index: u64, chunk_count: u64) -> Vec<u8> {
     ])
 }
 
-fn layout_of(content: &Content) -> CoreResult<ContentLayout> {
+pub(crate) fn layout_of(content: &Content) -> CoreResult<ContentLayout> {
     content_layout(content.suite, content.plaintext_size, content.thumbnail_bytes)
 }
 

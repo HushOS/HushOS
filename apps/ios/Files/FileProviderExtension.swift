@@ -588,18 +588,22 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         return progress
     }
 
+    /* Every location's small pictures, two at a time: Files asks for a folder's in many calls at once. */
+    private static let pictures = Turns(2)
+
     func fetchThumbnails(for itemIdentifiers: [NSFileProviderItemIdentifier], requestedSize size: CGSize,
                          perThumbnailCompletionHandler: @escaping (NSFileProviderItemIdentifier, Data?, Error?) -> Void,
                          completionHandler: @escaping (Error?) -> Void) -> Progress {
         let progress = Progress(totalUnitCount: Int64(itemIdentifiers.count))
         if family != nil {
-            Task {
+            let task = Task {
                 do {
                     let source = try requireFamily()
                     for identifier in itemIdentifiers {
+                        try Task.checkCancellation()
                         do {
                             guard let ref = FamilyFileIds.ref(identifier.rawValue) else { throw FamilyFilesError.notInFamily }
-                            let data = try await source.thumbnail(ref)
+                            let data = try await Self.pictures.run { try await source.thumbnail(ref) }
                             try AppLock.shared.requireFilesAllowed()
                             perThumbnailCompletionHandler(identifier, data, nil)
                         } catch {
@@ -612,14 +616,16 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     completionHandler(FamilyErrors.translate(error, domain: self.domain.identifier))
                 }
             }
+            progress.cancellationHandler = { task.cancel() }
             return progress
         }
-        Task {
+        let task = Task {
             do {
                 let vault = try requireVault()
                 for identifier in itemIdentifiers {
+                    try Task.checkCancellation()
                     do {
-                        let data = try await vault.thumbnail(identifier.rawValue)
+                        let data = try await Self.pictures.run { try await vault.thumbnail(identifier.rawValue) }
                         try AppLock.shared.requireFilesAllowed()
                         perThumbnailCompletionHandler(identifier, data, nil)
                     } catch {
@@ -633,6 +639,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 completionHandler(Self.translate(error))
             }
         }
+        progress.cancellationHandler = { task.cancel() }
         return progress
     }
 

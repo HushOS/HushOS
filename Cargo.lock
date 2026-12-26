@@ -1435,6 +1435,7 @@ dependencies = [
  "ml-dsa",
  "ml-kem",
  "opaque-ke",
+ "poly1305",
  "rand 0.8.8",
  "salsa20",
  "serde",
