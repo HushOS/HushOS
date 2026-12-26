@@ -424,7 +424,7 @@ struct VersionsSheet: View {
                 }
                 if let current {
                     Section {
-                        versionRow(current, note: size(current))
+                        versionRow(current, note: size(current)).itemRow()
                     } header: {
                         SectionTitle("Current version")
                     }
