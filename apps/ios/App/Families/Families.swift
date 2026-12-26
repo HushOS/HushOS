@@ -1470,7 +1470,10 @@ struct FamilyPage: View {
             let trust = store.trustGeneration
             let groupId = groupId
             guard let session = store.beginSession() else { return }
-            let read = (try? await store.inFamily(session, { try await $0.memberStandings(view) })).map { MemberLabels($0, of: view, trust: trust) }
+            var read: MemberLabels?
+            do { read = try await store.inFamily(session, { try await $0.memberStandings(view) }).map { MemberLabels($0, of: view, trust: trust) } } catch {
+                if store.current(session), endsSession(error) { return store.report(error) }
+            }
             let with = (try? await store.inFamily(session, { await $0.checkedFamilyWith(groupId) })) ?? nil
             // A newer read began (the list, a check or trust moved) or the session ended: an older read never lands last.
             guard !Task.isCancelled, store.current(session) else { return }

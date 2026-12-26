@@ -855,6 +855,21 @@ class FamilyManageTest {
     }
 
     /*
+     * Maya upgraded on another device while a call waits here, whose member list still names the keys before: the grants the
+     * server asks for with it are signed with those. Fails if they are signed with keys the list doesn't name, and never go.
+     */
+    @Test
+    fun grantsDueAfterAnUpgradeElsewhereAreSignedWithTheListedKeys() {
+        val phone = phone()
+        answer(3, 503)
+        assertTrue(phone.sync.letIn(summary, grace) is LetIn.Pending)
+        family.mayaUpgraded()
+        grantsDue()
+        assertEquals(listOf(CallEnd.Landed), phone.sync.resumeOutbox(summary).values.toList())
+        assertEquals(listOf(family.workspaceId), family.grantPosts.map { it.first })
+    }
+
+    /*
      * Route 22 answers not-member while the owed grants are posted: the family is let go of as every removal is, published,
      * and the outbox goes with it. Fails if it is kept as a send still waiting, with nothing let go of.
      */

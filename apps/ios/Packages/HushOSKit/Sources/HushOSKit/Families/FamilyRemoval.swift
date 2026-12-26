@@ -538,7 +538,7 @@ extension FamilySync {
             let left = together ? departed : []
             let staged: Staged
             do {
-                staged = try await stageOver(summary, check: noting) { view, revision, identities in
+                staged = try await stageOver(summary, listsKeys: true, check: noting) { view, revision, identities in
                     guard self.manages(view) else { throw StageRefused(words: PolicyWords.managersOnly) }
                     // The very list it is signed over.
                     try self.confirmed(turn, view)

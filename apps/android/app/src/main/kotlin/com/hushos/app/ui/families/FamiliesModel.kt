@@ -13,6 +13,7 @@ import com.hushos.app.data.families.letGoOfRemovals
 import com.hushos.app.data.families.newKeysDue
 import com.hushos.app.data.families.removeMember
 import com.hushos.app.data.families.runDue
+import com.hushos.app.data.families.largerKeyDue
 import com.hushos.app.data.families.FamilyState
 import com.hushos.app.data.families.FamilySync
 import com.hushos.app.data.families.FamilyVerdict
@@ -567,7 +568,7 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         }
         did.said.distinct().forEach { if (dueSaid.add(summary.id to it) || sayAgain) model.notice(it, untilRead = true) }
         sayCleared(s)
-        val landed = did.markedLeft || did.tookKeys || did.removed || did.rotated > 0
+        val landed = did.markedLeft || did.tookKeys || did.removed || did.largerKey || did.rotated > 0
         showAccountsChanged(summary.id, s)
         if (landed || did.said.isNotEmpty() || summary.id in accountsChanged) dueSettled[summary.id] = now()
         if (landed) refreshFamily(summary, session = s)
@@ -588,7 +589,9 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
         val newKeys = gate.run(s) { s.owner.families.newKeysDue(summary.id, due) }?.getOrNull().orEmpty()
         if (!gate.current(s)) return
         showAccountsChanged(summary.id, s)
-        if (due.markLeft.isEmpty() && due.keyChanges.isEmpty() && newKeys.isEmpty()) return
+        // Somebody's keys the list doesn't name yet go first: theirs come with the rest, or wait for Continue.
+        val largerKey = due.foldIn.isEmpty() && viewOf(summary.id)?.let { view -> gate.run(s) { s.owner.families.largerKeyDue(view) }?.getOrNull() } == true
+        if (!gate.current(s) || (due.markLeft.isEmpty() && due.keyChanges.isEmpty() && newKeys.isEmpty() && !largerKey)) return
         details[summary.id] = detail
         runDue(summary, ::memberName, s, sayAgain = false)
     }

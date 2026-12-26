@@ -100,6 +100,7 @@ const STALE_ENTRY: &str =
     "Your entry on the family’s member list is not your current keys. Fold in your new keys first.";
 const EARLIER_KEYS_NEEDED: &str = "Your earlier keys are needed to sign this. Unlock again and retry.";
 /* The worker's words for RosterCall::OpenKeyFirst, where there is no other answer to give. */
+const NO_SEED: &str = "Open the family’s key first.";
 const TOO_MANY_AT_ONCE: &str = "Too many people to fold in at once. Try again.";
 /// Nobody's keys are other ones than the member list names, and nobody left: there is nothing to sign.
 pub const KEYS_UNCHANGED: &str = "Everyone’s keys are up to date.";
@@ -888,12 +889,16 @@ impl AreaLedger {
             return Err(input(OPEN_IDENTITY));
         }
         // An upgrade keeps the signing key, so it no longer tells this account's keys now from those before it: never back
-        // from the newest one opened here.
+        // from the newest one opened here, but for the ones the list still names, under which a member's own word counts.
+        let listed = !manager && entry_names(mine, &served);
         let newest = me.identities.iter().max_by_key(|keys| keys.key_version);
-        if newest.is_some_and(|keys| {
-            keys.key_version > served.key_version
-                || (keys.key_version == served.key_version && keys.ml_dsa_public_key != served.ml_dsa_public_key)
-        }) {
+        if !listed
+            && newest.is_some_and(|keys| {
+                keys.key_version > served.key_version
+                    || (keys.key_version == served.key_version
+                        && keys.ml_dsa_public_key != served.ml_dsa_public_key)
+            })
+        {
             return Err(input(OPEN_IDENTITY));
         }
         let keys = own_identity_open(account.user_id.clone(), root.to_vec(), identity)
@@ -2246,6 +2251,7 @@ thread_local! {
     static GRANTS_SEALED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+mod larger_key;
 mod removal;
 pub use removal::*;
 

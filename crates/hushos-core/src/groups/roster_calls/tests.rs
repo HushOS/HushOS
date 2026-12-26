@@ -2679,13 +2679,26 @@ struct Moved {
 }
 
 fn moved(f: Family, who: &[usize], unlinked: &[usize]) -> Moved {
+    moved_by(f, who, unlinked, |person| {
+        let (next, link) = person.succeed();
+        (next, link.into())
+    })
+}
+
+/* The same, each to the identity and by the link `next` makes. */
+fn moved_by(
+    f: Family,
+    who: &[usize],
+    unlinked: &[usize],
+    next: fn(&Person) -> (Person, IdentityLink),
+) -> Moved {
     let mut now = Family { p: vec![], h: History { format: 2, ..History::new() } };
     let mut members = vec![];
     for (at, person) in f.p.iter().enumerate() {
         let in_family = f.chain().roster.entry(&person.user_id).is_some();
         let (keys, links) = if who.contains(&(at + 1)) {
-            let (next, link) = person.succeed();
-            let links = if unlinked.contains(&(at + 1)) { vec![] } else { vec![link.into()] };
+            let (next, link) = next(person);
+            let links = if unlinked.contains(&(at + 1)) { vec![] } else { vec![link] };
             (next, links)
         } else {
             let (user_id, root, envelope) =
@@ -3137,3 +3150,5 @@ fn nobody_marks_their_own_departure() {
     assert_eq!(message(m.call(&m.ledger(), vec![], &[1])), own);
     assert_eq!(message(m.remove(&m.ledger(), 2, &[1])), own);
 }
+
+mod larger_key;

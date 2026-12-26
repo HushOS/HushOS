@@ -451,6 +451,16 @@ Follows the web's `removal.ts`, `rotations.ts`, `outbox.ts`'s rebuild and `space
     - Why: a new roster would overtake a kept removal, which the next resume would drop as superseded.
 - A removal meeting `left-due` likewise waits (Pending) while another change is kept.
 
+## Members with version 3 keys
+
+Between an account's upgrade and the member list that names its new keys:
+
+- **What this account signs for the family** counts under the keys the list names, so it is signed with those (`AreaLedger.listed_key_version`, the web's `asListed`). Only an upgrade allows it, which keeps the Ed25519 key. Keys replaced on purpose sign nothing for the family before Continue.
+- **Every other change to the family puts the new keys on the list first** (`listNewKeys`), this account's own in the first call, five a call. A removal, a departure and Continue carry them on their own list. An invitation the core refuses to sign lists this account's own keys and is signed again.
+- **Someone whose words were compared stays Verified** along the upgrade their own keys signed (`entry_before_upgrade`).
+
+Then the family's own key: with nothing else due and no folder's key change running, the phone of a manager listed with version 3 keys makes the ML-DSA-87 one in a call of its own (route 10, `larger_key_body`). Of two devices one lands; the other reads the family again and makes none.
+
 ### Gathering
 
 - `gather` puts route 29's top folder, as a walk maps it (`rotating`), under the next key version. Its shares and links go whole, with their records (`AreaRotation.familyShares`), and `family-shares` is among the documents carried.

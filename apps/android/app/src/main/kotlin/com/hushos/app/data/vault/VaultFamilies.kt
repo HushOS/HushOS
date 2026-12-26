@@ -38,6 +38,7 @@ import com.hushos.core.FamilyChecked
 import com.hushos.core.GroupPin
 import com.hushos.core.PinHistory
 import com.hushos.core.IdentityEnvelope
+import com.hushos.core.IdentityKeys
 import com.hushos.core.OwnIdentities
 import com.hushos.core.ServedKeys
 import com.hushos.core.ServedNodeKey
@@ -136,6 +137,22 @@ internal fun Vault.ownIdentities(): OwnIdentities = OwnIdentities(familyUserId, 
     val kem = keys.kemPublicKey ?: return@mapNotNull null
     ServedKeys(keys.keyVersion, keys.encryptionPublicKey, keys.signingPublicKey, mlDsa, kem)
 })
+
+/*
+ * The keys this account signs with for a family (its id, or one of its folders'): those in use, but for the time between
+ * this account's upgrade and the member list that names its new ones, when only the ones it replaced count there (the core
+ * says which).
+ */
+internal fun Vault.listedKeys(family: String): IdentityKeys =
+    areaLedger.listedKeyVersion(ownIdentities(), family)?.let { listed -> identities(strict = true).firstOrNull { it.keyVersion == listed } } ?: identityKeys()
+
+/*
+ * The same as the server serves them, for the calls the ledger opens them in. This account's identity is asked for first: one
+ * another device upgraded since is no answer to which of those held here the list names.
+ */
+internal fun Vault.listedIdentity(family: String): IdentityEnvelope = servedIdentityKeys().let {
+    areaLedger.listedKeyVersion(ownIdentities(), family)?.let { identityEnvelope(it) } ?: Auth.identity(context, api.session)
+}
 
 /*
  * This account's identity envelope at `version`, for the ledger to open under the account root (it proves it is this

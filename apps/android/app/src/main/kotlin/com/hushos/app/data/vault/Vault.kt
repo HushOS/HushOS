@@ -1226,7 +1226,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val linkId = IdField.LINK.mint(item.node.workspaceId)
         val ctx = LinkContext(item.node.workspaceId, item.id, item.node.keyEpoch, linkId.id)
         val record = if (family) try {
-            areaLedger.familyShareRecord(item.node.workspaceId, item.id, com.hushos.core.ShareGrantee.Link(linkId.id), com.hushos.core.ShareRole.VIEWER, identityKeys())
+            areaLedger.familyShareRecord(item.node.workspaceId, item.id, com.hushos.core.ShareGrantee.Link(linkId.id), com.hushos.core.ShareRole.VIEWER, listedKeys(item.node.workspaceId))
         } catch (refused: com.hushos.core.CoreException) {
             throw com.hushos.app.data.families.familyShareRefused(refused)
         } else null
@@ -1631,7 +1631,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         // on the folder's list.
         val record = if (family) try {
             areaLedger.familyShareRecord(item.node.workspaceId, item.id, com.hushos.core.ShareGrantee.User(contact.userId.lowercase(), grantee.keys.encryptionPublicKey, grantee.keys.kemPublicKey),
-                com.hushos.app.data.families.shareRole(role), keys)
+                com.hushos.app.data.families.shareRole(role), listedKeys(item.node.workspaceId))
         } catch (refused: com.hushos.core.CoreException) {
             throw com.hushos.app.data.families.familyShareRefused(refused)
         } else null

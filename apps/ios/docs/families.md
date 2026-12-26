@@ -293,6 +293,16 @@ See `docs/optional-verification.md` 3.4, 7.2.
 - Once something landed, the family is read again. For 30 seconds (`dueRest`) after a landing or a refusal, checks leave what the server still says is due. A previous key that can't be put again is that folder's alone: what landed before it is still told.
 - Tests: `FamilyDueTests`.
 
+## Members with version 3 keys
+
+Between an account's upgrade and the member list that names its new keys:
+
+- **What this account signs for the family** counts under the keys the list names, so it is signed with those (`AreaLedger.listed_key_version`, the web's `asListed`). Only an upgrade allows it, which keeps the Ed25519 key. Keys replaced on purpose sign nothing for the family before Continue.
+- **Every other change to the family puts the new keys on the list first** (`listNewKeys`), this account's own in the first call, five a call. A removal, a departure and Continue carry them on their own list. An invitation the core refuses to sign lists this account's own keys and is signed again.
+- **Someone whose words were compared stays Verified** along the upgrade their own keys signed (`entry_before_upgrade`).
+
+Then the family's own key: with nothing else due and no folder's key change running, the phone of a manager listed with version 3 keys makes the ML-DSA-87 one in a call of its own (route 10, `larger_key_body`). Of two devices one lands; the other reads the family again and makes none.
+
 ## Remove from family
 
 `Families/FamilyRemoval.swift`, the web's `removal.ts` and Android's `FamilyRemoval.kt`. All of it, `FamilySync.removeMember`, is one turn of the family.

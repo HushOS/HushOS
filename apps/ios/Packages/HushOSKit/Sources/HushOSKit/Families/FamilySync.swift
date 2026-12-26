@@ -125,7 +125,7 @@ public struct FamilyView: Sendable, Equatable {
     public let rosterDigest: String
     public let groupKeyVersion: UInt64
     public let members: [FamilyMember]
-    public let areas: [FamilyArea]
+    public internal(set) var areas: [FamilyArea]
     /* This device's saved check didn't open (a master-key rotation) and the family was checked from the start. */
     public let recordReset: Bool
     /* A roster named keys that aren't this account's for its entry: the web's hard warning. */
@@ -1321,9 +1321,9 @@ public actor FamilySync: FamilyJudge {
     }
 
     /* A member's identity and links as route 6 served them, by user id in any case; none when it served none. */
-    private func memberIdentity(_ userId: String, in groupId: String) -> (identity: MemberIdentity.Identity, links: [SuccessionLink])? {
+    private func memberIdentity(_ userId: String, in groupId: String) -> (identity: MemberIdentity.Identity, links: [IdentityLink])? {
         guard let member = identities[groupId]?[userId.lowercased()], let identity = member.identity else { return nil }
-        return (identity, member.links.map(\.link))
+        return (identity, member.links)
     }
 
     /* As the web's areaWrite: what the ledger found, and whether the top folder opened at the latest version. */
@@ -1458,7 +1458,7 @@ public actor FamilySync: FamilyJudge {
         var out: [String: GroupWriter] = [:]
         for (id, member) in served {
             out[id] = GroupWriter(userId: member.userId, pinned: pinned(id), served: member.identity?.served,
-                                  links: member.identity == nil ? nil : member.links.map(\.link), personal: personal(id),
+                                  links: member.identity == nil ? nil : member.links, personal: personal(id),
                                   // From this answer alone, kept nowhere: said wrongly once, it is right next time.
                                   gone: member.identity == nil)
         }

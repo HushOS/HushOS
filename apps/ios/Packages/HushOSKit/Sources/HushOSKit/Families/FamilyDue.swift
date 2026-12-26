@@ -30,19 +30,22 @@ extension FamilySync {
      * Whether a family check starts the due work now: something is due (`hasDue`), and no pass just landed something or was
      * refused here. A server that goes on naming what it took or refused never gets new keys signed at every check.
      */
-    public func dueNow(_ view: FamilyView, _ detail: GroupDetail?) -> Bool {
+    public func dueNow(_ view: FamilyView, _ detail: GroupDetail?) async -> Bool {
         if let at = dueSettled[view.groupId], (0 ..< Self.dueRest).contains(Self.clock().timeIntervalSince(at)) { return false }
-        return hasDue(view, detail)
+        return await hasDue(view, detail)
     }
 
     /*
      * Whether a check found something for this device to do: `view` as it accepted it, `detail` as route 3 answered after.
      * A manager's only.
      */
-    public func hasDue(_ view: FamilyView, _ detail: GroupDetail?) -> Bool {
+    public func hasDue(_ view: FamilyView, _ detail: GroupDetail?) async -> Bool {
         guard manages(view) else { return false }
         if !Self.gone(detail?.due).isEmpty || !(detail?.due?.keyChanges ?? []).isEmpty || !newKeysDue(view.groupId, detail?.due).isEmpty { return true }
-        return view.areas.contains { repair(groupId: view.groupId, $0) != nil }
+        if view.areas.contains(where: { repair(groupId: view.groupId, $0) != nil }) { return true }
+        // Somebody's keys the list doesn't name yet go first: theirs come with the rest, or wait for Continue.
+        guard Self.changedKeys(detail?.due).isEmpty else { return false }
+        return (try? await largerKeyDue(view)) == true
     }
 
     /*
@@ -144,7 +147,48 @@ extension FamilySync {
                 if !Self.unanswered(error) { done.refused = true }
             }
         }
+        // Last: a key change or a list still owed goes first, and whoever waits for Continue holds it.
+        guard try await largerKeyDue(view) else { return done }
+        let due = try await api.managersDue(groupId)
+        if Self.gone(due).isEmpty, Self.changedKeys(due).isEmpty, due.keyChanges.isEmpty, try await takeLargerKey(view) { done.changed = true }
         return done
+    }
+
+    /*
+     * Whether this account manages the family with version 3 keys on the member list and the family's own key isn't one: then
+     * it changes. Not while a folder's key change is running.
+     */
+    func largerKeyDue(_ view: FamilyView) async throws -> Bool {
+        guard !view.areas.contains(where: \.rotating) else { return false }
+        return ledger.largerKeyWaits(me: try await vault.ownIdentities(), groupId: view.groupId)
+    }
+
+    /*
+     * The family key's own change to the larger size (route 10, the web's takeLargerKey), once this account is on the member
+     * list with version 3 keys, which the core judges from the list. Managers still on version 2 get it under the keys they
+     * have. No member list is written and no folder gets a new key. Nothing is kept of the call either: where it landed, this
+     * account's own seal came with it, whether or not the answer did, and where another manager's came first (`stale`, or a
+     * seal of a later key than this list's), the next sync takes theirs and none is due any more.
+     */
+    private func takeLargerKey(_ view: FamilyView) async throws -> Bool {
+        let groupId = view.groupId
+        guard try await largerKeyDue(view), try records.outboxList(userId: userId, groupId: groupId).isEmpty else { return false }
+        let identities = try await fetchIdentities(groupId)
+        let head = try await api.head(groupId)
+        guard let revision = head.revision, head.version == view.rosterVersion else { return false }
+        switch try await openGroupKey(groupId, identities: identities) {
+        case .opened: break
+        case .later:
+            await syncInTurn(groupId)
+            return false
+        case .refused: return false
+        }
+        guard let body = try ledger.largerKeyBody(me: try await vault.ownIdentities(), identity: try await vault.currentIdentityEnvelope(),
+                                                  groupId: groupId, expectedRevision: revision, kems: Self.kems(identities)) else { return false }
+        let answer = try await api.postSuccession(groupId, body: body)
+        if answer.status == 404, answer.code == "not-member" { throw GroupsAPIError(status: 404, code: "not-member", message: ManageWords.call(answer, family: familyName(groupId))) }
+        await syncInTurn(groupId)
+        return (200 ..< 300).contains(answer.status)
     }
 
     /*
@@ -164,7 +208,7 @@ extension FamilySync {
             let gone = Self.gone(try await api.managersDue(groupId))
             if gone.isEmpty { return nil }
             var waitsForContinue = false
-            let staged = try await stageOver(summary, check: check) { view, revision, identities in
+            let staged = try await stageOver(summary, listsKeys: true, check: check) { view, revision, identities in
                 guard self.manages(view) else { throw StageRefused(words: PolicyWords.managersOnly) }
                 let call = try await self.newKeysCall(groupId, view, revision, identities, some: nil, left: gone)
                 if case .needsCheck(let people) = call {
@@ -208,39 +252,70 @@ extension FamilySync {
      * land ends them. What the due work stops at, else nil. `check` hears each call before it is kept.
      */
     func takeNewKeys(_ summary: GroupSummary, _ due: [String], _ done: inout DueDone, check: ((StagedCall) throws -> Void)? = nil) async throws -> DueDone? {
-        let groupId = summary.id
         for some in Self.newKeysCalls(due, me: userId.lowercased()) {
-            var unlinked = false
-            let staged = try await stageOver(summary, check: check) { view, revision, identities in
-                let call = try await self.newKeysCall(groupId, view, revision, identities, some: some, left: [])
-                if case .needsCheck(let people) = call {
-                    self.keepForContinue(groupId, view, people)
-                    unlinked = true
-                }
-                return call
-            }
-            if unlinked { continue }
-            switch staged {
+            switch try await takeNewKeys(summary, of: some, check: check) {
+            case .landed: done.changed = true
+            case .unlinked, .unchanged: continue
             case .wiped: return DueDone(wiped: true)
-            // Everyone's keys are the listed ones by now: another manager's phone took them.
-            case .unchanged: continue
             case .waiting: return done
+            case .overtaken: return nil
             case .refused(let words):
                 done.refused = true
                 done.said.append(words)
                 return nil
-            case .call(let call):
-                switch try await sendKept(groupId, outboxId: call.outboxId, entry: call.entry, only: nil) {
-                case .landed:
-                    done.changed = true
-                case .wiped: return DueDone(wiped: true)
-                case .refused(let words):
-                    done.refused = true
-                    done.said.append(words)
-                    return nil
-                case .stale, .otherKeys, .other: return nil
-                case .pending: return done
-                }
+            }
+        }
+        return nil
+    }
+
+    /* What one call taking new keys came to; `unlinked`: no signed link leads to somebody's; `waiting`: a change is kept unanswered. */
+    private enum TakenKeys { case landed, unlinked, unchanged, waiting, wiped, overtaken, refused(String) }
+
+    private func takeNewKeys(_ summary: GroupSummary, of some: [String], check: ((StagedCall) throws -> Void)? = nil) async throws -> TakenKeys {
+        let groupId = summary.id
+        var unlinked = false
+        let staged = try await stageOver(summary, listsKeys: true, check: check) { view, revision, identities in
+            let call = try await self.newKeysCall(groupId, view, revision, identities, some: some, left: [])
+            if case .needsCheck(let people) = call {
+                self.keepForContinue(groupId, view, people)
+                unlinked = true
+            }
+            return call
+        }
+        if unlinked { return .unlinked }
+        switch staged {
+        case .wiped: return .wiped
+        // Everyone's keys are the listed ones by now: another manager's phone took them.
+        case .unchanged: return .unchanged
+        case .waiting: return .waiting
+        case .refused(let words): return .refused(words)
+        case .call(let call):
+            switch try await sendKept(groupId, outboxId: call.outboxId, entry: call.entry, only: nil) {
+            case .landed: return .landed
+            case .wiped: return .wiped
+            case .refused(let words): return .refused(words)
+            case .stale, .otherKeys, .other: return .overtaken
+            case .pending: return .waiting
+            }
+        }
+    }
+
+    enum ListingStop { case waiting, wiped }
+
+    /*
+     * The new keys of `due` on the list before another change goes over it, in its turn (the web's listNewKeys): a folder's
+     * key and the family's are sealed to the keys an entry names, and this account signs with those. Whoever no signed link
+     * reaches stays as they are, and a call that doesn't land leaves the change to fail or go through over the list there is;
+     * one kept unanswered holds it.
+     */
+    func listNewKeys(_ summary: GroupSummary, _ due: [String]) async throws -> ListingStop? {
+        for some in Self.newKeysCalls(due, me: userId.lowercased()) {
+            switch try await takeNewKeys(summary, of: some) {
+            case .landed, .unlinked, .unchanged: continue
+            case .waiting: return .waiting
+            case .wiped: return .wiped
+            // A leaving the call met, finished in its place, may be the one kept.
+            case .overtaken, .refused: return try records.outboxList(userId: userId, groupId: summary.id).isEmpty ? nil : .waiting
             }
         }
         return nil
@@ -462,7 +537,7 @@ extension FamilySync {
             var managed: Set<String> = []
             let staged: Staged
             do {
-                staged = try await stageOver(summary) { view, revision, identities in
+                staged = try await stageOver(summary, listsKeys: true) { view, revision, identities in
                     managed = Self.managers(view)
                     if let checked, case let id = checked.userId.lowercased(), !left.contains(id), view.members.contains(where: { $0.userId.lowercased() == id }),
                        identities[id]?.identity != nil, !Self.fits(checked.commitment, identities[id]?.commitment) { throw NotTheCheckedKeys() }

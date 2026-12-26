@@ -78,6 +78,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.hushos.app.data.drive.NotAuthenticated
 import com.hushos.app.data.families.FamilyFork
 import com.hushos.app.data.families.FamilyMemberRef
 import com.hushos.app.data.families.FamilyState
@@ -87,6 +88,7 @@ import com.hushos.app.data.families.MemberStanding
 import com.hushos.app.data.families.checkedFamilyWith
 import com.hushos.app.data.trust.firstNameOf
 import com.hushos.app.data.families.memberStandings
+import com.hushos.app.data.transfers.rethrowIfCancelled
 import com.hushos.app.ui.Alpine
 import com.hushos.app.ui.DestinationBar
 import com.hushos.app.ui.drive.BrowseScreen
@@ -251,6 +253,10 @@ fun FamilyPage(model: DriveViewModel, groupId: String, part: FamilyPart, onLeft:
         // Read for the session the page began in: what lands after a sign-out or a switch is dropped, never drawn.
         val session = families.begin() ?: return@LaunchedEffect
         val read = view?.let { shown -> families.run(session) { it.memberStandings(shown) } ?: return@LaunchedEffect }
+        read?.exceptionOrNull()?.let {
+            it.rethrowIfCancelled()
+            if (it is NotAuthenticated) { model.lostSession(); return@LaunchedEffect }
+        }
         val with = families.run(session) { it.checkedFamilyWith(groupId) } ?: return@LaunchedEffect
         standings = read?.getOrNull()
         unread = read?.isFailure == true

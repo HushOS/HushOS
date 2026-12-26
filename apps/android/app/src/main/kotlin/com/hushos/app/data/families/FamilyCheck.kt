@@ -57,17 +57,31 @@ data class CheckStart(val state: FamilyState, val code: FamilyCheckCode?, val pr
 /*
  * Each member's standing on this phone (3.8): VERIFIED only when this account's own verified pin of them (no
  * `trustedVia`) agrees with the guard and its key commitment is their entry's now;
- * CHANGED when the pin disagrees with the guard; anything else not verified. One guarded read: the verdict and the keys
- * compared with the entry are the same pin's. A guard that can't be read throws: nobody is shown verified.
+ * CHANGED when the pin disagrees with the guard; anything else not verified. An entry that still names the keys their own
+ * upgrade replaced counts as their entry of now (the core's word on their links): no manager's phone has put it right yet.
+ * One guarded read: the verdict and the keys compared with the entry are the same pin's. A guard that can't be read throws: nobody is shown verified.
  */
 fun FamilySync.memberStandings(view: FamilyView): Map<String, MemberStanding> {
     val standings = vault.guardedStandings()
+    // No answer says nothing of the others: only who the question was about waits, unchecked, for the next look. Not in the
+    // family any more is an answer, and let go of as a sync's.
+    val served by lazy {
+        try { fetchIdentities(view.groupId) } catch (error: Exception) {
+            if (error is com.hushos.app.data.drive.NotAuthenticated || error is com.hushos.app.data.vault.SessionEnded) throw error
+            if (error is GroupsApiError && error.isNotMember) throw FamilyRemovedNow(removedNow(view.groupId), error)
+            emptyMap()
+        }
+    }
+    fun beforeUpgrade(id: String, commitment: String) =
+        served[id]?.let { ledger.entryBeforeUpgrade(view.groupId, view.rosterDigest, id, commitment, it.links) } == true
     return view.members.filter { !it.userId.equals(userId, ignoreCase = true) }.associate { member ->
         val id = member.userId.lowercase()
         val (pin, standing) = standings[id] ?: return@associate id to MemberStanding.NOT_VERIFIED
+        val held = pin.commitment
         id to when {
             standing.changed -> MemberStanding.CHANGED
-            standing.verified && pin.trustedVia == null && pin.verified && pin.commitment != null && pin.commitment == member.commitment -> MemberStanding.VERIFIED
+            standing.verified && pin.trustedVia == null && pin.verified && held != null &&
+                (held == member.commitment || beforeUpgrade(id, held)) -> MemberStanding.VERIFIED
             else -> MemberStanding.NOT_VERIFIED
         }
     }

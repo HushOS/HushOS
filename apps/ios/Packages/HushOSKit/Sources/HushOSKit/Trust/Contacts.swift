@@ -560,7 +560,7 @@ extension Vault {
             let record = try areaLedger.familyShareRecord(
                 workspaceId: workspaceId, nodeId: item.id,
                 grantee: .user(userId: contact.userId.lowercased(), encryptionPublicKey: grantee.keys.encryptionPublicKey, kemPublicKey: grantee.keys.kemPublicKey),
-                role: role == "editor" ? .editor : .viewer, granter: keys
+                role: role == "editor" ? .editor : .viewer, granter: try await listedKeys(workspaceId)
             )
             let ctx = ShareContext(workspaceId: workspaceId, nodeId: item.id, keyEpoch: item.node.keyEpoch, granteeUserId: contact.userId, granterUserId: session.userId)
             let envelope = try shareSealTo(ctx: ctx, nodeKey: nodeKey, granter: keys, grantee: grantee.keys)

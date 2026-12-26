@@ -144,7 +144,9 @@ public struct GroupDetail: Codable, Sendable, Equatable {
     public let head: Head?
 
     /* What is due, as a manager is told it; anything less is no answer. */
-    func managersDue() throws -> Due {
+    func managersDue() throws -> Due { try Self.managersDue(due) }
+
+    static func managersDue(_ due: Due?) throws -> Due {
         guard let due, due.whole else { throw GroupsAPIError(status: 0, code: nil, message: GroupsAPIError.noAnswer) }
         return due
     }
@@ -187,8 +189,8 @@ public struct RosterPage: Codable, Sendable {
     public let next: Int?
 }
 
-/* Route 6's row: a member's current identity (none for an account that is gone) and links. */
-public struct MemberIdentity: Codable, Sendable {
+/* Route 6's row: a member's current identity (none for an account that is gone) and the links from their earlier ones. */
+public struct MemberIdentity: Decodable, Sendable {
     public struct Identity: Codable, Sendable, Equatable {
         public let keyVersion: UInt64
         public let encryptionPublicKey: String
@@ -203,43 +205,43 @@ public struct MemberIdentity: Codable, Sendable {
                        mlDsaPublicKey: mlDsaPublicKey, kemPublicKey: kemPublicKey)
         }
     }
-    public struct Link: Codable, Sendable, Equatable {
-        public let oldKeyVersion: UInt64
-        public let newKeyVersion: UInt64
-        public let oldEncryptionPublicKey: String
-        public let oldSigningPublicKey: String
-        public let oldMlDsaPublicKey: String
-        public let newEncryptionPublicKey: String
-        public let newSigningPublicKey: String
-        public let newMlDsaPublicKey: String
-        public let newKemPublicKey: String
-        public let signature: String
-        public let consent: String?
-
-        var link: SuccessionLink {
-            SuccessionLink(
-                oldKeyVersion: oldKeyVersion, newKeyVersion: newKeyVersion, oldEncryptionPublicKey: oldEncryptionPublicKey,
-                oldSigningPublicKey: oldSigningPublicKey, oldMlDsaPublicKey: oldMlDsaPublicKey, newEncryptionPublicKey: newEncryptionPublicKey,
-                newSigningPublicKey: newSigningPublicKey, newMlDsaPublicKey: newMlDsaPublicKey, newKemPublicKey: newKemPublicKey,
-                signature: signature, consent: consent
-            )
-        }
-    }
     public let userId: String
     /* Nil once their account is gone, which only an explicit null says. */
     public let identity: Identity?
-    public let links: [Link]
+    /* The links from their earlier ones, as the core reads them. */
+    let links: [IdentityLink]
     /* Whether the server answered for them: their identity and its links, or that null. Anything else is no answer (`fetchIdentities`). */
     let answered: Bool
 
     private enum CodingKeys: String, CodingKey { case userId, identity, links }
+
+    /* One field of a link: which there are is the core's to say. */
+    private enum Field: Codable {
+        case text(String), number(UInt64), other
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            self = if let text = try? value.decode(String.self) { .text(text) } else if let number = try? value.decode(UInt64.self) { .number(number) } else { .other }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var value = encoder.singleValueContainer()
+            switch self {
+            case .text(let text): try value.encode(text)
+            case .number(let number): try value.encode(number)
+            case .other: try value.encodeNil()
+            }
+        }
+    }
 
     public init(from decoder: Decoder) throws {
         let row = try decoder.container(keyedBy: CodingKeys.self)
         userId = try row.decode(String.self, forKey: .userId)
         if row.contains(.identity), try row.decodeNil(forKey: .identity) {
             (identity, links, answered) = (nil, [], true)
-        } else if let identity = try? row.decode(Identity.self, forKey: .identity), let links = try? row.decode([Link].self, forKey: .links) {
+        } else if let identity = try? row.decode(Identity.self, forKey: .identity), let served = try? row.decode([[String: Field]].self, forKey: .links),
+                  // One this app can't read refuses them all: nothing is judged around it.
+                  let links = try? identityLinksRead(json: String(decoding: JSONEncoder().encode(served), as: UTF8.self)) {
             (self.identity, self.links, answered) = (identity, links, true)
         } else {
             (identity, links, answered) = (nil, [], false)
@@ -259,11 +261,11 @@ public struct MemberIdentity: Codable, Sendable {
             userId: userId.lowercased(),
             identity: PublicIdentity(keyVersion: identity.keyVersion, encryptionPublicKey: identity.encryptionPublicKey, signingPublicKey: identity.signingPublicKey,
                                      mlDsaPublicKey: identity.mlDsaPublicKey, kemPublicKey: identity.kemPublicKey, keysSignature: signature),
-            links: links.map { .succession($0.link) })
+            links: links)
     }
 }
 
-struct IdentitiesPage: Codable, Sendable {
+struct IdentitiesPage: Decodable, Sendable {
     let identities: [MemberIdentity]
     let next: String?
 }

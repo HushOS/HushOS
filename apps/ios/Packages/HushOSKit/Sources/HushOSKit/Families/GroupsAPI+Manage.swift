@@ -13,6 +13,8 @@ import HushOSCore
 public struct GroupHead: Codable, Sendable, Equatable {
     public let version: UInt64?
     public let revision: UInt64?
+    /* The family key's: its own change moves this and the revision, and makes no list. */
+    public let groupKeyVersion: UInt64?
 }
 
 /*
@@ -137,12 +139,19 @@ extension GroupsAPI {
     }
 
     /* 3: the head a call is staged over. */
-    func head(_ groupId: String) async throws -> GroupHead {
-        struct Reply: Decodable { let head: GroupHead? }
-        guard let head = try await call("GET", try groupPath(groupId), body: nil, as: Reply.self).head else {
+    func head(_ groupId: String) async throws -> GroupHead { try await headAndDue(groupId).head }
+
+    /* The same with what the family is owed, from one answer. */
+    func headAndDue(_ groupId: String) async throws -> (head: GroupHead, due: GroupDetail.Due?) {
+        struct Reply: Decodable {
+            let head: GroupHead?
+            let due: GroupDetail.Due?
+        }
+        let reply = try await call("GET", try groupPath(groupId), body: nil, as: Reply.self)
+        guard let head = reply.head else {
             throw GroupsAPIError(status: 502, code: nil, message: "Something went wrong. Try again in a moment.")
         }
-        return head
+        return (head, reply.due)
     }
 
     /*
@@ -291,6 +300,11 @@ extension GroupsAPI {
         struct Reply: Decodable {}
         _ = try await call("PUT", try groupPath(groupId) + "/areas/\(workspaceId.lowercased())/previous-root",
                            body: ["rotationId": rotationId, "previousRootKeyEnvelope": base64urlEncode(bytes: envelope)], as: Reply.self)
+    }
+
+    /* 10: a new family key on the member list there is, as the core made it. */
+    func postSuccession(_ groupId: String, body: String) async throws -> CallAnswer {
+        try await answer("POST", try groupPath(groupId) + "/key-successions", body: Data(body.utf8))
     }
 
     /* 22: a folder's owed grants, as the core made them. */

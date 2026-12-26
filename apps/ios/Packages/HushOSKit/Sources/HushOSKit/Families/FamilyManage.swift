@@ -210,7 +210,7 @@ extension FamilySync {
     static let sendsPerCall = 3
     static let fixesPerCall = 3
 
-    private func familyName(_ groupId: String) -> String { families[groupId] ?? summaries[groupId]?.name ?? "this family" }
+    func familyName(_ groupId: String) -> String { families[groupId] ?? summaries[groupId]?.name ?? "this family" }
 
     // MARK: Lists and plain manager actions
 
@@ -293,13 +293,25 @@ extension FamilySync {
      */
     private func inviteInTurn(_ summary: GroupSummary, email: String, roles: [GroupRole], invitationId: String, expiresAt: UInt64) async throws {
         let groupId = summary.id
-        for attempt in 0 ..< 2 {
+        var synced = false
+        var listed = false
+        // The server takes one under the keys this account has now: another device may have upgraded it while this phone was open.
+        _ = try await vault.servedIdentityKeys()
+        for _ in 0 ..< 3 {
             let answer: InvitationSigned
             do {
                 answer = try ledger.invitationSign(me: try await vault.ownIdentities(), identity: try await vault.currentIdentityEnvelope(),
                                                    groupId: groupId, invitationId: invitationId, email: email, roles: roles, expiresAt: expiresAt)
-            } catch let error as CoreError where attempt == 0 && FamilyWords.message(of: error) == ManageWords.unlockFirst {
+            } catch let error as CoreError where !synced && FamilyWords.message(of: error) == ManageWords.unlockFirst {
                 // A cold start: no family sync has opened the account in the ledger yet. Synced first, as for no member list.
+                answer = .syncFirst
+            } catch let error as CoreError where !listed {
+                // It counts under the keys their entry names alone, so new ones go on the list before it. Where they are
+                // on it already, another device put them there since this phone's last look.
+                if newKeysDue(groupId, try await api.managersDue(groupId)).contains(userId.lowercased()) {
+                    _ = try await listNewKeys(summary, [userId.lowercased()])
+                    (listed, synced) = (true, false)
+                } else if synced { throw error }
                 answer = .syncFirst
             }
             switch answer {
@@ -307,7 +319,8 @@ extension FamilySync {
                 try await api.invite(groupId, email: email, roles: roles, invitationId: invitationId, signed: signed)
                 return
             case .syncFirst:
-                guard attempt == 0 else { break }
+                guard !synced else { break }
+                synced = true
                 let state = await syncInTurn(groupId)
                 // A 401 the sync met is the lost session.
                 if case .failed? = state, let ended = endedBy {
@@ -740,8 +753,9 @@ extension FamilySync {
             owed.append(OwedGrant(workspaceId: workspaceId, userId: user, kemPublicKey: kem))
         }
         let me = try await vault.ownIdentities()
-        let envelope = try await vault.currentIdentityEnvelope()
         for attempt in 0 ..< 2 {
+            // Asked at each try: the sync between them can bring a list that names this account's new keys.
+            let envelope = try await vault.listedIdentity(groupId)
             switch try ledger.grantsBody(me: me, identity: envelope, groupId: groupId, missing: owed) {
             case .grants(let requests):
                 for request in requests {
@@ -948,15 +962,16 @@ extension FamilySync {
      * (a change between the two: synced again), the settings read afresh, every member's ML-KEM key,
      * and `build` given the head's revision; the group key's seal opened when the core asks. The
      * call is kept before anything is sent (`kept` hears it, after the put). A sync that fails is a
-     * refusal or the lost session, never a landing or an absence.
+     * refusal or the lost session, never a landing or an absence. Members' new keys go on the list before it (`listNewKeys`),
+     * unless the call takes them itself (`listsKeys`).
      */
     /* Tests: runs right after a staged call is written to the outbox, as a process stopped there (throw to stop). */
     @TaskLocal static var afterKeeping: (@Sendable () throws -> Void)?
 
-    func stageCall(_ summary: GroupSummary, operation: RoleOperation? = nil, check: ((StagedCall) throws -> Void)? = nil,
+    func stageCall(_ summary: GroupSummary, operation: RoleOperation? = nil, listsKeys: Bool = false, check: ((StagedCall) throws -> Void)? = nil,
                    kept: (() throws -> Void)? = nil,
                    build: (FamilyView, UInt64, [String: String]) async throws -> RosterCall) async throws -> Staged {
-        try await stageOver(summary, operation: operation, check: check, kept: kept) { view, revision, identities in
+        try await stageOver(summary, operation: operation, listsKeys: listsKeys, check: check, kept: kept) { view, revision, identities in
             try await build(view, revision, Self.kems(identities))
         }
     }
@@ -974,7 +989,7 @@ extension FamilySync {
     }
 
     /* `stageCall` for a build that needs more of the members than those keys: the one answer of route 6 this call is made from. */
-    func stageOver(_ summary: GroupSummary, operation: RoleOperation? = nil, check: ((StagedCall) throws -> Void)? = nil,
+    func stageOver(_ summary: GroupSummary, operation: RoleOperation? = nil, listsKeys: Bool = false, check: ((StagedCall) throws -> Void)? = nil,
                    kept: (() throws -> Void)? = nil,
                    build: (FamilyView, UInt64, [String: MemberIdentity]) async throws -> RosterCall) async throws -> Staged {
         let groupId = summary.id
@@ -991,8 +1006,10 @@ extension FamilySync {
             refusals[groupId] = .notYet
             return .refused(words)
         }
-        var openedKey = false
-        for _ in 0 ..< 4 {
+        // The family key's version opened here: another manager may change it before the next round.
+        var openedKey: UInt64?
+        var listed = listsKeys
+        for _ in 0 ..< 5 {
             let state = await syncInTurn(groupId)
             try lostSession(state)
             guard case .accepted(let view)? = state else {
@@ -1006,12 +1023,24 @@ extension FamilySync {
             // and each round trip one after another is what a person waits on. The head decides first.
             async let pinRead = vault.familyPin(groupId)
             async let identitiesRead = fetchIdentities(groupId)
-            let head = try await api.head(groupId)
+            let (head, due) = try await api.headAndDue(groupId)
             guard let version = head.version, let revision = head.revision else { return notYet("Something went wrong. Try again in a moment.") }
             // A change landed between the sync and the head read: synced again before anything is signed.
-            if version != view.rosterVersion { continue }
+            if version != view.rosterVersion || head.groupKeyVersion ?? view.groupKeyVersion != view.groupKeyVersion { continue }
             _ = try await pinRead
             let identities = try await identitiesRead
+            let newKeys = listed || !manages(view) ? [] : newKeysDue(groupId, try GroupDetail.managersDue(due))
+            if !newKeys.isEmpty {
+                listed = true
+                let stop = try await listNewKeys(summary, newKeys)
+                // What that call came to isn't this one's answer.
+                refusals[groupId] = nil
+                switch stop {
+                case .wiped?: return .wiped
+                case .waiting?: return .waiting
+                case nil: continue
+                }
+            }
             let staged: RosterCall
             do {
                 staged = try await build(view, revision, identities)
@@ -1043,9 +1072,13 @@ extension FamilySync {
             case .needsCheck:
                 return .refused(ManageWords.accountChanged(nil))
             case .openKeyFirst:
-                if openedKey { return notYet(ManageWords.noSeal) }
-                openedKey = true
-                if let words = try await openGroupKey(groupId, identities: identities) { return notYet(words) }
+                if openedKey == view.groupKeyVersion { return notYet(ManageWords.noSeal) }
+                switch try await openGroupKey(groupId, identities: identities) {
+                case .opened: openedKey = view.groupKeyVersion
+                // Taken in by the sync at the top of the next round.
+                case .later: continue
+                case .refused(let words): return notYet(words)
+                }
             }
         }
         return notYet(ManageWords.keepsChanging(summary.name))
@@ -1081,24 +1114,32 @@ extension FamilySync {
         }
     }
 
+    enum GroupKeyOpened {
+        case opened
+        /* A seal of a later key than the member list's here: another manager changed it since the last sync. */
+        case later
+        case refused(String)
+    }
+
     /* Route 8's seal opened by the ledger (a first change after a key change); the words when it can't be. */
-    private func openGroupKey(_ groupId: String, identities: [String: MemberIdentity]) async throws -> String? {
+    func openGroupKey(_ groupId: String, identities: [String: MemberIdentity]) async throws -> GroupKeyOpened {
         let seal: KeySealView
         do {
             seal = try await api.keySeal(groupId)
         } catch let error as GroupsAPIError where error.code == "no-seal" {
-            return ManageWords.noSeal
+            return .refused(ManageWords.noSeal)
         }
+        if let chain = acceptedChain(groupId), seal.groupKeyVersion > chain.groupKeyVersion() { return .later }
         guard let sealer = identities[seal.sealerUserId.lowercased()], let keys = sealer.identity,
               let mlDsa = try? base64urlDecode(value: keys.mlDsaPublicKey), let envelope = try? base64urlDecode(value: seal.envelope) else {
-            return ManageWords.keysUnread
+            return .refused(ManageWords.keysUnread)
         }
         let holder = try await vault.identityEnvelope(atKeyVersion: seal.holderKeyVersion)
         _ = try ledger.openGroupKey(me: try await vault.ownIdentities(), groupId: groupId,
                                     seal: ServedKeySeal(groupKeyVersion: seal.groupKeyVersion, holderKeyVersion: seal.holderKeyVersion, sealerUserId: seal.sealerUserId,
                                                         rosterVersion: seal.rosterVersion, rosterDigest: seal.rosterDigest, envelope: envelope),
-                                    sealerMlDsaPublicKey: mlDsa, sealerHistory: SignerHistory(served: keys.served, links: sealer.links.map(\.link)), holder: holder)
-        return nil
+                                    sealerMlDsaPublicKey: mlDsa, sealerHistory: SignerHistory(served: keys.served, links: sealer.links), holder: holder)
+        return .opened
     }
 
     /*

@@ -7,6 +7,7 @@ import com.hushos.app.data.drive.sync
 import com.hushos.app.data.newPerson
 import com.hushos.app.data.servedKeys
 import com.hushos.app.data.trust.ContactPin
+import com.hushos.app.data.trust.addContact
 import com.hushos.app.data.trust.commitTrust
 import com.hushos.app.data.trust.contactStandings
 import com.hushos.app.data.trust.setPin
@@ -16,6 +17,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -127,6 +129,44 @@ class FamilyCheckTest {
         assertEquals(MemberStanding.NOT_VERIFIED, standings[sam.userId])
         // The pin itself reads verified and agrees with the guard: only the entry's keys stop it.
         assertTrue(phone.vault.contactStandings()[sam.userId]!!.verified)
+    }
+
+    /*
+     * Grace, whose words were compared, upgraded, and the member list still names the keys she had: she stays Verified until a
+     * manager's phone puts the new ones on it. Keys she replaced don't. Fails if everybody reads Not verified on the day they
+     * upgrade, or any link at all does.
+     */
+    @Test
+    fun aCheckedMembersOwnUpgradeKeepsThemVerified() {
+        family.samLetsIn(server.grace)
+        val id = server.grace.id.lowercase()
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertEquals(MemberStanding.VERIFIED, phone.sync.memberStandings(view())[id])
+        family.graceUpgrades()
+        server.succession = server.memberLinks.getValue(id)
+        phone.vault.addContact("grace@example.org")
+        assertNotNull(server.settings().pinOf(id)?.keysUpgradedAt)
+        // Her words compared for the first time after it: the pin says nothing of an upgrade, and her link still does.
+        val followed = server.settings().pinOf(id)!!
+        family.verifyPin(server.grace, "grace@example.org", "Grace Hopper")
+        assertNull(server.settings().pinOf(id)?.keysUpgradedAt)
+        assertEquals(MemberStanding.VERIFIED, family.phone().let { it.sync.memberStandings((it.sync.sync(family.summary) as FamilyState.Accepted).view) }[id])
+        server.editSettings { it.pin(followed) }
+        assertEquals(MemberStanding.VERIFIED, phone.sync.memberStandings(view())[id])
+        // No answer about her keys: she waits, and the others are shown all the same.
+        val shown = view()
+        val others = phone.sync.memberStandings(shown) - id
+        family.identityReadsLeft = 0
+        assertEquals(others + (id to MemberStanding.NOT_VERIFIED), phone.sync.memberStandings(shown))
+        family.identityReadsLeft = -1
+        // The server leaves the link out: no word for it, no mark.
+        val links = server.memberLinks.remove(id)!!
+        assertEquals(MemberStanding.NOT_VERIFIED, phone.sync.memberStandings(view())[id])
+        server.memberLinks[id] = links
+        // Not in the family any more, says the answer about her keys: let go of, never taken for no answer.
+        family.notMember = true
+        assertThrows(FamilyRemovedNow::class.java) { phone.sync.memberStandings(shown) }
+        assertNull(phone.sync.acceptedChain(family.groupId))
     }
 
     /*

@@ -13,12 +13,14 @@
 //!   a removed member's file reads `FormerMember`, named after them, whoever
 //!   walked it.
 
-use crate::account::identity::{ServedKeys, SuccessionLink};
+use crate::account::identity::ServedKeys;
+use crate::account::identity_v3::IdentityLink;
 use crate::drive::history::ListSigner;
 use crate::groups::group_trust::{
     group_metadata_integrity, group_metadata_rekeyed_integrity, group_version_integrity,
-    group_version_rekeyed_integrity, group_writer_trust, AcceptedRosters, GroupIntegrity, GroupReading,
-    GroupRekeyedTrust, GroupRekeyedVerdict, GroupVerdict, GroupWriterTrust, SuccessionCache, WriterPin,
+    group_version_rekeyed_integrity, writer_trust, AcceptedRosters, GroupIntegrity, GroupReading,
+    GroupRekeyedTrust, GroupRekeyedVerdict, GroupVerdict, GroupWriterTrust, ServedWriter, SuccessionCache,
+    WriterPin,
 };
 use crate::groups::groups::MemberStatus;
 use crate::groups::rotation_records::ServedRekey;
@@ -42,7 +44,7 @@ pub struct GroupWriter {
     pub user_id: String,
     pub pinned: Option<WriterPin>,
     pub served: Option<ServedKeys>,
-    pub links: Option<Vec<SuccessionLink>>,
+    pub links: Option<Vec<IdentityLink>>,
     pub personal: Option<TrustedKeys>,
     #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     /* Left out of what a device keeps (device_people.rs): only the server's latest answer says it. */
@@ -203,18 +205,14 @@ impl Judge {
             return held.clone();
         }
         let writer = self.writers.get(user_id);
-        let trust = group_writer_trust(
-            self.group_id.clone(),
-            self.areas.clone(),
-            self.reading.clone(),
-            self.workspace_id.clone(),
-            user_id.to_string(),
-            writer.and_then(|w| w.pinned.clone()),
-            writer.and_then(|w| w.served.clone()),
-            writer.and_then(|w| w.links.clone()),
-            writer.is_some_and(|w| w.gone),
-            self.cache.clone(),
-        );
+        let served = ServedWriter {
+            pinned: writer.and_then(|w| w.pinned.clone()),
+            served: writer.and_then(|w| w.served.clone()),
+            links: writer.and_then(|w| w.links.clone()),
+            gone: writer.is_some_and(|w| w.gone),
+        };
+        let (family, reading, cache) = (&self.group_id, self.reading.clone(), self.cache.as_deref());
+        let trust = writer_trust(family, &self.areas, reading, &self.workspace_id, user_id, served, cache);
         self.trust.borrow_mut().insert(user_id.to_string(), trust.clone());
         trust
     }

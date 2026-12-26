@@ -197,6 +197,8 @@ class FamilyFixture(val server: FakeDrive) {
     @Volatile var rostersFail = false
     /* Route 6 answers this many more reads, then fails every one with a 503 while it is 0; -1 never fails. */
     @Volatile var identityReadsLeft = -1
+    /* The creator's row of route 6 comes without the key a family's key is sealed to. */
+    @Volatile var samsRowUnread = false
     @Volatile var groupState = "active"
     /* Maya's roles as route 2 lists them (`members` once Sam makes her a manager). */
     @Volatile var listedRoles: List<String> = emptyList()
@@ -221,6 +223,8 @@ class FamilyFixture(val server: FakeDrive) {
     /* Route 28's calls (the run each names), and its answer: null puts the key again. */
     val previousRoots = java.util.concurrent.CopyOnWriteArrayList<String>()
     @Volatile var previousRootRefusal: Pair<Int, JSONObject>? = null
+    /* Route 10's calls. */
+    val keySuccessions = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
     val holdRows = ServedRows()
     /* Route 27: each hold asked, by whom it holds, and how it is answered while set (else placed). */
     val holdsAsked = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -285,6 +289,9 @@ class FamilyFixture(val server: FakeDrive) {
     fun graceReplacesHerKeys() = keysMoved(server.replaceGraceKeys())
     fun mayaReplacedHerKeys() = keysMoved(server.replaceMyKeys())
     fun replacesTheirKeys(email: String) = keysMoved(server.replaceKeysOf(email))
+    /* They upgraded to version 3 keys. */
+    fun graceUpgrades() = keysMoved(server.upgradeGraceKeys())
+    fun mayaUpgraded() = keysMoved(server.upgradeMyKeys())
     /* Grace started her account over: keys no link leads to. */
     fun startsOver(email: String) = keysMoved(server.startOver(email))
     fun graceStartsOver() = run { server.startOverGrace(); keysMoved(server.grace) }
@@ -308,7 +315,7 @@ class FamilyFixture(val server: FakeDrive) {
             method == "GET" && path == "groups/$groupId" -> if (notMember) notMemberAnswer() else 200 to JSONObject()
                 .put("due", JSONObject().put("grants", JSONArray(dueGrants.map { (workspace, user) -> JSONObject().put("workspaceId", workspace).put("userId", user) })).put("markLeft", JSONArray(dueMarkLeft)).put("rotations", JSONArray(dueRotations)).put("foldIn", JSONArray(dueFoldIn))
                     .put("holds", JSONArray(holdRows.toList())))
-                .put("head", JSONObject().put("version", chain.size).put("revision", revision)).put("members", JSONArray()
+                .put("head", JSONObject().put("version", chain.size).put("revision", revision).put("groupKeyVersion", successions.size + 1)).put("members", JSONArray()
                 .put(JSONObject().put("userId", creator.id).put("name", "Sam Lindqvist").put("email", "sam@example.org").put("state", "active").put("roles", JSONArray().put("billing").put("members")))
                 .put(JSONObject().put("userId", member.id.lowercase()).put("name", "Maya").put("email", "me@example.org").put("state", "active").put("roles", JSONArray()))
                 .apply { joined.forEach { person -> put(JSONObject().put("userId", person.id.lowercase()).put("name", nameOf(person)).put("email", emailOf(person)).put("state", if (person.id.lowercase() in leftUnmarked) "left" else "active").put("roles", JSONArray())) } })
@@ -328,7 +335,7 @@ class FamilyFixture(val server: FakeDrive) {
                 503 to JSONObject().put("message", "Drive is temporarily unavailable. Please try again.")
             method == "GET" && path == "groups/$groupId/identities" -> if (notMember) notMemberAnswer() else {
                 if (identityReadsLeft > 0) identityReadsLeft--
-                200 to JSONObject().put("identities", JSONArray().put(identity(creator)).put(identity(server.me)).apply { joined.forEach { put(identity(it)) } }).put("next", JSONObject.NULL)
+                200 to JSONObject().put("identities", JSONArray().put(identity(creator).apply { if (samsRowUnread) getJSONObject("identity").remove("kemPublicKey") }).put(identity(server.me)).apply { joined.forEach { put(identity(it)) } }).put("next", JSONObject.NULL)
             }
             method == "PUT" && path == "groups/$groupId/areas/$workspaceId/self-grant" -> { selfGrant = body.getJSONObject("grant"); 200 to JSONObject() }
             method == "GET" && path == "groups/$groupId/key-seal" -> keySeal?.let { 200 to it }
@@ -379,6 +386,19 @@ class FamilyFixture(val server: FakeDrive) {
                 if (notMember) notMemberAnswer() else 200 to JSONObject().put("plans", previewPlans)
             method == "POST" && segments.size == 5 && path.startsWith("groups/$groupId/members/") && segments[4] == "remove" -> applyRotating("remove", body)
             method == "POST" && path == "groups/$groupId/rosters" -> applyRotating("rosters", body)
+            // Route 10: a new family key on the list there is.
+            method == "POST" && path == "groups/$groupId/key-successions" -> {
+                keySuccessions.add(body)
+                if (body.optLong("expectedRevision", -1) != revision.toLong())
+                    return 409 to JSONObject().put("code", "stale").put("message", "Another change to the family landed first.")
+                val succession = signedOf(body.getJSONObject("succession"))
+                if (runCatching { creatorChain(chain, successions.toList() + succession) }.isFailure)
+                    return 400 to JSONObject().put("code", "invalid").put("message", "The change was refused.")
+                successions.add(succession)
+                standaloneSuccessions++
+                keepSeal(body)
+                200 to JSONObject().put("head", JSONObject().put("version", chain.size).put("revision", revision))
+            }
             // Route 28: a previous top-folder key put again, by the run it names; refused while `previousRootRefusal` says so.
             method == "PUT" && path == "groups/$groupId/areas/$workspaceId/previous-root" -> {
                 previousRoots.add(body.getString("rotationId"))
@@ -498,12 +518,7 @@ class FamilyFixture(val server: FakeDrive) {
             return 400 to JSONObject().put("code", "invalid").put("message", "The change was refused.").put("data", JSONObject().put("reason", "roster-chain"))
         chain = chain + next
         succession?.let(successions::add)
-        // The family's new key, sealed to Maya as a holder who stays: what route 8 serves her from now on.
-        body.optJSONArray("seals")?.let { seals ->
-            (0 until seals.length()).map(seals::getJSONObject).firstOrNull { it.optString("holderUserId").equals(member.id, ignoreCase = true) }?.let { seal ->
-                keySeal = JSONObject(seal.toString()).put("sealerUserId", member.id.lowercase()).apply { remove("holderUserId") }
-            }
-        }
+        keepSeal(body)
         if (userId == null) return 200 to JSONObject().put("head", JSONObject().put("version", chain.size).put("revision", revision))
         (listOf(server.grace) + server.others.values.map { it.first }).firstOrNull { it.id.equals(userId, ignoreCase = true) }?.let(joined::add)
         pendingRows.removeIf { it.optString("userId").equals(userId, ignoreCase = true) }
@@ -568,11 +583,7 @@ class FamilyFixture(val server: FakeDrive) {
             ?: return 400 to JSONObject().put("code", "invalid").put("message", "The change was refused.").put("data", JSONObject().put("reason", "roster-chain"))
         chain = chain + next
         succession?.let(successions::add)
-        body.optJSONArray("seals")?.let { seals ->
-            (0 until seals.length()).map(seals::getJSONObject).firstOrNull { it.optString("holderUserId").equals(member.id, ignoreCase = true) }?.let { seal ->
-                keySeal = JSONObject(seal.toString()).put("sealerUserId", member.id.lowercase()).apply { remove("holderUserId") }
-            }
-        }
+        keepSeal(body)
         // Whoever the roster marks left is out: route 3 and 6 no longer name them, and nothing is due for them.
         val gone = after.roster().members.filter { it.status == MemberStatus.LEFT }.map { it.userId.lowercase() }.toSet()
         joined.removeIf { it.id.lowercase() in gone }
@@ -611,6 +622,13 @@ class FamilyFixture(val server: FakeDrive) {
         if (kind == "delete") areaListed = false
         dueRotations = dueRotations.filter { ws -> wires.none { it.getString("workspaceId") == ws } }
         return 200 to JSONObject().put("head", JSONObject().put("version", chain.size).put("revision", revision))
+    }
+
+    /* The family's new key, sealed to Maya: what route 8 serves her from now on. */
+    private fun keepSeal(body: JSONObject) {
+        val seals = body.optJSONArray("seals") ?: return
+        val mine = (0 until seals.length()).map(seals::getJSONObject).firstOrNull { it.optString("holderUserId").equals(member.id, ignoreCase = true) } ?: return
+        keySeal = JSONObject(mine.toString()).put("sealerUserId", member.id.lowercase()).apply { remove("holderUserId") }
     }
 
     private fun signedOf(wire: JSONObject): SignedGroupStatement {

@@ -12,6 +12,7 @@ import com.hushos.app.data.trust.addContact
 import com.hushos.app.data.trust.firstNameOf
 import com.hushos.app.data.vault.familyPin
 import com.hushos.app.data.vault.identityEnvelope
+import com.hushos.app.data.vault.listedIdentity
 import com.hushos.app.data.vault.ownIdentities
 import com.hushos.core.AdmitInvitation
 import com.hushos.core.ChainRoute
@@ -919,7 +920,8 @@ private fun FamilySync.sendGrants(summary: GroupSummary, data: JSONObject?): Gra
         OwedGrant(workspace, user, kem)
     }
     repeat(2) { round ->
-        when (val calls = ledger.grantsBody(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, owed)) {
+        val signer = vault.listedIdentity(groupId)
+        when (val calls = ledger.grantsBody(vault.ownIdentities(), signer, groupId, owed)) {
             is GrantsCall.Grants -> {
                 for (request in calls.requests) {
                     val answer = api.postGrants(groupId, request.workspaceId, request.body)
@@ -1155,17 +1157,18 @@ internal class ContinueFirst(words: String) : StageRefused(words)
  * A roster call built by the core (the web's stageLocked): the family synced first in this turn, so the call builds on
  * the head the server has, and route 3's head checked against the chain that sync accepted (another manager's change
  * since: synced and staged again). Then every member's ML-KEM key (route 6), the group key's seal opened when the core
- * asks (route 8), and `build` given the head's revision. Kept in the outbox before anything is sent.
+ * asks (route 8), and `build` given the head's revision. Kept in the outbox before anything is sent. Members' new keys go
+ * on the list before it (`listNewKeys`), unless the call takes them itself (`listsKeys`).
  */
 internal fun FamilySync.stageCall(summary: GroupSummary, beforeKept: (outboxId: String) -> Unit = {}, operation: RoleOperation? = null,
     vet: (com.hushos.core.StagedCall) -> String? = { null }, build: (view: FamilyView, revision: ULong, kems: Map<String, String>) -> RosterCall): Staged =
-    stageOver(summary, beforeKept, operation, vet) { view, revision, identities -> build(view, revision, identities.kems()) }
+    stageOver(summary, beforeKept, operation, vet = vet) { view, revision, identities -> build(view, revision, identities.kems()) }
 
 /* The ML-KEM keys of one answer of route 6, by lowercase user id. */
 internal fun Map<String, MemberIdentity>.kems(): Map<String, String> = mapNotNull { (id, member) -> member.identity?.kemPublicKey?.let { id to it } }.toMap()
 
 /* `stageCall` for a build that needs more of the members than those keys: the one answer of route 6 this call is made from. */
-internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: String) -> Unit = {}, operation: RoleOperation? = null,
+internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: String) -> Unit = {}, operation: RoleOperation? = null, listsKeys: Boolean = false,
     vet: (com.hushos.core.StagedCall) -> String? = { null }, build: (view: FamilyView, revision: ULong, identities: Map<String, MemberIdentity>) -> RosterCall): Staged {
     val groupId = summary.id
     // The outbox's one gate, for every roster call: whatever is kept for the family goes first, each as it was signed (what
@@ -1175,8 +1178,10 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
         if (sendKept(summary, kept, saysLater = true) == CallEnd.Wiped) return Staged.Wiped
     }
     if (outbox.list(userId, groupId).isNotEmpty()) return Staged.Waiting
-    var keyOpened = false
-    repeat(4) {
+    // The family key's version opened here: another manager may change it before the next round.
+    var keyOpened: ULong? = null
+    var listed = listsKeys
+    repeat(5) {
         val view = when (val state = syncRevised(summary).state) {
             is FamilyState.Accepted -> state.view
             FamilyState.Wiped -> return Staged.Wiped
@@ -1190,14 +1195,24 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
         val head = api.group(groupId)
         val headVersion = head.headVersion ?: return Staged.Refused("Couldn’t check ${summary.name}. Try again.", retry = true)
         val revision = head.revision ?: return Staged.Refused("Couldn’t check ${summary.name}. Try again.", retry = true)
-        if (headVersion != view.rosterVersion.toLong()) return@repeat
-        // The ledger reads this account's contact pins from the settings it was handed last.
-        vault.familyPin(groupId)
+        val headKeyVersion = head.headKeyVersion ?: view.groupKeyVersion.toLong()
+        if (headVersion != view.rosterVersion.toLong() || headKeyVersion != view.groupKeyVersion.toLong()) return@repeat
         val identities = try {
             identitiesRead.get()
         } catch (failed: java.util.concurrent.ExecutionException) {
             throw failed.cause ?: failed
         }
+        val newKeys = if (listed || !manages(view, userId)) emptyList() else newKeysDue(groupId, head.managersDue)
+        if (newKeys.isNotEmpty()) {
+            listed = true
+            when (listNewKeys(summary, newKeys)) {
+                Rotated.Wiped -> return Staged.Wiped
+                Rotated.Waiting -> return Staged.Waiting
+                else -> return@repeat
+            }
+        }
+        // The ledger reads this account's contact pins from the settings it was handed last.
+        vault.familyPin(groupId)
         val call = try {
             build(view, revision.toULong(), identities)
         } catch (refused: StageRefused) {
@@ -1226,9 +1241,9 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
             // Asked only by the calls that take members' new keys, which answer it in their own words (takeNewKeys).
             is RosterCall.NeedsCheck -> return Staged.Refused(accountChanged(null))
             RosterCall.OpenKeyFirst -> {
-                if (keyOpened) return Staged.Refused("Another manager needs to open the family first. Try again later.", retry = true)
-                keyOpened = true
-                openGroupKey(groupId, identities)
+                if (keyOpened == view.groupKeyVersion) return Staged.Refused("Another manager needs to open the family first. Try again later.", retry = true)
+                // One of a later key is taken in by the sync at the top of the next round.
+                if (openGroupKey(groupId, identities)) keyOpened = view.groupKeyVersion
             }
         }
     }
@@ -1507,18 +1522,23 @@ internal fun FamilySync.callFor(summary: GroupSummary, person: String, first: St
     return RoleEnd.Refused("${summary.name} keeps changing. Try again in a moment.", retry = true)
 }
 
-/* Route 8's seal of the family's group key, opened by the ledger and kept there: the seed never leaves it. */
-private fun FamilySync.openGroupKey(groupId: String, identities: Map<String, MemberIdentity>) {
+/*
+ * Route 8's seal of the family's group key, opened by the ledger and kept there: the seed never leaves it. False for one of a
+ * later key than the member list's here: another manager changed it since the last sync.
+ */
+internal fun FamilySync.openGroupKey(groupId: String, identities: Map<String, MemberIdentity>): Boolean {
     val seal = try {
         api.keySeal(groupId)
     } catch (error: GroupsApiError) {
         if (error.code == "no-seal") throw FamilyFailure("Another manager needs to open the family first. Try again later.")
         throw error
     }
+    if (acceptedChain(groupId)?.let { seal.groupKeyVersion > it.groupKeyVersion() } == true) return false
     val sealer = identities[seal.sealerUserId.lowercase()]?.takeIf { it.identity != null }
         ?: throw FamilyFailure("HushOS couldn’t load everyone’s keys. Try again.")
     ledger.openGroupKey(vault.ownIdentities(), groupId, seal, base64urlDecode(sealer.identity!!.mlDsaPublicKey),
         SignerHistory(sealer.identity, sealer.links), vault.identityEnvelope(seal.holderKeyVersion))
+    return true
 }
 
 /*
@@ -1575,7 +1595,7 @@ fun FamilySync.invite(summary: GroupSummary, email: String, manages: Boolean) {
  */
 private fun FamilySync.inviteInTurn(summary: GroupSummary, email: String, roles: List<GroupRole>, invitationId: String, expiresAt: ULong) {
     val groupId = summary.id
-    repeat(2) {
+    repeat(2) { round ->
         when (val state = syncRevised(summary).state) {
             is FamilyState.Accepted -> {}
             // Let go of by the sync itself (published to the screens): said, nothing sent.
@@ -1583,7 +1603,15 @@ private fun FamilySync.inviteInTurn(summary: GroupSummary, email: String, roles:
             is FamilyState.Failed -> throw FamilyFailure(state.words)
             else -> throw FamilyFailure("Couldn’t check ${summary.name}. Try again.")
         }
-        when (val signed = ledger.invitationSign(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, invitationId, email, roles, expiresAt)) {
+        val answer = try {
+            ledger.invitationSign(vault.ownIdentities(), Auth.identity(vault.context, vault.api.session), groupId, invitationId, email, roles, expiresAt)
+        } catch (refused: CoreException) {
+            // It counts under the keys their entry names alone, so new ones go on the list before it.
+            if (round > 0 || userId.lowercase() !in newKeysDue(groupId, api.managersDue(groupId))) throw refused
+            listNewKeys(summary, listOf(userId.lowercase()))
+            return@repeat
+        }
+        when (val signed = answer) {
             is InvitationSigned.Signed -> { api.invite(groupId, email, roles, invitationId, signed.invitation); return }
             // Nothing committed after all (another device's change in between): synced once more.
             InvitationSigned.SyncFirst -> {}
