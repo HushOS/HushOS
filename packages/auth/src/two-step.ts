@@ -1608,11 +1608,12 @@ export async function makeBackupCodes(sessionToken: string | null, input: TwoSte
 }
 
 /*
- * The password and the step, checked as a sign-in would check them, and nothing changed: asked
+ * The password and the step, checked as a sign-in would check them, with nothing changed: asked
  * before a phone's app lock is turned on (docs/phone-lock-design.md 4), whose way back is a
- * sign-in. So only an answer that can be given again counts: a backup code would be used up by
- * proving it, and another device may not be there the next time. Refused before anything is spent,
- * as is an account key this server can't open.
+ * sign-in. It answers with what a sign-in brings, the password's envelope, and the phone opens it
+ * against the key it holds. Only an answer that can be given again counts: a backup code would be
+ * used up by proving it, another device may not be there the next time, and a paused app takes no
+ * code from a phone that proves no device. All of it is refused before anything is spent.
  */
 export async function proveSignIn(sessionToken: string | null, input: TwoStepChange) {
     const kind = input.twoStep?.proof.kind;
@@ -1626,7 +1627,9 @@ export async function proveSignIn(sessionToken: string | null, input: TwoStepCha
     const failure = () => new AuthError('Sign in to change two-step sign-in.', 401);
     const held = await accountKeysRepository.getAccountKey(user.id, user.credentialVersion);
     if (!held) throw failure();
-    await envelopeFromStore(held);
+    const envelope = await envelopeFromStore(held);
+    if (kind === 'totp' && (await twoStepRepository.getTwoStep(user.id)).totpFrozen)
+        throw refusals.frozen();
     const checked = await checkChangeStep({
         userId: user.id,
         sessionToken: token,
@@ -1641,9 +1644,12 @@ export async function proveSignIn(sessionToken: string | null, input: TwoStepCha
             proof: checked?.proof,
         }),
     );
-    await settleChangeStep(checked, passed, passed.status === 'ok' && passed.spent);
+    const spent = passed.status === 'ok' && passed.spent;
+    await settleChangeStep(checked, passed, spent);
     if (passed.status !== 'ok') throw failure();
-    return { success: true };
+    // The step went off meanwhile: its answer proved nothing, and without a step more is asked for.
+    if (input.twoStep && !spent) throw refusals.expired('change');
+    return { envelope };
 }
 
 /* Recent security activity: the last 90 days, newest first, for every session of the account. */

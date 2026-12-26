@@ -823,7 +823,7 @@ describe('changes that need the step', () => {
     }, 120_000);
 
     test('proving a sign-in takes the password and an answer that can be given again, and changes nothing', async () => {
-        const { who, cookie, codes } = await stepped();
+        const { who, cookie, secret, codes, factorId } = await stepped();
         const prove = async (twoStep?: unknown, cookies = cookie) => {
             await edge.db.delete(edge.schema.authRateLimits);
             const { proof } = await edge.passwordProof('/two-step/reauth', {}, { cookie: cookies });
@@ -852,15 +852,51 @@ describe('changes that need the step', () => {
                 body: { code: 'step-method' },
             });
         const answered = await phrase(mine);
-        expect(await prove(answered)).toMatchObject({ status: 200, body: { success: true } });
-        expect((await prove(answered)).status, 'an answer is good once').toBe(403);
-        expect(await prove(await phrase(await challenge(cookie, 'two-step')))).toMatchObject({
+        // What a sign-in would bring: the envelope the phone opens against the key it holds.
+        const row = (await edge.db.select().from(edge.schema.accountKeys)).find(
+            (key) => key.userId === who.userId,
+        )!;
+        expect(await prove(answered)).toMatchObject({
             status: 200,
+            body: { envelope: { wrappingSalt: row.wrappingSalt.toString('base64url') } },
         });
+        expect((await prove(answered)).status, 'an answer is good once').toBe(403);
+
+        // Paused, the app takes no code from a phone signing in anew, so none here; the phrase does.
+        const pause = (at: string) =>
+            edge.db.$client.query(
+                `update two_step_state set totp_frozen_at = ${at} where user_id = $1`,
+                [who.userId],
+            );
+        const next = await challenge(cookie, 'two-step');
+        const code = {
+            token: next.token,
+            proof: { kind: 'totp', code: await appCode(secret, 1) },
+        };
+        await pause('now()');
+        expect(await prove(code)).toMatchObject({ status: 403, body: { code: 'step-frozen' } });
+        const paused = await phrase(await challenge(cookie, 'two-step'));
+        expect((await prove(paused)).status).toBe(200);
+        await pause('null');
+        expect((await prove(code)).status, 'a code refused unspent').toBe(200);
         expect((await edge.call('GET', '/two-step', undefined, { cookie })).body).toMatchObject({
             on: true,
             backupCodesLeft: 10,
         });
+
+        // Turned off elsewhere after the step was asked for: its answer proves nothing.
+        const late = await phrase(await challenge(cookie, 'two-step'));
+        const off = await challenge(cookie, 'two-step');
+        const { proof } = await edge.passwordProof('/two-step/reauth', {}, { cookie });
+        const removed = await edge.call(
+            'DELETE',
+            `/two-step/methods/${factorId}`,
+            { ...proof, twoStep: await phrase(off) },
+            { cookie },
+        );
+        expect(removed).toMatchObject({ status: 200, body: { on: false } });
+        expect(await prove(late)).toMatchObject({ status: 403, body: { code: 'step-expired' } });
+        expect((await prove()).status).toBe(200);
 
         // Without the step, the password alone; and never without that.
         const plain = await signedIn();

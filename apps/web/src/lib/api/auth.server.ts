@@ -83,6 +83,7 @@ import {
     stepChallengeResponse,
     storageResponse,
     successionResponse,
+    signInProvedResponse,
     successResponse,
     totpConfirmedResponse,
     totpEnrolmentResponse,
@@ -596,7 +597,7 @@ export const authApi = new Elysia()
     // The password and the step, for nothing but the answer: a phone asks before App lock is turned on.
     .post(
         '/auth/two-step/check',
-        { currentClient: true, body: twoStepChangeSchema, response: { 200: successResponse } },
+        { currentClient: true, body: twoStepChangeSchema, response: { 200: signInProvedResponse } },
         ({ request, sessionToken, body }) => {
             guardAuthMutation(request);
             return auth.proveSignIn(sessionToken, body);
