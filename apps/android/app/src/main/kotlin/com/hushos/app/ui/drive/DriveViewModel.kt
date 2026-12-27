@@ -4989,10 +4989,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
     fun closeReading() = _state.update { it.copy(reading = null) }
 
-    /* The reader can't show what it holds: a file somebody tapped goes to another app, one read again by itself never does. */
-    fun unreadable(from: Context, open: Reading) {
+    /*
+     * The reader can't show what it holds: a file somebody tapped goes to another app, one read again by itself never does, nor a copy that
+     * isn't there to be read (`missing`), which no other app could read either.
+     */
+    fun unreadable(from: Context, open: Reading, missing: Boolean) {
         closeReading()
-        if (open.again) notify(com.hushos.app.data.vault.VersionWords.CHANGED) else com.hushos.app.ui.openElsewhere(from, open.uri, open.file, this)
+        if (missing) notify("Couldn’t open “${open.name}”. Try again.")
+        else if (open.again) notify(com.hushos.app.data.vault.VersionWords.CHANGED) else com.hushos.app.ui.openElsewhere(from, open.uri, open.file, this)
     }
 
     /* Whether the file is still called what the open copy is, and of its type. */
@@ -5000,10 +5004,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /*
      * The file of an open copy read again by itself, nobody having asked: nothing is fetched where it goes by another name or type by now, or is
-     * more than the reader shows (`unfit`), and the question before a file leaves HushOS is never asked, since this one doesn't.
+     * more than the reader shows (`unfit`), and the question before a file leaves HushOS is never asked, since this one doesn't. `overtaken`: as
+     * downloadOpened's.
      */
-    private suspend fun fetchAgain(open: Reading, row: Opened, version: VersionListView? = null, unfit: () -> Unit = {}): Fetched? =
-        downloadOpened(row, version, mayBeOlder = false, only = { now ->
+    private suspend fun fetchAgain(open: Reading, row: Opened, version: VersionListView? = null, overtaken: () -> Boolean = { false }, unfit: () -> Unit = {}): Fetched? =
+        downloadOpened(row, version, mayBeOlder = false, overtaken = overtaken, only = { now ->
             (asOpen(open, now.leaving()) && (version != null || com.hushos.app.ui.readsHere(now.leaving(), now.size))).also { if (!it) unfit() }
         })
 
@@ -5018,20 +5023,22 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /*
      * The editor closed over the reader: what the file holds now takes the place of the text from before, as on the iPhone. The old
      * text isn't shown meanwhile, and where the new one can't be, the reader closes. `looks`: how many versions may be read for it, where yet
-     * another comes while one comes down.
+     * another comes before one is here. The upload worker's saves count too, which this vault's rows may not have yet (SavedHere).
      */
     private fun readEdited(looks: Int = 2) {
         val open = state.value.reading?.takeIf { it.marked == null && !it.older } ?: return
-        val row = itemIn(open.workspace ?: return, open.node ?: return) ?: return
-        if (!open.waiting && row.node.currentVersion?.id == open.file.version) return
+        fun current(row: Opened, version: String?) = row.node.currentVersion?.id == version && !com.hushos.app.data.vault.SavedHere.maybeBehind(row.node)
+        val row = itemIn(open.workspace ?: return, open.node ?: return) ?: return run { if (open.waiting) { closeReading(); notify(com.hushos.app.data.vault.VersionWords.CHANGED) } }
+        if (!open.waiting && current(row, open.file.version)) return
         val waiting = open.copy(waiting = true)
         _state.update { it.copy(reading = waiting) }
         viewModelScope.launch {
             var unfit = false
-            val copy = fetchAgain(open, row) { unfit = true }
+            var overtaken = false
+            val copy = fetchAgain(open, row, overtaken = { overtaken = true; looks > 1 }) { unfit = true }
             if (state.value.reading != waiting || closeRenamed(open, copy?.row ?: row)) return@launch
-            if (copy != null && newest(copy.row).node.currentVersion?.id == copy.file.version) return@launch read(copy.uri, copy.file, copy.row.node.workspaceId, again = true)
-            if (copy != null && looks > 1) return@launch readEdited(looks - 1)
+            if (copy != null && current(newest(copy.row), copy.file.version)) return@launch read(copy.uri, copy.file, copy.row.node.workspaceId, again = true)
+            if ((copy != null || overtaken) && looks > 1) return@launch readEdited(looks - 1)
             closeReading()
             // Why a copy didn't come was said as it failed.
             if (copy != null || unfit) notify(com.hushos.app.data.vault.VersionWords.CHANGED)
@@ -7319,28 +7326,32 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * went wrong (Send a copy) gets no offline notice. `way`: how it leaves HushOS, asked about first where it should be: once the
      * version is settled, which is the one fetched then, and before anything readable is made of it; `unlessRead`: one HushOS shows
      * itself goes nowhere. `stays`: the answer was no. `only`: what the file must be by then, or nothing is fetched.
+     * `overtaken`: asked where the version was replaced before it was read; true where the caller tries again, and nothing is said.
      */
     suspend fun downloadOpened(tapped: Opened, version: VersionListView? = null, quiet: Boolean = false, mayBeOlder: Boolean = !quiet && version == null,
-        way: com.hushos.app.ui.sharing.RunAsk.Way? = null, unlessRead: Boolean = false, only: (Opened) -> Boolean = { true }, stays: () -> Unit = {}): Fetched? = try {
-        fetchOpened(tapped, version, quiet, mayBeOlder, way, unlessRead, stays, only)
+        way: com.hushos.app.ui.sharing.RunAsk.Way? = null, unlessRead: Boolean = false, only: (Opened) -> Boolean = { true }, overtaken: () -> Boolean = { false }, stays: () -> Unit = {}): Fetched? = try {
+        fetchOpened(tapped, version, quiet, mayBeOlder, way, unlessRead, stays, only, overtaken)
     } catch (_: com.hushos.app.data.vault.SessionEnded) {
         // Signed out as it came down: nobody waits for it, and a screen's own scope has nothing to say either.
         null
     }
 
     private suspend fun fetchOpened(tapped: Opened, picked: VersionListView?, quiet: Boolean, mayBeOlder: Boolean, way: com.hushos.app.ui.sharing.RunAsk.Way?,
-        unlessRead: Boolean, stays: () -> Unit, only: (Opened) -> Boolean): Fetched? {
+        unlessRead: Boolean, stays: () -> Unit, only: (Opened) -> Boolean, overtaken: () -> Boolean): Fetched? {
+        var replaced = false
+        fun <T> noting(read: () -> T): T = try { read() } catch (error: com.hushos.app.data.drive.ReplacedSince) { replaced = true; throw error }
         // Never the version before one saved here, though a list still shows it.
         var lost: String? = null
         var now = picked
         // An earlier version may be waited for: it is read by this vault, and only while its family stays as it is.
         val began = (currentVault ?: return null).let { it to it.familyEpoch(tapped.node.workspaceId) }
         val reads: suspend ((com.hushos.app.data.vault.ShownVersions) -> Unit) -> Opened? = { renewed -> ioOn(began.first, { lost = it }) { vault ->
-            if (picked == null) vault.asSaved(newest(tapped))
+            if (picked == null) noting { vault.asSaved(newest(tapped)) }
             // An earlier version may be under another key by now: it is read as it is then, and so is the file.
             else vault.renewed(tapped, picked)?.let { all -> renewed(all); now = all.versions.first { it.id == picked.id }; all.item } ?: vault.latest(tapped)
         } }
         val asked = (if (picked == null) reads { } else versionsAsked(tapped, reads)) ?: run {
+            if (replaced && overtaken()) return null
             if (!quiet && currentVault?.closed == false) notify("Couldn’t open “${tapped.name}”. ${lost ?: "Try again."}")
             return null
         }
@@ -7382,7 +7393,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val ok = try {
             com.hushos.app.data.drive.OneCopy.at(file) { if (file.exists() && (held == null || file.length() == held.size)) true else ioOn(opening, { reason = it }) { vault ->
                 if (vault.copyKept(held, file, item.node.workspaceId, epoch)) return@ioOn true
-                vault.download(item.id, file, version, expectedVersionId = versionId.takeIf { it != "current" }, workspaceId = item.node.workspaceId, familyEpochAt = epoch) { fraction -> _state.update { it.copy(opening = it.opening + (item.id to fraction)) } }
+                noting { vault.download(item.id, file, version, expectedVersionId = versionId.takeIf { it != "current" }, workspaceId = item.node.workspaceId, familyEpochAt = epoch) { fraction -> _state.update { it.copy(opening = it.opening + (item.id to fraction)) } } }
                 true
             } ?: false }
         } finally {
@@ -7396,6 +7407,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             if (!quiet) notify("Couldn’t open “${item.name}”. $invalidated")
             return null
         }
+        if (replaced && overtaken()) return null
         // A failure is said on a notice, not an alert: the row it came from is still there to try again.
         if (!ok && !quiet && !state.value.unreachable) { notify("Couldn’t open “${item.name}”. ${reason ?: "Try again."}"); askSharesNow(refused = item) }
         if (!ok && !quiet && state.value.unreachable) notify("You’re offline. Files kept on this phone still open.", action = "Show") { _state.update { it.copy(request = "phone", viewing = null) } }

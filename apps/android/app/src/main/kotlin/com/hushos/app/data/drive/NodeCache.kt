@@ -244,6 +244,9 @@ class NodeCache(private val ownWorkspace: () -> String?) {
 /* A refusal written for people: shown as it is, never as "That didn’t work". */
 open class Refused(val title: String, message: String) : Exception(message)
 
+/* The version that was asked for isn't the file's any more: another try reads the one that took its place. */
+class ReplacedSince : Refused("Couldn’t open", "It changed meanwhile. Try again.")
+
 /* Rows and documents are sealed in envelope suite 1; any other is a later format this app can't read. */
 const val ENVELOPE_SUITE = 1
 

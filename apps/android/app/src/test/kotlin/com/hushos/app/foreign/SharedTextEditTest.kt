@@ -372,6 +372,128 @@ class SharedTextEditTest {
         assertEquals("This file changed. Try again.", model.state.value.notice?.text)
     }
 
+    /* `text` saved over the file by another vault here (the upload worker's); this one's rows still name the version before it. */
+    private fun savedByWorker(file: String, text: String) {
+        val other = com.hushos.app.data.vault.Vault(RuntimeEnvironment.getApplication(), model.currentVault!!.api)
+        val before = model.itemIn(server.workspace, file)!!.node.currentVersion!!.id
+        val save = model.viewModelScope.async(kotlinx.coroutines.Dispatchers.IO) {
+            val row = other.listChildren(server.root).single { it.id == file }
+            other.upload(java.io.File.createTempFile("worker", ".md").apply { writeText(text) }, row.name, "text/markdown", server.root, replacing = row)
+        }
+        eventually("the worker's save landed") { save.isCompleted }
+        save.getCompleted()
+        assertEquals("the row is from before", before, model.itemIn(server.workspace, file)?.node?.currentVersion?.id)
+    }
+
+    /* Edit over the reader, with nothing typed; `meanwhile` happens with the editor open, which then closes. */
+    private fun editorOpenedAndClosed(meanwhile: () -> Unit) {
+        eventually("Edit is there") { editable() != null }
+        model.edit(editable()!!)
+        eventually("the text is open") { model.textEdit!!.phase == TextEdit.Phase.Editing }
+        meanwhile()
+        model.closeEditor()
+    }
+
+    /*
+     * The upload worker saves over the file with its editor open: the reader reads that once the editor closes, though the row here is still
+     * the one from before. It saves again as that comes down: the last is what is read. Fails if either older text is on screen.
+     */
+    @Test
+    fun theReaderShowsWhatTheUploadWorkerSavedMeanwhile() {
+        servesFiles()
+        val file = server.file(server.root, "Notes.md", "mine".toByteArray(), mime = "text/markdown")
+        shows(file)
+        editorOpenedAndClosed { savedByWorker(file, "by the worker") }
+        eventually("a text is there") { model.state.value.reading?.waiting != true }
+        assertEquals("by the worker", text(model.state.value.reading!!))
+
+        model.refresh(server.root)
+        eventually("the row is here") { editable() != null }
+        val (asked, held) = java.util.concurrent.CountDownLatch(1) to java.util.concurrent.CountDownLatch(1)
+        editorOpenedAndClosed {
+            server.newVersion(file, "from elsewhere".toByteArray())
+            model.refresh(server.root)
+            eventually("it is listed") { model.itemIn(server.workspace, file)?.node?.currentVersion?.id == server.node(file).versions.first().id }
+            server.beforeAnswer = { method, path ->
+                if (method == "GET" && "store/objects" in path) { asked.countDown(); check(held.await(60, java.util.concurrent.TimeUnit.SECONDS)) }
+            }
+        }
+        eventually("its copy is asked for") { asked.count == 0L }
+        savedByWorker(file, "by the worker again")
+        held.countDown()
+        eventually("the last text is there") { model.state.value.reading?.waiting != true }
+        server.beforeAnswer = null
+        assertEquals("by the worker again", text(model.state.value.reading!!))
+    }
+
+    /*
+     * The version to read is chosen, and another takes its place before its download begins: that one is read, and nothing is said of the
+     * first. Fails if the reader closes over it, or if the person is told of a failure that was mended.
+     */
+    @Test
+    fun aVersionOvertakenBeforeItsDownloadBeganIsTriedOnceMore() {
+        servesFiles()
+        val file = server.file(server.root, "Notes.md", "mine".toByteArray(), mime = "text/markdown")
+        val open = shows(file)
+        fun elsewhere(text: String) {
+            server.newVersion(file, text.toByteArray())
+            model.refresh(server.root)
+            eventually("it is listed") { model.itemIn(server.workspace, file)?.node?.currentVersion?.id == server.node(file).versions.first().id }
+        }
+        val go = kotlinx.coroutines.CompletableDeferred<Unit>()
+        editorOpenedAndClosed {
+            elsewhere("chosen")
+            // Its copy's place is taken, so its download can't begin.
+            val row = model.itemIn(server.workspace, file)!!
+            val copy = java.io.File(model.currentVault!!.openedCopyFolder(row)!!, "$file/${row.node.currentVersion!!.id}/${row.name}")
+            model.viewModelScope.launch { com.hushos.app.data.drive.OneCopy.at(copy) { go.await() } }
+            main()
+        }
+        eventually("it is about to come down") { file in model.state.value.opening }
+        elsewhere("the last")
+        assertTrue("it began before its time", model.state.value.reading!!.let { it.waiting && it.uri == open.uri })
+        go.complete(Unit)
+        eventually("it closed, or was read") { model.state.value.reading?.waiting != true }
+        assertEquals(null, model.state.value.notice?.text)
+        assertEquals("the last", text(model.state.value.reading!!))
+    }
+
+    /*
+     * A copy that isn't there to be read is said here and goes to no other app, a tapped one's either; text the reader can't show still does.
+     * While a newer text is on its way the copy isn't read at all. Fails if any of that is otherwise.
+     */
+    @Test
+    fun aCopyThatCantBeReadIsSaidHereAndNoneIsReadWhileANewerOneIsOnItsWay() {
+        val app = RuntimeEnvironment.getApplication()
+        fun read(reading: Reading): com.hushos.app.ui.viewers.CopyRead? {
+            val result = model.viewModelScope.async { com.hushos.app.ui.viewers.copyRead(app, reading) }
+            eventually("it was read") { result.isCompleted }
+            return result.getCompleted()
+        }
+        for ((name, mime) in listOf("Notes.md" to "text/markdown", "Notes.txt" to "text/plain")) {
+            val file = java.io.File.createTempFile("Notes", null).apply { writeText("mine") }
+            val uri = android.net.Uri.fromFile(file)
+            val reads = java.util.concurrent.atomic.AtomicInteger()
+            shadowOf(app.contentResolver).registerInputStreamSupplier(uri) { reads.incrementAndGet(); file.inputStream() }
+            val reading = Reading(uri, com.hushos.app.ui.drive.Leaving(name, mime, null, null, false), server.workspace)
+            assertEquals(null, read(reading.copy(waiting = true)))
+            assertEquals(name, 0, reads.get())
+            assertFalse(name, read(reading) is com.hushos.app.ui.viewers.CopyRead.Unreadable)
+            assertTrue(file.delete())
+            val gone = read(reading) as com.hushos.app.ui.viewers.CopyRead.Unreadable
+            model.read(uri, reading.file, reading.workspace)
+            model.unreadable(app, model.state.value.reading!!, gone.missing)
+            repeat(20) { main() }
+            assertEquals(null, shadowOf(app).nextStartedActivity)
+            assertEquals(null, model.state.value.reading)
+            assertEquals("Couldn’t open “$name”. Try again.", model.state.value.notice?.text)
+        }
+        val binary = java.io.File.createTempFile("Notes", null).apply { writeBytes(byteArrayOf(0, 1, 2, 0, -1, -2)) }
+        shadowOf(app.contentResolver).registerInputStreamSupplier(android.net.Uri.fromFile(binary)) { binary.inputStream() }
+        assertEquals(com.hushos.app.ui.viewers.CopyRead.Unreadable(missing = false),
+            read(Reading(android.net.Uri.fromFile(binary), com.hushos.app.ui.drive.Leaving("Notes.txt", "text/plain", null, null, false), server.workspace)))
+    }
+
     /* A copy that can't be read any more isn't an empty file, which the reader would show for it. Fails if the two are the same to it. */
     @Test
     fun aCopyThatIsGoneIsNotAnEmptyFile() {

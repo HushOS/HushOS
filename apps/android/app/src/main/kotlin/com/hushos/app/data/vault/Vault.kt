@@ -8,6 +8,7 @@ import com.hushos.app.data.drive.wholeOrNull
 import com.hushos.app.data.drive.light
 import com.hushos.app.data.drive.whole
 import com.hushos.app.data.drive.RowUnread
+import com.hushos.app.data.drive.ReplacedSince
 import com.hushos.app.data.drive.SealedParts
 import com.hushos.app.data.drive.Sealed
 import com.hushos.app.data.platform.Problems
@@ -3292,7 +3293,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         if ((isFamilyWorkspace(ws) || familyEpochs.containsKey(ws)) && !nodes.viaLedger(ws, item.id)) throw FamilyFailure(FamilyWords.COULDNT_CHECK_KEYS)
         val key = nodes.key(item) ?: throw ApiError(500, "Node not opened")
         // Whatever reads it: a row from before a save here names what the save replaced.
-        if (version == null && SavedHere.behind(item.node)) throw Refused("Couldn’t open", "It changed meanwhile. Try again.")
+        if (version == null && SavedHere.behind(item.node)) throw ReplacedSince()
         val current = if (version != null) item.node.currentVersion else inFull(item, content = true).node.currentVersion
         val id = version?.id ?: current?.id ?: throw NotFound("This file has no content yet.")
         val objectId = version?.objectId ?: current!!.objectId
@@ -3331,7 +3332,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         try {
             val v = openVersion(item, version)
             // The copy's path is keyed by the version the caller saw: another version never goes there.
-            if (expectedVersionId != null && v.versionId != expectedVersionId) throw Refused("Couldn’t open", "It changed meanwhile. Try again.")
+            if (expectedVersionId != null && v.versionId != expectedVersionId) throw ReplacedSince()
             var url = api.versionUrl(v.versionId, item.node.workspaceId)
             // Its folder made, each chunk written and the file kept only while this vault's session lasts and, for a family
             // file, while its folder stands, under the lock a forget and a session's end take: either they come after a
@@ -3382,7 +3383,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val family = isFamilyWorkspace(ws) || familyEpochs.containsKey(ws)
         val epoch = familyEpochs[ws]?.first ?: 0L
         val v = openVersion(item)
-        if (!v.versionId.equals(versionId, ignoreCase = true)) throw Refused("Couldn’t open", "It changed meanwhile. Try again.")
+        if (!v.versionId.equals(versionId, ignoreCase = true)) throw ReplacedSince()
         var url = api.versionUrl(v.versionId, item.node.workspaceId)
         for (index in 0uL until v.layout.chunkCount) {
             val piece = Resumable.run(online = { Resumable.online(context) }, onExpired = { url = api.versionUrl(v.versionId, item.node.workspaceId) }) {
@@ -3813,7 +3814,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         val now = readAgain(item)?.let { again -> (again.node.wholeOrNull() ?: servedAgain(again))?.let { again.copy(node = it) } } ?: throw RowUnread()
         fun NodeView.stands() = if (content) listOf(keyEpoch, currentVersion?.id) else listOf(keyEpoch, currentVersion?.id, metadataVersion, parentId)
         if (now.node.stands() == item.node.stands()) return now
-        throw if (content) Refused("Couldn’t open", "It changed meanwhile. Try again.") else ApiError(409, "This item changed. Refresh and try again.", "stale")
+        throw if (content) ReplacedSince() else ApiError(409, "This item changed. Refresh and try again.", "stale")
     }
 
     /*
@@ -4859,7 +4860,7 @@ class Vault(internal val context: Context, val api: DriveApi) {
         if (!SavedHere.maybeBehind(asked.node)) return asked
         item(asked.node.workspaceId, asked.id)?.takeIf { !SavedHere.maybeBehind(it.node) }?.let { return it }
         val ws = asked.node.workspaceId
-        val changed = Refused("Couldn’t open", "It changed meanwhile. Try again.")
+        val changed = ReplacedSince()
         // The server's own answer: a listing here may come from the catalogue, which is as far behind.
         val served = servedNode(asked.node.parentId ?: throw changed, ws, asked.id) ?: throw NotFound("This item no longer exists.")
         val now = if (isFamilyWorkspace(ws)) openListed(served) else open(served, replace = true)
