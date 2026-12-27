@@ -13,7 +13,7 @@ import { groupsApi, type GroupDetail, type GroupSummary } from '@/lib/groups/api
 import { groupContext } from '@/lib/groups/client';
 import type { GroupContext, GroupNotice } from '@/lib/groups/context';
 import { dropHeldBack, resumeOutbox } from '@/lib/groups/outbox';
-import { waitsForContinue } from '@/lib/families/family-work-state';
+import { documentsCleared, waitsForContinue } from '@/lib/families/family-work-state';
 import { familyIndexed, familyIndexing } from '@/lib/families/family-index-state';
 import type { FailedSync } from '@/lib/groups/refused';
 import { keepAreas } from '@/lib/groups/kept-state';
@@ -55,7 +55,7 @@ export function familyContext(userId: string) {
     let ctx = contexts.get(userId);
     if (!ctx) {
         // Onto the context itself: what gives folders new keys is loaded later and read through it.
-        ctx = Object.assign(groupContext(userId), { waitsForContinue });
+        ctx = Object.assign(groupContext(userId), { documentsCleared, waitsForContinue });
         contexts.set(userId, ctx);
     }
     return ctx;

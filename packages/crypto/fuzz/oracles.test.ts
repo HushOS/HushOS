@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { core, coreJoin } from './fixtures';
+import { core, coreJoin, entryUpgradeCases } from './fixtures';
 import { sessionHoldsMark, sessionRules, verdict } from './verdicts';
 
 /*
@@ -18,6 +18,19 @@ describe('the recovery phrase oracle', () => {
         expect(await judge(core().signup.phrase)).toEqual({ ok: true, out: { accountKey: null } });
         expect(await judge(words.slice(1).join(' '))).toEqual({ ok: false });
         expect(await judge(words.join(','))).toEqual({ skip: true });
+    });
+});
+
+describe('an entry and a pin around an upgrade', () => {
+    it('are told apart as every case states', async () => {
+        for (const { name, input, expected } of entryUpgradeCases()) {
+            const got: any = await verdict('pins', new TextEncoder().encode(JSON.stringify(input)));
+            const said = got.ok
+                ? { from: got.out.from !== null, before: got.out.before, after: got.out.after }
+                : null;
+            expect([name, said]).toEqual([name, expected]);
+            if (!expected) expect(got).toEqual({ ok: false });
+        }
     });
 });
 

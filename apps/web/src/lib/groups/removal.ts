@@ -33,18 +33,19 @@ import {
 import {
     allNewKeys,
     ContinueFirst,
-    FOLD_IN_PER_CALL,
     tooManyKeys,
+    fillEach,
+    offerContinue,
     writersFor,
     foldInCalls,
     owedKeys,
     changedMembers,
-    fillGrants,
     loadOutbox,
     markDepartedLeft,
     renewHold,
     noneBeingRemoved,
     resealFolded,
+    sessionOver,
     stageChange,
     takingKeys,
     type FoldInMember,
@@ -147,22 +148,12 @@ async function membersChanged(
     return { status: 'moved' };
 }
 
+/* Said once Continue is offered for everybody it is for, this person too: the removal ends with it (removeKept). */
 const continueFirst = (removal: KeptRemoval): RemovalOutcome => ({
     status: 'failed',
     code: 'continue',
     message: continueWords(removal),
 });
-/* The same, where this step found whose keys no link leads to: offered on the page as well. */
-function offerContinue(
-    ctx: GroupContext,
-    groupId: string,
-    removal: KeptRemoval,
-    userIds: readonly string[],
-) {
-    ctx.waitsForContinue?.(groupId, userIds);
-    return continueFirst(removal);
-}
-
 const TRY_AGAIN = 'Something went wrong. Try again in a moment.';
 const carriesOn = (family: string) =>
     `This isn’t finished. HushOS carries on the next time you open ${family}.`;
@@ -344,6 +335,12 @@ async function removeKept(
     try {
         outcome = await removeInTurn(ctx, groupId, turn, onStep);
         if (turn.undecided && !pressed) outcome = later;
+        else if (outcome.status === 'failed' && outcome.code === 'continue') {
+            const offered = await offerContinue(ctx, groupId, null, asked.userId);
+            if (offered.wiped) return { status: 'wiped' };
+            // Another manager pressed it meanwhile.
+            if (offered.unlinked.length === 0) outcome = { status: 'failed', message: TRY_AGAIN };
+        }
     } catch (error) {
         if (error instanceof LetGo) return { status: 'changed' };
         if (error instanceof NotConfirmed)
@@ -563,7 +560,7 @@ async function removeInTurn(
             return error.people.has(userId) ? 'again' : later;
         }
         if (marked.status === 'nothing' && marked.needsCheck.length > 0)
-            return offerContinue(ctx, groupId, turn.removal, marked.needsCheck);
+            return continueFirst(turn.removal);
         if (marked.status !== 'sent' || marked.outcome.status !== 'landed') {
             const stopped = await failure(marked as StageOutcome, turn, changed);
             return stopped ?? { status: 'failed', message: 'Nothing was changed.' };
@@ -614,13 +611,13 @@ async function removeInTurn(
                 !member?.identity ||
                 !(await foldInEntry(entry, member.identity, member.links, 1)).needsCheck;
             if (linked) return { status: 'failed', message: TRY_AGAIN };
-            return offerContinue(ctx, groupId, turn.removal, [userId]);
+            return continueFirst(turn.removal);
         }
         if (renewed.includes(ctx.userId)) {
             // With whoever has to go with them (foldInCalls).
             const mine = await foldInSome(ctx, groupId, first, stage);
             if (mine.needsCheck.length > 0) {
-                return offerContinue(ctx, groupId, turn.removal, mine.needsCheck);
+                return continueFirst(turn.removal);
             }
             if (!mine.staged || mine.staged.status === 'nothing') return later;
             const stopped = await failure(mine.staged, turn, changed);
@@ -794,7 +791,7 @@ async function removeInTurn(
             // Another manager's change landed first: built again on top of it.
         } else {
             if (staged.status === 'nothing' && staged.needsCheck.length > 0)
-                return offerContinue(ctx, groupId, turn.removal, staged.needsCheck);
+                return continueFirst(turn.removal);
             const stopped = await failure(staged, turn, changed);
             if (!stopped) await resealFolded(ctx, staged, members);
             return stopped ?? { status: 'removed' };
@@ -846,7 +843,7 @@ export async function replaceKeys(ctx: GroupContext, groupId: string, workspaceI
  * (route 9). One's own fold-in is signed with the keys the old entry names
  * (the worker opens them from the history envelopes for that roster only).
  * Members no chain reaches come back in `needsCheck`: their words need
- * comparing again. Whoever is `owed` a folder's key goes in the first call (foldInCalls).
+ * comparing again; `blocked`: none lands before somebody's Continue. Whoever is `owed` a folder's key goes in the first call (foldInCalls).
  *
  * At most FOLD_IN_PER_CALL people a call: each is owed every live folder's
  * key under their new identity, which route 3 never names again, so those
@@ -865,30 +862,16 @@ export async function foldIn(
 ) {
     const needsCheck: string[] = [];
     let landed = false;
-    const take = async (people: readonly string[]) => {
+    let blocked = false;
+    for (const people of foldInCalls(ctx, userIds, (userId) => userId, owed)) {
         const some = await foldInSome(ctx, groupId, people);
-        needsCheck.push(...some.needsCheck.filter((userId) => !needsCheck.includes(userId)));
+        needsCheck.push(...some.needsCheck);
         landed ||= some.landed;
         if (some.landed) onLanded?.();
-        return some;
-    };
-    const calls = foldInCalls(ctx, userIds, (userId) => userId, owed);
-    for (const [at, people] of calls.entries()) {
-        const some = await take(people);
-        if (some.blocked) {
-            // None lands before Continue, which takes back everyone it is for at once: the others are
-            // looked at for that alone, beside this account, whose own keys sign.
-            const own = userIds.filter((userId) => userId === ctx.userId);
-            const rest = calls.slice(at + 1).flat();
-            for (let from = 0; from < rest.length; from += FOLD_IN_PER_CALL - 1) {
-                const next = await take([...own, ...rest.slice(from, from + FOLD_IN_PER_CALL - 1)]);
-                // One that was sent after all, the folder it waited for gone meanwhile, and has no answer.
-                if (next.stop && !next.blocked) break;
-            }
-        }
+        blocked = some.staged?.status === 'nothing' && some.staged.blocked === true;
         if (some.stop) break;
     }
-    return { needsCheck, landed };
+    return { needsCheck, landed, blocked };
 }
 
 /* `removal`: this account's own new keys, as a step of a removal, whose kept call is waited for like its others. */
@@ -922,7 +905,7 @@ async function foldInSome(
         // A removal of one of them was kept here since they were found due, or a call of one has no
         // answer yet.
         if (error instanceof RemovalFirst)
-            return { needsCheck: [], landed: false, stop: true, blocked: false, staged: null };
+            return { needsCheck: [], landed: false, stop: true, staged: null };
         throw error;
     }
     if (staged.status === 'nothing')
@@ -930,7 +913,6 @@ async function foldInSome(
             needsCheck: staged.needsCheck,
             landed: false,
             stop: staged.blocked === true,
-            blocked: staged.blocked === true,
             staged,
         };
     // Not landed (kept, refused, overtaken): nothing more is staged over it now.
@@ -939,11 +921,10 @@ async function foldInSome(
             needsCheck: staged.status === 'sent' ? staged.needsCheck : [],
             landed: false,
             stop: true,
-            blocked: false,
             staged,
         };
     await resealFolded(ctx, staged, members);
-    return { needsCheck: staged.needsCheck, landed: true, stop: false, blocked: false, staged };
+    return { needsCheck: staged.needsCheck, landed: true, stop: false, staged };
 }
 
 /*
@@ -982,45 +963,12 @@ export async function repairPreviousRoots(
     return repaired;
 }
 
-/* Signed out, or not in the family any more: never an answer about one step alone. */
-const sessionOver = (error: unknown) =>
-    error instanceof GroupApiError && (error.status === 401 || error.code === 'not-member');
-
 export type DueReport = {
     /* Members whose words need comparing again before their new keys are taken. */
     needsCheck: string[];
     /* What was done quietly, for tests and the family page. */
     done: ('grants' | 'mark-left' | 'fold-in' | 'rotations' | 'repair' | 'larger-key')[];
 };
-
-/*
- * The folder keys owed, all together, or, where this device can't seal one of them, person by person:
- * a member who doesn't manage isn't told whose new keys the list doesn't name yet. Fails where one failed.
- */
-async function fillEach(
-    ctx: GroupContext,
-    groupId: string,
-    missing: { workspaceId: string; userId: string }[],
-) {
-    const identities = await fetchIdentities(ctx, groupId);
-    const fill = (some: typeof missing) =>
-        ctx.lock(groupId, () => fillGrants(ctx, groupId, { missing: some }, identities));
-    const people = new Set(missing.map((grant) => grant.userId));
-    let failed: unknown;
-    try {
-        return await fill(missing);
-    } catch (error) {
-        if (sessionOver(error) || error instanceof GroupApiError || people.size < 2) throw error;
-    }
-    for (const userId of people)
-        try {
-            await fill(missing.filter((grant) => grant.userId === userId));
-        } catch (error) {
-            if (sessionOver(error) || error instanceof GroupApiError) throw error;
-            failed = error;
-        }
-    if (failed) throw failed;
-}
 
 /*
  * What route 3 says is due, done quietly (the plan, section 2): grants any
@@ -1059,7 +1007,7 @@ export async function runDue(
     const missing = due.grants.filter((grant) => !renewed.has(grant.userId));
     if (missing.length > 0)
         try {
-            await fillEach(ctx, groupId, missing);
+            await ctx.lock(groupId, () => fillEach(ctx, groupId, missing));
             report.done.push('grants');
         } catch (error) {
             if (sessionOver(error)) throw error;
@@ -1080,7 +1028,11 @@ export async function runDue(
             options.onLanded?.();
         }
         // Marked with Continue, which the family's page offers for them. Nothing goes before it.
-        if (marked.status === 'nothing') return { ...report, needsCheck: marked.needsCheck };
+        if (marked.status === 'nothing')
+            return {
+                ...report,
+                needsCheck: (await offerContinue(ctx, groupId, null)).unlinked,
+            };
         due = (await ctx.api.group(groupId)).due;
         if (!due) return report;
     }
@@ -1089,11 +1041,13 @@ export async function runDue(
     const changed = (due.foldIn ?? []).filter((userId) => !removing.has(userId));
     if (changed.length > 0) {
         const folded = await foldIn(ctx, groupId, changed, options.onLanded, owedKeys({ due }));
-        report.needsCheck = folded.needsCheck;
         if (folded.landed) report.done.push('fold-in');
         ownTaken = folded.landed && changed.includes(ctx.userId);
         due = (await ctx.api.group(groupId)).due;
         if (!due) return report;
+        // One call names those of its own alone, or nobody where somebody outside it holds it up.
+        if (folded.needsCheck.length > 0 || folded.blocked)
+            report.needsCheck = (await offerContinue(ctx, groupId, null)).unlinked;
     }
     for (const workspaceId of due.foldIn?.length ? [] : (due.rotations ?? [])) {
         const staged = await replaceKeys(ctx, groupId, workspaceId).catch((error) => {

@@ -1,4 +1,5 @@
-import { beforeAll, describe, expect, test } from 'vitest';
+import { beforeAll, describe, expect, test, vi } from 'vitest';
+import type { RosterCallBody } from '@hushos/crypto';
 import { keyCommitment, pinKeysOfServed } from '@hushos/crypto/pins';
 import {
     createFamily,
@@ -214,6 +215,86 @@ describe('refusals', () => {
 });
 
 describe('fixes that resend the same roster', () => {
+    test.each(['sent now', 'sent again at an open', 'sent again by a sync'])(
+        'a call that carried all the folder keys one can is followed by the rest, %s',
+        async (when) => {
+            const someone = 'b0b0b0b0-0000-4000-8000-000000000003';
+            for (const carried of [255, 256]) {
+                const h = harness();
+                await synced(h);
+                const { group } = h.ctx.api;
+                h.ctx.api.group = async (...asked) => ({
+                    ...(await group(...asked)),
+                    due: {
+                        grants: [{ workspaceId: AREA_2, userId: someone }],
+                    } as never,
+                });
+                const full = entry();
+                (full.body as RosterCallBody).grants = Array.from(
+                    { length: carried },
+                    () => ({}) as never,
+                );
+                if (when !== 'sent now') {
+                    h.server.script.push(...Array(4).fill(noAnswer()));
+                    expect((await sendChainCall(h.ctx, full)).status).toBe('pending');
+                    expect(h.server.grants).toEqual([]);
+                }
+                if (when === 'sent now') await sendChainCall(h.ctx, full);
+                else if (when.endsWith('open')) await resumeOutbox(h.ctx);
+                else await syncGroup(h.ctx, GROUP);
+                expect(await h.store.outbox(USER, GROUP)).toEqual([]);
+                expect(
+                    h.server.grants.flatMap(({ grants }) =>
+                        (grants as { granteeUserId: string }[]).map((at) => at.granteeUserId),
+                    ),
+                ).toEqual(carried === 256 ? [someone] : []);
+            }
+        },
+    );
+
+    /* Fails if a family this account is out of stays on the device, or the change isn't said to have landed. */
+    test.each([
+        ['out of the family', refusal(404, 'not-member'), 'wiped'],
+        ['signed out', refusal(401, 'signed-out'), null],
+        ['no answer', noAnswer(), 'accepted'],
+    ] as const)(
+        '%s while the rest is given: the change landed, the sync says it',
+        async (_, no, says) => {
+            const start = async () => {
+                const h = harness();
+                await synced(h);
+                const { rosters } = h.ctx.api;
+                let over = false;
+                h.ctx.api.group = async () => {
+                    over = says !== 'accepted';
+                    throw no;
+                };
+                h.ctx.api.rosters = async (...asked) => {
+                    if (over) throw no;
+                    return rosters(...asked);
+                };
+                const full = entry();
+                (full.body as RosterCallBody).grants = Array.from(
+                    { length: 256 },
+                    () => ({}) as never,
+                );
+                return { h, full };
+            };
+            const now = await start();
+            expect(await sendChainCall(now.h.ctx, now.full)).toMatchObject({
+                status: 'landed',
+                sync: says && { status: says },
+            });
+            expect((await now.h.store.chain(USER, GROUP)) === null).toBe(says === 'wiped');
+            const later = await start();
+            later.h.server.script.push(...Array(4).fill(noAnswer()));
+            await sendChainCall(later.h.ctx, later.full);
+            const sync = syncGroup(later.h.ctx, GROUP);
+            if (says) expect(await sync).toMatchObject({ status: says });
+            else await expect(sync).rejects.toBe(no);
+        },
+    );
+
     test('grants-due: the named grants go on route 22, then the same bytes', async () => {
         const h = harness();
         await synced(h);
@@ -304,6 +385,34 @@ describe('fixes that resend the same roster', () => {
         expect(rebuild.rebuild.rotations).toBe(h.rotationLog.returned[0]);
         const [before, after] = h.server.sent.map((at) => JSON.parse(at.body));
         expect(after.roster).toEqual(before.roster);
+    });
+
+    test('what a landed call left empty is told once it lands, by whoever sends it, and only what its last body has empty', async () => {
+        const tags = (workspaceId: string) =>
+            ({ kind: 'documents-cleared', workspaceId, document: 'tags' }) as const;
+        for (const opens of [true, false]) {
+            const h = harness();
+            await synced(h);
+            const documentsCleared = vi.fn();
+            const restage = h.results.groupRestage!;
+            h.results.groupRestage = (input) => ({
+                ...(restage(input) as object),
+                replaced: opens ? [] : [{ workspaceId: AREA, kind: 'tags' }],
+            });
+            // Kept from before with the tags of both folders empty; the server asks for one of them again.
+            const kept = { ...entry(), notices: [tags(AREA), tags(AREA_2)] };
+            h.server.script.push(
+                refusal(409, 'document-stale', { stale: [{ workspaceId: AREA, kind: 'tags' }] }),
+                ...Array(4).fill(noAnswer()),
+            );
+            const ctx = { ...h.ctx, documentsCleared };
+            expect((await sendChainCall(ctx, kept)).status).toBe('pending');
+            expect(documentsCleared).not.toHaveBeenCalled();
+            await resumeOutbox(ctx);
+            expect(documentsCleared.mock.calls).toEqual([
+                [GROUP, opens ? [tags(AREA_2)] : [tags(AREA_2), tags(AREA)]],
+            ]);
+        }
     });
 
     test('a rebuilt call is what the outbox keeps, so a reload sends the rebuilt bytes', async () => {
@@ -1073,10 +1182,22 @@ describe('review round 1', () => {
                 ...(restage(input) as object),
                 replaced: stillJunk ? [{ workspaceId: AREA, kind: 'tags' }] : [],
             });
-            const staged = await stageChange(h.ctx, GROUP, {
+            const documentsCleared = vi.fn();
+            const staged = await stageChange({ ...h.ctx, documentsCleared }, GROUP, {
                 kind: 'rotate',
                 rotation: { workspaceId: AREA, targetEpoch: 9, root: {} as never, documents: [] },
             });
+            // Whoever asked for the change, the family's page says it.
+            expect(documentsCleared.mock.calls).toEqual(
+                stillJunk
+                    ? [
+                          [
+                              GROUP,
+                              [{ kind: 'documents-cleared', workspaceId: AREA, document: 'tags' }],
+                          ],
+                      ]
+                    : [],
+            );
             expect(h.rotationLog.read).toEqual([[{ workspaceId: AREA, kinds: ['tags'] }]]);
             if (staged.status !== 'sent' || staged.outcome.status !== 'landed')
                 throw new Error(staged.status);

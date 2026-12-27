@@ -55,6 +55,7 @@
         "./invitation": "./src/groups/invitation.ts",
         "./group-trust": "./src/groups/group-trust.ts",
         "./group-trust/server": "./src/groups/group-trust-server.ts",
+        "./entry-upgrade": "./src/groups/entry-upgrade.ts",
         "./policies": "./src/groups/policies.ts",
         "./family-shares": "./src/groups/family-shares.ts"
     },

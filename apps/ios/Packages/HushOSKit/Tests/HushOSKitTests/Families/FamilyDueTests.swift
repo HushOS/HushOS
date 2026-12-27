@@ -555,6 +555,174 @@ extension OnFakeDrive {
             #expect(await phone.sync.accountsChanged(m.family.groupId) == [grace.userId.lowercased()])
         }
 
+        private static let two = [FamilyManageTests.graceEmail, "ada@example.com"]
+
+        private static func graceAndAda(_ m: FamilyManageTests.Managed) async throws {
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, try await m.waitingGrace()) } == .landed)
+            let ada = try await Self.person(m, "ada@example.com", "Ada Vale")
+            let waiting = try #require(try await m.phone.sync.waitingToJoin(m.family.groupId).first { $0.userId == ada.userId.lowercased() })
+            #expect(try await FamilyManageTests.quickly { try await m.phone.sync.letIn(m.summary, waiting) } == .landed)
+        }
+
+        /* New keys of theirs no link leads to. */
+        private static func startOver(_ m: FamilyManageTests.Managed, _ emails: [String]) throws -> [String] {
+            let ids = try emails.map { try m.server.replaceKeys(of: $0).userId.lowercased() }
+            m.server.lock.withLock {
+                for id in ids { m.server.manage.links[id] = nil }
+                m.server.manage.rosterCalls = []
+            }
+            return ids
+        }
+
+        /*
+         * Grace is owed a folder's key, Ada none, and no link leads to either's new keys, while this account's own are linked:
+         * Continue takes in both at once or neither, so both are offered it, and nothing is signed before. The same where the
+         * new keys are more than one call brings folder keys for (`many`). Fails if only Grace is, or nobody and the same
+         * call is tried at every check.
+         */
+        @Test(arguments: [true, false]) func everybodyWithoutALinkIsOfferedContinueAtOnce(_ many: Bool) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            try await Self.graceAndAda(m)
+            let ids = try Self.startOver(m, Self.two)
+            let (_, phone) = try await Self.upgraded(m)
+            defer { phone.done() }
+            m.server.lock.withLock {
+                m.server.manage.asksGrants = true
+                m.server.dueGrants = [["workspaceId": m.family.workspaceId, "userId": ids[0]]]
+            }
+            if many { await phone.sync.bringing(0) }
+            await #expect(throws: FamilyFailure.self) {
+                try await FamilyManageTests.quickly { try await phone.sync.invite(m.summary, email: "ida@example.com", manages: true) }
+            }
+            #expect(await phone.sync.accountsChanged(m.family.groupId) == Set(ids))
+            let done = try await Self.due(m, on: phone)
+            #expect(done.said.isEmpty && !done.refused)
+            #expect(await phone.sync.accountsChanged(m.family.groupId) == Set(ids))
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls.isEmpty && m.server.manage.invites.isEmpty })
+        }
+
+        /*
+         * Grace waits for Continue, owed a folder's key, when Ada starts over too: the next change finds her, and Continue is
+         * offered for both. Fails if it goes by whom an earlier check found.
+         */
+        @Test func whoeverStartedOverSinceIsOfferedContinueToo() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            try await Self.graceAndAda(m)
+            let grace = try Self.startOver(m, [Self.two[0]])
+            m.server.lock.withLock {
+                m.server.manage.asksGrants = true
+                m.server.dueGrants = [["workspaceId": m.family.workspaceId, "userId": grace[0]]]
+            }
+            func make() async throws -> FolderEnd {
+                try await FamilyManageTests.quickly { try await m.phone.sync.createFolder(m.summary, name: "New") }
+            }
+            #expect(try await make() == .refused(ManageWords.accountChanged("Grace")))
+            #expect(await m.phone.sync.accountsChanged(m.family.groupId) == Set(grace))
+            let ada = try Self.startOver(m, [Self.two[1]])
+            #expect(try await make() == .refused(ManageWords.accountChanged(nil)))
+            #expect(await m.phone.sync.accountsChanged(m.family.groupId) == Set(grace + ada))
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls.isEmpty })
+        }
+
+        /* What is done while Grace and Ada wait for Continue, whom it meets, and what is so before it. */
+        struct Waiting: Sendable, CustomTestStringConvertible {
+            enum Act: Sendable { case folder, invite, removeGrace, removeAda, removeSam, check }
+            let act: Act
+            var owed = false
+            var upgraded = false
+            var manages = false
+            var many = false
+            /* Ada started over once a check had found Grace. */
+            var since = false
+            var testDescription: String { "\(act) owed \(owed) upgraded \(upgraded) manages \(manages) many \(many) since \(since)" }
+
+            static let all: [Waiting] = [
+                Waiting(act: .folder), Waiting(act: .folder, owed: true), Waiting(act: .invite, owed: true, upgraded: true),
+                Waiting(act: .removeGrace), Waiting(act: .removeGrace, owed: true, manages: true), Waiting(act: .removeAda, owed: true, upgraded: true),
+                Waiting(act: .removeSam, owed: true), Waiting(act: .removeSam, owed: true, upgraded: true), Waiting(act: .removeSam, upgraded: true, many: true),
+                Waiting(act: .check), Waiting(act: .check, upgraded: true), Waiting(act: .check, owed: true, upgraded: true),
+                Waiting(act: .check, owed: true, since: true), Waiting(act: .invite, owed: true, upgraded: true, since: true),
+                Waiting(act: .removeSam, owed: true, upgraded: true, since: true),
+            ]
+        }
+
+        /*
+         * Continue takes in everybody it is for, or is refused. So whatever is done while Grace and Ada wait for it, and whichever
+         * of them it met, both are offered it after, and pressing it for whoever is offered lands. Fails if one of them is left out.
+         */
+        @Test(arguments: Waiting.all) func continueLandsForWhoeverItIsOffered(_ at: Waiting) async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            try await Self.graceAndAda(m)
+            let known = m.server.lock.withLock { m.server.manage.people }
+            let ids = try Self.two.map { email in try #require(known[email]).person.userId.lowercased() }
+            if at.manages {
+                #expect(try await FamilyManageTests.quickly { try await m.phone.sync.changeRole(m.summary, userId: ids[0], first: "Grace", change: .grant) } == .landed)
+            }
+            _ = try Self.startOver(m, at.since ? [Self.two[0]] : Self.two)
+            let phone = at.upgraded ? try await Self.upgraded(m).phone : m.phone
+            defer { if at.upgraded { phone.done() } }
+            if at.owed {
+                m.server.lock.withLock {
+                    m.server.manage.asksGrants = true
+                    m.server.dueGrants = [["workspaceId": m.family.workspaceId, "userId": ids[0]]]
+                }
+            }
+            if at.many { await phone.sync.bringing(0) }
+            if at.since {
+                #expect(try await Self.due(m, on: phone).said.isEmpty)
+                #expect(await phone.sync.accountsChanged(m.family.groupId) == [ids[0]])
+                _ = try Self.startOver(m, [Self.two[1]])
+            }
+            func remove(_ id: String) async throws {
+                let member = try #require(try await Self.view(m, on: phone).members.first { $0.userId.lowercased() == id })
+                let end = try await FamilyManageTests.quickly { try await phone.sync.removeMember(m.summary, member, first: "Them", demoteFirst: true) }
+                guard case .failed(let words) = end else { return #expect(Bool(false), "\(end)") }
+                #expect(words.contains("Press Continue first"))
+                #expect(try phone.records.removals(userId: m.me, groupId: m.family.groupId).isEmpty)
+            }
+            switch at.act {
+            case .folder:
+                #expect(try await FamilyManageTests.quickly { try await phone.sync.createFolder(m.summary, name: "New") } == .refused(ManageWords.accountChanged(nil)))
+            case .invite:
+                await #expect(throws: FamilyFailure.self) {
+                    try await FamilyManageTests.quickly { try await phone.sync.invite(m.summary, email: "ida@example.com", manages: true) }
+                }
+            case .removeGrace: try await remove(ids[0])
+            case .removeAda: try await remove(ids[1])
+            case .removeSam: try await remove(m.family.creator.userId.lowercased())
+            case .check: #expect(try await Self.due(m, on: phone).said.isEmpty)
+            }
+            let offered = await phone.sync.accountsChanged(m.family.groupId)
+            #expect(offered == Set(ids))
+            let people = ids.indices.filter { offered.contains(ids[$0]) }.map { FamilyMemberRef(userId: ids[$0], email: Self.two[$0], name: "Them") }
+            let end = try await FamilyManageTests.quickly { try await phone.sync.letBackIn(m.summary, people) }
+            guard case .landed(_, left: []) = end else { return #expect(Bool(false), "\(end)") }
+        }
+
+        /*
+         * A new folder's key goes to everybody in the family, under the keys the list names: with new ones no link leads to it
+         * waits for Continue, which is offered for all of them, and with somebody's removal confirmed here for that. Fails if
+         * it says that the keys aren't the listed ones, or anything is sent.
+         */
+        @Test func aNewFolderWaitsForContinue() async throws {
+            let m = try await FamilyManageTests.managed()
+            defer { m.phone.done() }
+            try await Self.graceAndAda(m)
+            let ids = try Self.startOver(m, Self.two)
+            func make() async throws -> FolderEnd {
+                try await FamilyManageTests.quickly { try await m.phone.sync.createFolder(m.summary, name: "New") }
+            }
+            #expect(try await make() == .refused(ManageWords.accountChanged(nil)))
+            #expect(await m.phone.sync.accountsChanged(m.family.groupId) == Set(ids))
+            let grace = try #require(try await Self.view(m).members.first { $0.userId.lowercased() == ids[0] })
+            try m.phone.records.keepRemoval(userId: m.me, groupId: m.family.groupId, KeptRemoval(grace, first: "Grace", endsLapsed: [], demote: false))
+            #expect(try await make() == .refused(ManageWords.earlierWaiting(m.summary.name)))
+            #expect(m.server.lock.withLock { m.server.manage.rosterCalls.isEmpty })
+        }
+
         /*
          * Grace manages the family, is owed a folder's key and has new ones: no list lands before one that takes those in, which
          * her own removal holds up. It ends with words, and goes through once the next check has listed them. Fails if it waits
@@ -577,7 +745,7 @@ extension OnFakeDrive {
                 let member = try #require(try await Self.view(m).members.first { $0.userId.lowercased() == id })
                 return try await FamilyManageTests.quickly { try await m.phone.sync.removeMember(m.summary, member, first: "Grace", demoteFirst: true) }
             }
-            #expect(try await remove() == .failed(RemovalWords.tryAgain))
+            #expect(try await remove() == .failed(linked ? RemovalWords.tryAgain : ManageWords.accountChanged("Grace")))
             #expect(try m.phone.records.removals(userId: m.me, groupId: m.family.groupId).isEmpty)
             #expect(m.server.lock.withLock { m.server.manage.rosterCalls }.isEmpty)
             _ = try await Self.due(m)

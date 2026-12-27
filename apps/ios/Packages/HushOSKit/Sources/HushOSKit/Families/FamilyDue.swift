@@ -124,7 +124,11 @@ extension FamilySync {
             default: return done
             }
         }
-        if let stop = try await takeNewKeys(summary, newKeysCalls(groupId, try await api.managersDue(groupId)), &done) { return stop }
+        let owing = try await api.managersDue(groupId)
+        let calls = newKeysCalls(groupId, owing)
+        // Nothing to make a call of, and somebody's keys not looked at: whether Continue is for them is found here.
+        if calls.isEmpty, !newKeysDue(groupId, owing).isEmpty, try await !lookForUnlinked(groupId) { return done }
+        if let stop = try await takeNewKeys(summary, calls, &done) { return stop }
         for workspaceId in try await api.managersDue(groupId).keyChanges where FamilyRecords.valid(workspaceId.lowercased()) {
             switch try await replaceKeysInTurn(summary, workspaceId: workspaceId.lowercased()) {
             case .landed: done.changed = true
@@ -222,7 +226,7 @@ extension FamilySync {
                 guard self.manages(view) else { throw StageRefused(words: PolicyWords.managersOnly) }
                 let call = try await self.newKeysCall(groupId, view, revision, identities, some: nil, left: gone)
                 if case .needsCheck(let people) = call {
-                    let ask = try await self.asksFirst(groupId, view, people)
+                    let ask = try await self.asksFirst(groupId, people)
                     waitsForContinue = true
                     throw ask
                 }
@@ -287,21 +291,12 @@ extension FamilySync {
         let groupId = summary.id
         var unlinked = false
         let staged = try await stageOver(summary, listsKeys: true, check: check) { view, revision, identities in
-            var call = try await self.newKeysCall(groupId, view, revision, identities, some: some.people, left: [])
-            // Made without somebody owed a folder's key, whom no link leads to, it could never land: asked for alone, they are named.
-            // One that gives every folder a new key brings those it owes with it, or right after it.
-            if case .staged(let made) = call, !Self.rotates(made.body) {
-                // Not somebody another manager's list took in, or off, since they were read.
-                let without = some.owed.subtracting(Self.grantees(made.body)).filter { id in
-                    guard let entry = view.members.first(where: { $0.userId.lowercased() == id }) else { return false }
-                    return entry.commitment != identities[id]?.commitment
-                }
-                if !without.isEmpty { call = try await self.newKeysCall(groupId, view, revision, identities, some: without.sorted(), left: []) }
-            }
-            if case .needsCheck(let people) = call {
-                self.keepForContinue(groupId, view, people)
-                unlinked = true
-            }
+            // Continue takes in all of them at once or nobody, so all are offered it, owed a folder's key or not. A call made
+            // without somebody who is owed one could never land, so none is.
+            let waiting = self.accountsChanged(groupId)
+            let call = some.owed.isDisjoint(with: waiting) ? try await self.newKeysCall(groupId, view, revision, identities, some: some.people, left: [])
+                : RosterCall.needsCheck(userIds: waiting.sorted())
+            if case .needsCheck = call { unlinked = true }
             return call
         }
         if unlinked { return .unlinked }
@@ -423,18 +418,6 @@ extension FamilySync {
     struct NewKeys: Sendable {
         let people: [String]
         var owed: Set<String> = []
-    }
-
-    /* Whom a call's body has a folder's key for. */
-    private static func grantees(_ body: String) -> [String] {
-        let sent = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
-        return (sent?["grants"] as? [[String: Any]] ?? []).compactMap { ($0["granteeUserId"] as? String)?.lowercased() }
-    }
-
-    /* Whether a call's body gives folders new keys. */
-    private static func rotates(_ body: String) -> Bool {
-        let sent = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
-        return (sent?["rotations"] as? [Any])?.isEmpty == false
     }
 
     /*
@@ -658,7 +641,7 @@ extension FamilySync {
                         guard let why = Self.lookupToSay(FamilyWords.message(of: refused), failed, served: { identities[$0]?.commitment }) else { throw refused }
                         throw StageRefused(words: FamilyWords.error(why))
                     }
-                    if case .needsCheck(let others) = call { throw try await self.asksFirst(groupId, view, others) }
+                    if case .needsCheck(let others) = call { throw try await self.asksFirst(groupId, others) }
                     return call
                 }
             } catch is RemovalFirst {
@@ -725,17 +708,37 @@ extension FamilySync {
         return changed.filter { unlinkedKeys[groupId]?[$0] == nil && !removing.contains($0) }
     }
 
-    /* No signed link leads to the keys these members have now: kept for Continue, each with the entry `view` has for them. */
-    private func keepForContinue(_ groupId: String, _ view: FamilyView, _ people: [String]) {
-        for id in people.map({ $0.lowercased() }) {
-            unlinkedKeys[groupId, default: [:]].updateValue(view.members.first { $0.userId.lowercased() == id }?.commitment, forKey: id)
+    /*
+     * The one place that works out whom Continue is for (the web's offerContinue): it takes in everybody in the family whose
+     * present keys no signed link leads to, or nobody, so whoever finds that a change waits for it has all of them looked for
+     * here, from the list and the keys that change is made from. They replace whoever was found before, each with the entry
+     * `view` has for them. Somebody a removal kept here is about is among them, and offered once it ends (accountsChanged).
+     */
+    func lookForUnlinked(_ groupId: String, _ view: FamilyView, _ identities: [String: MemberIdentity]) throws {
+        let changed = view.members.filter { member in
+            let served = identities[member.userId.lowercased()]
+            return served?.identity != nil && (member.commitment == nil || member.commitment != served?.commitment)
         }
+        var found: [String: String?] = [:]
+        if !changed.isEmpty {
+            let unlinked = Set(try ledger.unlinkedMembers(groupId: groupId, members: changed.compactMap { identities[$0.userId.lowercased()]?.memberKeys }).map { $0.lowercased() })
+            for member in changed where unlinked.contains(member.userId.lowercased()) { found.updateValue(member.commitment, forKey: member.userId.lowercased()) }
+        }
+        unlinkedKeys[groupId] = found.isEmpty ? nil : found
     }
 
-    /* Why nothing is signed: no link leads to these people's keys. The page offers Continue for them, named when there is one (route 3's name). */
-    func asksFirst(_ groupId: String, _ view: FamilyView, _ people: [String]) async throws -> StageRefused {
-        keepForContinue(groupId, view, people)
-        return StageRefused(words: try await changedWords(groupId, people))
+    /* The same where no call is made: the family and the keys read now. False where the family couldn't be read, and nothing was looked for. */
+    func lookForUnlinked(_ groupId: String) async throws -> Bool {
+        let state = await syncInTurn(groupId)
+        try lostSession(state)
+        guard case .accepted(let view)? = state else { return false }
+        try lookForUnlinked(groupId, view, try await fetchIdentities(groupId))
+        return true
+    }
+
+    /* Why nothing is signed: no link leads to these people's keys. The page offers Continue (stageOver looked for all of them), named when there is one (route 3's name). */
+    func asksFirst(_ groupId: String, _ people: [String]) async throws -> StageRefused {
+        StageRefused(words: try await changedWords(groupId, people))
     }
 
     func changedWords(_ groupId: String, _ people: [String]) async throws -> String {

@@ -1,14 +1,7 @@
 import type { AdmitInvitation, GroupRole, GroupView, PairCode } from '@hushos/crypto';
 import { rosterDigest } from '@hushos/crypto/groups';
-import { verifyServedIdentity, verifyUpgradeLink } from '@hushos/crypto/identity-v3';
-import {
-    entryCommitment,
-    keyCommitment,
-    pinKeysOfServed,
-    pinTrust,
-    servedKeyDigest,
-} from '@hushos/crypto/pins';
-import { sameKeyDigest } from '@hushos/crypto/fingerprint';
+import { entryAfterUpgrade, entryBeforeUpgrade } from '@hushos/crypto/entry-upgrade';
+import { entryCommitment, keyCommitment, pinKeysOfServed, pinTrust } from '@hushos/crypto/pins';
 import { INVITATION_DAYS } from '@hushos/groups/protocol';
 import type { QueryClient } from '@tanstack/react-query';
 import {
@@ -90,81 +83,8 @@ export async function memberStanding(
     const [held, named] = await Promise.all([keyCommitment(pin), entryCommitment(entry)]);
     if (held !== null && held === named) return 'verified';
     const served = await links();
-    if (await beforeUpgrade(entry, held, served)) return 'verified';
-    return (await afterUpgrade(entry, pin, served)) ? 'verified' : 'not-verified';
-}
-
-/*
- * Whether an entry names the keys a contact's own upgrade gave them, where the pin still holds the ones
- * it replaced: a manager's device put the list right before this one looked them up. The link leads
- * from the pinned keys to all of the entry's, and is signed with both.
- */
-async function afterUpgrade(
-    entry: GroupView['members'][number],
-    pin: Pin,
-    links: MemberIdentity['links'],
-) {
-    for (const link of links) {
-        if (!('kind' in link) || link.kind !== 'upgrade') continue;
-        const { signingPublicKey, oldMlDsaPublicKey: mlDsaPublicKey } = link;
-        const newMlDsa = await servedKeyDigest(link.newMlDsaPublicKey);
-        const newKem = await servedKeyDigest(link.newKemPublicKey);
-        if (
-            signingPublicKey === pin.signingPublicKey &&
-            link.oldEncryptionPublicKey === pin.encryptionPublicKey &&
-            (await servedKeyDigest(mlDsaPublicKey)) === pin.mlDsaPublicKeyHash &&
-            link.newKeyVersion === entry.keyVersion &&
-            signingPublicKey === entry.signingPublicKey &&
-            link.newEncryptionPublicKey === entry.encryptionPublicKey &&
-            sameKeyDigest(newMlDsa, entry.mlDsaPublicKeyDigest) &&
-            sameKeyDigest(newKem, entry.kemPublicKeyDigest) &&
-            (await verifyUpgradeLink(entry.userId, link, { signingPublicKey, mlDsaPublicKey }))
-        )
-            return true;
-    }
-    return false;
-}
-
-/*
- * Whether an entry still names the keys a contact's own upgrade replaced, which a manager's device
- * hasn't put right yet: the upgrade's link leads from those to the ones the pin holds (`held`, its
- * key commitment), and is signed with both. It names no ML-KEM key it replaced: that one is theirs by
- * the statement the replaced keys were published with, and without it the entry stays unchecked.
- */
-async function beforeUpgrade(
-    entry: GroupView['members'][number],
-    held: string | null,
-    links: MemberIdentity['links'],
-) {
-    if (held === null) return false;
-    for (const link of links) {
-        if (!('kind' in link) || link.kind !== 'upgrade' || !link.replaced) continue;
-        const { signingPublicKey, oldMlDsaPublicKey: mlDsaPublicKey, replaced } = link;
-        const upgraded = await keyCommitment({
-            encryptionPublicKey: link.newEncryptionPublicKey,
-            signingPublicKey,
-            mlDsaPublicKeyHash: await servedKeyDigest(link.newMlDsaPublicKey),
-            kemPublicKeyHash: await servedKeyDigest(link.newKemPublicKey),
-        });
-        if (
-            link.oldKeyVersion === entry.keyVersion &&
-            link.oldEncryptionPublicKey === entry.encryptionPublicKey &&
-            signingPublicKey === entry.signingPublicKey &&
-            sameKeyDigest(await servedKeyDigest(mlDsaPublicKey), entry.mlDsaPublicKeyDigest) &&
-            sameKeyDigest(await servedKeyDigest(replaced.kemPublicKey), entry.kemPublicKeyDigest) &&
-            upgraded === held &&
-            (await verifyServedIdentity(entry.userId, {
-                keyVersion: link.oldKeyVersion,
-                encryptionPublicKey: link.oldEncryptionPublicKey,
-                signingPublicKey,
-                mlDsaPublicKey,
-                ...replaced,
-            })) &&
-            (await verifyUpgradeLink(entry.userId, link, { signingPublicKey, mlDsaPublicKey }))
-        )
-            return true;
-    }
-    return false;
+    if (await entryBeforeUpgrade(entry, held, served)) return 'verified';
+    return (await entryAfterUpgrade(entry, pin, served)) ? 'verified' : 'not-verified';
 }
 
 /*

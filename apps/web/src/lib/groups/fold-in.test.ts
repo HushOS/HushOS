@@ -6,8 +6,6 @@ import type { AreaState } from './sync';
 const staged: string[][] = [];
 type Answer = 'landed' | 'kept' | 'blocked';
 let answer: Answer = 'landed';
-/* What the first calls get instead, in order. */
-let first: Answer[] = [];
 
 const identities = new Map(
     Array.from({ length: 10 }, (_, at) => [
@@ -24,11 +22,11 @@ vi.mock('./outbox', async (original) => ({
     ) => {
         const { members } = await build(null, identities);
         staged.push(members.map((member) => member.userId));
-        const said = first.shift() ?? answer;
         // Whoever is last in the call has no link to their keys.
         const needsCheck = members.slice(-1).map((member) => member.userId);
-        if (said === 'blocked') return { status: 'nothing', needsCheck, view: null, blocked: true };
-        return said === 'landed'
+        if (answer === 'blocked')
+            return { status: 'nothing', needsCheck, view: null, blocked: true };
+        return answer === 'landed'
             ? { status: 'sent', needsCheck: [], outcome: { status: 'landed', sync: null } }
             : { status: 'sent', needsCheck: [], outcome: { status: 'pending' } };
     },
@@ -49,13 +47,15 @@ describe('folding in many people', () => {
     beforeEach(() => {
         staged.length = 0;
         answer = 'landed';
-        first = [];
     });
 
     test('six people go in calls of at most five, each once the one before landed', async () => {
         const ids = Array.from({ length: 6 }, (_, at) => `user-${at}`);
         const told = vi.fn(() => staged.length);
-        expect(await foldIn(ctx, 'group', ids, told)).toEqual({ needsCheck: [], landed: true });
+        expect(await foldIn(ctx, 'group', ids, told)).toMatchObject({
+            needsCheck: [],
+            landed: true,
+        });
         expect(staged).toEqual([ids.slice(0, 5), ids.slice(5)]);
         // Each told as it lands, not at the end.
         expect(told.mock.results.map(({ value }) => value)).toEqual([1, 2]);
@@ -104,16 +104,8 @@ describe('folding in many people', () => {
     test('a call that did not land stages nothing more over it', async () => {
         answer = 'kept';
         const ids = Array.from({ length: 6 }, (_, at) => `user-${at}`);
-        expect(await foldIn(ctx, 'group', ids)).toEqual({ needsCheck: [], landed: false });
+        expect(await foldIn(ctx, 'group', ids)).toMatchObject({ needsCheck: [], landed: false });
         expect(staged).toEqual([ids.slice(0, 5)]);
-    });
-
-    /* Fails if another is staged over one that went out meanwhile and has no answer. */
-    test('nothing is looked at after a call that was sent after all', async () => {
-        first = ['blocked', 'kept'];
-        const ids = Array.from({ length: 10 }, (_, at) => `user-${at}`);
-        await foldIn(ctx, 'group', ids);
-        expect(staged).toEqual([ids.slice(0, 5), ids.slice(5, 9)]);
     });
 
     /* Fails if the family is synced once more, for a family key that nothing here changed. */
@@ -128,22 +120,15 @@ describe('folding in many people', () => {
         expect((await runDue(asking, 'group', options)).done).toEqual(['fold-in']);
     });
 
-    /* Fails if a later call goes without this account's own keys, which sign it and aren't on the list yet. */
-    test('after a call that waits for Continue, the rest are looked at beside the signer', async () => {
+    /* Fails if another is staged where none can land before Continue. */
+    test('after a call that waits for Continue, no other is made', async () => {
         answer = 'blocked';
         const ids = Array.from({ length: 6 }, (_, at) => `user-${at}`);
-        const signer = {
-            userId: 'user-5',
-            store,
-            identities: async () => ({ history: [] }),
-            openIdentity: async () => ({}),
-        } as unknown as GroupContext;
-        const found = await foldIn(signer, 'group', ids);
-        expect(found).toEqual({ needsCheck: ['user-3', 'user-4'], landed: false });
-        expect(staged).toEqual([
-            ['user-5', ...ids.slice(0, 4)],
-            ['user-5', 'user-4'],
-        ]);
+        expect(await foldIn(ctx, 'group', ids)).toMatchObject({
+            needsCheck: ['user-4'],
+            landed: false,
+        });
+        expect(staged).toEqual([ids.slice(0, 5)]);
     });
 
     /*

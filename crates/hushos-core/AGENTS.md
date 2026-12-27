@@ -608,6 +608,7 @@ Rules that hold wherever you are:
 - `roster` and `roster_build` read and build all three roster formats, format 3's policies among them.
 - `accept` carries the root probe and mutates the anchor.
 - `kept` judges a page of kept keys and names in the cases' shape, and gives every verdict, every key each item had, and what a repair would write with. A confirmed item has one key, on a whole page.
+- `pins` kind `entry_upgrade` takes a member's entry, a contact's pin and the links as route 6 serves them, and gives what is said of the replaced keys and both verdicts of the entry (`entry_before_upgrade`, `entry_after_upgrade`). Its shared cases are `fixtures/entry-upgrade-cases.json`.
 - `photo` seals any bytes as a value's body (cut or filled to 131) and reads them back; bytes that start with a printable one are read as the value's text.
 - `chunk` seals a small file's chunk, changes, cuts or lengthens it, and opens it in pieces and in one go.
 - `photo_index` reads any bytes as a photo index's before they are sealed, filled up to its whole step or as they are, and gives every photo read.

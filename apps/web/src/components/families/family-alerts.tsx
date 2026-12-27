@@ -2,7 +2,35 @@ import type { RosterFork } from '@hushos/crypto';
 import { ChevronDownIcon } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import type { GroupNotice } from '@/lib/groups/context';
+import { useFamilyWork } from '@/lib/families/family-work-state';
 import { noticeCopy, noticeTitle } from '@/lib/groups/copy';
+
+/*
+ * The app-wide pass's notices with this page's own. Each reports separate events (whichever
+ * runs first deletes the unreadable rows it counts, so two "changes lost" are four changes),
+ * except a reset of the family's saved check: both may meet the same unreadable record if they
+ * run at once, and it is one fact about the family, so it is said once. So is a folder's document
+ * left empty, which a sync that sent the change and this tab both tell of.
+ */
+function withPageNotices(notices: readonly GroupNotice[]) {
+    const said = new Set<string>();
+    return notices.filter((notice) => {
+        if (notice.kind !== 'record-reset' && notice.kind !== 'documents-cleared') return true;
+        const fact = JSON.stringify(notice);
+        if (said.has(fact)) return false;
+        said.add(fact);
+        return true;
+    });
+}
+
+/* Every notice of the family there is, those of changes signed in this tab with them, whoever asked for them. */
+export function useFamilyNotices(
+    groupId: string,
+    found: readonly (readonly GroupNotice[] | undefined)[],
+) {
+    const { cleared } = useFamilyWork(groupId);
+    return withPageNotices([...found.flatMap((notices) => notices ?? []), ...cleared]);
+}
 
 const FROM: Record<string, string> = {
     pin: 'your account’s earlier check',

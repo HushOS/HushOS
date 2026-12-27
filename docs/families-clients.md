@@ -91,7 +91,9 @@ Every roster call goes through one entry point: admissions, roles, the handover,
 - Every kept call of the family is sent first. What each came to is kept to be said.
 - Nothing new is staged while any is unresolved: "An earlier change to {family} hasn’t reached the server yet. Try again once it has."
 - An admission held for keys the account has since replaced, whose person no longer waits on route 16, is retired so it blocks nobody. In the member list just synced it counts as landed, and quietly; otherwise "An earlier admission of {first} wasn’t sent; let them in again." Still waiting, or a read that didn't answer, keeps it.
-- A member list that leaves somebody owed a folder's key, whose new keys only Continue takes in, isn't kept: "Someone’s account changed. Press Continue first, then try again."
+- A member list that leaves somebody owed a folder's key, whose new keys only Continue takes in, isn't kept: "Someone’s account changed. Press Continue first, then try again." The same is said, and nothing is kept, of a change that would give a folder key to somebody whose new keys no signed link leads to, owed one or not (a new folder). While that person's removal is confirmed on the device, the change waits for that instead.
+- Continue takes in everybody it is needed for at once, or nobody. So one function a client works out whom it is for (`offerContinue` on the web, `lookForUnlinked` on the phones), from the list and the keys the waiting change was made from, or both read again where it made no call; what it finds replaces what was found before. When a removal ends because of it, the person it was about is offered too. A read that fails is never taken for "nobody": a removal then stays and goes on later.
+- A call brings 256 folder keys at most. What didn't fit is given right after any call that landed with that many, whoever made it, also one sent again later.
 - A store or list that can't be read throws. It never reads as empty, so nothing is signed again or skipped.
 
 ### Sending
@@ -105,7 +107,7 @@ The settings are read afresh before every send, and a failed read sends nothing:
 | `stale`                 | Synced, and signed again over the winner                   |
 | `not-member`            | The not-member wipe, which deletes the family's kept calls |
 
-A call that carried a full 256 grants (the core's cap) has more owed. They are filled on route 22 once it lands, once it is found landed, and at the next open (route 3's `due.grants`). They go all together, or, where one person can't be given theirs yet, person by person.
+A call that carried a full 256 grants (the core's cap) has more owed. They are filled on route 22 once it lands, once it is found landed, and at the next open (route 3's `due.grants`). That is so whichever kind of call carried them: an invitation or a removal that puts everybody's new keys on the list as well. They go all together, or, where one person can't be given theirs yet, person by person.
 
 ### Saying what they came to
 

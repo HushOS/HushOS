@@ -39,6 +39,78 @@ fn larger_key_holders<'a>(
         .collect()
 }
 
+/* [`AreaLedger::entry_before_upgrade`] over an entry in hand (the twin of the web's entryBeforeUpgrade). */
+pub(crate) fn entry_from_before(
+    entry: &RosterMember,
+    pinned: &str,
+    links: Vec<IdentityLink>,
+    replaced: &UpgradedFrom,
+) -> bool {
+    let hash = |key: &str| decode("mlDsaPublicKey", key, None).ok().map(key_digest);
+    links.into_iter().any(|link| {
+        let IdentityLink::Upgrade(link) = link else { return false };
+        let old_ml_dsa = hash(&link.old_ml_dsa_public_key);
+        let upgraded = key_commitment(PinKeys {
+            key_version: None,
+            encryption_public_key: link.new_encryption_public_key.clone(),
+            signing_public_key: link.signing_public_key.clone(),
+            ml_dsa_public_key_hash: hash(&link.new_ml_dsa_public_key),
+            kem_public_key_hash: hash(&link.new_kem_public_key),
+            fingerprint: String::new(),
+        });
+        link.old_key_version == entry.key_version
+            && link.old_encryption_public_key == entry.encryption_public_key
+            && link.signing_public_key == entry.signing_public_key
+            && same_key_digest(old_ml_dsa, entry.ml_dsa_public_key_digest.clone())
+            && same_key_digest(hash(&replaced.kem_public_key), entry.kem_public_key_digest.clone())
+            && verify_served_identity(
+                &entry.user_id,
+                &PublicIdentity {
+                    key_version: link.old_key_version,
+                    encryption_public_key: link.old_encryption_public_key.clone(),
+                    signing_public_key: link.signing_public_key.clone(),
+                    ml_dsa_public_key: link.old_ml_dsa_public_key.clone(),
+                    kem_public_key: replaced.kem_public_key.clone(),
+                    keys_signature: replaced.keys_signature.clone(),
+                },
+            )
+            && upgraded.as_deref() == Some(pinned)
+            && upgrade_verify(
+                entry.user_id.clone(),
+                link.clone(),
+                SuccessionSigner {
+                    signing_public_key: link.signing_public_key.clone(),
+                    ml_dsa_public_key: link.old_ml_dsa_public_key,
+                },
+            )
+    })
+}
+
+/* [`AreaLedger::entry_after_upgrade`] over an entry in hand (the twin of the web's entryAfterUpgrade). */
+pub(crate) fn entry_from_after(entry: &RosterMember, pin: &PinKeys, links: Vec<IdentityLink>) -> bool {
+    let hash = |key: &str| decode("mlDsaPublicKey", key, None).ok().map(key_digest);
+    links.into_iter().any(|link| {
+        let IdentityLink::Upgrade(link) = link else { return false };
+        link.signing_public_key == pin.signing_public_key
+            && link.old_encryption_public_key == pin.encryption_public_key
+            && pin.ml_dsa_public_key_hash.is_some()
+            && hash(&link.old_ml_dsa_public_key) == pin.ml_dsa_public_key_hash
+            && link.new_key_version == entry.key_version
+            && link.signing_public_key == entry.signing_public_key
+            && link.new_encryption_public_key == entry.encryption_public_key
+            && same_key_digest(hash(&link.new_ml_dsa_public_key), entry.ml_dsa_public_key_digest.clone())
+            && same_key_digest(hash(&link.new_kem_public_key), entry.kem_public_key_digest.clone())
+            && upgrade_verify(
+                entry.user_id.clone(),
+                link.clone(),
+                SuccessionSigner {
+                    signing_public_key: link.signing_public_key.clone(),
+                    ml_dsa_public_key: link.old_ml_dsa_public_key,
+                },
+            )
+    })
+}
+
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 impl AreaLedger {
     /// The key version of the identity this account signs with for `family`
@@ -69,6 +141,27 @@ impl AreaLedger {
         (named.key_version != now).then_some(named.key_version)
     }
 
+    /// Whom only Continue takes back in: of `members`, everybody the list
+    /// names other keys for than they are served with now, where no signed
+    /// link of theirs leads from the one to the other. In the order given,
+    /// lowercase; empty with no list of the family held here. Nothing is
+    /// signed. Continue takes in all of them at once or nobody, so an app that
+    /// finds one asks for everyone (the web's `unlinkedMembers`).
+    pub fn unlinked_members(&self, group_id: String, members: Vec<MemberKeys>) -> CoreResult<Vec<String>> {
+        let Some(chain) = self.call_state(&group_id).chain else { return Ok(vec![]) };
+        let mut unlinked = vec![];
+        for MemberKeys { user_id, identity, links } in members {
+            let user_id = user_id.to_lowercase();
+            let Some(entry) = chain.roster.entry(&user_id).filter(|entry| entry.active_with(None)) else {
+                continue;
+            };
+            if fold_in_entry(entry.clone(), identity, &links, chain.roster.roster_version + 1)?.needs_check {
+                unlinked.push(user_id);
+            }
+        }
+        Ok(unlinked)
+    }
+
     /// Whether a member's entry still names the keys their own upgrade
     /// replaced, where `pinned` (the key commitment of the pin the screen
     /// judges) is of the ones it gave them: a manager's device hasn't put the
@@ -94,44 +187,7 @@ impl AreaLedger {
         }
         let Some(entry) = chain.roster.entry(&user_id) else { return false };
         let Some(replaced) = replaced else { return false };
-        let hash = |key: &str| decode("mlDsaPublicKey", key, None).ok().map(key_digest);
-        links.into_iter().any(|link| {
-            let IdentityLink::Upgrade(link) = link else { return false };
-            let old_ml_dsa = hash(&link.old_ml_dsa_public_key);
-            let upgraded = key_commitment(PinKeys {
-                key_version: None,
-                encryption_public_key: link.new_encryption_public_key.clone(),
-                signing_public_key: link.signing_public_key.clone(),
-                ml_dsa_public_key_hash: hash(&link.new_ml_dsa_public_key),
-                kem_public_key_hash: hash(&link.new_kem_public_key),
-                fingerprint: String::new(),
-            });
-            link.old_key_version == entry.key_version
-                && link.old_encryption_public_key == entry.encryption_public_key
-                && link.signing_public_key == entry.signing_public_key
-                && same_key_digest(old_ml_dsa, entry.ml_dsa_public_key_digest.clone())
-                && same_key_digest(hash(&replaced.kem_public_key), entry.kem_public_key_digest.clone())
-                && verify_served_identity(
-                    &user_id,
-                    &PublicIdentity {
-                        key_version: link.old_key_version,
-                        encryption_public_key: link.old_encryption_public_key.clone(),
-                        signing_public_key: link.signing_public_key.clone(),
-                        ml_dsa_public_key: link.old_ml_dsa_public_key.clone(),
-                        kem_public_key: replaced.kem_public_key.clone(),
-                        keys_signature: replaced.keys_signature.clone(),
-                    },
-                )
-                && upgraded.as_ref() == Some(&pinned)
-                && upgrade_verify(
-                    user_id.clone(),
-                    link.clone(),
-                    SuccessionSigner {
-                        signing_public_key: link.signing_public_key.clone(),
-                        ml_dsa_public_key: link.old_ml_dsa_public_key,
-                    },
-                )
-        })
+        entry_from_before(entry, &pinned, links, &replaced)
     }
 
     /// Whether a member's entry already names the keys their own upgrade gave
@@ -155,27 +211,7 @@ impl AreaLedger {
             return false;
         }
         let Some(entry) = chain.roster.entry(&user_id) else { return false };
-        let hash = |key: &str| decode("mlDsaPublicKey", key, None).ok().map(key_digest);
-        links.into_iter().any(|link| {
-            let IdentityLink::Upgrade(link) = link else { return false };
-            link.signing_public_key == pin.signing_public_key
-                && link.old_encryption_public_key == pin.encryption_public_key
-                && pin.ml_dsa_public_key_hash.is_some()
-                && hash(&link.old_ml_dsa_public_key) == pin.ml_dsa_public_key_hash
-                && link.new_key_version == entry.key_version
-                && link.signing_public_key == entry.signing_public_key
-                && link.new_encryption_public_key == entry.encryption_public_key
-                && same_key_digest(hash(&link.new_ml_dsa_public_key), entry.ml_dsa_public_key_digest.clone())
-                && same_key_digest(hash(&link.new_kem_public_key), entry.kem_public_key_digest.clone())
-                && upgrade_verify(
-                    user_id.clone(),
-                    link.clone(),
-                    SuccessionSigner {
-                        signing_public_key: link.signing_public_key.clone(),
-                        ml_dsa_public_key: link.old_ml_dsa_public_key,
-                    },
-                )
-        })
+        entry_from_after(entry, &pin, links)
     }
 
     /// Whether the family's key is still of the smaller size though this

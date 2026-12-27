@@ -737,8 +737,54 @@ pub fn pins(value: &Value) -> Option<Value> {
         "area_open" => return area_open_kind(value),
         "pair_code" => return pair_code_kind(value),
         "joins_record" => return joins_record_kind(value),
+        "entry_upgrade" => return entry_upgrade_kind(value),
         _ => return None,
     })
+}
+
+/*
+ * A member's entry and a contact's pin around the member's own upgrade (`entry`, `pin`, the `links` as route 6
+ * serves them, whatever they hold): what is read of the replaced keys, and whether the entry is the one from
+ * before the upgrade the pin holds, or from after it. Refused where the links are.
+ */
+fn entry_upgrade_kind(value: &Value) -> Option<Value> {
+    let (entry, pin) = (value.get("entry")?, value.get("pin")?);
+    let entry = RosterMember {
+        user_id: text(entry, "userId")?,
+        key_version: number(entry, "keyVersion")?,
+        encryption_public_key: text(entry, "encryptionPublicKey")?,
+        signing_public_key: text(entry, "signingPublicKey")?,
+        ml_dsa_public_key_digest: text(entry, "mlDsaPublicKeyDigest")?,
+        kem_public_key_digest: text(entry, "kemPublicKeyDigest")?,
+        status: MemberStatus::Active,
+        roles: vec![],
+        since_version: 1,
+    };
+    let pin = PinKeys {
+        key_version: None,
+        encryption_public_key: text(pin, "encryptionPublicKey")?,
+        signing_public_key: text(pin, "signingPublicKey")?,
+        ml_dsa_public_key_hash: shape::optional_text(pin, "mlDsaPublicKeyHash")?,
+        kem_public_key_hash: shape::optional_text(pin, "kemPublicKeyHash")?,
+        fingerprint: String::new(),
+    };
+    // JSON.parse reads 2.0 as 2, so the web can't tell them apart.
+    let mut links = value.get("links")?.as_array()?.clone();
+    for link in &mut links {
+        for key in ["oldKeyVersion", "newKeyVersion"] {
+            if let Some(whole) = number(link, key) {
+                link[key] = json!(whole);
+            }
+        }
+    }
+    Some(either(fuzzing::entry_upgrade(&entry, &pin, &Value::Array(links).to_string()), |(from, before, after)| {
+        assert!(!(before && after), "an entry from before the upgrade and from after it");
+        json!({
+            "from": from.map(|from| json!([from.kem_public_key, from.keys_signature])),
+            "before": before,
+            "after": after,
+        })
+    }))
 }
 
 /* A list of strings; anything else does not fit. */
@@ -2972,6 +3018,68 @@ mod tests {
                 let got = verdict["out"].as_array().unwrap().iter().find(|got| got["id"] == wanted["id"]);
                 assert_eq!(got.unwrap()["do"], wanted["do"], "{}", case["name"]);
             }
+        }
+    }
+
+    /* Every shared case of an entry and a pin around an upgrade through its kind, its verdict as stated by hand. */
+    #[test]
+    fn the_entry_upgrade_verdict_holds_to_every_case() {
+        let read = |name: &str| -> Value {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures").join(name);
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        };
+        let mut world = read("web-identity-v3.json");
+        for (name, keys) in world["identities"].clone().as_object().unwrap() {
+            let bytes = |key: &str| base64url_decode(keys[key].as_str().unwrap().into()).unwrap();
+            let hash = |key: &str| key_digest(bytes(key));
+            world["entries"][name] = json!({
+                "userId": world["userId"].as_str().unwrap().to_lowercase(),
+                "keyVersion": keys["keyVersion"],
+                "encryptionPublicKey": keys["encryptionPublicKey"],
+                "signingPublicKey": keys["signingPublicKey"],
+                "mlDsaPublicKeyDigest": digest_base64url(hash("mlDsaPublicKey")).unwrap(),
+                "kemPublicKeyDigest": digest_base64url(hash("kemPublicKey")).unwrap(),
+            });
+            world["pins"][name] = json!({
+                "encryptionPublicKey": keys["encryptionPublicKey"],
+                "signingPublicKey": keys["signingPublicKey"],
+                "mlDsaPublicKeyHash": hash("mlDsaPublicKey"),
+                "kemPublicKeyHash": hash("kemPublicKey"),
+            });
+        }
+        let replaced = json!({
+            "kemPublicKey": world["identities"]["second"]["kemPublicKey"],
+            "keysSignature": world["identities"]["second"]["keysSignature"],
+        });
+        for case in read("entry-upgrade-cases.json")["cases"].as_array().unwrap() {
+            let of = |part: &str, name: &Value| world[part][name.as_str().unwrap()].clone();
+            let links: Vec<_> = case["links"].as_array().unwrap().iter().map(|name| of("links", name)).collect();
+            let mut input = json!({
+                "kind": "entry_upgrade",
+                "entry": of("entries", &case["entry"]),
+                "pin": of("pins", &case["pin"]),
+                "links": links,
+            });
+            for link in input["links"].as_array_mut().unwrap() {
+                if link["kind"] == "upgrade" {
+                    link["replaced"] = replaced.clone();
+                }
+            }
+            for (path, to) in case["set"].as_object().into_iter().flatten() {
+                let (parent, key) = path.rsplit_once('/').unwrap();
+                let parent = input.pointer_mut(parent).unwrap().as_object_mut().unwrap();
+                match to.as_str().and_then(|to| to.strip_prefix('=')) {
+                    Some(from) => parent.insert(key.into(), world.pointer(from).unwrap().clone()),
+                    None if to.is_null() => parent.remove(key),
+                    None => parent.insert(key.into(), to.clone()),
+                };
+            }
+            let verdict = pins(&input).expect("a case is the kind's shape");
+            let wanted = &case["expected"];
+            let got = &verdict["out"];
+            let as_stated = json!({ "from": !got["from"].is_null(), "before": got["before"], "after": got["after"] });
+            let holds = if wanted.is_null() { verdict == refused() } else { as_stated == *wanted };
+            assert!(holds, "{}: {verdict}", case["name"]);
         }
     }
 

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import type { GroupNotice } from '@/lib/groups/context';
 
 /*
  * What a family's background pass (lib/families/family-work.ts) last found, kept apart from the pass
@@ -14,9 +15,11 @@ export type FamilyWork = {
     error: string | null;
     /* Members whose words need comparing again before their new keys are taken in. */
     needsCheck: string[];
+    /* Folders' documents that changes made in this tab left empty, each once. */
+    cleared: readonly GroupNotice[];
 };
 
-const IDLE: FamilyWork = { running: false, error: null, needsCheck: [] };
+const IDLE: FamilyWork = { running: false, error: null, needsCheck: [], cleared: [] };
 const states = new Map<string, FamilyWork>();
 const listeners = new Set<() => void>();
 
@@ -24,10 +27,15 @@ export function setFamilyWork(groupId: string, next: Partial<FamilyWork>) {
     states.set(groupId, { ...(states.get(groupId) ?? IDLE), ...next });
     for (const listener of listeners) listener();
 }
-/* Found beside a pass, by a change asked for here: offered Continue with whoever the last pass found. */
+/* Everybody Continue is for, as last looked for (offerContinue): the page offers it for them all. */
 export function waitsForContinue(groupId: string, userIds: readonly string[]) {
-    const { needsCheck } = states.get(groupId) ?? IDLE;
-    setFamilyWork(groupId, { needsCheck: [...new Set([...needsCheck, ...userIds])] });
+    setFamilyWork(groupId, { needsCheck: [...userIds] });
+}
+export function documentsCleared(groupId: string, notices: readonly GroupNotice[]) {
+    const { cleared } = states.get(groupId) ?? IDLE;
+    const said = new Set(cleared.map((notice) => JSON.stringify(notice)));
+    const more = notices.filter((notice) => !said.has(JSON.stringify(notice)));
+    if (more.length > 0) setFamilyWork(groupId, { cleared: [...cleared, ...more] });
 }
 function subscribe(listener: () => void) {
     listeners.add(listener);

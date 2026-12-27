@@ -1158,6 +1158,8 @@ internal const val UNCHANGED = "That doesn’t change their roles."
 /* The core's refusal of a signature with keys the member list doesn't name (STALE_ENTRY), never said as it is. */
 internal const val STALE_ENTRY = "Your entry on the family’s member list is not your current keys. Fold in your new keys first."
 /* The same for members' new keys: the list names everyone's already. */
+/* The core's refusal to seal to keys other than the ones an entry names (NOT_LISTED). */
+private const val NOT_LISTED = "This person’s keys are not the ones on the group’s member list."
 private const val KEYS_UNCHANGED = "Everyone’s keys are up to date."
 
 /* A refusal staging met before anything was signed, in its words. */
@@ -1230,6 +1232,8 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
             }
             return@repeat
         }
+        // Whatever comes of this call, whoever Continue is for is known from the very list and keys it is made from.
+        if (owing != null) lookForUnlinked(groupId, view, identities)
         if (!listsKeys && owing != null) {
             val asked = heldUpBy(groupId, owing)
             if (asked.isNotEmpty()) return Staged.Refused(head.changedWords(asked), continueFirst = true)
@@ -1243,6 +1247,13 @@ internal fun FamilySync.stageOver(summary: GroupSummary, beforeKept: (outboxId: 
         } catch (refused: CoreException) {
             return when (refused.message) {
                 UNCHANGED, KEYS_UNCHANGED -> Staged.Unchanged
+                // It seals to somebody whose new keys the list doesn't name, and can't before Continue, or their removal.
+                NOT_LISTED -> {
+                    val changed = owing?.foldIn.orEmpty().toSet()
+                    if (removing(groupId).any { it in changed }) return Staged.Waiting
+                    val asked = accountsChanged(groupId)
+                    if (asked.isEmpty()) Staged.Refused(FamilyWords.error(refused)) else Staged.Refused(head.changedWords(asked), continueFirst = true)
+                }
                 else -> Staged.Refused(FamilyWords.error(refused))
             }
         }
@@ -1644,6 +1655,8 @@ private fun FamilySync.inviteInTurn(summary: GroupSummary, email: String, roles:
             val due = api.managersDue(groupId)
             if (userId.lowercase() !in newKeysDue(groupId, due)) throw refused
             listed = listNewKeys(summary, newKeysCalls(groupId, due, setOf(userId.lowercase()))) != ListingStop.AGAIN
+            // A family that couldn't be read is said by the sync that comes next.
+            if (!lookForUnlinked(summary)) return@repeat
             heldUpBy(groupId, due).takeIf { it.isNotEmpty() }?.let { throw FamilyFailure(api.group(groupId).changedWords(it)) }
             return@repeat
         }

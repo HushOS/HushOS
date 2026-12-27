@@ -8,6 +8,7 @@ import {
     coreJoin,
     coreLedger,
     coreRosterCalls,
+    entryUpgradeCases,
     rosterCallSessions,
     settingsAreaCases,
     groups,
@@ -363,6 +364,7 @@ export function documents(target: Target): Uint8Array[] {
                     ],
                 }),
                 json({ kind: 'groupFingerprint', groupId: GROUP, key: g.groupKeys[0] }),
+                ...entryUpgradeCases().map(({ input }) => json(input)),
                 // Settings documents read as the ledger reads them (Core 6): a verified pin filed
                 // and probed in every case, misfiled, short of a key, a group's word, junk members,
                 // the family pins at roster 2 and junk, and documents of other shapes.
