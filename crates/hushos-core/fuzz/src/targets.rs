@@ -40,6 +40,7 @@ pub const TARGETS: &[&str] = &[
     "recovery_phrase",
     "photo",
     "photo_index",
+    "chunk",
     "look",
     "replaced",
     "ring",
@@ -69,6 +70,7 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "recovery_phrase" => recovery_phrase(data),
         "photo" => photo(data),
         "photo_index" => photo_index(data),
+        "chunk" => chunk(data),
         "look" => with_json(data, look),
         "replaced" => with_json(data, replaced),
         "ring" => with_json(data, ring),
@@ -1675,6 +1677,58 @@ pub fn photo_index(data: &[u8]) -> Value {
         body.resize(body.len().next_multiple_of(STEP), 0);
     }
     fuzzing::photo_index(&body).map_or_else(refused, ok)
+}
+
+/// A stored chunk opened in pieces (chunk_opening.rs), held to `chunk_decrypt`, and both to the web's `decryptChunk`.
+/// The suite's bit, the file's size, how long the pieces are, then changes of three bytes each: one bit, a cut, a
+/// byte behind it. Invariants: in pieces and in one go give one answer, and bytes changed after the proof never make
+/// the whole chunk.
+pub fn chunk(data: &[u8]) -> Value {
+    let Some((head, changes)) = data.split_first_chunk::<4>() else { return refused() };
+    let size = u16::from_le_bytes([head[1], head[2]]) as usize % 4097;
+    let step = if head[3] == 0 { usize::MAX } else { head[3] as usize };
+    let content = Content {
+        workspace_id: "11111111-1111-4111-8111-111111111111".into(),
+        object_id: "66666666-6666-4666-8666-666666666666".into(),
+        suite: 2 + u32::from(head[0] % 2),
+        key: vec![7; 32].into(),
+        nonce: vec![9; 16],
+        plaintext_size: size as u64,
+        thumbnail_bytes: 0,
+    };
+    let plain: Vec<u8> = (0..size).map(|at| (at * 31) as u8).collect();
+    let mut sealed = chunk_encrypt(content.clone(), 0, plain).expect("a chunk of its length seals");
+    for change in changes.chunks_exact(3).take(16) {
+        let at = u16::from_le_bytes([change[1], change[2]]) as usize % sealed.len().max(1);
+        match change[0] % 3 {
+            0 if !sealed.is_empty() => sealed[at] ^= 1 << (change[0] / 3 % 8),
+            1 => sealed.truncate(at),
+            _ => sealed.push(change[1]),
+        }
+    }
+    let opened = chunk_decrypt(content.clone(), 0, sealed.clone());
+    let opener = ChunkOpener::new(content.clone(), 0).expect("the layout is the one it was sealed under");
+    for piece in sealed.chunks(step) {
+        opener.take(piece.to_vec()).expect("taken until it is proven");
+    }
+    assert_eq!(opener.prove().is_ok(), opened.is_ok(), "in pieces, another answer than in one go");
+    let Ok(opened) = opened else { return refused() };
+    let end = opener.sealed_length() as usize;
+    let mut again = vec![];
+    for piece in sealed[..end].chunks(step) {
+        again.extend(opener.open(piece.to_vec()).expect("the same bytes open"));
+    }
+    assert_eq!(again, opened, "in pieces, other bytes than in one go");
+    let (opener, mut changed) = (ChunkOpener::new(content, 0).expect("as before"), sealed.clone());
+    opener.take(sealed).expect("taken");
+    opener.prove().expect("proven before");
+    changed[head[1] as usize % end] ^= 1;
+    let mut late = 0;
+    let ended = changed[..end]
+        .chunks(step)
+        .try_for_each(|piece| opener.open(piece.to_vec()).map(|more| late += more.len()));
+    assert!(ended.is_err() && (size == 0 || late < size), "a chunk changed after its proof came out whole");
+    ok(json!({ "bytes": opened.iter().map(|byte| format!("{byte:02x}")).collect::<String>() }))
 }
 
 fn photo_json(details: &PhotoDetails) -> Value {

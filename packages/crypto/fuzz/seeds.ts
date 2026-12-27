@@ -921,6 +921,17 @@ export function documents(target: Target): Uint8Array[] {
                 ].map((text: string) => new TextEncoder().encode(text)),
             ];
         }
+        case 'chunk':
+            // Whole, changed in its first byte, its tag and its padding, cut, longer, empty, and in pieces off the tag's blocks.
+            return [
+                [1, 0, 1, 0],
+                [1, 0, 1, 17, 0, 0, 0],
+                [1, 136, 19, 100, 0, 255, 0],
+                [0, 0, 16, 16, 3, 15, 16],
+                [0, 0, 16, 1, 1, 255, 15],
+                [1, 5, 0, 7, 2, 1, 0, 2, 9, 0],
+                [0, 0, 0, 0],
+            ].map((data) => new Uint8Array(data));
         case 'photo_index': {
             const entries = photoIndexCases().entries.map(({ hex }: Json) => hex) as string[];
             /* A head that says how many photos follow, them, and as many zeros as asked for. */

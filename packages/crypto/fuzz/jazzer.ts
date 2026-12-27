@@ -37,6 +37,7 @@ export const kept = plain('kept');
 export const recovery_phrase = plain('recovery_phrase');
 export const photo = plain('photo');
 export const photo_index = plain('photo_index');
+export const chunk = plain('chunk');
 export const look = plain('look');
 export const replaced = plain('replaced');
 export const ring = plain('ring');

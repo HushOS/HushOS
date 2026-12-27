@@ -70,6 +70,7 @@ import {
     type PhotoTable,
 } from '../src/drive/photo-index';
 import { checkGroupPin, pinVerified, type GroupPin } from '../src/trust/pins';
+import { contentLength, decryptChunk, encryptChunk } from '../src/drive/drive';
 import { judgeKept, keptRef, type KeptInput } from '../src/drive/kept';
 import { judgeLook, type LookInput } from '../src/drive/look';
 import {
@@ -209,6 +210,7 @@ export const TARGETS = [
     'recovery_phrase',
     'photo',
     'photo_index',
+    'chunk',
     'look',
     'replaced',
     'ring',
@@ -2209,6 +2211,8 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return photo(data);
         case 'photo_index':
             return photoIndex(data);
+        case 'chunk':
+            return chunk(data);
         case 'look':
             return withJson(data, look);
         case 'replaced':
@@ -2283,6 +2287,42 @@ async function photo(data: Uint8Array): Promise<Verdict> {
     const kept = await decryptKey(refilled.subarray(24), subkey, refilled.subarray(0, 24), context);
     invariant(sameBytes(kept, body), 'a refill with nothing known changes nothing');
     return ok({ details: opened.details, own: opened.own });
+}
+
+/* A small file's one chunk, changed as the input says (`chunk` in targets.rs, where it is opened in pieces too). */
+async function chunk(data: Uint8Array): Promise<Verdict> {
+    if (data.length < 4) return refused;
+    const size = (data[1]! | (data[2]! << 8)) % 4097;
+    const suite = 2 + (data[0]! % 2);
+    const padded = contentLength(suite, size, 0);
+    const ctx = {
+        suite,
+        workspaceId: '11111111-1111-4111-8111-111111111111',
+        objectId: '66666666-6666-4666-8666-666666666666',
+        index: 0,
+        chunkCount: 1,
+        plaintextSize: size,
+        thumbnailBytes: 0,
+    };
+    const [key, nonce] = [new Uint8Array(32).fill(7), new Uint8Array(16).fill(9)];
+    const plain = new Uint8Array(padded);
+    for (let at = 0; at < size; at++) plain[at] = at * 31;
+    let sealed = await encryptChunk(plain, key, nonce, ctx);
+    for (let change = 0; change < 16 && 4 + change * 3 + 3 <= data.length; change++) {
+        const [kind, low, high] = data.subarray(4 + change * 3);
+        const at = (low! | (high! << 8)) % Math.max(1, sealed.length);
+        if (kind! % 3 === 0 && sealed.length) sealed[at]! ^= 1 << (Math.floor(kind! / 3) % 8);
+        else if (kind! % 3 === 1) sealed = sealed.slice(0, at);
+        else sealed = new Uint8Array([...sealed, low!]);
+    }
+    let opened: Uint8Array;
+    try {
+        opened = await decryptChunk(sealed, key, nonce, ctx);
+    } catch (error) {
+        if (error instanceof CryptoError) return refused;
+        throw error;
+    }
+    return ok({ bytes: Buffer.from(opened.subarray(0, size)).toString('hex') });
 }
 
 /*

@@ -495,12 +495,17 @@ public final class DriveAPI: Sendable {
      * length) or passes the length asked for, never buffered whole. Cancelling the calling task
      * cancels the request.
      */
-    public func range(_ url: URL, _ range: ByteRange) async throws -> Data {
+    public func range(_ url: URL, _ range: ByteRange) async throws -> Data { try await load(url, range, take: nil) }
+
+    /* The same, never held here: each piece goes to `take` as it comes. What it throws ends the request, and is thrown. */
+    func range(_ url: URL, _ range: ByteRange, take: @escaping @Sendable (Data) throws -> Void) async throws { _ = try await load(url, range, take: take) }
+
+    private func load(_ url: URL, _ range: ByteRange, take: (@Sendable (Data) throws -> Void)?) async throws -> Data {
         try calls.standing()
         var request = URLRequest(url: url)
         request.setValue("bytes=\(range.start)-\(range.end)", forHTTPHeaderField: "Range")
         request.timeoutInterval = 120
-        let load = RangeLoad(limit: Int(range.end - range.start + 1))
+        let load = RangeLoad(limit: Int(range.end - range.start + 1), take: take)
         let task = http.dataTask(with: request)
         task.delegate = load
         calls.begun(task)
@@ -516,6 +521,7 @@ public final class DriveAPI: Sendable {
             throw DriveAPI.noAnswer(error)
         }
         try calls.standing()
+        if let refused = answer.refused { throw refused }
         if answer.over { throw DriveAPIError.server(answer.status, "The store sent more than was asked for") }
         guard answer.status == 206 || answer.status == 200 else { throw DriveAPIError.server(answer.status, "Range request failed") }
         return answer.data
@@ -829,19 +835,24 @@ final class WriteGateBox: @unchecked Sendable {
     }
 }
 
-/* One range request's body, gathered as it arrives and given up once it passes `limit`. */
+/* One range request's body, gathered as it arrives (or handed on to `take`) and given up once it passes `limit`. */
 final class RangeLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     struct Answer: Sendable {
         let status: Int
         let data: Data
         let over: Bool
+        /* What `take` threw. */
+        let refused: Error?
     }
 
     private let limit: Int
     private let lock = NSLock()
     private var status = 0
     private var data = Data()
+    private var received = 0
     private var over = false
+    private var refused: Error?
+    private let take: (@Sendable (Data) throws -> Void)?
     private var continuation: CheckedContinuation<Answer, Error>?
     /*
      * An end that came before start() was waiting: a caller cancelled before it began, or a task
@@ -849,7 +860,10 @@ final class RangeLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
      */
     private var early: Result<Answer, Error>?
 
-    init(limit: Int) { self.limit = limit }
+    init(limit: Int, take: (@Sendable (Data) throws -> Void)? = nil) {
+        self.limit = limit
+        self.take = take
+    }
 
     func start(_ task: URLSessionDataTask) async throws -> Answer {
         try await withCheckedThrowingContinuation { continuation in
@@ -879,28 +893,34 @@ final class RangeLoad: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         let tooLong = lock.withLock { () -> Bool in
             status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if expected > Int64(limit) { over = true }
-            if !over, expected > 0 { data.reserveCapacity(Int(expected)) }
+            if !over, take == nil, expected > 0 { data.reserveCapacity(Int(expected)) }
             return over
         }
         completionHandler(tooLong ? .cancel : .allow)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
-        let tooLong = lock.withLock { () -> Bool in
-            data.append(chunk)
-            if data.count > limit {
+        let ended = lock.withLock { () -> Bool in
+            received += chunk.count
+            if received > limit {
                 over = true
                 data = Data()
-            }
-            return over
+            } else if take == nil { data.append(chunk) }
+            return over || refused != nil
         }
-        if tooLong { dataTask.cancel() }
+        if ended { return dataTask.cancel() }
+        guard let take else { return }
+        // Not under the lock: it writes to the disk, and a cancelled caller doesn't wait for that.
+        do { try take(chunk) } catch {
+            lock.withLock { refused = error }
+            dataTask.cancel()
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let (continuation, result) = lock.withLock { () -> (CheckedContinuation<Answer, Error>?, Result<Answer, Error>) in
-            let answer = Answer(status: status, data: data, over: over)
-            let result: Result<Answer, Error> = answer.over || error == nil ? .success(answer) : .failure(error!)
+            let answer = Answer(status: status, data: data, over: over, refused: refused)
+            let result: Result<Answer, Error> = answer.over || refused != nil || error == nil ? .success(answer) : .failure(error!)
             let waiting = self.continuation
             self.continuation = nil
             if waiting == nil, early == nil { early = result }

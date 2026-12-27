@@ -189,6 +189,31 @@ extension OnFakeDrive {
             #expect(store.sealed("mine") != nil)
         }
 
+        /*
+         * Many pictures at once while every turn is taken, as Files asks for a folder's. Fails if a picture's address waits for a
+         * turn too (then they are asked for one by one, not together), or if its bytes don't.
+         */
+        @Test(.timeLimit(.minutes(10))) func addressesAreAskedForBeforeATurn() async throws {
+            let family = try FamilyFixture()
+            let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
+            let ids = try (0 ..< 5).map { try Self.photo(family, server, thumbnail: Data(repeating: UInt8($0), count: 400)) }
+            let (phone, _, _) = try await listed(family, server, ids[0], mirror: CatalogueFeedTests.newMirror())
+            defer { phone.done() }
+            let vault = phone.vault
+            server.clearRequests()
+            let turns = Turns(1)
+            let (open, gate) = AsyncStream.makeStream(of: Void.self)
+            let holding = Task { try await turns.run { for await _ in open { break } } }
+            while await turns.freeCount > 0 { try Task.checkCancellation(); await Task.yield() }
+            let pictures = ids.map { id in Task { try await vault.thumbnail(id, turns: turns) } }
+            while await turns.waitingCount < ids.count { try Task.checkCancellation(); try await Task.sleep(for: .milliseconds(5)) }
+            #expect(server.count("/api/drive/thumbnails") > 0)
+            #expect(!server.traffic.contains { $0.1.contains("store.test") })
+            gate.yield()
+            try await holding.value
+            for (n, picture) in pictures.enumerated() { #expect(try await picture.value == Data(repeating: UInt8(n), count: 400)) }
+        }
+
         /* The bytes kept on the phone were damaged. Fails if the picture stays away for good, though the server has it. */
         @Test func aKeptPictureThatDoesntOpenIsFetchedAgain() async throws {
             let family = try FamilyFixture()

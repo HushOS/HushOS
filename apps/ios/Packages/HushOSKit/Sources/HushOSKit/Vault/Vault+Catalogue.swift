@@ -1031,7 +1031,7 @@ extension Vault {
      * A file's thumbnail: opened from the sealed trailer kept on the phone, or from the server's, which is then kept. One kept
      * that doesn't open (its bytes damaged) is fetched again.
      */
-    func thumbnail(of item: Opened, opened version: OpenedVersion) async throws -> Data? {
+    func thumbnail(of item: Opened, opened version: OpenedVersion, turns: Turns? = nil) async throws -> Data? {
         guard let current = item.node.currentVersion else { return nil }
         let store = mirror?.thumbnails
         if let kept = store?.sealed(current.id) {
@@ -1043,9 +1043,13 @@ extension Vault {
         let gone = mirror?.thumbnailsGone(of: item.node.workspaceId)
         guard let address = try await thumbnailAddresses.address(of: current.id, in: item.node.workspaceId), let url = URL(string: address) else { return nil }
         // The range is a fixed tail window (so the store never learns the trailer's length); keep only the trailer at its end.
-        let window = try await api.range(url, try thumbnailRange(suite: version.content.suite, plaintextSize: version.content.plaintextSize, thumbnailBytes: version.content.thumbnailBytes))
-        let trailer = Data(window.suffix(Int(version.content.thumbnailBytes) + 16))
-        let picture = try thumbnailDecrypt(content: version.content, fetched: trailer)
+        let (api, content) = (api, version.content)
+        let fetch = { @Sendable () async throws -> (Data, Data) in
+            let window = try await api.range(url, try thumbnailRange(suite: content.suite, plaintextSize: content.plaintextSize, thumbnailBytes: content.thumbnailBytes))
+            let trailer = Data(window.suffix(Int(content.thumbnailBytes) + 16))
+            return (trailer, try thumbnailDecrypt(content: content, fetched: trailer))
+        }
+        let (trailer, picture) = if let turns { try await turns.run(fetch) } else { try await fetch() }
         try refuseRefused(since: refusals)
         try store?.keep(current.id, of: item.node.workspaceId, trailer, gate: gate, asked: asked)
         // With no store to keep it in too, and when it was another process that heard so.

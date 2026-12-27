@@ -117,6 +117,8 @@ const MAX_LEN: Record<RunTarget, number> = {
     photo: 256,
     // A head and a dozen photos; the zeros up to 64 KiB are the target's own.
     photo_index: 1024,
+    // A head of four bytes and sixteen changes.
+    chunk: 64,
     // The same with what the items hold beside them.
     look: 32768,
     // With what was replaced of each, and what the item's versions are now.
