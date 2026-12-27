@@ -1,0 +1,51 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/Drafts.kt
+  s_4677cab5ae2f49::t_62e7ab16ec6732 433-441
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_e30788f7daa0aa 295
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_45bf43d0c9329c 3,3164-3168,3199-3211,5403-5409,5428-5437,5472-5474
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_e47c5d15c8de03 187,341,343
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_4677cab5ae2f49::t_c5c3a647eafced 650-652,657,659
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_ea6fa7d1da4934 520
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/SharedTextEditTest.kt
+  s_4677cab5ae2f49::t_9cc66ce87cbc18 16-17,512-591
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_72ba62cd3e3c6e 1820-1846
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_b54f4d4b03f48f 321,358-361,364-369,373-376
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_6f5866261dfd30 2062
+apps/ios/App/Theme.swift
+  s_4677cab5ae2f49::t_5a7679d0020c4f 349
+apps/ios/App/Viewers/ImageEditorView.swift
+  s_4677cab5ae2f49::t_485d3f88f47fda 214
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_55aa9d0ff22a10 60,147-148,151,359,361,616,619-621,963-965
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/EditorParking.swift
+  s_4677cab5ae2f49::t_336156a70e0d17 118-134
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/PictureDrafts.swift
+  s_4677cab5ae2f49::t_1797a7c91b3db9 199-209,234-241
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/EditorParkingTests.swift
+  s_4677cab5ae2f49::t_5d1564bbe782e3 122-140
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/PictureDraftsTests.swift
+  s_4677cab5ae2f49::t_48caec2fba6985 151-170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c4df86cdde84c9186fd8731401a7f8fe40e8fb63",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
