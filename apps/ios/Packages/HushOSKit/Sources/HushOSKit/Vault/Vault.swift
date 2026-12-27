@@ -1782,9 +1782,7 @@ public actor Vault {
             if let beforeChunk { await beforeChunk(index) }
             #endif
             if !beganFamily, isFamilyWorkspace(item.node.workspaceId) { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
-            let ciphertext = try await api.range(objectURL, try opened.range(index))
-            let plaintext = try chunkDecrypt(content: opened.content, index: index, ciphertext: ciphertext)
-            return sealed ? ciphertext : plaintext
+            return try await SealedChunk.fetch(api, objectURL, opened, index, sealed: sealed, gate: gate)
         }
         return opened
     }
@@ -1830,9 +1828,12 @@ public actor Vault {
     func setBeforeChunk(_ hook: (@Sendable (UInt64) async -> Void)?) { beforeChunk = hook }
     #endif
 
-    /* The sealed thumbnail trailer of a file's current version, decrypted; nil when it has none. */
-    public func thumbnail(_ nodeId: String) async throws -> Data? {
-        try await thumbnail(of: try await resolve(nodeId))
+    /*
+     * The sealed thumbnail trailer of a file's current version, decrypted; nil when it has none. `turns`: its bytes are fetched
+     * and opened in one of these, its address asked for before, together with the others' that wait.
+     */
+    public func thumbnail(_ nodeId: String, turns: Turns? = nil) async throws -> Data? {
+        try await thumbnail(of: try await resolve(nodeId), turns: turns)
     }
 
     /*
@@ -1840,11 +1841,11 @@ public actor Vault {
      * batch just forgot, still on screen for a moment, would otherwise list its folder once more.
      * Its key outlives the forget (`forget` drops only the opened row).
      */
-    public func thumbnail(of item: Opened) async throws -> Data? {
+    public func thumbnail(of item: Opened, turns: Turns? = nil) async throws -> Data? {
         guard item.hasThumbnail, item.node.currentVersion != nil else { return nil }
         let opened = try openVersion(item)
         guard opened.content.thumbnailBytes > 0 else { return nil }
-        return try await thumbnail(of: item, opened: opened)
+        return try await thumbnail(of: item, opened: opened, turns: turns)
     }
 
     /* A row's small picture if it is kept on this phone; nil where it would have to be fetched. */

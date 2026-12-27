@@ -65,7 +65,7 @@ public struct DraftStore: Sendable {
         folder.appendingPathComponent("\(slot).json")
     }
 
-    private func slot(_ place: DraftPlace, key: Data) throws -> String {
+    func slot(_ place: DraftPlace, key: Data) throws -> String {
         try draftSlot(accountKey: key, userId: place.userId, workspaceId: place.workspaceId, nodeId: place.nodeId)
     }
 
@@ -74,7 +74,7 @@ public struct DraftStore: Sendable {
      * (the app, and the Files sign-in sheet whose sign-in wipes the account), and the generation every wipe moves under
      * it, kept on disk so a write asked for in one process before a wipe in another keeps nothing.
      */
-    private var lockPath: String {
+    var lockPath: String {
         // Its folder made first: a lock file that can't be opened would stop every write, quietly.
         try? FileManager.default.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
         return folder.path + ".lock"
@@ -140,15 +140,23 @@ public struct DraftStore: Sendable {
         // read while the phone is locked, and that is no reason to evict it).
         let at = Date(timeIntervalSince1970: TimeInterval(draft.frame.savedAt) / 1000)
         try? files.setAttributes([.modificationDate: at], ofItemAtPath: file(slot).path)
+        keepCaps(file(slot))
+        return true
+    }
+
+    /* The oldest go past the caps, a text's and a picture's alike, never `written`; and with a picture's record its object. */
+    func keepCaps(_ written: URL) {
+        let files = FileManager.default
         let kept = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        let entries: [DraftEntry] = kept.filter { $0.pathExtension == "json" }.compactMap { url in
+        let entries: [DraftEntry] = kept.filter { ["json", Self.picture].contains($0.pathExtension) }.compactMap { url in
             // A date that can't be read is no verdict on the draft: it is left alone.
             guard let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return nil }
-            return DraftEntry(slot: url.deletingPathExtension().lastPathComponent,
-                              savedAt: UInt64(max(0, date.timeIntervalSince1970 * 1000)))
+            return DraftEntry(slot: url.lastPathComponent, savedAt: UInt64(max(0, date.timeIntervalSince1970 * 1000)))
         }
-        for gone in draftsToDrop(entries: entries, now: now(), keep: slot) { try? files.removeItem(at: file(gone)) }
-        return true
+        for gone in draftsToDrop(entries: entries, now: now(), keep: written.lastPathComponent) {
+            try? files.removeItem(at: folder.appendingPathComponent(gone))
+        }
+        dropObjects()
     }
 
     /*
@@ -327,6 +335,20 @@ public enum DraftRules {
             await work()
         }
     }
+
+    /* In its turn, asked for as this is called, with its answer. */
+    static func turn<Answer: Sendable>(_ work: @escaping @Sendable () async -> Answer) -> Task<Answer, Never> {
+        let previous = chain
+        let mine = Task {
+            await previous?.value
+            return await work()
+        }
+        chain = Task { _ = await mine.value }
+        return mine
+    }
+
+    /* What is kept, read once everything asked for before has run: another editor's removal may still be on its way. */
+    public static func read<Answer: Sendable>(_ look: @escaping @Sendable () async -> Answer) async -> Answer { await turn(look).value }
 
     /* Waits for everything asked so far (tests). */
     public static func settled() async { await chain?.value }

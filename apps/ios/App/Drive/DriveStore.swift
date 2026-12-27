@@ -242,7 +242,7 @@ final class DriveStore {
     @ObservationIgnored var editorOpen = false
     /* The app lock: the editor whose work was put away for it, the one to open again, and that this store's session ended by it. */
     /* `unsaved`: something of it is only here. `offered`: a draft whose offer wasn't answered, made again and never taken by itself. */
-    struct KeptEditor: Equatable { let ref: NodeRef, image: Bool, unsaved: Bool, offered: Bool, grant: String? }
+    typealias KeptEditor = HushOSKit.KeptEditor
     @ObservationIgnored var keptAtLock: KeptEditor?
     @ObservationIgnored var resumeEditor: KeptEditor?
     @ObservationIgnored var lockedAway = false
@@ -345,12 +345,22 @@ final class DriveStore {
         editorClosed()
     }
 
+    /* A picture its editor may not have any more: what the app lock put away of it goes too, on screen or parked. */
+    private func pictureLost(_ work: ImageEditorWork) {
+        let (vault, file) = (vault, work.target)
+        work.state?.draft.drop { await vault.removePicture(of: file) }
+        dropFamilyDraft(of: file)
+    }
+
     /* The editor's draft of `file` (Editing 1c), deleted on this phone with the family it is in; any other file's stays. */
     func dropFamilyDraft(of file: Opened) {
         guard isFamily(file) else { return }
         let vault = vault
         // In order after the editor's writes asked before it: none of them lands after this.
-        DraftLane.enqueue { await vault.removeDraft(of: file) }
+        DraftLane.enqueue {
+            await vault.removeDraft(of: file)
+            _ = await vault.removePicture(of: file)
+        }
     }
 
     /* Its family removed, forked or refused (FileViewer's familyGone, for a file no viewer shows). */
@@ -1005,6 +1015,7 @@ final class DriveStore {
         queueSession = BackgroundTransfers.shared.queueSession(of: AccountOwner(vault.api.session))
         restoredMarks = RestoredMarks(vault)
         sessionGate.session = { [weak self] in self?.vault }
+        imageWork.lost = { [weak self] in self?.pictureLost($0) }
         keyChanges.settled = { NoticeCenter.shared.settled($0) }
         // The background queue shares this vault, and a landed transfer redraws the lists.
         BackgroundTransfers.shared.signedIn(vault)

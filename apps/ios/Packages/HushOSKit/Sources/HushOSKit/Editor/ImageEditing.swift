@@ -540,9 +540,12 @@ extension ImageEditing {
         TextEditing.speaksFor(landed, versionId: versionId, at: destination) ? landed : shown
     }
 
-    /* Whether the viewer offers the image editor: an image by its bytes, small enough, the current version, and the edit tools of its place. */
-    public static func offersEdit(image: Bool, size: UInt64?, earlierVersion: Bool, editTools: Bool) -> Bool {
-        image && !earlierVersion && (size ?? 0) <= maxBytes && editTools
+    /*
+     * Whether the viewer offers the image editor: an image by its bytes, small enough, the current version, and the edit tools of its
+     * place. `kept`: unsaved changes are on this phone with their picture, whatever another device has put in the file since.
+     */
+    public static func offersEdit(image: Bool, size: UInt64?, earlierVersion: Bool, editTools: Bool, kept: Bool = false) -> Bool {
+        (kept || image && (size ?? 0) <= maxBytes) && !earlierVersion && editTools
     }
 
     public static let savedPurged = "Saved. Earlier versions deleted."
@@ -595,6 +598,12 @@ public struct ImageSaveState: Equatable, Sendable {
     private let width: UInt32
     private let height: UInt32
 
+    /* The session as it was when a lock put it away (`kept`). */
+    public init(_ work: PictureWork, width: UInt32, height: UInt32, hasLocation: Bool) {
+        self.init(apart: work.apart, width: width, height: height, hasLocation: hasLocation, versionId: nil)
+        (saved, known) = (work.saved, work.known)
+    }
+
     /* `versionId`: the version opened. */
     public init(apart: Bool, width: UInt32, height: UInt32, hasLocation: Bool, versionId: String?) {
         self.apart = apart
@@ -604,6 +613,15 @@ public struct ImageSaveState: Equatable, Sendable {
         known = [:]
         if let versionId { known[versionId] = ImageShown(operations: [], location: hasLocation) }
     }
+
+    /* What a draft of this session holds. `source`: the version its picture came from. */
+    public func kept(_ edit: ImageEdit, over base: String, source: String?, in destination: EditDestination?, photo: String) -> PictureWork {
+        PictureWork(base: base, source: source, parent: destination?.parentId, saved: saved, changes: edit, known: known, photo: photo, apart: apart)
+    }
+
+    /* What the app lock may do about it: nothing is lost (`clear`), it has to be kept, or HushOS stays covered over a purge not acknowledged yet. */
+    public enum AtLock: Sendable, Equatable { case clear, keep, stay }
+    public func atLock(_ edit: ImageEdit) -> AtLock { owesPurgeNotice ? .stay : changed(edit) ? .keep : .clear }
 
     /* Changes to save or lose: the edit isn't the one last saved. */
     public func changed(_ edit: ImageEdit) -> Bool { edit != saved }

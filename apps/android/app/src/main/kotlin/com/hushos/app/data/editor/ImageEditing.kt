@@ -251,6 +251,14 @@ object ImageEditing {
         constructor(width: Int, height: Int, versionId: String?, hasLocation: Boolean, ink: (ImageEditOp.Text) -> TextInk? = { null }) :
             this(width, height, hasLocation, listOfNotNull(versionId).associateWith { Shown(emptyList(), hasLocation) }, ink = ink)
 
+        /* The session as it was when a lock put it away (`kept`). */
+        constructor(width: Int, height: Int, hasLocation: Boolean, work: PictureWork, ink: (ImageEditOp.Text) -> TextInk?) :
+            this(width, height, hasLocation, work.known, work.saved, ink)
+
+        /* What a draft of this session holds. `source`: the version its picture came from. */
+        fun kept(now: PictureEdit, base: String, source: String?, destination: TextEditing.Destination?, photo: String, apart: Boolean) =
+            PictureWork(base, source, destination?.parentId, edit, now, known, photo, apart)
+
         /*
          * What a save over the version `over` would leave in the history: what each version there shows, from the file's list as
          * the server has it now. Any of them this session doesn't know may show anything, whatever version is current and however

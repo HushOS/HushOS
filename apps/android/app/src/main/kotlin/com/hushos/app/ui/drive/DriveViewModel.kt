@@ -1,5 +1,6 @@
 package com.hushos.app.ui.drive
 
+import com.hushos.app.data.editor.holdsPicture
 import com.hushos.app.data.vault.shownVersions
 import com.hushos.app.data.vault.confirms
 import com.hushos.app.data.vault.latest
@@ -750,8 +751,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     /* Backup codes on screen, or a request out that may make them: they are shown this once. */
     private val codesAwaited: Boolean get() = twoStepFlow.pending || twoStepFlow.codes != null
 
-    /* What is unsaved put away, on the main thread; false when it can't be (a picture's changes have no draft). */
-    fun keepWork(): Boolean = textEdit?.keepNow() != false && imageEdit?.let { it.edited || it.saving } != true && !ownChange.mutesSessionEnd && !codesAwaited && heldWords == null
+    /* What is unsaved put away, on the main thread; false when it can't be. */
+    fun keepWork(): Boolean = textEdit?.keepNow() != false && imageEdit?.keepNow() != false && !ownChange.mutesSessionEnd && !codesAwaited && heldWords == null
 
     /* Covered, and something could not be put away: the lock waits for it. */
     val unsaved: Boolean get() = com.hushos.app.data.account.AppLock.state.value == com.hushos.app.data.account.AppLock.State.COVERED && !keepWork()
@@ -776,6 +777,8 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun backToLock() {
         byPassword = false
         _state.update { it.copy(step = null, stepNotice = null, signInEmail = null) }
+        // Unlocked meanwhile, by "Save to HushOS": nothing else says so again.
+        openAfterLock()
     }
 
     /* The phone asked, and HushOS opened if it said yes: where the drive went with the lock it is opened again, as a start opens it. */
@@ -1918,15 +1921,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     private fun lockedAway() {
         val open = textEdit?.target ?: imageEdit?.target
         // An offer to restore that wasn't answered is made again.
-        resume = open?.let { Resume(ownerOf(vault), it.id, it.node.workspaceId, imageEdit != null, textEdit?.let { edit -> edit.offer == null && edit.unsaved } == true) } ?: resume
+        resume = open?.let { Resume(ownerOf(vault), it.id, it.node.workspaceId, imageEdit != null, textEdit?.let { edit -> edit.offer == null && edit.unsaved } == true || imageEdit?.edited == true) } ?: resume
         val user = state.value.user
+        // An invitation still on screen goes with the families: its link opens it again, and what was asked for since is asked for still.
+        val invited = routed?.takeIf { it.invitation != null && it.invitation == families.invitation }?.link
         letGoOfSession(locked = true)
         // What a notification or a shortcut asked for just now is gone to once this account is open again (`before`: only this one). A
         // link waits for the session to be looked at, as ever.
         val asked = state.value.request
-        val link = routed?.takeIf { asked != null && it.first == asked }?.second
+        val link = invited ?: routed?.takeIf { asked != null && it.request == asked }?.link
         if (link != null) pendingLink = link
-        _state.value = DriveState(gate = Gate.LOCKED, origin = state.value.origin, user = user, linkWaiting = pendingLink != null, request = asked.takeIf { link == null })
+        if (invited != null) invitedAgain = invited
+        _state.value = DriveState(gate = Gate.LOCKED, origin = state.value.origin, user = user, linkWaiting = pendingLink != null, request = asked.takeIf { link == null || invited != null })
         // Unlocked before this ran.
         openAfterLock()
     }
@@ -1946,7 +1952,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 return@launch
             }
             if (state.value.editing != null || state.value.editingImage != null) return@launch
-            if (at.image) editImage(file) else edit(file, resumed = at.unsaved)
+            if (at.image) editImage(file, resumed = at.unsaved) else edit(file, resumed = at.unsaved)
         }
     }
 
@@ -3110,8 +3116,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
 
     /* A link that waits, and when it was tapped. */
     private var pendingLink: Pair<String, Long>? = null
-    /* The request the last link became, and that link. */
-    private var routed: Pair<String?, Pair<String, Long>>? = null
+    /* That link when it is an invitation's the lock took off the screen (`lockedAway`). */
+    private var invitedAgain: Pair<String, Long>? = null
+    /* What the last link became, a request or an invitation, and that link. */
+    private class Routed(val request: String?, val invitation: String?, val link: Pair<String, Long>)
+    private var routed: Routed? = null
 
     /*
      * A link the system handed the app (an https link to this server, or hushos://).
@@ -3144,11 +3153,23 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         route(link, tapped)
     }
 
-    private fun routePendingLink() { pendingLink?.let { (link, tapped) -> pendingLink = null; route(link, tapped) } }
+    private fun routePendingLink() {
+        val waiting = pendingLink ?: return
+        val again = waiting === invitedAgain
+        pendingLink = null
+        invitedAgain = null
+        if (!again) return route(waiting.first, waiting.second)
+        // The invitation alone comes back: what was asked for since goes on.
+        val link = (com.hushos.app.data.platform.AppLinks.parse(waiting.first, state.value.origin) as? com.hushos.app.data.platform.AppLinkResult.Open)?.link
+        families.invite((link as? com.hushos.app.data.platform.AppLink.Join)?.token)
+        routed = Routed(null, families.invitation, waiting)
+    }
 
     private fun route(link: String, tapped: Long) {
         routeNow(link, tapped)
-        routed = state.value.request to (link to tapped)
+        val invites = (com.hushos.app.data.platform.AppLinks.parse(link, state.value.origin) as? com.hushos.app.data.platform.AppLinkResult.Open)?.link
+            .let { it is com.hushos.app.data.platform.AppLink.Join || it == com.hushos.app.data.platform.AppLink.IncompleteInvite }
+        routed = Routed(state.value.request, families.invitation.takeIf { invites }, link to tapped)
     }
 
     private fun routeNow(link: String, tapped: Long) {
@@ -4961,12 +4982,61 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* A Markdown file, opened in HushOS's own viewer instead of whichever app claims text (openWith). */
-    fun read(uri: Uri, file: Leaving, workspace: String?, marked: Pair<Opened, VersionListView>? = null) {
-        _state.update { it.copy(reading = Reading(uri, file, workspace, marked = marked)) }
+    fun read(uri: Uri, file: Leaving, workspace: String?, marked: Pair<Opened, VersionListView>? = null, again: Boolean = false) {
+        _state.update { it.copy(reading = Reading(uri, file, workspace, marked = marked, again = again)) }
         // The versions may have been read again while its copy came down.
         settleReading()
     }
     fun closeReading() = _state.update { it.copy(reading = null) }
+
+    /* The reader can't show what it holds: a file somebody tapped goes to another app, one read again by itself never does. */
+    fun unreadable(from: Context, open: Reading) {
+        closeReading()
+        if (open.again) notify(com.hushos.app.data.vault.VersionWords.CHANGED) else com.hushos.app.ui.openElsewhere(from, open.uri, open.file, this)
+    }
+
+    /* Whether the file is still called what the open copy is, and of its type. */
+    private fun asOpen(open: Reading, now: Leaving): Boolean = now.name == open.file.name && now.mime == open.file.mime
+
+    /*
+     * The file of an open copy read again by itself, nobody having asked: nothing is fetched where it goes by another name or type by now, or is
+     * more than the reader shows (`unfit`), and the question before a file leaves HushOS is never asked, since this one doesn't.
+     */
+    private suspend fun fetchAgain(open: Reading, row: Opened, version: VersionListView? = null, unfit: () -> Unit = {}): Fetched? =
+        downloadOpened(row, version, mayBeOlder = false, only = { now ->
+            (asOpen(open, now.leaving()) && (version != null || com.hushos.app.ui.readsHere(now.leaving(), now.size))).also { if (!it) unfit() }
+        })
+
+    /* Closes the open copy, and says so, where its file goes by another name or type by now: `item`, or the row held here where that is newer. */
+    private fun closeRenamed(open: Reading, item: Opened): Boolean {
+        if (asOpen(open, newest(item).leaving())) return false
+        closeReading()
+        notify(com.hushos.app.data.vault.VersionWords.CHANGED)
+        return true
+    }
+
+    /*
+     * The editor closed over the reader: what the file holds now takes the place of the text from before, as on the iPhone. The old
+     * text isn't shown meanwhile, and where the new one can't be, the reader closes. `looks`: how many versions may be read for it, where yet
+     * another comes while one comes down.
+     */
+    private fun readEdited(looks: Int = 2) {
+        val open = state.value.reading?.takeIf { it.marked == null && !it.older } ?: return
+        val row = itemIn(open.workspace ?: return, open.node ?: return) ?: return
+        if (!open.waiting && row.node.currentVersion?.id == open.file.version) return
+        val waiting = open.copy(waiting = true)
+        _state.update { it.copy(reading = waiting) }
+        viewModelScope.launch {
+            var unfit = false
+            val copy = fetchAgain(open, row) { unfit = true }
+            if (state.value.reading != waiting || closeRenamed(open, copy?.row ?: row)) return@launch
+            if (copy != null && newest(copy.row).node.currentVersion?.id == copy.file.version) return@launch read(copy.uri, copy.file, copy.row.node.workspaceId, again = true)
+            if (copy != null && looks > 1) return@launch readEdited(looks - 1)
+            closeReading()
+            // Why a copy didn't come was said as it failed.
+            if (copy != null || unfit) notify(com.hushos.app.data.vault.VersionWords.CHANGED)
+        }
+    }
 
     /* Open in another app, from a file's menu in a list: its copy, to whichever app Android picks. */
     fun openInAnotherApp(item: Opened) {
@@ -5332,6 +5402,15 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         if (reached) closeArchive()
     }
 
+    private val draftLane = com.hushos.app.data.editor.DraftLane()
+
+    /* Whether unsaved changes to `item`'s picture are on this phone: Edit gives them back whatever another device has put in the file since. */
+    suspend fun holdsPicture(item: Opened): Boolean {
+        val vault = vault ?: return false
+        draftLane.settled()
+        return withContext(Dispatchers.IO) { vault.holdsPicture(com.hushos.app.data.editor.DraftStore.of(context), item) }
+    }
+
     /* The text editor's session (TextEdit): held here, so a rotation keeps the text; nothing of it outlives the session. */
     var textEdit: TextEdit? = null
         private set
@@ -5344,7 +5423,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val opening = vault ?: return
         // A 401 under it goes to the session check with the session it opened under, as an archive's does.
         textEdit = TextEdit(item, context, viewModelScope, opening, current = { vault }, saved = { parent -> parent?.let { refresh(it) } },
-            refused = ::archiveRefused, resumed = resumed).also { it.load() }
+            lane = draftLane, refused = ::archiveRefused, resumed = resumed).also { it.load() }
         _state.update { it.copy(editing = item.id) }
     }
 
@@ -5353,7 +5432,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         private set
 
     /* Edit: an image this person may change opens in the image editor, read afresh from the server into memory. */
-    fun editImage(item: Opened) {
+    fun editImage(item: Opened, resumed: Boolean = false) {
         // One editor at a time; the text editor's draft stays (its own close would remove it).
         textEdit?.end()
         textEdit = null
@@ -5362,12 +5441,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         val opening = vault ?: return
         imageEdit = com.hushos.app.ui.viewers.ImageEdit(item, context, viewModelScope, opening, current = { vault },
             sharing = { asking, file -> com.hushos.app.ui.viewers.imageSharing(this, asking, file) },
-            saved = { parent -> parent?.let { refresh(it) } }, refused = ::archiveRefused).also { it.load() }
+            saved = { parent -> parent?.let { refresh(it) } }, lane = draftLane, refused = ::archiveRefused, resumed = resumed).also { it.load() }
         _state.update { it.copy(editingImage = item.id) }
     }
 
     /* The person closed the image editor (Discard, nothing to keep, saved), or the file's family cleared out. */
     fun closeImageEditor() {
+        imageEdit?.dropKept()
         imageEdit?.end()
         imageEdit = null
         _state.update { it.copy(editingImage = null) }
@@ -5932,6 +6012,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         textEdit?.closed(gone)
         textEdit = null
         _state.update { it.copy(editing = null) }
+        if (!gone) readEdited()
     }
 
     /* Every path that ends a session ends the editor open in it: its text emptied, no save landing on screen. */
@@ -6276,12 +6357,14 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* A copy of an earlier version read again, for another record of it. */
-    private var reread: kotlinx.coroutines.Job? = null
+    internal var reread: kotlinx.coroutines.Job? = null
+        private set
 
     /*
      * The earlier version that is open, held against the versions as they were read last: one that isn't there any more closes, and it
      * is said why. Where another record goes by its id by now, that one is read, and takes its place with its copy. `looks`: how many of them may
-     * still be read; the server can always have yet another.
+     * still be read; the server can always have yet another. One whose file goes by another name or type by now closes too, unread: another
+     * app's to show, maybe, which nobody asked for now.
      */
     private fun settleReading(looks: Int = 2) {
         val open = state.value.reading ?: return
@@ -6293,20 +6376,21 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
             closeReading()
             notify(shown.missing)
         } else if (place.listed(version) == null && looks > 0 && reread?.isActive != true) reread = viewModelScope.launch {
-            val copy = fetchToOpen(shown.item, now)
+            val copy = fetchAgain(open, shown.item, now)
             reread = null
             if (state.value.reading?.uri != open.uri) return@launch
             val with = copy?.version
             val latest = state.value.versions?.takeIf { it.of(row) }
+            // The row as it is by now, not as the copy was made from it.
+            if (closeRenamed(open, latest?.shown?.item ?: shown.item)) return@launch
             if (latest?.listed(with ?: now) == null) {
                 // Yet another record goes by its id by now, or none: nothing is shown or said by the one that was tried.
                 settleReading(looks - 1)
             } else if (with != null && com.hushos.app.ui.readsHere(copy.file, latest.shown?.sizes?.get(with.id))) {
-                read(copy.uri, copy.file, copy.row.node.workspaceId, copy.row to with)
+                read(copy.uri, copy.file, copy.row.node.workspaceId, copy.row to with, again = true)
             } else if (with != null) {
-                // By its new name it is another app's to show, which nobody asked for now.
                 closeReading()
-                notify("This file changed. Try again.")
+                notify(com.hushos.app.data.vault.VersionWords.CHANGED)
             }
         }
     }
@@ -6340,9 +6424,9 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /* The mark's Try again over an earlier version on screen: the very one that is shown is checked again. */
-    fun checkReading() {
-        val (item) = state.value.reading?.marked ?: return
-        viewModelScope.launch { versions(state.value.versions?.takeIf { it.of(item) }?.seen ?: item) }
+    fun checkReading() = viewModelScope.launch {
+        val (item) = state.value.reading?.marked ?: return@launch
+        versions(state.value.versions?.takeIf { it.of(item) }?.seen ?: item)
     }
 
     /* Whether the server says every version of `item` is this person's to delete; no without an answer. */
@@ -6816,11 +6900,11 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * A photo the camera app wrote for this app, or a scan (TransferQueue.taken): the only copy there is. It goes up as it is,
      * without another copy on the way, and is gone from here only once the queue has it, or the person removes its row.
      */
-    fun uploadTaken(file: File, folder: String, place: com.hushos.app.data.transfers.UploadPlace = uploadPlace(folder), pick: Pick = Pick(vault, place)): kotlinx.coroutines.Job {
+    fun uploadTaken(file: File, folder: String, place: com.hushos.app.data.transfers.UploadPlace = uploadPlace(folder), pick: Pick = Pick(vault, place), locked: Locked? = behindTheLock()): kotlinx.coroutines.Job {
         com.hushos.app.data.transfers.WaitingCopies.claim(file)
         return viewModelScope.launch {
             try {
-                val from = pick.from?.takeIf { current(pick) } ?: return@launch leaveTaken(file, pick.from)
+                val from = pick.from?.takeIf { current(pick) } ?: return@launch leaveTaken(file, pick.from, locked = locked)
                 addedTo(folder, place)
                 val own = com.hushos.app.data.TransferQueue.capturedName(file)
                 val name = nameNow(own, folder, place, emptyList(), emptyList())
@@ -6859,11 +6943,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     }
 
     /*
-     * A photo taken while the drive never opened (`intoFolder`), or whose screen or session went meanwhile: a row offers it, for
-     * `from`'s account.
+     * The account behind the lock, whose camera or scanner was open as the app locked. Noted as the photo or the scan comes back: the
+     * lock may be opened while a scan is still being copied.
      */
-    fun leaveTaken(file: File, from: Vault?, name: String? = null) {
-        val (session, generation) = (from ?: return).let { it.api.session to it.ledgerGeneration }
+    class Locked internal constructor(internal val session: Shared.Session)
+    private fun behindTheLock(): Locked? = if (state.value.gate == Gate.LOCKED) Shared.session(context)?.let(::Locked) else null
+
+    /*
+     * A photo taken while the drive never opened (`intoFolder`), or whose screen or session went meanwhile: a row offers it, for
+     * `from`'s account, or without one for the account it came back under (`locked`).
+     */
+    fun leaveTaken(file: File, from: Vault?, name: String? = null, locked: Locked? = behindTheLock()) {
+        val (session, generation) = from?.let { it.api.session to it.ledgerGeneration } ?: locked?.let { it.session to it.session.generation } ?: return
         Thread { com.hushos.app.data.TransferQueue.leaveTaken(context, file, generation, session, name ?: com.hushos.app.data.TransferQueue.capturedName(file)) }.start()
     }
 
@@ -6875,6 +6966,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
     fun uploadScan(pdf: Uri, folder: String?, place: com.hushos.app.data.transfers.UploadPlace = uploadPlace(folder),
                    name: String = "Scan ${java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))}.pdf"): kotlinx.coroutines.Job {
         val pick = Pick(vault, place)
+        val locked = behindTheLock()
         // Its own place, whatever its name: two retried at once never meet.
         val file = com.hushos.app.data.TransferQueue.capture(context, name)
         return viewModelScope.launch {
@@ -6902,13 +6994,13 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
                 throw gone
             }
             // `uploadTaken` holds it from here, also once the session is over: it waits for the account then (`leaveTaken`).
-            if (moved.isSuccess && folder != null) return@launch uploadTaken(file, folder, place, pick).let {}
+            if (moved.isSuccess && folder != null) return@launch uploadTaken(file, folder, place, pick, locked).let {}
             com.hushos.app.data.transfers.WaitingCopies.release(file)
             when {
-                moved.isSuccess -> leaveTaken(file, pick.from, name)
+                moved.isSuccess -> leaveTaken(file, pick.from, name, locked)
                 // Only locked meanwhile: it is no session's end, and nothing else would look for the scanner's file.
                 own?.isFile == true && pick.from != null && (current(pick) || pick.from.locked) -> notKept(own, name, pick.from) { uploadScan(pdf, folder, place, name) }
-                !current(pick) -> own?.let { leaveTaken(it, pick.from, name) }
+                !current(pick) -> own?.let { leaveTaken(it, pick.from, name, locked) }
                 else -> {
                     file.delete()
                     notify("Couldn’t read the scan. Try scanning again.")
@@ -7226,18 +7318,18 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
      * replaced): its name and type are the ones an app is handed, never the tapped row's. `quiet`: a caller that says itself what
      * went wrong (Send a copy) gets no offline notice. `way`: how it leaves HushOS, asked about first where it should be: once the
      * version is settled, which is the one fetched then, and before anything readable is made of it; `unlessRead`: one HushOS shows
-     * itself goes nowhere. `stays`: the answer was no.
+     * itself goes nowhere. `stays`: the answer was no. `only`: what the file must be by then, or nothing is fetched.
      */
     suspend fun downloadOpened(tapped: Opened, version: VersionListView? = null, quiet: Boolean = false, mayBeOlder: Boolean = !quiet && version == null,
-        way: com.hushos.app.ui.sharing.RunAsk.Way? = null, unlessRead: Boolean = false, stays: () -> Unit = {}): Fetched? = try {
-        fetchOpened(tapped, version, quiet, mayBeOlder, way, unlessRead, stays)
+        way: com.hushos.app.ui.sharing.RunAsk.Way? = null, unlessRead: Boolean = false, only: (Opened) -> Boolean = { true }, stays: () -> Unit = {}): Fetched? = try {
+        fetchOpened(tapped, version, quiet, mayBeOlder, way, unlessRead, stays, only)
     } catch (_: com.hushos.app.data.vault.SessionEnded) {
         // Signed out as it came down: nobody waits for it, and a screen's own scope has nothing to say either.
         null
     }
 
     private suspend fun fetchOpened(tapped: Opened, picked: VersionListView?, quiet: Boolean, mayBeOlder: Boolean, way: com.hushos.app.ui.sharing.RunAsk.Way?,
-        unlessRead: Boolean, stays: () -> Unit): Fetched? {
+        unlessRead: Boolean, stays: () -> Unit, only: (Opened) -> Boolean): Fetched? {
         // Never the version before one saved here, though a list still shows it.
         var lost: String? = null
         var now = picked
@@ -7272,6 +7364,7 @@ class DriveViewModel(application: Application) : AndroidViewModel(application), 
         // A received share's goes in its workspace's own (opened/share/<workspace>), which a proof deletes whole.
         val folder = opening.openedCopyFolder(item) ?: return null
         val going = item.leaving(versionId)
+        if (!only(item)) return null
         if (way != null && going.asks) {
             // An earlier version's size is in its sealed envelope, as the Versions sheet reads it.
             val size = if (version == null) item.size else quietly { it.openVersion(item, version).content.plaintextSize.toLong() }

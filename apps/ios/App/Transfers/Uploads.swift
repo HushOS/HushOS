@@ -780,8 +780,10 @@ private struct CameraPicker: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+    static func dismantleUIViewController(_ picker: UIImagePickerController, coordinator: Coordinator) { coordinator.held() }
 
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let held = AppLock.shared.holds()
         let parent: CameraPicker
         init(_ parent: CameraPicker) { self.parent = parent }
 
@@ -811,9 +813,11 @@ private struct DocumentScanner: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: VNDocumentCameraViewController, context: Context) {}
+    static func dismantleUIViewController(_ camera: VNDocumentCameraViewController, coordinator: Coordinator) { coordinator.held() }
 
     /* VisionKit's delegate isn't marked for the main actor, but it calls on the main thread (checked at run time). */
     @MainActor final class Coordinator: NSObject, @preconcurrency VNDocumentCameraViewControllerDelegate {
+        let held = AppLock.shared.holds()
         let parent: DocumentScanner
         init(_ parent: DocumentScanner) { self.parent = parent }
 

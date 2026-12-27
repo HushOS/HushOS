@@ -2103,7 +2103,8 @@ extension NodeView {
 }
 
 final class FamilyServerProtocol: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    // All but a store on this Mac's own network (LoopbackStore).
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host != "127.0.0.1" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {

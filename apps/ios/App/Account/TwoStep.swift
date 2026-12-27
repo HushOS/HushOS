@@ -608,15 +608,16 @@ struct FormProblem: View {
 /* A sheet's opening words, as the other account sheets say theirs. */
 struct SheetIntro: View {
     let text: String
-    /* How much of the list's own space under a heading to take away. */
-    var closer: CGFloat = 0
     var body: some View {
         // A sheet whose title says it all has no opening words, and no empty section in their place.
-        if !text.isEmpty { Section {} header: { Text(text).font(Theme.Text.callout).foregroundStyle(Alpine.ink).textCase(nil).padding(.bottom, -closer) } }
+        if !text.isEmpty { Section {} header: { Text(text).font(Theme.Text.callout).foregroundStyle(Alpine.ink).textCase(nil).padding(.bottom, -7) } }
     }
 }
 
 extension View {
+    /* A sheet that asks for the password: 16pt between its sentence, its fields and its button. The list adds 4 of its own, and 7 under the sentence (`SheetIntro`). */
+    func passwordSheet() -> some View { alpineGrouped().listSectionSpacing(Alpine.Space.s3) }
+
     /*
      * A sheet's title in its bar. These are questions and instructions ("Remove this passkey or
      * security key?"), longer than a bar's title usually is: it shrinks to fit before it is cut off.
@@ -904,7 +905,7 @@ struct AuthenticatorSheet: View {
                     primaryRow(pending ? "Checking" : "Continue", disabled: pending) { start() }
                 }
             }
-            .alpineGrouped()
+            .passwordSheet()
             .scrollDismissesKeyboard(.interactively)
             .stepSheetTitle(title)
             .toolbar { if codes == nil { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(pending) } } }
@@ -1060,7 +1061,7 @@ struct RemoveMethodSheet: View {
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 }
             }
-            .alpineGrouped()
+            .passwordSheet()
             .scrollDismissesKeyboard(.interactively)
             .stepSheetTitle(title)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(pending) } }
@@ -1160,7 +1161,7 @@ struct KeySheet: View {
                     primaryRow(pending ? "Checking" : "Continue", disabled: pending) { start() }
                 }
             }
-            .alpineGrouped()
+            .passwordSheet()
             .scrollDismissesKeyboard(.interactively)
             .stepSheetTitle(title)
             .toolbar { if codes == nil { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(pending) } } }
@@ -1334,7 +1335,7 @@ struct DeviceMethodSheet: View {
                     primaryRow(pending ? "Checking" : "Continue", disabled: pending) { start() }
                 }
             }
-            .alpineGrouped()
+            .passwordSheet()
             .scrollDismissesKeyboard(.interactively)
             .stepSheetTitle(title)
             .toolbar {
@@ -1571,7 +1572,7 @@ struct NewCodesSheet: View {
                     primaryRow(pending ? "Making" : "Make new codes", disabled: pending) { submit() }
                 }
             }
-            .alpineGrouped()
+            .passwordSheet()
             .scrollDismissesKeyboard(.interactively)
             .stepSheetTitle(codes == nil ? "Make new backup codes?" : "Save your new backup codes")
             .toolbar { if codes == nil { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(pending) } } }

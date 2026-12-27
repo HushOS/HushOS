@@ -815,7 +815,7 @@ struct TextEditorScreen: View {
                 if loadFrom == nil, !draftAsked {
                     draftAsked = true
                     draftSession.opened()
-                    let looked = await vault.readDraft(of: file)
+                    let looked = await DraftLane.read { await vault.readDraft(of: file) }
                     // Closed, or another session, while it was read: nothing reaches the screen either way.
                     guard session.live(token, current: store.vault) else { return }
                     found = answered(looked, file: file, text: text, versionId: file.node.currentVersion?.id)
@@ -1165,7 +1165,7 @@ extension TextEditorScreen {
     fileprivate func lookAgain(_ file: Opened) {
         let vault = store.vault
         Task {
-            let looked = await vault.readDraft(of: file)
+            let looked = await DraftLane.read { await vault.readDraft(of: file) }
             guard !ending, target?.ref == file.ref, draft == nil else { return }
             if let late = answered(looked, file: file, text: savedText, versionId: startedFrom) {
                 draft = late

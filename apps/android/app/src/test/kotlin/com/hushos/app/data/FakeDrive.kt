@@ -1758,3 +1758,17 @@ class ServedRows : AbstractMutableList<JSONObject>() {
         rows[index] = JSONObject(rows[index]).also(change).toString()
     }
 }
+
+/* The folders the app's FileProvider serves, which it reads from a resource these tests run without. */
+fun servesFiles() {
+    val app = org.robolectric.RuntimeEnvironment.getApplication()
+    val provider = androidx.core.content.FileProvider::class.java
+    val authority = "${app.packageName}.shared"
+    val strategy = provider.declaredClasses.single { it.simpleName == "SimplePathStrategy" }
+    val served = strategy.getDeclaredConstructor(String::class.java).apply { isAccessible = true }.newInstance(authority)
+    val addRoot = strategy.getDeclaredMethod("addRoot", String::class.java, java.io.File::class.java).apply { isAccessible = true }
+    addRoot.invoke(served, "files", app.filesDir)
+    addRoot.invoke(served, "cache", app.cacheDir)
+    @Suppress("UNCHECKED_CAST")
+    (provider.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<String, Any>)[authority] = served
+}

@@ -81,6 +81,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.hushos.app.data.account.Auth
 import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.editor.DraftStore
 import com.hushos.app.data.editor.EditSession
 import com.hushos.app.data.editor.ImageCropping
 import com.hushos.app.data.editor.ImageEditing
@@ -90,10 +91,15 @@ import com.hushos.app.data.editor.ImageSave
 import com.hushos.app.data.editor.ImageSaved
 import com.hushos.app.data.editor.ImageVersions
 import com.hushos.app.data.editor.PictureEdit
+import com.hushos.app.data.editor.PictureLookup
+import com.hushos.app.data.editor.PictureWork
 import com.hushos.app.data.editor.SaveSession
 import com.hushos.app.data.editor.TextEditing
 import com.hushos.app.data.editor.TextSave
 import com.hushos.app.data.editor.TextSaved
+import com.hushos.app.data.editor.keepPicture
+import com.hushos.app.data.editor.keptPicture
+import com.hushos.app.data.editor.removePicture
 import com.hushos.app.data.transfers.ImageClean
 import com.hushos.app.data.transfers.ImagesPdf
 import com.hushos.app.data.transfers.SaveRunJournal
@@ -138,6 +144,7 @@ import kotlin.math.roundToInt
 
 /* The image editor's words beyond the contract's (ImageEditing) and the text editor's (EditorWords). */
 object ImageEditorWords {
+    const val RESTORED = "Your unsaved changes are back."
     const val CROP = "Crop"
     const val CUSTOM = "Custom"
     const val SWAP = "Swap width and height"
@@ -213,11 +220,24 @@ fun imageSharingIn(place: FolderPlace, own: () -> ImageEditing.Sharing): ImageEd
  * brought down for the screen, every gesture recorded as an operation at full resolution (the core's ImageEditOp), Undo and
  * Redo over the list. Save renders the original bytes at full resolution in a tool run (ImageRender, ToolRuns: the budget,
  * a cancel) and saves through the save path (ImageSave over SaveRuns), as the contract decides (ImageEditing.mode). Held by
- * the view model, so a rotation keeps it; every path that ends a session ends this one (`end`). No drafts for images.
+ * the view model, so a rotation keeps it; every path that ends a session ends this one (`end`). What is unsaved is put away, sealed, only as the app lock takes the keys (`keepNow`).
  */
 class ImageEdit(val item: Opened, private val context: Context, private val scope: CoroutineScope, opening: Vault,
                 current: () -> Vault?, private val sharing: suspend (Vault, Opened) -> ImageEditing.Sharing, private val saved: (parentId: String?) -> Unit,
-                private val refused: (com.hushos.app.data.drive.Shared.Session?) -> Unit = {}) {
+                private val lane: com.hushos.app.data.editor.DraftLane,
+                private val refused: (com.hushos.app.data.drive.Shared.Session?) -> Unit = {}, private val resumed: Boolean = false) {
+    private val drafts = DraftStore.of(context)
+    /* The drafts' generation as this editor opened: after a wipe since, nothing of it is kept. */
+    private val asked = drafts.generation
+    /* The changes kept for the lock: what this session has on the disk now, whether a write of them is on its way, and whether they are given up. */
+    private var putAway: PictureEdit? = null
+    private var puttingAway = false
+    private var givenUp = false
+    /* The version the picture came from. After a lock `source` may be of another one, and nothing vouches for the picture then. */
+    private var pictureFrom by mutableStateOf<String?>(item.node.currentVersion?.id)
+    private val contentUnknown: Boolean get() = pictureFrom != source.node.currentVersion?.id
+    /* The same for the header's row, until a save of this picture moved it on. */
+    val markUnknown: Boolean get() = contentUnknown && marked.node.currentVersion?.id == source.node.currentVersion?.id
     private val signedIn = com.hushos.app.data.drive.Shared.session(context)
     private val session = EditSession(opening, current)
 
@@ -261,7 +281,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     private var startedFrom: String? = item.node.currentVersion?.id
     private var saveSession = SaveSession()
     /* The row the bytes were read from: a new file is signed as it is. */
-    private var source: Opened = item
+    private var source by mutableStateOf(item)
     /* The opened photo's name: a new file's is made from it, whatever `source` became since. */
     private var photo: String = item.name
 
@@ -341,7 +361,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     var closing by mutableStateOf(false); private set
     var closeAfter by mutableStateOf<Boolean?>(null); private set
     /* A Replace and delete saved but left earlier versions: shown until the person acknowledges it. */
-    var purgeLeft by mutableStateOf(false)
+    var purgeLeft by mutableStateOf(false); private set
     /* What the purge alert says: an earlier version left, or a server too old to delete under a version. */
     var purgeWords by mutableStateOf(ImageEditing.PURGE_LEFT)
 
@@ -362,11 +382,27 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         total to ((if (large) manager.largeMemoryClass else manager.memoryClass).toLong() shl 20)
     }
 
-    private class Loaded(val file: Opened, val bytes: ByteArray, val kind: ImageEditing.Kind, val decoded: ImageRender.Decoded, val located: Boolean, val motion: Boolean)
+    private class Loaded(val file: Opened, val bytes: ByteArray, val kind: ImageEditing.Kind, val decoded: ImageRender.Decoded, val located: Boolean, val motion: Boolean,
+                         val kept: PictureWork? = null)
+
+    private fun loaded(file: Opened, read: ByteArray, deviceMemory: Long, kept: PictureWork? = null): Loaded {
+        // One frame is drawn and saved: an animated image would lose the rest, so it never opens for editing.
+        if (ImageEditing.animated(read)) throw Refusal(ImageEditing.ANIMATED, false)
+        val kind = ImageEditing.kind(read) ?: throw Refusal(ImageEditing.FAILED, false)
+        val decoded = try {
+            ImageRender.decode(read, ImageEditing.maxPixels(deviceMemory), ImageRender.SCREEN_LONGEST)
+        } catch (refused: ImageRender.Refused) {
+            throw Refusal(if (refused.code == "too-many-pixels") ImageEditing.TOO_LARGE else ImageEditing.FAILED, false)
+        }
+        return Loaded(file, read, kind, decoded, ImageEditing.hasLocation(read), com.hushos.app.data.transfers.ImageClean.isMotionPhoto(read), kept)
+    }
 
     private class Refusal(val words: String, val retry: Boolean) : Exception(words)
 
-    /* The file as the server lists it now, read afresh into memory: a save renders these bytes. */
+    /*
+     * The file as the server lists it now, read afresh into memory: a save renders these bytes. Changes the app lock put away come back
+     * first, with the picture they were made on: nothing is asked of the server for them.
+     */
     fun load(from: Opened = target) {
         work?.cancel()
         phase = Phase.Loading
@@ -377,8 +413,21 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         val vault = token.owner
         val (deviceMemory, heap) = memory
         work = scope.launch {
+            // Another editor's too: changes discarded a moment ago are still being removed.
+            lane.settled()
             val opened = withContext(Dispatchers.IO) {
                 runCatching {
+                    if (givenUp && !vault.removePicture(drafts, from)) throw Refusal(ImageEditing.FAILED, true)
+                    when (val looked = vault.keptPicture(drafts, from)) {
+                        PictureLookup.Absent -> {}
+                        PictureLookup.Unavailable -> throw Refusal(ImageEditing.FAILED, true)
+                        is PictureLookup.Found -> return@runCatching try {
+                            loaded(from, looked.bytes, deviceMemory, looked.work)
+                        } catch (_: Throwable) {
+                            // It opened before: it is still there for the next try, and never given up for the file as it is now.
+                            throw Refusal(ImageEditing.FAILED, true)
+                        }
+                    }
                     val file = writer(vault).editTarget(from, destination).second ?: throw Refusal(ImageEditing.FAILED, true)
                     if ((file.size ?: 0L) > ImageEditing.MAX_BYTES) throw Refusal(ImageEditing.TOO_LARGE, false)
                     val refusedRead = AtomicReference<NotAuthenticated?>(null)
@@ -398,15 +447,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                     } finally {
                         control.finish()
                     }
-                    // One frame is drawn and saved: an animated image would lose the rest, so it never opens for editing.
-                    if (ImageEditing.animated(read)) throw Refusal(ImageEditing.ANIMATED, false)
-                    val kind = ImageEditing.kind(read) ?: throw Refusal(ImageEditing.FAILED, false)
-                    val decoded = try {
-                        ImageRender.decode(read, ImageEditing.maxPixels(deviceMemory), ImageRender.SCREEN_LONGEST)
-                    } catch (refused: ImageRender.Refused) {
-                        throw Refusal(if (refused.code == "too-many-pixels") ImageEditing.TOO_LARGE else ImageEditing.FAILED, false)
-                    }
-                    Loaded(file, read, kind, decoded, ImageEditing.hasLocation(read), com.hushos.app.data.transfers.ImageClean.isMotionPhoto(read))
+                    loaded(file, read, deviceMemory)
                 }
             }
             if (sessionRefused(opened.exceptionOrNull())) return@launch
@@ -418,22 +459,29 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                 phase = (error as? Refusal)?.let { Phase.Failed(it.words, it.retry) } ?: Phase.Failed(if (com.hushos.app.data.platform.Problems.refusedAsOld(error)) com.hushos.app.data.platform.Problems.UPDATE else ImageEditing.FAILED, true)
                 return@launch
             }
-            bytes?.fill(0)
+            letGoOfBytes()
             bytes = loaded.bytes
             target = loaded.file
             marked = loaded.file
             source = loaded.file
-            photo = loaded.file.name
-            startedFrom = loaded.file.node.currentVersion?.id
+            val kept = loaded.kept
+            givenUp = false
+            putAway = kept?.changes
+            photo = kept?.photo ?: loaded.file.name
+            startedFrom = kept?.base ?: loaded.file.node.currentVersion?.id
+            pictureFrom = if (kept == null) startedFrom else kept.source
+            if (kept != null) destination = kept.parent?.let { TextEditing.Destination(loaded.file.node.workspaceId, it) }
             saveSession = SaveSession()
             kind = loaded.kind
             motion = loaded.motion
-            apart = ImageEditing.savedApart(loaded.kind, loaded.motion)
+            apart = kept?.apart ?: ImageEditing.savedApart(loaded.kind, loaded.motion)
             fullWidth = loaded.decoded.width
             fullHeight = loaded.decoded.height
             screenBase = loaded.decoded.bitmap
-            marking = ImageMarking(fullWidth, fullHeight, ImageRender::textWidth)
-            record = ImageEditing.SaveRecord(fullWidth, fullHeight, startedFrom, loaded.located, ImageRender::ink)
+            marking = ImageMarking(fullWidth, fullHeight, ImageRender::textWidth).also { marks -> kept?.let(marks::restore) }
+            record = kept?.let { ImageEditing.SaveRecord(fullWidth, fullHeight, loaded.located, it, ImageRender::ink) }
+                ?: ImageEditing.SaveRecord(fullWidth, fullHeight, startedFrom, loaded.located, ImageRender::ink)
+            if (kept != null && !resumed) status = ImageEditorWords.RESTORED
             purgeLeft = false
             crop = null
             layers = null
@@ -544,6 +592,13 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         return com.hushos.app.data.editor.ImageClose.step(saving, edited, purgeLeft)
     }
 
+    /* The person read that earlier versions are still there. */
+    fun acknowledged() {
+        purgeLeft = false
+        // A lock that waited for this goes on.
+        com.hushos.app.data.account.AppLock.putAwayAgain(context)
+    }
+
     private fun letGo() {
         if (!deciding) return
         asking?.cancel()
@@ -559,6 +614,85 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     fun closeHandled() {
         closeAfter = null
     }
+
+    /*
+     * Whether the changes and the picture they are made on are on the disk, sealed: the app is about to lock, and nothing can be sealed
+     * after. Where they aren't yet, they are written off the main thread, and the lock is asked for again once they are. HushOS stays
+     * covered and keeps them while a save is on its way, and where the file may not open again to give them back.
+     */
+    fun keepNow(): Boolean {
+        if (busy || puttingAway) return false
+        // An earlier version left by Replace and delete is read before anything goes.
+        if (purgeLeft) return false
+        val now = marking?.edit
+        if (phase != Phase.Editing || now == null) return true
+        if (!edited) {
+            // Undone: what an earlier lock put away goes first, or it would come back.
+            if (putAway != null) dropKept()
+            return !puttingAway
+        }
+        if (toMine) return false
+        if (now == putAway) return true
+        val vault = session.take()?.owner ?: return true
+        val file = target
+        val bytes = bytes ?: return false
+        val work = startedFrom?.let { record.kept(now, it, pictureFrom, destination, photo, apart) } ?: return false
+        puttingAway = true
+        inOrder {
+            val written = try { withContext(Dispatchers.IO) { keep(vault, work, bytes, file) } } finally { puttingAway = false }
+            if (!written) return@inOrder
+            putAway = now
+            com.hushos.app.data.account.AppLock.putAwayAgain(context)
+        }
+        return false
+    }
+
+    /* What a lock put away of it goes: saved, given up, or undone. Only what this session made or took back: one not read yet stays. */
+    fun dropKept() {
+        if (putAway == null && !puttingAway) return
+        val vault = session.take()?.owner ?: return
+        val file = target
+        puttingAway = true
+        inOrder {
+            val gone = try { withContext(Dispatchers.IO) { vault.removePicture(drafts, file) } } finally { puttingAway = false }
+            // Still there, it is still this editor's, and the next lock asks again.
+            if (!gone) return@inOrder
+            putAway = null
+            com.hushos.app.data.account.AppLock.putAwayAgain(context)
+        }
+    }
+
+    /*
+     * The picture a draft is being written from, and whether the editor is done with it meanwhile: whoever is last blanks it. Blanked
+     * under the writer, the draft would hold a picture that never opens again.
+     */
+    private val turn = Any()
+    private var sealing: ByteArray? = null
+    private var doneWith = false
+
+    private fun letGoOfBytes() {
+        val old = bytes ?: return
+        bytes = null
+        synchronized(turn) { if (sealing === old) doneWith = true else old.fill(0) }
+    }
+
+    private fun keep(vault: Vault, work: PictureWork, picture: ByteArray, file: Opened): Boolean {
+        synchronized(turn) {
+            if (bytes !== picture) return false
+            sealing = picture
+            doneWith = false
+        }
+        try {
+            return vault.keepPicture(drafts, work, picture, file, asked)
+        } finally {
+            synchronized(turn) {
+                sealing = null
+                if (doneWith) picture.fill(0)
+            }
+        }
+    }
+
+    private fun inOrder(work: suspend () -> Unit) = lane.turn(scope, work)
 
     private fun settledSave(landed: Boolean) {
         saving = false
@@ -632,6 +766,8 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                     ImageEditing.plan(mode, null, false)?.let { perform(it, onTopOf, edit, mine) }
                 }
             }
+            // A lock that waited for the answer goes on: only now, or it would close over a save that is about to begin.
+            com.hushos.app.data.account.AppLock.putAwayAgain(context)
         }
     }
 
@@ -706,6 +842,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         val (deviceMemory, heap) = memory
         val signedBy = this.source
         val photo = this.photo
+        val unknown = contentUnknown
         saving = true
         // The list this save has been given: nothing changes it until it settles.
         marking?.hold()
@@ -750,7 +887,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                                 // Signed as the row read and the row its name comes from (a renamed row a save adopted).
                                 val (name, namer) = ImageEditing.copyName(signedBy, file, kind, plan.mark, photo)
                                 val made = ImageSave.newFile(rendered.bytes, rendered.thumbnail, name, mime, folder,
-                                    writer.copySources(signedBy, named = namer), start, stillOn)
+                                    writer.copySources(signedBy, named = namer, contentKnown = !unknown), start, stillOn)
                                 // In full, as the row opened is: the next new file may be signed as this one.
                                 Result(ImageSaved(TextSaved.Saved(made.file, made.versionId)), made.file.name, listOf(made.file).whole().single())
                             }
@@ -784,12 +921,13 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
                         // rather than writing over the original.
                         val place = into?.let(TextEditing.Destination::into) ?: destination
                         val located = done.made?.let { place?.holds(it) == true }
+                        if (located != false) dropKept()
                         if (done.made != null && located == true) {
                             // Its place, its right to write and its file move on together.
                             destination = place
                             folderGone = false
                             unchangeable = null
-                            this@ImageEdit.source = TextEditing.signedAs(signedBy, done.made, saved.versionId, place)
+                            this@ImageEdit.source = TextEditing.signedAs(signedBy, done.made, saved.versionId, place).also { if (it.id == done.made.id) pictureFrom = saved.versionId }
                             target = done.made
                             startedFrom = saved.versionId
                             saveSession = SaveSession()
@@ -842,6 +980,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
     /* Their version, read in place of this edit (after the person confirmed). */
     fun openTheirs() {
         session.reopened()
+        givenUp = true
         stale = null
         status = null
         failure = null
@@ -856,8 +995,7 @@ class ImageEdit(val item: Opened, private val context: Context, private val scop
         saveJob?.cancel()
         letGo()
         reading?.cancel()
-        bytes?.fill(0)
-        bytes = null
+        letGoOfBytes()
         screenBase = null
         shown = null
         layerJob?.cancel()
@@ -1001,7 +1139,7 @@ fun ImageEditorScreen(edit: ImageEdit, close: () -> Unit, marks: @Composable (Op
             text = { Text(edit.purgeWords) },
             confirmButton = {
                 TextButton(onClick = {
-                    edit.purgeLeft = false
+                    edit.acknowledged()
                     if (closeOnAcknowledge) {
                         closeOnAcknowledge = false
                         closeBy(com.hushos.app.data.editor.ImageClose.step(edit.saving, edit.edited, unacknowledged = false))

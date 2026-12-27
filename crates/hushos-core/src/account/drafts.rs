@@ -47,7 +47,7 @@ const VERSION: u8 = 1;
 const NO_OFFSET: u32 = u32::MAX;
 const UNREADABLE: &str = "This draft could not be opened.";
 /* The largest integer a JavaScript reader keeps exactly: the web's times are numbers. */
-const MAX_SAFE: u64 = (1 << 53) - 1;
+pub(super) const MAX_SAFE: u64 = (1 << 53) - 1;
 
 /// The most text a draft holds, in UTF-8 bytes: the editor's own limit.
 pub const DRAFT_TEXT_LIMIT: u64 = 8 * 1024 * 1024;
@@ -158,13 +158,13 @@ fn table_of(code: &str) -> Option<TableDialect> {
     })
 }
 
-struct Place {
-    user: String,
-    workspace: String,
-    node: String,
+pub(super) struct Place {
+    pub(super) user: String,
+    pub(super) workspace: String,
+    pub(super) node: String,
 }
 
-fn place(user_id: &str, workspace_id: &str, node_id: &str) -> CoreResult<Place> {
+pub(super) fn place(user_id: &str, workspace_id: &str, node_id: &str) -> CoreResult<Place> {
     let lower = |value: &str, what: &str| -> CoreResult<String> {
         let lowered = value.to_lowercase();
         uuid(&lowered, what)?;
@@ -211,7 +211,7 @@ fn line_ending_of(name: &str) -> Option<LineEnding> {
     })
 }
 
-fn derive(account_key: &[u8], label: &str, at: &Place) -> CoreResult<Zeroizing<[u8; 32]>> {
+pub(super) fn derive(account_key: &[u8], label: &str, at: &Place) -> CoreResult<Zeroizing<[u8; 32]>> {
     if account_key.len() != 32 {
         return Err(input("Invalid account key."));
     }
@@ -231,8 +231,12 @@ fn checked(frame: &DraftFrame) -> CoreResult<DraftFrame> {
 
 /* The associated data: the record's time, bound to its account and file. */
 fn context(at: &Place, saved_at: u64) -> CoreResult<Vec<u8>> {
+    context_of(DOMAIN, at, saved_at)
+}
+
+pub(super) fn context_of(domain: &str, at: &Place, saved_at: u64) -> CoreResult<Vec<u8>> {
     encode_statement(&[
-        json!(DOMAIN),
+        json!(domain),
         json!(VERSION),
         json!(at.user),
         json!(at.workspace),
@@ -241,7 +245,7 @@ fn context(at: &Place, saved_at: u64) -> CoreResult<Vec<u8>> {
     ])
 }
 
-fn refused() -> CoreError {
+pub(super) fn refused() -> CoreError {
     CoreError::Sealed(UNREADABLE.into())
 }
 
@@ -356,13 +360,22 @@ fn seal_draft_with_nonce(account_key: &[u8], at: &Place, draft: &Draft, nonce: &
     let aad = context(at, frame.saved_at)?;
     let body = plaintext(draft, &frame)?;
     let key = derive(account_key, LABEL, at)?;
-    let sealed = seal_with_nonce(key.as_slice(), nonce, &body, &aad)?;
+    record_of(key.as_slice(), nonce, &aad, frame.saved_at, &body)
+}
+
+/* The same record around a body of another kind, under its own key and domain (picture_drafts.rs). */
+pub(super) fn envelope_record(key: &[u8], aad: &[u8], saved_at: u64, body: &[u8]) -> CoreResult<String> {
+    record_of(key, &random(NONCE_BYTES), aad, saved_at, body)
+}
+
+fn record_of(key: &[u8], nonce: &[u8], aad: &[u8], saved_at: u64, body: &[u8]) -> CoreResult<String> {
+    let sealed = seal_with_nonce(key, nonce, body, aad)?;
     let mut envelope = Vec::with_capacity(1 + NONCE_BYTES + sealed.len());
     envelope.push(VERSION);
     envelope.extend_from_slice(nonce);
     envelope.extend_from_slice(&sealed);
     // In the web's key order; nothing needs escaping, so both twins write the same bytes.
-    Ok(format!(r#"{{"v":{VERSION},"savedAt":{},"sealed":"{}"}}"#, frame.saved_at, encode(&envelope)))
+    Ok(format!(r#"{{"v":{VERSION},"savedAt":{},"sealed":"{}"}}"#, saved_at, encode(&envelope)))
 }
 
 /// The record a phone keeps for this file's draft: its time beside the sealed
@@ -425,6 +438,19 @@ fn parse(record: &str) -> CoreResult<Parsed> {
     Ok(Parsed { saved_at, envelope })
 }
 
+/* What a record holds and when it was written, opened with the associated data for that time. */
+pub(super) fn open_envelope(
+    key: &[u8],
+    record: &str,
+    aad: impl Fn(u64) -> CoreResult<Vec<u8>>,
+) -> CoreResult<(u64, Zeroizing<Vec<u8>>)> {
+    let Parsed { saved_at, envelope } = parse(record)?;
+    let body =
+        open_with_nonce(key, &envelope[1..1 + NONCE_BYTES], &envelope[1 + NONCE_BYTES..], &aad(saved_at)?)
+            .map_err(|_| refused())?;
+    Ok((saved_at, Zeroizing::new(body)))
+}
+
 /// When a record was written, read without a key and without decoding its
 /// envelope; `None` for one that doesn't say.
 ///
@@ -460,13 +486,8 @@ pub fn draft_open(
 ) -> CoreResult<Draft> {
     let account_key = Zeroizing::new(account_key);
     let at = place(&user_id, &workspace_id, &node_id)?;
-    let Parsed { saved_at, envelope } = parse(&record)?;
-    let aad = context(&at, saved_at)?;
     let key = derive(&account_key, LABEL, &at)?;
-    let body = Zeroizing::new(
-        open_with_nonce(key.as_slice(), &envelope[1..1 + NONCE_BYTES], &envelope[1 + NONCE_BYTES..], &aad)
-            .map_err(|_| refused())?,
-    );
+    let (saved_at, body) = open_envelope(key.as_slice(), &record, |saved_at| context(&at, saved_at))?;
     if body.len() < 4 {
         return Err(refused());
     }

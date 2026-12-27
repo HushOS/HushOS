@@ -215,6 +215,12 @@ public struct EditDestination: Equatable, Sendable {
         parentId = parent
     }
 
+    /* The folder `file` was opened in, by a draft: it may be in another by now. */
+    public init?(of file: Opened, parent: String?) {
+        guard let parent else { return nil }
+        (workspaceId, parentId) = (file.node.workspaceId.lowercased(), parent)
+    }
+
     /* Into `folder`: the top of the person's own files, once the file's folder is no longer theirs to open. */
     public init(in folder: Opened) { (workspaceId, parentId) = (folder.node.workspaceId.lowercased(), folder.id) }
 

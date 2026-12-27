@@ -5,8 +5,14 @@ import com.hushos.app.data.FakeDrive
 import com.hushos.app.data.drive.DriveApi
 import com.hushos.app.data.drive.Shared
 import com.hushos.app.data.editor.CloseStep
+import com.hushos.app.data.editor.DraftStore
 import com.hushos.app.data.editor.ImageEditing
 import com.hushos.app.data.editor.ImageMarking
+import com.hushos.app.data.editor.PictureLookup
+import com.hushos.app.data.editor.holdsPicture
+import com.hushos.app.data.editor.keepPicture
+import com.hushos.app.data.editor.keptPicture
+import com.hushos.app.data.editor.removePicture
 import com.hushos.app.data.transfers.ImageClean
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.vault.Vault
@@ -106,14 +112,25 @@ class ImageEditSaveTest {
 
     /* An editor open on the photo, its location and camera details to be removed. */
     private fun editing(file: Opened = photo): ImageEdit {
-        current = vault
-        scope = UnconfinedScopes.create()
-        val edit = ImageEdit(file, RuntimeEnvironment.getApplication(), scope, vault, current = { current },
-            sharing = { asking, about -> withContext(Dispatchers.IO) { asking.sharingNow(about) } }, saved = {}, refused = { refused += 1 })
-        edit.load()
-        eventually("the editor never opened the photo: ${edit.phase}") { edit.phase != ImageEdit.Phase.Loading }
+        val edit = opened(file)
         assertEquals(ImageEdit.Phase.Editing, edit.phase)
         edit.remove(true)
+        return edit
+    }
+
+    /* The model's, for every editor it opens. */
+    private val lane = com.hushos.app.data.editor.DraftLane()
+
+    private fun opening(file: Opened): ImageEdit {
+        current = vault
+        scope = UnconfinedScopes.create()
+        return ImageEdit(file, RuntimeEnvironment.getApplication(), scope, vault, current = { current },
+            sharing = { asking, about -> withContext(Dispatchers.IO) { asking.sharingNow(about) } }, saved = {}, lane = lane, refused = { refused += 1 }).also { it.load() }
+    }
+
+    private fun opened(file: Opened): ImageEdit {
+        val edit = opening(file)
+        eventually("the editor never opened the photo: ${edit.phase}") { edit.phase != ImageEdit.Phase.Loading }
         return edit
     }
 
@@ -449,5 +466,106 @@ class ImageEditSaveTest {
         eventually("the second copy was never saved: ${edit.failure}") { edit.target.id != copy && edit.free }
         assertEquals(server.root, place(edit.target.id))
         assertEquals(listOf(photo.id), server.children(trip).map { it.id })
+    }
+
+    private val drafts get() = DraftStore.of(RuntimeEnvironment.getApplication())
+
+    /*
+     * What holds the app lock over a changed photo. Fails if it goes on before the changes are on the disk; over a photo that may not be
+     * changed any more, which may not open again to give them back; or over a deletion of earlier versions that failed and nobody read about.
+     */
+    @Test
+    fun aLockWaitsForWhatNoDraftGivesBack() {
+        server.linked.add(photo.id)
+        val edit = editing()
+        assertFalse(edit.keepNow())
+        eventually("the changes were never kept") { edit.keepNow() }
+        edit.mayChange(false, "They can only view it")
+        assertFalse(edit.keepNow())
+        edit.mayChange(true, null)
+        assertTrue(edit.keepNow())
+
+        edit.save()
+        eventually("the save never asked") { edit.question != null }
+        edit.answer(ImageEditing.Answer.REPLACE)
+        edit.confirmReplace()
+        eventually("it was never replaced: ${edit.failure} ${edit.status}") { edit.purgeLeft && edit.free }
+        // Saved: what the lock had put away would come back over it, should the app be stopped now.
+        eventually("the draft outlived the save") { vault.keptPicture(drafts, photo) is PictureLookup.Absent }
+        repeat(20) { assertFalse(edit.keepNow()); Thread.sleep(10) }
+        edit.acknowledged()
+        eventually("held for nothing") { edit.keepNow() }
+        assertTrue(vault.keptPicture(drafts, photo) is PictureLookup.Absent)
+    }
+
+    /* The session ends while the picture is being sealed. Fails if it is blanked under the writer: the draft would never open again. */
+    @Test
+    fun aPictureIsNotBlankedWhileItIsBeingSealed() {
+        val original = bytesOf(photo.id)
+        val edit = editing()
+        synchronized(DraftStore::class.java.getDeclaredField("LOCK").apply { isAccessible = true }.get(null)!!) {
+            edit.keepNow()
+            eventually("nobody writes it") { Thread.getAllStackTraces().any { (thread, at) -> thread.state == Thread.State.BLOCKED && at.any { it.methodName.startsWith("writePicture") } } }
+            edit.end()
+        }
+        eventually("it was never kept") { vault.keptPicture(drafts, photo) is PictureLookup.Found }
+        assertArrayEquals(original, (vault.keptPicture(drafts, photo) as PictureLookup.Found).bytes)
+    }
+
+    /*
+     * The picture the lock kept can't be decoded just now. Fails if the server's photo opens in its place, whose next save or close
+     * takes the changes along, or if closing the page that says so does.
+     */
+    @Test
+    fun aKeptPictureThatCannotBeShownYetStaysForTheNextTry() {
+        val first = editing()
+        eventually("the changes were never kept") { first.keepNow() }
+        val work = (vault.keptPicture(drafts, photo) as PictureLookup.Found).work
+        first.end()
+        assertTrue(vault.keepPicture(drafts, work, "no picture".encodeToByteArray(), photo, drafts.generation))
+        val edit = opened(photo)
+        assertEquals(ImageEdit.Phase.Failed(ImageEditing.FAILED, retry = true), edit.phase)
+        edit.dropKept()
+        edit.end()
+        ended()
+        assertEquals(work, (vault.keptPicture(drafts, photo) as PictureLookup.Found).work)
+    }
+
+    /*
+     * Changes that came back after the lock are discarded, and the photo is opened again while they are still being removed. Fails if the
+     * new editor shows what was given up, whose record then goes from under it.
+     */
+    @Test
+    fun discardedChangesAreNotReadByTheNextEditor() {
+        val first = editing()
+        eventually("the changes were never kept") { first.keepNow() }
+        val slow = kotlinx.coroutines.CompletableDeferred<Unit>()
+        lane.turn(scope) { slow.await() }
+        first.dropKept()
+        first.end()
+        val next = opening(photo)
+        repeat(25) { assertEquals(ImageEdit.Phase.Loading, next.phase); Thread.sleep(20) }
+        slow.complete(Unit)
+        eventually("the photo never opened: ${next.phase}") { next.phase != ImageEdit.Phase.Loading }
+        assertEquals(ImageEdit.Phase.Editing, next.phase)
+        assertFalse(next.edited)
+        assertTrue(vault.keptPicture(drafts, photo) is PictureLookup.Absent)
+    }
+
+    /*
+     * Another device puts a file of 70 MB in the photo's place while the app is locked. Fails if the changes, here with the photo they were
+     * made on, can't be reached any more: no Edit, or an editor that judges the new file.
+     */
+    @Test
+    fun aLargerFileInItsPlaceDoesNotHideTheChanges() {
+        val edit = editing()
+        eventually("the changes were never kept") { edit.keepNow() }
+        edit.end()
+        val replaced = photo.copy(contentSize = 70_000_000L)
+        assertFalse(ImageEditing.takes(replaced))
+        assertTrue(vault.holdsPicture(drafts, replaced))
+        assertTrue(opened(replaced).edited)
+        assertTrue(vault.removePicture(drafts, replaced))
+        assertFalse(vault.holdsPicture(drafts, replaced))
     }
 }

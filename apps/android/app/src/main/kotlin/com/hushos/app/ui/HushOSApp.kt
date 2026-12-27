@@ -291,7 +291,9 @@ private fun Opened(model: DriveViewModel, state: DriveState) {
         MarkdownViewer(reading, close = model::closeReading, openElsewhere = {
             model.closeReading()
             openElsewhere(context, reading.uri, reading.file, model)
-        }, updateOwed = model.updateOwed) {
+        }, unreadable = { model.unreadable(context, reading) },
+            edit = com.hushos.app.ui.drive.editsReading(model, state, reading)?.let { { com.hushos.app.ui.drive.editsReading(model, model.state.value, reading)?.let { row -> model.edit(row) } } },
+            updateOwed = model.updateOwed) {
             // As the image viewer says it of the file on screen, under the bar. The way to check its writer is the app's to show, beneath this.
             reading.marked?.let { (item, version) ->
                 val mark = com.hushos.app.ui.sharing.versionMarks(model, state, item)
@@ -322,7 +324,7 @@ private fun Opened(model: DriveViewModel, state: DriveState) {
         val may = mayChangeNow(model, state, edit.target)
         val why = if (may == false) whyUnchangeable(model, state, edit.target) else null
         LaunchedEffect(may, why, edit.target) { edit.mayChange(may, why) }
-        com.hushos.app.ui.viewers.ImageEditorScreen(edit, close = model::closeImageEditor, marks = { row -> EditorMarks(model, state, row) })
+        com.hushos.app.ui.viewers.ImageEditorScreen(edit, close = model::closeImageEditor, marks = { row -> EditorMarks(model, state, row, edit.markUnknown) })
     } }
     // After the viewers too: asked from one, it lies above it on a phone turned meanwhile.
     if (state.gate == Gate.SIGNED_IN) com.hushos.app.ui.sharing.RunQuestion(model)

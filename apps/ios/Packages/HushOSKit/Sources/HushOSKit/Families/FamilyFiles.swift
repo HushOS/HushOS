@@ -1150,8 +1150,8 @@ public actor FamilyFilesSource {
         }
     }
 
-    public func thumbnail(_ ref: NodeRef) async throws -> Data? {
-        try await serving { try await vault.thumbnail(of: try await lookUp(ref)) }
+    public func thumbnail(_ ref: NodeRef, turns: Turns? = nil) async throws -> Data? {
+        try await serving { try await vault.thumbnail(of: try await lookUp(ref), turns: turns) }
     }
 
     /* Where each folder's feed stands now (route 25's change sequences), for a new anchor. */

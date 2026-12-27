@@ -201,6 +201,7 @@ jobs:
                     - recovery_phrase
                     - photo
                     - photo_index
+                    - chunk
                     - look
                     - replaced
                     - ring

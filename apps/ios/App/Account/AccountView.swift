@@ -584,6 +584,7 @@ struct ChangePasswordSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                SheetIntro(text: "Your other devices will be signed out.")
                 if !error.isEmpty { Section { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(Alpine.danger).listRowBackground(Alpine.dangerSoft) } }
                 Section {
                     PasswordField(label: "Current", text: $current, content: .password).alpineRow()
@@ -596,16 +597,13 @@ struct ChangePasswordSheet: View {
                 }
                 StepUpSections(step: step, disabled: pending)
                 Section {
-                    Text("Your other devices will be signed out.").font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-                        .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: Alpine.Space.s4, bottom: 0, trailing: Alpine.Space.s4))
-                        .listRowSeparator(.hidden)
                     Button { submit() } label: { Text(pending ? "Changing…" : "Change password").frame(maxWidth: .infinity) }
                         .buttonStyle(PrimaryCapsuleStyle())
                         .disabled(pending || current.isEmpty || SignupRules.password(new) != nil || new != confirm)
                         .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 }
             }
-            .alpineGrouped()
+            .passwordSheet()
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Change password")
             .navigationBarTitleDisplayMode(.inline)
@@ -652,7 +650,7 @@ struct PasswordField: View {
     @Binding var text: String
     /* Nil for a password typed only to confirm (Rotate account key, Delete account): not a sign-in, so nothing to save. */
     var content: UITextContentType? = .password
-    /* A new password typed only once: Show and Hide are written out, and the label has the room to stay on one line. */
+    /* A new password typed only once: Show and Hide are written out. */
     var once = false
     var wrong = false
     var focused: Binding<Bool>? = nil
@@ -661,11 +659,12 @@ struct PasswordField: View {
 
     var body: some View {
         let field = RevealingSecureField(label: label, placeholder: "Required", text: $text, content: content, focused: focused, submit: submit, says: once)
-        if once, size.isAccessibilitySize {
+        // Beside the field only while the label fits there in one piece.
+        if size.isAccessibilitySize {
             VStack(alignment: .leading) { Text(label).foregroundStyle(wrong ? Alpine.danger : Alpine.ink); field }
         } else {
             HStack {
-                Text(label).foregroundStyle(wrong ? Alpine.danger : Alpine.ink).frame(width: once ? nil : 90, alignment: .leading)
+                Text(label).foregroundStyle(wrong ? Alpine.danger : Alpine.ink).fixedSize().frame(minWidth: once ? nil : 90, alignment: .leading)
                 field
             }
         }
@@ -921,12 +920,7 @@ struct ResetKeysSheet: View {
                         SavedCheck(saved: $saved, title: signInAfter ? StepWords.newPhraseSaved : "I’ve saved it") { checking = words }
                     }
                 } else {
-                    Section {} header: {
-                        VStack(alignment: .leading, spacing: Alpine.Space.s2) {
-                            Text("Your recovery phrase is replaced, and your other devices are signed out.").foregroundStyle(Alpine.ink)
-                        }
-                        .font(Theme.Text.callout).textCase(nil)
-                    }
+                    SheetIntro(text: "Your recovery phrase is replaced, and your other devices are signed out.")
                     if !error.isEmpty { Section { Text(error).foregroundStyle(Alpine.danger).alpineRow() } }
                     Section {
                         PasswordField(label: "Password", text: $password, content: nil).alpineRow()
@@ -939,7 +933,7 @@ struct ResetKeysSheet: View {
                     }
                 }
             }
-            .alpineGrouped()
+            .passwordSheet()
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(check == nil ? "Rotate account key" : signInAfter ? StepWords.newPhraseTitle : "Your new recovery phrase")
             .navigationBarTitleDisplayMode(.inline)
@@ -1102,10 +1096,7 @@ struct DeleteAccountSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {} header: {
-                    Text("Every file, earlier version, share and link is deleted. This can’t be undone.")
-                        .font(Theme.Text.callout).foregroundStyle(Alpine.ink).textCase(nil)
-                }
+                SheetIntro(text: "Every file, earlier version, share and link is deleted. This can’t be undone.")
                 if !error.isEmpty { Section { Text(error).foregroundStyle(Alpine.danger).alpineRow() } }
                 Section { PasswordField(label: "Password", text: $password, content: nil).alpineRow() }
                 Section {
@@ -1125,7 +1116,7 @@ struct DeleteAccountSheet: View {
                     .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 }
             }
-            .alpineGrouped()
+            .passwordSheet()
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Delete account")
             .navigationBarTitleDisplayMode(.inline)

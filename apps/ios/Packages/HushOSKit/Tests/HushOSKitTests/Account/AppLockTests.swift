@@ -74,6 +74,15 @@ import Testing
         #expect(opened.clear(after: lock) && opened.read().isEmpty)
     }
 
+    /* Files can't hand over its last changes in time. Fails if a file refused for the lock goes unsaid then, is counted twice, or is still told of once Files has them all. */
+    @Test func aFileRefusedForTheLockIsToldOf() {
+        #expect(FilesOpened.waiting([], whole: false, opened: [], unsent: ["new"]) == 1)
+        #expect(FilesOpened.waiting(["new", "seen"], whole: false, opened: ["seen"], unsent: ["new"]) == 1)
+        #expect(FilesOpened.waiting([], whole: true, opened: [], unsent: ["deleted since"]) == 0)
+        // No list at all: at least these, and none is no answer.
+        #expect(FilesOpened.untold(["a", "b"]) == 2 && FilesOpened.untold([]) == nil)
+    }
+
     /* Fails if a full keychain leaves a lock nobody can open, or one taken for off that is on. */
     @Test func aRefusedWriteChangesNothing() async throws {
         let phone = try Phone(accountKey: try randomBytes(length: 32)), key = try randomBytes(length: 32)
@@ -243,6 +252,23 @@ import Testing
         #expect(lock.unlock(id: Self.one, key: key))
         await lock.lock()
         #expect(kept.withLock { $0.count } == 2, "an editor that closed is asked no more")
+    }
+
+    /*
+     * The app locks with the scanner open, its pages nowhere else. Fails if the keys go and the drive closes over them, if they can be
+     * reached without the check, or if the lock that waited stays open once the scanner is gone.
+     */
+    @Test func aLockWaitsBehindItsScreenForAnOpenScanner() async throws {
+        let (phone, lock, key) = try await on()
+        let done = lock.holds()
+        await lock.lock()
+        #expect(lock.state == .covered && phone.letGo.count == 0)
+        #expect(throws: SessionOver.self) { try lock.requireOpen() }
+        #expect(lock.unlock(id: Self.one, key: key) && lock.state == .open)
+        await lock.lock()
+        done()
+        for _ in 0..<200 where lock.state != .locked { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(lock.state == .locked && phone.letGo.count == 1)
     }
 
     /* Fails if a lock still putting work away when the person unlocked ends the next one, and drops the keys over what isn't saved. */
