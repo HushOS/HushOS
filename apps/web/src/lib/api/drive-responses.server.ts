@@ -733,6 +733,16 @@ export const rotationWorkNode = t.Object({
             record: t.Optional(t.Nullable(shareRecord)),
         }),
     ),
+    // The asker's own edit links, to a device that names the kind.
+    editLinks: t.Optional(
+        t.Array(
+            t.Object({
+                id: t.String(),
+                kdfVersion: t.Integer(),
+                record: t.Nullable(shareRecord),
+            }),
+        ),
+    ),
 });
 
 /*
