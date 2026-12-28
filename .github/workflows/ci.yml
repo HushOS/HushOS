@@ -401,6 +401,7 @@ jobs:
               if: matrix.name == 'db and drive'
               run: |
                   bun run setup
+                  bun scripts/ci-images.ts garage garage-init
                   docker compose -f compose.yaml -f compose.dev.yaml up -d --wait garage
                   docker compose -f compose.yaml -f compose.dev.yaml run --rm garage-init
             # Not cached through Turborepo across runs: a file a test reads that turbo.json leaves
@@ -703,6 +704,7 @@ jobs:
                   bun run setup
                   echo 'GROUPS_ENABLED=false' >> .env
                   echo 'PHOTOS_ENABLED=true' >> .env
+                  bun scripts/ci-images.ts db mailpit garage garage-init
                   bun run infra:up
             - name: Apply migrations
               run: bun run db:migrate
@@ -801,6 +803,7 @@ jobs:
                   bun run setup
                   echo 'GROUPS_ENABLED=true' >> .env
                   echo 'PHOTOS_ENABLED=true' >> .env
+                  bun scripts/ci-images.ts db mailpit garage garage-init
                   bun run infra:up
             - name: Apply migrations
               run: bun run db:migrate

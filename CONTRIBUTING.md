@@ -688,6 +688,7 @@ bun run e2e -- --project=webkit
 - The label can come with the pull request or later. CI's first job reads the labels, and `again.yml` starts the run again if it read them before this one was there. That run tests the merge it tested before: update the branch to test against today's `main`.
 - A push to `main` stops the older runs on `main` that are still testing, since it contains their commits: they publish nothing more and don't deploy. The oldest of them goes on, as does a run that has begun to move `latest`, and a release's own. If the newest run fails, its commit doesn't deploy until it is run again or fixed.
 - Jobs install packages with `bun scripts/ci-install.ts`, which tries `bun install --frozen-lockfile` again when a download stalls. Use it in a new job too.
+- `bun scripts/ci-images.ts <services>` does the same for the images `docker compose up` needs: only their download is tried again.
 - `CI ok` passes when every job that ran passed. It is the one check to require. No job in CI needs a Mac.
 
 ### Images and deploys
