@@ -546,6 +546,11 @@ export type RotationWorkNode = NodeView & {
      * file then, and `versions` has the present one and the ones whose key isn't named. Absent, all are sealed again.
      */
     history?: PastWork & {
+        /*
+         * The version of a list that the lines and digests of `open` are of (listedVersion), here and in `before`: 2
+         * for an account on version 3 keys, whose lists are. Absent: 1. One that is there says its own by its signature.
+         */
+        list?: 2;
         unnamed: string[];
         /* Of a file this change gave a key already: what it had before, and the epoch its key had. */
         before?: PastWork & { keyEpoch: number };

@@ -3,6 +3,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vit
 import type { driveRepository } from '@hushos/db';
 import type { SignatureHalves } from '@hushos/drive/api';
 import type * as dbHelpers from '../../../../../packages/db/test/helpers';
+import type * as historyDevice from '../../../../../packages/db/test/history-device';
+import type * as keptDevice from '../../../../../packages/db/test/kept-device';
 import type * as signedWrites from '../../../../../packages/db/test/signed';
 import type * as writingV2 from '../../../../../packages/db/test/writing';
 import { loadEdge, type Edge } from '@/test/auth-edge.server';
@@ -29,6 +31,8 @@ let drive: typeof driveRepository;
 let helpers: typeof dbHelpers;
 let signed: typeof signedWrites;
 let writing: typeof writingV2;
+let devices: typeof historyDevice;
+let kept: typeof keptDevice;
 
 type Person = { userId: string; cookie: string };
 let sam: Person;
@@ -44,6 +48,8 @@ beforeAll(async () => {
     helpers = await import('../../../../../packages/db/test/helpers');
     signed = await import('../../../../../packages/db/test/signed');
     writing = await import('../../../../../packages/db/test/writing');
+    devices = await import('../../../../../packages/db/test/history-device');
+    kept = await import('../../../../../packages/db/test/kept-device');
 });
 beforeEach(async () => {
     await edge.resetDatabase();
@@ -422,5 +428,111 @@ describe('an app that signs with the keys from before the upgrade', () => {
                 node: { id: nodeId, currentVersion: { id: versionId } },
             })),
         );
+    });
+});
+
+describe('a key change', () => {
+    /* A batch as its request says it. */
+    const said = (value: unknown): unknown =>
+        value instanceof Uint8Array
+            ? b64(value)
+            : Array.isArray(value)
+              ? value.map(said)
+              : value && typeof value === 'object'
+                ? Object.fromEntries(
+                      // What is false is left out, as the apps do.
+                      Object.entries(value).flatMap(([key, each]) =>
+                          each === false ? [] : [[key, said(each)]],
+                      ),
+                  )
+                : value;
+    /* A folder of Maya's with two files, the first with an earlier version, whose key `by` changes. */
+    async function changing(by: Person) {
+        const drives = kept.driveOf(ws, maya.userId);
+        const parent = { id: top.id, key: randomBytes(32), epoch: top.keyEpoch };
+        const folder = await drives.folder(parent);
+        const [file, other] = [await drives.file(folder), await drives.file(folder)];
+        await devices.older(drives, file, maya.userId);
+        const run = await devices.change(drives, folder, by.userId);
+        const above = await run.send(folder, parent);
+        expect(above.status).toBe('ok');
+        const work = async (who: Person) => {
+            const path = `/nodes/${folder.id}/rotation/work?workspaceId=${ws}&pastKeys=1`;
+            const reply = await edge.call('GET', path, undefined, {
+                cookie: who.cookie,
+                api: '/api/drive',
+                headers: { 'hushos-client': 'web/99.0.0' },
+            });
+            expect(reply.status).toBe(200);
+            return (reply.body.nodes as { id: string; history?: { list?: number } }[]).find(
+                ({ id }) => id === file.id,
+            )!;
+        };
+        const send = ({ nodes, halves }: historyDevice.Batch) =>
+            post(by, `/nodes/${folder.id}/rotation/nodes?pastKeys=1`, {
+                workspaceId: ws,
+                nodes: said(nodes),
+                halves: halves && wire(writing.sentOf(halves)),
+            });
+        return { drives, file, other, run, above: above.now, work, send };
+    }
+
+    test('brings the halves of its records and lists, and hears which list its keys sign', async () => {
+        const { drives, file, run, above, work, send } = await changing(sam);
+        expect((await work(sam)).history!.list).toBe(2);
+        expect((await work(maya)).history).not.toHaveProperty('list');
+        const asked = await post(sam, `/nodes/${run.rootId}/rotation/items?pastKeys=1`, {
+            workspaceId: ws,
+            items: [file.id],
+        });
+        expect(asked.body.nodes).toMatchObject([{ id: file.id, history: { list: 2 } }]);
+        const batch = await devices.batchOf(
+            run,
+            file,
+            above,
+            devices.signs(drives, file, sam.userId),
+        );
+        const reply = await send(batch);
+        expect(reply).toMatchObject({
+            status: 200,
+            body: { results: [{ id: file.id, status: 'ok' }] },
+        });
+        expect(await rowOf(file.id)).toMatchObject({
+            metadataSignerId: sam.userId,
+            metadataOriginSignerId: maya.userId,
+        });
+        const [entry] = await devices.entriesOf(file.id);
+        expect(entry!.signature).toHaveLength(76);
+        // Its folder's and its own, two of them, and the list's.
+        expect(await writing.wholeSignatures()).toEqual({ held: 4, bare: 0, halves: 4 });
+        // The answer was lost, and the same bytes come again.
+        const again = await send(batch);
+        expect(again.body.results ?? again.body.data.results).toEqual([
+            { id: file.id, status: 'stale' },
+        ]);
+    });
+
+    test('signed before the upgrade is refused item by item, and says why', async () => {
+        const { file, other, run, above, send } = await changing(maya);
+        const [first, late] = [
+            await devices.batchOf(run, other, above),
+            await devices.batchOf(run, file, above),
+        ];
+        expect((await send(first)).status).toBe(200);
+        await writing.onSigningVersion3(maya.userId);
+        const reply = await send({ ...first, nodes: [...first.nodes, ...late.nodes] });
+        expect(reply).toMatchObject({
+            status: 400,
+            body: {
+                code: 'bad-signature',
+                data: {
+                    identity: 'upgraded',
+                    results: [
+                        { id: other.id, status: 'stale' },
+                        { id: file.id, status: 'bad-signature', identity: 'upgraded' },
+                    ],
+                },
+            },
+        });
     });
 });

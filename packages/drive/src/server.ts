@@ -371,8 +371,6 @@ export function signature(value: string) {
         throw new DriveError('invalid', 'Invalid envelope.');
     return bytes;
 }
-/* One in a key change, which is made in version 1 alone. */
-const signatureV1 = (value: string) => decodeEnvelope(value, SIZES.writerSignature[1]);
 /* A request's lattice halves, read once: all it writes is looked up in the same ones. */
 export function requestHalves(sent?: SignatureHalves) {
     if (!sent) return undefined;
@@ -4178,6 +4176,7 @@ export function rotationWorkView(row: RotationWorkRow) {
 /* A file's past keys, and the lists its key change closes (packages/db history.ts). */
 type HistoryWork = NonNullable<RotationWorkRow['history']>;
 const historyWorkView = (history: HistoryWork) => ({
+    ...(history.list ? { list: history.list } : {}),
     ...pastWorkView(history),
     unnamed: history.unnamed,
     ...(history.before
@@ -4338,6 +4337,7 @@ export async function rotationWork(
         after: cursor ? { depth: Number(cursor[1]), id: cursor[2]! } : null,
         linkRoles: servedLinkRoles(linkRoles),
         pastKeys,
+        askedBy: userId,
     });
     if (!work.nodes.length && !after) {
         const finished = await rotationsRepository.finishRotation({
@@ -4374,6 +4374,7 @@ export async function rotationItems(
         rootId: nodeId,
         itemIds: items,
         pastKeys,
+        askedBy: userId,
     });
     return { nodes: nodes.map(rotationWorkView) };
 }
@@ -4444,7 +4445,7 @@ const ringInput = (ring: RingWire) => ({
     })),
     closes: ring.closes.map((close) => ({
         keyId: keyName(close.keyId),
-        signature: signatureV1(close.signature),
+        signature: signature(close.signature),
     })),
     named: ring.named.map(({ versionId, key }) => ({
         versionId,
@@ -4457,7 +4458,7 @@ function rekeyInput(rekey: RekeyWire | null | undefined) {
     return rekey
         ? {
               originKeyEnvelope: keyEnvelope(rekey.originKeyEnvelope),
-              signature: signatureV1(rekey.signature),
+              signature: signature(rekey.signature),
           }
         : null;
 }
@@ -4502,7 +4503,7 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                       ? { prevKeyEnvelope: keyEnvelope(node.rotated.prevKeyEnvelope) }
                       : {}),
                   metadataSignature: node.rotated.metadataSignature
-                      ? signatureV1(node.rotated.metadataSignature)
+                      ? signature(node.rotated.metadataSignature)
                       : null,
                   metadataRekey: rekeyInput(node.rotated.metadataRekey),
                   metadataDropOrigin: node.rotated.metadataDropOrigin === true,
@@ -4512,7 +4513,7 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                       contentKeyEnvelope: v.contentKeyEnvelope
                           ? anyVersionEnvelope(v.contentKeyEnvelope)
                           : null,
-                      signature: v.signature ? signatureV1(v.signature) : null,
+                      signature: v.signature ? signature(v.signature) : null,
                       rekey: rekeyInput(v.rekey),
                       dropOrigin: v.dropOrigin === true,
                       fromReplaced: v.fromReplaced === true,
@@ -4552,26 +4553,37 @@ export async function rotateNodes(
     nodeId: string,
     nodes: RotatedNodeWire[],
     knowsPastKeys = false,
+    halves?: SignatureHalves,
 ) {
     await requireMember(userId, workspaceId);
     const pastKeys = pastKeysFor(knowsPastKeys);
     const rotation = await rotationsRepository.getRotation(workspaceId, nodeId);
     if (!rotation) throw noRotation();
-    const results = await rotationsRepository.rotateNodes({
+    const landed = await rotationsRepository.rotateNodes({
         workspaceId,
         rootId: nodeId,
         targetEpoch: rotation.targetEpoch,
         userId,
         pastKeys,
+        halves: requestHalves(halves),
         nodes: nodes.map(rotatedNodeInput),
     });
+    const newer = { identity: 'upgraded' as const };
+    const results = landed.map(({ id, status, upgraded: v3 }) => ({
+        id,
+        status,
+        ...(v3 ? newer : {}),
+    }));
     // Each node is its own transaction: the ones before a refused one stand, and say so.
     const some = (status: string) => results.some((result) => result.status === status);
     // Never answered for the one node: on this error the web and Android open the account's keys again,
     // which may have been replaced on another device, and the next try is signed by those. A 200 with it
     // on the node would leave them signing with the old ones, and every node of theirs refused. Looked
     // at first: a device told to wait would sign with the same keys when it comes back.
-    if (some('bad-signature')) throw badSignature({ results });
+    // `identity` on the nodes that were signed in version 1 by an account with version 3 keys, and beside them, where
+    // every other write has it (upgraded, above).
+    if (some('bad-signature'))
+        throw badSignature({ results, ...(landed.some((each) => each.upgraded) ? newer : {}) });
     // A manager's device is putting something back in this change: anybody's again when it is done, or
     // left it.
     if (some('repair')) throw rotatingElsewhere({ results });

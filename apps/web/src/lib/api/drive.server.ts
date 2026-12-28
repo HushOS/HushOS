@@ -8,6 +8,7 @@ import {
     LINK_TOKEN_HEADER,
     MAX_BATCH_PARTS,
     MAX_KEPT_CONFIRM,
+    MAX_SIGNATURE_BATCHES,
     MAX_UPLOAD_BATCH,
 } from '@hushos/drive/protocol';
 import * as drive from '@hushos/drive/server';
@@ -1220,6 +1221,8 @@ export const driveApi = new Elysia()
                     body: t.Object({
                         workspaceId: uuidSchema,
                         nodes: t.Array(rotatedNodeSchema, { minItems: 1, maxItems: 200 }),
+                        // One node may need them all: its name, a thousand versions and a thousand lists.
+                        halves: halvesSchema(MAX_SIGNATURE_BATCHES * 256),
                     }),
                     response: { 200: rotateNodesResponse },
                 },
@@ -1230,6 +1233,7 @@ export const driveApi = new Elysia()
                         params.id,
                         body.nodes,
                         query.pastKeys === '1',
+                        body.halves,
                     ),
             )
             .post(

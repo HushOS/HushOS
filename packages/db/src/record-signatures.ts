@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { listSignature } from '@hushos/crypto/history';
 import {
     readRecordSignature,
     rowWriter,
@@ -46,13 +47,6 @@ import {
  */
 
 export type { KeptSignature };
-/* A signature of version 1 that was found good, as a column takes it. */
-export function keptV1(signature: Buffer) {
-    if (signature.length !== SIZES.writerSignature[1])
-        throw new Error('Not a version 1 signature.');
-    return signature as KeptSignature;
-}
-
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest();
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 /* Under which a record's lattice half is kept: its Ed25519 half's digest. */
@@ -157,6 +151,10 @@ export function recordSignature(kept: Uint8Array): RecordSignature | null {
         return null;
     }
 }
+
+/* Whether a link signed it. Version 1 has no words for one, so nobody on version 2 keys can lock its record again. */
+export const signedByLink = (kept: Uint8Array | null | undefined) =>
+    !!kept && recordSignature(kept)?.writer === 'link';
 
 /* The writer's record a key change kept, as the row stood, and the key the app sent to open it. */
 export type RowOrigin = {
@@ -268,16 +266,22 @@ export async function signingIdentity(tx: Tx, userId: string) {
 /* A record about to be stored, as each version signs it, with what the app sent. */
 export type SentRecord = SignedStatement & { record: SignedRecord };
 /*
- * One that was found good: `ordinary` says it is its signer's own writing. No column takes its signature as it
- * is here: only keepSignatures makes a row's of it, which stores the half that goes with it.
+ * A signature that was found good. No column takes it as it is here: only keepSignatures makes a row's of it,
+ * which stores the half that goes with it.
  */
-export type CheckedRecord = { form: StatementForm; checked: Buffer; half: Half | null };
+export type Checked = { checked: Buffer; half: Half | null };
+/* A record's: `ordinary` says it is its signer's own writing. */
+export type CheckedRecord = Checked & { form: StatementForm };
+const inVersion1 = (signature: Uint8Array): Checked => ({
+    checked: Buffer.from(signature),
+    half: null,
+});
 /*
  * The signatures of records that are about to be written, as their columns take them, their lattice halves
  * stored in the same transaction. Called where the rows are written, once nothing can refuse the write any
  * more: a refusal that commits would leave the halves of a record there isn't.
  */
-export async function keepSignatures<const T extends readonly CheckedRecord[]>(tx: Tx, records: T) {
+export async function keepSignatures<const T extends readonly Checked[]>(tx: Tx, records: T) {
     await storeHalves(
         tx,
         records.flatMap(({ half }) => half ?? []),
@@ -292,11 +296,17 @@ const FORMS = { written: 'ordinary', saved: 'saved', resealed: 'resealed' } as c
  * Whether the keys the account has now are its upgrade's, which kept the Ed25519 key: what it signed in
  * version 1 just before is by that key. Never of keys replaced by hand, nor of an account that began on version 3.
  */
-async function justUpgraded(tx: Tx, userId: string, keyVersion: number, signingKey: Buffer) {
+async function justUpgraded(
+    tx: Tx,
+    userId: string,
+    { keyVersion, signingPublicKey }: { keyVersion: number; signingPublicKey: Buffer },
+    listKey: Buffer,
+) {
     const [before] = await tx
         .select({
             version: accountIdentityHistory.version,
             signingPublicKey: accountIdentityHistory.signingPublicKey,
+            mlDsaPublicKey: accountIdentityHistory.mlDsaPublicKey,
         })
         .from(accountIdentityHistory)
         .where(
@@ -305,57 +315,126 @@ async function justUpgraded(tx: Tx, userId: string, keyVersion: number, signingK
                 eq(accountIdentityHistory.replacedByKeyVersion, keyVersion),
             ),
         );
-    return before?.version === 2 && before.signingPublicKey.equals(signingKey);
+    return (
+        before?.version === 2 &&
+        before.signingPublicKey.equals(signingPublicKey) &&
+        before.mlDsaPublicKey?.equals(listKey) === true
+    );
+}
+
+/* An account as it signs now: `whole` with both halves' keys, or null where it signs in version 1. */
+export type SigningAccount = {
+    userId: string;
+    keyVersion: number;
+    signingPublicKey: Buffer;
+    whole: WriterKeys | null;
+    halves: RequestHalves;
+};
+/*
+ * Who `userId` signs as, for a write that brings `signatures`; null without keys to sign with. One of them in
+ * version 1 from an account on version 3 is refused here, whatever else the write has.
+ *
+ * `listKey`: the ML-DSA key the family's member list in the same request is signed with, which goes again as the
+ * very same bytes, also after an upgrade. What goes with a list signed by the pair the upgrade replaced may be in
+ * version 1 still, and nothing else may (checkRoster in packages/groups takes such a list).
+ */
+export async function signingAccount(
+    tx: Tx,
+    userId: string,
+    signatures: readonly Uint8Array[],
+    halves: RequestHalves = new RequestHalves(),
+    listKey?: Buffer,
+): Promise<SigningAccount | null> {
+    const identity = await signingIdentity(tx, userId);
+    if (!identity) return null;
+    const { signingPublicKey, mlDsaPublicKey, keyVersion } = identity;
+    const own = { userId: userId.toLowerCase(), keyVersion, signingPublicKey, halves };
+    if (identity.version === 2) return { ...own, whole: null };
+    if (signatures.some((signature) => signature.length === SIZES.writerSignature[1])) {
+        if (listKey && (await justUpgraded(tx, userId, identity, listKey)))
+            return { ...own, whole: null };
+        throw new UpgradedIdentityError();
+    }
+    if (!mlDsaPublicKey) return null;
+    const writer = { kind: 'account' as const, userId: own.userId, keyVersion };
+    return { ...own, whole: { writer, signingPublicKey, mlDsaPublicKey } };
+}
+/* The version of the list of a past key `userId` signs (historyListStatement): what its device is told the lines of. */
+export async function listVersionOf(tx: Tx, userId: string): Promise<1 | 2> {
+    const [identity] = await tx
+        .select({ version: accountIdentities.version })
+        .from(accountIdentities)
+        .where(eq(accountIdentities.userId, userId));
+    return identity?.version === 3 ? 2 : 1;
+}
+
+/* One record `by` signed as its own writing, as taken in or as locked again, in the version its keys sign. */
+export async function checkedRecord(
+    by: SigningAccount,
+    sent: SentRecord,
+): Promise<CheckedRecord | null> {
+    if (!by.whole) {
+        const form = signedForm(by.signingPublicKey, sent);
+        return form && { form, ...inVersion1(sent.signature) };
+    }
+    const whole = await wholeSignature(sent.record, sent.signature, by.whole, by.halves);
+    // Only a key change locks a record again and keeps its writer's beside it (checkedRekey).
+    if (!whole || whole.form === 'rekeyed') return null;
+    return { form: FORMS[whole.form], checked: Buffer.from(sent.signature), half: whole.half };
+}
+/* One a key change locked again over `origin`, its writer's own record; `statement` is what version 1 says of that. */
+export async function checkedRekey(
+    by: SigningAccount,
+    record: SignedRecord,
+    statement: () => Buffer,
+    signature: Buffer,
+    origin: RowOrigin,
+): Promise<Checked | null> {
+    if (!by.whole)
+        return verifySignature(by.signingPublicKey, statement(), signature)
+            ? inVersion1(signature)
+            : null;
+    const whole = await wholeSignature(record, signature, by.whole, by.halves, origin);
+    return whole?.form === 'rekeyed' ? { checked: signature, half: whole.half } : null;
+}
+/* The list that ends a file's past key, in the version its signer's keys sign. */
+export async function checkedList(
+    by: SigningAccount,
+    statement: (version: 1 | 2) => Buffer,
+    signature: Buffer,
+): Promise<Checked | null> {
+    if (!by.whole)
+        return verifySignature(by.signingPublicKey, statement(1), signature)
+            ? inVersion1(signature)
+            : null;
+    const read = listSignature(signature, by.keyVersion);
+    if (read?.version !== 2) return null;
+    const message = statement(2);
+    if (!verifySignature(by.signingPublicKey, message, read.signature)) return null;
+    const half = await by.halves.covering(message, read.signature, by.whole);
+    return half && { checked: signature, half };
 }
 
 /*
  * Whether `userId` signed every one of `records`, with the keys the account has now and in the version those
  * keys sign: null if not. Checked inside the writing transaction, before any row changes, so a write either
- * lands signed or not at all. Nothing is stored here (keepSignatures).
- *
- * `resent`: a request that goes again as the very same bytes, also after an upgrade (a family's folder, made
- * with its member list). Such a one may be in version 1 still, as its member list may name the keys from
- * before (namesPresent in packages/groups).
+ * lands signed or not at all. Nothing is stored here (keepSignatures). `listKey` as in signingAccount.
  */
 export async function checkRecords(
     tx: Tx,
     userId: string,
     records: readonly SentRecord[],
-    halves: RequestHalves = new RequestHalves(),
-    { resent = false }: { resent?: boolean } = {},
+    halves?: RequestHalves,
+    listKey?: Buffer,
 ): Promise<CheckedRecord[] | null> {
-    const identity = await signingIdentity(tx, userId);
-    if (!identity) return null;
-    const { signingPublicKey, mlDsaPublicKey, keyVersion } = identity;
+    const signatures = records.map(({ signature }) => signature);
+    const by = await signingAccount(tx, userId, signatures, halves, listKey);
+    if (!by) return null;
     const checked: CheckedRecord[] = [];
-    const inV1 = records.some(({ signature }) => signature.length === SIZES.writerSignature[1]);
-    if (
-        identity.version === 2 ||
-        (resent && inV1 && (await justUpgraded(tx, userId, keyVersion, signingPublicKey)))
-    ) {
-        for (const record of records) {
-            const form = signedForm(signingPublicKey, record);
-            if (!form) return null;
-            checked.push({ form, checked: keptV1(Buffer.from(record.signature)), half: null });
-        }
-        return checked;
-    }
-    if (!mlDsaPublicKey) return null;
-    if (inV1) throw new UpgradedIdentityError();
-    const by: WriterKeys = {
-        writer: { kind: 'account', userId: userId.toLowerCase(), keyVersion },
-        signingPublicKey,
-        mlDsaPublicKey,
-    };
-    for (const { record, signature } of records) {
-        const whole = await wholeSignature(record, signature, by, halves);
-        // Only a key change locks a record again and keeps its writer's beside it.
-        if (!whole || whole.form === 'rekeyed') return null;
-        checked.push({
-            form: FORMS[whole.form],
-            checked: Buffer.from(signature),
-            half: whole.half,
-        });
+    for (const record of records) {
+        const found = await checkedRecord(by, record);
+        if (!found) return null;
+        checked.push(found);
     }
     return checked;
 }

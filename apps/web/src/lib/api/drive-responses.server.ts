@@ -710,6 +710,8 @@ export const rotationWorkNode = t.Object({
     // A file's past keys, in a change that carries them.
     history: t.Optional(
         t.Object({
+            // The version of the lists `open` has the lines of: 2 for an asker on version 3 keys, else 1.
+            list: t.Optional(t.Literal(2)),
             ...pastWork,
             unnamed: t.Array(t.String()),
             before: t.Optional(t.Object({ ...pastWork, keyEpoch: t.Integer() })),
