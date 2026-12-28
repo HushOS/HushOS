@@ -2091,7 +2091,7 @@ extension OnFakeDrive {
         let base = try #require(file.node.currentVersion?.id)
         let typed = Draft(frame: DraftFrame(baseVersionId: base, format: TextFormat(encoding: .utf8, lineEnding: .lf, mixed: false), savedAt: DraftStore.clock()),
                           text: "typed after", selection: DraftSelection(from: 0, to: 0), sourceVersionId: base)
-        #expect(await vault.writeDraft(typed, of: file, asked: nil, store: store))
+        #expect(await vault.writeDraft(typed, of: file, asked: store.generation, store: store))
         let next = try await launched(drive)
         #expect(await next.readDraft(of: file, store: store).draft?.text == "typed after")
     }

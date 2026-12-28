@@ -45,6 +45,7 @@ extension OfflineStore {
             root.appendingPathComponent("local/marks/dm3BIs9g8rvG3OeM5lsOQA.json"),
             // An editor's draft, sealed.
             root.appendingPathComponent("local/drafts/AoryqQ4hNnH9KklxFbvPsw.json"),
+            root.appendingPathComponent("local/drafts/PsJk2dQm3nR5tV7xZ9bDfA/AoryqQ4hNnH9KklxFbvPsw.picture"),
             // A photo sealed for backup and not sent yet.
             root.appendingPathComponent("local/photos-out/upload-1/part-1"),
             root.appendingPathComponent(DiskJournal.path),
