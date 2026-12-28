@@ -140,8 +140,6 @@ export function createDraftStore(
             }
         },
         async read(place) {
-            if (held(place.userId, place.workspaceId) === null)
-                throw new Error('Whether this family ended here isn’t settled.');
             const slot = await sealer.slot(place);
             const key = rowKey(place.userId, slot);
             const end = endKey(
@@ -156,7 +154,7 @@ export function createDraftStore(
                 transaction.objectStore('ends').get(end),
             ]);
             if (!stands(place, ended?.ends ?? 0))
-                throw new Error('This family ended here since the file was opened.');
+                throw new Error('This family ended here since the file was opened, or may have.');
             if (!row || !meta) return null;
             const owner = { session: meta.session, revision: meta.revision };
             // From before drafts were tagged, so the end that came since couldn't find it.

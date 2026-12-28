@@ -82,6 +82,8 @@ test('its clients, mirrors, listings, tags, thumbnails, uploads and drafts go, a
         rosterVersion: 5,
         areas: [AREA],
     });
+    // The folder opened here, as an accepted check notes it.
+    await h.store.putState(USER, GROUP, async () => ({ folders: [AREA], envelope: null }));
     const client = areaClient(USER, GROUP, {
         workspaceId: AREA,
         name: 'Photos',
