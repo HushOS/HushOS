@@ -22,9 +22,16 @@ export const storageBreakdownQueryOptions = (queryClient: QueryClient, userId: s
         retry: false,
     });
 
-/* What Remove earlier versions frees. A server that doesn't say leaves out those of files in the Trash. */
-export const removableBytes = (breakdown: StorageBreakdown | undefined) =>
-    BigInt(breakdown?.removableBytes ?? breakdown?.supersededBytes ?? '0');
+/*
+ * What Remove earlier versions deletes. A server from before `removableBytes` deletes those of files in the
+ * Trash too, and has no size of them: `bytes` is then the least it is (`all` false), and at 0 there may
+ * still be some.
+ */
+export function removableVersions(breakdown: StorageBreakdown | undefined) {
+    const all = !breakdown || breakdown.removableBytes !== undefined;
+    const bytes = BigInt(breakdown?.removableBytes ?? breakdown?.supersededBytes ?? '0');
+    return { bytes, all, any: bytes > 0n || !all };
+}
 
 /* Every earlier version there is, those of files in the Trash too, where the server counts them. */
 export const drainEarlierVersions = (stands: () => boolean) =>

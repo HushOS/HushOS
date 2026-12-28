@@ -38,7 +38,7 @@ vi.mock('@/lib/drive/drive', () => ({
         },
     },
 }));
-const { removableBytes, removeEarlierVersions } = await import('./storage');
+const { removableVersions, removeEarlierVersions } = await import('./storage');
 
 test('every batch goes while signed in; a sign-out part way sends no other and says nothing', async () => {
     expect(await removeEarlierVersions(new QueryClient(), 'me')).toBe(250);
@@ -56,10 +56,14 @@ test('it goes on to those of files in the Trash, and by a server that doesn’t 
     Object.assign(world, { trashed: 0, says: true });
 });
 
-test('the size it asks with is all that goes; from a server that doesn’t say, what is outside the Trash, never 0', () => {
+test('the size it asks with is all that goes; a server that doesn’t say has only the least it is, and at 0 there may be some', () => {
     const figures = { trashBytes: '9', trashItems: 1, supersededBytes: '5', supersededVersions: 1 };
-    expect(removableBytes({ ...figures, removableBytes: '7' })).toBe(7n);
-    expect(removableBytes(figures)).toBe(5n);
+    const said = (removableBytes: string) => removableVersions({ ...figures, removableBytes });
+    expect(said('7')).toEqual({ bytes: 7n, all: true, any: true });
+    expect(said('0')).toEqual({ bytes: 0n, all: true, any: false });
+    expect(removableVersions(figures)).toEqual({ bytes: 5n, all: false, any: true });
+    const none = { ...figures, supersededBytes: '0', supersededVersions: 0 };
+    expect(removableVersions(none)).toEqual({ bytes: 0n, all: false, any: true });
 });
 
 test.each([
