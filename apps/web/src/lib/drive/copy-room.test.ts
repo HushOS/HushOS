@@ -1,6 +1,6 @@
 import type { UploadItem } from '@hushos/drive/transfers';
 import { SignedOutError } from '@hushos/drive/transfers';
-import { beforeEach, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 /*
  * How much of the files being encrypted again the tab holds at once. `hold` stands for one that is read and
@@ -99,4 +99,39 @@ test('one that waited through a sign-out reads nothing for whoever is signed in 
     queue.uploads = [];
     queue.hear();
     await expect(waiting).rejects.toBeInstanceOf(SignedOutError);
+});
+
+describe('a file that is another size by the time it is read', () => {
+    test('a larger one waits again until that fits, and says so', async () => {
+        await hold('first', 200 * MB);
+        const room = await roomForCopy(10 * MB, () => true);
+        expect(await room.fit(50 * MB)).toBe(false);
+        let waited: boolean | null = null;
+        void room.fit(100 * MB).then((did) => (waited = did));
+        await tick();
+        expect(waited).toBeNull();
+        say('first', { status: 'done' });
+        await vi.waitFor(() => expect(waited).toBe(true));
+        // It counts at its new size from here on.
+        let next = false;
+        const after = roomForCopy(200 * MB, () => true);
+        void after.then(() => (next = true));
+        await tick();
+        expect(next).toBe(false);
+        room.release();
+        (await after).release();
+    });
+
+    test('two that each need the other’s room don’t wait for ever', async () => {
+        const rooms = [
+            await roomForCopy(100 * MB, () => true),
+            await roomForCopy(100 * MB, () => true),
+        ];
+        const went: number[] = [];
+        rooms.forEach((room, at) => void room.fit(COPY_ROOM_BYTES).then(() => went.push(at)));
+        await vi.waitFor(() => expect(went).toHaveLength(1));
+        rooms[went[0]!]!.release();
+        await vi.waitFor(() => expect(went).toHaveLength(2));
+        rooms[went[1]!]!.release();
+    });
 });

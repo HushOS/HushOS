@@ -26,6 +26,8 @@ const world = vi.hoisted(() => ({
     /* How many files were read, each this large; and what is in the queue. */
     reads: 0,
     size: null as number | null,
+    /* The file as it is once its turn comes. */
+    now: null as unknown,
     uploads: [] as { id: string; status: string; needsFile: boolean }[],
     hear: () => {},
 }));
@@ -67,7 +69,7 @@ vi.mock('@/lib/drive/drive', () => ({
             return world.checks;
         },
     }),
-    fileNow: async (node: DriveNode) => node,
+    fileNow: async (node: DriveNode) => world.now ?? node,
     folderQueryOptions: () => ({}),
     invalidateFolders: async () => {},
     nextName: (name: string) => name,
@@ -267,6 +269,33 @@ test('a file is read only once the ones before it have made room', async () => {
     await saving;
     expect(world.reads).toBe(2);
     Object.assign(world, { size: null, uploads: [] });
+});
+
+/* A photo saved again while it waited, or one whose size isn't known: listed small, it would go beside others. */
+test.each([
+    ['larger by then', 200 * 1024 * 1024],
+    ['of a size nobody knows', undefined],
+])('one that is %s is read only once that much fits', async (_, plaintextSize) => {
+    const waits = { id: 'first', status: 'queued', needsFile: false };
+    Object.assign(world, { reads: 0, size: 100 * 1024 * 1024, uploads: [] });
+    enqueue.mockImplementation(() => {
+        world.uploads = [waits];
+        return ['first'];
+    });
+    const first = { ...file, currentVersion: { plaintextSize: world.size } };
+    await saveCopy(queryClient, [first as unknown as DriveNode], destination, 'drive');
+    expect(world.reads).toBe(1);
+    world.now = { ...file, currentVersion: { plaintextSize } };
+    world.size = plaintextSize ?? 12;
+    const saving = saveCopy(queryClient, [file], destination, 'drive');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(world.reads).toBe(1);
+    world.uploads = [{ ...waits, status: 'done' }];
+    world.hear();
+    await saving;
+    expect(world.reads).toBe(2);
+    Object.assign(world, { size: null, uploads: [], now: null });
+    world.hear();
 });
 
 describe('what a copy keeps of its source', () => {

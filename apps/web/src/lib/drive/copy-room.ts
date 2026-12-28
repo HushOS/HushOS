@@ -23,6 +23,11 @@ const look = () => {
 transfers.subscribe(look);
 
 export type CopyRoom = {
+    /*
+     * Makes it room for `size` instead, where the file turns out larger than it was listed, or smaller. Waits
+     * as at first where that isn't there, and says whether it did: what was known of the file is old by then.
+     */
+    fit: (size: number) => Promise<boolean>;
     /* The bytes are this upload's from now on, and the room comes back once it is through. */
     heldBy: (upload: string, bytes: number) => void;
     /* Nothing is held after all. */
@@ -35,7 +40,27 @@ export type CopyRoom = {
  * such are left, that is said rather than waited for.
  */
 export async function roomForCopy(size: number, current: () => boolean): Promise<CopyRoom> {
-    for (;;) {
+    const hold: Hold = { size, upload: null };
+    await take(hold, current);
+    return {
+        async fit(size) {
+            if (size === hold.size) return false;
+            // Given back while it waits: two that each wait for the other's would wait for ever.
+            holds.delete(hold);
+            hold.size = size;
+            look();
+            return take(hold, current);
+        },
+        heldBy: (upload, bytes) => void Object.assign(hold, { upload, size: bytes }),
+        release() {
+            holds.delete(hold);
+            look();
+        },
+    };
+}
+/* Counts `hold` in once it fits. Says whether that took a wait. */
+async function take(hold: Hold, current: () => boolean) {
+    for (let waited = false; ; waited = true) {
         if (!current()) throw new SignedOutError();
         const uploads = new Map(transfers.getState().uploads.map((item) => [item.id, item]));
         let held = 0;
@@ -54,7 +79,10 @@ export async function roomForCopy(size: number, current: () => boolean): Promise
             held += hold.size;
             moving ||= item?.status !== 'failed';
         }
-        if (!held || held + size <= COPY_ROOM_BYTES) break;
+        if (!held || held + hold.size <= COPY_ROOM_BYTES) {
+            holds.add(hold);
+            return waited;
+        }
         if (!moving) throw new Error(COPIES_FAILED);
         await new Promise<void>((resolve) => {
             const again = () => {
@@ -64,13 +92,4 @@ export async function roomForCopy(size: number, current: () => boolean): Promise
             waiting.add(again);
         });
     }
-    const hold: Hold = { size, upload: null };
-    holds.add(hold);
-    return {
-        heldBy: (upload, bytes) => void Object.assign(hold, { upload, size: bytes }),
-        release() {
-            holds.delete(hold);
-            look();
-        },
-    };
 }

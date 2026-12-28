@@ -100,6 +100,8 @@ async function memoryFileOf(
     };
 }
 
+/* What a file will take of the room for copies; one whose size isn't known, as much as is ever read. */
+const roomOf = (node: DriveNode) => contentSize(node) ?? SAVE_COPY_MAX_BYTES;
 export type FileCopy = Pick<EnqueueInput, 'parent' | 'signAs' | 'move'> & {
     node: DriveNode;
     name: string;
@@ -108,19 +110,26 @@ export type FileCopy = Pick<EnqueueInput, 'parent' | 'signAs' | 'move'> & {
  * One file, read whole, encrypted again under the destination's keys and queued: what every copy and move
  * out of a space goes through. It is read once there is room for it beside those still going up
  * (copy-room.ts), which may take minutes, so `resolve` says only then what is copied and whether it still
- * may be. Its record's attributes come along, every key this client doesn't know included.
+ * may be; and again after another wait, where the file is larger by then than it was listed. Its record's
+ * attributes come along, every key this client doesn't know included.
  */
 export async function queueFileCopy(
     start: CopyStart,
     listed: DriveNode,
     resolve: () => Promise<FileCopy>,
 ) {
-    const room = await roomForCopy(contentSize(listed) ?? 0, () => stillCurrent(start));
+    const room = await roomForCopy(roomOf(listed), () => stillCurrent(start));
+    async function resolved() {
+        const copy = await resolve();
+        if (roomOf(copy.node) > SAVE_COPY_MAX_BYTES)
+            throw new Error(`“${copy.node.name}” is too large to copy here. Download it instead.`);
+        return copy;
+    }
     try {
-        const { node, name, ...into } = await resolve();
+        let copy = await resolved();
+        while (await room.fit(roomOf(copy.node))) copy = await resolved();
+        const { node, name, ...into } = copy;
         const size = contentSize(node);
-        if (size !== null && size > SAVE_COPY_MAX_BYTES)
-            throw new Error(`“${node.name}” is too large to copy here. Download it instead.`);
         const reader = openReader(node, true);
         try {
             const { bytes, truncated } = await readAll(reader, SAVE_COPY_MAX_BYTES);
