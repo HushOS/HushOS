@@ -150,6 +150,9 @@ export async function replicateObjects(
         // Copies begun anew though the replica had a part of them, and why.
         restarted: 0,
         restarts: [] as { object: string; why: string }[],
+        // Deleted objects whose primary was cut off or replaced: nothing to keep a copy of.
+        wrongSize: 0,
+        wrongSizes: [] as { object: string; bytes: number; expected: number }[],
     };
     if (!replica) return counts;
     const locked = await withReplicaLock(which, async (lost) => {
@@ -201,9 +204,23 @@ export async function replicateObjects(
                         counts.stopped = true;
                         return;
                     }
-                    if (copy.status === 'lost') {
+                    if (copy.status === 'lost' || copy.status === 'wrong-size') {
+                        const lost = copy.status === 'lost';
                         if (!(await driveRepository.stopWaitingForCopy(row.objectId)))
-                            throw new Error('The primary holds no such object.');
+                            throw new Error(
+                                lost
+                                    ? 'The primary holds no such object.'
+                                    : `The primary holds ${copy.size} bytes of ${size}.`,
+                            );
+                        if (!lost) {
+                            counts.wrongSize++;
+                            if (counts.wrongSizes.length < 5)
+                                counts.wrongSizes.push({
+                                    object: row.objectId,
+                                    bytes: copy.size,
+                                    expected: Number(size),
+                                });
+                        }
                         counts.dropped++;
                         continue;
                     }
@@ -432,13 +449,15 @@ async function bringBack(
     const wanted = () => driveRepository.primaryIsWanted(row.objectId);
     const locked = await withReplicaLock('primary', async (lost) => {
         const signal = options.signal ? AbortSignal.any([options.signal, lost]) : lost;
-        const { status } = await copyObject(replica, primary, row.objectKey, {
+        const { status, size } = await copyObject(replica, primary, row.objectKey, {
             size: row.ciphertextSize,
             signal,
             partSize: options.partSize,
             wanted,
         });
         if (status === 'lost') throw new Error('The replica holds no such object.');
+        if (status === 'wrong-size')
+            throw new Error(`The replica holds ${size} bytes of ${row.ciphertextSize}.`);
         if (status !== 'copied') return status;
         await driveRepository.recordObjectAudit(row.objectId, 'recovered');
         // Deleted meanwhile, and its deletion had been here already.

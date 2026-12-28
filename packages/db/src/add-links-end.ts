@@ -1,7 +1,7 @@
 import { and, eq, gt, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import { db } from './client';
 import type { Tx } from './drive';
-import { copyWhenRetired, retiredAgain } from './retire-objects';
+import { copyWhenRetired } from './retire-objects';
 import {
     driveAddLinks,
     driveObjectDeletions,
@@ -90,7 +90,7 @@ export async function dropSentFiles(tx: Tx, which: SQL) {
             select id, workspace_id, object_key, status = 'ready', replicated_at is not null,
                 ${copyWhenRetired(sql`status`, sql`copy_begun`)}, ciphertext_size
             from objects
-            on conflict ${retiredAgain}
+            on conflict do nothing
         ),
         counted as (
             update ${workspaceStorage} set

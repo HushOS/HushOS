@@ -58,9 +58,15 @@ export async function getOverview() {
     const [outbox] = await db
         .select({ pending: count() })
         .from(driveObjectDeletions)
-        // Not those that only wait out the replica's undo window.
+        // Not those that only wait out the replica's undo window; once it is over they count again.
         .where(
-            and(isNull(driveObjectDeletions.doneAt), isNull(driveObjectDeletions.primaryDeletedAt)),
+            and(
+                isNull(driveObjectDeletions.doneAt),
+                or(
+                    isNull(driveObjectDeletions.primaryDeletedAt),
+                    sql`${driveObjectDeletions.deleteReplicaAfter} <= now()`,
+                ),
+            ),
         );
     const [reports] = await db
         .select({

@@ -649,7 +649,7 @@ export const driveObjectDeletions = pgTable(
         index('drive_object_deletions_unasked_idx')
             .on(table.objectId)
             .where(
-                sql`done_at is not null and delete_replica_after is null and (replicated or copy_begun or (copy_begun is null and not published))`,
+                sql`done_at is not null and delete_replica_after is null and (replicated or copy_begun is distinct from false)`,
             ),
     ],
 );

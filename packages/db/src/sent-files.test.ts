@@ -225,6 +225,28 @@ describe('who may go on with an upload', () => {
         expect(await statuses()).toEqual(['completing', 'waiting']);
     });
 
+    test('one cancelled is not begun again under its ids: its bytes are deleted by them', async () => {
+        const input = await begun(await link());
+        expect(await sent.cancelSentFile(input.visit, input.id)).toMatchObject({ status: 'ok' });
+        expect(await sent.beginSentFile(input)).toEqual({ status: 'conflict' });
+        expect(await storage()).toEqual({ used: 0n, reserved: 0n });
+        expect(await db.select().from(driveObjects)).toHaveLength(0);
+    });
+
+    test('one let go of after its time is not begun again as it was, only under new ids', async () => {
+        const on = await link();
+        const input = await begun(on, { expiresAt: new Date(Date.now() - 1000) });
+        for (const row of await sent.listUnfinishedSentFiles())
+            expect(await sent.releaseSentFile(row)).toBe(true);
+        // Its answer was lost, and the page asks once more: before the store was told, and after.
+        const again = { ...input, expiresAt: new Date(Date.now() + 86_400_000) };
+        expect(await sent.beginSentFile(again)).toEqual({ status: 'conflict' });
+        await drive.markPrimaryDeleted(input.object.id, null);
+        expect(await sent.beginSentFile(again)).toEqual({ status: 'conflict' });
+        expect(await storage()).toEqual(NOTHING);
+        expect(await tries(on, { visitId: input.visit.visitId })).toBe('ok');
+    });
+
     test('an upload past its time can’t be ended', async () => {
         const input = await begun(await link(), { expiresAt: new Date(Date.now() - 1000) });
         expect(await sent.startReceiving(input.visit, input.id)).toEqual({ status: 'expired' });

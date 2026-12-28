@@ -43,9 +43,9 @@ type Held = { md5: string; tag: string };
 export type CopyOutcome = {
     /*
      * `stopped`: the signal came first. What was sent stays there for the next run. `lost`: the source
-     * holds no such object.
+     * holds no such object. `wrong-size`: it holds one of another size than was asked for, `size`.
      */
-    status: 'copied' | 'stopped' | 'unwanted' | 'lost';
+    status: 'copied' | 'stopped' | 'unwanted' | 'lost' | 'wrong-size';
     size: number;
     /* How many parts it goes over in. In more than one, an upload may be left unfinished. */
     parts: number;
@@ -216,8 +216,10 @@ export async function copyObject(
     const { size } = from;
     outcome.size = size;
     // A cut-off or replaced object must not become the copy that is kept.
-    if (options.size != null && BigInt(size) !== options.size)
-        throw new Error(`The source holds ${size} bytes of ${options.size}.`);
+    if (options.size != null && BigInt(size) !== options.size) {
+        await endUploads(target, key, signal);
+        return { status: 'wrong-size', ...outcome };
+    }
     const name = bare(from.etag);
     const plan = planParts(size, name, options.partSize);
     outcome.parts = plan.length;

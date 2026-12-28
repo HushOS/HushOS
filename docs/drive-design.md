@@ -2104,11 +2104,12 @@ No expiration rule ever deletes a completed object. Only the application does, t
 `drive.orphan-sweep` runs nightly over a bounded number of pages of the bucket listing.
 
 - It continues from a cursor it keeps in `drive_sweeps`, starting over once the listing is exhausted.
-- It deletes objects that neither `drive_objects` nor `drive_object_deletions` names and that are older than 7 days.
+- It deletes objects that neither `drive_objects` nor an open row of `drive_object_deletions` names and that are older than 7 days.
 
 Why both tables and the age bound:
 
 - Both tables, because account deletion removes the object rows on purpose while the outbox may still be waiting for a replica that is down. A sweep that checked only the first would delete the only copy after a week.
+- Not a row that is done: nothing is left to delete of its object. An upload that the store was still putting together when its account was deleted can arrive after that, and only the sweep finds it.
 - The age bound protects an upload whose completion is in flight.
 - It also protects a database restored from a backup: after a restore, the sweep is paused for the length of the backup window. So objects the restored database no longer knows about are not destroyed before someone decides whether they matter.
 
@@ -2162,7 +2163,7 @@ The two are different things: file versions are rows in `file_versions`, and the
     - With a replica configured, every deletion also deletes there, but for an upload that never became a file. Deleting what isn't there does no harm.
     - Without one the row is closed, as before. Should a replica be configured again, the rows whose object it had or may have are opened again (`reopenDeletions`), with what is left of their 30 days.
     - Rows that wait, for a copy or for the end of their 30 days, hold up no other: each step reads only the rows it can act on.
-    - When the primary holds nothing to copy of a deleted object, its deletion waits for no copy.
+    - When the primary holds nothing to copy of a deleted object, or an object of another size than was stored, its deletion waits for no copy. The job's event says so, for the second with both sizes. For a file that is still there, both stay a failure.
 - A version from before these columns neither reads nor writes them. This holds beside it during a deploy, and after going back to it:
     - A row it writes says nothing of a copy (null), which counts as "one may be there".
     - It closes the row of an object that was lost at the primary without asking the replica. This version opens the rows closed that way again.
@@ -2267,7 +2268,8 @@ Its defects are each answered above, and they are the tests to write first:
 - A node without a `change_seq` is invisible: not listed, not in the feed, deletable without a tombstone.
 - No plaintext is ever encrypted under a key and nonce that already produced a ciphertext for different bytes; a resumed upload proves the source unchanged or starts over.
 - Over-quota blocks upload begin and copy, and nothing else; a move within one pool that adds no bytes is not blocked.
-- Every object key in the store corresponds to a `drive_objects` row, or to a `drive_object_deletions` row, and nothing deletes a key that either table names.
+- Every object key in the store corresponds to a `drive_objects` row, or to an open `drive_object_deletions` row, and the orphan sweep deletes no key that either names.
+- An object id is used once, for good. An upload that begins under one that `drive_object_deletions` names, done or not, is refused as one under a taken id (`insertObject`): what is deleted at the stores by that id would be the new file's bytes.
 - That is the whole rule for who may delete what:
     - a published object's primary copy goes only after the replica holds it, or at once when no replica is configured;
     - its replica copy goes 30 days after that;

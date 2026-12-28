@@ -476,6 +476,14 @@ describe('the sweeps', () => {
         await drive.markPrimaryDeleted(one.objectId, new Date(Date.now() + 1000));
         expect((await outboxHas(one.objectId))?.doneAt).toBeNull();
         expect((await getOverview()).outbox.pending).toBe(0);
+        // Its window over and the replica still not told, it is late.
+        await db
+            .update(driveObjectDeletions)
+            .set({ deleteReplicaAfter: sql`now() - interval '1 minute'` })
+            .where(eq(driveObjectDeletions.objectId, one.objectId));
+        expect((await getOverview()).outbox.pending).toBe(1);
+        await drive.markObjectDeletionDone(one.objectId);
+        expect((await getOverview()).outbox.pending).toBe(0);
     });
 
     test('the usage audit reports drift and nothing when the books balance', async () => {

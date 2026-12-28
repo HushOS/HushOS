@@ -17,7 +17,7 @@ import { closeDatabase, resetDatabase } from '../../db/test/helpers';
 import { file, member, root, type Account } from '../test/fixtures';
 import { makeBucket } from '../test/garage';
 import { PART_SIZE, nameOfParts, planParts, within } from './copy-object';
-import { auditObjects, deleteObjects, replicateObjects, sweepCopies } from './jobs';
+import { auditObjects, deleteObjects, replicateObjects, sweepCopies, sweepOrphans } from './jobs';
 import type { ObjectStore } from './storage';
 
 /*
@@ -783,6 +783,65 @@ describe('nothing of a deleted file stays', () => {
         expect(await deleteObjects(both())).toMatchObject({ primaries: 1, waiting: 0 });
     });
 
+    test('nor of one whose primary is not what was stored, which is said', async () => {
+        const object = await stored(4);
+        await store(primary.store, object.key, object.bytes.subarray(0, 3 * PART));
+        // While a file has it, it is a fault, and stays one.
+        const live = await copy('large');
+        expect(live).toMatchObject({ copied: 0, dropped: 0, failed: 1, wrongSize: 0 });
+        expect(live.failures[0]!.error).toContain(`${3 * PART} bytes of ${object.bytes.length}`);
+
+        await purge(object);
+        // Not on a store's word that it can't say.
+        const silent = watched(primary.store, {
+            before(command) {
+                if (command instanceof HeadObjectCommand) throw answer(500);
+            },
+        });
+        expect(await copy('large', { from: silent })).toMatchObject({ failed: 1, dropped: 0 });
+        expect(await deleteObjects(both())).toMatchObject({ primaries: 0, waiting: 1 });
+
+        expect(await copy('large')).toMatchObject({
+            copied: 0,
+            failed: 0,
+            dropped: 1,
+            wrongSizes: [
+                {
+                    object: object.objectId,
+                    bytes: 3 * PART,
+                    expected: object.bytes.length,
+                },
+            ],
+        });
+        expect(await deleteObjects(both())).toMatchObject({ primaries: 1, waiting: 0 });
+        expect(await primary.store.head(object.key)).toBeNull();
+        await expectNoCopy(object);
+    });
+
+    test('nor what a version from before copied and did not say, deleted while there was no replica', async () => {
+        const object = await stored(4);
+        await store(replica.store, object.key, object.bytes);
+        await purge(object);
+        await rows('update drive_object_deletions set copy_begun = null');
+        expect(await deleteObjects({ ...both(), replica: null })).toMatchObject({ primaries: 1 });
+        expect(await deleteObjects(both())).toMatchObject({ reopened: 1 });
+        await later();
+        expect(await deleteObjects(both())).toMatchObject({ replicas: 1 });
+        await expectNoCopy(object);
+    });
+
+    test('nor what comes to the primary after its deletion was over', async () => {
+        const [over, open] = [await stored(1), await stored(1)];
+        for (const object of [over, open]) await purge(object);
+        await rows(CLOSE, over.objectId);
+        await store(primary.store, over.key, over.bytes);
+        // The other waits for its copy: what the primary has is the only one.
+        const now = new Date(Date.now() + 8 * 24 * 3600 * 1000);
+        await sweepOrphans({ primary: primary.store, replica: null }, { now });
+        expect(await primary.store.head(over.key)).toBeNull();
+        expect(await primary.store.head(open.key)).not.toBeNull();
+    });
+
     test('nor what a version from before wrote or closed', async () => {
         const [closed, written] = [await stored(4), await stored(4)];
         for (const { key, bytes } of [closed, written]) await store(replica.store, key, bytes);
@@ -799,42 +858,6 @@ describe('nothing of a deleted file stays', () => {
         await later();
         expect(await deleteObjects(both())).toMatchObject({ replicas: 2, reopened: 0 });
         for (const object of [closed, written]) await expectNoCopy(object);
-    });
-});
-
-describe('an id used again', () => {
-    test('keeps the file that has it now, and deletes that with it', async () => {
-        const object = await stored(4);
-        await copy('large');
-        // Of an upload before, that was given up: one row closed by an older version, one still open.
-        const before = (done: string) =>
-            rows(
-                `insert into drive_object_deletions
-                    (object_id, workspace_id, object_key, published, primary_deleted_at, done_at)
-                 values ($1, $2, $3, false, ${done}, ${done})
-                 on conflict (object_id) do update
-                 set primary_deleted_at = ${done}, done_at = ${done}, delete_replica_after = null`,
-                object.objectId,
-                owner.workspaceId,
-                object.key,
-            );
-        for (const done of [`now() - interval '1 year'`, 'null']) {
-            await before(done);
-            for (let run = 0; run < 2; run++)
-                expect(await deleteObjects(both())).toMatchObject({ primaries: 0, replicas: 0 });
-        }
-        expect(await primary.store.head(object.key)).not.toBeNull();
-        expect(await replica.store.head(object.key)).not.toBeNull();
-
-        await rows(
-            'update drive_object_deletions set delete_replica_after = now(), done_at = now()',
-        );
-        await purge(object);
-        expect(await deleteObjects(both())).toMatchObject({ primaries: 1 });
-        await later();
-        expect(await deleteObjects(both())).toMatchObject({ replicas: 1 });
-        expect(await primary.store.head(object.key)).toBeNull();
-        await expectNoCopy(object);
     });
 });
 

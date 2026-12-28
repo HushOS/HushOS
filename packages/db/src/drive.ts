@@ -20,7 +20,7 @@ import {
 } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { dropSentFiles, endAddLinks, holdsAddLinks } from './add-links-end';
-import { copyWhenRetired, retiredAgain } from './retire-objects';
+import { copyWhenRetired } from './retire-objects';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
 import {
@@ -51,6 +51,7 @@ import {
     withReplaced,
 } from './kept';
 export { MAX_KEPT_BY_OTHERS } from './kept';
+import { insertObject } from './object-ids';
 import { heldObjectCondition } from './reports';
 import { settlingPool, storageFigures, type StorageFigures } from './pool';
 import { openShareCursor, sealShareCursor } from './share-cursor';
@@ -2438,7 +2439,7 @@ async function retireObjectIfUnreferenced(tx: Tx, objectId: string) {
             select id, workspace_id, object_key, status = 'ready', replicated_at is not null,
                 ${copyWhenRetired(sql`status`, sql`copy_begun`)}, ciphertext_size
             from gone
-            on conflict ${retiredAgain}
+            on conflict do nothing
         )
         select id from gone
     `);
@@ -2857,23 +2858,20 @@ async function beginUploadOnce(input: UploadBegin) {
             if (!node) return { status: 'conflict' as const };
         }
         // Client-generated ids: one already taken, in this workspace or any other, is the
-        // same refusal as a taken node id, and undoes the reservation above.
-        const [object] = await tx
-            .insert(driveObjects)
-            .values({
-                id: input.object.id,
-                workspaceId: input.workspaceId,
-                objectKey: input.object.objectKey,
-                contentSuite: input.object.contentSuite,
-                chunkSize: input.object.chunkSize,
-                chunkCount: input.object.chunkCount,
-                contentNonce: input.object.contentNonce,
-                plaintextSize: null,
-                ciphertextSize: input.object.ciphertextSize,
-                status: 'pending',
-            })
-            .onConflictDoNothing()
-            .returning({ id: driveObjects.id });
+        // same refusal as a taken node id, and undoes the reservation above. So is an object's that
+        // was let go of (insertObject).
+        const object = await insertObject(tx, {
+            id: input.object.id,
+            workspaceId: input.workspaceId,
+            objectKey: input.object.objectKey,
+            contentSuite: input.object.contentSuite,
+            chunkSize: input.object.chunkSize,
+            chunkCount: input.object.chunkCount,
+            contentNonce: input.object.contentNonce,
+            plaintextSize: null,
+            ciphertextSize: input.object.ciphertextSize,
+            status: 'pending',
+        });
         if (!object) return { status: 'conflict' as const };
         const [version] = await tx
             .insert(fileVersions)
@@ -5831,10 +5829,6 @@ export async function getStorageBreakdown(workspaceId: string) {
     };
 }
 
-/* Never of an object that a file has: its id was used again since, and the key with it. */
-const isGone = sql`not exists (
-    select 1 from ${driveObjects} where ${driveObjects.id} = ${driveObjectDeletions.objectId})`;
-
 /* A deleted object whose only copy is the primary's: it stays until the replica has one. */
 const waitsForCopy = and(
     eq(driveObjectDeletions.published, true),
@@ -5856,7 +5850,6 @@ export async function listPendingObjectDeletions(limit = 200, replica = false) {
         .where(
             and(
                 primaryStillThere,
-                isGone,
                 replica ? sql`not ${waitsForCopy}` : undefined,
                 // An open or held report names the object: it stays until the report lets go.
                 heldObjectCondition(driveObjectDeletions.objectId),
@@ -5890,7 +5883,7 @@ export async function reopenDeletions(undoDays: number, limit = 1000) {
         where object_id in (
             select object_id from drive_object_deletions
             where done_at is not null and delete_replica_after is null
-              and (replicated or copy_begun or (copy_begun is null and not published))
+              and (replicated or copy_begun is distinct from false)
             limit ${limit}
             for update skip locked)
         returning object_id
@@ -5933,7 +5926,6 @@ export async function listReplicaDeletionsDue(limit = 200) {
                 isNull(driveObjectDeletions.doneAt),
                 sql`${driveObjectDeletions.primaryDeletedAt} is not null`,
                 sql`${driveObjectDeletions.deleteReplicaAfter} <= now()`,
-                isGone,
             ),
         )
         .orderBy(asc(driveObjectDeletions.deleteReplicaAfter))
@@ -6038,7 +6030,8 @@ export async function beginCopy(objectId: string) {
 }
 
 /*
- * The primary holds nothing to copy of an object that was deleted, so its deletion waits for no copy.
+ * The primary holds nothing to copy of an object that was deleted, or not what it should, so its
+ * deletion waits for no copy.
  * False for one that wasn't: the audit says that its file is unavailable.
  */
 export async function stopWaitingForCopy(objectId: string) {
@@ -6237,7 +6230,9 @@ export async function knownObjectKeys(keys: string[]) {
     const deletions = await db
         .select({ key: driveObjectDeletions.objectKey })
         .from(driveObjectDeletions)
-        .where(inArray(driveObjectDeletions.objectKey, keys));
+        .where(
+            and(inArray(driveObjectDeletions.objectKey, keys), isNull(driveObjectDeletions.doneAt)),
+        );
     return new Set([...objects, ...deletions].map((row) => row.key));
 }
 

@@ -208,7 +208,7 @@
                     }
                 ],
                 "isUnique": false,
-                "where": "done_at is not null and delete_replica_after is null and (replicated or copy_begun or (copy_begun is null and not published))",
+                "where": "done_at is not null and delete_replica_after is null and (replicated or copy_begun is distinct from false)",
                 "with": "",
                 "method": "btree",
                 "entityType": "indexes"
