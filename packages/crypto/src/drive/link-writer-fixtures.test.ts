@@ -5,12 +5,14 @@ import {
     linkKeysDigest,
     linkTrust,
     linkWritingKeys,
+    openFamilyLinkRecord,
     openLinkWriterRecord,
     openWriterName,
     verifyLinkTicket,
     vouchedByMaker,
 } from './link-writer';
-import type { LinkWriterFixture } from './link-writer-testkit';
+import { vouching, type LinkWriterFixture } from './link-writer-testkit';
+import { linkKeyFrom } from './links';
 import { wholeIntegrity } from './signed-records';
 
 const read = (path: string) =>
@@ -28,7 +30,10 @@ describe.each([
     };
 
     it('has the keys its link key makes here, by the same digest', async () => {
-        const made = await linkWritingKeys(decode(link.linkKey), at);
+        const { secret, token, fromPassword } = link.record;
+        const linkKey = await linkKeyFrom(decode(secret), decode(fromPassword));
+        expect(encode(linkKey)).toBe(link.linkKey);
+        const made = await linkWritingKeys(linkKey, decode(token), at);
         expect(encode(made.signingPublicKey)).toBe(link.signingPublicKey);
         expect(encode(made.mlDsaPublicKey)).toBe(link.mlDsaPublicKey);
         expect(await linkKeysDigest(made, at)).toBe(link.keysDigest);
@@ -93,17 +98,24 @@ describe.each([
         expect(await verifyLinkTicket(keys, at, decode(link.challenge), ticket)).toBe(true);
     });
 
-    it('gives its maker their record, and a reader the name', async () => {
-        const record = await openLinkWriterRecord(
-            decode(link.makerRecord),
-            decode(link.settingsKey),
-            at,
-        );
-        expect({
-            secret: encode(record.secret),
-            token: encode(record.token),
-            fromPassword: encode(record.fromPassword),
-        }).toEqual(link.record);
+    it('gives its maker their record, a member the family’s, and a reader the name', async () => {
+        const { family } = link;
+        const said = await vouching(family.signed);
+        expect(said.record).toMatchObject({ digest: family.signedDigest });
+        for (const record of [
+            await openLinkWriterRecord(decode(link.makerRecord), decode(link.settingsKey), at),
+            await openFamilyLinkRecord(
+                decode(family.record),
+                decode(family.areaKey),
+                { ...at, groupId: family.groupId, areaKeyVersion: family.areaKeyVersion },
+                said,
+            ),
+        ])
+            expect({
+                secret: encode(record.secret),
+                token: encode(record.token),
+                fromPassword: encode(record.fromPassword),
+            }).toEqual(link.record);
         const saved = { ...at, ...link.version };
         const name = (envelope: string) =>
             openWriterName(decode(envelope), decode(link.contentKey), saved);

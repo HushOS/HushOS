@@ -105,7 +105,7 @@ pub(crate) const ADD_FILES_DROP_KEY: usize = hybrid_seal(&ML_KEM_1024, KEY_BYTES
 #[cfg(test)]
 pub(crate) const LINK_WRITER_WORD: usize = IDENTITY_3_SIGNATURE;
 pub(crate) const LINK_WRITER_TICKET: usize = hybrid_signature(&ML_DSA_87);
-pub(crate) const LINK_WRITER_MAKER_RECORD: usize = sealed(3 * KEY_BYTES);
+pub(crate) const LINK_WRITER_RECORD: usize = sealed(3 * KEY_BYTES);
 pub(crate) const LINK_WRITER_NAME: usize = sealed(SHORT_TEXT_BODY);
 
 /// A node's or a link's key under another key, and an origin's opening key.
@@ -210,7 +210,7 @@ mod tests {
                 "linkWriter": {
                     "word": LINK_WRITER_WORD,
                     "ticket": LINK_WRITER_TICKET,
-                    "makerRecord": LINK_WRITER_MAKER_RECORD,
+                    "record": LINK_WRITER_RECORD,
                     "name": LINK_WRITER_NAME,
                 },
                 "keyEnvelope": KEY_ENVELOPE,

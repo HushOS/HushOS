@@ -1,5 +1,5 @@
 import sodium from 'libsodium-wrappers';
-import type { RecordVerdict } from '../groups/family-shares';
+import type { RecordVerdict, VerifiedFamilyShares } from '../groups/family-shares';
 import { decryptKey, encryptKey } from '../primitives/aead';
 import { encodeStatement, integer, uuid } from '../primitives/canonical';
 import { CryptoError, UnopenedError } from '../primitives/errors';
@@ -17,6 +17,7 @@ import {
 } from '../primitives/signatures';
 import { signHybridV3, verifyHybridV3 } from '../primitives/signatures-v3';
 import { SIZES } from '../primitives/sizes';
+import { LINK_TOKEN_BYTES, linkKeyFrom } from './links';
 import {
     cleanSenderName,
     packShortText,
@@ -36,11 +37,13 @@ import {
  * The keys of a link that lets people edit (docs/editable-links-design.md 18). Whoever has the whole
  * address, and the password if there is one, signs what they change with keys of the link's own.
  *
- * - The writing keys follow from the link key every link has (links.ts), for one generation: a new
- *   password, or a link that starts to edit, starts another.
+ * - The writing keys follow from the whole address and the password, for one generation: a new password, a
+ *   new address, or a link that starts to edit, starts another.
  * - The server holds the public keys and is never the one to say whose they are. In My files the maker
  *   signs a word for them, new at each key change; in a family folder the link's record names them.
- * - What opens the link again is in the maker's record, under a key from their settings key.
+ * - What opens the link again is in a record of its own: in My files the maker's, under a key from their
+ *   settings key; in a family folder the family's, under a key from the folder's, so that any member's
+ *   device can show the address and seal the link for new keys, whoever made it.
  * - A ticket shows the server that a visitor has the writing keys, before they send anything.
  * - The name a visitor types travels with the version they saved, sealed for whoever can open it.
  *
@@ -57,7 +60,7 @@ const RECORD_UNREADABLE = 'This link’s keys could not be opened.';
 const NAME_UNREADABLE = 'This name could not be opened. It may be damaged.';
 
 type Bytes = Uint8Array<ArrayBuffer>;
-/* One generation of a link: it goes up with every new password. */
+/* One generation of a link: it goes up with every new password and address. */
 export type LinkGeneration = { workspaceId: string; linkId: string; generation: number };
 
 const id = (value: string, what: string) => uuid(value.toLowerCase(), what);
@@ -75,10 +78,10 @@ function exactly(value: Uint8Array, length: number, what: string) {
     if (value.length !== length) throw new CryptoError(`Invalid ${what}.`);
 }
 
-/* HKDF-SHA-256 of 32 bytes, with an info that names the use, the link and its generation. */
-async function derive(from: Uint8Array, name: string, at: LinkGeneration) {
+/* HKDF-SHA-256 of 32 bytes, with an info that names the use, the link and its generation, and `also`. */
+async function derive(from: Uint8Array, name: string, at: LinkGeneration, ...also: string[]) {
     exactly(from, KEY, 'link key');
-    const info = encodeStatement([DOMAIN, 1, name, ...generationParts(at)]);
+    const info = encodeStatement([DOMAIN, 1, name, ...generationParts(at), ...also]);
     const material = new Uint8Array(from);
     try {
         const key = await crypto.subtle.importKey('raw', material, 'HKDF', false, ['deriveBits']);
@@ -134,15 +137,24 @@ async function open(envelope: Uint8Array, key: Uint8Array, context: Uint8Array, 
 /* The writing keys, and who vouches for them                                 */
 /* ------------------------------------------------------------------------- */
 
-/* What a link signs with, in one generation. */
-export async function linkWritingKeys(linkKey: Uint8Array, link: LinkGeneration) {
-    const [from, at] = [copyOf(linkKey), { ...link }];
+/*
+ * What a link signs with, in one generation: from its link key (links.ts) and the token in its address.
+ * So the digest somebody signed of these keys holds the whole address and the password: nobody can put
+ * another token beside the right secret, and have an address shown that leads elsewhere.
+ */
+export async function linkWritingKeys(
+    linkKey: Uint8Array,
+    token: Uint8Array,
+    link: LinkGeneration,
+) {
+    exactly(token, LINK_TOKEN_BYTES, 'link token');
+    const [from, address, at] = [copyOf(linkKey), encode(token), { ...link }];
     const seeds: Uint8Array[] = [];
     try {
         await sodium.ready;
-        const first = await derive(from, 'ed25519', at);
+        const first = await derive(from, 'ed25519', at, address);
         seeds.push(first);
-        const second = await derive(from, 'ml-dsa-87', at);
+        const second = await derive(from, 'ml-dsa-87', at, address);
         seeds.push(second);
         const ed25519 = sodium.crypto_sign_seed_keypair(first);
         const mlDsa = mlDsa87Keypair(second);
@@ -274,20 +286,25 @@ export async function vouchedByFamily(
         ? { by: 'family', listed: true }
         : { by: 'family', listed: false, lastKeyEpoch: list.lastKeyEpoch };
     const [at, keys] = [{ ...served.at }, hybridKeysCopy(served.keys)];
-    if (!record.ok || record.record.role !== 'editor') return null;
     try {
-        const { workspaceId, grantee, granteeKeyDigest } = record.record;
-        if (
-            workspaceId !== id(at.workspaceId, 'workspace id') ||
-            grantee !== `link:${id(at.linkId, 'link id')}` ||
-            granteeKeyDigest !== (await linkKeysDigest(keys, at))
-        )
-            return null;
+        const named = keysNamed(record, at);
+        if (named === null || named !== (await linkKeysDigest(keys, at))) return null;
         return { keys: writerKeysOf(at, keys), standing };
     } catch (error) {
         if (error instanceof CryptoError) return null;
         throw error;
     }
+}
+
+/* The digest of the keys a record names, if it holds and is that of this link, and the link edits. */
+function keysNamed(verdict: RecordVerdict, at: LinkGeneration) {
+    if (!verdict.ok) return null;
+    const { workspaceId, grantee, granteeKeyDigest, role } = verdict.record;
+    return role === 'editor' &&
+        workspaceId === id(at.workspaceId, 'workspace id') &&
+        grantee === `link:${id(at.linkId, 'link id')}`
+        ? granteeKeyDigest
+        : null;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -390,19 +407,54 @@ export async function verifyLinkTicket(
 }
 
 /* ------------------------------------------------------------------------- */
-/* The maker's record                                                         */
+/* What opens the link again: the maker's record, and the family's            */
 /* ------------------------------------------------------------------------- */
 
-/* What the maker's devices need to show the address, change the link and seal it for new keys. */
+/* What a device needs to show the address, change the link and seal it for new keys. */
 export type LinkWriterRecord = {
     secret: Uint8Array;
     token: Uint8Array;
     /* The password stretched (passwordKey in links.ts), or 32 zeros without one. */
     fromPassword: Uint8Array;
 };
+type OpenedRecord = { secret: Bytes; token: Bytes; fromPassword: Bytes };
+
+async function sealRecord(
+    record: LinkWriterRecord,
+    from: Uint8Array,
+    name: string,
+    at: LinkGeneration,
+    context: Uint8Array,
+) {
+    const fields = [record.secret, record.token, record.fromPassword];
+    for (const field of fields) exactly(field, KEY, 'link record');
+    const body = new Uint8Array(fields.length * KEY);
+    for (const [index, field] of fields.entries()) body.set(field, index * KEY);
+    return seal(body, from, name, at, context);
+}
+async function openRecord(
+    envelope: Uint8Array,
+    from: Uint8Array,
+    name: string,
+    at: LinkGeneration,
+    context: Uint8Array,
+): Promise<OpenedRecord> {
+    if (envelope.length !== SIZES.linkWriter.record) throw new UnopenedError(RECORD_UNREADABLE);
+    const sealed = copyOf(envelope);
+    const key = await derive(from, name, at);
+    const body = await open(sealed, key, context, RECORD_UNREADABLE);
+    try {
+        const field = (index: number) => body.slice(index * KEY, (index + 1) * KEY) as Bytes;
+        return { secret: field(0), token: field(1), fromPassword: field(2) };
+    } finally {
+        body.fill(0);
+    }
+}
+
+/* In My files: the maker's own, whom nobody else can stand in for. */
 export type LinkWriterRecordContext = LinkGeneration & { userId: string; nodeId: string };
 
-/* No key epoch: a key change by anybody leaves it as it is. */
+/* No key epoch: a key change leaves it as it is. */
 const recordContext = (ctx: LinkWriterRecordContext) =>
     encodeStatement([
         `${DOMAIN}/maker`,
@@ -418,30 +470,104 @@ export async function sealLinkWriterRecord(
     ctx: LinkWriterRecordContext,
 ) {
     exactly(settingsKey, KEY, 'settings key');
-    const fields = [record.secret, record.token, record.fromPassword];
-    for (const field of fields) exactly(field, KEY, 'link record');
-    const context = recordContext(ctx);
-    const body = new Uint8Array(fields.length * KEY);
-    for (const [index, field] of fields.entries()) body.set(field, index * KEY);
-    return seal(body, settingsKey, 'maker', ctx, context);
+    return sealRecord(record, settingsKey, 'maker', ctx, recordContext(ctx));
 }
 export async function openLinkWriterRecord(
     envelope: Uint8Array,
     settingsKey: Uint8Array,
     ctx: LinkWriterRecordContext,
-): Promise<{ secret: Bytes; token: Bytes; fromPassword: Bytes }> {
+) {
     exactly(settingsKey, KEY, 'settings key');
-    if (envelope.length !== SIZES.linkWriter.makerRecord)
-        throw new UnopenedError(RECORD_UNREADABLE);
-    const context = recordContext(ctx);
-    const sealed = copyOf(envelope);
-    const key = await derive(settingsKey, 'maker', ctx);
-    const body = await open(sealed, key, context, RECORD_UNREADABLE);
+    return openRecord(envelope, settingsKey, 'maker', ctx, recordContext(ctx));
+}
+
+/*
+ * In a family folder: the family's, under a key from the folder's own key (the area key), which only members
+ * have. Never the item's: whoever the item is shared with holds that, and so does a view link's visitor. It
+ * names the version of the folder's key and no account: whoever made the link may be gone.
+ */
+export type FamilyLinkRecordContext = LinkGeneration & {
+    groupId: string;
+    areaKeyVersion: number;
+    nodeId: string;
+};
+const familyContext = (ctx: FamilyLinkRecordContext) =>
+    encodeStatement([
+        `${DOMAIN}/family`,
+        1,
+        id(ctx.groupId, 'group id'),
+        integer(ctx.areaKeyVersion, 'workspace key version'),
+        id(ctx.nodeId, 'node id'),
+        ...generationParts(ctx),
+    ]);
+
+export async function sealFamilyLinkRecord(
+    record: LinkWriterRecord,
+    areaKey: Uint8Array,
+    ctx: FamilyLinkRecordContext,
+) {
+    exactly(areaKey, KEY, 'workspace key');
+    return sealRecord(record, areaKey, 'family', ctx, familyContext(ctx));
+}
+/*
+ * That it opens says only that somebody with the folder's key at that version sealed it: any member, or one
+ * who has left since. So it is given out only if it is the link that somebody signed for: `record`, the
+ * link's own as verifyShareRecord judged it, on the folder's signed `list`, names the very keys that this
+ * secret, token and password make. Without that, a device could seal the item's new key for a stranger's
+ * secret. That is why the version may be an earlier one, which a key change by an older app left it under.
+ */
+export async function openFamilyLinkRecord(
+    envelope: Uint8Array,
+    areaKey: Uint8Array,
+    ctx: FamilyLinkRecordContext,
+    { record, list }: { record: RecordVerdict; list: VerifiedFamilyShares | null },
+) {
+    exactly(areaKey, KEY, 'workspace key');
+    const [at, context, named] = [{ ...ctx }, familyContext(ctx), listedKeys(record, list, ctx)];
+    if (named === null) throw new UnopenedError(RECORD_UNREADABLE);
+    const opened = await openRecord(envelope, areaKey, 'family', at, context);
+    let itsOwn = false;
     try {
-        const field = (index: number) => body.slice(index * KEY, (index + 1) * KEY) as Bytes;
-        return { secret: field(0), token: field(1), fromPassword: field(2) };
+        itsOwn = (await digestOfKeysOf(opened, at)) === named;
     } finally {
-        body.fill(0);
+        if (!itsOwn) for (const field of Object.values(opened)) field.fill(0);
+    }
+    if (!itsOwn) throw new UnopenedError(RECORD_UNREADABLE);
+    return opened;
+}
+/* The keys the link's record names, if the record is of this item and on this folder's list as that. */
+function listedKeys(
+    verdict: RecordVerdict,
+    served: VerifiedFamilyShares | null,
+    ctx: FamilyLinkRecordContext,
+) {
+    const named = keysNamed(verdict, ctx);
+    if (named === null || !verdict.ok || !served) return null;
+    const { groupId, workspaceId, nodeId, grantee } = verdict.record;
+    const { list } = served;
+    const listed =
+        list.groupId === groupId &&
+        list.workspaceId === workspaceId &&
+        list.entries.some(
+            (entry) =>
+                entry.digest === verdict.digest &&
+                entry.nodeId === nodeId &&
+                entry.grantee === grantee,
+        );
+    return listed && groupId === id(ctx.groupId, 'group id') && nodeId === id(ctx.nodeId, 'node id')
+        ? named
+        : null;
+}
+async function digestOfKeysOf(opened: OpenedRecord, at: LinkGeneration) {
+    const secrets: Uint8Array[] = [];
+    try {
+        const linkKey = await linkKeyFrom(opened.secret, opened.fromPassword);
+        secrets.push(linkKey);
+        const keys = await linkWritingKeys(linkKey, opened.token, at);
+        secrets.push(keys.signingKey, keys.mlDsaSecretKey);
+        return await linkKeysDigest(keys, at);
+    } finally {
+        for (const secret of secrets) secret.fill(0);
     }
 }
 

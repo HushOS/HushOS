@@ -1650,6 +1650,8 @@ pub fn record_integrity(value: &Value) -> Option<Value> {
 ///   Invariant: it vouches only for the generation, item, key epoch and maker it was signed for;
 /// - `ticket`: whether a ticket answers this challenge for this generation, by a fixture's keys. Invariant: only the
 ///   challenge and the generation it was signed for;
+/// - `family`: the family's record of a fixture's link, opened in this place under its folder's key, with this entry on
+///   the folder's list. Invariant: only as it was sealed, in its own place, with its own entry;
 /// - `trust`: whether a signature counts (link_trust). Numbers JavaScript can't hold are skipped.
 pub fn link_writer(value: &Value) -> Option<Value> {
     const SAFE: u64 = (1 << 53) - 1;
@@ -1724,6 +1726,73 @@ pub fn link_writer(value: &Value) -> Option<Value> {
                 }
             }
             Some(either(held, |held| json!(held)))
+        }
+        "family" => {
+            let fixture = fixtures::link_writer(&text(value, "by")?)?;
+            let (family, own, entry) = (&fixture["family"], &fixture["at"], value.get("entry")?);
+            let signed = &family["signed"];
+            let said = |key: &str| text(signed, key).unwrap();
+            let record = ShareRecord {
+                group_id: said("groupId"),
+                workspace_id: said("workspaceId"),
+                node_id: said("nodeId"),
+                grantee: said("grantee"),
+                grantee_key_digest: said("granteeKeyDigest"),
+                role: ShareRole::Editor,
+                granter_user_id: said("granterUserId"),
+                granter_key_version: number(signed, "granterKeyVersion").unwrap(),
+                roster_version: number(signed, "rosterVersion").unwrap(),
+            };
+            let entry = FamilyShareEntry {
+                digest: text(entry, "digest")?,
+                added_at: 1,
+                node_id: text(entry, "nodeId")?,
+                grantee: text(entry, "grantee")?,
+            };
+            let ctx = FamilyLinkRecordContext {
+                at: LinkGeneration {
+                    workspace_id: text(value, "workspaceId")?,
+                    link_id: text(value, "linkId")?,
+                    generation: number(value, "generation")?,
+                },
+                group_id: text(value, "groupId")?,
+                area_key_version: number(value, "areaKeyVersion")?,
+                node_id: text(value, "nodeId")?,
+            };
+            let envelope = shape::bytes(value, "record")?;
+            let list = VerifiedFamilyShares {
+                list: FamilySharesList {
+                    group_id: record.group_id.clone(),
+                    workspace_id: record.workspace_id.clone(),
+                    list_version: 1,
+                    previous_digest: String::new(),
+                    writer_user_id: record.granter_user_id.clone(),
+                    writer_key_version: 1,
+                    roster_version: record.roster_version,
+                    entries: vec![entry.clone()],
+                },
+                digest: String::new(),
+                document_version: None,
+            };
+            let area_key = shape::bytes(family, "areaKey").unwrap();
+            let opened =
+                family_link_record_open(ctx.clone(), area_key, envelope.clone(), Some(record), Some(&list));
+            if opened.is_ok() {
+                assert_eq!(Some(envelope), shape::bytes(family, "record"), "as it was sealed");
+                assert_eq!(Some(ctx.at.generation), number(own, "generation"));
+                assert_eq!(Some(ctx.area_key_version), number(family, "areaKeyVersion"));
+                for (served, of, key) in [
+                    (&ctx.at.workspace_id, own, "workspaceId"),
+                    (&ctx.at.link_id, own, "linkId"),
+                    (&ctx.node_id, own, "nodeId"),
+                    (&ctx.group_id, family, "groupId"),
+                ] {
+                    assert_eq!(served.to_lowercase(), text(of, key).unwrap().to_lowercase(), "{key}");
+                }
+                assert_eq!(Some(entry.digest), text(family, "signedDigest"));
+                assert_eq!((entry.node_id, entry.grantee), (said("nodeId"), said("grantee")));
+            }
+            Some(either(opened, |record| json!(shape::encoded(&record.secret))))
         }
         "trust" => {
             let (standing, place) = (value.get("standing")?, value.get("place")?);

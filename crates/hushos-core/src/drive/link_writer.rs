@@ -2,11 +2,13 @@
 //! `packages/crypto/src/drive/link-writer.ts` makes them. Whoever has the whole address, and the password if there is
 //! one, signs what they change with keys of the link's own.
 //!
-//! - The writing keys follow from the link key every link has (`links.rs`), for one generation: a new password, or a
-//!   link that starts to edit, starts another.
+//! - The writing keys follow from the whole address and the password, for one generation: a new password, a new
+//!   address, or a link that starts to edit, starts another.
 //! - The server holds the public keys and is never the one to say whose they are. In My files the maker signs a word
 //!   for them, new at each key change; in a family folder the link's record names them.
-//! - What opens the link again is in the maker's record, under a key from their settings key.
+//! - What opens the link again is in a record of its own: in My files the maker's, under a key from their settings key;
+//!   in a family folder the family's, under a key from the folder's, so that any member's device can show the address
+//!   and seal the link for new keys, whoever made it.
 //! - A ticket shows the server that a visitor has the writing keys, before they send anything.
 //! - The name a visitor types travels with the version they saved, sealed for whoever can open it.
 //!
@@ -15,11 +17,14 @@
 
 use crate::account::identity::IdentityKeys;
 use crate::drive::add_files::sender_name_clean;
+use crate::drive::links::{link_key, LINK_TOKEN_BYTES};
 use crate::drive::short_text::{
     pack_short_text, showable_short_text, shows_something, unpack_short_text, SENDER_NAME_MAX_CHARACTERS,
 };
 use crate::drive::signed_records::{SignedVerdict, TrustedWriter, WriterKeys};
-use crate::groups::family_shares::{link_grantee, ShareRecord, ShareRole};
+use crate::groups::family_shares::{
+    link_grantee, share_record_statement, ShareRecord, ShareRole, VerifiedFamilyShares,
+};
 use crate::primitives::bytes::{encode, Redacted, SecretBytes, KEY_BYTES};
 use crate::primitives::canonical::{encode_statement, integer, uuid};
 use crate::primitives::envelope::{open, seal};
@@ -29,7 +34,7 @@ use crate::primitives::signature_batch::{RecordWriter, LINK_WRITER_SIGNATURE_CON
 use crate::primitives::signatures::{digest, sign, signing_public_key_of, verify, HybridPublicKey};
 use crate::primitives::signatures_v3::{sign_hybrid_v3, verify_hybrid_v3};
 use crate::primitives::sizes::{
-    ED25519, LINK_WRITER_MAKER_RECORD, LINK_WRITER_NAME, LINK_WRITER_TICKET, ML_DSA_87,
+    ED25519, LINK_WRITER_NAME, LINK_WRITER_RECORD, LINK_WRITER_TICKET, ML_DSA_87,
 };
 use hkdf::Hkdf;
 use serde_json::{json, Value};
@@ -43,7 +48,7 @@ const WORD: &str = "hushos/drive/link-writer";
 const RECORD_UNREADABLE: &str = "This link’s keys could not be opened.";
 const NAME_UNREADABLE: &str = "This name could not be opened. It may be damaged.";
 
-/// One generation of a link: it goes up with every new password.
+/// One generation of a link: it goes up with every new password and address.
 #[derive(Debug, Clone)]
 pub struct LinkGeneration {
     pub workspace_id: String,
@@ -88,10 +93,13 @@ impl LinkGeneration {
 
 /* HKDF-SHA-256 of 32 bytes, with an info that names the use, the link and its generation. */
 fn derive(from: &[u8], name: &str, at: &LinkGeneration) -> CoreResult<Zeroizing<Vec<u8>>> {
+    expand(from, &at.statement(&[json!(DOMAIN), json!(1), json!(name)])?)
+}
+
+fn expand(from: &[u8], info: &[u8]) -> CoreResult<Zeroizing<Vec<u8>>> {
     exactly(from, KEY_BYTES, "link key")?;
-    let info = at.statement(&[json!(DOMAIN), json!(1), json!(name)])?;
     let mut key = Zeroizing::new(vec![0u8; KEY_BYTES]);
-    Hkdf::<Sha256>::new(Some(SALT), from).expand(&info, &mut key).map_err(|_| input("HKDF failed"))?;
+    Hkdf::<Sha256>::new(Some(SALT), from).expand(info, &mut key).map_err(|_| input("HKDF failed"))?;
     Ok(key)
 }
 
@@ -128,7 +136,9 @@ pub struct LinkPublicKeys {
     pub ml_dsa_public_key: Vec<u8>,
 }
 
-/// The keys a link key makes, for one generation.
+/// The keys a link makes in one generation: from its link key ([`link_key`](crate::link_key)) and the token in its
+/// address. So the digest somebody signed of these keys holds the whole address and the password: nobody can put
+/// another token beside the right secret, and have an address shown that leads elsewhere.
 ///
 /// ```
 /// use hushos_core::{link_writing_keys, random_bytes, LinkGeneration};
@@ -137,16 +147,29 @@ pub struct LinkPublicKeys {
 ///     link_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into(),
 ///     generation,
 /// };
-/// let link_key = random_bytes(32)?;
-/// let first = link_writing_keys(link_key.clone(), at(1))?.public_keys;
+/// let (link_key, token) = (random_bytes(32)?, random_bytes(32)?);
+/// let first = link_writing_keys(link_key.clone(), token.clone(), at(1))?.public_keys;
 /// assert_eq!(first.ml_dsa_public_key.len(), 2592);
-/// assert_ne!(link_writing_keys(link_key, at(2))?.public_keys.signing_public_key, first.signing_public_key);
+/// assert_ne!(link_writing_keys(link_key, token, at(2))?.public_keys.signing_public_key, first.signing_public_key);
 /// # Ok::<(), hushos_core::CoreError>(())
 /// ```
-pub fn link_writing_keys(link_key: Vec<u8>, at: LinkGeneration) -> CoreResult<LinkWritingKeys> {
-    let link_key = Zeroizing::new(link_key);
-    let signing_seed = derive(&link_key, "ed25519", &at)?;
-    let ml_dsa_seed = derive(&link_key, "ml-dsa-87", &at)?;
+pub fn link_writing_keys(
+    link_key: Vec<u8>,
+    token: Vec<u8>,
+    at: LinkGeneration,
+) -> CoreResult<LinkWritingKeys> {
+    writing_keys(&Zeroizing::new(link_key), &token, &at)
+}
+
+fn writing_keys(link_key: &[u8], token: &[u8], at: &LinkGeneration) -> CoreResult<LinkWritingKeys> {
+    exactly(token, LINK_TOKEN_BYTES, "link token")?;
+    let [workspace, link, generation] = at.parts()?;
+    let seed = |name: &str| {
+        let info = [json!(DOMAIN), json!(1), json!(name)];
+        let whole = [workspace.clone(), link.clone(), generation.clone(), json!(encode(token))];
+        expand(link_key, &encode_statement(&[&info[..], &whole].concat())?)
+    };
+    let (signing_seed, ml_dsa_seed) = (seed("ed25519")?, seed("ml-dsa-87")?);
     Ok(LinkWritingKeys {
         writer: at.writer()?,
         public_keys: LinkPublicKeys {
@@ -280,15 +303,19 @@ pub fn link_vouched_by_family(
     listed: bool,
     last_key_epoch: Option<u64>,
 ) -> Option<VouchedLink> {
-    let record = record.filter(|record| record.role == ShareRole::Editor)?;
-    let names = record.workspace_id == id(&at.workspace_id, "workspace id").ok()?
-        && record.grantee == link_grantee(at.link_id.to_lowercase()).ok()?
-        && record.grantee_key_digest == keys_digest(&keys, &at).ok()?;
-    if !names {
+    if keys_named(&record?, &at).ok()?? != keys_digest(&keys, &at).ok()? {
         return None;
     }
     let standing = if listed { LinkStanding::Listed } else { LinkStanding::Unlisted { last_key_epoch } };
     vouched(&at, keys, standing)
+}
+
+/* The digest of the keys a record names, if it is that of this link, and the link edits. */
+fn keys_named(record: &ShareRecord, at: &LinkGeneration) -> CoreResult<Option<String>> {
+    let names = record.role == ShareRole::Editor
+        && record.workspace_id == id(&at.workspace_id, "workspace id")?
+        && record.grantee == link_grantee(id(&at.link_id, "link id")?)?;
+    Ok(names.then(|| record.grantee_key_digest.clone()))
 }
 
 // ---------------------------------------------------------------------------
@@ -383,10 +410,10 @@ pub fn link_ticket_verify(
 }
 
 // ---------------------------------------------------------------------------
-// The maker's record
+// What opens the link again: the maker's record, and the family's
 // ---------------------------------------------------------------------------
 
-/// What the maker's devices need to show the address, change the link and seal it for new keys.
+/// What a device needs to show the address, change the link and seal it for new keys.
 #[derive(Clone, PartialEq, Eq)]
 pub struct LinkWriterRecord {
     pub secret: SecretBytes,
@@ -401,8 +428,26 @@ impl fmt::Debug for LinkWriterRecord {
     }
 }
 
-/// What binds the record to its maker's account, the item and the generation. It names no key epoch: a key change by
-/// anybody leaves it as it is.
+fn record_seal(key: &[u8], context: &[u8], record: &LinkWriterRecord) -> CoreResult<Vec<u8>> {
+    let mut body = Zeroizing::new(Vec::with_capacity(3 * KEY_BYTES));
+    for field in [&record.secret, &record.token, &record.from_password] {
+        exactly(field, KEY_BYTES, "link record")?;
+        body.extend_from_slice(field);
+    }
+    seal(key, &body, context)
+}
+
+fn record_open(key: &[u8], context: &[u8], envelope: &[u8]) -> CoreResult<LinkWriterRecord> {
+    if envelope.len() != LINK_WRITER_RECORD {
+        return Err(CoreError::Sealed(RECORD_UNREADABLE.into()));
+    }
+    let body = unsealed(key, envelope, context, RECORD_UNREADABLE)?;
+    let field = |at: usize| SecretBytes::from(body[at * KEY_BYTES..(at + 1) * KEY_BYTES].to_vec());
+    Ok(LinkWriterRecord { secret: field(0), token: field(1), from_password: field(2) })
+}
+
+/// What binds the record in My files to its maker's account, whom nobody else can stand in for, the item and the
+/// generation. It names no key epoch: a key change leaves it as it is.
 #[derive(Debug, Clone)]
 pub struct LinkWriterRecordContext {
     pub at: LinkGeneration,
@@ -426,12 +471,7 @@ pub fn link_writer_record_seal(
 ) -> CoreResult<Vec<u8>> {
     let settings_key = Zeroizing::new(settings_key);
     exactly(&settings_key, KEY_BYTES, "settings key")?;
-    let mut body = Zeroizing::new(Vec::with_capacity(3 * KEY_BYTES));
-    for field in [&record.secret, &record.token, &record.from_password] {
-        exactly(field, KEY_BYTES, "link record")?;
-        body.extend_from_slice(field);
-    }
-    seal(&derive(&settings_key, "maker", &ctx.at)?, &body, &record_context(&ctx)?)
+    record_seal(&derive(&settings_key, "maker", &ctx.at)?, &record_context(&ctx)?, &record)
 }
 
 pub fn link_writer_record_open(
@@ -441,13 +481,87 @@ pub fn link_writer_record_open(
 ) -> CoreResult<LinkWriterRecord> {
     let settings_key = Zeroizing::new(settings_key);
     exactly(&settings_key, KEY_BYTES, "settings key")?;
-    if envelope.len() != LINK_WRITER_MAKER_RECORD {
-        return Err(CoreError::Sealed(RECORD_UNREADABLE.into()));
+    record_open(&derive(&settings_key, "maker", &ctx.at)?, &record_context(&ctx)?, &envelope)
+}
+
+/// What binds the record in a family folder. It is under a key from the folder's own key (the area key), which only
+/// members have. Never the item's: whoever the item is shared with holds that, and so does a view link's visitor. It
+/// names the version of the folder's key and no account: whoever made the link may be gone.
+#[derive(Debug, Clone)]
+pub struct FamilyLinkRecordContext {
+    pub at: LinkGeneration,
+    pub group_id: String,
+    pub area_key_version: u64,
+    pub node_id: String,
+}
+
+fn family_context(ctx: &FamilyLinkRecordContext) -> CoreResult<Vec<u8>> {
+    ctx.at.statement(&[
+        json!(format!("{DOMAIN}/family")),
+        json!(1),
+        json!(id(&ctx.group_id, "group id")?),
+        json!(integer(ctx.area_key_version, "workspace key version")?),
+        json!(id(&ctx.node_id, "node id")?),
+    ])
+}
+
+pub fn family_link_record_seal(
+    ctx: FamilyLinkRecordContext,
+    area_key: Vec<u8>,
+    record: LinkWriterRecord,
+) -> CoreResult<Vec<u8>> {
+    let area_key = Zeroizing::new(area_key);
+    exactly(&area_key, KEY_BYTES, "workspace key")?;
+    record_seal(&derive(&area_key, "family", &ctx.at)?, &family_context(&ctx)?, &record)
+}
+
+/// The family's record of a link. That it opens says only that somebody with the folder's key at that version sealed
+/// it: any member, or one who has left since. So it is given out only if it is the link that somebody signed for:
+/// `record`, the link's own once `verify_share_record` took it, on the folder's signed `list`, names the very keys that
+/// this secret, token and password make. Without that, a device could seal the item's new key for a stranger's secret.
+/// That is why the version may be an earlier one, which a key change by an older app left it under.
+pub fn family_link_record_open(
+    ctx: FamilyLinkRecordContext,
+    area_key: Vec<u8>,
+    envelope: Vec<u8>,
+    record: Option<ShareRecord>,
+    list: Option<&VerifiedFamilyShares>,
+) -> CoreResult<LinkWriterRecord> {
+    let area_key = Zeroizing::new(area_key);
+    exactly(&area_key, KEY_BYTES, "workspace key")?;
+    let refused = || CoreError::Sealed(RECORD_UNREADABLE.into());
+    let context = family_context(&ctx)?;
+    let named = match (record, list) {
+        (Some(record), Some(list)) => listed_keys(&record, list, &ctx)?,
+        _ => None,
     }
-    let key = derive(&settings_key, "maker", &ctx.at)?;
-    let body = unsealed(&key, &envelope, &record_context(&ctx)?, RECORD_UNREADABLE)?;
-    let field = |at: usize| SecretBytes::from(body[at * KEY_BYTES..(at + 1) * KEY_BYTES].to_vec());
-    Ok(LinkWriterRecord { secret: field(0), token: field(1), from_password: field(2) })
+    .ok_or_else(refused)?;
+    let opened = record_open(&derive(&area_key, "family", &ctx.at)?, &context, &envelope)?;
+    let link_key = link_key(&opened.secret, &opened.from_password)?;
+    let keys = writing_keys(link_key.as_slice(), &opened.token, &ctx.at)?.public_keys;
+    if keys_digest(&keys, &ctx.at)? != named {
+        return Err(refused());
+    }
+    Ok(opened)
+}
+
+/* The keys the link's record names, if the record is of this item and on this folder's list as that. */
+fn listed_keys(
+    record: &ShareRecord,
+    list: &VerifiedFamilyShares,
+    ctx: &FamilyLinkRecordContext,
+) -> CoreResult<Option<String>> {
+    let Some(named) = keys_named(record, &ctx.at)? else { return Ok(None) };
+    let its_digest = digest(&share_record_statement(record)?);
+    let list = &list.list;
+    let listed = list.group_id == record.group_id
+        && list.workspace_id == record.workspace_id
+        && list.entries.iter().any(|entry| {
+            entry.digest == its_digest && entry.node_id == record.node_id && entry.grantee == record.grantee
+        });
+    let its_own =
+        record.group_id == id(&ctx.group_id, "group id")? && record.node_id == id(&ctx.node_id, "node id")?;
+    Ok((listed && its_own).then_some(named))
 }
 
 // ---------------------------------------------------------------------------
@@ -505,6 +619,7 @@ pub fn writer_name_open(
 mod tests {
     use super::*;
     use crate::account::identity_v3::{identity_create_v3, identity_open_v3};
+    use crate::groups::family_shares::{FamilyShareEntry, FamilySharesList};
     use crate::primitives::bytes::{decode, random};
     use crate::primitives::signatures::Integrity;
 
@@ -540,10 +655,10 @@ mod tests {
         matches!(result, Err(CoreError::Sealed(_)))
     }
     fn keys() -> LinkWritingKeys {
-        link_writing_keys(vec![7; 32], at()).unwrap()
+        link_writing_keys(vec![7; 32], vec![6; 32], at()).unwrap()
     }
     fn others() -> LinkWritingKeys {
-        link_writing_keys(vec![8; 32], at()).unwrap()
+        link_writing_keys(vec![8; 32], vec![6; 32], at()).unwrap()
     }
 
     /* A person's keys on version 3, and as a reader trusts them. */
@@ -569,11 +684,13 @@ mod tests {
     }
 
     #[test]
-    fn another_link_generation_space_or_link_key_makes_other_keys_in_both_halves() {
+    fn another_link_generation_space_link_key_or_token_makes_other_keys_in_both_halves() {
+        let other_token = link_writing_keys(vec![7; 32], vec![5; 32], at()).unwrap();
+        assert!(link_writing_keys(vec![7; 32], vec![6; 31], at()).is_err());
         let made: Vec<LinkPublicKeys> = elsewhere()
             .into_iter()
-            .map(|at| link_writing_keys(vec![7; 32], at).unwrap().public_keys)
-            .chain([others().public_keys, keys().public_keys])
+            .map(|at| link_writing_keys(vec![7; 32], vec![6; 32], at).unwrap().public_keys)
+            .chain([others(), keys(), other_token].map(|made| made.public_keys))
             .collect();
         for (index, one) in made.iter().enumerate() {
             for other in &made[..index] {
@@ -787,6 +904,117 @@ mod tests {
         assert!(kept_shut(open(ctx(), 9, &sealed[1..])));
         let cut = LinkWriterRecord { token: vec![2; 31].into(), ..record };
         assert!(link_writer_record_seal(ctx(), vec![9; 32], cut).is_err());
+    }
+
+    /* What a list with this record's entry is, or with what `entry` says in place of its own; none for null. */
+    fn list_with(
+        record: &ShareRecord,
+        entry: Option<&Value>,
+        folder: &Value,
+    ) -> Option<VerifiedFamilyShares> {
+        if entry.is_some_and(Value::is_null) {
+            return None;
+        }
+        let said = |key: &str, own: String| {
+            entry.and_then(|entry| entry[key].as_str()).map_or(own, |said| said.to_string())
+        };
+        let entry = FamilyShareEntry {
+            digest: said("digest", digest(&share_record_statement(record).unwrap())),
+            added_at: 1,
+            node_id: said("nodeId", record.node_id.clone()),
+            grantee: said("grantee", record.grantee.clone()),
+        };
+        let list = FamilySharesList {
+            group_id: folder["groupId"].as_str().unwrap_or(&record.group_id).into(),
+            workspace_id: folder["workspaceId"].as_str().unwrap_or(&record.workspace_id).into(),
+            list_version: 1,
+            previous_digest: String::new(),
+            writer_user_id: record.granter_user_id.clone(),
+            writer_key_version: 1,
+            roster_version: record.roster_version,
+            entries: vec![entry],
+        };
+        Some(VerifiedFamilyShares { list, digest: "a list's digest".into(), document_version: None })
+    }
+
+    /* One the phones opened and the web didn't, or the other way round, is a link one of them shuts for everybody. */
+    #[test]
+    fn a_family_s_record_opens_where_the_cases_say_and_nowhere_else() {
+        let cases = &cases()["family"];
+        for row in cases["records"].as_array().unwrap() {
+            let name = &row["name"];
+            let part = |which: &str| {
+                let mut whole = cases["base"].as_object().unwrap().clone();
+                whole.extend(row[which].as_object().cloned().unwrap_or_default());
+                Value::Object(whole)
+            };
+            let text = |of: &Value, key: &str| of[key].as_str().unwrap().to_string();
+            let filled = |of: &Value, key: &str| vec![of[key].as_u64().unwrap() as u8; 32];
+            let place = |of: &Value| FamilyLinkRecordContext {
+                at: LinkGeneration {
+                    workspace_id: text(of, "workspaceId"),
+                    link_id: text(of, "linkId"),
+                    generation: of["generation"].as_u64().unwrap(),
+                },
+                group_id: text(of, "groupId"),
+                area_key_version: of["areaKeyVersion"].as_u64().unwrap(),
+                node_id: text(of, "nodeId"),
+            };
+            let (sealed, opened, signed) = (part("sealed"), part("opened"), part("signed"));
+            let contents = LinkWriterRecord {
+                secret: filled(&sealed, "secret").into(),
+                token: filled(&sealed, "token").into(),
+                from_password: filled(&sealed, "fromPassword").into(),
+            };
+            let envelope = if sealed["as"] == "maker" {
+                let FamilyLinkRecordContext { at, group_id, node_id, .. } = place(&sealed);
+                let ctx = LinkWriterRecordContext { at, user_id: group_id, node_id };
+                link_writer_record_seal(ctx, filled(&sealed, "areaKey"), contents.clone())
+            } else {
+                family_link_record_seal(place(&sealed), filled(&sealed, "areaKey"), contents.clone())
+            }
+            .unwrap();
+
+            let link_key = link_key(&filled(&signed, "secret"), &filled(&signed, "fromPassword")).unwrap();
+            let own = place(&signed).at;
+            let keys = link_writing_keys(link_key.to_vec(), filled(&signed, "token"), own.clone()).unwrap();
+            let views = signed["role"] == "viewer";
+            let record = ShareRecord {
+                group_id: text(&signed, "groupId"),
+                workspace_id: own.workspace_id.clone(),
+                node_id: text(&signed, "nodeId"),
+                grantee: signed["grantee"]
+                    .as_str()
+                    .map_or_else(|| format!("link:{}", own.link_id), |grantee| grantee.to_string()),
+                grantee_key_digest: if views {
+                    String::new()
+                } else {
+                    link_keys_digest(keys.public_keys, own).unwrap()
+                },
+                role: if views { ShareRole::Viewer } else { ShareRole::Editor },
+                granter_user_id: signed["granter"].as_str().unwrap_or(USER).into(),
+                granter_key_version: 1,
+                roster_version: 4,
+            };
+            let list = list_with(&record, row.get("entry"), &row["list"]);
+            let open = |envelope, record| {
+                let key = filled(&opened, "areaKey");
+                family_link_record_open(place(&opened), key, envelope, record, list.as_ref())
+            };
+            let read = open(envelope.clone(), Some(record.clone()));
+            if row["opens"].as_bool().unwrap() {
+                assert!(read.unwrap() == contents, "{name}");
+                assert!(kept_shut(open(flipped(&envelope, 30), Some(record.clone()))));
+                assert!(kept_shut(open(envelope[1..].to_vec(), Some(record))));
+                assert!(kept_shut(open(envelope.clone(), None)));
+                // Nor as the record its maker keeps, under the same key and in the same place.
+                let FamilyLinkRecordContext { at, group_id, node_id, .. } = place(&opened);
+                let ctx = LinkWriterRecordContext { at, user_id: group_id, node_id };
+                assert!(kept_shut(link_writer_record_open(ctx, filled(&opened, "areaKey"), envelope)));
+            } else {
+                assert!(kept_shut(read), "{name}");
+            }
+        }
     }
 
     #[test]

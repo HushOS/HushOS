@@ -12,14 +12,16 @@ const WORKSPACE: &str = "5D1E0000-0000-4000-8000-00000000000A";
 const NODE: &str = "5D1E0000-0000-4000-8000-00000000000B";
 const LINK: &str = "5D1E0000-0000-4000-8000-00000000000C";
 const VERSION: &str = "5D1E0000-0000-4000-8000-00000000000D";
+const FAMILY: &str = "5D1E0000-0000-4000-8000-00000000000F";
 const OBJECT: &str = "5D1E0000-0000-4000-8000-00000000000E";
 
 fn main() {
     let text = |bytes: &[u8]| base64url_encode(bytes.to_vec());
     let random = |length: u32| random_bytes(length).unwrap();
     let at = LinkGeneration { workspace_id: WORKSPACE.into(), link_id: LINK.into(), generation: 3 };
-    let link_key = random(32);
-    let keys = link_writing_keys(link_key.clone(), at.clone()).unwrap();
+    let (secret, token, from_password) = (random(32), random(32), random(32));
+    let link_key = link_key(&secret, &from_password).unwrap().to_vec();
+    let keys = link_writing_keys(link_key.clone(), token.clone(), at.clone()).unwrap();
     let public = keys.public_keys.clone();
 
     let root = random(32);
@@ -34,13 +36,59 @@ fn main() {
     };
 
     let (settings_key, challenge, content_key, envelope) = (random(32), random(32), random(32), random(300));
-    let (secret, token, from_password) = (random(32), random(32), random(32));
     let record = LinkWriterRecord {
         secret: secret.clone().into(),
         token: token.clone().into(),
         from_password: from_password.clone().into(),
     };
     let place = LinkWriterRecordContext { at: at.clone(), user_id: USER.into(), node_id: NODE.into() };
+
+    // The same link in a family folder: what somebody signed of it, and the family's record.
+    let area_key = random(32);
+    let signed = json!({
+        "groupId": FAMILY.to_lowercase(),
+        "workspaceId": WORKSPACE.to_lowercase(),
+        "nodeId": NODE.to_lowercase(),
+        "grantee": link_grantee(LINK.to_lowercase()).unwrap(),
+        "granteeKeyDigest": link_keys_digest(public.clone(), at.clone()).unwrap(),
+        "role": "editor",
+        "granterUserId": USER.to_lowercase(),
+        "granterKeyVersion": 5,
+        "rosterVersion": 8,
+    });
+    let field = |key: &str| signed[key].clone();
+    let statement = json!([
+        "hushos/group/share",
+        1,
+        field("groupId"),
+        field("workspaceId"),
+        field("nodeId"),
+        field("grantee"),
+        field("granteeKeyDigest"),
+        field("role"),
+        field("granterUserId"),
+        5,
+        8,
+    ]);
+    let area = FamilyLinkRecordContext {
+        at: at.clone(),
+        group_id: FAMILY.into(),
+        area_key_version: 6,
+        node_id: NODE.into(),
+    };
+    let family = json!({
+        "groupId": FAMILY,
+        "areaKeyVersion": 6,
+        "areaKey": text(&area_key),
+        "signedDigest": share_record_digest(SignedShareRecord {
+            statement: text(statement.to_string().as_bytes()),
+            signature: String::new(),
+            granter_ml_dsa_public_key: String::new(),
+        })
+        .unwrap(),
+        "signed": signed,
+        "record": text(&family_link_record_seal(area, area_key.clone(), record.clone()).unwrap()),
+    });
 
     let metadata = SignedRecord::Metadata {
         statement: MetadataStatement {
@@ -83,6 +131,7 @@ fn main() {
         "settingsKey": text(&settings_key),
         "record": { "secret": text(&secret), "token": text(&token), "fromPassword": text(&from_password) },
         "makerRecord": text(&link_writer_record_seal(place, settings_key.clone(), record).unwrap()),
+        "family": family,
         "challenge": text(&challenge),
         "ticket": text(&link_ticket_sign(keys, at, challenge.clone()).unwrap()),
         "metadata": {

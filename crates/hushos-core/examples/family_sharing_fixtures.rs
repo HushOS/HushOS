@@ -284,6 +284,31 @@ fn main() {
     )
     .unwrap();
     let makers_list: Value = serde_json::from_str(&makers_list).unwrap();
+    // The leaver's link has a new address, which a manager signed for once they had gone.
+    let back_gone = accepted_to(&back, 4, &people);
+    let new_keys = e(&[0xe2; 32]);
+    let new_address =
+        sign_edit_link_record(&back_gone, AREA, NODE, EDIT_LINK, &new_keys, &manager.user_id, &manager.keys)
+            .unwrap();
+    let (_, before_it) = write_family_shares(
+        &back_in,
+        AREA,
+        None,
+        &[family_list_entry(&gone_edits).unwrap()],
+        &member.user_id,
+        &member.keys,
+    )
+    .unwrap();
+    let (instead_list, _) = write_family_shares(
+        &back_gone,
+        AREA,
+        Some(&before_it),
+        &[family_list_entry(&new_address).unwrap()],
+        &manager.user_id,
+        &manager.keys,
+    )
+    .unwrap();
+    let instead_list: Value = serde_json::from_str(&instead_list).unwrap();
     // The member's record listed under another item.
     let (mismatched, _) = write_family_shares(
         &before,
@@ -331,6 +356,14 @@ fn main() {
             outsider_item("person", NODE, &gone_person),
         ]
     };
+
+    let new_address_item = (
+        CarryItem {
+            link_keys: Some(new_keys.clone()),
+            ..item("new", NODE, &format!("link:{EDIT_LINK}"), false, &new_address)
+        },
+        0u8,
+    );
 
     struct Case {
         name: &'static str,
@@ -494,22 +527,33 @@ fn main() {
             chain: "back",
             head: Some(4),
             ..case(
-                "a link that edits ends once its maker has left; their view link and a share with somebody who may edit stay",
+                "a link that edits outlives its maker in the family, as their view link and their share with somebody who may edit do",
                 &makers_list,
                 None,
                 makers_links(),
-                ended(&["person", "views"], &[("edits", "maker-left")], 2),
+                ended(&["edits", "person", "views"], &[], 3),
             )
         },
         Case {
             chain: "back",
             head: Some(5),
             ..case(
-                "a maker who left and came back does not bring the link that edits back",
+                "a maker who left and came back changes nothing for what they made before",
                 &makers_list,
                 None,
                 makers_links(),
-                ended(&["person", "views"], &[("edits", "maker-left")], 0),
+                ended(&["edits", "person", "views"], &[], 0),
+            )
+        },
+        Case {
+            chain: "back",
+            head: Some(4),
+            ..case(
+                "a manager's record for a new address takes the place of the maker's, who has left",
+                &instead_list,
+                None,
+                vec![new_address_item, makers_links().remove(0)],
+                ended(&["new"], &[("edits", "not-listed")], 0),
             )
         },
         case(

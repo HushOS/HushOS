@@ -153,7 +153,7 @@ export const SIZES = {
     linkWriter: {
         word: hybridSignature(ML_DSA_87),
         ticket: hybridSignature(ML_DSA_87),
-        makerRecord: sealed(3 * KEY),
+        record: sealed(3 * KEY),
         name: sealed(2 + 400),
     },
     /* A node's or a link's key under another key, and an origin's opening key. */

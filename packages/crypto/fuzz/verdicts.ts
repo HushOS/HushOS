@@ -75,12 +75,14 @@ import { contentLength, decryptChunk, encryptChunk } from '../src/drive/drive';
 import {
     linkTrust,
     linkWordStatement,
+    openFamilyLinkRecord,
     verifyLinkTicket,
     vouchedByMaker,
     type LinkRecordPlace,
     type LinkWord,
     type VouchedLink,
 } from '../src/drive/link-writer';
+import { vouching } from '../src/drive/link-writer-testkit';
 import { entryAfterUpgrade, entryBeforeUpgrade, upgradedFrom } from '../src/groups/entry-upgrade';
 import { judgeKept, keptRef, type KeptInput } from '../src/drive/kept';
 import { judgeLook, type LookInput } from '../src/drive/look';
@@ -2382,8 +2384,8 @@ async function chunk(data: Uint8Array): Promise<Verdict> {
 
 /*
  * The keys of a link that lets people edit (link-writer.ts), as targets.rs has it: the statement its maker
- * signs, a fixture's word served with other fields, a ticket checked by a fixture's keys, and whether a
- * signature counts.
+ * signs, a fixture's word served with other fields, a ticket checked by a fixture's keys, a family's record
+ * opened in another place or with another entry on the list, and whether a signature counts.
  */
 function linkWordOf(value: unknown): LinkWord | undefined {
     if (!isObject(value)) return undefined;
@@ -2469,6 +2471,46 @@ async function linkWriterVerdict(value: Doc): Promise<Verdict | undefined> {
                         );
                 }
                 return held;
+            },
+        );
+    }
+    if (op === 'family') {
+        const by = text(value, 'by');
+        const ctx = all({
+            workspaceId: text(value, 'workspaceId'),
+            linkId: text(value, 'linkId'),
+            generation: number(value, 'generation'),
+            groupId: text(value, 'groupId'),
+            areaKeyVersion: number(value, 'areaKeyVersion'),
+            nodeId: text(value, 'nodeId'),
+        });
+        const served = isObject(value.entry) ? value.entry : {};
+        const entry = all({
+            digest: text(served, 'digest'),
+            nodeId: text(served, 'nodeId'),
+            grantee: text(served, 'grantee'),
+        });
+        const envelope = bytes(value, 'record');
+        if ((by !== 'web' && by !== 'core') || !ctx || !entry || !envelope) return undefined;
+        const { at, family } = linkWriter(by);
+        const said = await vouching(family.signed, entry);
+        return either(
+            () => openFamilyLinkRecord(envelope, decode(family.areaKey), ctx, said),
+            (opened) => {
+                invariant(encode(envelope) === family.record, 'another record than was sealed');
+                const own = { ...at, ...family };
+                for (const [key, of] of Object.entries(ctx))
+                    invariant(
+                        String(of).toLowerCase() ===
+                            String(own[key as keyof typeof ctx]).toLowerCase(),
+                        `a family’s record opened for another ${key} than it was sealed for`,
+                    );
+                const { nodeId, grantee } = family.signed;
+                invariant(
+                    isDeepStrictEqual(entry, { digest: family.signedDigest, nodeId, grantee }),
+                    'a family’s record opened by an entry that isn’t its own',
+                );
+                return encode(opened.secret);
             },
         );
     }

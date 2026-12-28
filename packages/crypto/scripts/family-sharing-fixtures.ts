@@ -339,6 +339,14 @@ const editLink = await recordBy(
     outsider,
     LINK_KEYS,
 );
+const leaversLink = await recordBy(
+    leaver,
+    openBefore,
+    NODE,
+    linkGrantee(EDIT_LINK),
+    outsider,
+    LINK_KEYS,
+);
 const lateLeaver = await recordBy(leaver, openBefore, OTHER_NODE);
 const narrowMember = await recordBy(member, await at(narrowing, 2));
 const narrowManager = await recordBy(manager, await at(narrowing, 3), OTHER_NODE);
@@ -407,6 +415,20 @@ const recordCases: RecordCase[] = [
             ? { ok: true as const, digest: editDigest }
             : { ok: false as const, reason: 'keys' as const },
     })),
+    {
+        name: 'a link that edits, by somebody who has left since',
+        chain: 'open',
+        head: 3,
+        signed: leaversLink,
+        expect: {
+            workspaceId: AREA,
+            nodeId: NODE,
+            grantee: linkGrantee(EDIT_LINK),
+            granteeKeysOf: null,
+            linkKeys: LINK_KEYS,
+        },
+        expected: { ok: true, digest: await digestFor(leaversLink) },
+    },
     {
         name: 'sealed to other keys than it names',
         chain: 'open',
@@ -613,6 +635,34 @@ const madeSince = await listBy(
     [...here!, ...gone!, ...again!].map((item) => item.record),
 );
 
+/* The leaver's link has a new address: a manager signed for it once the leaver had gone, in the place of theirs. */
+const leaversEdits = gone![0]!;
+const backGone = await at(back, 4);
+const newAddress = await recordBy(
+    manager,
+    backGone,
+    NODE,
+    linkGrantee(EDIT_LINK),
+    outsider,
+    OTHER_LINK_KEYS,
+);
+const before = await listBy(member, backIn, null, [leaversEdits.record]);
+const instead = await listBy(manager, backGone, before.verified, [newAddress]);
+/* One the leaver lists in the removal's window, after this device last looked. */
+const seenFirst = await listBy(member, openBefore, null, [link]);
+const listedLate = await listBy(leaver, openBefore, seenFirst.verified, [link, leaversLink]);
+/* One a member made while everyone could share. */
+const everyone = await at(narrowing, 2);
+const narrowEdits = await recordBy(
+    member,
+    everyone,
+    NODE,
+    linkGrantee(EDIT_LINK),
+    outsider,
+    LINK_KEYS,
+);
+const narrowEditList = await listBy(member, everyone, null, [narrowEdits]);
+
 type CarryCase = {
     name: string;
     chain: 'open' | 'narrowing' | 'flip' | 'back';
@@ -693,20 +743,27 @@ const carryCases: CarryCase[] = [
         },
     },
     {
-        name: 'a link that edits ends once its maker has left, whatever this device saw; their view link stays, and so does a share with somebody who may edit',
+        name: 'a link that edits outlives its maker in the family, as their view link and their share with somebody who may edit do',
         chain: 'back',
         head: 4,
         document: madeIn.document,
         mark: markAfterRead(null, backIn.roster, madeIn.verified),
         items: [...here!, ...gone!],
         expected: {
-            carried: ['gone-person', 'gone-views', 'here-edits', 'here-person', 'here-views'],
-            ended: [{ id: 'gone-edits', reason: 'maker-left' }],
+            carried: [
+                'gone-edits',
+                'gone-person',
+                'gone-views',
+                'here-edits',
+                'here-person',
+                'here-views',
+            ],
+            ended: [],
             fromRemoved: 0,
         },
     },
     {
-        name: 'a maker who left and came back does not bring the link that edits back; one made since is carried',
+        name: 'a maker who left and came back changes nothing for what they made before',
         chain: 'back',
         head: 5,
         document: madeSince.document,
@@ -717,13 +774,75 @@ const carryCases: CarryCase[] = [
                 'again-edits',
                 'again-person',
                 'again-views',
+                'gone-edits',
                 'gone-person',
                 'gone-views',
                 'here-edits',
                 'here-person',
                 'here-views',
             ],
-            ended: [{ id: 'gone-edits', reason: 'maker-left' }],
+            ended: [],
+            fromRemoved: 0,
+        },
+    },
+    {
+        name: 'a manager’s record for a new address takes the place of the maker’s, who has left: the old address ends, and neither record vouches for the other’s keys',
+        chain: 'back',
+        head: 4,
+        document: instead.document,
+        mark: markAfterRead(null, backIn.roster, before.verified),
+        items: [
+            { ...editItem('new', OTHER_LINK_KEYS), record: newAddress },
+            leaversEdits,
+            { ...editItem('new-record-old-keys', LINK_KEYS), record: newAddress },
+            { ...leaversEdits, id: 'old-record-new-keys', linkKeys: OTHER_LINK_KEYS },
+        ],
+        expected: {
+            carried: ['new'],
+            ended: [
+                { id: 'gone-edits', reason: 'not-listed' },
+                { id: 'new-record-old-keys', reason: 'record' },
+                { id: 'old-record-new-keys', reason: 'record' },
+            ],
+            fromRemoved: 0,
+        },
+    },
+    {
+        name: 'the old address, served with the list from before the new one, is refused',
+        chain: 'back',
+        head: 4,
+        document: before.document,
+        mark: markAfterRead(
+            markAfterRead(null, backIn.roster, before.verified),
+            backGone.roster,
+            instead.verified,
+        ),
+        items: [leaversEdits],
+        expected: { refused: OLDER_LIST },
+    },
+    {
+        name: 'a removed maker’s link that edits, listed only after this device last looked, ends',
+        chain: 'open',
+        head: 3,
+        document: listedLate.document,
+        mark: markAfterRead(null, openBefore.roster, seenFirst.verified),
+        items: [linkItem, { ...editItem('late', LINK_KEYS), record: leaversLink }],
+        expected: {
+            carried: ['link'],
+            ended: [{ id: 'late', reason: 'added-after-removal' }],
+            fromRemoved: 0,
+        },
+    },
+    {
+        name: 'a narrower setting ends a link that edits whose maker may no longer share',
+        chain: 'narrowing',
+        head: 3,
+        document: narrowEditList.document,
+        mark: null,
+        items: [{ ...editItem('member', LINK_KEYS), record: narrowEdits }],
+        expected: {
+            carried: [],
+            ended: [{ id: 'member', reason: 'not-allowed' }],
             fromRemoved: 0,
         },
     },

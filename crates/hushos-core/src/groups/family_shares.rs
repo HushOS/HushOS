@@ -1258,8 +1258,6 @@ pub enum CarryReason {
     NotListed,
     /// A member list between the record's and the head's was not served.
     NoRoster,
-    /// It is a link that edits, and its granter was not in the family on every member list since the record's.
-    MakerLeft,
     /// The family's setting stopped allowing its granter at some member list since the record's.
     NotAllowed,
     /// Its granter was removed, and it was not on the list this device saw before that.
@@ -1279,7 +1277,6 @@ impl CarryReason {
             CarryReason::Record => "record",
             CarryReason::NotListed => "not-listed",
             CarryReason::NoRoster => "no-roster",
-            CarryReason::MakerLeft => "maker-left",
             CarryReason::NotAllowed => "not-allowed",
             CarryReason::AddedAfterRemoval => "added-after-removal",
             CarryReason::ListUnreadable => "list-unreadable",
@@ -1333,11 +1330,8 @@ pub struct CarryReport {
 /// member, or to an outsider who has joined since, ends; one made to someone
 /// after they left, who has not been back, is an outsider's); its digest on the newest list, under its own item and recipient ([`CarryReason::ListMismatch`]), checked against
 /// this device's mark; every member list from the record's through the head
-/// served ([`CarryReason::NoRoster`]); a link that edits having its granter
-/// active on each ([`CarryReason::MakerLeft`]: it ends with their membership,
-/// and coming back does not revive it, where a share or a view link outlives
-/// its maker); each letting its granter share by the
-/// roles their entry had on it ([`CarryReason::NotAllowed`]: narrowing and
+/// served ([`CarryReason::NoRoster`]) and letting its granter share by the
+/// roles their entry had on each ([`CarryReason::NotAllowed`]: narrowing and
 /// widening again does not revive it); and, for a granter the head marks as
 /// left, on the newest list this device saw before the roster that marked
 /// them, by the record digests its mark kept ([`CarryReason::AddedAfterRemoval`];
@@ -1455,24 +1449,15 @@ fn grantee_was_member(
     Ok(())
 }
 
-/*
- * Whether every roster from the record's through `head_version` let its granter share, and, for a link that edits, has
- * them in the family: its maker knows the address, and what it writes counts as what they let in. The role alone
- * doesn't say it is one: a share with somebody who may edit has the same, and outlives its maker like any other.
- */
+/* Whether every roster from the record's through `head_version` let its granter share. */
 fn allowed_throughout(
     rosters: &BTreeMap<u64, Roster>,
     record: &ShareRecord,
     head_version: u64,
 ) -> Result<(), CarryReason> {
-    let edit_link = record.role == ShareRole::Editor && is_link(&record.grantee);
     for version in record.roster_version..=head_version {
         let Some(roster) = rosters.get(&version) else { return Err(CarryReason::NoRoster) };
-        let granter = roster.entry(&record.granter_user_id);
-        if edit_link && granter.is_none_or(|entry| entry.status != MemberStatus::Active) {
-            return Err(CarryReason::MakerLeft);
-        }
-        if !may_share_policy(roster, granter, false) {
+        if !may_share_policy(roster, roster.entry(&record.granter_user_id), false) {
             return Err(CarryReason::NotAllowed);
         }
     }

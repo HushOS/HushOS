@@ -5,6 +5,49 @@
 use hushos_core::*;
 use serde_json::Value;
 
+/* The family's record, opened by a record somebody signed that is on the folder's list. */
+fn family_s_record(family: &Value, at: &LinkGeneration, node_id: String) -> LinkWriterRecord {
+    let signed = &family["signed"];
+    let text = |of: &Value, key: &str| of[key].as_str().unwrap().to_string();
+    let bytes = |key: &str| base64url_decode(text(family, key)).unwrap();
+    assert_eq!(signed["role"], "editor");
+    let record = ShareRecord {
+        group_id: text(signed, "groupId"),
+        workspace_id: text(signed, "workspaceId"),
+        node_id: text(signed, "nodeId"),
+        grantee: text(signed, "grantee"),
+        grantee_key_digest: text(signed, "granteeKeyDigest"),
+        role: ShareRole::Editor,
+        granter_user_id: text(signed, "granterUserId"),
+        granter_key_version: signed["granterKeyVersion"].as_u64().unwrap(),
+        roster_version: signed["rosterVersion"].as_u64().unwrap(),
+    };
+    let entry = FamilyShareEntry {
+        digest: text(family, "signedDigest"),
+        added_at: 1,
+        node_id: record.node_id.clone(),
+        grantee: record.grantee.clone(),
+    };
+    let list = FamilySharesList {
+        group_id: record.group_id.clone(),
+        workspace_id: record.workspace_id.clone(),
+        list_version: 1,
+        previous_digest: String::new(),
+        writer_user_id: record.granter_user_id.clone(),
+        writer_key_version: 1,
+        roster_version: record.roster_version,
+        entries: vec![entry],
+    };
+    let list = VerifiedFamilyShares { list, digest: String::new(), document_version: None };
+    let ctx = FamilyLinkRecordContext {
+        at: at.clone(),
+        group_id: text(family, "groupId"),
+        area_key_version: family["areaKeyVersion"].as_u64().unwrap(),
+        node_id,
+    };
+    family_link_record_open(ctx, bytes("areaKey"), bytes("record"), Some(record), Some(&list)).unwrap()
+}
+
 /* What a browser wrote through a link and a phone doesn't take, or the other way round, is work nobody can trust. */
 #[test]
 fn both_languages_links_are_vouched_for_and_what_they_wrote_is_taken() {
@@ -24,7 +67,10 @@ fn both_languages_links_are_vouched_for_and_what_they_wrote_is_taken() {
         };
 
         // What the link key makes.
-        let keys = link_writing_keys(bytes(&link, "linkKey"), at.clone()).unwrap().public_keys;
+        let sealed = &link["record"];
+        let link_key = link_key(&bytes(sealed, "secret"), &bytes(sealed, "fromPassword")).unwrap().to_vec();
+        assert_eq!(link_key, bytes(&link, "linkKey"), "{made_by}");
+        let keys = link_writing_keys(link_key, bytes(sealed, "token"), at.clone()).unwrap().public_keys;
         assert_eq!(keys.signing_public_key, bytes(&link, "signingPublicKey"), "{made_by}");
         assert_eq!(keys.ml_dsa_public_key, bytes(&link, "mlDsaPublicKey"), "{made_by}");
         assert_eq!(
@@ -92,12 +138,13 @@ fn both_languages_links_are_vouched_for_and_what_they_wrote_is_taken() {
             user_id: text(ids, "userId"),
             node_id: text(ids, "nodeId"),
         };
-        let record =
+        let makers =
             link_writer_record_open(place, bytes(&link, "settingsKey"), bytes(&link, "makerRecord")).unwrap();
-        let sealed = &link["record"];
-        assert_eq!(record.secret, bytes(sealed, "secret"), "{made_by}");
-        assert_eq!(record.token, bytes(sealed, "token"), "{made_by}");
-        assert_eq!(record.from_password, bytes(sealed, "fromPassword"), "{made_by}");
+        for record in [makers, family_s_record(&link["family"], &at, text(ids, "nodeId"))] {
+            assert_eq!(record.secret, bytes(sealed, "secret"), "{made_by}");
+            assert_eq!(record.token, bytes(sealed, "token"), "{made_by}");
+            assert_eq!(record.from_password, bytes(sealed, "fromPassword"), "{made_by}");
+        }
         let version = &link["version"];
         let name = |envelope: &str| {
             let saved = WriterNameContext {

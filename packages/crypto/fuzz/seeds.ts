@@ -875,10 +875,22 @@ export function documents(target: Target): Uint8Array[] {
         case 'link_writer':
             return [
                 ...(['web', 'core'] as const).flatMap((by) => {
-                    const { at, word, signingPublicKey, mlDsaPublicKey, challenge, ticket } =
-                        linkWriter(by);
+                    const {
+                        at,
+                        word,
+                        family,
+                        signingPublicKey,
+                        mlDsaPublicKey,
+                        challenge,
+                        ticket,
+                    } = linkWriter(by);
                     const { workspaceId, linkId, generation, nodeId } = at;
                     const { keyEpoch, granterUserId, granterKeyVersion } = word;
+                    const entry = {
+                        digest: family.signedDigest,
+                        nodeId: family.signed.nodeId,
+                        grantee: family.signed.grantee,
+                    };
                     const said = {
                         workspaceId,
                         linkId,
@@ -908,6 +920,30 @@ export function documents(target: Target): Uint8Array[] {
                                 generation,
                                 challenge,
                                 ticket,
+                                ...other,
+                            }),
+                        ),
+                        ...[
+                            {},
+                            { generation: generation + 1 },
+                            { areaKeyVersion: family.areaKeyVersion + 1 },
+                            { groupId: workspaceId },
+                            { nodeId: linkId },
+                            { record: family.record.slice(4) },
+                            { entry: { ...entry, digest: challenge } },
+                            { entry: { ...entry, nodeId: linkId } },
+                        ].map((other) =>
+                            json({
+                                op: 'family',
+                                by,
+                                workspaceId,
+                                linkId,
+                                generation,
+                                nodeId,
+                                groupId: family.groupId,
+                                areaKeyVersion: family.areaKeyVersion,
+                                record: family.record,
+                                entry,
                                 ...other,
                             }),
                         ),

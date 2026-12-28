@@ -15,8 +15,10 @@ import {
     linkTrust,
     linkWordStatement,
     linkWritingKeys,
+    openFamilyLinkRecord,
     openLinkWriterRecord,
     openWriterName,
+    sealFamilyLinkRecord,
     sealLinkWriterRecord,
     sealWriterName,
     signLinkTicket,
@@ -26,7 +28,15 @@ import {
     vouchedByMaker,
     type LinkWord,
 } from './link-writer';
-import { placeOf, standingOf } from './link-writer-testkit';
+import {
+    familyCase,
+    filled,
+    placeOf,
+    standingOf,
+    vouching,
+    type FamilyCase,
+} from './link-writer-testkit';
+import { linkKeyFrom } from './links';
 import type { SignedVerdict, TrustedWriter } from './signed-records';
 
 const random = (bytes: number) => crypto.getRandomValues(new Uint8Array(bytes));
@@ -59,7 +69,7 @@ const elsewhere = [
     { generation: 1 },
     { generation: 3 },
 ] as const;
-const linkKey = random(32);
+const [linkKey, token] = [random(32), random(32)];
 
 type Keys = Awaited<ReturnType<typeof linkWritingKeys>>;
 type Maker = ReturnType<typeof identity>;
@@ -75,23 +85,27 @@ const identity = (keyVersion = 3) => {
 };
 beforeAll(async () => {
     await sodium.ready;
-    keys = await linkWritingKeys(linkKey, at);
+    keys = await linkWritingKeys(linkKey, token, at);
     maker = identity();
 });
 
 describe('the writing keys', () => {
-    it('are others for another link, generation, space or link key, in both halves', async () => {
-        const again = await linkWritingKeys(linkKey, at);
+    it('are others for another link, generation, space, link key or token, in both halves', async () => {
+        const again = await linkWritingKeys(linkKey, token, at);
         expect([again.signingPublicKey, again.mlDsaPublicKey]).toEqual([
             keys.signingPublicKey,
             keys.mlDsaPublicKey,
         ]);
         const others = await Promise.all([
-            ...elsewhere.map((change) => linkWritingKeys(linkKey, { ...at, ...change })),
-            linkWritingKeys(flipped(linkKey, 0), at),
+            ...elsewhere.map((change) => linkWritingKeys(linkKey, token, { ...at, ...change })),
+            linkWritingKeys(flipped(linkKey, 0), token, at),
+            linkWritingKeys(linkKey, flipped(token, 0), at),
         ]);
         for (const half of ['signingPublicKey', 'mlDsaPublicKey'] as const)
-            expect(new Set([keys, ...others].map((of) => encode(of[half]))).size).toBe(6);
+            expect(new Set([keys, ...others].map((of) => encode(of[half]))).size).toBe(7);
+        await expect(linkWritingKeys(linkKey, token.slice(1), at)).rejects.toThrow(
+            'Invalid link token.',
+        );
     });
 
     it('have the digest the design writes down', async () => {
@@ -138,8 +152,8 @@ describe('the maker’s word', () => {
             standing: { by: 'maker', keyEpoch: 9 },
         });
         // The server's own keys in place of either half, or another generation's.
-        const theirs = await linkWritingKeys(random(32), at);
-        const later = await linkWritingKeys(linkKey, { ...at, generation: 3 });
+        const theirs = await linkWritingKeys(random(32), token, at);
+        const later = await linkWritingKeys(linkKey, token, { ...at, generation: 3 });
         for (const swapped of [
             { ...keys, signingPublicKey: theirs.signingPublicKey },
             { ...keys, mlDsaPublicKey: theirs.mlDsaPublicKey },
@@ -153,7 +167,7 @@ describe('the maker’s word', () => {
     it('gives back the keys it checked, whatever happens to the buffers meanwhile', async () => {
         const word = said();
         const signature = await signLinkWord(word, keys, maker.signer);
-        const theirs = await linkWritingKeys(random(32), at);
+        const theirs = await linkWritingKeys(random(32), token, at);
         for (const half of ['signingPublicKey', 'mlDsaPublicKey'] as const) {
             const vouched = await reusedWhileHashing(keys[half], theirs[half], (buffer) =>
                 vouchedByMaker({ word, keys: { ...keys, [half]: buffer }, signature }, trusted()),
@@ -244,7 +258,7 @@ describe('a family’s record', () => {
             keys: { writer: keys.writer, signingPublicKey: keys.signingPublicKey },
             standing: { by: 'family', ...LISTED },
         });
-        const theirs = await linkWritingKeys(random(32), at);
+        const theirs = await linkWritingKeys(random(32), token, at);
         expect(await vouchedByFamily({ at, keys: theirs }, await record(), LISTED)).toBeNull();
         for (const change of elsewhere)
             expect(
@@ -254,7 +268,7 @@ describe('a family’s record', () => {
     });
 
     it('gives back the keys it checked, and what the list says', async () => {
-        const theirs = await linkWritingKeys(random(32), at);
+        const theirs = await linkWritingKeys(random(32), token, at);
         const [verdict, ended] = [await record(), { listed: false, lastKeyEpoch: 4 } as const];
         for (const half of ['signingPublicKey', 'mlDsaPublicKey'] as const) {
             const vouched = await reusedWhileHashing(keys[half], theirs[half], (buffer) =>
@@ -323,7 +337,7 @@ describe('a ticket', () => {
                 await verifyLinkTicket(keys, { ...at, ...change }, challenge, ticket),
                 JSON.stringify(change),
             ).toBe(false);
-        const theirs = await linkWritingKeys(random(32), at);
+        const theirs = await linkWritingKeys(random(32), token, at);
         const forged = await signLinkTicket(theirs, at, challenge);
         const [first, second] = [ticket.slice(), ticket.slice()];
         first.set(forged.subarray(0, 64));
@@ -399,6 +413,136 @@ describe('the maker’s record', () => {
                 Array.from({ length: keys }, () => new Uint8Array(32)),
             );
         });
+    });
+});
+
+describe('the family’s record', () => {
+    const { base, records } = cases.family;
+    it.each((records as FamilyCase[]).map((row) => [row.name, row] as const))(
+        'opens or stays shut: %s',
+        async (_, row) => {
+            const { sealed, contents, opened, vouching } = await familyCase(base, row);
+            const envelope =
+                row.sealed?.as === 'maker'
+                    ? await sealLinkWriterRecord(contents, filled(sealed.areaKey), {
+                          ...sealed,
+                          userId: sealed.groupId,
+                      })
+                    : await sealFamilyLinkRecord(contents, filled(sealed.areaKey), sealed);
+            const opening = openFamilyLinkRecord(
+                envelope,
+                filled(opened.areaKey),
+                opened,
+                vouching,
+            );
+            if (row.opens) expect(await opening).toEqual(contents);
+            else await expect(opening).rejects.toThrow(UnopenedError);
+        },
+    );
+
+    it('is refused when it is damaged, or its record doesn’t hold', async () => {
+        const { sealed, contents, vouching } = await familyCase(base, { name: '', opens: true });
+        const areaKey = filled(sealed.areaKey);
+        const envelope = await sealFamilyLinkRecord(contents, areaKey, sealed);
+        for (const bad of [flipped(envelope, 30), envelope.slice(1)])
+            await expect(openFamilyLinkRecord(bad, areaKey, sealed, vouching)).rejects.toThrow(
+                UnopenedError,
+            );
+        const refused = { ok: false, reason: 'not-allowed' } as const;
+        await expect(
+            openFamilyLinkRecord(envelope, areaKey, sealed, { ...vouching, record: refused }),
+        ).rejects.toThrow(UnopenedError);
+    });
+
+    it('doesn’t open as the record its maker keeps, under the same key and in the same place', async () => {
+        const { sealed, contents } = await familyCase(base, { name: '', opens: true });
+        const key = filled(sealed.areaKey);
+        const envelope = await sealFamilyLinkRecord(contents, key, sealed);
+        await expect(
+            openLinkWriterRecord(envelope, key, { ...sealed, userId: sealed.groupId }),
+        ).rejects.toThrow(UnopenedError);
+    });
+
+    it('wipes what it opened when it isn’t the link somebody signed for, and the keys it made', async () => {
+        const { sealed, contents, vouching } = await familyCase(base, {
+            name: '',
+            sealed: { token: 5 },
+            opens: false,
+        });
+        const areaKey = filled(sealed.areaKey);
+        const envelope = await sealFamilyLinkRecord(contents, areaKey, sealed);
+        const cut = vi.spyOn(Uint8Array.prototype, 'slice');
+        const made = vi.spyOn(sodium, 'crypto_generichash');
+        const pair = vi.spyOn(sodium, 'crypto_sign_seed_keypair');
+        try {
+            await expect(openFamilyLinkRecord(envelope, areaKey, sealed, vouching)).rejects.toThrow(
+                UnopenedError,
+            );
+            const fields = cut.mock.results
+                .map((of) => of.value as Uint8Array)
+                .filter((_, index) => (cut.mock.contexts[index] as Uint8Array).length === 96);
+            expect(fields).toHaveLength(3);
+            const linkKeys = made.mock.results.map((of) => of.value as Uint8Array);
+            expect(linkKeys).toHaveLength(1);
+            const signing = pair.mock.results.map(
+                (of) => (of.value as { privateKey: Uint8Array }).privateKey,
+            );
+            expect(signing).toHaveLength(1);
+            for (const secret of [...fields, ...linkKeys, ...signing])
+                expect(secret.every((byte) => byte === 0)).toBe(true);
+        } finally {
+            vi.restoreAllMocks();
+        }
+    });
+
+    /* Maya made the link and left; Sam, a manager, gave it a new address. What came through hers stays hers. */
+    it('gives way to the new address, and what the old one wrote still counts where it did', async () => {
+        const story = async (generation: number, granter: string) => {
+            const ctx = { ...base, generation };
+            const contents = { secret: random(32), token: random(32), fromPassword: random(32) };
+            const own = await linkWritingKeys(
+                await linkKeyFrom(contents.secret, contents.fromPassword),
+                contents.token,
+                ctx,
+            );
+            const record: ShareRecord = {
+                groupId: base.groupId,
+                workspaceId: base.workspaceId,
+                nodeId: base.nodeId,
+                grantee: `link:${base.linkId}`,
+                granteeKeyDigest: await linkKeysDigest(own, ctx),
+                role: 'editor',
+                granterUserId: granter,
+                granterKeyVersion: 1,
+                rosterVersion: generation,
+            };
+            return { ctx, contents, own, ...(await vouching(record)) };
+        };
+        const [hers, his] = [await story(1, userId), await story(2, other)];
+        const areaKey = random(32);
+        const [old, present] = await Promise.all(
+            [hers, his].map((of) => sealFamilyLinkRecord(of.contents, areaKey, of.ctx)),
+        );
+        const { list } = his;
+        expect(await openFamilyLinkRecord(present!, areaKey, his.ctx, his)).toEqual(his.contents);
+        await expect(
+            openFamilyLinkRecord(old!, areaKey, hers.ctx, { record: hers.record, list }),
+        ).rejects.toThrow(UnopenedError);
+
+        const ended = { listed: false, lastKeyEpoch: 4 } as const;
+        const vouched = await vouchedByFamily({ at: hers.ctx, keys: hers.own }, hers.record, ended);
+        const under = (keyEpoch: number, heldByEpoch: number) =>
+            linkTrust(vouched, { under: 'present', linked: { keyEpoch, heldByEpoch } });
+        expect(linkTrust(vouched, { under: 'past', onClosedList: true })).not.toBeNull();
+        expect(under(9, 4)).not.toBeNull();
+        expect(under(9, 9)).toBeNull();
+        // Hers never stand for his, nor his for hers.
+        expect(
+            await vouchedByFamily({ at: his.ctx, keys: hers.own }, his.record, LISTED),
+        ).toBeNull();
+        expect(
+            await vouchedByFamily({ at: his.ctx, keys: his.own }, hers.record, LISTED),
+        ).toBeNull();
     });
 });
 

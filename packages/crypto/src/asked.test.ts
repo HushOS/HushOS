@@ -2,12 +2,15 @@ import { readdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { API, SignatureKind, SymbolFlags, type Type } from 'typescript/unstable/sync';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import linkCases from '../../../crates/hushos-core/fixtures/link-writer-cases.json';
 import {
     linkKeysDigest,
     linkWordStatement,
     linkWritingKeys,
+    openFamilyLinkRecord,
     openLinkWriterRecord,
     openWriterName,
+    sealFamilyLinkRecord,
     sealLinkWriterRecord,
     sealWriterName,
     signLinkTicket,
@@ -16,6 +19,7 @@ import {
     vouchedByFamily,
     vouchedByMaker,
 } from './drive/link-writer';
+import { familyCase, filled } from './drive/link-writer-testkit';
 import { asOf, bytes, cases, keptOf, proofOf, recordOf, trusted } from './drive/files-v4-testkit';
 import {
     keptIntegrity,
@@ -114,7 +118,7 @@ let chain: AcceptedRosters;
 let rosters: Map<number, Roster>;
 beforeAll(async () => {
     [maker, friend, leaver] = [await person(1), await person(3), await person(4)];
-    link = await linkWritingKeys(random(32), at);
+    link = await linkWritingKeys(random(32), random(32), at);
     signers = [mlDsaKeypair(random(32)), mlDsa87Keypair(random(32))].map((lattice) => ({
         signer: { signingKey: maker.signer.signingKey, mlDsaSecretKey: lattice.secretKey },
         keys: {
@@ -152,6 +156,7 @@ const byMaker = () => ({
 });
 const makersContext = { ...at, userId: uuid(3), nodeId: uuid(4) };
 const makersRecord = () => ({ secret: random(32), token: random(32), fromPassword: random(32) });
+const familysLink = () => familyCase(linkCases.family.base, { name: '', opens: true });
 const nameContext = { ...at, nodeId: uuid(4), versionId: uuid(5), objectId: uuid(6) };
 
 /* A share, and a link that edits, from the family's folder. */
@@ -299,7 +304,7 @@ const TABLE: Record<string, Record<string, Asked>> = {
         },
     },
     'drive/link-writer': {
-        linkWritingKeys: () => ask(linkWritingKeys, [secret, at]),
+        linkWritingKeys: () => ask(linkWritingKeys, [secret, random(32), at]),
         linkKeysDigest: () => ask(linkKeysDigest, [publicKeys(), at]),
         linkWordStatement: () => ask(linkWordStatement, [word, publicKeys()]),
         signLinkWord: () => ask(signLinkWord, [word, publicKeys(), signers[1]!.signer]),
@@ -334,6 +339,19 @@ const TABLE: Record<string, Record<string, Asked>> = {
         openLinkWriterRecord: async () => {
             const sealed = await sealLinkWriterRecord(makersRecord(), secret, makersContext);
             await ask(openLinkWriterRecord, [sealed, secret, makersContext]);
+        },
+        sealFamilyLinkRecord: async () => {
+            const { sealed, contents, vouching } = await familysLink();
+            const areaKey = filled(sealed.areaKey);
+            await ask(sealFamilyLinkRecord, [contents, areaKey, sealed], (envelope) =>
+                openFamilyLinkRecord(envelope, areaKey, sealed, vouching),
+            );
+        },
+        openFamilyLinkRecord: async () => {
+            const { sealed, contents, vouching } = await familysLink();
+            const areaKey = filled(sealed.areaKey);
+            const envelope = await sealFamilyLinkRecord(contents, areaKey, sealed);
+            await ask(openFamilyLinkRecord, [envelope, areaKey, sealed, vouching]);
         },
         sealWriterName: () =>
             ask(sealWriterName, ['Erik', secret, nameContext], (sealed) =>
