@@ -4,10 +4,30 @@
 -- And how often a file's present version changed, which deleting its whole history asks for (discardHistory):
 -- counted here, so that a server from before this counts too while the new one starts.
 -- Hand-edited: this header, the lock timeout, and the function and trigger, which Drizzle can't describe.
--- Locks: ACCESS EXCLUSIVE on "drive_uploads" and "file_versions" while the indexes are made, which reads both
--- once: 1.3 s with a million and a half rows in each. On "drive_nodes" at the end, for milliseconds: a column with
--- a constant default rewrites nothing.
+-- Locks: ACCESS EXCLUSIVE on "drive_nodes", "file_versions" and "drive_uploads", all three before anything is done,
+-- and held while the indexes are made, which reads the last two once: 1.3 s with a million and a half rows in each.
+-- They are taken together or not at all: requests take them in no one order (a history reads the item and then
+-- its versions, an upload that begins the item and then the uploads, one that ends the upload and then the item),
+-- so waiting for one while holding another could end in a deadlock, and a failed deploy. It waits holding none.
 SET LOCAL lock_timeout = '5s';--> statement-breakpoint
+DO $$
+DECLARE
+    "until" timestamptz := clock_timestamp() + interval '30 seconds';
+BEGIN
+    LOOP
+        BEGIN
+            LOCK TABLE "drive_nodes" IN ACCESS EXCLUSIVE MODE;
+            LOCK TABLE "file_versions", "drive_uploads" IN ACCESS EXCLUSIVE MODE NOWAIT;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            -- Whatever this try had is let go of here.
+            IF clock_timestamp() > "until" THEN
+                RAISE;
+            END IF;
+        END;
+        PERFORM pg_sleep(0.05);
+    END LOOP;
+END $$;--> statement-breakpoint
 DROP INDEX "drive_uploads_edit_version_idx";--> statement-breakpoint
 DROP INDEX "file_versions_node_idx";--> statement-breakpoint
 CREATE INDEX "file_versions_node_idx" ON "file_versions" ("node_id","superseded_at");--> statement-breakpoint
