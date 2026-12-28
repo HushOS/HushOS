@@ -1,0 +1,25 @@
+packages/db/src/add-links-end.ts
+  s_4677cab5ae2f49::t_b8a898698aa868 4,93
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_87571d7508a573 23,2430-2445,5834-5837,5859,5936
+packages/db/src/retire-objects.ts
+  s_4677cab5ae2f49::t_ea1803eee13398 13-22,43
+packages/drive/src/replicate.store.test.ts
+  s_4677cab5ae2f49::t_cba6b6d68ebf2a 805-840
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "950a23eaebc352ffcd17ea2cb33818a039258f86",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
