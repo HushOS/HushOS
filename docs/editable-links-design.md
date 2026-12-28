@@ -562,7 +562,7 @@ Each fails on something a person, an operator or an attacker would notice.
 
     In seven PRs: the link itself (3a), what is sent and the space it takes (3b), taking it in (3c), undoing it (`created_link`, `others_seq`, section 8), and in three the notices, what operators see and remove, and the report of a page (3d).
 
-    **3a, the link**, as built. All of it is behind `DRIVE_ADD_LINKS_ENABLED`, off by default, until A4. While it is off its routes aren't there.
+    **3a, the link**, as built. All of it is behind `DRIVE_ADD_LINKS_ENABLED`, on by default since A4. With `false` its routes aren't there.
     - **What the released apps sign over a file a link brought** had to be known first, since the server refuses a copy, a move, a new name or a key change of one that is signed as somebody's own writing (3c). None of them does. Read from the code at the tags, v1.0.0 to v1.16.0, for the web, iPhone, Android and the Mac; no old app was run. Each of them signs a record made from another by what that one was: a saved one as saved, one that is locked again, unsigned or signed under a key the app doesn't hold as locked again. What an app couldn't check it sends as locked again or not at all. So nothing they do with such a file is refused.
     - The table is `drive_add_links`. A trigger empties a row in the statement that ends it, whatever ends it: box, title, salt, the token's and the pass's hashes, the maker's record, the space, the end date and the counts. What stays is which link it was, where, whose, and when it ended.
     - Files sent before it ended are an exception since 3b, below.

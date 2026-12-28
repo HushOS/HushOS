@@ -399,7 +399,7 @@ An envelope moved to another folder, another version or another workspace fails 
 
 File contents are padded before they are encrypted. Below 256 bytes, everything is 256 bytes. Above that, at most 6.25% is added, so the server learns a file’s size only to within roughly 2 KiB around 50 KB, 32 KiB around 1 MB, 2 MiB around 100 MB and 32 MiB around 1 GB.
 
-Every name and every version is also signed by the account that wrote it. Your device checks each signature against your own keys and your contacts’ pinned keys. What a contact wrote shows as theirs; if you never compared words with them, Info says **Not verified** beside their name, with no mark on the item. Anything your device can’t tie to you or a contact is marked **Unverified**. It names the writer only from your own contacts: you, a contact, or someone it can’t tell; the server tells it nothing more than an account id. Keys someone has replaced no longer vouch for what they signed. If your device can’t run the check at all, because your contacts or your own earlier keys didn’t load, every item shows **Couldn’t check** until it can, never no mark. A key that only opens a folder, such as a link’s, can no longer plant a file or rename one unnoticed. Unverified items still open: it is a warning, not a lock.
+Every name and every version is also signed by the account that wrote it. Your device checks each signature against your own keys and your contacts’ pinned keys. What a contact wrote shows as theirs; if you never compared words with them, Info says **Not verified** beside their name, with no mark on the item. Anything your device can’t tie to you or a contact is marked **Unverified**. It names the writer only from your own contacts: you, a contact, or someone it can’t tell; the server tells it nothing more than an account id. A file that came through a link says so instead: the name its sender typed, which nobody vouches for, and **by link**, or **Someone with the link**. Keys someone has replaced no longer vouch for what they signed. If your device can’t run the check at all, because your contacts or your own earlier keys didn’t load, every item shows **Couldn’t check** until it can, never no mark. A key that only opens a folder, such as a link’s, can no longer plant a file or rename one unnoticed. Unverified items still open: it is a warning, not a lock.
 
 <Terms
     title="Padding and signatures"
@@ -490,11 +490,16 @@ Because the server serves public keys, a dishonest server could substitute one o
 
 <Section id="links" title={contents.links}>
 
-The secret part of a link sits after the # in the address, which browsers never send to a server. If you add a password, it is needed too. We can see that a link has a password, never what it is. Links can end on a date up to a year away, and you can turn one off at any time. Anyone with the link opens it in their own browser, without an account.
+The secret part of a link sits after the # in the address, which browsers never send to a server. If you add a password, it is needed too. We can see that a link has a password, never what it is. You can turn a link off at any time. Anyone with the link opens it in their own browser, without an account.
+
+What they can do there is what you chose when you made it:
+
+- **Can view.** They see and download what you shared. It can end on a date up to a year away.
+- **Can add files.** They can send files into one folder, and see nothing of what is in it: only the title you gave the link, if any. It always ends, within a year. Files are locked on their device for yours alone, and your device adds them to the folder when you open HushOS. Nobody vouches for who sent a file. The name beside it is what the sender typed.
 
 <Exact>
 
-A link is a share without a recipient. The node key is sealed under a key derived from the link’s secret and, if you set one, a password stretched with Argon2id on the visitor’s device. The server holds the sealed box and a hash of the link’s path; it can open nothing.
+A link that lets people view is a share without a recipient. The node key is sealed under a key derived from the link’s secret and, if you set one, a password stretched with Argon2id on the visitor’s device. The server holds the sealed box and a hash of the link’s path; it can open nothing.
 
 <Terms
     rows={[
@@ -513,6 +518,46 @@ A link is a share without a recipient. The node key is sealed under a key derive
     ]}
 />
 
+A link that lets people add files holds no key to the folder. Your device makes a pair of keys for the link, and files are sealed to the public ones. The address names those keys, so the server can’t put its own in their place, and it is never given them.
+
+<Terms
+    title="Links that add files"
+    rows={[
+        [
+            'Keys',
+            'X25519 and ML-KEM-1024 together, a new pair for each link. The private half is sealed under your own keys, so only your devices open what is sent',
+        ],
+        [
+            'Address',
+            'What stands after the # is a SHA-256 over the link’s public keys and a random value. The page works it out again from what the server gave it, and refuses if it differs',
+        ],
+        [
+            'Password',
+            'As above. With or without one, the page shows the server a value derived from the link’s secret and its password, and the server takes no files without it',
+        ],
+        [
+            'A sent file',
+            'Encrypted as any upload. Its key, its exact size, its name, type and date and the name the sender typed are sealed to the link’s keys. The link’s title is sealed too',
+        ],
+        [
+            'Adding it',
+            'Your device opens what was sealed, checks the sizes and the file’s last part, and gives the file a new key in the folder. In a folder you share, the others see it after that. A file that doesn’t open is not added, and you are told',
+        ],
+        [
+            'Signature',
+            'Your device signs it as something that came through a link, not as your own writing. The sender signs nothing',
+        ],
+        [
+            'What a sender keeps',
+            'The key to what they sent. It doesn’t open the folder, and they can’t change, rename or follow the file',
+        ],
+        [
+            'Limits',
+            'An end date, 1,000 files, and the space you gave the link, if you set a limit. No link takes the last tenth of your storage, or the last 10 GB if that is less',
+        ],
+    ]}
+/>
+
 </Exact>
 
 </Section>
@@ -520,6 +565,8 @@ A link is a share without a recipient. The node key is sealed under a key derive
 <Section id="stop" title={contents.stop}>
 
 When you stop a share or turn off a link, that person is refused on their next request. Then your device changes the keys for that folder and everything in it, and locks them again for everyone who still has access. In a family folder, the device of whoever ended it starts the change, and a manager’s device finishes it if it was left part done. Once the keys have changed, nothing the removed person kept opens what is added under them. Something added while the change is still running can be sealed under the old keys first; the server refuses the removed person all the same, and the change moves it to the new keys. An item whose own key opens for nobody can’t be given new keys, so it keeps the old ones, and so does anything inside it. Nothing can be added to it or changed in it until it opens or is deleted forever, and everything else in that folder still gets new keys. A name or a version that opens for nobody goes along as it is, under the item’s new key. In a family folder, a manager’s device does this part.
+
+A link that lets people add files opens nothing, so turning it off changes no keys. What was sent before that is still yours to add or delete.
 
 In a family folder, the change can be made by the device of someone who doesn’t manage the family. The keys, names and versions’ keys it replaces are then kept on the server, locked as they were, until a manager’s device has checked that nothing was lost. That can be long: there is no limit if no manager opens HushOS. Only managers’ devices are given them, and nothing new is locked with them. But someone who had those earlier keys and got a later copy of our database could open what is kept. An earlier version of a file, or something in the Trash, that is still waiting for that check isn’t deleted by itself when its time is up, so it goes on using the family’s space.
 
@@ -549,20 +596,23 @@ How a rotation visits every item, survives moves made while it runs, and keeps o
 
 <Section id="reports" title={contents.reports}>
 
-Anyone who can see something through a share or a link can report it. Reporting is the only way the people who run the service can see a file: the reporter’s device locks that one item’s key to them, and a folder’s key opens what is in it. They can then dismiss the report, remove the content, hold it, suspend the uploader, or pass it to the relevant authority. Nothing you haven’t shared can be reported, because nobody else can see it.
+Anyone who can see something through a share or a link can report it. Reporting is the only way the people who run the service can see a file: the reporter’s device locks that one item’s key to them, and a folder’s key opens what is in it. They can then dismiss the report, remove the content, hold it, suspend the uploader, or pass it to the relevant authority. Nobody else can report what you haven’t shared, because they can’t see it. The page of a link that adds files can be reported too, which opens its title to the people who run the service and nothing in the folder. And you can report a file that came to you through a link.
 
 <Exact>
 
 <Terms
     rows={[
-        ['Who can report', 'Anyone with access through a share or a link'],
+        [
+            'Who can report',
+            'Anyone with access through a share or a link; whoever opened the page of a link that adds files, for that page; and you, for a file that came through such a link and still holds what was sent',
+        ],
         [
             'What is sealed',
             'The reported item’s key, sealed on the reporter’s device to each operator’s X25519 and ML-KEM-768 keys together. If an operator has no ML-KEM key yet, nothing is sealed and the report waits until they sign in once. Our apps never seal a report to X25519 alone; the server would still accept one that another program sealed that way. The operators and their keys come from the server',
         ],
         [
             'What is kept',
-            'A snapshot of the reported tree and a hold on its stored bytes, past the owner’s deletion',
+            'A snapshot of the reported tree and a hold on its stored bytes, past the owner’s deletion. Of a reported page, its sealed title alone',
         ],
         [
             'Evidence',
@@ -595,6 +645,10 @@ An operator opens a report under their own identity. Which operators a report is
         [
             'Sharing',
             'Which items you share, with which accounts, that a link exists and whether it has a password; not what an item is called or what is in it',
+        ],
+        [
+            'Links that add files',
+            'Which folder one is for, how much it may bring, when it ends, how often it was opened, and which files came through it, when and how big (padded). Not its title, a file’s name or the name a sender typed',
         ],
         [
             'Search',
@@ -697,6 +751,7 @@ Every page carries a Content Security Policy: scripts run only from the app’s 
 <Section id="limits" title={contents.limits}>
 
 - If you lose your password, your recovery phrase and every browser or phone that remembers you, your files are gone. Nobody can get them back, including us.
+- HushOS can’t scan what it can’t read. A file someone sent through a link could be harmful, and nobody vouches for who sent it. Before you download one that a computer could run, the web app asks once, by the file’s name alone.
 - Someone who downloaded a file while they had access keeps that copy. Stopping a share protects what comes next; it can’t reach into someone else’s device.
 - Signing out other browsers, or removing a device, takes effect when they next check in with the server. It can’t erase keys or files a device already holds offline.
 - Files someone kept on their phone from a family folder are deleted when the phone next checks in and learns they’re no longer in the family. A phone that stays offline keeps them.

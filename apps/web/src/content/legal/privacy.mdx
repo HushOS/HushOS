@@ -37,7 +37,7 @@ does not receive any data from instances it does not run.
         ],
         [
             'Sharing',
-            'Which accounts you have shared with and in what role; for links, a hash of the link, its keys sealed so the Service cannot open them, whether it has a password, its expiry, and a count of uses; not the link secret or password',
+            'Which accounts you have shared with and in what role; for links, a hash of the link, its keys sealed so the Service cannot open them, whether it has a password, its expiry, and a count of uses; not the link secret or password. For a link that lets people add files, also its title, sealed, how much space it may take, and each file sent through it: its encrypted contents, its padded size, when it came, and, sealed so the Service cannot open them, its name and the name the sender typed',
         ],
         [
             'Invites',
@@ -124,7 +124,7 @@ Where the Operator sells family plans, a family’s storage covers everyone’s 
 
 ## 8. Reports
 
-Anyone who can see an item through a share or a link can report it. When they do, their browser seals that item's key to the operators of this instance, so that the operators can look at what was reported and nothing else. The Service keeps a snapshot of the reported item and holds its stored bytes, even if the owner deletes it, until the report is closed; the Operator may also keep a copy in a separate evidence store. Depending on the outcome, the Operator may remove the content, suspend the uploader's account, or pass the material to a relevant authority where the law requires or permits it. The Service does not record the network addresses of people who upload, share, or report.
+Anyone who can see an item through a share or a link can report it. The page of a link that lets people add files can be reported as well, which gives the operators its title and nothing in the folder, and you can report a file that came to you through such a link. When someone reports an item, their browser seals that item's key to the operators of this instance, so that the operators can look at what was reported and nothing else. The Service keeps a snapshot of the reported item and holds its stored bytes, even if the owner deletes it, until the report is closed; the Operator may also keep a copy in a separate evidence store. Depending on the outcome, the Operator may remove the content, suspend the account it is in, or pass the material to a relevant authority where the law requires or permits it. The Service does not record the network addresses of people who upload, share, or report.
 
 ## 9. How long data is kept
 
@@ -132,8 +132,9 @@ Anyone who can see an item through a share or a link can report it. When they do
 - Pending email verifications expire after 30 minutes and are then removed.
 - Sessions are removed when they expire or when you sign out. Password changes, password recovery, and key rotation revoke all existing sessions.
 - Server logs are rotated on a short schedule set by the Operator.
+- Files sent through a link you made are kept until you add or delete them, delete the folder for good, or are no longer in the family whose folder it is. A file you added stays until you delete it, like any other.
 - Files you delete go to the trash and are purged after 30 days, or at once if you delete them forever; a replaced version is kept for 30 days. Encrypted bytes named by an open report are kept until it is closed.
-- Stopped shares and links stop working at once, and their keys, end dates and use counts are deleted. A record of what was shared, by whom, with whom and when stays until about 90 days after the item is deleted for good. It goes sooner if either person deletes their account, but in a family folder it can stay without the name of the person who shared it.
+- Stopped shares and links stop working at once, and their keys, end dates and use counts are deleted. If files sent through a link are still waiting for you then, the sealed key that opens them stays until the last of them is added or deleted. A record of what was shared, by whom, with whom and when stays until about 90 days after the item is deleted for good. It goes sooner if either person deletes their account, but in a family folder it can stay without the name of the person who shared it.
 - Requests to approve a sign-in on another device are removed after two days. The asking device’s rough location goes sooner, when the request ends; for a request nobody answers, it goes with the request. Entries in the two-step log are removed after 90 days.
 - Notification events are removed after 30 days. A device’s push registration is removed when you turn notifications off for it, sign out of it, or remove it.
 - Report records are kept while the report is open or on hold, and after that for as long as the Operator's obligations require; evidence copies follow the retention set on the evidence store.

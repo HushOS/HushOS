@@ -4,21 +4,21 @@ import { beforeAll, expect, test, vi } from 'vitest';
 import { loadApiModule } from '@/test/api-app';
 
 /*
- * Links that let people add files are not offered yet. A server that sets nothing must answer their
- * routes as it answers any route it doesn't have, whoever asks and whatever they send.
+ * A server that turned links that let people add files off must answer their routes as it answers any
+ * route it doesn't have, whoever asks and whatever they send.
  */
 
 let handle: (request: Request) => Promise<Response>;
 let paths: string[];
 beforeAll(async () => {
-    vi.stubEnv('DRIVE_ADD_LINKS_ENABLED', '');
+    vi.stubEnv('DRIVE_ADD_LINKS_ENABLED', 'false');
     const { apiApp, handleApiRequest } = await loadApiModule();
     // From the edge on, where bodies are capped and some wait for a session.
     handle = handleApiRequest;
     paths = (apiApp.routes as unknown as { path: string }[]).map(({ path }) => path);
 });
 
-test('nothing sets them on by default, and they answer as routes that are not there', async () => {
+test('turned off, they answer as routes that are not there', async () => {
     expect(paths).toContain('/api/drive/links/open');
     expect(paths.filter((path) => path.includes('add-links'))).toEqual([]);
 

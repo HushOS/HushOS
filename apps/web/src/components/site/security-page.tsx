@@ -57,7 +57,7 @@ const answers: { id: string; title: string; text: string; demo?: ReactNode }[] =
     {
         id: 'links',
         title: 'Links keep their secret from us.',
-        text: 'Browsers never send the part after the #. That part is the key.',
+        text: 'Browsers never send the part after the #. That part is the key. A link that lets people add files shows them nothing of what’s in the folder.',
         demo: <LinkAnatomy />,
     },
     {
@@ -68,7 +68,7 @@ const answers: { id: string; title: string; text: string; demo?: ReactNode }[] =
     {
         id: 'reports',
         title: 'Anything shared can be reported.',
-        text: 'It’s the one way we see a file: someone who can already open it reports it, and their device locks that item’s key to us. What you haven’t shared can’t be reported.',
+        text: 'It’s the one way we see a file: someone who can already open it reports it, and their device locks that item’s key to us. Nobody else can report what you haven’t shared.',
     },
     {
         id: 'where',
@@ -100,7 +100,7 @@ const seen: { what: string; text: string; paid?: string | true; counted?: string
     },
     {
         what: 'Sharing',
-        text: 'Which items you share, with which accounts, and what each may do. That a link exists, whether it has a password, when it ends and how often it was opened.',
+        text: 'Which items you share, with which accounts, and what each may do. That a link exists, whether people can view or add files with it, whether it has a password, when it ends, how often it was opened, and which files came through it.',
     },
     {
         what: 'Your family',
@@ -133,7 +133,7 @@ const unseen = [
     'What’s in them, thumbnails included',
     'What you search for',
     'Your tags, or what carries them',
-    'What a link opens, or its password',
+    'What a link opens, its title or its password',
     'The keys to any of it',
 ];
 

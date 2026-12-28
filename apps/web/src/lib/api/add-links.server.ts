@@ -353,7 +353,7 @@ const routes = new Elysia()
     );
 
 /*
- * Not there at all while DRIVE_ADD_LINKS_ENABLED is off, its default: asked for, they answer as any
+ * Not there at all with DRIVE_ADD_LINKS_ENABLED=false: asked for, they answer as any
  * route this server doesn't have, whatever is sent. The type says what is there when it is on.
  */
 export const addLinksApi = (

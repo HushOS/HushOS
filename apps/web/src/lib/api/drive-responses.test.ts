@@ -98,7 +98,6 @@ vi.stubEnv('STORAGE_ACCESS_KEY_ID', 'test');
 vi.stubEnv('STORAGE_BUCKET', 'test');
 vi.stubEnv('STORAGE_ENDPOINT', 'http://127.0.0.1:1');
 vi.stubEnv('STORAGE_SECRET_ACCESS_KEY', 'test');
-vi.stubEnv('DRIVE_ADD_LINKS_ENABLED', 'true');
 vi.stubEnv('DRIVE_PAST_KEYS_ENABLED', 'true');
 const { granteeView, nodeView, rotationWorkView } = await import('@hushos/drive/server');
 

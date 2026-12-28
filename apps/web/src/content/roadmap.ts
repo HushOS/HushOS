@@ -59,6 +59,22 @@ export const sections: RoadmapSection[] = [
         summary: 'Live at hushos.com, and in a self-hosted copy that runs the latest code.',
         items: [
             {
+                id: 'links-that-add-files',
+                status: 'shipped',
+                // The month it is switched on at hushos.com, set when this is merged.
+                month: 'December 2026',
+                area: 'Drive',
+                title: 'Links people can add files with',
+                body: 'Make a link to a folder that lets anyone send files into it, without an account and without seeing what’s there. Files are locked on their device for yours alone. On the web, iPhone and Android.',
+                links: [
+                    {
+                        kind: 'docs',
+                        path: 'docs/editable-links-design.md',
+                        label: 'Read the design',
+                    },
+                ],
+            },
+            {
                 id: 'fast-opening',
                 status: 'shipped',
                 month: 'December 2026',

@@ -18,8 +18,6 @@ export async function loadApi() {
     vi.stubEnv('STORAGE_ENDPOINT', 'http://127.0.0.1:1');
     vi.stubEnv('STORAGE_SECRET_ACCESS_KEY', 'test');
     vi.stubEnv('GROUPS_ENABLED', 'true');
-    // Off by default until the links are offered; on here, so their routes are held to the rest's rules.
-    vi.stubEnv('DRIVE_ADD_LINKS_ENABLED', process.env.DRIVE_ADD_LINKS_ENABLED ?? 'true');
     // Outside Nitro there is no request context for the logger.
     vi.doMock('@/lib/platform/server/logging.server', () => {
         const log = { set() {}, error() {}, info() {}, warn() {} };
