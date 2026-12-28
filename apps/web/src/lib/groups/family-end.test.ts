@@ -461,6 +461,14 @@ describe('an end met without the lock', () => {
         },
     );
 
+    test('a removal takes the rest of the family too, once the lock is free', async () => {
+        const f = await family();
+        const answer = await slowly(f, 'removal');
+        f.removed();
+        await answer();
+        expect(await f.store.chain(USER, GROUP)).toBeNull();
+    });
+
     test('is finished once the numbers can be read again, though they couldn’t be then', async () => {
         const f = await family();
         f.breaks({ read: broken, end: broken });
@@ -597,7 +605,9 @@ describe('an end the drafts’ database has, and the family’s record doesn’t
         f.member();
         await f.check();
         expect(await f.here.editor().type('since')).toBe(true);
-        f.removed();
+        // That one has an id, so its end is another though it can't be noted either.
+        unwritable(f);
+        f.results.groupAccept = () => FORK;
         await f.check();
         expect(await stored()).toBeNull();
     });

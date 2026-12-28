@@ -732,7 +732,8 @@ export const forked = (ctx: GroupContext, groupId: string) => endFound(ctx, grou
 /*
  * The same, met by a check that holds no lock (`unheld`). It is noted at once, and only for the stay
  * the check began in: another tab may be through that one's end, and in the family again with new
- * drafts. Under the lock it is told again, in case it couldn't be noted; `finish` then runs there, never waited for: the caller may be what its holder waits for.
+ * drafts. Under the lock it is told again, in case it couldn't be noted, and `finish` runs there. That
+ * is never waited for: the caller may be what the lock's holder waits for.
  */
 async function endFoundUnheld(
     ctx: GroupContext,
@@ -1041,10 +1042,10 @@ export function syncGroup(
 
 /*
  * Every family this device holds something of: a record or a pending join, a folder's client open
- * in this tab or counts of its drafts' ends (another tab's wipe took the record from under it), or a mirror no record names,
- * which the settings pin ties to its family. A pin alone is nothing held: it stays for good, so
- * every family ever left would be asked about at every page load. What can't be read now is left to
- * the next pass.
+ * in this tab or the counts of its drafts' ends (another tab's wipe took the record from under
+ * either), or a mirror no record names, which the settings pin ties to its family. A pin alone is
+ * nothing held: it stays for good, so every family ever left would be asked about at every page
+ * load. What can't be read now is left to the next pass.
  */
 async function heldFamilies(ctx: GroupContext): Promise<Set<string>> {
     const [kept, pins] = await Promise.all([
