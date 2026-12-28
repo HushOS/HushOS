@@ -1,11 +1,13 @@
 import { decryptKey, encryptKey } from '../primitives/aead';
 import { encodeStatement, sameBytes, uuid } from '../primitives/canonical';
 import { CryptoError } from '../primitives/errors';
-import { encode } from '../primitives/keys';
-import type { Writer } from '../primitives/signature-batch';
+import { copyOf, encode } from '../primitives/keys';
+import { proofCopy, sameWriter, verifyBatch, type BatchProof } from '../primitives/signature-batch';
 import { count, digest, signStatement, verifyStatement } from '../primitives/signatures';
 import { SIZES } from '../primitives/sizes';
 import { ENVELOPE_NONCE_BYTES, KEY_BYTES } from './drive';
+import { readRecordSignature } from './record-signature';
+import { bytesParts, writerKeysCopy, type StoredBytes, type WriterKeys } from './signed-records';
 
 /*
  * A file's past keys (docs/version-history-design.md 4). A key change seals the present version again and leaves
@@ -20,12 +22,16 @@ import { ENVELOPE_NONCE_BYTES, KEY_BYTES } from './drive';
  *               without a signature isn't on it and isn't counted, and never reads better than unsigned:
  *               sha256(["hushos/drive/listed", 1, versionId, objectId, contentSuite, sha256(contentKeyEnvelope),
  *                       writer, sha256(signature)])
- *   statement   ["hushos/drive/sig/history", 1, "written", ["account", userId, keyVersion], workspaceId, nodeId,
+ *               sha256(["hushos/drive/listed", 2, versionId, objectId, contentSuite, sha256(contentKeyEnvelope),
+ *                       writer, bytes, sha256(Ed25519 signature)])
+ *   statement   ["hushos/drive/sig/history", N, "written", ["account", userId, keyVersion], workspaceId, nodeId,
  *                ["key", keyId], count, sha256(list)]
  *
- * 1 is the statement's version, the only one there is. Under it a list closes a key and nothing else, and the entry's
- * third part stays zeros. The reserved bytes are zeros as well, and mean nothing here: whoever seals an entry again
- * copies them as they are, so that a later release can say something there.
+ * N is the version of a list, its lines and its statement, and follows whoever signs it: 2 from an account on version
+ * 3 keys, with both halves as for any record (signed-records.ts), 1 from anybody else, with Ed25519 alone. In both a
+ * list closes a key and nothing else, and the entry's third part stays zeros. The reserved bytes are zeros as well,
+ * and mean nothing here: whoever seals an entry again copies them as they are, so that a later release can say
+ * something there.
  *
  * The list closes a key once, in the key change that ends it, and is of the versions under the key then: one that
  * turns up there later is on no list the entry names. The hushos-core crate is held to the same cases
@@ -40,7 +46,7 @@ const NONE = new Uint8Array(LISTED_BYTES);
 
 /* The one place that says which versions of a list and its statement this app makes and reads. */
 function known(version: number) {
-    if (version !== 1) throw new CryptoError('Invalid list.');
+    if (version !== 1 && version !== 2) throw new CryptoError('Invalid list.');
     return version;
 }
 
@@ -70,47 +76,61 @@ export async function historyKeyId(key: Uint8Array) {
 }
 
 /*
- * A version as its row has it. One that a key change sealed again has that change's signature, and `writer` is whose
+ * A version as its row has it. One that a key change sealed again has that change's signature, and `signerId` is whose
  * device made it: its statement names the version's origin, so the origin is covered too. An older signature that
- * is still beside it covers no origin and counts for nothing.
+ * is still beside it covers no origin and counts for nothing. Signatures are as they are stored (record-signature.ts).
  */
 export type ListedVersion = {
     versionId: string;
     objectId: string;
     contentSuite: number;
     contentKeyEnvelope: Uint8Array;
-    writer: { kind: 'account'; userId: string } | Extract<Writer, { kind: 'link' }>;
+    /* What its record says of the stored bytes. Only a line of version 2 has it. */
+    bytes: StoredBytes;
+    /* Null for a link's, whose signature names it, and for an account that is gone. */
+    signerId: string | null;
     signature: Uint8Array | null;
     rekeySignature: Uint8Array | null;
 };
 
-/* A version's 32 bytes on a list; null for one nobody signed, which is on none. */
+/*
+ * A version's 32 bytes on a list; null for one that nobody signed, or nobody who can be named: it is on none.
+ *
+ * A line of version 1 has the signature's digest as it is stored, a head included. It names the writer by account
+ * alone and has no words for a link, so whoever signs lists in version 1 leaves such a version to somebody else's
+ * device. A line of version 2 has the digest of the Ed25519 half, by which the other half is kept too, and names the
+ * writer as the signed statement does. A version 1 signature says nothing of the key version, and neither does the
+ * line then: that is found by checking the signature, as for any version.
+ */
 export async function listedVersion(listVersion: number, version: ListedVersion) {
     known(listVersion);
-    const signature = version.rekeySignature ?? version.signature;
-    if (signature === null) return null;
-    return sha256(
-        encodeStatement([
-            'hushos/drive/listed',
-            listVersion,
-            uuid(version.versionId, 'version id'),
-            uuid(version.objectId, 'object id'),
-            suite(version.contentSuite),
-            await digest(version.contentKeyEnvelope),
-            listedWriter(version.writer),
-            await digest(signature),
-        ]),
-    );
-}
-
-/*
- * The writer in a version 1 entry. A row says which account signed it and not under which of its keys, and neither
- * does the statement that was signed: that is found by checking the signature, as for any version. A link
- * signs none of these.
- */
-function listedWriter(writer: ListedVersion['writer']) {
-    if (writer.kind !== 'account') throw new CryptoError('Invalid writer.');
-    return ['account', uuid(writer.userId, 'user id')];
+    const { signerId, contentSuite } = version;
+    const stored = version.rekeySignature ?? version.signature;
+    if (stored === null) return null;
+    const signed = readRecordSignature(stored);
+    if (signed.is === 'newer') throw new CryptoError('Invalid signature.');
+    const byLink = signed.is === 'v2' && signed.linkId !== null;
+    if (byLink ? listVersion === 1 : signerId === null) {
+        if (byLink) throw new CryptoError('Invalid writer.');
+        return null;
+    }
+    const writer: (string | number)[] = byLink
+        ? ['link', uuid(signed.linkId, 'link id')]
+        : ['account', uuid(signerId, 'user id')];
+    if (listVersion === 2 && signed.is === 'v2') writer.push(signed.version);
+    const at = [
+        'hushos/drive/listed',
+        listVersion,
+        uuid(version.versionId, 'version id'),
+        uuid(version.objectId, 'object id'),
+        suite(contentSuite),
+    ];
+    const bytes = listVersion === 2 ? [bytesParts(contentSuite, version.bytes)] : [];
+    const [sealed, over] = await Promise.all([
+        digest(version.contentKeyEnvelope),
+        digest(listVersion === 2 ? signed.signature : stored),
+    ]);
+    return sha256(encodeStatement([...at, sealed, writer, ...bytes, over]));
 }
 
 /* Whether a version is on a list. */
@@ -163,7 +183,11 @@ export function historyStatement(list: HistoryList, versions: number, listedDige
     ]);
 }
 
-/* The signature over a list, and the digest of what it signs: the entry's second part. */
+/*
+ * The Ed25519 signature over a list, and the digest of what it signs: the entry's second part. In version 2 `statement`
+ * goes into the signer's batch as well (signBatch), and the row takes the signature with its head
+ * (packRecordSignature, as `written`).
+ */
 export async function signHistoryList(
     list: HistoryList,
     versions: number,
@@ -171,15 +195,30 @@ export async function signHistoryList(
     signingKey: Uint8Array,
 ) {
     const statement = historyStatement(list, versions, listedDigest);
-    return {
-        signature: await signStatement(statement, signingKey),
-        statementDigest: await sha256(statement),
-    };
+    const [signature, statementDigest] = await Promise.all([
+        signStatement(statement, signingKey),
+        sha256(statement),
+    ]);
+    return { signature, statementDigest, statement };
 }
 
 /*
- * The digest of a served list's statement when its signature holds under `signingPublicKey`, else null. Whether that
- * person may sign it, and whether the entry names this very list, is for whoever asks.
+ * Which version of a list a stored signature is over, and its Ed25519 half. Null for a head that isn't of the account
+ * and key version the row names, and for a form no list is signed in: neither is a list's signature.
+ */
+export function listSignature(stored: Uint8Array, signerKeyVersion: number) {
+    const signed = readRecordSignature(stored);
+    if (signed.is === 'v1') return { version: 1, signature: signed.signature } as const;
+    if (signed.is === 'newer' || signed.form !== 'written' || signed.writer !== 'account')
+        return null;
+    return signed.version === signerKeyVersion
+        ? ({ version: 2, signature: signed.signature } as const)
+        : null;
+}
+
+/*
+ * The digest of a served version 1 list's statement when its signature holds under `signingPublicKey`, else null.
+ * Whether that person may sign it, and whether the entry names this very list, is for whoever asks.
  */
 export async function checkedHistoryList(
     list: HistoryList,
@@ -187,6 +226,8 @@ export async function checkedHistoryList(
     signature: Uint8Array,
     signingPublicKey: Uint8Array,
 ) {
+    // Version 2 needs both halves: Ed25519 alone is no signature there.
+    if (list.version !== 1) return null;
     let statement: Uint8Array;
     try {
         statement = historyStatement(list, checkList(listed), await sha256(listed));
@@ -199,12 +240,49 @@ export async function checkedHistoryList(
 }
 
 /*
+ * The same for a list of version 2, by the one pair of its signer's keys that the statement names; null where `keys`
+ * are another's, or of another version. `proof` null: the server gave no lattice half, which is `unchecked`. `not
+ * asked` goes by the Ed25519 half alone, as a row that is only listed does.
+ */
+export async function checkedHistoryListV2(
+    list: HistoryList,
+    listed: Uint8Array,
+    signature: Uint8Array,
+    proof: BatchProof | null | 'not asked',
+    keys: WriterKeys,
+): Promise<Uint8Array | 'unchecked' | null> {
+    const by = { kind: 'account', ...list.signer } as const;
+    if (list.version !== 2 || !sameWriter(by, keys.writer)) return null;
+    const named: HistoryList = {
+        ...list,
+        closes: list.closes === 'upgrade' ? list.closes : { key: copyOf(list.closes.key) },
+        signer: { ...list.signer },
+    };
+    const [given, own] = [copyOf(signature), writerKeysCopy(keys)];
+    const half = proof === null || proof === 'not asked' ? proof : proofCopy(proof);
+    let statement: Uint8Array;
+    try {
+        statement = historyStatement(named, checkList(listed), await sha256(listed));
+    } catch {
+        return null;
+    }
+    if (!(await verifyStatement(statement, given, own.signingPublicKey))) return null;
+    if (half === null) return 'unchecked';
+    if (half !== 'not asked' && !(await verifyBatch(statement, half, by, own.mlDsaPublicKey)))
+        return null;
+    return sha256(statement);
+}
+
+/*
  * Whose keys may have signed a list: all that somebody who may has had. `linksLoaded` false says that one of theirs may
  * be missing. Null for nobody who may; `unchecked` while that can't be told.
  */
 export type ListSigner = { keys: readonly Uint8Array[]; linksLoaded: boolean } | 'unchecked' | null;
 
-/* checkedHistoryList by whoever may sign it: the statement's digest, null for a list that doesn't hold. */
+/*
+ * checkedHistoryList by whoever may sign it: the statement's digest, null for a list that doesn't hold. A signature of
+ * version 2 is `unchecked`: `signer` has no pairs to check it with, and nothing may be said against the list for that.
+ */
 export async function historyListBy(
     list: HistoryList,
     listed: Uint8Array,
@@ -212,6 +290,7 @@ export async function historyListBy(
     signer: ListSigner,
 ): Promise<Uint8Array | 'unchecked' | null> {
     if (signer === null || signer === 'unchecked') return signer;
+    if (signature.length === SIZES.writerSignature[2]) return 'unchecked';
     for (const key of signer.keys) {
         const held = await checkedHistoryList(list, listed, signature, key);
         if (held) return held;

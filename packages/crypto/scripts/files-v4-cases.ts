@@ -16,6 +16,7 @@ import {
     sealVersion,
     wrapOriginKey,
 } from '../src/drive/drive';
+import { packRecordSignature, type RecordSignature } from '../src/drive/record-signature';
 import {
     recordStatement,
     type KeptOrigin,
@@ -30,7 +31,13 @@ import {
     type BatchProof,
     type Writer,
 } from '../src/primitives/signature-batch';
-import { metadataStatements, signStatement, versionStatements } from '../src/primitives/signatures';
+import {
+    metadataRekeyedStatement,
+    metadataStatements,
+    signStatement,
+    versionRekeyedStatement,
+    versionStatements,
+} from '../src/primitives/signatures';
 import { IDENTITY_V3_SIGNATURE_CONTEXT } from '../src/primitives/signatures-v3';
 
 /*
@@ -890,6 +897,209 @@ keptRow(
 );
 
 /* ------------------------------------------------------------------------- */
+/* Records in version 2 that a member on version 2 keys locked again          */
+/* ------------------------------------------------------------------------- */
+
+type MixedChanges = Pick<Changes, 'by' | 'form' | 'garbled' | 'else' | 'rekeyer'> & {
+    /* What the row's head says, where that isn't what was signed. */
+    head?: Partial<RecordSignature>;
+    /* Bytes of the stored signature made something else. */
+    layout?: number;
+    /* The change is over the 64 bytes alone. */
+    without?: boolean;
+    /* The row names nobody for the record: the account is gone. */
+    gone?: boolean;
+};
+async function mixedRow(of: keyof typeof kinds, changes: MixedChanges = {}) {
+    const by = changes.by ?? 'sam';
+    const { signed, origin, proofs } = await row(of, {
+        by,
+        form: changes.form,
+        garbled: changes.garbled,
+        else: changes.else,
+    });
+    const { writer } = keys[by];
+    const signature = packRecordSignature({
+        form: changes.form ?? 'written',
+        writer: writer.kind,
+        version: writer.kind === 'link' ? writer.generation : writer.keyVersion,
+        linkId: writer.kind === 'link' ? writer.linkId : null,
+        originVersion: null,
+        held: false,
+        signature: origin.signature,
+        ...changes.head,
+    });
+    if (changes.layout) signature[0] = changes.layout;
+    const named = {
+        envelope: origin.envelope,
+        signerId: writer.kind === 'link' ? uuid(5) : writer.userId,
+        signature: changes.without ? origin.signature : signature,
+        keyEnvelope: origin.keyEnvelope,
+    };
+    const statement =
+        signed.record === 'metadata'
+            ? await metadataRekeyedStatement(
+                  { ...signed.statement, keyEpoch: 7 },
+                  signed.envelope,
+                  named,
+              )
+            : await versionRekeyedStatement(
+                  { ...signed.statement, keyEpoch: 7 },
+                  signed.envelope,
+                  named,
+              );
+    return {
+        signed,
+        keyEpoch: 7,
+        signature: (await signStatement(
+            statement,
+            keys[changes.rekeyer ?? 'maya'].signingKey,
+        )) as Uint8Array | null,
+        origin: {
+            ...named,
+            signature,
+            signerId: writer.kind === 'link' || changes.gone ? null : named.signerId,
+        },
+        proof: (proofs as Exclude<Row['proofs'], string>).origin as BatchProof | null | 'not asked',
+    };
+}
+/* Maya's keys are a version 2 pair, of which only the Ed25519 half ever signed a record. */
+const mixedRows: unknown[] = [];
+type Mixed = Awaited<ReturnType<typeof mixedRow>>;
+function mixedCase(
+    title: string,
+    served: Mixed,
+    expected: [origin: string, rekeyer: string, bound: boolean | null],
+    reader: { nodeKey?: Uint8Array | null; trust?: typeof both } = {},
+) {
+    const [origin, rekeyer, bound] = expected;
+    mixedRows.push({
+        name: title,
+        row: served,
+        nodeKey: reader.nodeKey === undefined ? nodeKey : reader.nodeKey,
+        trust: reader.trust === undefined ? both : reader.trust,
+        expected: { origin, rekeyer, bound },
+    });
+}
+for (const of of ['name', 'file', 'file in suite 3'] as const) {
+    const whole = await mixedRow(of);
+    const good = ['verified', 'verified', true] as const;
+    mixedCase(`a ${of}, everything good`, whole, [...good]);
+    mixedCase(`a ${of}, listed`, { ...whole, proof: 'not asked' }, [...good]);
+    mixedCase(`a ${of}, Sam’s lattice half held back`, { ...whole, proof: null }, [
+        'unchecked',
+        'verified',
+        true,
+    ]);
+    mixedCase(`a ${of}, somebody else’s lattice half`, { ...whole, proof: other.proof }, [
+        'bad-signature',
+        'verified',
+        true,
+    ]);
+    mixedCase(
+        `a ${of}, the change over the 64 bytes alone`,
+        await mixedRow(of, { without: true }),
+        ['verified', 'bad-signature', true],
+    );
+    mixedCase(`a ${of}, the change not signed`, { ...whole, signature: null }, [
+        'verified',
+        'unsigned',
+        true,
+    ]);
+    mixedCase(
+        `a ${of}, the change by keys Maya has replaced`,
+        await mixedRow(of, { rekeyer: 'mayaBefore' }),
+        ['verified', 'retired-key', true],
+    );
+    mixedCase(`a ${of}, the change by keys nobody compared`, whole, ['verified', 'seen', true], {
+        trust: { rekeyer: seen(maya), origin: sam },
+    });
+    mixedCase(`a ${of} by keys nobody compared`, whole, ['seen', 'verified', true], {
+        trust: { rekeyer: maya, origin: seen(sam) },
+    });
+    mixedCase(`a ${of} by keys Sam has replaced`, await mixedRow(of, { by: 'samBefore' }), [
+        'retired-key',
+        'verified',
+        true,
+    ]);
+    mixedCase(
+        `a ${of} whose head names keys that didn’t sign it, as the change found it`,
+        await mixedRow(of, { head: { version: 2 } }),
+        ['bad-signature', 'verified', true],
+    );
+    mixedCase(
+        `a ${of} whose head was changed after the change`,
+        {
+            ...whole,
+            origin: {
+                ...whole.origin,
+                signature: (await mixedRow(of, { head: { form: 'resealed' } })).origin.signature,
+            },
+        },
+        ['bad-signature', 'bad-signature', true],
+    );
+    mixedCase(`a ${of} locked again before, too`, await mixedRow(of, { form: 'resealed' }), [
+        'resealed',
+        'verified',
+        true,
+    ]);
+    mixedCase(
+        `a ${of} said to be a change of keys itself`,
+        await mixedRow(of, { head: { form: 'rekeyed', originVersion: 1 } }),
+        ['bad-signature', 'verified', true],
+    );
+    mixedCase(`a ${of} in a form that came after this app`, await mixedRow(of, { layout: 3 }), [
+        'newer-app',
+        'verified',
+        true,
+    ]);
+    mixedCase(`a ${of} that holds something else now`, await mixedRow(of, { else: true }), [
+        'bad-signature',
+        'verified',
+        false,
+    ]);
+    const garbled = await mixedRow(of, { garbled: true });
+    mixedCase(`a ${of} whose kept key doesn’t open, as Maya signed`, garbled, [
+        'bad-signature',
+        'verified',
+        false,
+    ]);
+    mixedCase(
+        `a ${of} whose kept key doesn’t open, by nobody the reader knows`,
+        garbled,
+        ['unchecked', 'unknown-signer', null],
+        { trust: { rekeyer: null, origin: sam } },
+    );
+    mixedCase(`a ${of}, no key to it`, whole, ['unchecked', 'unchecked', null], { nodeKey: null });
+    mixedCase(`a ${of}, the key from before the change`, whole, ['unchecked', 'verified', null], {
+        nodeKey: oldKey,
+    });
+    mixedCase(`a ${of}, nobody’s keys loaded`, whole, ['unchecked', 'unchecked', null], {
+        trust: null,
+    });
+    mixedCase(`a ${of} whose writer’s account is gone`, await mixedRow(of, { gone: true }), [
+        'unknown-signer',
+        'unchecked',
+        true,
+    ]);
+}
+/* No app makes one: version 1 has no words for a link. So nobody says that its signature still counted. */
+mixedCase(
+    'a name a link wrote',
+    await mixedRow('name', { by: 'link' }),
+    ['unchecked', 'unchecked', true],
+    { trust: { rekeyer: maya, origin: link } },
+);
+mixedCase(
+    'a file in a suite this app doesn’t know',
+    {
+        ...(await mixedRow('file')),
+        signed: { ...laterRow.signed, statement: later.statement } as SignedRecord,
+    },
+    ['newer-app', 'newer-app', null],
+);
+
+/* ------------------------------------------------------------------------- */
 /* A stored chunk                                                             */
 /* ------------------------------------------------------------------------- */
 
@@ -936,6 +1146,7 @@ const fixture = json({
     ),
     records,
     kept: keptRows,
+    mixed: mixedRows,
     chunk: {
         contentKey,
         object,

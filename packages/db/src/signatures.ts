@@ -1,4 +1,6 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
+import { readRecordSignature } from '@hushos/crypto/record-signature';
+import { bytesParts, type StoredBytes } from '@hushos/crypto/signed-records';
 import { SIZES } from '@hushos/crypto/sizes';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 
@@ -163,53 +165,76 @@ export function versionRekeyedStatement(
 
 /*
  * A version's 32 bytes on the list that closes a file's past key (docs/version-history-design.md 4), or null for
- * one nobody signed. As packages/crypto's listedVersion has it (fixtures/history-cases.json holds both):
+ * one that nobody signed, or nobody who can be named. As packages/crypto's listedVersion has it
+ * (fixtures/history-cases.json holds both), of the re-keyer's signature where the row has one:
  * sha256(["hushos/drive/listed", 1, versionId, objectId, contentSuite, sha256(contentKeyEnvelope),
- *         ["account", signer], sha256(signature)]), of the re-keyer's signature where the row has one.
+ *         ["account", signer], sha256(signature as it is stored)])
+ * sha256(["hushos/drive/listed", 2, versionId, objectId, contentSuite, sha256(contentKeyEnvelope),
+ *         writer, bytes, sha256(Ed25519 signature)])
  */
-export function listedVersion(version: {
-    versionId: string;
-    objectId: string;
-    contentSuite: number;
-    contentKeyEnvelope: Uint8Array;
-    signerId: string | null;
-    signature: Uint8Array | null;
-    rekeySignature: Uint8Array | null;
-}) {
-    const signature = version.rekeySignature ?? version.signature;
-    if (!signature || !version.signerId) return null;
+export function listedVersion(
+    listVersion: 1 | 2,
+    version: {
+        versionId: string;
+        objectId: string;
+        contentSuite: number;
+        contentKeyEnvelope: Uint8Array;
+        bytes: StoredBytes;
+        signerId: string | null;
+        signature: Uint8Array | null;
+        rekeySignature: Uint8Array | null;
+    },
+) {
+    const stored = version.rekeySignature ?? version.signature;
+    if (!stored) return null;
+    const read = readRecordSignature(stored);
+    if (read.is === 'newer') throw new Error('Not a signature this server knows.');
+    const link = read.is === 'v2' ? read.linkId : null;
+    if (link && listVersion === 1) throw new Error('A list of version 1 has no links on it.');
+    if (!link && !version.signerId) return null;
+    const writer: Part[] = link
+        ? ['link', link.toLowerCase()]
+        : ['account', version.signerId!.toLowerCase()];
+    // Version 1 of a signature doesn't say under which key version it was made.
+    if (listVersion === 2 && read.is === 'v2') writer.push(read.version);
     return createHash('sha256')
         .update(
             statement([
                 'hushos/drive/listed',
-                1,
+                listVersion,
                 version.versionId.toLowerCase(),
                 version.objectId.toLowerCase(),
                 version.contentSuite,
                 digest(version.contentKeyEnvelope),
-                ['account', version.signerId.toLowerCase()],
-                digest(signature),
+                writer,
+                ...(listVersion === 1
+                    ? [digest(stored)]
+                    : [bytesParts(version.contentSuite, version.bytes), digest(read.signature)]),
             ]),
         )
         .digest();
 }
 
 /*
- * ["hushos/drive/sig/history", 1, "written", ["account", userId, keyVersion], workspaceId, nodeId,
+ * ["hushos/drive/sig/history", N, "written", ["account", userId, keyVersion], workspaceId, nodeId,
  *  ["key", keyId], count, sha256(listed)]
- * What the account whose device ends a file's key signs over the versions that stay under it.
+ * What the account whose device ends a file's key signs over the versions that stay under it. N is 2 for one on
+ * version 3 keys, as its lines are.
  */
-export function historyListStatement(input: {
-    workspaceId: string;
-    nodeId: string;
-    keyId: Uint8Array;
-    signerId: string;
-    signerKeyVersion: number;
-    listed: Uint8Array;
-}) {
+export function historyListStatement(
+    listVersion: 1 | 2,
+    input: {
+        workspaceId: string;
+        nodeId: string;
+        keyId: Uint8Array;
+        signerId: string;
+        signerKeyVersion: number;
+        listed: Uint8Array;
+    },
+) {
     return statement([
         'hushos/drive/sig/history',
-        1,
+        listVersion,
         'written',
         ['account', input.signerId.toLowerCase(), input.signerKeyVersion],
         input.workspaceId.toLowerCase(),

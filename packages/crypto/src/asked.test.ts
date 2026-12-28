@@ -20,10 +20,21 @@ import {
     vouchedByMaker,
 } from './drive/link-writer';
 import { familyCase, filled } from './drive/link-writer-testkit';
-import { asOf, bytes, cases, keptOf, proofOf, recordOf, trusted } from './drive/files-v4-testkit';
+import {
+    asOf,
+    bytes,
+    cases,
+    keptOf,
+    mixedOf,
+    proofOf,
+    recordOf,
+    trusted,
+} from './drive/files-v4-testkit';
+import { checkedHistoryListV2, signHistoryList } from './drive/history';
 import { halfId } from './drive/record-signature';
 import {
     keptIntegrity,
+    mixedIntegrity,
     recordIntegrity,
     recordStatement,
     wholeIntegrity,
@@ -54,9 +65,16 @@ import { decode, encode } from './primitives/keys';
 import { mlDsaKeypair } from './primitives/pq';
 import { mlDsa87Keypair } from './primitives/pq-v3';
 import { changedWhileAsked } from './primitives/reused-buffer-testkit';
-import { batchRoot, batchTree, signBatch, verifyBatch } from './primitives/signature-batch';
+import {
+    batchRoot,
+    batchTree,
+    signBatch,
+    verifyBatch,
+    type Writer,
+} from './primitives/signature-batch';
 import {
     digest,
+    rekeyerIntegrityOf,
     signHybrid,
     signStatement,
     verifyHybrid,
@@ -231,6 +249,18 @@ const TABLE: Record<string, Record<string, Asked>> = {
             const signature = await signStatement(message, signer.signingKey);
             await ask(verifyStatement, [message, signature, keys.signingPublicKey]);
         },
+        rekeyerIntegrityOf: async () => {
+            const { signer, keys } = signers[0]!;
+            const signature = await signStatement(message, signer.signingKey);
+            const by = { current: random(32), retired: [keys.signingPublicKey] };
+            const said = message.slice();
+            await ask(
+                (given: Uint8Array, known: typeof by) =>
+                    rekeyerIntegrityOf(async () => said, given, known, false),
+                [signature, by],
+                (verdict) => verdict === 'retired-key',
+            );
+        },
         signHybrid: () => ask(signHybrid, [message, signers[0]!.signer]),
         verifyHybrid: async () => {
             const { signer, keys } = signers[0]!;
@@ -305,6 +335,37 @@ const TABLE: Record<string, Record<string, Asked>> = {
                     [...kept(name)],
                     ({ origin, rekeyer }) => origin === 'verified' && rekeyer === 'verified',
                 );
+        },
+        mixedIntegrity: async () => {
+            for (const name of ['a name, everything good', 'a file, everything good'])
+                await ask(
+                    mixedIntegrity,
+                    [...mixedOf(cases.mixed.find((one) => one.name === name)!)],
+                    ({ origin, rekeyer }) => origin === 'verified' && rekeyer === 'verified',
+                );
+        },
+    },
+    'drive/history': {
+        checkedHistoryListV2: async () => {
+            const { signer, keys } = signers[1]!;
+            const list = {
+                version: 2,
+                workspaceId: uuid(1),
+                nodeId: uuid(2),
+                closes: { key: random(16) },
+                signer: { userId: uuid(3), keyVersion: 4 },
+            };
+            const listed = random(64);
+            const sum = new Uint8Array(await crypto.subtle.digest('SHA-256', listed));
+            const writer: Writer = { kind: 'account', ...list.signer };
+            const signed = await signHistoryList(list, 2, sum, signer.signingKey);
+            const batch = await signBatch([signed.statement], writer, signer.mlDsaSecretKey);
+            const proof = { ...batch.places[0]!, signature: batch.signature };
+            await ask(
+                checkedHistoryListV2,
+                [list, listed, signed.signature, proof, { writer, ...keys }],
+                (held) => held instanceof Uint8Array && encode(held),
+            );
         },
     },
     'drive/link-writer': {
