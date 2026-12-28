@@ -197,7 +197,7 @@ drive_history_keys           one row per file and past key that an earlier versi
                              names its list, so the two go back together
 ```
 
-A digest covers a version's id, object, suite, record, signer and signature.
+A digest covers a version's id, object, suite, record, signer and signature. An account on version 3 keys signs a list of version 2, whose digests say a little more (`docs/identity-v3-design.md`, section 4, "What is signed").
 
 **A ring, not a chain.** Each past key could be sealed only under the one after it, once. Instead every past key is sealed under the present one, and sealed again at every key change. Three things follow:
 

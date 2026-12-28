@@ -358,7 +358,15 @@ history   "hushos/drive/sig/history"    close, count, sha256(listed)
 - **`held`** is true if the device that locks a record again found the writer's signature good, by its own pins or the member list. A key change also carries records it can't confirm, and once version 1 is over nobody else can tell the two apart (see "Files from before").
 - **A record locked again never reads as "Verified" by itself.** Its signature says who locked it, and that alone is no answer to who wrote it. So it has a word of its own, and one function gives a reader the three answers together: who wrote it, who locked it, and whether both hold the same thing.
 - **History has only `written`,** and only an account signs it.
-- **An entry of `listed`** is the SHA-256 of a version's id, object, suite, envelope digest, writer, `bytes` and the digest of its Ed25519 signature. #688's list is the same but for `bytes`, and names the writer by account only.
+- **An entry of `listed`** is the SHA-256 of a version's id, object, suite, envelope digest, writer, `bytes` and the digest of its Ed25519 signature:
+
+```
+sha256(["hushos/drive/listed", 2, versionId, objectId, contentSuite, sha256(contentKeyEnvelope), writer, bytes, sha256(signature)])
+```
+
+- **`signature`** is the 64 bytes of the Ed25519 half, whatever version the record is. Where a key change locked the version again, it is that signature, and `writer` is whoever locked it. #688's list has all that is stored of a signature there, the head included, no `bytes`, and an account without a number as its writer.
+- **`writer`** is as in the statement the signature is over: `["account", userId, keyVersion]` or `["link", linkId, generation]`. A version 1 signature doesn't say under which key version it was made, so its writer is `["account", userId]` alone.
+- **A version nobody signed, or whose writer nobody can name any more, isn't on it,** as in #688's. It opens, and reads as on no list. Whose account is deleted after the list was signed stays on it: `listed` is kept as it was signed and is never made again, so the list holds and later key changes go on. In a personal drive that one version can't be found on it any more, which is said of the version and never of the list.
 - **A version 1 list is signed by Ed25519 alone,** as names and versions are until version 2. The entry that names it is sealed under the file's key.
 - **`unread` is refused on suite 4,** under a link's keys whatever the suite, and on any object uploaded by an account on version 3. So nobody can make a new file whose bytes aren't covered. A restored version keeps the `bytes` of the one it came from, also when that is an old suite 3 object.
 - **Version 2 says hybrid.** A record with version 2 and one half is not valid. An app can't be talked into the older form: once a record is version 2, or its file is suite 4, version 1 is refused for it.
@@ -381,7 +389,7 @@ history   "hushos/drive/sig/history"    close, count, sha256(listed)
 - **Who wrote it is Sam's own signature, judged by itself:** both of its halves, under Sam's keys at the version its head names, over the origin's envelope as it is kept. If one is missing, "Couldn't check". The member's statement never stands in for it, and says nothing about whether they had checked it: version 1 has no `held`.
 - **That the origin opens to what is there now** is the third question, asked as it is today. Only all three together let the screen name Sam.
 - **The other way round there is nothing special:** a version 2 `rekeyed` statement over a version 1 origin says which key version Sam's was checked with, and Sam's half stays an Ed25519 one.
-- **What a link wrote waits** for the device of a member on version 3: version 1 has no words for a writer that isn't an account.
+- **What a link wrote waits** for the device of a member on version 3: version 1 has no words for a writer that isn't an account. So does a list of version 1 that would have a version by a link on it. Only that item waits. The others in the same batch land, nothing counts it as an item that doesn't open or sets it aside, and any member on version 3 finishes it, whether or not they manage the family.
 
 One fixture file holds these arrays for both languages, with every form and both kinds of writer. Another has what a reader answers for each, also stated by hand. #686 and #688 point here and don't define their own.
 
@@ -415,6 +423,12 @@ What it doesn't stop, and #688 should say so too:
 ### Key changes, and what doesn't open (#679)
 
 - **In a key change** the bytes don't change, so the same `contentRoot` is carried and compared. The writer's record stays as its origin, with its own lattice half, and the re-keying device signs a `rekeyed` statement that names it. It needs to check only the origin's Ed25519 half: a reader can still check the other, since it was kept.
+- **What the server takes from an account on version 3,** in a family and in a drive of one's own: `rekeyed` alone, over the record whose writer is known, whoever that is. Not `written` beside it, nor in its place: who wrote something rests on what they signed then. `resealed` alone, where there is no writer's signature to keep or it is dropped. A name or a version that names nobody can be locked again as that, and never as one's own.
+- **A record in version 2 is kept by everybody,** also by an account on version 2 keys in a drive of its own.
+- **The version of a list follows from its signer's identity too,** and the work a key change is handed has the digests in the version its asker signs (`list: 2`; absent means 1). A list that is there says its own version by its signature's head.
+- **A node signed in version 1 by an account that upgraded meanwhile is refused by itself,** with `bad-signature` and `identity: "upgraded"` on it. Those that landed before the upgrade answer `stale`. A client that sees it reads its identity again and signs that batch again.
+- **A family folder's own change** goes with its member list as the very same bytes, also after the upgrade: the folder's own record may then be in version 1, if the list beside it is signed with the pair the upgrade replaced. No other record may.
+- **A reported record is kept whole,** the writer's envelope and signature and the key that opens it with the re-keyer's signature, until the report is let go.
 - **A carried part** (`metadata_unopened`, `file_versions.unopened`) stays byte for byte with its writer, signature and origin, as #679 has it. So a version 1 signature can stay for good on something that opens for nobody. The server must go on taking that.
 - **A frozen item** takes no writes, so the pass below skips it.
 - **`prev_metadata_*` and `drive_kept_names`** each need the new columns too, or putting a name back would put back half a signature. This is the likeliest place to miss.
