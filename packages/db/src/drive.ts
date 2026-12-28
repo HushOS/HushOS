@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { log, sanitizeFailure } from '@hushos/logging';
 import {
     and,
@@ -2693,6 +2694,115 @@ async function amendable(
     return row !== undefined;
 }
 
+/*
+ * The upload an earlier `beginUpload` of this very input made, still open: the answer to it was lost,
+ * and the app asked again. Everything the first one stored is what this one says, or it isn't that
+ * one: null, and the ids being taken refuses it as they do anyone's. Under the folder's lock, as the
+ * first was made, so two at the same moment are one upload and one reservation.
+ */
+async function begunAlready(tx: Tx, input: UploadBegin) {
+    const { node, version, object, moveOf } = input;
+    const [row] = await tx
+        .select({
+            id: driveUploads.id,
+            node: driveNodes,
+            version: fileVersions,
+            object: driveObjects,
+            upload: driveUploads,
+        })
+        .from(driveUploads)
+        .innerJoin(fileVersions, eq(fileVersions.id, driveUploads.versionId))
+        .innerJoin(driveNodes, eq(driveNodes.id, driveUploads.nodeId))
+        .innerJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
+        .where(
+            and(
+                eq(driveUploads.workspaceId, input.workspaceId),
+                eq(driveUploads.versionId, version.id),
+                eq(driveUploads.status, 'open'),
+                // As of now, not the transaction's start: the folder's lock may have been waited for.
+                gt(driveUploads.expiresAt, sql`statement_timestamp()`),
+                eq(fileVersions.writtenBy, input.userId),
+                eq(fileVersions.signerId, input.userId),
+            ),
+        );
+    if (!row) return null;
+    const keyEpoch = node.existing ? node.keyEpoch : node.envelopes.keyEpoch;
+    const session = (node.existing && node.editSession) || null;
+    const asked = {
+        nodeId: node.id,
+        newNode: !node.existing,
+        keyEpoch,
+        ...(node.existing
+            ? { expectedVersionId: node.expectedVersionId }
+            : {
+                  parentId: node.parentId,
+                  ...node.envelopes,
+                  metadataSignerId: input.userId,
+                  metadataVersion: 1,
+              }),
+        expectedParentId: (node.existing && node.expectedParentId) || null,
+        editSessionId: session?.id ?? null,
+        amendsVersionId: session?.amends ?? null,
+        contentKeyEnvelope: version.contentKeyEnvelope,
+        signature: version.signature,
+        name: nameOfKey(version.keyId, keyEpoch),
+        object: {
+            id: object.id,
+            objectKey: object.objectKey,
+            contentSuite: object.contentSuite,
+            chunkSize: object.chunkSize,
+            chunkCount: object.chunkCount,
+            contentNonce: object.contentNonce,
+            ciphertextSize: object.ciphertextSize,
+        },
+        audience: input.audience ?? null,
+        move: moveOf
+            ? [moveOf.workspaceId, moveOf.nodeId, moveOf.versionId, input.userId]
+            : [null, null, null, null],
+        moveChangeSeq: moveOf?.changeSeq ?? row.upload.moveChangeSeq,
+    };
+    const made = {
+        nodeId: row.upload.nodeId,
+        newNode: row.upload.newNode,
+        keyEpoch: row.upload.keyEpoch,
+        ...(node.existing
+            ? { expectedVersionId: row.upload.expectedVersionId }
+            : {
+                  parentId: row.node.parentId,
+                  parentKeyEpoch: row.node.parentKeyEpoch,
+                  keyEnvelope: row.node.keyEnvelope,
+                  metadataEnvelope: row.node.metadataEnvelope,
+                  metadataSignature: row.node.metadataSignature,
+                  metadataSignerId: row.node.metadataSignerId,
+                  metadataVersion: row.node.metadataVersion,
+              }),
+        expectedParentId: row.upload.expectedParentId,
+        editSessionId: row.upload.editSessionId,
+        amendsVersionId: row.upload.amendsVersionId,
+        contentKeyEnvelope: row.version.contentKeyEnvelope,
+        signature: row.version.signature,
+        name: { keyId: row.version.keyId, keyEpoch: row.version.keyEpoch },
+        object: {
+            id: row.object.id,
+            objectKey: row.object.objectKey,
+            contentSuite: row.object.contentSuite,
+            chunkSize: row.object.chunkSize,
+            chunkCount: row.object.chunkCount,
+            contentNonce: row.object.contentNonce,
+            ciphertextSize: row.object.ciphertextSize,
+        },
+        audience: row.upload.audience,
+        move: [
+            row.upload.moveWorkspaceId,
+            row.upload.moveNodeId,
+            row.upload.moveVersionId,
+            row.upload.moveBy,
+        ],
+        moveChangeSeq: row.upload.moveChangeSeq,
+    };
+    return isDeepStrictEqual(asked, made) ? row.id : null;
+}
+
 export async function beginUpload(input: UploadBegin) {
     return settlingPool(() => beginUploadOnce(input));
 }
@@ -2718,6 +2828,8 @@ async function beginUploadOnce(input: UploadBegin) {
             const { refused, shareId } = await standing(tx, input.userId, chain);
             if (refused) return { status: refused };
             place = { chain, shareId };
+            const again = await begunAlready(tx, input);
+            if (again) return { status: 'ok' as const, uploadId: again, again: true };
             // An editor's save (held to a folder) finds a trashed file, or one in a trashed folder,
             // gone from where it looked: stale, so it offers the moved-or-deleted choices. Naming
             // no current version, as completion does for a file gone from its folder.
@@ -2782,6 +2894,8 @@ async function beginUploadOnce(input: UploadBegin) {
             const { refused, shareId } = await standing(tx, input.userId, parent);
             if (refused) return { status: refused };
             place = { chain: parent, shareId };
+            const again = await begunAlready(tx, input);
+            if (again) return { status: 'ok' as const, uploadId: again, again: true };
             if (parent.trashed) return { status: 'parent-trashed' as const };
             if (await underUnrotatedParent(tx, input.workspaceId, parent))
                 return { status: 'rotating' as const };
@@ -2931,7 +3045,7 @@ async function beginUploadOnce(input: UploadBegin) {
             .onConflictDoNothing()
             .returning({ id: driveUploads.id });
         if (!upload) return { status: 'moving' as const };
-        return { status: 'ok' as const, uploadId: upload.id };
+        return { status: 'ok' as const, uploadId: upload.id, again: false };
     });
 }
 

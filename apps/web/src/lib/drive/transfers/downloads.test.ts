@@ -10,6 +10,7 @@ type Confirm = (files: DriveNode[]) => boolean | Promise<boolean>;
 const app = vi.hoisted(() => ({
     confirm: [] as Confirm[],
     user: 'maya' as string | null,
+    stopped: 0,
     watchers: new Set<(now: object, before: object) => void>(),
 }));
 vi.mock('@hushos/drive/downloads', () => ({
@@ -17,6 +18,7 @@ vi.mock('@hushos/drive/downloads', () => ({
         download: (_nodes: unknown, _zip: unknown, how: { confirm?: Confirm } = {}) => {
             if (how.confirm) app.confirm.push(how.confirm);
         },
+        deviceLocked: () => (app.stopped += 1),
     }),
 }));
 vi.mock('@/lib/drive/transfers/download-sinks', () => ({
@@ -154,7 +156,9 @@ test('a lock takes the question away with a no, and what was agreed to before is
 test('a download begun before a lock asks nothing after it, nor goes on, whoever is here', async () => {
     const { asked, begin } = await page();
     const [first, second] = [begin(), begin()];
+    const stopped = app.stopped;
     act(() => signIn(null));
+    expect(app.stopped).toBe(stopped + 1);
     expect(first(file('setup.exe'))).toBe(false);
     act(() => signIn('maya'));
     expect(second(file('setup.exe'))).toBe(false);
