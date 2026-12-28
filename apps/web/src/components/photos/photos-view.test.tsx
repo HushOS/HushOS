@@ -41,7 +41,9 @@ const world = vi.hoisted(() => ({
     albums: [] as { count: number }[],
     writable: true,
     /* What the server lists in an album; null while it can't be reached. */
-    listing: [] as { id: string; name: string; openError: string | null }[] | null,
+    listing: [] as
+        | { id: string; name: string; openError: string | null; currentVersion: object }[]
+        | null,
     hold: null as Promise<void> | null,
     here: true,
     trash: vi.fn(),
@@ -54,10 +56,13 @@ function photosOf(groupId: string | null) {
         folderOf: () => null,
         count: those.length,
         read: [{ family: false, read: world.drive }],
-        at: (photo: number) => those[photo],
         idAt: (photo: number) => those[photo]!.id,
+        at: (photo: number) => ({ ...those[photo]!, versionId: `version-${those[photo]!.id}` }),
         // The first one's video, which nothing shows.
-        whole: (nodes: Node[]) => nodes.flatMap((one) => [one, node(`${one.id}-video`, 'house')]),
+        whole: (nodes: Node[]) =>
+            nodes.flatMap(({ id }) =>
+                [id, `${id}-video`].map((id) => ({ id, currentVersion: { id: `version-${id}` } })),
+            ),
         settled: (photo: number) => (those[photo]?.settled ? those[photo] : null),
         indexOf: (id: string) => those.findIndex((photo) => photo.id === id),
         holds: (space: Space) => mine.includes(space) && world.spaces[space] !== undefined,
@@ -285,8 +290,8 @@ test.each([
 
 /* Anything may be put in an album from Files, and Photos shows none of it. */
 describe('Delete album', () => {
-    const item = (id: string, openError: string | null = null) => {
-        return { id, name: `${id}.pdf`, openError };
+    const item = (id: string, openError: string | null = null, version = `version-${id}`) => {
+        return { id, name: `${id}.pdf`, openError, currentVersion: { id: version } };
     };
     const photos = [item('theirs'), item('theirs-video')];
     async function press() {
@@ -335,6 +340,19 @@ describe('Delete album', () => {
             expect(screen.queryByRole('alertdialog')).toBeNull();
         },
     );
+
+    /* Somebody replaced it, or its video, with a file Photos has yet to show, or never will. */
+    test.each([
+        ['the photo', [item('theirs', null, 'another'), photos[1]!], '“theirs.pdf” in it goes'],
+        ['its video', [photos[0]!, item('theirs-video', null, 'another')], '“theirs-video.pdf”'],
+        ['a photo that no longer opens', [item('theirs', 'damaged'), photos[1]!], 'Everything'],
+    ])('%s with other contents than are shown is asked about', async (_, listing, words) => {
+        world.listing = listing;
+        await press();
+        const question = await screen.findByRole('alertdialog', { name: 'Delete “Lake”?' });
+        expect(question).toHaveTextContent(words);
+        expect(world.trash).not.toHaveBeenCalled();
+    });
 
     test.each([
         ['one other', [item('Tickets')], '“Tickets.pdf” in it goes to the Trash too.'],

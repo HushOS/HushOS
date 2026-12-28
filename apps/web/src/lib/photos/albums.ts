@@ -55,19 +55,24 @@ export function albumsOf(photos: Photos): Album[] {
 
 /*
  * What goes to the Trash with an album besides the photos Photos shows of it: anything may be put in one from
- * Files. As the server has it now; null where that can't be read, or something in it doesn't open here.
+ * Files, and a photo may hold something else by now than the version that is shown. As the server has it now;
+ * null where that can't be read, or something in it doesn't open here.
  */
 export async function besides(queryClient: QueryClient, { folder }: Album, photos: Photos) {
     const shown = Array.from({ length: photos.count }, (_, photo) => photo);
-    const known = new Set(shown.map(photos.idAt));
+    const known = new Map(shown.map((photo) => [photos.idAt(photo), photos.at(photo).versionId]));
     // A Live Photo's video, and a RAW, go with their photo.
-    for (const { id } of photos.whole(shown.flatMap((photo) => photos.settled(photo) ?? [])))
-        known.add(id);
+    const whole = photos.whole(shown.flatMap((photo) => photos.settled(photo) ?? []));
+    for (const { id, currentVersion } of whole)
+        if (currentVersion && !known.has(id)) known.set(id, currentVersion.id);
     const options = folderQueryOptions(folder.id, folder.workspaceId);
     const listing = await soon(queryClient.fetchQuery({ ...options, staleTime: 0 })).catch(
         () => null,
     );
-    const others = listing?.children.filter(({ id }) => !known.has(id));
+    const others = listing?.children.filter(
+        ({ id, currentVersion, openError }) =>
+            openError !== null || !currentVersion || known.get(id) !== currentVersion.id,
+    );
     return others?.every(({ openError }) => openError === null) ? others : null;
 }
 /* Said before those go too. */
