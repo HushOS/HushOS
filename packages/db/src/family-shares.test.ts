@@ -749,7 +749,49 @@ describe('a member list that narrows the setting', () => {
     });
 });
 
+/* Who made what the family's top folder is shared by, as its own lists tell the family: shares, then links. */
+const makersListed = async (f: { areaId: string; root: { id: string } }) =>
+    [
+        ...(await drive.listNodeShares(f.areaId, f.root.id)),
+        ...(await drive.listNodeLinks(f.areaId, f.root.id)),
+    ].map((made) => made.sharedById);
+
 describe('ending and seeing a family’s shares', () => {
+    test('one made before records is listed with who shared it, who may end it like any other', async () => {
+        const f = await familyOf('everyone');
+        const made = {
+            workspaceId: f.areaId,
+            nodeId: f.root.id,
+            granterUserId: f.member.userId,
+            keyEpoch: f.root.keyEpoch,
+        };
+        const [share] = await db
+            .insert(driveShares)
+            .values({
+                ...made,
+                granteeUserId: f.outsider.userId,
+                role: 'viewer',
+                shareEnvelope: randomBytes(drive.SHARE_ENVELOPE_BYTES),
+            })
+            .returning();
+        const [link] = await db
+            .insert(driveLinks)
+            .values({
+                ...made,
+                id: randomUUID(),
+                tokenHash: randomBytes(32),
+                linkEnvelope: randomBytes(72),
+                linkSalt: randomBytes(16),
+            })
+            .returning();
+        expect(await makersListed(f)).toEqual([f.member.userId, f.member.userId]);
+        const [mine] = await drive.listSharesByGranter(f.member.userId);
+        expect(mine).toMatchObject({ id: share!.id, sharedById: f.member.userId });
+        await drive.revokeShare(f.areaId, share!.id, f.member.userId);
+        await drive.revokeLink(f.areaId, link!.id, f.member.userId);
+        expect(await live(f)).toEqual({ shares: [], links: [] });
+    });
+
     test('its maker or a manager ends one; another member cannot', async () => {
         const f = await familyOf('everyone');
         const linkId = randomUUID();
@@ -981,6 +1023,7 @@ describe('a share outlives the account of whoever made or last sealed it', () =>
         const listed = await listFamilyShares(f.groupId, f.creator.userId);
         expect(listed!.shares.map((share) => share.sharedBy)).toEqual([null]);
         expect(listed!.links.map((link) => link.sharedBy)).toEqual([null]);
+        expect(await makersListed(f)).toEqual([null, null]);
         expect(
             await drive.updateLink({
                 workspaceId: f.areaId,

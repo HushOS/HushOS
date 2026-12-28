@@ -915,6 +915,7 @@ private struct LinkCard: View {
     @State private var busy = false
     /* Being turned off, from here or another screen: up to half a minute when no answer comes. */
     private var ending: Bool { store.keyChanges.ending.contains(link.id) }
+    private var mayEnd: Bool { AddLinkPeople(store: store, folder: item).rights.mayEnd(madeBy: link.sharedById) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Alpine.Space.s3) {
@@ -929,11 +930,13 @@ private struct LinkCard: View {
                 Spacer(minLength: 0)
                 if ending { Underway("Turning off") } else { Menu {
                     Group {
-                        Button("Password and end date", systemImage: "key") { options = true }
+                        if mayEnd { Button("Password and end date", systemImage: "key") { options = true } }
                         Button(qr ? "Hide QR code" : "Show as QR code", systemImage: "qrcode") { qr.toggle() }.disabled(url == nil)
                         if let url { Button("Send the link", systemImage: "square.and.arrow.up") { LinkShare.present(url) } }
-                        Divider()
-                        Button("Turn off link", systemImage: "minus.circle", role: .destructive) { confirmOff = true }
+                        if mayEnd {
+                            Divider()
+                            Button("Turn off link", systemImage: "minus.circle", role: .destructive) { confirmOff = true }
+                        }
                     }.menuItems()
                 } label: {
                     Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(Alpine.primary).frame(width: 36, height: 36)
@@ -1113,6 +1116,8 @@ private struct PersonAccessSheet: View {
     @State private var busy = false
     /* Being stopped, from here or another screen: up to half a minute when no answer comes. */
     private var ending: Bool { store.keyChanges.ending.contains(share.id) }
+    private var rights: ShareRights { AddLinkPeople(store: store, folder: item).rights }
+    private var mayChange: Bool { rights.mayChange(madeBy: share.sharedById) }
     @State private var step: ContactStep?
     @State private var waiting: String?
     @State private var settled = false
@@ -1128,7 +1133,7 @@ private struct PersonAccessSheet: View {
                 } footer: {
                     VStack(alignment: .leading, spacing: Alpine.Space.s1) {
                         if let on = sharedOn(share.createdAt) { Text("Shared \(on)").foregroundStyle(Alpine.inkMuted) }
-                        if pin == nil { Text("Add \(first) to Contacts to change what they can do.").foregroundStyle(Alpine.inkMuted) }
+                        if pin == nil && mayChange { Text("Add \(first) to Contacts to change what they can do.").foregroundStyle(Alpine.inkMuted) }
                     }
                     .font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
                 }
@@ -1151,15 +1156,17 @@ private struct PersonAccessSheet: View {
                             .foregroundStyle(Alpine.primary).alpineRow()
                     }
                 }
-                Section {
-                    Button { stopping = true } label: {
-                        Group {
-                            if ending { Underway("Stopping") } else { Text("Stop sharing with \(first)").font(.body.weight(.semibold)).foregroundStyle(Alpine.danger) }
+                if rights.mayEnd(madeBy: share.sharedById) {
+                    Section {
+                        Button { stopping = true } label: {
+                            Group {
+                                if ending { Underway("Stopping") } else { Text("Stop sharing with \(first)").font(.body.weight(.semibold)).foregroundStyle(Alpine.danger) }
+                            }
+                            .frame(maxWidth: .infinity)
                         }
-                        .frame(maxWidth: .infinity)
+                        .disabled(busy || ending)
+                        .listRowBackground(Alpine.dangerSoft)
                     }
-                    .disabled(busy || ending)
-                    .listRowBackground(Alpine.dangerSoft)
                 }
             }
             .listStyle(.insetGrouped)
@@ -1193,21 +1200,27 @@ private struct PersonAccessSheet: View {
         .presentationDetents(changed ? [.fraction(0.72), .large] : [.medium, .large])
     }
 
-    private func role(_ value: String, _ label: String, _ detail: String) -> some View {
-        Button { change(to: value) } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(label).foregroundStyle(Alpine.ink)
-                    Text(detail).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
-                }
-                Spacer()
-                if share.role == value { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Alpine.primary) }
-            }
-            .contentShape(Rectangle())
+    /* A choice for somebody who may change it; anybody else is shown only what it is. */
+    @ViewBuilder private func role(_ value: String, _ label: String, _ detail: String) -> some View {
+        let words = VStack(alignment: .leading, spacing: 2) {
+            Text(label).foregroundStyle(Alpine.ink)
+            Text(detail).font(Theme.Text.footnote).foregroundStyle(Alpine.inkMuted)
         }
-        .disabled(busy || ending || ((pin == nil || changed) && share.role != value))
-        .accessibilityAddTraits(share.role == value ? .isSelected : [])
-        .alpineRow()
+        if mayChange {
+            Button { change(to: value) } label: {
+                HStack {
+                    words
+                    Spacer()
+                    if share.role == value { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Alpine.primary) }
+                }
+                .contentShape(Rectangle())
+            }
+            .disabled(busy || ending || ((pin == nil || changed) && share.role != value))
+            .accessibilityAddTraits(share.role == value ? .isSelected : [])
+            .alpineRow()
+        } else if share.role == value {
+            words.accessibilityElement(children: .combine).alpineRow()
+        }
     }
 
     /* A new role is the same share sealed again with it; the server replaces the old one. */

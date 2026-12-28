@@ -103,6 +103,19 @@ public struct ShareView: Codable, Sendable, Identifiable, Hashable {
     public var record: SharedWithMeView.Record? = nil
 }
 
+/*
+ * What somebody may do with a share or link of a folder, by who made it: nil for nobody any more, whose account is gone. In
+ * a family it is its maker's to change, and theirs or a manager's to end; the server judges.
+ */
+public struct ShareRights: Sendable {
+    let me: String
+    let inFamily: Bool
+    let manager: Bool
+
+    public func mayChange(madeBy id: String?) -> Bool { !inFamily || id?.lowercased() == me.lowercased() }
+    public func mayEnd(madeBy id: String?) -> Bool { mayChange(madeBy: id) || manager }
+}
+
 struct SharesListResponse: Codable, Sendable { let shares: [ShareView] }
 
 /*
