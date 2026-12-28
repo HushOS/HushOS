@@ -60,8 +60,25 @@ test.each(['refused', 'unknown', 'as a plain listing'] as const)(
         // Nor by the next try, which finds nothing under the name, and adds no further marker.
         await expect(to.store.delete(KEY)).rejects.toThrow('listFiles');
         expect(to.kept.get(KEY)).toHaveLength(2);
+        // Nor after a restart.
+        to.restarted();
+        await expect(to.store.delete(KEY)).rejects.toThrow(NotDeleted);
     },
 );
+
+test('once the credentials may list versions, what was only hidden goes, without a restart', async () => {
+    to.rules.lists = 'refused';
+    await put(KEY);
+    await expect(to.store.delete(KEY)).rejects.toThrow(NotDeleted);
+    to.rules.lists = 'yes';
+    await to.store.delete(KEY);
+    expect(to.kept.size).toBe(0);
+    // Nor is it taken for hiding from then on, should it keep no versions any more.
+    Object.assign(to.rules, { keeps: false, lists: 'refused' });
+    await put(KEY);
+    await to.store.delete(KEY);
+    expect(to.kept.size).toBe(0);
+});
 
 test('a version that may not be deleted is said, with the store’s answer', async () => {
     await put(KEY);

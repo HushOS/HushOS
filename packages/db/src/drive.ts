@@ -5871,7 +5871,7 @@ export async function listPendingObjectDeletions(limit = 200, replica = false) {
                 primaryStillThere,
                 replica ? sql`not ${waitsForCopy}` : undefined,
                 // An open or held report names the object: it stays until the report lets go.
-                heldObjectCondition(driveObjectDeletions.objectId),
+                heldObjectCondition(driveObjectDeletions.objectKey),
                 keyOfNoObject,
             ),
         )

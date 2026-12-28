@@ -252,7 +252,6 @@ export async function replicateObjects(
                         wanted: async () =>
                             (await driveRepository.copiesOwed([row.objectId])).has(row.objectId),
                     });
-                    run.went();
                     counts.bytes += copy.sent;
                     counts.takenOverBytes += copy.takenOver;
                     if (copy.restarted) {
@@ -282,6 +281,7 @@ export async function replicateObjects(
                                 });
                         }
                         counts.dropped++;
+                        run.went();
                         continue;
                     }
                     // Written down before anything else. One deleted for good on the way goes again
@@ -293,6 +293,7 @@ export async function replicateObjects(
                         counts.copied++;
                     else counts.dropped++;
                     if (copy.parts > 1) await endUploads(replica, row.objectKey, signal);
+                    run.went();
                 } catch (error) {
                     if (signal.aborted) {
                         counts.stopped = true;
@@ -599,7 +600,8 @@ export async function sweepOrphans(
  * Objects that were deleted by name in a store that keeps versions, as the worker did before it knew
  * better: hidden, and their bytes still there. A bounded number of pages per run, each store from where
  * it stopped, and with the orphan sweep's rules: nothing that a row names, nothing hidden for less than
- * a week, and paused after a restore. A store that keeps no versions, or lists none, has nothing to say.
+ * a week, and paused after a restore. A store that keeps no versions has nothing to say. One that keeps
+ * them from these credentials is named (`unlisted`): what is hidden there stays, and nobody else hears.
  */
 export async function sweepHidden(
     { primary, replica }: Stores,
@@ -607,7 +609,13 @@ export async function sweepHidden(
 ) {
     const now = options.now ?? new Date();
     if (options.pausedUntil && options.pausedUntil > now) return { skipped: 'paused' as const };
-    const counts = { deleted: 0, failed: 0, gaveUp: false, failures: [] as Failures['failures'] };
+    const counts = {
+        deleted: 0,
+        unlisted: [] as string[],
+        failed: 0,
+        gaveUp: false,
+        failures: [] as Failures['failures'],
+    };
     for (const [name, store] of Object.entries({ primary, replica })) {
         if (!store) continue;
         const sweep = `hidden-${name}`;
@@ -615,7 +623,8 @@ export async function sweepHidden(
         let cursor = await driveRepository.getSweepCursor(sweep);
         pages: for (let page = 0; page < (options.pages ?? 20); page++) {
             const found = await store.listHidden(ORPHAN_PREFIX, cursor);
-            if (!found) break;
+            if (found === 'refused') counts.unlisted.push(name);
+            if (typeof found === 'string') break;
             const known = await driveRepository.knownObjectKeys(found.hidden.map(({ key }) => key));
             for (const { key } of selectOrphans(found.hidden, known, now, ORPHAN_MIN_AGE_DAYS)) {
                 try {

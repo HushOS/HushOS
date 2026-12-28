@@ -10,15 +10,14 @@ import {
     S3ServiceException,
     UploadPartCommand,
 } from '@aws-sdk/client-s3';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, request as ask, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { driveRepository } from '@hushos/db';
+import { adminRepository, driveRepository, reportsRepository } from '@hushos/db';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
-import { getOverview } from '../../db/src/admin';
 import { db } from '../../db/src/client';
-import { closeDatabase, resetDatabase } from '../../db/test/helpers';
+import { closeDatabase, resetDatabase, setTestAdmin } from '../../db/test/helpers';
 import { file, member, root, type Account } from '../test/fixtures';
 import { makeBucket } from '../test/garage';
 import { versionedStore } from '../test/versioned-store';
@@ -981,6 +980,49 @@ describe('a file whose id was used before', () => {
         await expectWhole(object);
     });
 
+    // The migration copy_marks gives a row for other bytes an id of its own.
+    test('does not end the hold of a report on what had the id before', async () => {
+        const object = await stored(1);
+        await copy('small');
+        const [node] = await rows<{ key_epoch: number }>(
+            'select key_epoch from drive_nodes where id = $1',
+            object.nodeId,
+        );
+        await setTestAdmin((await member()).userId);
+        const made = await reportsRepository.createReport({
+            id: randomUUID(),
+            workspaceId: owner.workspaceId,
+            nodeId: object.nodeId,
+            keyEpoch: node!.key_epoch,
+            linkId: null,
+            shareId: null,
+            category: 'other',
+            reason: 'Looks wrong.',
+            reporterUserId: null,
+            reporterEmail: null,
+            reporterAddressHash: null,
+            keys: (await reportsRepository.listOperators()).map((operator) => ({
+                operatorUserId: operator.userId,
+                keyEnvelope: randomBytes(1224),
+            })),
+        });
+        if (made.status !== 'ok') throw new Error(made.status);
+        await purge(object);
+        await rows('update drive_object_deletions set object_id = gen_random_uuid()');
+        expect(await deleteObjects(both())).toMatchObject({ primaries: 0, failed: 0 });
+        // Nor of an item that names the object without its key, which the table allows.
+        await rows('update drive_report_items set version_id = null, object_key = null');
+        expect(await deleteObjects(both())).toMatchObject({ primaries: 0, failed: 0 });
+        expect((await bytesAt(primary.store, object.key)).equals(object.bytes)).toBe(true);
+
+        await reportsRepository.resolveReport(made.report.id, owner.userId, {
+            status: 'dismissed',
+            hold: false,
+        });
+        expect(await deleteObjects(both())).toMatchObject({ primaries: 1, failed: 0 });
+        expect(await primary.store.head(object.key)).toBeNull();
+    });
+
     test('keeps them also when it came after the page of rows was read', async () => {
         const [first, second] = [await stored(1), await stored(1)];
         await copy('small');
@@ -1058,14 +1100,14 @@ describe('a replica that keeps versions', () => {
         // Those it refused come last now.
         expect(await deleteObjects(stores())).toMatchObject({ replicas: 1 });
         expect([...kept.kept.keys()].sort()).toEqual(locked.map(({ key }) => key).sort());
-        expect((await getOverview()).outbox).toEqual({
+        expect((await adminRepository.getOverview()).outbox).toEqual({
             pending: locked.length,
             failed: locked.length,
         });
         kept.rules.locked = () => false;
         expect(await deleteObjects(stores())).toMatchObject({ replicas: locked.length, failed: 0 });
         expect(kept.kept.size).toBe(0);
-        expect((await getOverview()).outbox).toEqual({ pending: 0, failed: 0 });
+        expect((await adminRepository.getOverview()).outbox).toEqual({ pending: 0, failed: 0 });
     });
 
     test('loses what was only hidden there before, a week on, but nothing a file has', async () => {
@@ -1085,6 +1127,10 @@ describe('a replica that keeps versions', () => {
         for (const { key } of [gone, live])
             for (const entry of kept.kept.get(key)!)
                 entry.at = new Date(Date.now() - 8 * 24 * 3600 * 1000);
+        // Neither silently, where the store won't say, nor said of one that knows no versions (Garage).
+        kept.rules.lists = 'refused';
+        expect(await sweepHidden(stores())).toMatchObject({ deleted: 0, unlisted: ['replica'] });
+        kept.rules.lists = 'yes';
         const pausedUntil = new Date(Date.now() + 1000);
         expect(await sweepHidden(stores(), { pausedUntil })).toEqual({ skipped: 'paused' });
         // From page to page, and on from where the last run stopped.
@@ -1132,12 +1178,22 @@ describe('a store that refuses everything', () => {
         expect(await copy('small')).toMatchObject({ copied: GIVE_UP_AFTER, failed: 0 });
     });
 
+    test('nor for every object the primary lost', async () => {
+        for (let count = 0; count <= GIVE_UP_AFTER; count++)
+            await primary.store.delete((await stored(1)).key);
+        expect(await copy('small')).toMatchObject({
+            copied: 0,
+            failed: GIVE_UP_AFTER,
+            gaveUp: true,
+        });
+    });
+
     test('counts a deletion as failing only until its next step went through', async () => {
         const [live, deleted] = [await stored(1), await stored(1)];
         await purge(deleted);
         const { to } = denying();
         expect(await copy('small', { to })).toMatchObject({ failed: 2 });
-        const failing = async () => (await getOverview()).outbox.failed;
+        const failing = async () => (await adminRepository.getOverview()).outbox.failed;
         const marked = async () =>
             await rows('select 1 from drive_objects where copy_failed_at is not null');
         expect([await failing(), await marked()]).toEqual([1, [{ '?column?': 1 }]]);
@@ -1154,7 +1210,7 @@ describe('a store that refuses everything', () => {
         expect(await failing()).toBe(1);
         expect(await deleteObjects(both())).toMatchObject({ primaries: 1, failed: 0 });
         await later();
-        expect((await getOverview()).outbox).toEqual({ pending: 1, failed: 0 });
+        expect((await adminRepository.getOverview()).outbox).toEqual({ pending: 1, failed: 0 });
     });
 
     test('one that fails now and then ends no run', async () => {

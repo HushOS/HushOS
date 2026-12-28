@@ -17,6 +17,7 @@ export async function versionedStore() {
     const rules = {
         /* `null` is what AWS calls the one version in a bucket that keeps none. */
         keeps: true,
+        /* No store is known that answers `as a plain listing`, as one that ignores the question would. */
         lists: 'yes' as 'yes' | 'refused' | 'unknown' | 'as a plain listing',
         /* Whether a version may be deleted by its id: a right of its own, or Object Lock. */
         locked: (_key: string) => false,
@@ -71,7 +72,9 @@ export async function versionedStore() {
                 }
                 default: {
                     const [current] = entries;
-                    if (!current || current.marker) return response.writeHead(404).end();
+                    if (!current) return response.writeHead(404).end();
+                    if (current.marker)
+                        return response.writeHead(404, { 'x-amz-delete-marker': 'true' }).end();
                     const etag = `"${createHash('md5').update(current.body).digest('hex')}"`;
                     response.writeHead(200, { etag, 'content-length': current.body.length });
                     return response.end(request.method === 'HEAD' ? undefined : current.body);
@@ -110,16 +113,25 @@ export async function versionedStore() {
     }
 
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const store = createObjectStore({
-        endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-        region: 'us-east-1',
-        bucket: 'kept',
-        accessKeyId: 'test',
-        secretAccessKey: 'test',
-        forcePathStyle: true,
-    });
+    const connect = () =>
+        createObjectStore({
+            endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+            region: 'us-east-1',
+            bucket: 'kept',
+            accessKeyId: 'test',
+            secretAccessKey: 'test',
+            forcePathStyle: true,
+        });
+    let store = connect();
     return {
-        store,
+        get store() {
+            return store;
+        },
+        /* The same store to a worker that was started again, and remembers nothing. */
+        restarted() {
+            store.client.destroy();
+            store = connect();
+        },
         kept,
         rules,
         deletions,

@@ -2176,7 +2176,7 @@ The two are different things: file versions are rows in `file_versions`, and the
 - The replica copy is deleted 30 days after the primary.
     - That is the window for undoing a bad purge or a compromised token.
     - It is kept as a row rather than a lifecycle rule someone has to have configured.
-- No key that an object has is ever deleted, whatever an outbox row says. The deletion lists leave such rows out, and each key is looked up again right before the store is asked. Ids could be used twice before `insertObject`; the migration removed the rows this left.
+- No key that an object has is ever deleted, whatever an outbox row says. The deletion lists leave such rows out, and each key is looked up again right before the store is asked. Ids could be used twice before `insertObject`; the migration removed the rows this left for a key that an object has, and gave those for another key an id of their own, so that no two things share one.
 - Five failures in a row, each on another object, end a run of copies or deletions, so that the queue's own waiting applies. What failed goes to the end of the next run's list (`copy_failed_at`, `failed_at`).
 - A request that is given up, because the store took too long or the worker is told to stop, is cut off as well. A store that got it all the same may still put an upload together after the lock is free: the parts were checked before, so that can only be the right copy, and a deleted file's deletion covers it.
 - Without a configured replica the primary is deleted at once, and the worker has said so at start.

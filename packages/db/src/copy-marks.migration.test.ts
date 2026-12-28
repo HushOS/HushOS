@@ -8,7 +8,8 @@ import { afterAll, beforeAll, expect, test } from 'vitest';
 
 /*
  * What the migration makes of the outbox as the version before it wrote it, on a database of its own:
- * a row whose id another object has by now would delete that object's file, and goes.
+ * a row for the very key that an object has by now would delete that object's file, and goes. One for
+ * another key still has bytes to delete, and is told apart from the object by an id of its own.
  */
 
 const MARKS = '20261228063226_copy_marks';
@@ -45,7 +46,7 @@ afterAll(async () => {
     await scratchDatabase('drop');
 }, 60_000);
 
-test('a deletion whose id another object has by now goes, and every other stays as it was', async () => {
+test('a deletion of the key a file has goes, and one of another key gets an id of its own', async () => {
     await migrate(
         all.filter((migration) => (migration.name ?? '') < MARKS),
         scratch,
@@ -76,8 +77,8 @@ test('a deletion whose id another object has by now goes, and every other stays 
     for (const id of Object.values(used)) await object(id);
     await deletion(used.over, true);
     await deletion(used.due, false);
+    // Of other bytes, under another key.
     await deletion(used.overElsewhere, true, elsewhere);
-    // Of other bytes, under another key, which still have to go.
     await deletion(used.dueElsewhere, false, elsewhere);
     const [over, due] = [randomUUID(), randomUUID()];
     await deletion(over, true);
@@ -85,10 +86,23 @@ test('a deletion whose id another object has by now goes, and every other stays 
 
     await migrate(all, scratch, { migrationsFolder });
 
-    const { rows } = await client.query<{ object_id: string }>(
-        'select object_id from drive_object_deletions',
+    const { rows } = await client.query<{ object_id: string; object_key: string; open: boolean }>(
+        `select object_id, object_key, done_at is null and primary_deleted_at is null as open
+         from drive_object_deletions order by object_key`,
     );
-    expect(rows.map((row) => row.object_id).sort()).toEqual([used.dueElsewhere, over, due].sort());
+    const key = (id: string, workspace = here) => `ws/${workspace}/${id}`;
+    const ids = new Map(rows.map((row) => [row.object_key, row.object_id]));
+    expect(rows.map(({ object_key, open }) => [object_key, open])).toEqual(
+        [
+            [key(over), false],
+            [key(due), true],
+            [key(used.overElsewhere, elsewhere), false],
+            [key(used.dueElsewhere, elsewhere), true],
+        ].sort(([a], [b]) => (a! < b! ? -1 : 1)),
+    );
+    expect([ids.get(key(over)), ids.get(key(due))]).toEqual([over, due]);
+    // No row has the id of an object there is.
+    expect(Object.values(used).filter((id) => [...ids.values()].includes(id))).toEqual([]);
     const { rows: objects } = await client.query('select id from drive_objects');
     expect(objects).toHaveLength(4);
 }, 60_000);

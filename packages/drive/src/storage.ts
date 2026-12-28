@@ -92,14 +92,18 @@ export function createObjectStore(config: StoreConfig) {
     const signer = config.internalEndpoint ? clientFor(config.endpoint) : client;
     const Bucket = config.bucket;
 
-    async function head(key: string, abortSignal?: AbortSignal) {
+    /* `onHidden`: nothing is there, as what was is hidden under a marker, which the store may say. */
+    async function head(key: string, abortSignal?: AbortSignal, onHidden?: () => never) {
         try {
             const result = await client.send(new HeadObjectCommand({ Bucket, Key: key }), {
                 abortSignal,
             });
             return { size: result.ContentLength ?? 0, etag: result.ETag };
         } catch (error) {
-            if (error instanceof NotFound || statusOf(error) === 404) return null;
+            if (error instanceof NotFound || statusOf(error) === 404) {
+                if (isUnderMarker(error)) onHidden?.();
+                return null;
+            }
             throw error;
         }
     }
@@ -109,9 +113,12 @@ export function createObjectStore(config: StoreConfig) {
     // Seen to hide what it is told to delete, by a store that lists no versions.
     let hides = false;
 
-    /* A page of the versions of what is under `prefix`, markers included, or null where they can't be listed. */
+    /*
+     * A page of the versions of what is under `prefix`, markers included. `none` at a store that knows no
+     * such listing; `refused` where these credentials may not ask, and there may be versions all the same.
+     */
     async function versions(prefix: string, after?: string, abortSignal?: AbortSignal) {
-        if (!listsVersions) return null;
+        if (!listsVersions) return 'none';
         try {
             const page = await client.send(
                 new ListObjectVersionsCommand({
@@ -122,6 +129,8 @@ export function createObjectStore(config: StoreConfig) {
                 }),
                 { abortSignal },
             );
+            // Whatever these credentials were refused before.
+            hides = false;
             const entries = (marker: boolean, list: typeof page.DeleteMarkers) =>
                 (list ?? []).flatMap(({ Key, VersionId, IsLatest, LastModified }) =>
                     Key && VersionId
@@ -142,9 +151,12 @@ export function createObjectStore(config: StoreConfig) {
             };
         } catch (error) {
             const status = statusOf(error);
-            if (status === 501) listsVersions = false;
-            // Not known here, or not allowed. Anything else is a fault, and thrown.
-            if (status === 501 || status === 400 || status === 403 || status === 405) return null;
+            if (status === 501) {
+                listsVersions = false;
+                return 'none';
+            }
+            if (status === 400 || status === 403 || status === 405) return 'refused';
+            // A fault.
             throw error;
         }
     }
@@ -319,15 +331,18 @@ export function createObjectStore(config: StoreConfig) {
         async delete(key: string, abortSignal?: AbortSignal) {
             for (let look = 0; look < 10; look++) {
                 const page = await versions(key, undefined, abortSignal);
-                if (!page) return deleteByName(key, abortSignal);
+                if (typeof page === 'string') return deleteByName(key, abortSignal);
                 const kept = page.entries.filter((entry) => entry.key === key);
                 if (!kept.length) {
-                    // A store may not know the question and answer it all the same.
-                    const there = await head(key, abortSignal).catch((error: unknown) => {
+                    // Gone, unless the store ignored that versions were asked for: then the object is
+                    // there all the same, or the answer says that it is hidden.
+                    const there = await head(key, abortSignal, () => {
+                        throw new NotDeleted(LISTS_NO_VERSIONS);
+                    }).catch((error: unknown) => {
                         if (statusOf(error) === 403) return null;
                         throw error;
                     });
-                    return there || hides ? deleteByName(key, abortSignal) : undefined;
+                    return there ? deleteByName(key, abortSignal) : undefined;
                 }
                 for (const { id } of kept) {
                     // All there is in a bucket that keeps no versions: deleting it by name takes no
@@ -365,17 +380,16 @@ export function createObjectStore(config: StoreConfig) {
 
         /*
          * A page of the keys under `prefix` after `after` that were deleted by name in a store that
-         * keeps versions, so that their bytes are still there, and since when. Null where versions
-         * can't be listed.
+         * keeps versions, so that their bytes are still there, and since when. `none` and `refused` as
+         * above.
          */
         async listHidden(prefix: string, after: string | null) {
             const page = await versions(prefix, after ?? undefined);
-            return (
-                page && {
-                    hidden: page.entries.filter((entry) => entry.marker && entry.latest),
-                    next: page.next,
-                }
-            );
+            if (typeof page === 'string') return page;
+            return {
+                hidden: page.entries.filter((entry) => entry.marker && entry.latest),
+                next: page.next,
+            };
         },
 
         /*
@@ -506,6 +520,14 @@ export function createObjectStore(config: StoreConfig) {
 
 function statusOf(error: unknown) {
     return error instanceof S3ServiceException ? error.$metadata.httpStatusCode : undefined;
+}
+
+/* A 404 of a store that keeps versions, for what was deleted by name. */
+function isUnderMarker(error: unknown) {
+    return (
+        error instanceof S3ServiceException &&
+        error.$response?.headers['x-amz-delete-marker'] === 'true'
+    );
 }
 
 let primary: ObjectStore | undefined;

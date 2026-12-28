@@ -1755,7 +1755,7 @@ update drive_object_deletions set replicated = false
 where replicated and done_at is null and primary_deleted_at is null;
 ```
 
-Files deleted in the last 30 days are then only in the old bucket. Delete it when those 30 days are over, when the admin page shows nothing under **Awaiting replica**, and when the event of `drive.delete-objects` says `waiting: 0`.
+Files deleted in the last 30 days are then only in the old bucket. Delete it when those 30 days are over, when the admin page shows 0 under **Awaiting replica** and under **Objects missing**, and when the event of `drive.delete-objects` says `waiting: 0`. A missing file may be in the old bucket still.
 
 Without the settings nothing is copied any more, and new deletions only reach the primary bucket:
 
@@ -1886,7 +1886,7 @@ The worker lists the versions of each object it deletes and deletes them one by 
 - **Don't turn on Object Lock or a bucket lock for the primary bucket.** On the replica a retention of up to 30 days from the upload does no harm, as nothing is deleted there sooner. A longer one, or a legal hold, keeps deleted files for as long as it lasts.
 - When the store refuses, the deletion stays open and the worker tries again. The event of `drive.delete-objects` says what the store answered, and the admin page counts it under **Deletions failing**.
 - No lifecycle rule is needed for this. B2's "Keep only the last version of the file" does no harm and is a second layer: it deletes what is hidden after a day.
-- Versions before this one only hid the files they deleted at such a store. The nightly orphan sweep finds those and deletes them, a week after they were hidden. A large backlog takes several nights.
+- Versions before this one only hid the files they deleted at such a store. The nightly orphan sweep finds those and deletes them, a week after they were hidden. A large backlog takes several nights. When the key may not list versions, its event names the store under `hidden.unlisted`.
 
 ## Groups
 
