@@ -1,0 +1,57 @@
+apps/web/src/lib/api/admin-responses.server.ts
+  s_4677cab5ae2f49::t_502bcb98112ae4 192
+apps/web/src/lib/api/admin-responses.test.ts
+  s_4677cab5ae2f49::t_96ec7cee6722d9 259
+apps/web/src/routes/_authenticated/app/admin/index.tsx
+  s_4677cab5ae2f49::t_d62cbc86017452 213-221
+docs/drive-design.md
+  s_4677cab5ae2f49::t_fff7b38fc5352a 2137-2142,2179-2181
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_c325225d42288e 136-137,652,1750,1754-1755,1758,1871,1875-1890,2700-2707
+packages/db/drizzle/20261228063226_copy_marks/migration.sql
+  s_4677cab5ae2f49::t_f4c85c9cf7632b 3-8,12-15,25-26,28,31-33
+packages/db/drizzle/20261228063226_copy_marks/snapshot.json
+  s_4677cab5ae2f49::t_c4a2db46af1120 28-37,48-57,75,96,154-169,186-201,210-216,240-246
+packages/db/src/admin.ts
+  s_4677cab5ae2f49::t_df2604aee6a8c8 59-65,112
+packages/db/src/copy-marks.migration.test.ts
+  s_4677cab5ae2f49::t_9c779b741031fa 1-94
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_10cf88266ba10e 5842-5860,5875,5878,5907,5931,5951,5954-5957,5968-5975,5985-5986,6006-6007,6011,6018-6019,6033-6049,6146,6151
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_33c8a930f7f670 237-238,637-639,648,651
+packages/drive/scripts/check-evidence.ts
+  s_4677cab5ae2f49::t_5d28df73084a4e 59
+packages/drive/src/copy-object.ts
+  s_4677cab5ae2f49::t_22959d5dd83f04 173-175,212,272,281-282,353-360,362,370,391,401,419,426-427,446,450,452,462-464,468-472
+packages/drive/src/jobs.ts
+  s_4677cab5ae2f49::t_cbf313ac6ec8b2 37-59,118-121,124-170,172,174,184-185,205,207,220,237-238,255,302-303,563-572,574,577-585,589,595-636,726
+packages/drive/src/replicate.store.test.ts
+  s_4677cab5ae2f49::t_5c7d668b14bdcd 7,14-16,18-19,24,26-34,548-610,941-1216
+packages/drive/src/storage.ts
+  s_4677cab5ae2f49::t_7e36a4b2999730 10,63-73,95,97-99,107-167,172,175,202,215,263,267,278-282,291,314-362,366-380
+packages/drive/src/storage.versions.test.ts
+  s_4677cab5ae2f49::t_39aa17895fc263 1-71
+packages/drive/test/garage.ts
+  s_4677cab5ae2f49::t_d8d147ca782d99 45,51-52,55-57
+packages/drive/test/versioned-store.ts
+  s_4677cab5ae2f49::t_420ce1a1651f7a 1-132
+packages/jobs/src/jobs/drive.ts
+  s_4677cab5ae2f49::t_04c67f2babfe3d 12,49-53,93
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8795908143cd633f6c6a03376fb9753b23d4b1ec",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
