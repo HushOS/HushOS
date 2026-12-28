@@ -1366,7 +1366,7 @@ function PersonRow({
                 )}
             </span>
             {!pin && !mayChange && !mayEnd ? (
-                <span className="shrink-0 text-sm text-muted-foreground">{roles[0]?.label}</span>
+                <span className="pr-3 text-sm text-muted-foreground">{roles[0]?.label}</span>
             ) : (
                 <Select<string>
                     value={entry.role}
