@@ -397,8 +397,8 @@ export async function family() {
         const api = {
             children: (_ws: string, id: string, after?: string) =>
                 asked('children', [id], server.listChildren(by, ws, id, after)),
-            history: (_ws: string, id: string, after?: string) =>
-                asked('history', [id], server.listHistory(by, ws, id, after, pastKeys)),
+            history: (_ws: string, id: string, after?: string, once?: boolean) =>
+                asked('history', [id], server.listHistory(by, ws, id, after, pastKeys, once)),
             startRotation: (
                 _ws: string,
                 id: string,

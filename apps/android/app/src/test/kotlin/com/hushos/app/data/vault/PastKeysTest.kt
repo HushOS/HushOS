@@ -735,6 +735,38 @@ class PastKeysTest {
         assertNull(fresh.versionsNow(fresh.file()))
     }
 
+    /*
+     * A past key's list, 32 bytes for each version there was, comes once and serves every page. Fails if each page brings it again, or
+     * the later pages' versions are left without it.
+     */
+    @Test
+    fun aListIsServedOnceAndCountsOnEveryPage() {
+        repeat(5) { server.newVersion(f, "v$it".toByteArray()) }
+        vault = phone()
+        changeKeys()
+        past.page = 2
+        val fresh = phone()
+        val lists = fresh.versions(fresh.file()).mapNotNull { it.pastKey }.map { JSONObject(it).getString("listed") }
+        assertEquals(List(5) { base64urlEncode(past.entries[f]!!.values.single().listed) }, lists)
+        assertEquals(1, past.lists)
+    }
+
+    /* A list signed again after the page that had it: the next page is read whole. Fails if the one from before is taken for it, or none is. */
+    @Test
+    fun aListSignedAgainBetweenPagesIsReadAgain() {
+        repeat(5) { server.newVersion(f, "v$it".toByteArray()) }
+        vault = phone()
+        changeKeys()
+        past.page = 2
+        val fresh = phone()
+        val again = base64urlEncode(ByteArray(64) { 9 })
+        past.afterPage = { if (it == 1) past.entries[f]!!.values.single().run { signature = again; listed = ByteArray(32) { 8 } } }
+        val keys = fresh.versions(fresh.file()).mapNotNull { it.pastKey }.map(::JSONObject)
+        assertTrue(keys.first().getString("signature") != again)
+        assertEquals(listOf(again, base64urlEncode(ByteArray(32) { 8 })), keys.last().run { listOf(getString("signature"), getString("listed")) })
+        assertEquals(2, past.lists)
+    }
+
     /* Two pages that name each other: the list isn't had. Fails if it is asked for as long as the server answers. */
     @Test
     fun aHistoryThatGoesRoundIsNoList() {

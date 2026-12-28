@@ -1391,6 +1391,7 @@ export async function listHistory(
     after?: string,
     /* Whether this server keeps past keys: without them a viewer is told of every version, as listVersions does. */
     pastKeys = false,
+    listsOnce = false,
 ) {
     await requireAccess(userId, workspaceId, nodeId, 'viewer');
     const page = await driveRepository.listHistory({
@@ -1399,6 +1400,7 @@ export async function listHistory(
         userId,
         after: after ?? null,
         pastKeys,
+        listsOnce,
     });
     if (!page) throw notFound();
     return {
@@ -1415,7 +1417,7 @@ export async function listHistory(
             keyId: b64(key.keyId),
             keyEnvelope: key.keyEnvelope ? b64(key.keyEnvelope) : null,
             keyEpoch: key.keyEpoch,
-            listed: b64(key.listed),
+            listed: key.listed && b64(key.listed),
             signer: { id: key.signerId, keyVersion: key.signerKeyVersion },
             signature: b64(key.signature),
         })),

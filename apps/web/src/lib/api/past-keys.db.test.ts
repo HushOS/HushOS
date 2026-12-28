@@ -82,6 +82,7 @@ async function drive<T>(
         own: ReturnType<typeof keptDevice.driveOf>,
         folder: keptDevice.Item,
         userId: string,
+        root: keptDevice.Item,
     ) => Promise<T>,
 ) {
     const { personalWorkspaces } = edge.schema;
@@ -95,7 +96,7 @@ async function drive<T>(
     const own = drives.driveOf(workspaceId, who.userId);
     const root = await own.root();
     const folder = await own.folder(root);
-    const filled = await fill(own, folder, who.userId);
+    const filled = await fill(own, folder, who.userId, root);
     const as = {
         cookie,
         api: '/api/drive',
@@ -439,4 +440,30 @@ test('a file’s whole history goes in one request, all of it or nothing, and on
     const done = await call('DELETE', all(current), asked);
     expect(done).toMatchObject({ status: 200, body: { discarded: 3 } });
     expect((await versions()).map((version) => version.id)).toEqual([current]);
+});
+
+test('a list of a past key comes once to an app that asks for that, and on every page to one that doesn’t', async () => {
+    const { call, workspaceId, filled } = await drive(async (its, into, by, above) => {
+        const item = await its.file(into);
+        // Fifty to a page.
+        for (let i = 0; i < 52; i++) await device.older(its, item, by);
+        const run = await device.change(its, into);
+        await run.send(item, (await run.send(into, above)).now);
+        await run.finish();
+        return { item };
+    });
+    const ask = async (more: string) => {
+        const path = `/nodes/${filled.item.id}/history?workspaceId=${workspaceId}${more}`;
+        const { status, body } = await call('GET', path);
+        expect(status).toBe(200);
+        return body;
+    };
+    const lengths = (page: any) =>
+        page.pastKeys.map(({ listed }: any) => listed && raw(listed).length);
+    const first = await ask('&lists=once');
+    expect(lengths(first)).toEqual([52 * 32]);
+    const after = `&after=${first.nextCursor}`;
+    const [once, whole] = [await ask(`${after}&lists=once`), await ask(after)];
+    expect(lengths(whole)).toEqual([52 * 32]);
+    expect(once).toEqual({ ...whole, pastKeys: [{ ...whole.pastKeys[0], listed: null }] });
 });

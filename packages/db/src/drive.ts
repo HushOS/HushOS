@@ -4925,8 +4925,13 @@ export async function listHistory(input: {
     userId: string;
     after: string | null;
     pastKeys: boolean;
+    /*
+     * The app keeps a key's list from the page that first has a version under it, and needs it no more after that:
+     * it has 32 bytes for each version there was, on every page the same.
+     */
+    listsOnce?: boolean;
 }) {
-    const { workspaceId, nodeId, userId, after, pastKeys } = input;
+    const { workspaceId, nodeId, userId, after, pastKeys, listsOnce = false } = input;
     return db.transaction(async (tx) => {
         const chain = await walk(tx, nodeId);
         if (
@@ -4941,6 +4946,7 @@ export async function listHistory(input: {
         if (!holder && !access) return null;
         const writes = holder || (access !== null && atLeast(access.role, 'editor'));
         const whole = writes || !pastKeys;
+        const cursor = sql`select l.ready_at, l.id from file_versions l where l.id = ${after} and l.node_id = ${nodeId}`;
         const rows = await tx
             .select({
                 version: versionColumns,
@@ -4961,15 +4967,28 @@ export async function listHistory(input: {
                     eq(fileVersions.status, 'ready'),
                     whole ? undefined : isNull(fileVersions.supersededAt),
                     after
-                        ? sql`(${fileVersions.readyAt}, ${fileVersions.id}) < (
-                              select l.ready_at, l.id from file_versions l
-                              where l.id = ${after} and l.node_id = ${nodeId})`
+                        ? sql`(${fileVersions.readyAt}, ${fileVersions.id}) < (${cursor})`
                         : undefined,
                 ),
             )
             .orderBy(desc(fileVersions.readyAt), desc(fileVersions.id))
             .limit(HISTORY_PAGE + 1);
         const page = rows.slice(0, HISTORY_PAGE);
+        const keyIds = page.flatMap((row) => (row.keyId ? [row.keyId] : []));
+        const listed =
+            after && listsOnce && keyIds.length
+                ? await tx
+                      .selectDistinct({ keyId: fileVersions.keyId })
+                      .from(fileVersions)
+                      .where(
+                          and(
+                              eq(fileVersions.nodeId, nodeId),
+                              eq(fileVersions.status, 'ready'),
+                              inArray(fileVersions.keyId, keyIds),
+                              sql`(${fileVersions.readyAt}, ${fileVersions.id}) >= (${cursor})`,
+                          ),
+                      )
+                : [];
         const [node] = await tx
             .select({ currentVersionId: driveNodes.currentVersionId })
             .from(driveNodes)
@@ -4987,7 +5006,8 @@ export async function listHistory(input: {
             pastKeys: await pastKeysOf(
                 tx,
                 nodeId,
-                page.flatMap((row) => (row.keyId ? [row.keyId] : [])),
+                keyIds,
+                listed.flatMap((row) => (row.keyId ? [row.keyId] : [])),
             ),
             nextCursor: rows.length > HISTORY_PAGE ? page.at(-1)!.version.id : null,
             /* Every version there is, on this page and the others; not where a viewer is told of the present one only. */

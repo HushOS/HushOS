@@ -771,7 +771,12 @@ export const driveApi = new Elysia()
                 '/drive/nodes/:id/history',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    query: t.Object({ workspaceId: uuidSchema, after: t.Optional(uuidSchema) }),
+                    query: t.Object({
+                        workspaceId: uuidSchema,
+                        after: t.Optional(uuidSchema),
+                        // An app that keeps each past key's list from the first page that has it.
+                        lists: t.Optional(t.Literal('once')),
+                    }),
                     response: { 200: historyResponse },
                 },
                 async ({ user, params, query }) =>
@@ -781,6 +786,7 @@ export const driveApi = new Elysia()
                         params.id,
                         query.after,
                         storageEnv.DRIVE_PAST_KEYS_ENABLED,
+                        query.lists === 'once',
                     ),
             )
             .post(

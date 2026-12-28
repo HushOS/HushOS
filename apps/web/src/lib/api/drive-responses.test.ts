@@ -874,7 +874,7 @@ const cases: Record<string, Case> = {
                         keyId: b64(16),
                         keyEnvelope: null,
                         keyEpoch: 7,
-                        listed: '',
+                        listed: null,
                         signer: { id: owner, keyVersion: 1 },
                         signature: b64(64),
                     },
