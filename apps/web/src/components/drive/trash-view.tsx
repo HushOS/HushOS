@@ -140,23 +140,23 @@ function TrashHeads() {
         </thead>
     );
 }
-function TrashRowsWaiting() {
+function TrashRowsWaiting({ since }: { since?: number }) {
     return (
         <>
             <table className="w-full table-fixed border-collapse">
                 <TrashHeads />
             </table>
-            <SkeletonRows />
+            <SkeletonRows since={since} />
         </>
     );
 }
 /* Trash before anything of it is known: its title, and its tabs where they are. */
-export function TrashWaiting({ tabs }: { tabs?: ReactNode }) {
+export function TrashWaiting({ tabs, since }: { tabs?: ReactNode; since?: number }) {
     return (
         <div className="@container/list relative flex flex-1 flex-col">
             <PageHeader title="Trash" />
             {tabs}
-            <TrashRowsWaiting />
+            <TrashRowsWaiting since={since} />
         </div>
     );
 }
@@ -219,8 +219,11 @@ function PartialBanner({
 export function TrashView({
     place,
     tabs,
+    since,
 }: {
     place: TrashPlace;
+    /* When this list was asked for, where another stage of the page waited for it first (useSince). */
+    since?: number;
     /* For someone in a family, the tabs of My files' and the family folders' Trash, under the title. */
     tabs?: ReactNode;
 }) {
@@ -605,7 +608,7 @@ export function TrashView({
                     onDismiss={() => setPartial(null)}
                 />
             )}
-            {trash.isPending && <TrashRowsWaiting />}
+            {trash.isPending && <TrashRowsWaiting since={since} />}
             {trash.isError && (
                 <EmptyState
                     icon={Trash2Icon}

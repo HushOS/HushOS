@@ -966,6 +966,16 @@ export function EmptyState({
  * within it are a flicker.
  */
 export const QUIET_MS = 150;
+/*
+ * When what `key` names was asked for. A page that loads in stages gives it to each stage's
+ * placeholders, so that ones already showing don't go and come back as one stage follows another.
+ */
+export function useSince(key: string) {
+    const [asked, setAsked] = useState(() => askedNow(key));
+    if (asked.key !== key) setAsked(askedNow(key));
+    return asked.at;
+}
+const askedNow = (key: string) => ({ key, at: performance.now() });
 /* A placeholder's style: out of sight until the wait, begun at `since` (or as it is drawn), has lasted. */
 export function useQuiet(since?: number): CSSProperties {
     const [left] = useState(() =>

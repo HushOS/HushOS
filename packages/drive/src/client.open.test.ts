@@ -337,6 +337,68 @@ describe('a reload with the workspace kept on the device', () => {
  * What is drawn stays, and so does the copy the next load draws from. The server's 404 for the drive, and a session that
  * ended, still take both. Fails if a second step that is due empties the app, or if a refusal no longer does.
  */
+/* The answer given without waiting (openedHere): a page draws a folder by it in its first frame. */
+describe('what stands open here', () => {
+    const refusal = new DriveApiError('Not found.', 'not-found', 404);
+    const answer = { workspaceId: WS, root, changeSeq: 1 };
+
+    test('is the drive as it opened, and nothing once the account locks', async () => {
+        const h = await setup();
+        expect(h.client.openedHere()).toBeUndefined();
+        await h.client.open(USER);
+        expect(h.client.openedHere()).toEqual(answer);
+        h.client.close();
+        expect(h.client.openedHere()).toBeUndefined();
+    });
+
+    test('is nothing from the moment the server refuses the workspace', async () => {
+        const mirror = createMemoryMirror();
+        const clearing = deferred();
+        const forgetting = vi.fn(() => clearing.promise);
+        const h = await setup('saved', { mirror: { ...mirror, forgetWorkspace: forgetting } });
+        await h.client.open(USER);
+        h.server.reject(refusal);
+        // The copy is still being cleared: it answers for nothing already.
+        await vi.waitFor(() => expect(forgetting).toHaveBeenCalled());
+        expect(h.client.openedHere()).toBeUndefined();
+        clearing.resolve();
+        await vi.waitFor(() => expect(h.client.localListing('root')).toBeNull());
+        expect(h.client.openedHere()).toBeUndefined();
+    });
+
+    test('is nothing of a family folder whose feed is refused', async () => {
+        const client = createDriveClient(
+            (async () => ({})) as unknown as Rpc,
+            {
+                changes: async () => {
+                    throw refusal;
+                },
+            } as unknown as DriveApi,
+            {
+                view: async () => view('family'),
+                signers: async () => ({}),
+                mirror: createMemoryMirror(),
+            },
+        );
+        await client.open(USER);
+        expect(client.openedHere()).toEqual(answer);
+        await client.buildCatalogue(WS).catch(() => {});
+        await vi.waitFor(() => expect(client.withdrawn).toBe(true));
+        expect(client.openedHere()).toBeUndefined();
+    });
+
+    test('is the server’s drive once it differs from the copy drawn from', async () => {
+        const h = await setup();
+        const told: unknown[] = [];
+        h.client.subscribeWorkspace((news) => told.push(news));
+        await h.client.open(USER);
+        h.identity.resolve();
+        h.server.resolve({ ...view('server', 2), changeSeq: 7 });
+        await vi.waitFor(() => expect(told).toHaveLength(1));
+        expect(h.client.openedHere()).toEqual({ ...answer, changeSeq: 7 });
+    });
+});
+
 describe('a second step that falls due while the drive is open', () => {
     const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
     const due = new DriveApiError('This needs your second step.', 'forbidden', 403);

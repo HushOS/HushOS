@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate } from '@tanstack/react-router';
 import { RotateCcwIcon, UsersIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo, type ReactNode } from 'react';
-import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
+import { EmptyState, SkeletonRows, useSince } from '@/components/drive/file-list';
 import { useDrive } from '@/components/drive/drive-shell';
 import { CheckingLine, ForkAlert } from '@/components/families/family-alerts';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -52,7 +52,7 @@ export function FamilySpaceScope({
     groupId,
     children,
     joinScreen = true,
-    waiting = <SkeletonRows rows={3} />,
+    waiting: asked,
 }: {
     groupId: string;
     children: ReactNode;
@@ -62,6 +62,9 @@ export function FamilySpaceScope({
     joinScreen?: boolean;
 }) {
     const { userId } = useDrive();
+    const since = useSince(groupId);
+    // The same from here on and while the family is checked (FamilySpaceView).
+    const waiting = asked === undefined ? <SkeletonRows rows={3} since={since} /> : asked;
     const capabilities = useQuery(capabilitiesQueryOptions);
     const families = useQuery({
         ...familiesQueryOptions(userId),

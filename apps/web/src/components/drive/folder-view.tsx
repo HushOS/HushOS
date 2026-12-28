@@ -110,7 +110,6 @@ import {
     deviceFolderQueryOptions,
     sharedQueryOptions,
     folderQueryOptions,
-    useFolderFirst,
     formatWhen,
     invalidateFolders,
     refuseWrite,
@@ -579,16 +578,19 @@ export const pageFolderQueryOptions = (folderId: string, area: FamilyArea | null
 
 /*
  * A folder's page (FolderPage says which folder, and when). `leaving`: another is on its way in, and
- * this one only stands until it is here: nothing acts on it. `since`: when this one was asked for,
- * which its placeholders wait from.
+ * this one only stands until it is here: nothing acts on it, and nothing is asked for it.
+ * `caughtUp`: the device's rows are settled (useFolderFirst, which FolderPage alone follows).
+ * `since`: when this one was asked for, which its placeholders wait from.
  */
 export function FolderView({
     folderId,
     leaving = false,
+    caughtUp,
     since,
 }: {
     folderId: string;
     leaving?: boolean;
+    caughtUp: boolean;
     since?: number;
 }) {
     const drive = useDrive();
@@ -600,11 +602,10 @@ export function FolderView({
     const navigate = useNavigate();
     const queryClient = useQueryClient();
     // Drawn from the device as soon as it holds the folder; the server's listing follows.
-    const caughtUp = useFolderFirst(folderId, area?.workspaceId);
     const listing = useQuery({
         ...pageFolderQueryOptions(folderId, area),
         // A family folder whose family isn't checked yet: only what the device drew.
-        enabled: !area?.device,
+        enabled: !area?.device && !leaving,
     });
     // Rows drawn from the device's copy before this session's pull has reached the server's head
     // and been taken in are for showing: nothing acts on them (no selection, menu, key, drag,

@@ -39,7 +39,7 @@ export function FolderPage({
     const [asked, setAsked] = useState(() => askedFor(folderId));
     if (asked.folderId !== folderId) setAsked(askedFor(folderId));
     // Renders as the device comes to list it, so the wait ends then.
-    useFolderFirst(folderId, area?.workspaceId);
+    const caughtUp = useFolderFirst(folderId, area?.workspaceId);
     const listing = useQuery({
         ...pageFolderQueryOptions(folderId, area),
         enabled: !area?.device,
@@ -68,6 +68,7 @@ export function FolderPage({
                 key={at.folderId}
                 folderId={at.folderId}
                 leaving={from !== null}
+                caughtUp={caughtUp}
                 since={since}
             />
         </FamilyAreaProvider>
