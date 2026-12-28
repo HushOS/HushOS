@@ -59,7 +59,7 @@ async function retype(page: Page, text: string) {
     await expect(editor(page)).toContainText(text);
 }
 
-/* The sealed drafts this browser holds. Each write seals anew, so a kept text is a changed record. */
+/* Which editor wrote each draft this browser holds: the drafts themselves are sealed. */
 function drafts(page: Page) {
     return page.evaluate(async () => {
         const names = (await indexedDB.databases()).map((database) => database.name);
@@ -69,11 +69,11 @@ function drafts(page: Page) {
             request.onerror = () => reject(request.error);
             request.onsuccess = () => {
                 const db = request.result;
-                const all = db.transaction('drafts').objectStore('drafts').getAll();
+                const all = db.transaction('meta').objectStore('meta').getAll();
                 all.onerror = () => reject(all.error);
                 all.onsuccess = () => {
                     db.close();
-                    resolve((all.result as { record: string }[]).map(({ record }) => record));
+                    resolve((all.result as { session: string }[]).map(({ session }) => session));
                 };
             };
         });
@@ -176,8 +176,8 @@ test.describe('unsaved text at the end of a family', () => {
             maya.page.getByRole('heading', { level: 1, name: family, exact: true }),
         ).toBeVisible({ timeout: 90_000 });
         await invite(maya, sam);
-        const first = new URL(await verificationLink(sam.email, '/join'));
-        await letIn(maya, sam, first);
+        const invitation = new URL(await verificationLink(sam.email, '/join'));
+        await letIn(maya, sam, invitation);
 
         await openFamilyFolder(sam.page);
         await sam.page
@@ -229,9 +229,11 @@ test.describe('unsaved text at the end of a family', () => {
         await openEditor(sam.page);
         await retype(sam.page, 'typed in the first tab');
         await expect.poll(async () => (await drafts(sam.page)).length).toBe(1);
-        const [before] = await drafts(sam.page);
+        const [first] = await drafts(sam.page);
         await retype(other, 'typed in the second tab');
-        await expect.poll(async () => (await drafts(other))[0]).not.toBe(before);
+        await expect
+            .poll(async () => (await drafts(other)).filter((session) => session !== first).length)
+            .toBe(1);
         // From here the second tab hears nothing new.
         await standStill(other);
 
@@ -259,7 +261,7 @@ test.describe('unsaved text at the end of a family', () => {
 
         // Invited and let in again: a newly opened editor keeps its text, the old one still doesn't.
         await invite(maya, sam);
-        let again = first;
+        let again = invitation;
         await expect
             .poll(
                 async () => {
@@ -268,7 +270,7 @@ test.describe('unsaved text at the end of a family', () => {
                 },
                 { timeout: 60_000 },
             )
-            .not.toBe(first.href);
+            .not.toBe(invitation.href);
         await letIn(maya, sam, again);
         await openEditor(sam.page);
         await expect(sam.page.locator('[data-draft-offer]')).toHaveCount(0);

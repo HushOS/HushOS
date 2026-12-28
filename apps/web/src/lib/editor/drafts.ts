@@ -84,11 +84,20 @@ export function createDraftStore(
 ): DraftStore {
     const { open } = ends;
     const held = ends.opened();
+    /* Where no check holds a number: the one stored as this editor first asked. */
+    const found = new Map<string, number>();
+    /* Whether `stored`, read in the transaction at work, is still the number this editor opened under. */
+    const stands = (place: DraftPlace, stored: number) => {
+        const at = `${place.userId}:${place.workspaceId}`.toLowerCase();
+        const number = held(place.userId, place.workspaceId);
+        if (number !== undefined) return number === stored;
+        if (!found.has(at)) found.set(at, stored);
+        return found.get(at) === stored;
+    };
     return {
         async write(place, draft, owner, current = () => true) {
             try {
-                const number = held(place.userId, place.workspaceId);
-                if (number === null) return false;
+                if (held(place.userId, place.workspaceId) === null) return false;
                 const write = open.writing();
                 // Asked for before anything is awaited: a lock clears the key right after.
                 const { slot, record, workspace } = await sealer.seal(place, draft);
@@ -100,7 +109,7 @@ export function createDraftStore(
                     const ended = await transaction
                         .objectStore('ends')
                         .get(endKey(place.userId, workspace));
-                    if ((ended?.ends ?? 0) !== number) return false;
+                    if (!stands(place, ended?.ends ?? 0)) return false;
                     const metas = transaction.objectStore('meta');
                     const records = transaction.objectStore('drafts');
                     const rows = await metas.index('userId').getAll(place.userId.toLowerCase());
@@ -135,10 +144,26 @@ export function createDraftStore(
                 throw new Error('Whether this family ended here isn’t settled.');
             const slot = await sealer.slot(place);
             const key = rowKey(place.userId, slot);
+            const end = endKey(
+                place.userId,
+                await sealer.workspace(place.userId, place.workspaceId),
+            );
             const db = await open();
-            const [row, meta] = await Promise.all([db.get('drafts', key), db.get('meta', key)]);
+            const transaction = db.transaction(['drafts', 'meta', 'ends']);
+            const [row, meta, ended] = await Promise.all([
+                transaction.objectStore('drafts').get(key),
+                transaction.objectStore('meta').get(key),
+                transaction.objectStore('ends').get(end),
+            ]);
+            if (!stands(place, ended?.ends ?? 0))
+                throw new Error('This family ended here since the file was opened.');
             if (!row || !meta) return null;
             const owner = { session: meta.session, revision: meta.revision };
+            // From before drafts were tagged, so the end that came since couldn't find it.
+            if (!meta.workspace && ended) {
+                await this.remove(place, owner);
+                return null;
+            }
             const draft = await sealer.open(place, row.record);
             // Never offered: one that doesn't open here (a rotated root, a changed record) or one past
             // its age. Gone for good, since nothing can ever show it, but only while it is still the

@@ -16,7 +16,9 @@ import { authClient } from '@/lib/auth/auth-client';
  * holds the new number, and editors opened from then on keep drafts again.
  *
  * A family whose number is in doubt (it couldn't be read, or an end found earlier isn't finished)
- * keeps no new draft, offers none, and loses none. One's own files and shares have no number: 0.
+ * keeps no new draft, offers none, and loses none. One's own files, and files shared by somebody
+ * outside a family, are no check's to hold: their editor goes by the number it finds as it opens (a
+ * file of a family once left can be shared with somebody again).
  *
  * Kept apart from drafts.ts, which the families' layer must not bring along: it reads this at every check.
  */
@@ -46,8 +48,8 @@ interface Schema extends DBSchema {
 
 /* The numbers as they were read, by row; null while in doubt. */
 export type EndsRead = ReadonlyMap<string, number> | null;
-/* A folder's number as this tab holds it; null in doubt. */
-export type EndsHeld = (userId: string, workspaceId: string) => number | null;
+/* A folder's number as this tab holds it: null in doubt, undefined where no check holds one. */
+export type EndsHeld = (userId: string, workspaceId: string) => number | null | undefined;
 
 export const endKey = (userId: string, tag: string) => `${userId.toLowerCase()}:${tag}`;
 
@@ -89,8 +91,13 @@ export function createDraftEnds(
                 rows.filter(({ key }) => key.startsWith(mine)).map(({ key, ends }) => [key, ends]),
             );
         },
-        /* The folders of a family a check accepted, at the numbers read before it asked. */
+        /*
+         * The folders of a family a check accepted, at the numbers read before it asked. Until those
+         * are in, a folder no check has held yet is in doubt.
+         */
         async hold(userId: string, workspaceIds: readonly string[], read: EndsRead) {
+            for (const id of workspaceIds)
+                if (!held.has(at(userId, id))) held.set(at(userId, id), null);
             for (const id of workspaceIds) {
                 // Most accounts have none, and nothing is asked of the worker for them.
                 const ends = read?.size ? read.get(endKey(userId, await tagOf(userId, id))) : 0;
@@ -125,14 +132,13 @@ export function createDraftEnds(
                     transaction.done,
                 ]);
             });
+            // Not a folder of a family of this account's until a check says so again.
+            for (const id of workspaceIds) held.delete(at(userId, id));
         },
         /* What an editor opening now writes under, whatever a later check holds. */
         opened(): EndsHeld {
             const numbers = new Map(held);
-            return (userId, workspaceId) => {
-                const number = numbers.get(at(userId, workspaceId));
-                return number === undefined ? 0 : number;
-            };
+            return (userId, workspaceId) => numbers.get(at(userId, workspaceId));
         },
     };
 }

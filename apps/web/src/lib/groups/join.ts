@@ -1,9 +1,11 @@
 import type { RosterFork, ServedChain } from '@hushos/crypto';
 import type { EndsRead } from '@/lib/editor/draft-ends';
+import { isNotMember } from './api';
 import { sameSession, type GroupContext } from './context';
 import {
     afterAccept,
     draftsBefore,
+    endFound,
     fetchServed,
     forgetInWorker,
     forked,
@@ -141,7 +143,7 @@ async function letGoOfUnkept(ctx: GroupContext, groupId: string) {
  */
 async function joinNow(ctx: GroupContext, groupId: string): Promise<JoinOutcome> {
     await ctx.settings.read({ fresh: true });
-    return ctx.lock(groupId, async (): Promise<JoinOutcome> => {
+    const join = async (): Promise<JoinOutcome> => {
         const before = await finishedBefore(ctx, groupId);
         if (before) return before;
         const drafts = await draftsBefore(ctx, groupId);
@@ -182,7 +184,13 @@ async function joinNow(ctx: GroupContext, groupId: string): Promise<JoinOutcome>
                     return acceptJoin(ctx, groupId, served, joined.joinsRecord, drafts);
             }
         }
-    });
+    };
+    return ctx.lock(groupId, () =>
+        join().catch(async (error: unknown) => {
+            if (isNotMember(error)) await endFound(ctx, groupId, { membership: 'removed' });
+            throw error;
+        }),
+    );
 }
 
 async function acceptJoin(

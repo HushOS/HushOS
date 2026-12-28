@@ -51,6 +51,53 @@ test('a sleeping tab of the last release holds nothing up: no draft is kept or f
     expect(await store.write(PLACE, saved, OWNER)).toBe(true);
 });
 
+test('a draft from before drafts were tagged isn’t offered once its folder’s family ended', async () => {
+    (await before(true)).close();
+    const ends = createDraftEnds(sealer.workspace);
+    const editor = () => createDraftStore(sealer, undefined, undefined, undefined, ends);
+    expect((await editor().read(PLACE))?.draft.text).toBe('typed');
+    await ends.end('me', ['ws']);
+    await ends.hold('me', ['ws'], await ends.read('me'));
+    expect(await editor().read(PLACE)).toBeNull();
+    const db = await ends.open();
+    expect(await db.count('drafts')).toBe(0);
+    db.close();
+});
+
+test('a file of a family once left, shared again from outside, keeps drafts in any tab', async () => {
+    const left = createDraftEnds(sealer.workspace);
+    await left.hold('me', ['ws'], await left.read('me'));
+    await left.end('me', ['ws']);
+    // The tab that met the end, and one opened since.
+    for (const ends of [left, createDraftEnds(sealer.workspace)]) {
+        const shared = createDraftStore(sealer, undefined, undefined, undefined, ends);
+        expect(await shared.write(PLACE, saved, OWNER)).toBe(true);
+        expect((await shared.read(PLACE))?.draft.text).toBe('typed');
+    }
+});
+
+test('an editor from before an end isn’t shown a draft kept since', async () => {
+    const ends = createDraftEnds(sealer.workspace);
+    const editor = () => createDraftStore(sealer, undefined, undefined, undefined, ends);
+    await ends.hold('me', ['ws'], await ends.read('me'));
+    const old = editor();
+    await ends.end('me', ['ws']);
+    await ends.hold('me', ['ws'], await ends.read('me'));
+    expect(await editor().write(PLACE, saved, OWNER)).toBe(true);
+    await expect(old.read(PLACE)).rejects.toThrow('ended');
+});
+
+test('a folder whose check couldn’t hold its number is in doubt, not one of nobody’s', async () => {
+    const locked = async () => {
+        throw new Error('locked');
+    };
+    await createDraftEnds(sealer.workspace).end('me', ['ws']);
+    const ends = createDraftEnds(locked);
+    await ends.hold('me', ['ws'], await ends.read('me')).catch(() => {});
+    const store = createDraftStore(sealer, undefined, undefined, undefined, ends);
+    expect(await store.write(PLACE, saved, OWNER)).toBe(false);
+});
+
 test('asking how often a family ended makes no database', async () => {
     expect(await createDraftEnds(sealer.workspace).read('me')).toEqual(new Map());
     expect(await indexedDB.databases()).toEqual([]);

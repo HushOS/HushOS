@@ -351,6 +351,118 @@ describe('an end that stopped before the drafts went', () => {
     });
 });
 
+describe('the end is met', () => {
+    const gone = refusal(404, 'not-member');
+    test.each<[string, (f: Awaited<ReturnType<typeof family>>) => Promise<unknown>]>([
+        [
+            'while the folders are asked for, after the member list was served',
+            (f) => {
+                Object.assign(f.ctx.api, {
+                    spaces: async () => ({ spaces: [] }),
+                    identities: async () => {
+                        throw gone;
+                    },
+                });
+                return f.check();
+            },
+        ],
+        [
+            'by a leave that comes too late',
+            (f) => {
+                Object.assign(f.ctx.api, {
+                    leave: async () => {
+                        throw gone;
+                    },
+                });
+                return leaveFamily(f.ctx, GROUP, {} as never).catch(() => {});
+            },
+        ],
+        [
+            'by a join gone on with',
+            async (f) => {
+                Object.assign(f.ctx.api, { listGroups: async () => ({ groups: listed }) });
+                await f.store.deleteChain(USER, GROUP);
+                f.removed();
+                return joinStatus(f.ctx, GROUP).catch(() => {});
+            },
+        ],
+        [
+            'by a check that holds no lock',
+            async (f) => {
+                f.results.groupAccept = () => FORK;
+                await syncLocked(f.ctx, GROUP, { flush: false, unheld: true });
+                // Under the lock, once it is free, and not waited for.
+                await vi.waitFor(async () => expect(await stored()).toBeNull());
+            },
+        ],
+    ])('%s', async (_, meets) => {
+        const f = await family();
+        await meets(f);
+        expect(await stored()).toBeNull();
+    });
+});
+
+test('a check without the lock that met a fork takes nothing kept since another tab ended the family', async () => {
+    const f = await family();
+    let release = () => {};
+    const busy = new Promise<void>((resolve) => (release = resolve));
+    const { groupAccept } = f.results;
+    f.results.groupAccept = () => FORK;
+    let through = Promise.resolve();
+    // Another tab holds the family's lock: it finishes the end, and is let in again.
+    const lock = f.ctx.lock;
+    Object.assign(f.ctx, {
+        lock: <T>(id: string, work: () => Promise<T>) => {
+            const run = busy.then(() => lock(id, work));
+            through = run.then(
+                () => {},
+                () => {},
+            );
+            return run;
+        },
+    });
+    await syncLocked(f.ctx, GROUP, { flush: false, unheld: true });
+    const other = tab();
+    await other.ends.end(USER, [AREA]);
+    await other.ends.hold(USER, [AREA], await other.ends.read(USER));
+    f.results.groupAccept = groupAccept!;
+    expect(await other.editor().type('since the return')).toBe(true);
+    release();
+    await through;
+    expect(await stored()).toBe('since the return');
+});
+
+test('a folder the member list names, that never opened here, loses nothing at the end', async () => {
+    const f = await family();
+    const { groupAccept } = f.results;
+    // One of the account's own workspaces, put on the list by whoever signs it.
+    f.results.groupAccept = (input) => {
+        const result = groupAccept!(input) as { view: { areas: object } };
+        return { ...result, view: { ...result.view, areas: { [AREA]: 1, [MINE]: 1 } } };
+    };
+    await f.check();
+    f.removed();
+    await f.check();
+    expect(await stored()).toBeNull();
+    expect(await stored(MINE)).toBe('my own');
+    expect(await tab().editor().type('and still kept', MINE)).toBe(true);
+});
+
+test('an end that stopped is finished while the families can’t be listed', async () => {
+    const f = await family();
+    f.breaks({ end: broken });
+    f.removed();
+    await f.check();
+    f.mend();
+    Object.assign(f.ctx.api, {
+        listGroups: async () => {
+            throw noAnswer();
+        },
+    });
+    await expect(syncAll(f.ctx)).rejects.toThrow();
+    expect(await stored()).toBeNull();
+});
+
 test('an end that stopped is finished though no answer comes, but not by a check beside another', async () => {
     const f = await family();
     f.breaks({ end: broken });
