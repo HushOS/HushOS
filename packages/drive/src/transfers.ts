@@ -1173,13 +1173,21 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (u.fetchingUrls) return u.fetchingUrls;
         u.fetchingUrls = (async () => {
             if (!u.uploadId) return;
-            const { parts, urlExpiresAt } = await api.uploadPartUrls(
+            const id = u.uploadId;
+            const { parts, urlExpiresAt, uploadExpiresAt } = await api.uploadPartUrls(
                 workspaceOf(u),
-                u.uploadId,
+                id,
                 from,
                 64,
             );
             rememberUrls(u, parts, urlExpiresAt);
+            // Asking gave it more time: a reload past the first end must not take it for over.
+            if (uploadExpiresAt && u.entry?.uploadId === id)
+                await journalOf(u)
+                    ?.update(u.entry.id, (entry) =>
+                        entry.uploadId === id ? { ...entry, expiresAt: uploadExpiresAt } : entry,
+                    )
+                    .catch(() => {});
         })().finally(() => {
             u.fetchingUrls = null;
         });

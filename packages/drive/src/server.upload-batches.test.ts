@@ -404,6 +404,39 @@ describe('beginning', () => {
             expect(await left(upload.id)).toBe(24);
         });
 
+        test('nobody whose access ended as they asked, and no move, gets more time', async () => {
+            await share(owner, year, sam, 'editor');
+            const { upload } = await server.beginUpload(
+                sam.userId,
+                owner.workspaceId,
+                await uploadInput(sam, owner, year),
+            );
+            await age(upload.id, 20, 4);
+            // Past the look at their access, as the share ends.
+            await db.$client.query('update drive_shares set revoked_at = now()');
+            const longer = (by: Account) =>
+                driveRepository.extendUpload(owner.workspaceId, upload.id, by.userId, {
+                    hours: 24,
+                    most: 168,
+                });
+            await longer(sam);
+            expect(await left(upload.id)).toBe(4);
+            // Under the row's rules of a move out of another drive.
+            const moved = await server.beginUpload(
+                owner.userId,
+                owner.workspaceId,
+                await uploadInput(owner, owner, year),
+            );
+            await age(moved.upload.id, 20, 4);
+            await db.$client.query(
+                `update drive_uploads set move_workspace_id = $2, move_node_id = $3, move_version_id = $3,
+                    move_change_seq = 1, move_freed_bytes = 0, move_by = $4 where id = $1`,
+                [moved.upload.id, sam.workspaceId, randomUUID(), owner.userId],
+            );
+            await more(moved.upload.id);
+            expect(await left(moved.upload.id)).toBe(4);
+        });
+
         test('one that ended meanwhile stays ended', async () => {
             const longer = (id: string) =>
                 driveRepository.extendUpload(owner.workspaceId, id, owner.userId, {

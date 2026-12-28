@@ -101,7 +101,7 @@ test('a large file needs room for every stored byte, to the byte', async () => {
     const exact = await drive(SIZE);
     // Two at once: there is room for one.
     const begun = await Promise.allSettled([exact.begin(), exact.begin()]);
-    expect(begun.map(({ status }) => status).toSorted()).toEqual(['fulfilled', 'rejected']);
+    expect(begun.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
     expect(await exact.storage()).toEqual({ used: 0n, reserved: SIZE });
 });
 

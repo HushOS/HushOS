@@ -950,6 +950,18 @@ describe('journal and restore', () => {
         expect(second.server.aborted).toContain('up-1');
     });
 
+    test('more time given while it was sent is written down, so a reload past its first end resumes', async () => {
+        const later = new Date(Date.now() + 7 * 24 * 3600_000).toISOString();
+        // Nothing lands, so its row stays to be looked at.
+        const h = harness({ firstUrls: 2, endsAt: () => later, send: () => new Promise(() => {}) });
+        h.manager.enqueue([{ file: fakeFile(4 * CHUNK), parent: node('root', null) }]);
+        await vi.waitFor(() =>
+            expect([...h.journal.entries.values()].map((entry) => entry.expiresAt)).toEqual([
+                later,
+            ]),
+        );
+    });
+
     test('an expired journal entry is discarded and the server told', async () => {
         const { id, second, entry } = await interrupted();
         second.journal.entries.set(id, {
