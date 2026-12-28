@@ -32,6 +32,7 @@ import { driveError, folderQueryOptions, formatBytes } from '@/lib/drive/drive';
 import { filesFromInput } from '@/lib/drive/transfers/dropped-files';
 import { enqueueDropped } from '@/lib/drive/transfers/uploads';
 import {
+    ADDING_CHANGED,
     aboutStored,
     addToAlbum,
     makeAlbum,
@@ -206,6 +207,7 @@ function NewAlbum({ onBack, ...what }: What & { onBack: (() => void) | null }) {
             onBack={onBack}
             title="New album"
             folder={made ?? top.data?.folder ?? null}
+            exists={made !== null}
             unread={top.isError ? top.refetch : undefined}
             problem={taken ? `“${called}” is already in this folder. Try another name.` : null}
             ready={called !== '' && !taken}
@@ -271,6 +273,7 @@ const everyoneIn = (seers: readonly Seer[]) =>
 function Confirm({
     title,
     folder,
+    exists = true,
     unread,
     problem = null,
     ready = true,
@@ -286,6 +289,8 @@ function Confirm({
     title: string;
     /* The album, or the folder a new one is made in: whoever can open it will see them. Null while it opens. */
     folder: DriveNode | null;
+    /* Whether that is the album: a new one is, from when it was made. */
+    exists?: boolean;
     /* Tries again where the folder couldn't be opened. */
     unread?: () => unknown;
     problem?: string | null;
@@ -298,7 +303,6 @@ function Confirm({
     const queryClient = useQueryClient();
     const navigate = useNavigate();
     const { userId } = useDrive();
-    const isNew = children !== undefined;
     const [opening] = useState(() => crypto.randomUUID());
     const [progress, setProgress] = useState<number | null>(null);
     const [error, setError] = useState('');
@@ -314,22 +318,20 @@ function Confirm({
     const seersNow = () =>
         seersOf(queryClient, userId, folder!, { groupId: family.id, name: family.name });
     const seers = useQuery({ ...fresh, queryKey: seersKey, queryFn: seersNow });
-    /* Somebody outside the family can open it: nothing goes in under a key it has already. */
-    const outside = seers.data?.some(({ kind }) => kind !== 'family') ?? false;
     const nodes = picked && 'nodes' in picked ? picked.nodes : null;
     const files = picked && 'files' in picked ? picked : null;
-    const addingKey = ['photos', 'album-adding', opening, folder?.id, isNew, outside];
+    const addingKey = ['photos', 'album-adding', opening, folder?.id, exists];
     const addingNow = () =>
         whatToAdd(
             queryClient,
             nodes!,
             whole,
-            { workspaceId: folder!.workspaceId, outside, album: isNew ? null : folder },
+            { workspaceId: folder!.workspaceId, album: exists ? folder : null },
             gone.current,
         );
     const adding = useQuery({
         ...fresh,
-        enabled: seers.data !== undefined && nodes !== null,
+        enabled: folder !== null && nodes !== null,
         queryKey: addingKey,
         queryFn: addingNow,
     });
@@ -339,6 +341,17 @@ function Confirm({
     const what = adding.data;
     const read = seers.data !== undefined && (picked === null || uses !== undefined);
 
+    /* Said in the dialog; closed meanwhile, in a toast: nothing ever just doesn't happen. */
+    function stopped(message: string) {
+        if (!shown.current)
+            toast.add({
+                type: 'error',
+                title: picked ? 'Couldn’t add the photos' : 'Couldn’t make the album',
+                description: message,
+            });
+        setError(message);
+        setProgress(null);
+    }
     async function submit() {
         setProgress(0);
         setError('');
@@ -347,27 +360,18 @@ function Confirm({
             const now = await seersNow();
             if (everyoneIn(now) !== everyoneIn(seers.data!)) {
                 queryClient.setQueryData(seersKey, now);
-                setProgress(null);
-                return setError('Who can see them has changed.');
+                return stopped('Who can see them has changed.');
             }
-            // And somebody may have put one of the photos in.
+            // And somebody may have put one of the photos in, or changed one.
             const plan = what && (await addingNow());
             if (what && plan && !sameAdding(what, plan)) {
                 queryClient.setQueryData(addingKey, plan);
-                setProgress(null);
-                return setError('What goes in has changed.');
+                return stopped(ADDING_CHANGED);
             }
             const into = await album();
             const uploading =
-                what !== undefined &&
-                (await addToAlbum(
-                    queryClient,
-                    what.nodes,
-                    into,
-                    outside,
-                    gone.current,
-                    setProgress,
-                ));
+                plan !== undefined &&
+                (await addToAlbum(queryClient, plan.nodes, into, gone.current, setProgress));
             if (files) await enqueueDropped(queryClient, into, filesFromInput(files.files), []);
             cue('success');
             if (shown.current) {
@@ -386,16 +390,9 @@ function Confirm({
             });
         } catch (error) {
             cue('error');
-            if (!shown.current)
-                toast.add({
-                    type: 'error',
-                    title: picked ? 'Couldn’t add the photos' : 'Couldn’t make the album',
-                    description: driveError(error),
-                });
-            setError(driveError(error));
-            setProgress(null);
-            // What went in already is no part of the next try.
-            if (gone.current.size) void adding.refetch();
+            stopped(driveError(error));
+            // What went in already is no part of the next try, nor is what was said of a photo that changed.
+            void queryClient.invalidateQueries({ queryKey: addingKey.slice(0, 3) });
         }
     }
 

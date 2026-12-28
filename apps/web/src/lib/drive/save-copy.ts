@@ -5,7 +5,14 @@ import { authClient } from '@/lib/auth/auth-client';
 import { deviceSession } from '@/lib/account/device-session';
 import { attributesFor, coverOnceUp } from '@/lib/drive/album-cover';
 import { signedAs } from '@/lib/drive/checked';
-import { driveClient, fileNow, folderQueryOptions, invalidateFolders } from '@/lib/drive/drive';
+import { roomForCopy } from '@/lib/drive/copy-room';
+import {
+    clientFor,
+    driveClient,
+    fileNow,
+    folderQueryOptions,
+    invalidateFolders,
+} from '@/lib/drive/drive';
 import { freeNames } from '@/lib/drive/free-name';
 import { openReader, readAll } from '@/lib/viewers/previews';
 import { SignedOutError, type EnqueueInput, type MemoryFile } from '@hushos/drive/transfers';
@@ -20,7 +27,7 @@ import { transfers } from '@/lib/drive/transfers/transfers';
  * share's key on this device and queued as an ordinary upload under the
  * person's own folder, fresh keys and all. Folders are walked and recreated.
  * Files are read whole first, so very large ones are refused rather than
- * held in memory. The bytes are also stashed, sealed, in the browser's private storage,
+ * held in memory, and only so many at once (copy-room.ts). The bytes are also stashed, sealed, in the browser's private storage,
  * because a copy has no file on disk to ask for again after a reload.
  *
  * Each copy is signed by where it came from (docs/integrity-design.md, "Saved
@@ -77,7 +84,7 @@ export async function queueCopy(start: CopyStart, bytes: Uint8Array, input: Enqu
  * A file's bytes as they go up again: from memory, never a Blob the browser could page to disk, with the
  * source's own thumbnail, so nothing renders one from the plaintext.
  */
-export async function memoryFileOf(
+async function memoryFileOf(
     node: DriveNode,
     name: string,
     bytes: Uint8Array<ArrayBuffer>,
@@ -91,6 +98,55 @@ export async function memoryFileOf(
         parts: [bytes],
         thumbnail: await thumbnailBytes(node),
     };
+}
+
+export type FileCopy = Pick<EnqueueInput, 'parent' | 'signAs' | 'move'> & {
+    node: DriveNode;
+    name: string;
+};
+/*
+ * One file, read whole, encrypted again under the destination's keys and queued: what every copy and move
+ * out of a space goes through. It is read once there is room for it beside those still going up
+ * (copy-room.ts), which may take minutes, so `resolve` says only then what is copied and whether it still
+ * may be. Its record's attributes come along, every key this client doesn't know included.
+ */
+export async function queueFileCopy(
+    start: CopyStart,
+    listed: DriveNode,
+    resolve: () => Promise<FileCopy>,
+) {
+    const room = await roomForCopy(contentSize(listed) ?? 0, () => stillCurrent(start));
+    try {
+        const { node, name, ...into } = await resolve();
+        const size = contentSize(node);
+        if (size !== null && size > SAVE_COPY_MAX_BYTES)
+            throw new Error(`“${node.name}” is too large to copy here. Download it instead.`);
+        const reader = openReader(node, true);
+        try {
+            const { bytes, truncated } = await readAll(reader, SAVE_COPY_MAX_BYTES);
+            // Part of a file must never stand for it, least of all in place of a moved one.
+            if (truncated || (size !== null && bytes.byteLength !== size))
+                throw new Error(`“${node.name}” couldn’t be read whole.`);
+            // Sealed to the stash first: the upload moves the bytes to the worker, after which this
+            // page no longer holds them, and a reload goes on from there.
+            const held = bytes.byteLength;
+            const upload = await queueCopy(start, bytes, {
+                ...into,
+                file: await memoryFileOf(node, name, bytes),
+                name,
+                origin: 'copy',
+                attributes: node.metadata?.attributes,
+                photo: (await clientFor(node.workspaceId).photoOf(node)) ?? undefined,
+            });
+            room.heldBy(upload, held);
+            return upload;
+        } finally {
+            await reader.close();
+        }
+    } catch (error) {
+        room.release();
+        throw error;
+    }
 }
 
 export async function saveCopy(
@@ -113,31 +169,11 @@ export async function saveCopy(
     const formsOf = (node: DriveNode) =>
         source === 'link' ? copySignatureForms(node, source) : signedAs(node);
     async function saveFile(listed: DriveNode, into: DriveNode, name: string, from?: DriveNode) {
-        const node = source === 'drive' ? await fileNow(listed) : listed;
-        const size = contentSize(node) ?? 0;
-        if (size > SAVE_COPY_MAX_BYTES)
-            throw new Error(`“${node.name}” is too large to copy here. Download it instead.`);
-        const signAs = await formsOf(node);
-        const reader = openReader(node, true);
-        try {
-            const { bytes } = await readAll(reader, SAVE_COPY_MAX_BYTES);
-            const file = await memoryFileOf(node, name, bytes);
-            // Sealed to the stash first: the upload moves the bytes to the worker, after which
-            // this page no longer holds them.
-            const upload = await queueCopy(start, bytes, {
-                file,
-                parent: into,
-                name,
-                origin: 'copy',
-                signAs,
-                // Its record's attributes come along, every key this client does not know included.
-                attributes: node.metadata?.attributes,
-                photo: (await driveClient.photoOf(node)) ?? undefined,
-            });
-            if (from) coverOnceUp(from, into, node, upload);
-        } finally {
-            await reader.close();
-        }
+        const upload = await queueFileCopy(start, listed, async () => {
+            const node = source === 'drive' ? await fileNow(listed) : listed;
+            return { node, parent: into, name, signAs: await formsOf(node) };
+        });
+        if (from) coverOnceUp(from, into, listed, upload);
         tick();
     }
     async function saveTree(node: DriveNode, into: DriveNode, name: string, from?: DriveNode) {

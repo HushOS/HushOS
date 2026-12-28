@@ -1,0 +1,190 @@
+import type { DriveNode } from '@hushos/drive/client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, expect, test, vi } from 'vitest';
+import type { Adding } from '@/lib/photos/add-to-album';
+
+/*
+ * What is said before photos go into an album, and what then goes: the plan the person said yes to, worked
+ * out against the album as it is, and never nothing without a word.
+ */
+
+const node = (id: string, kind = 'file') =>
+    ({ id, workspaceId: 'house', kind, name: id }) as unknown as DriveNode;
+const planOf = (...ids: string[]): Adding => ({
+    nodes: ids.map((id) => node(id)),
+    count: ids.length,
+    bytes: ids.length * 1000,
+    there: 0,
+    large: 0,
+    closed: 0,
+});
+const world = vi.hoisted(() => ({
+    seers: [] as { who: string; kind: string }[],
+    /* Which album each plan was worked out against: null for none. */
+    against: [] as (string | null)[],
+    plan: null as unknown,
+    /* What the server's answers wait for. */
+    hold: null as Promise<void> | null,
+    added: [] as string[][],
+    /* How the adding fails, having put in what the next plan leaves out. */
+    fails: null as { error: Error; left: unknown } | null,
+    said: [] as { title: string; description?: string }[],
+}));
+vi.mock('@/lib/photos/add-to-album', async (original) => ({
+    ...(await original<object>()),
+    makeAlbum: async (_client: unknown, _folder: unknown, name: string) => ({
+        ...node('made', 'folder'),
+        name,
+    }),
+    whatToAdd: async (
+        _client: unknown,
+        _nodes: unknown,
+        _whole: unknown,
+        { album }: { album: DriveNode | null },
+    ) => {
+        world.against.push(album?.id ?? null);
+        await world.hold;
+        return world.plan;
+    },
+    addToAlbum: async (_client: unknown, nodes: DriveNode[]) => {
+        world.added.push(nodes.map(({ id }) => id));
+        if (!world.fails) return false;
+        const { error, left } = world.fails;
+        Object.assign(world, { fails: null, plan: left, against: [] });
+        throw error;
+    },
+}));
+vi.mock('@/lib/drive/backup-here', () => ({
+    seersOf: async () => {
+        await world.hold;
+        return world.seers;
+    },
+    seen: () => 'Somebody new',
+}));
+vi.mock('@/lib/drive/drive', () => ({
+    driveError: (error: Error) => error.message,
+    folderQueryOptions: (id: string) => ({
+        queryKey: ['folder', id],
+        queryFn: async () => ({ folder: node('root', 'folder'), children: [] }),
+    }),
+    formatBytes: (bytes: number) => `${bytes} B`,
+    folderStands: () => true,
+    onSpacesChanged: () => () => {},
+}));
+vi.mock('@/lib/drive/transfers/uploads', () => ({}));
+vi.mock('@/lib/drive/transfers/transfers', () => ({ transfers: { subscribe: () => {} } }));
+vi.mock('@/components/drive/drive-shell', () => ({ useDrive: () => ({ userId: 'me' }) }));
+vi.mock('@/components/drive/sharing/add-someone', () => ({ firstName: (name: string) => name }));
+vi.mock('@/components/photos/albums', () => ({
+    PhotoSquare: () => null,
+    coverOn: () => null,
+    useCovers: () => {},
+}));
+vi.mock('@/components/ui/toast', () => ({
+    toast: { add: (said: { title: string; description?: string }) => void world.said.push(said) },
+}));
+vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
+vi.mock('@tanstack/react-router', () => ({ useNavigate: () => () => {} }));
+
+const { AddToAlbumDialog } = await import('./add-to-album-dialog');
+const FAMILY = { who: 'family:lee', kind: 'family' };
+beforeEach(() => {
+    Object.assign(world, {
+        seers: [FAMILY],
+        against: [],
+        plan: planOf('one', 'two'),
+        hold: null,
+        added: [],
+        fails: null,
+        said: [],
+    });
+});
+
+function show() {
+    const client = new QueryClient();
+    const dialog = (open: boolean) => (
+        <QueryClientProvider client={client}>
+            <AddToAlbumDialog
+                open={open}
+                picked={{ nodes: [node('one'), node('two')] }}
+                whole={(nodes) => [...nodes]}
+                family={{ id: 'lee', name: 'The Lees' }}
+                homes={[{ workspaceId: 'house', rootId: 'root', name: 'Family' }]}
+                photos={{} as never}
+                albums={[{ folder: node('lake', 'folder'), settled: true, count: 3, cover: null }]}
+                onOpenChange={() => {}}
+            />
+        </QueryClientProvider>
+    );
+    const { rerender } = render(dialog(true));
+    return { user: userEvent.setup(), close: () => rerender(dialog(false)) };
+}
+const add = (count: string) => screen.findByRole('button', { name: `Add ${count}` });
+const pressAdd = async (user: ReturnType<typeof userEvent.setup>, count: string) => {
+    const button = await add(count);
+    await waitFor(() => expect(button).toBeEnabled());
+    await user.click(button);
+};
+
+/* Somebody else may have put one of the rest in: a copy that is charged for, of a photo that is there. */
+test('once a new album is made, a second try is worked out against what is in it', async () => {
+    const { user } = show();
+    await user.click(screen.getByRole('button', { name: 'New album' }));
+    await user.type(await screen.findByLabelText('Name'), 'Lisbon');
+    await add('2 photos');
+    expect(world.against[0]).toBeNull();
+    world.fails = { error: new Error('Offline.'), left: planOf('two') };
+    await pressAdd(user, '2 photos');
+    expect(await screen.findByText('Offline.')).toBeInTheDocument();
+    // What is said now is of the album itself, and so is the second look.
+    await waitFor(() => expect(world.against).toContain('made'));
+    await add('1 photo');
+    world.against = [];
+    await pressAdd(user, '1 photo');
+    await waitFor(() => expect(world.added).toEqual([['one', 'two'], ['two']]));
+    expect(world.against).toEqual(['made']);
+});
+
+test('what goes in is what was said, or it is said again first', async () => {
+    const { user } = show();
+    await user.click(await screen.findByRole('button', { name: /lake/ }));
+    await add('2 photos');
+    world.plan = { ...planOf('one', 'two'), bytes: 5000 };
+    await pressAdd(user, '2 photos');
+    expect(await screen.findByText('What goes in has changed.')).toBeInTheDocument();
+    expect(screen.getByText('5000 B of family space')).toBeInTheDocument();
+    expect(world.added).toEqual([]);
+    await pressAdd(user, '2 photos');
+    await waitFor(() => expect(world.added).toEqual([['one', 'two']]));
+});
+
+test.each([
+    ['who can see them', () => void world.seers.push({ who: 'link:1', kind: 'link' })],
+    ['what goes in', () => void (world.plan = planOf('two'))],
+])(
+    'closed while it still checks, a change in %s is told, and nothing goes in',
+    async (_, change) => {
+        const { user, close } = show();
+        await user.click(await screen.findByRole('button', { name: /lake/ }));
+        await add('2 photos');
+        const answers = Promise.withResolvers<void>();
+        world.hold = answers.promise;
+        world.seers = [...world.seers];
+        change();
+        // The answers come after it has closed.
+        await pressAdd(user, '2 photos');
+        close();
+        await act(async () => answers.resolve());
+        await waitFor(() =>
+            expect(world.said).toMatchObject([
+                {
+                    title: 'Couldn’t add the photos',
+                    description: expect.stringContaining('changed'),
+                },
+            ]),
+        );
+        expect(world.added).toEqual([]);
+    },
+);

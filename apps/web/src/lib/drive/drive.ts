@@ -570,13 +570,15 @@ export const fileNow = (node: DriveNode) =>
 
 /*
  * Copies `nodes` into `destination`, each under a name free in that folder, and
- * refreshes the folders that changed. Reports items made so far.
+ * refreshes the folders that changed. Reports items made so far. `rowOf`: which
+ * version of each goes in, asked right before it does; as a rule the one there is now.
  */
 export async function copyInto(
     queryClient: QueryClient,
     nodes: DriveNode[],
     destination: DriveNode,
     onProgress?: (done: number) => void,
+    rowOf: (node: DriveNode) => Promise<DriveNode> = fileNow,
 ) {
     // A family folder this device may not write, or one a key change has not reached yet.
     const refused = refuseWrite(destination);
@@ -593,7 +595,7 @@ export async function copyInto(
         for (const [at, node] of nodes.entries()) {
             const before = done;
             await clientFor(destination.workspaceId).copyTree(
-                await fileNow(node),
+                await rowOf(node),
                 destination,
                 names[at]!,
                 (made) => {

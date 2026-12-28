@@ -468,7 +468,7 @@ The 17 seconds are the whole list, before anything else can be done with it: 5 s
 - The timeline shows such a photo once. Info names the albums it is in.
 - **Remove from album** removes that entry only. **Delete** in the timeline says "Also in Lisbon 2024 and Family. Delete everywhere?" and offers both.
 - **Sharing an album is sharing the folder.** Someone who can edit it can remove photos from the album; the originals in the library are separate entries they can't reach. That is why adding copies and doesn't move.
-- **Adding to an album that is already shared** encrypts the photo again as a new stored file, as `docs/drive-design.md` requires, and that one does count.
+- **Adding to an album that is already shared** is the same copy: within one space no photo is encrypted again, whoever can open the album (`docs/drive-design.md`, Copy within a workspace). It carries the photo's details, time and place included, as sharing the photo itself does. A copy without them is section 7.3's own path.
 - Order inside an album is by date taken. An order by hand is left out.
 - **The cover** is the newest photo until someone picks one: **Set as cover** on a photo in the album, or **Change cover** in the album's menu.
     - It is the photo's id in the album folder's own sealed details, beside its colour. So everyone who can open the album sees the same cover, and the server can't tell which photo it is, only that the folder's details changed. It is the quiet kind of write (section 5.3), so the album doesn't jump to the top of Recent.
@@ -482,7 +482,9 @@ _As built on the web, 2026-12-28 (`packages/drive/src/album.ts`, its twin `crate
 
 - The mark is `album` = "1" and the cover `cover` = the photo's id, two of the folder's sealed attributes.
 - Only a family's albums, from Photos of that family. Albums of one's own wait until a stored file counts once: until then each would cost its photos a second time.
-- A photo goes in as a copy, with its details: the choice of section 7.3 comes with PR 5c. Before anything goes, the last step says who can see the album and how much of the family's space it uses, for files from the device too ("About": their previews are made as they go up, and the largest there can be is counted). When the button is pressed, both are looked at again, and what changed is said first: who can see it, or a photo somebody else has added meanwhile. Into an album somebody outside the family can open, every photo is encrypted again.
+- A photo goes in as a copy, with its details: the choice of section 7.3 comes with PR 5c. Before anything goes, the last step says who can see the album and how much of the family's space it uses, for files from the device too ("About": their previews are made as they go up, and the largest there can be is counted). When the button is pressed, both are looked at again, and what changed is said first: who can see it, a photo somebody else has added meanwhile, or one that was saved again. What goes in is the version that was said; one saved again while the others go in isn't added, and the dialog asks again.
+- From another space each photo is read whole, encrypted again and uploaded. At most 256 MB of such files are held in the tab at once, for every copy and move between spaces; the next is read when an upload is through.
+- The cover an album's copy starts with never replaces one somebody has chosen for the copy meanwhile.
 - Nothing added to an album replaces a file in it, from Photos or from Files: it goes beside it under a free name, and nothing is asked. The file that is there may be shared by itself with others.
 - One's own photo in an album isn't in Yours a second time (mark 16 of the photo index, `photo-index-cases.md`, rule 8). So one uploaded straight into an album is only among the family's.
 - Two people choosing a cover at once: the last one has it, and whatever else was changed about the album meanwhile stays.

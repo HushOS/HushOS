@@ -23,6 +23,11 @@ const world = vi.hoisted(() => ({
     reachedSeal: false,
     /* What a source checks as now, or null while that can't be told. */
     checks: { metadata: 'verified', version: 'verified' } as Record<string, string> | null,
+    /* How many files were read, each this large; and what is in the queue. */
+    reads: 0,
+    size: null as number | null,
+    uploads: [] as { id: string; status: string; needsFile: boolean }[],
+    hear: () => {},
 }));
 type Store = StoreApi<{ unlockedUserId: string | null }>;
 const auth = vi.hoisted(() => ({ store: undefined as unknown as Store }));
@@ -45,11 +50,18 @@ vi.mock('@/lib/auth/auth-client', async () => {
 const enqueue = vi.hoisted(() =>
     vi.fn((_inputs: { stash?: string }[], _from?: unknown) => ['upload-1']),
 );
-vi.mock('@/lib/drive/transfers/transfers', () => ({ transfers: { enqueue } }));
+vi.mock('@/lib/drive/transfers/transfers', () => ({
+    transfers: {
+        enqueue,
+        getState: () => ({ uploads: world.uploads }),
+        subscribe: (listener: () => void) => void (world.hear = listener),
+    },
+}));
 vi.mock('@/lib/drive/drive', () => ({
     // What the source's own value says of the file: its id, to tell whose was asked for.
-    driveClient: { photoOf: async ({ id }: DriveNode) => ({ of: id }) },
+    driveClient: {},
     clientFor: () => ({
+        photoOf: async ({ id }: DriveNode) => ({ of: id }),
         checkToSign: async () => {
             if (!world.checks) throw new Error(RECORD_UNSURE);
             return world.checks;
@@ -62,7 +74,13 @@ vi.mock('@/lib/drive/drive', () => ({
 }));
 vi.mock('@/lib/viewers/previews', () => ({
     openReader: () => ({ close: async () => {} }),
-    readAll: async () => ({ bytes: new TextEncoder().encode('MAYA-PAYROLL'), truncated: false }),
+    readAll: async () => {
+        world.reads++;
+        const bytes = world.size
+            ? new Uint8Array(world.size)
+            : new TextEncoder().encode('MAYA-PAYROLL');
+        return { bytes, truncated: false };
+    },
 }));
 vi.mock('@/lib/viewers/thumbnails', () => ({
     thumbnailBytes: async () => {
@@ -228,6 +246,27 @@ describe('saving a copy across a sign-out', () => {
         expect(stash).toBeTruthy();
         expect(enqueue.mock.calls[0]![0][0]!.stash).toBe(stash);
     });
+});
+
+/* Every copy and move out of a space reads its files here: a selection of videos would fill the tab. */
+test('a file is read only once the ones before it have made room', async () => {
+    const size = 200 * 1024 * 1024;
+    Object.assign(world, { reads: 0, size, uploads: [] });
+    enqueue.mockImplementation(() => {
+        const id = `large-${world.uploads.length}`;
+        world.uploads = [...world.uploads, { id, status: 'queued', needsFile: false }];
+        return [id];
+    });
+    const large = { ...file, currentVersion: { plaintextSize: size } } as unknown as DriveNode;
+    const saving = saveCopy(queryClient, [large, { ...large, id: 'g' }], destination, 'drive');
+    await vi.waitFor(() => expect(world.uploads).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(world.reads).toBe(1);
+    world.uploads = [{ ...world.uploads[0]!, status: 'done' }];
+    world.hear();
+    await saving;
+    expect(world.reads).toBe(2);
+    Object.assign(world, { size: null, uploads: [] });
 });
 
 describe('what a copy keeps of its source', () => {

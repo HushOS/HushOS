@@ -21,10 +21,10 @@ export function coverOnceUp(from: DriveNode, made: DriveNode, photo: DriveNode, 
         if (type === 'cancelled' || type === 'lost') stop();
         if (type !== 'done') return;
         stop();
-        // The album is whole without it.
+        // The album is whole without it, and one somebody chose for it meanwhile stays.
         if (item.nodeId)
             void clientFor(made.workspaceId)
-                .chooseCover(made, item.nodeId)
+                .chooseCover(made, item.nodeId, { unlessChosen: true })
                 .catch(() => undefined);
     });
 }

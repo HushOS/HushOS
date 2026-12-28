@@ -13,16 +13,15 @@ import {
     refuseWrite,
 } from '@/lib/drive/drive';
 import { copyNames } from '@/lib/drive/free-name';
-import { copyStart, memoryFileOf, queueCopy, SAVE_COPY_MAX_BYTES } from '@/lib/drive/save-copy';
-import { openReader, readAll } from '@/lib/viewers/previews';
+import { copyStart, queueFileCopy, SAVE_COPY_MAX_BYTES } from '@/lib/drive/save-copy';
 
 /*
  * Adding photos to a family's album (docs/photos-design.md 4.3). Each stays where it is, and the album gets
- * a file of its own: a family has its own keys, so one from another drive is read here, in the version
- * HushOS has now, encrypted again and uploaded, as any copy is; within one family folder the server
- * copies it. A copy opens with the original's own content key, so into an album that people outside the
- * family can open too it is encrypted again (docs/drive-design.md). Either way it counts in full, so what
- * it will use is worked out first and said.
+ * a file of its own. Within one space the server copies it, whoever can open the album: the copy points at
+ * the same stored file (docs/drive-design.md, Copy within a workspace). A family has its own keys, so one
+ * from another space is read here, encrypted again and uploaded, as any copy is. Either way it counts in
+ * full, so what goes in, and what that takes, is worked out first and said; and then that goes in and
+ * nothing else, or it is said again.
  */
 
 export type Adding = {
@@ -38,27 +37,61 @@ export type Adding = {
     closed: number;
 };
 
-/* Where photos go: whose space, and whether somebody outside the family can open what is there. */
-export type Into = { workspaceId: string; outside: boolean };
 /* Whether the server can copy it, stored bytes and all; anything else is encrypted again here. */
-const isNear = (node: DriveNode, into: Into) =>
-    node.workspaceId === into.workspaceId && !into.outside;
+const isNear = (node: DriveNode, into: Into) => node.workspaceId === into.workspaceId;
+type Into = Pick<DriveNode, 'workspaceId'>;
 
-/* `album`: null for one still to be made. `gone`: what went in already, which is said no more (`addToAlbum`). */
+/*
+ * The file as it is now: a row picked a while ago may be of a version that somebody has replaced since, in
+ * this tab, which the server is asked about, or elsewhere, which the feed has said. Null once it is gone.
+ */
+async function rowNow(node: DriveNode): Promise<DriveNode | null> {
+    const row = clientFor(node.workspaceId).catalogued(node.id);
+    return row && row.trashedAt === null ? fileNow(row) : null;
+}
+const rowsNow = async (nodes: readonly DriveNode[]) =>
+    (await Promise.all(nodes.map(rowNow))).filter((node) => node !== null);
+
+export const ADDING_CHANGED = 'What goes in has changed.';
+/* What was said of a photo no longer holds: it has another version now, or is gone. It didn't go in. */
+export class AddingChanged extends Error {
+    override name = 'AddingChanged';
+    constructor() {
+        super(ADDING_CHANGED);
+    }
+}
+/* The very version that was said, by its row now, whose name and details may have changed since. */
+async function asSaid(said: DriveNode) {
+    const now = await rowNow(said);
+    if (now?.currentVersion?.id !== said.currentVersion?.id) throw new AddingChanged();
+    return now!;
+}
+
+/*
+ * `into`: the album's space, and the album, null for one still to be made. `gone`: what went in already,
+ * which is said no more (`addToAlbum`).
+ */
 export async function whatToAdd(
     queryClient: QueryClient,
-    photos: readonly DriveNode[],
+    picked: readonly DriveNode[],
     whole: (photos: readonly DriveNode[]) => DriveNode[],
     into: Into & { album: DriveNode | null },
     gone: ReadonlySet<string> = new Set(),
 ): Promise<Adding> {
     const adding: Adding = { nodes: [], count: 0, bytes: 0, there: 0, large: 0, closed: 0 };
+    // Each half by itself: an album may have a Live Photo's picture without its video.
+    const halves = await Promise.all(
+        picked.map(async (photo) => {
+            const files = await rowsNow(whole([photo]));
+            // A photo that is gone leaves no video or RAW behind to go in for it.
+            return files.some(({ id }) => id === photo.id) ? files : [];
+        }),
+    );
     const isThere = into.album
-        ? await thereAlready(queryClient, whole(photos), into.album)
+        ? await thereAlready(queryClient, halves.flat(), into.album)
         : () => false;
-    for (const photo of photos) {
-        // Each half by itself: an album may have a Live Photo's picture without its video.
-        const left = whole([photo]).filter(({ id }) => !gone.has(id));
+    for (const all of halves) {
+        const left = all.filter(({ id }) => !gone.has(id));
         const files = left.filter((file) => !isThere(file));
         const sizes = files.map(contentSize);
         if (!left.length) continue;
@@ -155,14 +188,14 @@ export async function makeAlbum(queryClient: QueryClient, folder: DriveNode, nam
 }
 
 /*
- * `gone`: what already went into it, which a second try after an error leaves out: nothing goes in twice, or
- * is counted twice. Returns whether anything of it still has to go up.
+ * Puts in `nodes`, as `whatToAdd` said them: each in the version that was said, or AddingChanged. `gone`:
+ * what already went into it, which a second try after an error leaves out: nothing goes in twice, or is
+ * counted twice. Returns whether anything of it still has to go up.
  */
 export async function addToAlbum(
     queryClient: QueryClient,
     nodes: readonly DriveNode[],
     album: DriveNode,
-    outside: boolean,
     gone: Set<string>,
     onProgress: (done: number) => void,
 ) {
@@ -171,42 +204,28 @@ export async function addToAlbum(
     const refused = refuseWrite(album);
     if (refused) throw new Error(refused);
     const left = nodes.filter(({ id }) => !gone.has(id));
-    const into = { workspaceId: album.workspaceId, outside };
-    const near = left.filter((node) => isNear(node, into));
-    const far = left.filter((node) => !isNear(node, into));
+    const near = left.filter((node) => isNear(node, album));
+    const far = left.filter((node) => !isNear(node, album));
     const went = (node: DriveNode) => {
         gone.add(node.id);
         onProgress(gone.size);
     };
-    if (near.length) await copyInto(queryClient, near, album, (done) => went(near[done - 1]!));
-    if (!far.length) return nodes.some((node) => !isNear(node, into));
+    if (near.length)
+        await copyInto(queryClient, near, album, (done) => went(near[done - 1]!), asSaid);
+    if (!far.length) return nodes.some((node) => !isNear(node, album));
     const children = await inIt(queryClient, album);
     const names = copyNames(
         far.map(({ name }) => name),
         children.map(({ name }) => name),
     );
-    for (const [at, listed] of far.entries()) {
-        const node = await fileNow(listed);
-        const signAs = await signedAs(node);
-        const reader = openReader(node, true);
-        try {
-            const { bytes, truncated } = await readAll(reader, SAVE_COPY_MAX_BYTES);
-            if (truncated || bytes.byteLength !== contentSize(node))
-                throw new Error(`“${node.name}” couldn’t be read whole.`);
-            const name = names[at]!;
-            await queueCopy(start, bytes, {
-                file: await memoryFileOf(node, name, bytes),
-                parent: album,
-                name,
-                origin: 'copy',
-                signAs,
-                attributes: node.metadata?.attributes,
-                photo: (await clientFor(node.workspaceId).photoOf(node)) ?? undefined,
-            });
-        } finally {
-            await reader.close();
-        }
-        went(listed);
+    for (const [at, said] of far.entries()) {
+        await queueFileCopy(start, said, async () => {
+            const refused = refuseWrite(album);
+            if (refused) throw new Error(refused);
+            const node = await asSaid(said);
+            return { node, parent: album, name: names[at]!, signAs: await signedAs(node) };
+        });
+        went(said);
     }
     return true;
 }
