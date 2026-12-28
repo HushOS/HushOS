@@ -1,0 +1,61 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultFamilies.kt
+  s_4677cab5ae2f49::t_2aad3c7672df2a 349-350,352,359-362
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultTakingIn.kt
+  s_4677cab5ae2f49::t_9b0a11c66a8f35 15,254,257-265,267,269-271,274-275,277-311,320-327,329-339
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/TakenInOnceTest.kt
+  s_4677cab5ae2f49::t_b4b42a368734e2 14-15,18,22-23,127-185
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+TakingIn.swift
+  s_4677cab5ae2f49::t_64a72b959c4362 306-310,324-347
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_3df4df9ec3c337 92-93,95,103-104
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/TakenInOnceTests.swift
+  s_4677cab5ae2f49::t_1c6a13ba33f9bd 29-30,35,105-157
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_2a746a59dac93f 57-72,76-78,82-86,481
+crates/hushos-core/fixtures/add-links-tidy-cases.json
+  s_4677cab5ae2f49::t_0a2cf722d0a68e 1-50
+crates/hushos-core/src/drive/add_links.rs
+  s_4677cab5ae2f49::t_4a233545622614 17,325-333
+crates/hushos-core/src/drive/add_links_document.rs
+  s_4677cab5ae2f49::t_fecac04655ea66 145-155,223-241
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_95eb6002dcabc9 1265-1279,1959-1976,3884-3900,3919
+crates/hushos-core/src/groups/roster_calls.rs
+  s_4677cab5ae2f49::t_808c4b7034848a 1384
+crates/hushos-core/src/groups/roster_calls/removal.rs
+  s_4677cab5ae2f49::t_736a3a63058531 199-202,208,217,243,332,1060
+crates/hushos-core/src/groups/roster_calls/tests.rs
+  s_4677cab5ae2f49::t_c9bf266857511f 1947-1948
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_b1251b1fc7dd8b 793,795,807
+packages/crypto/src/drive/add-links-document.test.ts
+  s_4677cab5ae2f49::t_d81217cea6bb82 3,12,41-55
+packages/crypto/src/drive/add-links-document.ts
+  s_4677cab5ae2f49::t_0933ad45fbe0c6 137-154
+packages/crypto/src/drive/session-add-links.ts
+  s_4677cab5ae2f49::t_2a91be763c43e7 30,280,282-286,305,308-311,362,367,373
+packages/crypto/src/groups/roster-calls-testkit.ts
+  s_4677cab5ae2f49::t_c5ec8783494380 284
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_04d3c267caa3a1 1274-1275,1722-1726,1732,1738-1739,2611
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_74b0e0828ce4ed 7376-7377,7444,7454,7460-7461,7525-7529
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_b3a7f4454df2ab 2835
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "24e16b772d4b7dd45fb3e742c461c3f7c5777bab",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
