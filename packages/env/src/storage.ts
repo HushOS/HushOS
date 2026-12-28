@@ -79,8 +79,7 @@ export const storageEnv = createEnv({
         /*
          * Links that let people edit (docs/editable-links-design.md 6). Being built: none can be made
          * yet, so leave it off. While it is off an edit link is a kind this server doesn't know: it is
-         * handed to no device, and none can seal or end one in a key change. One whose maker has left the
-         * family ends with the next change all the same: nobody could open it again.
+         * handed to no device, and none can seal or end one in a key change.
          */
         DRIVE_EDIT_LINKS_ENABLED: flag,
         /*

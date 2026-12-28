@@ -350,6 +350,7 @@ pub(crate) fn carry_items(node: &RotatingNode) -> CoreResult<Vec<CarryItem>> {
                 encryption_public_key: share.grantee_public_key.clone(),
                 kem_public_key: kem.clone(),
             }),
+            link_keys: None,
             record: share.record.clone(),
         });
     }
@@ -359,6 +360,7 @@ pub(crate) fn carry_items(node: &RotatingNode) -> CoreResult<Vec<CarryItem>> {
             node_id: node.node_id.clone(),
             grantee: link_grantee(link.id.clone())?,
             grantee_keys: None,
+            link_keys: None,
             record: link.record.clone(),
         });
     }

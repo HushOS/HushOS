@@ -26,6 +26,8 @@ pub enum RecordWriter {
     Link { link_id: String, generation: u64 },
 }
 
+/// What a link signs in, whatever it signs (`drive/link_writer.rs`).
+pub(crate) const LINK_WRITER_SIGNATURE_CONTEXT: &[u8] = b"hushos/drive/link-writer/v1";
 pub(crate) const BATCH_MAX: usize = 256;
 const HASH: usize = 32;
 type Hash = [u8; HASH];
@@ -35,7 +37,7 @@ impl RecordWriter {
     fn context(&self) -> &'static [u8] {
         match self {
             RecordWriter::Account { .. } => IDENTITY_V3_SIGNATURE_CONTEXT,
-            RecordWriter::Link { .. } => b"hushos/drive/link-writer/v1",
+            RecordWriter::Link { .. } => LINK_WRITER_SIGNATURE_CONTEXT,
         }
     }
 

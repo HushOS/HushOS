@@ -39,6 +39,7 @@ fn both_halves_of_both_languages_signatures_hold() {
             web["cases"].as_array().unwrap().iter().zip(made["signatures"].as_array().unwrap())
         {
             let (record, form, writer) = case(&web, at);
+            let link = matches!(writer, RecordWriter::Link { .. });
             let by = s(at, "by");
             let trusted = Some(TrustedWriter { current: keys(&web, &by), retired: vec![], seen: false });
             let signature = Some(b(signed, "signature"));
@@ -50,6 +51,7 @@ fn both_halves_of_both_languages_signatures_hold() {
                 trusted.clone(),
             );
             let expected = match form {
+                RecordForm::Written if link => SignedVerdict::ByLink,
                 RecordForm::Written => SignedVerdict::Of(Integrity::Verified),
                 RecordForm::Saved => SignedVerdict::Of(Integrity::SavedFromLink),
                 RecordForm::Resealed => SignedVerdict::Of(Integrity::Resealed),

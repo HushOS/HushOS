@@ -18,6 +18,7 @@ use std::fs;
 use std::path::PathBuf;
 
 const LINK: &str = "c1c1c1c1-0000-4000-8000-000000000001";
+const EDIT_LINK: &str = "c1c1c1c1-0000-4000-8000-00000000000e";
 const OTHER_NODE: &str = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
 
 fn record_json(record: &SignedShareRecord) -> Value {
@@ -71,6 +72,10 @@ fn main() {
     let by_member = sign(&member, NODE, outsider_keys());
     let by_leaver = sign(&leaver, NODE, outsider_keys());
     let link = sign(&member, NODE, ShareGrantee::Link { link_id: LINK.into() });
+    let link_keys = e(&[0xe1; 32]);
+    let edit_link =
+        sign_edit_link_record(&before, AREA, NODE, EDIT_LINK, &link_keys, &member.user_id, &member.keys)
+            .unwrap();
     let late = sign(&leaver, OTHER_NODE, outsider_keys());
     let digest_of = |record: &SignedShareRecord| share_record_digest(record.clone()).unwrap();
     // Sharing is off on roster 1: nobody signs a record then.
@@ -107,6 +112,7 @@ fn main() {
         node_id: node.into(),
         grantee: grantee.into(),
         grantee_keys: keys.then(|| outsider_grantee.clone()),
+        link_keys: None,
         record: Some(record.clone()),
     };
     let link_grantee = link_grantee(LINK.into()).unwrap();
@@ -244,6 +250,65 @@ fn main() {
     )
     .unwrap();
     let last_list: Value = serde_json::from_str(&last_list).unwrap();
+    // By the leaver while in (2): a link that edits, a view link and a share with somebody who may edit, listed then.
+    let gone_edits =
+        sign_edit_link_record(&back_in, AREA, NODE, EDIT_LINK, &link_keys, &leaver.user_id, &leaver.keys)
+            .unwrap();
+    let gone_views = sign_share_record(
+        &back_in,
+        AREA,
+        NODE,
+        &ShareGrantee::Link { link_id: LINK.into() },
+        ShareRole::Viewer,
+        &leaver.user_id,
+        &leaver.keys,
+    )
+    .unwrap();
+    let gone_person = sign_share_record(
+        &back_in,
+        AREA,
+        NODE,
+        &outsider_keys(),
+        ShareRole::Editor,
+        &leaver.user_id,
+        &leaver.keys,
+    )
+    .unwrap();
+    let (makers_list, _) = write_family_shares(
+        &back_in,
+        AREA,
+        None,
+        &[&gone_edits, &gone_views, &gone_person].map(|record| family_list_entry(record).unwrap()),
+        &member.user_id,
+        &member.keys,
+    )
+    .unwrap();
+    let makers_list: Value = serde_json::from_str(&makers_list).unwrap();
+    // The leaver's link has a new address, which a manager signed for once they had gone.
+    let back_gone = accepted_to(&back, 4, &people);
+    let new_keys = e(&[0xe2; 32]);
+    let new_address =
+        sign_edit_link_record(&back_gone, AREA, NODE, EDIT_LINK, &new_keys, &manager.user_id, &manager.keys)
+            .unwrap();
+    let (_, before_it) = write_family_shares(
+        &back_in,
+        AREA,
+        None,
+        &[family_list_entry(&gone_edits).unwrap()],
+        &member.user_id,
+        &member.keys,
+    )
+    .unwrap();
+    let (instead_list, _) = write_family_shares(
+        &back_gone,
+        AREA,
+        Some(&before_it),
+        &[family_list_entry(&new_address).unwrap()],
+        &manager.user_id,
+        &manager.keys,
+    )
+    .unwrap();
+    let instead_list: Value = serde_json::from_str(&instead_list).unwrap();
     // The member's record listed under another item.
     let (mismatched, _) = write_family_shares(
         &before,
@@ -270,6 +335,7 @@ fn main() {
                         .unwrap(),
                     kem_public_key: who.kem(),
                 }),
+                link_keys: None,
                 record: Some(record.clone()),
             },
             n,
@@ -279,6 +345,25 @@ fn main() {
         (item(id, node, &outsider.user_id, true, record), 3u8)
     };
     let link_item = |id: &str| (item(id, NODE, &link_grantee, false, &link), 0u8);
+    let makers_links = || {
+        let edits = CarryItem {
+            link_keys: Some(link_keys.clone()),
+            ..item("edits", NODE, &format!("link:{EDIT_LINK}"), false, &gone_edits)
+        };
+        vec![
+            (edits, 0u8),
+            (item("views", NODE, &link_grantee, false, &gone_views), 0u8),
+            outsider_item("person", NODE, &gone_person),
+        ]
+    };
+
+    let new_address_item = (
+        CarryItem {
+            link_keys: Some(new_keys.clone()),
+            ..item("new", NODE, &format!("link:{EDIT_LINK}"), false, &new_address)
+        },
+        0u8,
+    );
 
     struct Case {
         name: &'static str,
@@ -427,6 +512,50 @@ fn main() {
                 ended(&["last"], &[], 0),
             )
         },
+        Case {
+            chain: "back",
+            head: Some(2),
+            ..case(
+                "a link that edits is carried while its maker is in the family, as a view link and a share are",
+                &makers_list,
+                None,
+                makers_links(),
+                ended(&["edits", "person", "views"], &[], 0),
+            )
+        },
+        Case {
+            chain: "back",
+            head: Some(4),
+            ..case(
+                "a link that edits outlives its maker in the family, as their view link and their share with somebody who may edit do",
+                &makers_list,
+                None,
+                makers_links(),
+                ended(&["edits", "person", "views"], &[], 3),
+            )
+        },
+        Case {
+            chain: "back",
+            head: Some(5),
+            ..case(
+                "a maker who left and came back changes nothing for what they made before",
+                &makers_list,
+                None,
+                makers_links(),
+                ended(&["edits", "person", "views"], &[], 0),
+            )
+        },
+        Case {
+            chain: "back",
+            head: Some(4),
+            ..case(
+                "a manager's record for a new address takes the place of the maker's, who has left",
+                &instead_list,
+                None,
+                vec![new_address_item, makers_links().remove(0)],
+                ended(&["new"], &[("edits", "not-listed")], 0),
+            )
+        },
         case(
             "a list that does not verify ends every share and link, whatever the mark says",
             &unverified,
@@ -515,6 +644,7 @@ fn main() {
                 "nodeId": item.node_id,
                 "grantee": item.grantee,
                 "granteeKeysOf": if *n == 0 { Value::Null } else { json!(n) },
+                "linkKeys": item.link_keys,
                 "record": item.record.as_ref().map(record_json),
             })).collect::<Vec<_>>(),
             "expected": case.expected,
@@ -597,6 +727,10 @@ fn main() {
             { "name": "a link", "head": 2, "signed": record_json(&link),
               "expect": { "workspaceId": AREA, "nodeId": NODE, "grantee": link_grantee, "granteeKeysOf": null },
               "digest": digest_of(&link) },
+            { "name": "a link that edits", "head": 2, "signed": record_json(&edit_link),
+              "expect": { "workspaceId": AREA, "nodeId": NODE, "grantee": format!("link:{EDIT_LINK}"),
+                          "granteeKeysOf": null, "linkKeys": link_keys },
+              "digest": digest_of(&edit_link) },
             { "name": "a removed member's earlier share, read at the head", "head": 3, "signed": record_json(&by_leaver),
               "expect": { "workspaceId": AREA, "nodeId": NODE, "grantee": outsider.user_id, "granteeKeysOf": 3 },
               "digest": digest_of(&by_leaver) },

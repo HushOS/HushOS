@@ -332,6 +332,55 @@ describe('share records', () => {
         expect(verdict).toEqual({ ok: false, reason: 'keys' });
     });
 
+    it('takes a link’s only for the kind it is served as, with the keys it names', async () => {
+        const chain = chains[1]!;
+        const grantee = `link:${LINK}`;
+        const [keys, others] = [
+            encode(new Uint8Array(32).fill(5)),
+            encode(new Uint8Array(32).fill(6)),
+        ];
+        const edits = await signShareRecord(
+            chain,
+            {
+                workspaceId: AREA,
+                nodeId: NODE,
+                grantee,
+                granteeKeyDigest: keys,
+                role: 'editor',
+                granterUserId: member.userId,
+            },
+            member.signer,
+            member.mlDsaPublicKey,
+        );
+        const views = await recordBy(member, chain, { grantee });
+        await expect(
+            signShareRecord(
+                chain,
+                { ...parseShareRecord(decode(edits.statement)), role: 'viewer' },
+                member.signer,
+                member.mlDsaPublicKey,
+            ),
+        ).rejects.toThrow('Invalid share record.');
+        const verdict = async (record: SignedShareRecord, linkKeys?: string) => {
+            const expect = {
+                workspaceId: AREA,
+                nodeId: NODE,
+                grantee,
+                granteeKeys: null,
+                linkKeys,
+            };
+            const at = { chain, rosters: await rosters(chain), signed: record, expect };
+            const read = await verifyShareRecord(at);
+            return read.ok ? read.record.role : read.reason;
+        };
+        expect(await verdict(edits, keys)).toBe('editor');
+        expect(await verdict(edits, others)).toBe('keys');
+        // A link that edits, served as one that only shows, and the other way round.
+        expect(await verdict(edits)).toBe('keys');
+        expect(await verdict(views, keys)).toBe('keys');
+        expect(await verdict(views)).toBe('viewer');
+    });
+
     it('refuses one for another item, signed by someone else, or naming a roster the server made up', async () => {
         const record = await recordBy(member, chains[1]!);
         const at = chains[3]!;
@@ -502,6 +551,32 @@ describe('a key change', () => {
             { id: 'unlisted', reason: 'not-listed' },
             { id: 'moved', reason: 'record' },
         ]);
+    });
+
+    it('carries a link that edits only as the one its record names the keys of', async () => {
+        const [keys, others] = [5, 6].map((fill) => encode(new Uint8Array(32).fill(fill)));
+        const grantee = linkGrantee(LINK);
+        const record = await signShareRecord(
+            before,
+            {
+                workspaceId: AREA,
+                nodeId: NODE,
+                grantee,
+                granteeKeyDigest: keys!,
+                role: 'editor',
+                granterUserId: member.userId,
+            },
+            member.signer,
+            member.mlDsaPublicKey,
+        );
+        const list = await write(member, null, [await entryFor(record)]);
+        const item = { id: 'link', nodeId: NODE, grantee, granteeKeys: null, record };
+        const named = await carry(list.verified, null, [{ ...item, linkKeys: keys }]);
+        expect([...named.carried]).toEqual(['link']);
+        for (const linkKeys of [others, null]) {
+            const swapped = await carry(list.verified, null, [{ ...item, linkKeys }]);
+            expect(swapped.ended).toEqual([{ id: 'link', reason: 'record' }]);
+        }
     });
 
     it('ends a record listed under another item or recipient than its own', async () => {

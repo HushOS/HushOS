@@ -21,7 +21,7 @@ import { closeDatabase, resetDatabase, setTestAdmin } from '../../db/test/helper
 import { file, member, root, type Account } from '../test/fixtures';
 import { makeBucket } from '../test/garage';
 import { versionedStore } from '../test/versioned-store';
-import { PART_SIZE, nameOfParts, planParts, within } from './copy-object';
+import { PARTS_AT_ONCE, PART_SIZE, nameOfParts, planParts, within } from './copy-object';
 import {
     GIVE_UP_AFTER,
     auditObjects,
@@ -717,9 +717,13 @@ describe('a file deleted while it is copied', () => {
     test('ends the copy and its upload once nothing is owed any more', async () => {
         const object = await stored(24);
         let sent = 0;
+        let deleted: Promise<void> | undefined;
         const to = watched(replica.store, {
-            async after(command) {
-                if (command instanceof UploadPartCommand && ++sent === 2) await over(object);
+            // All but the first wait for the deletion, or a slow one would find every part sent.
+            async before(command) {
+                if (!(command instanceof UploadPartCommand)) return;
+                if (++sent === 2) deleted = over(object);
+                await deleted;
             },
         });
         const run = await copy('large', { to, askEveryMs: 0 });
@@ -1346,18 +1350,22 @@ describe('a lost primary copy', () => {
     test('is brought back, going on after a restart from the parts that arrived', async () => {
         const object = await lost();
         const stop = new AbortController();
-        let sent = 0;
-        const count = (at: number) =>
-            watched(primary.store, {
+        // Each run's own, so that an answer that comes after the stop isn't taken for the second's.
+        const counted = (at: number) => {
+            const run = { sent: 0, to: primary.store };
+            run.to = watched(primary.store, {
                 after(command) {
-                    if (command instanceof UploadPartCommand && ++sent === at) stop.abort();
+                    if (command instanceof UploadPartCommand && ++run.sent === at) stop.abort();
                 },
             });
-        expect(await audit(count(3), stop.signal)).toMatchObject({ recovered: 0, stopped: true });
-        const before = sent;
-        expect(await audit(count(-1))).toMatchObject({ recovered: 1 });
-        expect(before).toBeGreaterThanOrEqual(3);
-        expect(sent - before).toBeLessThanOrEqual(8 - before);
+            return run;
+        };
+        const [first, second] = [counted(3), counted(-1)];
+        expect(await audit(first.to, stop.signal)).toMatchObject({ recovered: 0, stopped: true });
+        const arrived = first.sent;
+        expect(await audit(second.to)).toMatchObject({ recovered: 1 });
+        expect(arrived).toBeGreaterThanOrEqual(3);
+        expect(second.sent).toBeLessThanOrEqual(8 - arrived);
         expect((await bytesAt(primary.store, object.key)).equals(object.bytes)).toBe(true);
     });
 
@@ -1404,12 +1412,20 @@ describe('beside each other', () => {
     test('two workers never copy at once: the second leaves it to the first', async () => {
         const object = await stored(8);
         let sent = 0;
+        let go = () => {};
+        const left = new Promise<void>((resolve) => (go = resolve));
         const to = watched(replica.store, {
-            before(command) {
-                if (command instanceof UploadPartCommand) sent++;
+            // Held until the other has left, or a quick first would be done before a slow second asks.
+            // More than one worker has under way at once are two workers', and neither would leave.
+            async before(command) {
+                if (!(command instanceof UploadPartCommand)) return;
+                if (++sent > PARTS_AT_ONCE) go();
+                await left;
             },
         });
-        const runs = await Promise.all([copy('large', { to }), copy('large', { to })]);
+        const workers = [copy('large', { to }), copy('large', { to })] as const;
+        void Promise.race(workers).then(go, go);
+        const runs = await Promise.all(workers);
         expect(runs[0].copied + runs[1].copied).toBe(1);
         expect(runs.filter((run) => 'skipped' in run)).toHaveLength(1);
         expect(sent).toBe(8);

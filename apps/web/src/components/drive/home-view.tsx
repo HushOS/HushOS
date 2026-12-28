@@ -22,7 +22,6 @@ import {
     MarqueeBox,
     ROW_FOCUS,
     ROW_FOCUS_WITHIN,
-    reveal,
     RowName,
     SelectableMark,
     SkeletonRows,
@@ -74,7 +73,7 @@ import {
     wantRecent,
 } from '@/lib/drive/drive';
 import { isPendingRow, markPendingShown, usePendingRows } from '@/lib/drive/pending-rows';
-import { useHandedOver } from '@/lib/drive/entrance';
+import { useEntrance } from '@/lib/drive/entrance';
 import { useUploadsInto } from '@/lib/drive/transfers/transfers';
 import { nodeTarget } from '@/lib/drive/everywhere';
 import { usePaletteOpen } from '@/lib/drive/palette';
@@ -224,9 +223,6 @@ function RecentView({ page }: { page: RecentPage }) {
     // What is on the page, which is all that can be selected.
     const rows = useMemo(() => (home ? recent.slice(0, shown) : recent), [home, recent, shown]);
     useMarkFirstRows(rows.length);
-    // Every row enters as it is first drawn, but the server's row for one drawn pending takes its
-    // place as it is (lib/drive/entrance.ts): entering starts it transparent.
-    const calm = useHandedOver(rows, pendingRows);
     // Rows drawn from the device's copy are for showing: none is acted on until it is settled
     // (DriveClient.rowSettled: its catalogue's pull at the server's head and taken in, the row
     // not waiting to open again), or is the server's own (the top folder's listing, one put back
@@ -264,6 +260,14 @@ function RecentView({ page }: { page: RecentPage }) {
         // The tags are My files', so a tag's rows never wait for the family's.
         (tag === null && familyIndex === 'pending');
     const loading = rows.length === 0 && (building || top.isPending);
+    // What arrives while this is on screen enters, and only that (lib/drive/entrance.ts). By all
+    // that is recent, not what fits: a wider window shows more, and nothing arrived.
+    const isEntering = useEntrance(
+        recent,
+        pendingRows,
+        building || top.isPending,
+        `${tag?.id ?? ''}:${limit}`,
+    );
     // After the page's own rows, so it never holds them up; a new account can have something
     // from others already.
     const showOthers = home && (firstRun || !loading);
@@ -581,7 +585,7 @@ function RecentView({ page }: { page: RecentPage }) {
                                     focusShown={focusShown}
                                     revealed={coarse && selection.length > 0}
                                     unsettled={unsettled}
-                                    calm={calm}
+                                    isEntering={isEntering}
                                     entriesFor={entriesFor}
                                     name={nameOf}
                                     onSelect={select}
@@ -634,7 +638,7 @@ function RecentView({ page }: { page: RecentPage }) {
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {rows.map((node, index) => {
+                                        {rows.map((node) => {
                                             const isSelected = selected.has(node.id);
                                             const entries = entriesFor(node);
                                             return (
@@ -665,9 +669,11 @@ function RecentView({ page }: { page: RecentPage }) {
                                                                         ? node.id
                                                                         : undefined
                                                                 }
-                                                                {...(calm.has(node.id)
-                                                                    ? {}
-                                                                    : reveal(index))}
+                                                                data-reveal={
+                                                                    isEntering(node.id)
+                                                                        ? ''
+                                                                        : undefined
+                                                                }
                                                                 onDoubleClick={() => open(node)}
                                                                 onContextMenu={(event) => {
                                                                     event.stopPropagation();

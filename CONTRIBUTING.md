@@ -738,7 +738,7 @@ The crypto twins, `crates/hushos-core` and `packages/crypto`, are fuzzed on ever
 - **Statements:** the statement grammar; seal and grant statements and their openers (the key seal under varied contexts and readers too); identity envelopes and keys statements; device statements; drive record statements in all four forms.
 - **Rosters and successions:** rosters and group key successions; acceptance of a whole roster history; succession links and consent; the links offered for successor consent and the consent signed for them.
 - **Managers and admins:** a manager's roster calls (an admission with a served identity changed, role changes, the handover); the admin's join code over served rosters.
-- **Sharing and contacts:** shares; fingerprints and pins.
+- **Sharing and contacts:** shares; fingerprints and pins; who vouches for the keys of a link that edits, and which of its signatures count.
 - **Re-keying:** re-keyed record verdicts, personal and in a group's area; the re-keyed origin opener.
 - **Joining:** join previews and the typed words of a join code; the hidden positions drawn for a join code; whole join sessions driven through both twins (held positions never move until a match, a restore only holds more, no join without a match).
 - **Device and settings:** outbox entries as the device store holds them; settings documents as the ledger opens them.

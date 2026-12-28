@@ -1262,7 +1262,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      */
     let workspace: WorkspaceView | undefined;
     let kept: WorkspaceView | undefined;
-    let opening: Promise<OpenedDrive> | undefined;
+    /* The open asked for, with its answer once it has one: in one value, so whatever drops the open drops both. */
+    type Opening = { attempt: Promise<OpenedDrive>; answer?: OpenedDrive };
+    let opening: Opening | undefined;
     let confirming: Promise<WorkspaceView> | undefined;
     let identity: Promise<unknown> | undefined;
     /*
@@ -1739,7 +1741,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         currentUserId = userId;
         // Back on the write gate after a lock let it go.
         joinGate();
-        if (opening) return opening;
+        if (opening) return opening.attempt;
         const startedIn = session;
         // Locked meanwhile: what this one read is the last session's, and the next has an open of its own.
         const ended = () => {
@@ -1768,11 +1770,24 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             const view = await confirm();
             return opened(view, view.root!);
         })().catch((error: unknown) => {
-            if (opening === attempt) opening = undefined;
+            if (opening === held) opening = undefined;
             throw error;
         });
-        opening = attempt;
+        const held: Opening = { attempt };
+        opening = held;
+        void attempt.then(
+            (answer) => (held.answer = answer),
+            () => {},
+        );
         return attempt;
+    }
+    /*
+     * What `open` answered, for who can't wait for it: only while that drive stands. A family
+     * folder's client keeps its open through a refusal on its feed, so what was withdrawn is asked
+     * after too.
+     */
+    function openedHere() {
+        return withdrawn || !(workspace ?? kept) ? undefined : opening?.answer;
     }
     function opened(view: WorkspaceView, root: NodeView): OpenedDrive {
         return { workspaceId: view.workspaceId, root, changeSeq: view.changeSeq };
@@ -1967,11 +1982,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      */
     function redraw(served: WorkspaceView) {
         // A later open answers with the server's, never the copy's again.
-        opening = Promise.resolve(opened(served, served.root!));
+        const answer = opened(served, served.root!);
+        opening = { attempt: Promise.resolve(answer), answer };
         const building = catalogueWorkspace === served.workspaceId;
         resetCatalogue({ phase: 'idle', pulled: 0, opened: 0, error: null });
         if (building) void buildCatalogue(served.workspaceId);
-        tellWorkspace({ opened: opened(served, served.root!) });
+        tellWorkspace({ opened: answer });
     }
     type WorkspaceNews = { opened: OpenedDrive } | { error: unknown };
     const workspaceListeners = new Set<(news: WorkspaceNews) => void>();
@@ -8191,6 +8207,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     return {
         ...makersLinks,
         open,
+        /* What `open` answered, at once, while this client is open: for a page's first frame. */
+        openedHere,
         close,
         ready,
         subscribeWorkspace,
