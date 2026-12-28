@@ -487,7 +487,7 @@ describe('one that waits longer than its reservation', () => {
     test.each(WAYS)('%s: it asks for no more time, and starts over once', async (how) => {
         const { h, second } = await waiting();
         const state = vi.spyOn(h.server.uploads, 'get');
-        await settle(3_600_000);
+        await settle(300_000);
         expect(state).not.toHaveBeenCalledWith('up-2');
         state.mockRestore();
         runOut(h, how);

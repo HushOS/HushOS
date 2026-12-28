@@ -313,8 +313,11 @@ function UploadRow({ item, offline }: { item: UploadItem; offline: boolean }) {
         <Row
             name={item.name}
             line={statusLine(item, offline)}
-            // As is why someone else's folder didn't take it.
-            wrap={waiting || (item.status === 'failed' && item.shared === true)}
+            // As is why someone else's folder didn't take it, or what may have become of a copy.
+            wrap={
+                waiting ||
+                (item.status === 'failed' && (item.shared === true || item.origin === 'copy'))
+            }
             tone={
                 item.status === 'failed'
                     ? 'failed'
