@@ -1,0 +1,39 @@
+apps/web/src/lib/api/edit-links.db.test.ts
+  s_4677cab5ae2f49::t_a94647f4521695 124,170
+apps/web/src/lib/api/edit-links.server.ts
+  s_4677cab5ae2f49::t_6d7fa0a6cb3517 127
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_b81b74c5348611 746-747
+packages/db/drizzle/20261228181124_edit_links/migration.sql
+  s_4677cab5ae2f49::t_6e2a6bbaec8044 6,75-76
+packages/db/src/edit-links.test.ts
+  s_4677cab5ae2f49::t_ea5023a0d53be7 159,359,424-440,467,477-500,674,900,902,904-933,936-944
+packages/db/src/edit-links.ts
+  s_4677cab5ae2f49::t_f26e3abca9fa33 1,7,16,44,188-201,233,295-296,306,341-342,373-374,390,408,482,538-540,542-545,547-557,559-568,570-584
+packages/db/src/family-shares.ts
+  s_4677cab5ae2f49::t_ff8da79b9f3ce1 247-248
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_e4edecf43c80fd 1136-1137
+packages/drive/src/edit-links.test.ts
+  s_4677cab5ae2f49::t_ed3a94c6af403a 100
+packages/drive/src/edit-links.ts
+  s_4677cab5ae2f49::t_7f20b9341b52d5 195
+packages/jobs/src/jobs/drive.ts
+  s_4677cab5ae2f49::t_270cc51174716a 104-105
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7f6a769b4dc0eee25d54b7fa47423d052c815745",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
