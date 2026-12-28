@@ -20,6 +20,9 @@ const ADDRESS = 'ada@example.com';
 const TOKEN = 'v3rify-t0ken-5e1f';
 const FOLDER = '3f0c9a52-6f0e-4b53-9d0a-0c1d2e3f4a5b';
 
+/* A stack's frames, the first of them a line of this file. */
+const HERE = expect.arrayContaining([expect.stringMatching(/privacy\.test\.ts:\d+:\d+\)?$/)]);
+
 function redact(event: Record<string, unknown>) {
     const wide = { timestamp: '2026-09-22T10:00:00.000Z', level: 'info', ...event } as WideEvent;
     redactAuthenticationEvent(wide);
@@ -187,7 +190,7 @@ describe('the auth block', () => {
         expect(redact({ path: '/api/auth/session', auth: ADDRESS })).not.toHaveProperty('auth');
     });
 
-    test('of a failure only the class and machine code survive, down the cause chain', () => {
+    test('of a failure only the class, the machine code and the line survive, down the cause chain', () => {
         const cause = Object.assign(new Error(`no grant for ${ADDRESS}`), { code: '42501' });
         const failure = Object.assign(new Error(`could not mail ${ADDRESS}`, { cause }), {
             name: 'SmtpError',
@@ -203,7 +206,8 @@ describe('the auth block', () => {
             failure: {
                 kind: 'SmtpError',
                 code: 'EENVELOPE',
-                cause: { kind: 'Error', code: '42501' },
+                at: HERE,
+                cause: { kind: 'Error', code: '42501', at: HERE },
             },
         });
         expect(JSON.stringify(event)).not.toContain(ADDRESS);
@@ -222,28 +226,83 @@ describe('the auth block', () => {
         expect(sanitizeFailure(loop)).toEqual({ kind: 'LoopError' });
     });
 
-    test('a failed query is told apart without its message, its parameters or its stack', () => {
-        // As Drizzle throws one: the message, and with it the stack, ends with the parameters.
-        const query = Object.assign(
-            new Error(`Failed query: select 1 where id = $1\nparams: ${FOLDER}`, {
-                cause: Object.assign(new Error(`Key (id)=(${FOLDER}) is taken.`), {
-                    name: 'error',
-                    code: '23505',
-                }),
-            }),
-            { name: 'DrizzleQueryError', params: [FOLDER] },
-        );
-        const bare = withoutMessage(query, 'The job failed.');
+    /* As Drizzle throws one: the message, and with it the stack, ends with the parameters. */
+    function failedQuery(parameter: string) {
+        class DrizzleQueryError extends Error {
+            override name = 'DrizzleQueryError';
+            params = [parameter];
+        }
+        const cause = Object.assign(new Error(`Key (id)=(${parameter}) is taken.`), {
+            name: 'error',
+            code: '23505',
+        });
+        return new DrizzleQueryError(`Failed query: select 1 where id = $1\nparams: ${parameter}`, {
+            cause,
+        });
+    }
+
+    test('a failed query is told apart, and found, without its message or its parameters', () => {
+        const bare = withoutMessage(failedQuery(FOLDER), 'The job failed.');
         expect(bare).toMatchObject({
             name: 'DrizzleQueryError',
             message: 'The job failed.',
             code: '23505',
         });
+        expect(bare.stack).toMatch(
+            /^DrizzleQueryError: The job failed\.\n {4}at .*privacy\.test\.ts:\d+/,
+        );
         // Whole, as the job queue keeps it: with its stack and whatever hangs on it.
         expect(inspect(bare, { depth: null, showHidden: true })).not.toContain(FOLDER);
         // One with neither says so, and invents no code.
         expect(withoutMessage('gone', 'The job failed.')).toMatchObject({ name: 'unknown' });
         expect(withoutMessage('gone', 'The job failed.')).not.toHaveProperty('code');
+    });
+
+    test('a parameter written like a line of a stack is not taken for one', () => {
+        const error = failedQuery(`x\n    at open (/home/${ADDRESS}/${FOLDER}.ts:1:2)\n    at y`);
+        for (const said of [
+            sanitizeFailure(error),
+            withoutMessage(error, 'The job failed.').stack,
+            // Told of on a private page, whose failures are read once more.
+            redact({ path: '/app/drive', failure: error }),
+        ]) {
+            expect(inspect(said, { depth: null })).not.toMatch(/ada@|3f0c9a52/);
+            expect(inspect(said, { depth: null })).toContain('privacy.test.ts:');
+        }
+    });
+
+    test('of a stack that does not begin with the error’s own message nothing is kept', () => {
+        // Changed since, so where it ends in the stack isn't known.
+        const changed = {
+            name: 'Error',
+            message: 'Changed',
+            stack: `Error: x\n    at a (/${FOLDER}.ts:1:2)`,
+        };
+        const longer = {
+            ...changed,
+            message: 'x',
+            stack: `Error: x y\n    at a (/${FOLDER}.ts:1:2)`,
+        };
+        expect(sanitizeFailure(changed)).toEqual({ kind: 'Error' });
+        expect(sanitizeFailure(longer)).toEqual({ kind: 'Error' });
+    });
+
+    test('of the lines after the message only those that name a file and a line are kept', () => {
+        const stack = `Error: x\n    at a (/app/worker.js:1:2)\n[detail]: ${ADDRESS}\n    at ${ADDRESS}`;
+        expect(sanitizeFailure({ name: 'Error', message: 'x', stack })).toEqual({
+            kind: 'Error',
+            at: ['a (/app/worker.js:1:2)'],
+        });
+    });
+
+    test('what was read once comes through a second reading as it was, and no more than that', () => {
+        const once = sanitizeFailure(failedQuery('x'))!;
+        expect(redact({ path: '/app/drive', failure: once }).failure).toEqual(once);
+        expect(sanitizeFailure({ kind: 'Error', at: [ADDRESS, `at ${ADDRESS}`, 7] })).toEqual({
+            kind: 'Error',
+        });
+        const deep = Array.from({ length: 40 }, (_, line) => `f (/app/worker.js:${line + 1}:1)`);
+        expect(sanitizeFailure({ kind: 'Error', at: deep })!.at).toEqual(deep.slice(0, 6));
     });
 });
 

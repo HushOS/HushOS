@@ -277,7 +277,7 @@ export function notifyDevices(
     );
 }
 
-/* What the operator gets to see about a failure: the class and machine code, one cause deep. */
+/* What the operator gets to see about a failure: the class, the machine code and where it was thrown. */
 export function describeFailure(error: unknown) {
     const source =
         (error instanceof auth.AuthError || error instanceof billing.BillingError) &&
@@ -285,11 +285,9 @@ export function describeFailure(error: unknown) {
             ? error.cause
             : error;
     if (!(source instanceof Error)) return sanitizeFailure({ name: 'unknown' });
-    const code = (source as Error & { code?: unknown }).code;
-    const name = /^[A-Za-z0-9_.:-]{1,64}$/.test(source.name)
-        ? source.name
-        : source.constructor.name;
-    return sanitizeFailure({ name, code });
+    const failure = sanitizeFailure(source)!;
+    if (failure.kind !== 'unknown') return failure;
+    return { ...failure, ...sanitizeFailure({ name: source.constructor.name }) };
 }
 /*
  * Who a request counts as, for every limit keyed on where it came from: its IPv4 address, or
