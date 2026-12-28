@@ -1,0 +1,103 @@
+.github/workflows/ci.yml
+  s_4677cab5ae2f49::t_804e10414cf096 398-405
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_7edee0770e465f 586
+apps/web/src/content/legal/privacy.mdx
+  s_4677cab5ae2f49::t_5ea1d6820b167a 136
+apps/web/src/lib/api/admin-responses.server.ts
+  s_4677cab5ae2f49::t_7cdb75571d4502 192
+apps/web/src/lib/api/admin-responses.test.ts
+  s_4677cab5ae2f49::t_3fbb96a1141211 259
+apps/web/src/lib/drive/add-page/sender.test.ts
+  s_4677cab5ae2f49::t_31b89bcf5fb9ea 322-332
+apps/web/src/routes/_authenticated/app/admin/index.tsx
+  s_4677cab5ae2f49::t_cf952fb248119e 213-221
+docs/drive-design.md
+  s_4677cab5ae2f49::t_0a811af2d445fd 139-148,549,587-588,590,2020-2033,2107,2112,2137-2142,2147-2162,2166-2175,2179-2181,2184-2185,2279-2280
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_08e092d63233a2 552-560,575
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_9434d980fd6132 108-126,134-137,652,1724-1768,1861,1871,1875-1890,2708-2715
+packages/db/drizzle/20261228063226_copy_marks/migration.sql
+  s_4677cab5ae2f49::t_5e97ab8da19b82 1-38
+packages/db/drizzle/20261228063226_copy_marks/snapshot.json
+  s_4677cab5ae2f49::t_9bd828eec6c50e 1-286
+packages/db/drizzle/20261228102405_former_sealers/snapshot.json
+  s_4677cab5ae2f49::t_478010e7d5f29d 2-490
+packages/db/src/add-links-end.ts
+  s_4677cab5ae2f49::t_70ce2763c53a5b 4,85,89-91
+packages/db/src/admin.ts
+  s_4677cab5ae2f49::t_c95a9829d13c1b 59-65,67-76,112
+packages/db/src/auth.delete-account.test.ts
+  s_4677cab5ae2f49::t_f0898a012dd001 398,407-408
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_bc38cffbbca2c2 32,1288-1291
+packages/db/src/copy-marks.migration.test.ts
+  s_4677cab5ae2f49::t_c7ed83da65b20e 1-108
+packages/db/src/drive.ops.test.ts
+  s_4677cab5ae2f49::t_ee42c72b559398 167,176-177
+packages/db/src/drive.purge.test.ts
+  s_4677cab5ae2f49::t_014d5989ee9290 6,14,17,412,435-488,544-549
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_8f2675f4de6785 6,23,55,2433-2448,2863-2876,5656,5672-5673,5683,5834-5867,5873-5874,5876-5877,5880,5884-5892,5894-5924,5926,5928,5933-5938,5953,5956-5959,5970-5977,5979-5981,5983-6002,6004-6010,6012-6013,6019-6021,6026-6032,6035-6041,6044-6055,6058-6175,6288-6290
+packages/db/src/groups.ts
+  s_4677cab5ae2f49::t_1335982b4fc631 20,3644
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_75a0cf94b346a8 20
+packages/db/src/object-ids.test.ts
+  s_4677cab5ae2f49::t_4e6f497ad45556 1-129
+packages/db/src/object-ids.ts
+  s_4677cab5ae2f49::t_c7822755a89ae2 1-31
+packages/db/src/replica-lock.ts
+  s_4677cab5ae2f49::t_c1f1b50570dfb3 1-48
+packages/db/src/reports.ts
+  s_4677cab5ae2f49::t_5d5c2b664e622a 853-858,862
+packages/db/src/retire-objects.ts
+  s_4677cab5ae2f49::t_bc2957949ea673 1-41
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_2d8827d0ac4658 235-239,630-634,638-640,647-659
+packages/db/src/sent-files.test.ts
+  s_4677cab5ae2f49::t_06b53de04d5eeb 8,228-249,490-498
+packages/db/src/sent-files.ts
+  s_4677cab5ae2f49::t_2cc84fe520739d 8,178-182
+packages/db/test/helpers.ts
+  s_4677cab5ae2f49::t_8a9a4394d745d3 612-655
+packages/drive/scripts/check-evidence.ts
+  s_4677cab5ae2f49::t_a722372ba85077 59
+packages/drive/src/copy-object.ts
+  s_4677cab5ae2f49::t_3959cb274efdb1 1-474
+packages/drive/src/jobs.ts
+  s_4677cab5ae2f49::t_612aac0cb4a4f1 7,9-16,37-59,112-121,124-148,150-170,172,174-306,308-309,312-358,360,459,461,483-492,503-530,564-573,575,578-586,590,596-645,726,735
+packages/drive/src/replicate.store.test.ts
+  s_4677cab5ae2f49::t_5009e8131d45b0 1-1501
+packages/drive/src/storage.ts
+  s_4677cab5ae2f49::t_4a4e3ec0935955 9-10,63-73,95-121,123-151,153-159,164-179,184,187,214,227,275,279,286-317,326-377,381-394,430-432,525-532
+packages/drive/src/storage.versions.test.ts
+  s_4677cab5ae2f49::t_a94cd1f59a2f13 1-88
+packages/drive/test/garage.ts
+  s_4677cab5ae2f49::t_58899b018db087 1-69
+packages/drive/test/versioned-store.ts
+  s_4677cab5ae2f49::t_1925265482f4ff 1-144
+packages/jobs/src/client.ts
+  s_4677cab5ae2f49::t_cc8678b2f8ab97 21,55,88,231-255
+packages/jobs/src/jobs/drive.ts
+  s_4677cab5ae2f49::t_a5ff43587396c8 11-12,49-63,77-82,86-95
+packages/jobs/src/worker.ts
+  s_4677cab5ae2f49::t_0fa436dd4e2254 27,209,221-223,246,250,257,295
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c1b76a1b5d9aaf91d611706a327b8df8a702aa2c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
