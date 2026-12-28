@@ -426,6 +426,14 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
         - A picture can't be added to a version later: it is the end of the stored object. It would take a new version of the file.
     - The share sheet (about 120 MB, 33 MB of them taken before it saves anything) makes its pictures by the same plan, with 60 MB of room. The app has no limit, and `room` stays nil there, as on a Mac.
     - `PreviewMemoryTests` holds each kind, and files made to take much (`MadePictures`), to its plan, twenty saves at once, and a folder of 300 pictures being shown.
+- The Files extension opens the current version from the copy kept here (`Vault+FilesKept.swift`, `KeptObject`), and only reads it: it keeps nothing.
+    - Only the object's bytes come from the phone. Everything else is asked of the server as for a download, the version's address included, and an answer decides. So nothing refused is opened because it is kept.
+    - Nobody answered (`Offline.unanswered`: no connection, a timeout, 408, 429, 5xx but 501, a page without HushOS's own words such as a Wi-Fi sign-in; a refusal by a code this version doesn't know is an answer): the copy opens by the phone's own rule (`Vault.keptHere`), the app's for a kept file offline. The session stored is this one and wasn't said to be out, the mirror has the whole drive, the item and every folder above it are there and not in the trash, and the item's version is the kept one. Any doubt is no copy.
+    - With a copy that passes that rule, the server is waited for ten seconds, else as long as a request takes. An answer after that is used for nothing.
+    - A row newer than the mirror's that the extension shows Files is noted in the mirror (`noteShown`), and so is what a feed or an answer says went to the trash or is gone: started afresh offline, the extension would hand over the kept version as that row's, and Files would never ask again. The item stays closed offline until the app's own sync is past it.
+    - Each chunk is read twice from one open file: proven, then opened with the tag checked again before its last bytes are written. An object is never written in place (`KeptStore.place` renames one written beside it), so it can't change under the reader.
+    - Neither lock is held while the file is read. A removal ends it at the next chunk: the rest comes from the server, or, without one, what was written goes.
+    - Everything is asked once more after the last byte, with nothing waited for before the hand-over: the session, the location, App lock, and offline the whole rule.
 - Family folders: see [Kept files of a family](docs/families.md#kept-files-of-a-family).
 - Kept things are found, replaced and removed by family, workspace and node (`Offline.KeptID`), never by node id alone.
     - What is still readable of this account's own and a share's shares one layout, `offline/<node>`, by node id; a place two entries claim has no file.
@@ -1217,6 +1225,7 @@ A change doesn't wait for good for something nothing opens (`Vault+Looks.swift`;
     - Writes: folders, renames, moves, trash, uploads with thumbnails (`PreviewsAtSave` over `Thumbnails`: a picture, or a video's frame a second in, at most 30 seconds). Made before anything is looked up, through `FilesGate.open(making:)`, which keeps the request with its account.
     - Thumbnails, and the change feed as sync anchor.
 - `FileProviderUIController` shows the OPAQUE sign-in inside Files when the session is gone.
+- Nothing tells Files that a file is kept: `isDownloaded` isn't read of a replicated location, whose copies are the system's own. It opens without being fetched all the same.
 - `documentStorageURL` asserts in a replicated extension. Decrypt into the temp directory and let Files move the file.
 - A save from Files goes by the version it started from, as one from Finder does (`DiskSaves.swift`, `Vault+Disk.swift`; `apps/macos/AGENTS.md`, Saving from Finder): over someone else's it goes beside it.
 - Items advertise write capabilities even for read-only paths. The simulator's volume refuses the read-only flags.

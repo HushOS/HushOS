@@ -673,6 +673,8 @@ public actor FamilySync: FamilyJudge {
         public var filesGeneration: UInt64? = nil
         /* Why a `.failed` sync failed; nil for any other state, and for a failure that is a definite refusal of the family. */
         public var cause: FailureCause? = nil
+        /* Nobody said anything of the family (`Offline.unanswered`): less than `.noAnswer`, which is also a server that can't serve this app. */
+        var unanswered = false
 
         public init(state: FamilyState, revision: UInt64, filesGeneration: UInt64? = nil, cause: FailureCause? = nil) {
             self.state = state
@@ -692,9 +694,12 @@ public actor FamilySync: FamilyJudge {
     /* `run` in the family's turn, with its revision and, for a failure, its cause. */
     func revisedRun(_ summary: GroupSummary, observed: UInt64? = nil) async -> Revised {
         failureCause[summary.id] = nil
+        failedUnanswered.remove(summary.id)
         let state = await run(summary)
         let cause: FailureCause? = if case .failed = state { failureCause.removeValue(forKey: summary.id) } else { nil }
-        return Revised(state: state, revision: Self.revise(), filesGeneration: observed, cause: cause)
+        var revised = Revised(state: state, revision: Self.revise(), filesGeneration: observed, cause: cause)
+        if case .failed = state { revised.unanswered = failedUnanswered.contains(summary.id) }
+        return revised
     }
 
     /* Why a sync failed, as far as the Files locations care. */
@@ -709,6 +714,7 @@ public actor FamilySync: FamilyJudge {
 
     /* The cause of the sync that just failed in the family's turn, for its `Revised` (set and read in that turn). */
     private var failureCause: [String: FailureCause] = [:]
+    private var failedUnanswered = Set<String>()
 
     static func cause(of error: Error) -> FailureCause {
         if FamilyFilesSource.endsSession(error) { return .session }
@@ -849,6 +855,7 @@ public actor FamilySync: FamilyJudge {
             if endsSession(error) { endedBy = error }
             // Why, for the Files locations: only a definite refusal lets the family's location go (`Revised.letsFilesGo`).
             failureCause[groupId] = Self.cause(of: error)
+            if Offline.unanswered(error) { failedUnanswered.insert(groupId) }
             return .failed(FamilyWords.error(error))
         }
     }

@@ -413,6 +413,12 @@ public actor Vault {
     var workspaceHints: [String: String] = [:]
     public func hint(workspace: String, for nodeId: String) { workspaceHints[nodeId] = workspace }
 
+    /* Whether this vault answers for the Files app, whose rows are noted where they are newer than the mirror's (`noteShown`). */
+    var answersFiles = Vault.inFiles
+    /* Said by the Files extension as it starts. */
+    public nonisolated(unsafe) static var inFiles = false
+    /* The kept cards known to say their item's name as it is: the version of its record each was found or written at (`renewCards`). */
+    var cardsRenewed: [KeptPlace: UInt64] = [:]
     /* The top folder being made, so callers that arrive meanwhile wait for it instead of making a second. */
     var makingRoot: Task<WorkspaceView, Error>?
     /* The workspace being read, so callers that arrive meanwhile (the first list and the live sync at launch) share it. */
@@ -643,6 +649,7 @@ public actor Vault {
     }
 
     func remember(_ listing: Listing) {
+        noteShown([listing.folder] + listing.ancestors + listing.children)
         var changed = false
         // A newer row kept over an older one in this listing keeps its own parent (a move this listing doesn't know of).
         func kept(_ node: NodeView) -> Bool { opened[node.ref].map { !node.isOlder(than: $0.node) } ?? true }
@@ -1134,7 +1141,7 @@ public actor Vault {
         let parentEpoch = epoch ?? node.parentKeyEpoch
         // A family folder's keys come from the area ledger alone (see `open`): never under a key cached here.
         if isFamilyWorkspace(node.workspaceId) {
-            throw DriveAPIError.server(500, FamilyWords.openAgain)
+            throw DriveAPIError.server(DriveAPIError.own, FamilyWords.openAgain)
         }
         let parentId = node.parentId ?? node.workspaceId
         if parentId == node.workspaceId {
@@ -1383,10 +1390,11 @@ public actor Vault {
      */
     func adopt(_ node: NodeView, nodeKey key: Data, metadata: NodeMetadata, in workspaceId: String, fromShare: Bool = false) throws -> Opened {
         guard node.workspaceId.lowercased() == workspaceId.lowercased() else {
-            throw DriveAPIError.server(500, "HushOS answered for a different drive.")
+            throw DriveAPIError.server(DriveAPIError.own, "HushOS answered for a different drive.")
         }
         try node.checkEnvelopeSuite()
         try admitId(node, family: isFamilyWorkspace(node.workspaceId))
+        noteShown([node])
         // Never over a newer row a family's ledger opened (a late answer's older row).
         if ledgerOpened.contains(node.ref), let held = opened[node.ref], node.isOlder(than: held.node) { return held }
         if isFamilyWorkspace(node.workspaceId) {
@@ -1766,7 +1774,22 @@ public actor Vault {
         // Begun as no family's (a share's, maybe): once its folder is proven a family's, nothing more comes down under that key.
         let beganFamily = isFamilyWorkspace(item.node.workspaceId)
         let url = try await api.versionURL(opened.versionId, workspaceId: item.node.workspaceId)
-        guard var objectURL = URL(string: url.url) else { throw DriveAPIError.server(500, "Bad object URL") }
+        try await fetch(FileAsked(item: item, opened: opened, address: url.url, family: beganFamily), sealed: sealed, to: file, gate: gate, progress: progress)
+        return opened
+    }
+
+    /* A file the server was asked for, and what it answered. */
+    struct FileAsked: Sendable {
+        let item: Opened
+        let opened: OpenedVersion
+        let address: String
+        /* Whether its drive was a family's as it was asked for. */
+        let family: Bool
+    }
+
+    func fetch(_ asked: FileAsked, sealed: Bool = false, to file: (Content) throws -> URL, gate: FamilyCopyGate, progress: @Sendable (Double) -> Void) async throws {
+        let (item, opened, beganFamily) = (asked.item, asked.opened, asked.family)
+        guard var objectURL = URL(string: asked.address) else { throw DriveAPIError.server(500, "Bad object URL") }
         // Resumable: a dropped chunk is fetched again, an expired address renewed, and a `.part`
         // an earlier try left is continued from its last whole chunk; it moves into place whole.
         // Every chunk, the padding's too, so the fetches never tell the store where the file ends;
@@ -1784,7 +1807,6 @@ public actor Vault {
             if !beganFamily, isFamilyWorkspace(item.node.workspaceId) { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
             return try await SealedChunk.fetch(api, objectURL, opened, index, sealed: sealed, gate: gate)
         }
-        return opened
     }
 
     /*
@@ -1826,6 +1848,10 @@ public actor Vault {
     /* Tests only: runs before each chunk of a download is fetched (a family's proof landing mid-download). */
     var beforeChunk: (@Sendable (UInt64) async -> Void)?
     func setBeforeChunk(_ hook: (@Sendable (UInt64) async -> Void)?) { beforeChunk = hook }
+
+    /* Tests only: runs once a file for the Files app is whole, before it is asked for the last time whether it may go there. */
+    var beforeHandOver: (@Sendable () async -> Void)?
+    func setBeforeHandOver(_ hook: (@Sendable () async -> Void)?) { beforeHandOver = hook }
     #endif
 
     /*

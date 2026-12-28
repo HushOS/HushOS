@@ -86,7 +86,7 @@ extension Vault {
     func standing() throws { try api.calls.standing() }
 
     /* The error for a key that isn't held: whoever asks after the end is told so, never as if the server had answered. */
-    func notOpened(_ what: String = "Node not opened") -> any Error { isOver ? api.calls.said : DriveAPIError.server(500, what) }
+    func notOpened(_ what: String = "Node not opened") -> any Error { isOver ? api.calls.said : DriveAPIError.server(DriveAPIError.own, what) }
 
     /* The error for a row that isn't among those opened: once the session is over none is, which says nothing of the item. */
     func notThere(_ words: String) -> any Error { isOver ? api.calls.said : DriveAPIError.notFound(words) }

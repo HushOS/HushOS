@@ -1700,6 +1700,8 @@ final class FamilyServer: @unchecked Sendable {
 
     /* A server that keeps what moves and renames replace (KeptFamilyTests): asked before every other Drive route. */
     var keptRoute: ((_ method: String, _ rest: [String], _ sent: [String: Any], _ query: [URLQueryItem]) -> (Int, Any)?)?
+    /* Asked before anything else, the store's own requests too; status 0: the connection is lost. */
+    var everything: (@Sendable (_ method: String, _ path: String) -> (Int, Any)?)?
 
     func answer(_ request: URLRequest, body: Data?) -> (Int, Any) {
         let path = request.url?.path ?? ""
@@ -1713,6 +1715,7 @@ final class FamilyServer: @unchecked Sendable {
         let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let f = family
         let parts = path.split(separator: "/").map(String.init)
+        if let routed = lock.withLock({ everything })?(method, path) { return routed }
         // The object store: a part PUT, a ranged read of a version.
         if request.url?.host == "store.test" {
             if method == "PUT", parts.count == 2 {

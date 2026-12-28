@@ -1,0 +1,645 @@
+import Foundation
+import HushOSClient
+import HushOSCore
+import Synchronization
+import Testing
+@testable import HushOSKit
+
+/*
+ * A file opened in the Files app out of the copy this phone keeps (Vault+FilesKept): the person's own drive, and a family's folder.
+ * Every test asks both, unless it says why not. `World` is one phone whose app kept the two files and then ended, and the Files
+ * extension that starts after it.
+ */
+extension OnFakeDrive {
+@Suite struct FilesKeptTests {
+    enum Drive: CaseIterable, Sendable { case own, family }
+
+    /* A sealed file in a drive: `chunks` whole ones and a few bytes. */
+    struct Sealed {
+        let node: NodeView
+        let content: Content
+        let object: Data
+        let bytes: Data
+
+        /* The next version of a file there is, or its first. */
+        init(_ node: NodeView, key: Data, chunks: UInt64 = 0, mark: UInt8 = 0) throws {
+            let workspace = node.workspaceId
+            let versionId = try newId(kind: .version, scopeId: workspace).id, objectId = try newId(kind: .object, scopeId: workspace).id
+            let size = chunks * (8 << 20) + 4096
+            content = Content(workspaceId: workspace, objectId: objectId, suite: HushOSCore.contentSuite(), key: try randomBytes(length: 32), nonce: try randomBytes(length: 16),
+                              plaintextSize: size, thumbnailBytes: 0)
+            var (bytes, object) = (Data(), Data())
+            for index in 0 ... chunks {
+                var plain = LargeFile.plain(index, Int(chunkLength(plaintextSize: size, index: index)))
+                plain[0] = mark
+                bytes += plain
+                object += try chunkEncrypt(content: content, index: index, plaintext: plain)
+            }
+            (self.bytes, self.object) = (bytes, object)
+            let envelope = try versionSeal(ctx: VersionContext(workspaceId: workspace, nodeId: node.id, versionId: versionId, objectId: objectId),
+                                           nodeKey: key, contentKey: content.key, plaintextSize: size, thumbnailBytes: 0).envelope
+            self.node = node.with(version: VersionView(id: versionId, objectId: objectId, contentKeyEnvelope: base64urlEncode(bytes: envelope), status: "ready",
+                                                       contentSuite: content.suite, chunkCount: Int(chunks) + 1, contentNonce: base64urlEncode(bytes: content.nonce),
+                                                       plaintextSize: nil, ciphertextSize: String(object.count), readyAt: "2026-10-18T10:00:00.000Z"))
+        }
+    }
+
+    final class World: @unchecked Sendable {
+        let family: FamilyFixture
+        let server: FamilyServer
+        let phone: FamilyFixture.Phone
+        let source: FamilyFilesSource
+        let records: FamilyDomainRecords
+        let domains: FamilyFilesDomains
+        let shared: FamilyFilesSourceTests.Shared
+        let base: URL, downloads: URL
+        /* In the drive this test is of: a folder at the top, and the file in it. */
+        let drive: Drive
+        let top: NodeView, folder: NodeView
+        let folderKey: Data, key = try! randomBytes(length: 32)
+        var file: Sealed
+        let settings: SettingsKeyEnvelope
+        let gate = TemporaryCopies.copyGate(familyWorkspace: nil, account: CopyEpoch())
+        var mirrorFile: URL { base.appendingPathComponent("mirror.sqlite") }
+        var home: URL { base.appendingPathComponent("home", isDirectory: true) }
+        var workspace: String { top.workspaceId }
+
+        init(_ drive: Drive, chunks: UInt64 = 0) async throws {
+            self.drive = drive
+            base = FileManager.default.temporaryDirectory.appendingPathComponent("files-kept-\(UUID().uuidString)", isDirectory: true)
+            downloads = base.appendingPathComponent("downloads", isDirectory: true)
+            let f = try await onLargeStack { try FamilyFixture() }
+            family = f
+            server = f.server(chain: [f.r1, f.r2], pin: try f.pin(through: [f.r1, f.r2]))
+            server.rotations.feedBySequence = true
+            folderKey = drive == .own ? try randomBytes(length: 32) : f.docsKey
+            top = drive == .own ? f.personalRoot : f.root
+            folder = drive == .own ? try FamilyFixture.node(id: try newId(kind: .node, scopeId: f.personal).id, in: f.personal, parent: f.personalRoot.id, parentKey: f.personalRootKey,
+                                                            key: folderKey, kind: .folder, name: "Papers", writer: f.member) : f.docs
+            let bare = try FamilyFixture.node(id: try newId(kind: .node, scopeId: top.workspaceId).id, in: top.workspaceId, parent: folder.id, parentKey: folderKey, key: key, kind: .file,
+                                              name: "Kept.txt", writer: drive == .own ? f.member : f.creator, parentKeyEpoch: folder.keyEpoch)
+            file = try Sealed(bare, key: key, chunks: chunks)
+            server.put(folder, file.node)
+            server.objects[file.node.currentVersion!.id] = file.object
+            settings = try settingsKeyCreate(userId: f.member.userId, accountKey: f.member.root).envelope
+            try FileManager.default.createDirectory(at: base.appendingPathComponent("home"), withIntermediateDirectories: true)
+
+            let records = FamilyDomainRecords(folder: base.appendingPathComponent("domains"), activity: .expired)
+            self.records = records
+            let shared = FamilyFilesSourceTests.Shared(nil)
+            self.shared = shared
+            domains = FamilyFilesDomains(records: records, manager: TestFamilyDomains(), sharedSession: { shared.session })
+            phone = try await f.phone(server, filesDomains: domains)
+            shared.session = await phone.vault.session
+            await domains.accepted(f.groupId, name: "Lindqvist family", workspaces: [f.workspaceId], owner: AccountOwner(phone.vault.session), observed: records.generation(f.groupId),
+                                   session: phone.vault.copySession).value
+            source = FamilyFilesSource(groupId: f.groupId, vault: phone.vault, sync: phone.sync, records: records, temporary: downloads, sharedSession: { shared.session })
+            await phone.vault.useMirror(try #require(Mirror(url: mirrorFile)), page: 100)
+        }
+
+        func done() {
+            phone.done()
+            try? FileManager.default.removeItem(at: base)
+        }
+
+        /* The app's own rows of the drive, as its last sync left them; a family's as an accepted check read them. */
+        func synced(_ rows: [NodeView]? = nil, cursor: UInt64 = 50, whole: Bool = true, filling: UInt64? = nil, confirmed: Bool = true) throws {
+            let mirror = try #require(Mirror(url: mirrorFile))
+            let next = MirrorState(generation: 0, cursor: cursor, whole: whole, fillingFrom: filling)
+            let puts = try (rows ?? [top, folder, file.node]).map { row in
+                MirrorRow(shape: RowShape(id: row.id, parent: row.parentId, kind: row.isFolder ? .folder : .file, changeSeq: UInt64(row.changeSeq ?? 0), trashed: row.trashedAt != nil, keyEpoch: row.keyEpoch),
+                          body: String(decoding: try JSONEncoder().encode(row), as: UTF8.self))
+            }
+            let count = drive == .family ? mirror.letGoes(of: workspace) : nil
+            try #require(mirror.commit(workspace, MirrorBatch(expect: try #require(mirror.state(workspace)), clear: true, puts: puts, deletes: [], next: next), letGoes: count) == .committed)
+            if drive == .family, confirmed, whole { try #require(mirror.confirm(workspace, at: next, letGoes: try #require(count))) }
+        }
+
+        var place: KeptPlace { place(of: file) }
+        func place(of file: Sealed) -> KeptPlace {
+            KeptPlace(workspace: workspace, node: file.node.id, version: file.node.currentVersion!.id, family: drive == .family ? family.groupId : nil)!
+        }
+        func store(_ step: @escaping (String) throws -> Void = { _ in }) -> KeptStore { KeptStore(userId: family.member.userId, step: step) }
+        func storeKey() throws -> KeptFileKey { try store().makeKey(accountKey: family.member.root, served: settings) }
+        var kept: URL { store().folder(place).appendingPathComponent("object") }
+
+        /* "Keep on this phone", as the app leaves it. */
+        func keep(_ file: Sealed? = nil, at place: KeptPlace? = nil, card metadataVersion: UInt64?? = nil) throws {
+            let file = file ?? self.file, place = place ?? self.place(of: file)
+            let key = try storeKey()
+            let card = CopyCard(content: file.content, name: "Kept.txt", mime: "text/plain", modified: nil, sealedHere: false, metadataVersion: metadataVersion ?? file.node.metadataVersion)
+            try file.object.write(to: try store().partial(place, file.content))
+            _ = try store().place(card, at: place, key, RunControl(watchdogMillis: 30_000, clock: nil))
+            try store().record(Offline.Entry(id: file.node.id, name: "Kept.txt", versionId: place.versionId, size: nil, mime: nil, keptAt: "2026-12-22T10:00:00Z",
+                                             workspaceId: workspace, folderId: nil, groupId: drive == .family ? family.groupId : nil), key)
+        }
+        /* "Remove download". */
+        func unkeep() { do { try store().remove(place, try storeKey()) } catch { Issue.record(error) } }
+
+        /* What Files asks for, and gets: the file's bytes. Opened once before by a listing, unless this extension just started. */
+        func listed() async throws {
+            if drive == .own {
+                for row in [top, folder, file.node] { try await phone.vault.open(row) }
+            } else {
+                _ = try await source.children(of: top.ref)
+                _ = try await source.children(of: folder.ref)
+            }
+        }
+        @discardableResult
+        func open(patience: Duration = .seconds(10), allowed: @escaping @Sendable () throws -> Void = {}) async throws -> (file: URL, item: Opened) {
+            if drive == .own {
+                let copy = try await phone.vault.contentsForFiles(file.node.id, in: downloads, patience: patience, allowed: allowed)
+                return (copy.file, copy.item)
+            }
+            return try await source.download(file.node.ref, patience: patience, allowed: allowed)
+        }
+        func opens(patience: Duration = .seconds(10)) async throws -> Bool {
+            let copy = try await open(patience: patience)
+            return try Data(contentsOf: copy.file) == file.bytes && copy.item.node.currentVersion?.id == file.node.currentVersion?.id
+        }
+
+        /* Every request answers so; the store's too. */
+        func answers(_ status: Int, _ body: [String: String] = ["message": "No."]) { server.lock.withLock { server.everything = { _, _ in (status, body) } } }
+        func offline() { answers(0) }
+        /* Only the file's address does. */
+        func addressAnswers(_ status: Int, _ body: any Sendable) { answers(to: "/url", status, body) }
+        func answers(to route: String, _ status: Int, _ body: any Sendable) {
+            let said: @Sendable (String, String) -> (Int, Any)? = { _, path in
+                guard path.hasSuffix(route) else { return nil }
+                return (status, body as Any)
+            }
+            server.lock.withLock { server.everything = said }
+        }
+        /* What `code` says: "page" is not HushOS at all. */
+        static func said(_ code: String) -> any Sendable {
+            if code == "page" { return Data("<html>Sign in to the Wi-Fi</html>".utf8) }
+            return code.isEmpty ? ["message": "No."] : ["message": "No.", "code": code]
+        }
+        /* How often the store was asked. */
+        var stored: Int { server.lock.withLock { server.traffic.filter { $0.url.contains("store.test") }.count } }
+        /* Every readable byte left of a file for Files, whole or part. */
+        var plain: [String] {
+            ((FileManager.default.enumerator(at: downloads, includingPropertiesForKeys: [.isRegularFileKey])?.allObjects as? [URL]) ?? [])
+                .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }.map(\.lastPathComponent).sorted()
+        }
+        var readable: Int {
+            ((FileManager.default.enumerator(at: downloads, includingPropertiesForKeys: [.fileSizeKey])?.allObjects as? [URL]) ?? [])
+                .reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])).map { $0.isRegularFile == true ? $0.fileSize ?? 0 : 0 } ?? 0) }
+        }
+        func handedOver(_ hook: (@Sendable () -> Void)?) async {
+            guard drive == .own, let hook else { return await source.setLastAwait(hook) }
+            await phone.vault.setBeforeHandOver { hook() }
+        }
+    }
+
+    /* A phone with the file kept and its rows synced, and nothing asked by the extension yet. */
+    private func on(_ drive: Drive, chunks: UInt64 = 0, kept: Bool = true, synced: Bool = true, _ body: (World) async throws -> Void) async throws {
+        let world = try await World(drive, chunks: chunks)
+        defer { world.done() }
+        try await Offline.$home.withValue(world.home) {
+            if kept { try world.keep() }
+            if synced { try world.synced() }
+            try await body(world)
+        }
+    }
+
+    // MARK: Where the bytes come from
+
+    /* The point of it all: nothing of the object is fetched again. Fails if a kept file is downloaded, with the server there or not. */
+    @Test(arguments: Drive.allCases) func aKeptFileOpensWithoutBeingDownloadedAgain(drive: Drive) async throws {
+        try await on(drive, chunks: 1) { world in
+            try await world.listed()
+            #expect(try await world.opens())
+            #expect(world.stored == 0)
+            #expect(world.server.count("/api/drive/versions/\(world.file.node.currentVersion!.id)/url") == 1, "the server wasn't asked whether it may be opened")
+        }
+    }
+
+    /* An extension that has just started, with no network at all. */
+    @Test(arguments: Drive.allCases) func aKeptFileOpensOffline(drive: Drive) async throws {
+        try await on(drive, chunks: 1) { world in
+            world.offline()
+            #expect(try await world.opens())
+            #expect(world.plain == ["content"])
+            let item = try await world.open().item
+            #expect(item.name == "Kept.txt" && item.id == world.file.node.id && item.size == UInt64(world.file.bytes.count))
+        }
+        try await on(drive, kept: false) { world in
+            world.offline()
+            await #expect(throws: (any Error).self) { try await world.open() }
+            #expect(world.plain.isEmpty)
+        }
+    }
+
+    /* Fails if a copy of an earlier version is given as the file: it would stay in Files as the newest. */
+    @Test(arguments: Drive.allCases) func onlyTheVersionTheFileHasIsOpened(drive: Drive) async throws {
+        try await on(drive, synced: false) { world in
+            let next = try Sealed(world.file.node, key: world.key, mark: 9)
+            world.server.put(next.node)
+            world.server.objects[next.node.currentVersion!.id] = next.object
+            world.file = next
+            try world.synced()
+            try await world.listed()
+            #expect(try await world.opens())
+            #expect(world.stored == 1)
+            try FileManager.default.removeItem(at: world.downloads)
+            world.offline()
+            await #expect(throws: (any Error).self) { try await world.open() }
+            #expect(world.plain.isEmpty)
+        }
+    }
+
+    /* A changed byte, half a copy, and one that isn't this version's object: the person gets their file, and hears nothing of it. Offline nothing false is handed over. */
+    @Test(arguments: Drive.allCases, ["changed", "half", "another's"]) func aDamagedCopyIsNeverHandedOver(drive: Drive, how: String) async throws {
+        try await on(drive, chunks: 1, kept: how != "another's") { world in
+            if how == "another's" { try world.keep(try Sealed(world.file.node, key: world.key, chunks: 1, mark: 9), at: world.place) } else {
+                let handle = try FileHandle(forUpdating: world.kept)
+                if how == "half" { try handle.truncate(atOffset: 8 << 20) } else {
+                    try handle.seek(toOffset: (8 << 20) + 100)
+                    try handle.write(contentsOf: Data([1, 2, 3, 4]))
+                }
+                try handle.close()
+            }
+            world.offline()
+            let opened = Mutex<Set<UInt64>>([])
+            await KeptObject.$whenProven.withValue({ index in opened.withLock { _ = $0.insert(index) } }) {
+                await #expect(throws: (any Error).self) { try await world.open() }
+            }
+            #expect(!opened.withLock { $0 }.contains(1), "a chunk is opened that its tag doesn't prove")
+            #expect(world.plain.isEmpty)
+            world.server.lock.withLock { world.server.everything = nil }
+            try await world.listed()
+            #expect(try await world.opens())
+            #expect(world.stored > 0)
+        }
+    }
+
+    /*
+     * The object changes between the reading that proved it and the one that is opened. Nothing in HushOS writes one in place; a
+     * failing disk may answer differently. Fails if what is opened isn't what was proven, or if any of it stays, also where the
+     * server, which has the rest, then hasn't got the object any more.
+     */
+    @Test(arguments: Drive.allCases, ["online", "offline", "object gone"]) func whatIsOpenedIsWhatWasProven(drive: Drive, how: String) async throws {
+        try await on(drive, chunks: 1) { world in
+            if how == "offline" { world.offline() } else { try await world.listed() }
+            if how == "object gone" { world.answers(to: "/\(world.place.versionId)", 404, World.said("page")) }
+            let kept = world.kept
+            let changes: @Sendable (UInt64) -> Void = { index in
+                guard index == 0, let handle = try? FileHandle(forUpdating: kept) else { return }
+                // Near the end, so that most of the chunk is written by the time it shows.
+                try? handle.seek(toOffset: 7 << 20)
+                try? handle.write(contentsOf: Data([1, 2, 3, 4]))
+                try? handle.close()
+            }
+            let copy = await KeptObject.$whenProven.withValue(changes) { try? await world.open() }
+            if how == "online" {
+                #expect(try copy.map { try Data(contentsOf: $0.file) } == world.file.bytes)
+                #expect(world.stored == 2, "both chunks come from the server")
+            } else { #expect(copy == nil && world.readable == 0) }
+        }
+    }
+
+    /* "Remove download" while Files reads: with the server there the rest comes from it, without it nothing readable stays. */
+    @Test(arguments: Drive.allCases, [true, false]) func removedWhileFilesReadsIt(drive: Drive, online: Bool) async throws {
+        try await on(drive, chunks: 1) { world in
+            if online { try await world.listed() } else { world.offline() }
+            await world.phone.vault.setBeforeChunk { index in if index == 1 { Offline.$home.withValue(world.home) { world.unkeep() } } }
+            if online {
+                #expect(try await world.opens())
+                #expect(world.stored == 1, "only what wasn't read by then is fetched")
+            } else {
+                await #expect(throws: (any Error).self) { try await world.open() }
+                #expect(world.plain.isEmpty)
+            }
+        }
+    }
+
+    // MARK: What the server says
+
+    /*
+     * Each kind of answer to whether the file may be opened. No answer (nobody there, a server busy or failing) opens the kept copy;
+     * an answer decides. Fails if a kept copy is a way around any of them, or if a busy server closes a file that is on the phone.
+     */
+    @Test(arguments: Drive.allCases, [
+        (0, "", true), (408, "", true), (429, "rate-limited", true), (500, "", true), (503, "", true),
+        // Something in between: a Wi-Fi sign-in, a proxy. HushOS says why, by a code this version may not know yet.
+        (200, "page", true), (403, "page", true), (404, "page", true), (407, "page", true), (403, "new-code", false), (404, "new-code", false),
+        (401, "", false), (403, "forbidden", false), (403, "held", false), (404, "not-found", false), (409, "stale", false), (409, "rotating", false),
+        (410, "gone", false), (426, "unsupported", false), (501, "unsupported", false),
+    ]) func anAnswerDecides(drive: Drive, answer: (status: Int, code: String, opens: Bool)) async throws {
+        try await on(drive) { world in
+            try await world.listed()
+            world.addressAnswers(answer.status, World.said(answer.code))
+            if answer.opens {
+                #expect(try await world.opens(), "\(answer)")
+                #expect(world.stored == 0)
+            } else {
+                await #expect(throws: (any Error).self, "\(answer)") { try await world.open() }
+                #expect(world.plain.isEmpty, "\(answer)")
+            }
+        }
+    }
+
+    /* What goes wrong in the app itself, here a key it doesn't hold, is nobody's silence. Of the own drive: a family's has an error of its own. */
+    @Test func aFailureOfTheAppsOwnIsNoSilence() async throws {
+        try await on(.own) { world in
+            try await world.listed()
+            await world.phone.vault.dropKey(world.file.node.ref)
+            await #expect(throws: (any Error).self) { try await world.open() }
+            #expect(world.plain.isEmpty)
+        }
+    }
+
+    /*
+     * The same said of the family itself, by an extension that knows nothing yet, as it lists the families or once it has: left,
+     * signed out, or too old for the server is not "no answer".
+     */
+    @Test(arguments: ["groups", "rosters"], [(401, "", false), (404, "not-member", false), (426, "unsupported", false), (501, "unsupported", false), (503, "", true),
+                                             (200, "page", true), (403, "page", true)])
+    func whatIsSaidOfTheFamilyDecides(asked: String, answer: (status: Int, code: String, opens: Bool)) async throws {
+        try await on(.family) { world in
+            world.answers(to: "/\(asked)", answer.status, World.said(answer.code))
+            let opens = try? await world.opens()
+            #expect(opens == (answer.opens ? true : nil), "\(answer)")
+            #expect(answer.opens || world.plain.isEmpty)
+        }
+    }
+
+    /*
+     * What the extension itself heard since the app last ran, before it was started afresh without a network: the folder went to
+     * the trash, was deleted for good, or the server said as the file was opened that it, or the folder it is in, isn't there. Fails if it opens again.
+     */
+    @Test(arguments: Drive.allCases, ["trashed", "deleted", "not there", "folder not there"]) func whatWentAsFilesHeardStaysGone(drive: Drive, how: String) async throws {
+        try await on(drive) { world in
+            // An extension that has just started lists the folder first, and hears it there.
+            if how != "folder not there" { try await world.listed() }
+            await world.phone.vault.setAnswersFiles()
+            switch how {
+            case "trashed":
+                var gone = world.folder.with(trashedAt: "2026-12-01T00:00:00.000Z")
+                while (gone.changeSeq ?? 0) <= 50 { gone = gone.with(trashedAt: "2026-12-01T00:00:00.000Z") }
+                world.server.put(gone)
+                let heard = drive == .own ? try await world.phone.vault.changes(since: 50) : try await world.phone.vault.familyChanges(in: world.workspace, since: 50)
+                #expect(heard?.deleted.contains(gone.id) == true)
+            case "deleted":
+                await world.phone.vault.noteHeard(ChangeFeed(changes: [NodeChange(kind: "tombstone", changeSeq: 51, node: nil, nodeId: world.folder.id, parentId: nil)],
+                                                             resync: false, nextCursor: 51, hasMore: false), in: world.workspace)
+            default:
+                world.answers(to: how == "not there" ? "/url" : "/nodes/\(world.folder.id)/children", 404, World.said("not-found"))
+                await #expect(throws: (any Error).self) { try await world.open() }
+            }
+            // Started afresh: what this phone has on its disk is all there is.
+            world.offline()
+            let mirror = try #require(Mirror(url: world.mirrorFile))
+            #expect(mirror.chain(world.workspace, world.file.node.id) == nil)
+            await #expect(throws: (any Error).self) { try await world.open() }
+            #expect(world.plain.isEmpty)
+            // The app's own sync is past it, and has the file.
+            try world.synced(cursor: 100)
+            #expect(mirror.chain(world.workspace, world.file.node.id) != nil)
+        }
+    }
+
+    /* The app hears of a new name while the kept file is read offline. Fails if Files is given the name from before. */
+    @Test(arguments: Drive.allCases) func aRenameWhileItIsReadIsTheNameGiven(drive: Drive) async throws {
+        try await on(drive) { world in
+            world.offline()
+            let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: world.workspace, nodeId: world.file.node.id, metadataVersion: 2), nodeKey: world.key,
+                                          metadata: NodeMetadata(name: "Renamed.txt", mime: "text/plain", size: nil, modified: nil, attributes: [:]))
+            let renamed = world.file.node.with(metadataVersion: 2, metadataEnvelope: base64urlEncode(bytes: sealed))
+            await world.phone.vault.setBeforeChunk { _ in
+                do {
+                    try world.synced([world.top, world.folder, renamed], cursor: 60)
+                    try world.store().renew(world.place, try world.storeKey()) { ($0.name, $0.metadataVersion) = ("Renamed.txt", 2); return true }
+                } catch { Issue.record(error) }
+            }
+            #expect(try await world.open().item.name == "Renamed.txt")
+        }
+    }
+
+    /*
+     * A network that swallows everything: the kept copy opens after a while, and what the server says later is for nobody. Without
+     * a kept copy the request keeps its own time. Fails if Files waits half a minute for a file that is on the phone, or gives up
+     * early on one that isn't.
+     */
+    @Test(arguments: Drive.allCases) func aServerThatDoesNotAnswerIsNotWaitedForLong(drive: Drive) async throws {
+        try await on(drive) { world in
+            try await world.listed()
+            world.server.lock.withLock { world.server.holds = { $0.url?.path.hasSuffix("/url") == true } }
+            defer { world.server.heldRelease.signal() }
+            let asked = ContinuousClock.now
+            #expect(try await world.opens(patience: .milliseconds(200)))
+            // The request itself gives up after half a minute or more.
+            #expect(ContinuousClock.now - asked < .seconds(25))
+            #expect(world.stored == 0)
+        }
+        try await on(drive, kept: false) { world in
+            try await world.listed()
+            world.server.lock.withLock { world.server.holds = { $0.url?.path.hasSuffix("/url") == true } }
+            Task { try? await Task.sleep(for: .milliseconds(700)); world.server.heldRelease.signal() }
+            #expect(try await world.opens(patience: .milliseconds(200)))
+            #expect(world.stored == 1)
+        }
+    }
+
+    // MARK: What this phone last knew
+
+    /*
+     * The app's own sync filled what this phone knows, and the extension is a process that has the account's key and nothing else.
+     * Fails if a cold start opens no kept file offline, or goes on opening one whose folder the app has since found in the trash.
+     */
+    @Test func anExtensionThatJustStartedGoesByWhatTheAppSynced() async throws {
+        let feeds = CatalogueFeedTests()
+        let drive = try await feeds.openable()
+        let (feed, server) = (drive.feed, drive.feed.drive)
+        let file = try Sealed(try #require(server.nodes[server.f]), key: try #require(server.currentKey(server.f)))
+        server.nodes[server.f] = file.node
+        feed.show(server.f, at: 9)
+        Auth.testSession = server.session
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("files-kept-\(UUID().uuidString)", isDirectory: true)
+        defer { Auth.testSession = nil; try? FileManager.default.removeItem(at: base) }
+        func offline(_ on: Bool) {
+            server.intercept = { method, parts, _ in
+                if on { return (503, ["message": "busy"]) }
+                return method == "GET" && parts.last == "workspace" ? (200, try JSONSerialization.jsonObject(with: JSONEncoder().encode(drive.current))) : nil
+            }
+            feed.refusal = on ? 503 : nil
+        }
+        offline(false)
+        #expect(try await feeds.launched(drive).buildCatalogue())
+        try await Offline.$home.withValue(base) {
+            let (store, version) = (KeptStore(userId: server.session.userId), try #require(file.node.currentVersion))
+            let key = try store.makeKey(accountKey: drive.accountKey, served: try settingsKeyCreate(userId: server.session.userId, accountKey: drive.accountKey).envelope)
+            let place = try #require(KeptPlace(workspace: server.workspace, node: server.f, version: version.id, family: nil))
+            try file.object.write(to: try store.partial(place, file.content))
+            _ = try store.place(CopyCard(content: file.content, name: "As it was called.txt", mime: nil, modified: nil, sealedHere: false, metadataVersion: nil), at: place, key,
+                                RunControl(watchdogMillis: 30_000, clock: nil))
+            let downloads = base.appendingPathComponent("downloads", isDirectory: true)
+            // The server is there and has a newer version, which this phone doesn't know yet: the kept one isn't given for it.
+            server.nodes[server.f] = try Sealed(file.node, key: try #require(server.currentKey(server.f)), mark: 9).node
+            let newer = try? await feeds.launched(drive).contentsForFiles(server.f, in: downloads, allowed: {})
+            #expect(try newer.map { try Data(contentsOf: $0.file) } != file.bytes)
+            server.nodes[server.f] = file.node
+
+            offline(true)
+            let copy = try await feeds.launched(drive).contentsForFiles(server.f, in: downloads, allowed: {})
+            #expect(try Data(contentsOf: copy.file) == file.bytes)
+            // Its own row names it, under the drive's key: the card is for a family's.
+            #expect(try copy.rootId == server.root && copy.item.name == server.record(server.f))
+
+            offline(false)
+            feed.trash(server.a, at: 10)
+            #expect(try await feeds.launched(drive).buildCatalogue())
+            offline(true)
+            await #expect(throws: (any Error).self) { try await feeds.launched(drive).contentsForFiles(server.f, in: downloads, allowed: {}) }
+        }
+    }
+
+    /* Offline the phone goes by the drive as it last had it. Any doubt about that is as if nothing were kept. */
+    @Test(arguments: Drive.allCases, ["trashed above", "trashed", "not through", "from scratch", "no rows", "no folder", "elsewhere", "deleted here"])
+    func offlineAnyDoubtClosesIt(drive: Drive, doubt: String) async throws {
+        // A family's rows are what an accepted check read, whose top the check itself opens.
+        if drive == .family, doubt == "elsewhere" { return }
+        try await on(drive, synced: false) { world in
+            let (top, folder, file) = (world.top, world.folder, world.file.node)
+            switch doubt {
+            case "trashed above": try world.synced([top, folder.with(trashedAt: "2026-12-01T00:00:00.000Z"), file])
+            case "trashed": try world.synced([top, folder, file.with(trashedAt: "2026-12-01T00:00:00.000Z")])
+            case "not through": try world.synced(whole: false)
+            case "from scratch": try world.synced(filling: 12)
+            case "no folder": try world.synced([top, file])
+            // Its way up ends in a folder that is nobody's top.
+            case "elsewhere": try world.synced([folder.with(parentId: .some(nil)), file])
+            // In Files, just now: the app's rows don't say so yet.
+            case "deleted here":
+                try world.synced()
+                await world.phone.vault.remove(folder.ref)
+            default: break
+            }
+            world.offline()
+            await #expect(throws: (any Error).self) { try await world.open() }
+            #expect(world.plain.isEmpty)
+        }
+    }
+
+    /*
+     * The extension showed Files a newer row than the app has, in a listing, and is started afresh without a network. Files would
+     * take the kept version for that row's and never ask again. Once the app's own sync is past it, there is no doubt left.
+     */
+    @Test(arguments: Drive.allCases) func aNewerRowFilesWasShownIsNotForgotten(drive: Drive) async throws {
+        try await on(drive) { world in
+            var later = world.folder
+            while (later.changeSeq ?? 0) <= 50 { later = later.with() }
+            await world.phone.vault.setAnswersFiles()
+            await world.phone.vault.noteShown([later])
+            world.offline()
+            await #expect(throws: (any Error).self) { try await world.open() }
+            try world.synced([world.top, later, world.file.node], cursor: UInt64(later.changeSeq!))
+            #expect(try await world.opens())
+        }
+    }
+
+    /* The same while the extension that showed it goes on, whether or not it could be noted: what it holds is newer than the mirror's. */
+    @Test(arguments: Drive.allCases) func aNewerRowHeldHereIsNotGoneBehind(drive: Drive) async throws {
+        try await on(drive) { world in
+            var later = try Sealed(world.file.node, key: world.key, mark: 9).node
+            while (later.changeSeq ?? 0) <= 50 { later = later.with() }
+            world.server.put(later)
+            if drive == .own { for row in [world.top, world.folder, later] { try await world.phone.vault.open(row) } } else { try await world.listed() }
+            world.offline()
+            await #expect(throws: (any Error).self) { try await world.open() }
+            #expect(world.plain.isEmpty)
+        }
+    }
+
+    /* A family's rows count only as an accepted check of it read them, and its name only as the row has it. */
+    @Test(arguments: ["unconfirmed", "renamed since", "an earlier app's card", "let go of", "let go of, not written", "refused, not written", "no folder of the location's"]) func aFamilysCopyNeedsMoreThanItsRow(doubt: String) async throws {
+        try await on(.family, kept: false, synced: false) { world in
+            try world.keep(card: doubt == "renamed since" ? .some(world.file.node.metadataVersion + 1) : doubt == "an earlier app's card" ? .some(nil) : nil)
+            try world.synced(confirmed: doubt != "unconfirmed")
+            if doubt == "no folder of the location's" { try #require(world.records.update { $0.records[world.family.groupId]?.workspaces = [] }) }
+            if doubt == "let go of" { try #require(Mirror(url: world.mirrorFile)).letGo(of: [world.workspace], rows: false) }
+            if doubt.hasSuffix("not written") { await world.phone.vault.owesLetGo(of: world.workspace, refused: doubt.hasPrefix("refused")) }
+            world.offline()
+            await #expect(throws: (any Error).self) { try await world.open() }
+            #expect(world.plain.isEmpty)
+        }
+    }
+
+    /* Signed out for good as the server last said, another account's leftovers, and one that is being removed. */
+    @Test(arguments: Drive.allCases, ["out", "another account's", "owed"]) func offlineIsNoWayAroundASignOut(drive: Drive, how: String) async throws {
+        try await on(drive, kept: how != "another account's") { world in
+            let session = await world.phone.vault.session
+            defer { SessionVerdicts.lift(SessionVerdicts.suspensions(session), session) }
+            switch how {
+            case "out": SessionVerdicts.suspend(session)
+            case "owed":
+                try FileManager.default.createDirectory(at: world.home.appendingPathComponent("local"), withIntermediateDirectories: true)
+                try Data().write(to: world.home.appendingPathComponent(KeptOwed.name))
+            default:
+                let theirs = try randomBytes(length: 32), userId = UUID().uuidString.lowercased()
+                let store = KeptStore(userId: userId)
+                let key = try store.makeKey(accountKey: theirs, served: try settingsKeyCreate(userId: userId, accountKey: theirs).envelope)
+                try world.file.object.write(to: try store.partial(world.place, world.file.content))
+                _ = try store.place(CopyCard(content: world.file.content, name: "Kept.txt", mime: nil, modified: nil, sealedHere: false, metadataVersion: world.file.node.metadataVersion),
+                                    at: world.place, key, RunControl(watchdogMillis: 30_000, clock: nil))
+            }
+            world.offline()
+            await #expect(throws: (any Error).self) { try await world.open() }
+            #expect(world.plain.isEmpty)
+        }
+    }
+
+    // MARK: The last moment
+
+    struct Locked: Error {}
+
+    /*
+     * After the last byte is written and before the file goes to Files: signed out, another account in, this process's session
+     * ended here or by the server, App lock on, the copy removed, the family over. Fails if any of them is asked only at the start.
+     */
+    @Test(arguments: Drive.allCases, [
+        ("signed out", true), ("signed out", false), ("another account", true), ("another account", false), ("session over", true), ("session over", false),
+        ("ended by the server", true), ("ended by the server", false),
+        // Online, a copy removed takes nothing from a file the server has just allowed.
+        ("app lock", true), ("app lock", false), ("removed", false), ("trashed", false), ("family over", true), ("family over", false),
+    ]) func nothingIsHandedOverAfterwards(drive: Drive, last: (what: String, online: Bool)) async throws {
+        let (what, online) = last
+        if drive == .own, what == "family over" { return }
+        try await on(drive) { world in
+            if online { try await world.listed() } else { world.offline() }
+            let session = await world.phone.vault.session
+            defer { SessionVerdicts.lift(SessionVerdicts.suspensions(session), session) }
+            let lock = LockedSteps()
+            let happens: @Sendable () -> Void = { [vault = world.phone.vault] in
+                Offline.$home.withValue(world.home) {
+                    switch what {
+                    case "signed out": (Auth.testSession, world.shared.session) = (nil, nil)
+                    case "another account":
+                        let other = SharedKeychain.Session(origin: session.origin, token: "other", userId: UUID().uuidString.lowercased())
+                        (Auth.testSession, world.shared.session) = (other, other)
+                    case "session over": vault.close()
+                    case "ended by the server": SessionVerdicts.suspend(session)
+                    case "app lock": lock.add(1)
+                    case "removed": world.unkeep()
+                    case "trashed": try? world.synced([world.top, world.folder.with(trashedAt: "2026-12-01T00:00:00.000Z"), world.file.node])
+                    default: _ = world.domains.letGo(world.family.groupId, owner: AccountOwner(session))
+                    }
+                }
+            }
+            // The mirror is another actor's to read, so a family's is read for the last time just before that.
+            if drive == .family, what == "trashed" { await world.phone.vault.setBeforeChunk { _ in happens() } } else { await world.handedOver(happens) }
+            await #expect(throws: (any Error).self) { try await world.open(allowed: { if !lock.all.isEmpty { throw Locked() } }) }
+            #expect(!world.plain.contains("content"), "\(world.plain)")
+            if !online { #expect(world.plain.isEmpty) }
+            Auth.testSession = session
+        }
+    }
+}
+}
+
+extension Vault {
+    func setAnswersFiles() { answersFiles = true }
+    func dropKey(_ ref: NodeRef) { nodeKeys[ref] = nil }
+    func owesLetGo(of workspace: String, refused: Bool) { if refused { refusalsOwed.insert(workspace) } else { rowsOwed.insert(workspace) } }
+}

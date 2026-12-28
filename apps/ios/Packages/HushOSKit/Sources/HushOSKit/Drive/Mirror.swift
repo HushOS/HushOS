@@ -748,6 +748,71 @@ final class Mirror: AccountDatabase {
         return found
     }
 
+    /*
+     * An item and the folders above it, itself first, as this phone last had them: what a kept file goes by in the Files app while
+     * the server can't be asked (`Vault.keptHere`). Nil on any doubt: rows that couldn't be read or are only part of the drive
+     * (a listing begun anew and not through), one in the trash, one Files was already shown a newer row of, a way up that doesn't
+     * end at the top. `confirmed`: only as an accepted check of the family read them.
+     */
+    func chain(_ workspaceId: String, _ id: String, confirmed: Bool = false) -> [NodeView]? {
+        guard exec("BEGIN") else { return nil }
+        defer { exec("COMMIT") }
+        guard unwiped() == true, let state = state(workspaceId), state.whole, state.fillingFrom == nil, !confirmed || self.confirmed(workspaceId),
+              let shown = shown(workspaceId), shown.all ?? 0 <= state.cursor else { return nil }
+        let decoder = JSONDecoder()
+        var rows: [NodeView] = []
+        var next: String? = id.lowercased()
+        while let id = next {
+            // Deeper than any drive goes: a folder in itself.
+            guard rows.count < 256, let read = checkedQuery("SELECT change_seq, body FROM feed_rows WHERE workspace_id = ? AND id = ?", bind: [workspaceId, id], row: { statement in
+                (seq: Self.unsigned(statement, 0), body: blob(statement, 1))
+            })?.first, let seq = read.seq, shown.rows[id] ?? 0 <= max(seq, state.cursor), let row = try? decoder.decode(NodeView.self, from: read.body),
+                  row.ref == NodeRef(workspaceId: workspaceId, nodeId: id), row.trashedAt == nil else { return nil }
+            rows.append(row)
+            next = row.parentId?.lowercased()
+        }
+        return rows
+    }
+
+    /*
+     * Rows the Files app was shown, or told are gone, that are newer than those here, by id with the change they stand at: the
+     * Files extension asks the server itself, and the app, which fills the rows here, may not run for weeks. `all`: more than are kept one by one, so
+     * every row is in doubt until the rows here are past it.
+     */
+    struct Shown: Codable, Equatable {
+        static let most = 500
+        var rows: [String: UInt64] = [:]
+        var all: UInt64?
+    }
+
+    private static func shownKey(_ workspaceId: String) -> String { "files-shown:\(workspaceId.lowercased())" }
+
+    /* Nil when it couldn't be read. */
+    private func shown(_ workspaceId: String) -> Shown? {
+        guard let kept = checkedQuery("SELECT json FROM documents WHERE key = ?", bind: [Self.shownKey(workspaceId)], row: { blob($0, 0) }) else { return nil }
+        return kept.first.map { try? JSONDecoder().decode(Shown.self, from: $0) } ?? Shown()
+    }
+
+    /*
+     * These rows are about to be shown in Files, or have gone. `seq` nil: at some change after those here. Nothing is written
+     * where the rows here are as new, which is nearly always.
+     */
+    func noteShown(_ workspaceId: String, _ rows: [(id: String, seq: UInt64?)], gate: FamilyCopyGate) throws {
+        guard let cursor = state(workspaceId)?.cursor, rows.contains(where: { $0.seq ?? .max > cursor }) else { return }
+        try gate.perform {
+            try writing {
+                guard let cursor = state(workspaceId)?.cursor, let before = shown(workspaceId) else { return false }
+                var now = before
+                for row in rows { now.rows[row.id.lowercased()] = max(row.seq ?? cursor + 1, now.rows[row.id.lowercased()] ?? 0) }
+                now.rows = now.rows.filter { $0.value > cursor }
+                if now.rows.count > Shown.most { (now.all, now.rows) = (max(now.all ?? 0, now.rows.values.max() ?? 0), [:]) }
+                if let all = now.all, all <= cursor { now.all = nil }
+                guard now != before, let json = try? JSONEncoder().encode(now) else { return true }
+                return run("INSERT OR REPLACE INTO documents (key, json) VALUES (?, ?)", bind: [Self.shownKey(workspaceId), json])
+            }
+        }
+    }
+
     /* The one field of a body the mirror reads: when the server last changed the item. */
     private struct Stamp: Decodable { let updatedAt: String? }
 
@@ -892,6 +957,7 @@ final class Mirror: AccountDatabase {
                 guard let before = letGoes(of: id), setCount(Self.letGoesKey(id), before + 1) else { return false }
                 guard rows else { return run("UPDATE feed_states SET confirmed = 0 WHERE workspace_id = ?", bind: [id]) }
                 return run("DELETE FROM feed_rows WHERE workspace_id = ?", bind: [id]) && run("DELETE FROM feed_states WHERE workspace_id = ?", bind: [id])
+                    && run("DELETE FROM documents WHERE key = ?", bind: [Self.shownKey(id)])
             }
         } && pictures
     }

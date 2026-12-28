@@ -38,6 +38,8 @@ public enum DriveAPIError: Error, LocalizedError, Sendable {
     /* A 401: the session the request went under (`SharedKeychain.Session.tag`) is over; nil when it isn't known. */
     case notAuthenticated(session: String? = nil)
     case server(Int, String)
+    /* The status of a failure of this app's own, which is no server's: a key or a row it doesn't hold. */
+    static let own = 590
     case transport(String)
     case notFound(String)
     /* The item, or a folder above it, is in the trash: the server's `trashed` code. */

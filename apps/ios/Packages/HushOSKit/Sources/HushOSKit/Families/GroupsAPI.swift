@@ -364,6 +364,8 @@ public final class GroupsAPI: Sendable {
             await drive.heardTooOld(data)
             throw DriveAPIError.server(426, AppUpdate.words)
         }
+        // Every route answers with JSON. A page in its place (a Wi-Fi sign-in, a proxy), or nothing, is no answer.
+        if status < 500, (try? JSONSerialization.jsonObject(with: data)) == nil { throw GroupsAPIError(status: 0, code: nil, message: GroupsAPIError.noAnswer) }
         guard (200 ..< 300).contains(status) else { throw GroupsAPIError.refusal(status: status, body: data) }
         return try JSONDecoder().decode(type, from: data)
     }
