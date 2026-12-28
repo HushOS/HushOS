@@ -70,7 +70,7 @@ describe('one person', () => {
     test('a size nobody sells has no plan, and a size the server sells has its yearly price', () => {
         expect(said([oneTb, fourTb], catalogue(max))).toEqual({
             'One, 1 TB': '$144 a year.',
-            'One, 4 TB': 'No plan this size.',
+            'One, 4 TB': 'No 4 TB plan.',
         });
         const ultra = personal('Ultra', 4096, 'year', 48000);
         expect(said([oneTb, fourTb], catalogue([...max, ultra]))).toEqual({
@@ -95,7 +95,7 @@ describe('one person', () => {
     test('a family plan of the same size is not a plan for one', () => {
         const pool = family('year', { quotaBytes: String(4096 * GIB) });
         expect(said([oneTb, fourTb], catalogue(max, [pool]))).toMatchObject({
-            'One, 4 TB': 'No plan this size.',
+            'One, 4 TB': 'No 4 TB plan.',
         });
     });
 });
@@ -114,7 +114,7 @@ describe('a family', () => {
         const small = family('year', { maxMembers: 6 });
         expect(said([shared(6), shared(10)], catalogue([], [small]))).toEqual({
             '6 people': '$222 a year.',
-            '10 people': 'No plan this size.',
+            '10 people': 'No 2 TB plan for 10 people.',
         });
         expect(said([oneTb, shared(6)], catalogue(max, [family('month')]))).toEqual({
             'One, 1 TB': '$144 a year.',

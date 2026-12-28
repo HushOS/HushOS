@@ -9,7 +9,10 @@ const yearly = (cents: number, plan: string, size: string): Answer => ({
     detail: `${plan}, ${size}`,
 });
 
-const NO_PLAN: Answer = { short: 'No plan this size.' };
+/* It names the size: a server may sell others that would fit. */
+const noPlan = (size: string, people: number): Answer => ({
+    short: people > 1 ? `No ${size} plan for ${people} people.` : `No ${size} plan.`,
+});
 
 /*
  * HushOS's side of a row, from the catalogue: the year's price, "no plan" only when nothing of
@@ -20,7 +23,7 @@ function ours({ ours: size, people }: PriceRow, { plans, families }: Catalogue):
         const fits = families.filter(
             (plan) => formatQuota(plan.quotaBytes) === size && plan.maxMembers >= people,
         );
-        if (!fits.length) return NO_PLAN;
+        if (!fits.length) return noPlan(size, people);
         const [family] = yearlyFamilies(fits);
         if (!family) return null;
         const { plan, price } = family;
@@ -28,7 +31,7 @@ function ours({ ours: size, people }: PriceRow, { plans, families }: Catalogue):
         return yearly(cost, familyTierName(plan), size);
     }
     const tier = tiersOf(plans).find(({ quotaBytes }) => formatQuota(quotaBytes) === size);
-    if (!tier) return NO_PLAN;
+    if (!tier) return noPlan(size, people);
     const price = tier.year && priceOf(tier.year, 'usd');
     return price?.currency === 'usd' ? yearly(price.amount, tier.name, size) : null;
 }
@@ -47,5 +50,5 @@ export function priceRows(rows: PriceRow[], catalogue: Catalogue) {
                 : { short: `${row.other.year} a year.`, detail: row.other.plan };
         return [{ topic: row.who, hushos, other }];
     });
-    return answered.some(({ hushos }) => hushos !== NO_PLAN) ? answered : [];
+    return answered.some(({ hushos }) => hushos.detail) ? answered : [];
 }
