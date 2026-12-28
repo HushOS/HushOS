@@ -1,7 +1,8 @@
 import type { DriveNode } from '@hushos/drive/client';
 import type { EnqueueInput } from '@hushos/drive/transfers';
 import { QueryClient } from '@tanstack/react-query';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { putListed } from '@/lib/drive/listing-cache';
 import { sharedRoles, type Grant } from '@/lib/drive/shared-folder';
 
 /*
@@ -22,6 +23,17 @@ const world = vi.hoisted(() => ({
     admitted: Promise.resolve() as Promise<void>,
     asked: [] as unknown[],
     answers: [] as unknown[],
+    /* What the family's check answers now; null while its folder isn't open here. */
+    check: null as unknown,
+    checks: 0,
+    /* Whether the drive that lists the folder is open yet, and whether it is somebody else's. */
+    drive: true,
+    shared: true,
+    /* Told of a sign-out in another tab, which locks nothing here by itself. */
+    elsewhere: () => {},
+    /* What happens while a shared folder's listing is on its way. */
+    meanwhile: async () => {},
+    account: new Set<(now: object, before: object) => void>(),
 }));
 const folderNode = (id: string, name = id, parentId = 'A') =>
     ({ id, name, parentId, workspaceId: MAYAS, kind: 'folder', keyEpoch: 1 }) as DriveNode;
@@ -29,8 +41,18 @@ const fileNode = (name: string, parentId = 'A') =>
     ({ ...folderNode(`file-${name}`, name, parentId), kind: 'file' }) as DriveNode;
 
 vi.mock('@/lib/drive/drive', () => ({
-    inShare: () => true,
+    inShare: () => world.shared,
     refuseWrite: () => null,
+    refusedNow: async () => {
+        world.checks++;
+        return world.check;
+    },
+    listFolderNow: async (id: string) => ({
+        folder: folderNode(id),
+        ancestors: [],
+        children: world.now[id],
+    }),
+    spaceEntries: () => [],
     waitsForKeyChange: () => false,
     invalidateFolders: async () => {},
     nextName: (name: string, taken: Set<string>) => {
@@ -46,6 +68,7 @@ vi.mock('@/lib/drive/drive', () => ({
         staleTime: 15_000,
     }),
     clientFor: () => ({
+        drawnWorkspace: world.drive ? {} : undefined,
         createFolderPath: async (parent: DriveNode, [name]: string[]) => {
             world.made.push(`${parent.id}/${name}`);
             return [folderNode(`made-${name}`, name!, parent.id)];
@@ -53,7 +76,20 @@ vi.mock('@/lib/drive/drive', () => ({
     }),
 }));
 vi.mock('@/lib/drive/queued-writes', () => ({ placeTakesWrites: () => world.admitted }));
-vi.mock('@/lib/account/device-session', () => ({ deviceSession: { generation: () => 1 } }));
+vi.mock('@/lib/account/device-data', () => ({
+    onSignedOutElsewhere: (listener: () => void) => void (world.elsewhere = listener),
+}));
+vi.mock('@/lib/auth/auth-client', () => ({
+    authClient: {
+        store: {
+            subscribe: (listener: (now: object, before: object) => void) => {
+                world.account.add(listener);
+                return () => void world.account.delete(listener);
+            },
+            getState: () => ({ unlockedUserId: 'ada' }),
+        },
+    },
+}));
 vi.mock('@/lib/drive/transfers/collisions', () => ({
     askCollision: async (prompt: Asked) => {
         world.asked.push(prompt);
@@ -67,13 +103,18 @@ vi.mock('@/lib/drive/transfers/transfers', () => ({
             return inputs.map(() => 'id');
         },
     },
-    sharedFolderNow: async ({ folderId }: { folderId: string }) => ({
-        parent: folderNode(folderId),
-        roles: sharedRoles(world.grants as Grant[], [{ id: folderId, workspaceId: MAYAS }]),
-    }),
+    sharedFolderNow: async ({ folderId }: { folderId: string }) => {
+        const children = world.now[folderId];
+        await world.meanwhile();
+        return {
+            parent: folderNode(folderId),
+            listing: { folder: folderNode(folderId), ancestors: [], children },
+            roles: sharedRoles(world.grants as Grant[], [{ id: folderId, workspaceId: MAYAS }]),
+        };
+    },
 }));
 
-const { enqueueDropped } = await import('./uploads');
+const { enqueueDropped, enqueueOnceReady } = await import('./uploads');
 const grant = (id: string, role: 'viewer' | 'editor'): Grant => ({
     workspaceId: MAYAS,
     node: { id },
@@ -101,7 +142,15 @@ beforeEach(() => {
         asked: [],
         answers: [],
         admitted: Promise.resolve(),
+        check: { refused: null },
+        checks: 0,
+        drive: true,
+        shared: true,
+        meanwhile: async () => {},
     });
+    // Signed in, whatever the last test left.
+    for (const listener of world.account)
+        listener({ unlockedUserId: 'ada' }, { unlockedUserId: null });
 });
 
 describe('a folder dropped into someone else’s', () => {
@@ -150,6 +199,122 @@ describe('a folder dropped into someone else’s', () => {
             [],
         );
         expect(went()).toEqual(['receipts/report.pdf', 'made-Photos/one.jpg']);
+    });
+});
+
+describe('files given to a folder still being checked', () => {
+    const place = { folderId: 'A', family: true, workspaceId: MAYAS };
+    const give = (queryClient = new QueryClient(), ...paths: string[]) =>
+        enqueueOnceReady(
+            queryClient,
+            place,
+            Promise.resolve(dropped(...(paths.length ? paths : ['report.pdf']))),
+        );
+    afterEach(() => void vi.useRealTimers());
+    const turns = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+    /* Whether the browser asks before the page is left. */
+    const asksToLeave = () => {
+        const event = new Event('beforeunload', { cancelable: true });
+        window.dispatchEvent(event);
+        return event.defaultPrevented;
+    };
+
+    test('go into it by its names as they are then', async () => {
+        // Added by someone since this device drew the folder: asked about, not doubled.
+        world.now.A = [fileNode('report.pdf')];
+        world.answers = [{ action: 'replace', all: false }];
+        await give();
+        expect(went()).toEqual(['A/report.pdf over file-report.pdf']);
+    });
+
+    test('never by a listing the page asked for before they were, whose answer comes after', async () => {
+        world.shared = false;
+        const queryClient = new QueryClient();
+        let answer!: (listing: unknown) => void;
+        void queryClient.fetchQuery({
+            queryKey: ['drive', 'folder', 'A'],
+            queryFn: () => new Promise((resolve) => (answer = resolve)),
+        });
+        world.now.A = [fileNode('report.pdf'), folderNode('trip', 'Trip')];
+        world.now.trip = [];
+        world.answers = [{ action: 'skip', all: false }];
+        const file = give(queryClient);
+        // One of a folder looks for the folder of its name there too.
+        const folder = give(queryClient, 'Trip/map.png');
+        await turns();
+        answer({ folder: folderNode('A'), ancestors: [], children: [] });
+        await Promise.all([file, folder]);
+        expect(world.asked).toMatchObject([{ fileName: 'report.pdf' }]);
+        expect(went()).toEqual(['trip/map.png']);
+        expect(world.made).toEqual([]);
+    });
+
+    test('know what was written here while someone else’s folder was being listed', async () => {
+        const queryClient = new QueryClient();
+        world.meanwhile = async () => {
+            world.meanwhile = async () => {};
+            await putListed(queryClient, 'A', [fileNode('report.pdf')]);
+        };
+        world.answers = [{ action: 'skip', all: false }];
+        await give(queryClient);
+        expect(world.asked).toMatchObject([{ fileName: 'report.pdf' }]);
+        expect(went()).toEqual([]);
+    });
+
+    test('wait for a drive that isn’t open yet, rather than be refused by it', async () => {
+        vi.useFakeTimers();
+        world.drive = false;
+        const giving = give();
+        await vi.advanceTimersByTimeAsync(4_000);
+        world.drive = true;
+        await vi.advanceTimersByTimeAsync(4_000);
+        vi.useRealTimers();
+        await giving;
+        expect(went()).toEqual(['A/report.pdf']);
+    });
+
+    test('hold the page until the queue has them, a question about a name included', async () => {
+        world.check = null;
+        world.now.A = [fileNode('report.pdf')];
+        let answer!: (decision: object) => void;
+        world.answers = [new Promise((resolve) => (answer = resolve))];
+        expect(asksToLeave()).toBe(false);
+        const giving = give();
+        // From the drop on, before anything has been waited for.
+        expect(asksToLeave()).toBe(true);
+        await turns();
+        world.check = { refused: null };
+        await vi.waitFor(() => expect(world.asked).toHaveLength(1));
+        expect(asksToLeave()).toBe(true);
+        answer({ action: 'replace', all: false });
+        await giving;
+        expect(went()).toHaveLength(1);
+        expect(asksToLeave()).toBe(false);
+    });
+
+    test('hold it no longer once refused', async () => {
+        world.check = { refused: 'This folder is read only here.' };
+        await expect(give()).rejects.toThrow('This folder is read only here.');
+        expect(asksToLeave()).toBe(false);
+    });
+
+    test('are let go of at once by a sign-out in another tab: nothing more is asked, nor the page held', async () => {
+        world.check = null;
+        const giving = give();
+        await turns();
+        expect(world.checks).toBe(1);
+        let over = false;
+        void giving.then(() => (over = true));
+        world.elsewhere();
+        expect(asksToLeave()).toBe(false);
+        // Not when the folder would next be looked at.
+        await turns();
+        expect(over).toBe(true);
+        expect(await giving).toBeUndefined();
+        world.check = { refused: null };
+        await turns(600);
+        expect(world.checks).toBe(1);
+        expect(went()).toEqual([]);
     });
 });
 

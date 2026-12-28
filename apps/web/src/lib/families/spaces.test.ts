@@ -4,6 +4,7 @@ import type { DriveNode } from '@hushos/drive/client';
 import { RECORD_UNSURE } from '@hushos/drive/trust';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type * as contactsModule from '@/lib/trust/contacts';
+import type * as syncModule from '@/lib/groups/sync';
 import type { AreaState } from '@/lib/groups/sync';
 import { AREA, GROUP, USER, harness, noAnswer } from '@/lib/groups/test-harness';
 
@@ -38,7 +39,15 @@ vi.mock('@hushos/drive/client', async (original) => {
         },
     };
 });
+/* The folder as the family's next check finds it. */
+const check = vi.hoisted(() => ({ finds: null as unknown }));
+vi.mock('@/lib/groups/sync', async (original) => ({
+    ...(await original<typeof syncModule>()),
+    syncGroup: async () => ({ status: 'accepted', areas: [check.finds] }),
+}));
 const { authClient } = await import('@/lib/auth/auth-client');
+const { refusedNow } = await import('@/lib/drive/drive');
+const { NotYet } = await import('@/lib/drive/transfers/held-files');
 const { areaClient, pruneAreas } = await import('./spaces');
 const family = harness();
 ctx.current = family.ctx;
@@ -134,4 +143,37 @@ test('while the keys don’t load, listings ask again after some seconds, and wh
     seconds(11);
     await listing();
     expect(asked).toHaveBeenCalledTimes(4);
+});
+
+test('a check for files waiting to go in opens the folder, which no page or index may have done', async () => {
+    check.finds = { ...state, write: 'writable' };
+    const open = vi.spyOn(client, 'open');
+    open.mockRejectedValueOnce(new Error('The server didn’t answer.'));
+    await expect(refusedNow(AREA, () => true)).rejects.toBeInstanceOf(NotYet);
+    open.mockResolvedValueOnce({} as never);
+    expect(await refusedNow(AREA, () => true)).toEqual({ refused: null });
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenLastCalledWith(USER);
+});
+
+test('keys still changing are no refusal yet; a folder that is read only here is one', async () => {
+    const open = vi.spyOn(client, 'open').mockResolvedValue({} as never);
+    check.finds = { ...state, write: 'keys-changed' };
+    await expect(refusedNow(AREA, () => true)).rejects.toBeInstanceOf(NotYet);
+    // One whose key this device can't open at all is refused too, and never opened for it.
+    check.finds = { ...state, write: 'read-only', opened: null };
+    expect((await refusedNow(AREA, () => true))?.refused).toEqual(expect.any(String));
+    expect(open).not.toHaveBeenCalled();
+    check.finds = { ...state, write: 'read-only' };
+    expect((await refusedNow(AREA, () => true))?.refused).toBe('This folder is read only here.');
+});
+
+test('a sign-out while the family is checked opens nothing after it', async () => {
+    const open = vi.spyOn(client, 'open').mockResolvedValue({} as never);
+    let signedIn = true;
+    check.finds = { ...state, write: 'writable' };
+    const checking = refusedNow(AREA, () => signedIn);
+    signedIn = false;
+    await checking;
+    expect(open).not.toHaveBeenCalled();
 });
