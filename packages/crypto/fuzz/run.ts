@@ -126,6 +126,8 @@ const MAX_LEN: Record<RunTarget, number> = {
     // A file's past keys, a few of each kind.
     ring: 16384,
     past: 16384,
+    // Keys and one statement's fields.
+    link_writer: 8192,
     // A zip with a few entries; the fixtures larger than this are cut, which is itself a test.
     archive: 65536,
     // A tar's headers are 512 bytes and its records 10 KiB: a few entries, or a tar.gz of a few.

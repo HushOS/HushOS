@@ -122,6 +122,9 @@ async function originParts(origin: KeptOrigin) {
 export async function recordStatement(signed: SignedRecord, as: SignedAs) {
     if (!['written', 'saved', 'resealed', 'rekeyed'].includes(as.form))
         throw new CryptoError('Invalid signature form.');
+    // Taking something in and locking it again are what a person's device does.
+    if (as.writer.kind === 'link' && as.form !== 'written')
+        throw new CryptoError('Invalid signature form.');
     return statement([
         signed.record === 'metadata' ? 'hushos/drive/sig/metadata' : 'hushos/drive/sig/version',
         2,
@@ -163,14 +166,18 @@ function keysOf(writer: Writer, trusted: TrustedWriter | null) {
 }
 
 /*
- * What a record of version 2 reads as: the words of Integrity, and two more.
+ * What a record of version 2 reads as: the words of Integrity, and three more.
+ * - by-link: it came through a link, whose signature holds. Whoever had the
+ *   link wrote it, its maker maybe, and it says no more than that. `trusted`
+ *   has the link's keys only where its signature still counts: linkTrust in
+ *   link-writer.ts;
  * - rekeyed: whoever locked the record again signed that, with keys the reader
  *   knows. It says nothing of who wrote it: keptIntegrity does;
  * - newer-app: it is in a form that came after this app. Nobody is blamed, and
  *   HushOS has to be updated. The word for a writer of an unknown kind too
  *   (readWriter's null).
  */
-export type SignedVerdict = Integrity | 'rekeyed' | 'newer-app';
+export type SignedVerdict = Integrity | 'by-link' | 'rekeyed' | 'newer-app';
 
 /* A file in a suite that came after this app: it can't build the statement, so it can't say that a signature is wrong. */
 const isNewer = (signed: SignedRecord) =>
@@ -208,6 +215,7 @@ async function signerVerdict(
     } catch (error) {
         return failed(error);
     }
+    if (as.writer.kind === 'link') return 'by-link';
     if (pair.retired) return 'retired-key';
     if (as.form === 'saved') return 'saved-from-link';
     if (as.form === 'resealed') return 'resealed';
@@ -277,6 +285,10 @@ export type RekeyedRow = {
  * The three are joined here and nowhere else. `nodeKey` null: the reader
  * doesn't hold it. `trust` null: what the reader trusts did not load. Either
  * missing is unchecked.
+ *
+ * A link's record was good when the keys changed, or never: its generation may
+ * have ended since, and only whoever made the change looked before that
+ * (ofLink). So `trust.origin` has its keys whether or not it still goes on.
  */
 export type OriginVerdicts = {
     origin: Exclude<SignedVerdict, 'rekeyed'>;
@@ -312,19 +324,21 @@ export async function keptIntegrity(
     if (bound === null) return { origin: 'unchecked', rekeyer, bound };
     if (!bound) return { origin: 'bad-signature', rekeyer, bound };
     const kept: SignedRecord = { ...signed, envelope: origin.envelope };
-    return {
-        origin: form
-            ? await signerVerdict(
-                  kept,
-                  { form, writer: origin.writer },
-                  origin.signature,
-                  asked('origin'),
-                  trust.origin,
-              )
-            : await versionOneVerdict(kept, origin, trust.origin),
-        rekeyer,
-        bound,
-    };
+    const own = form
+        ? await signerVerdict(
+              kept,
+              { form, writer: origin.writer },
+              origin.signature,
+              asked('origin'),
+              trust.origin,
+          )
+        : await versionOneVerdict(kept, origin, trust.origin);
+    return { origin: own === 'by-link' ? ofLink(origin.held, rekeyer) : own, rekeyer, bound };
+}
+/* A link's good signature on a kept record, by the word of whoever made the key change that they looked at it. */
+function ofLink(held: boolean, rekeyer: SignedVerdict) {
+    if (!held || !HOLDS.includes(rekeyer)) return 'unchecked';
+    return rekeyer === 'retired-key' ? 'retired-key' : 'by-link';
 }
 
 /*
@@ -383,7 +397,8 @@ function versionPosition(version: VersionStatement) {
 /*
  * The kept record's verdict by a version 1 signature, tried as each of its
  * three forms under the one pair of keys the statement of the key change
- * names. It says nothing of a file's bytes, so it is none for a file in suite 4.
+ * names. It says nothing of a file's bytes, so it is none for a file in suite 4,
+ * and no link ever signed in it.
  */
 async function versionOneVerdict(
     kept: SignedRecord,
@@ -392,6 +407,7 @@ async function versionOneVerdict(
 ): Promise<Integrity> {
     const pair = keysOf(origin.writer, trusted);
     if (!pair) return 'unknown-signer';
+    if (origin.writer.kind === 'link') return 'bad-signature';
     if (kept.record === 'version' && kept.statement.contentSuite === SIGNED_CONTENT_SUITE)
         return 'bad-signature';
     try {

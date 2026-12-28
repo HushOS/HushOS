@@ -72,6 +72,14 @@ import {
 import { checkGroupPin, keyCommitment, pinVerified, type GroupPin } from '../src/trust/pins';
 import { readableLinks } from '../src/account/identity-links';
 import { contentLength, decryptChunk, encryptChunk } from '../src/drive/drive';
+import {
+    linkTrust,
+    linkWordStatement,
+    vouchedByMaker,
+    type LinkRecordPlace,
+    type LinkWord,
+    type VouchedLink,
+} from '../src/drive/link-writer';
 import { entryAfterUpgrade, entryBeforeUpgrade, upgradedFrom } from '../src/groups/entry-upgrade';
 import { judgeKept, keptRef, type KeptInput } from '../src/drive/kept';
 import { judgeLook, type LookInput } from '../src/drive/look';
@@ -170,6 +178,7 @@ import {
     coreLedger,
     coreRosterCalls,
     groups,
+    linkWriter,
     people,
     photoCases,
     shareGrantee,
@@ -217,6 +226,7 @@ export const TARGETS = [
     'replaced',
     'ring',
     'past',
+    'link_writer',
 ] as const;
 export type Target = (typeof TARGETS)[number];
 
@@ -2252,6 +2262,8 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return photo(data);
         case 'photo_index':
             return photoIndex(data);
+        case 'link_writer':
+            return withJson(data, linkWriterVerdict);
         case 'chunk':
             return chunk(data);
         case 'look':
@@ -2364,6 +2376,99 @@ async function chunk(data: Uint8Array): Promise<Verdict> {
         throw error;
     }
     return ok({ bytes: Buffer.from(opened.subarray(0, size)).toString('hex') });
+}
+
+/*
+ * The keys of a link that lets people edit (link-writer.ts), as targets.rs has it: the statement its maker
+ * signs, a fixture's word served with other fields, and whether a signature counts.
+ */
+function linkWordOf(value: unknown): LinkWord | undefined {
+    if (!isObject(value)) return undefined;
+    return all({
+        workspaceId: text(value, 'workspaceId'),
+        linkId: text(value, 'linkId'),
+        generation: number(value, 'generation'),
+        nodeId: text(value, 'nodeId'),
+        keyEpoch: number(value, 'keyEpoch'),
+        granterUserId: text(value, 'granterUserId'),
+        granterKeyVersion: number(value, 'granterKeyVersion'),
+    });
+}
+async function linkWriterVerdict(value: Doc): Promise<Verdict | undefined> {
+    const op = text(value, 'op');
+    if (op === 'word') {
+        const word = linkWordOf(value.word);
+        const keys = all({
+            signingPublicKey: bytes(value, 'signingPublicKey'),
+            mlDsaPublicKey: bytes(value, 'mlDsaPublicKey'),
+        });
+        if (!word || !keys) return undefined;
+        return either(() => linkWordStatement(word, keys), encode);
+    }
+    if (op === 'vouch') {
+        const by = text(value, 'by');
+        const word = linkWordOf(value.word);
+        if ((by !== 'web' && by !== 'core') || !word) return undefined;
+        const { at, word: said, ...link } = linkWriter(by);
+        const keyVersion = said.granterKeyVersion;
+        const served = {
+            word,
+            keys: {
+                signingPublicKey: decode(link.signingPublicKey),
+                mlDsaPublicKey: decode(link.mlDsaPublicKey),
+            },
+            signature: decode(said.signature),
+        };
+        const maker = {
+            writer: { kind: 'account' as const, userId: at.userId.toLowerCase(), keyVersion },
+            signingPublicKey: decode(said.signingPublicKey),
+            mlDsaPublicKey: decode(said.mlDsaPublicKey),
+        };
+        const vouched = await vouchedByMaker(served, { current: maker, retired: [] });
+        if (vouched) {
+            const signedFor = { ...at, ...said };
+            for (const [key, of] of Object.entries(word))
+                invariant(
+                    String(of).toLowerCase() ===
+                        String(signedFor[key as keyof LinkWord]).toLowerCase(),
+                    `a word vouched for another ${key} than it was signed for`,
+                );
+        }
+        return ok(vouched !== null);
+    }
+    if (op !== 'trust' || !isObject(value.standing) || !isObject(value.place)) return undefined;
+    const { standing, place } = value as { standing: Doc; place: Doc };
+    const linked = isObject(place.linked) ? place.linked : null;
+    const present =
+        linked &&
+        all({
+            keyEpoch: number(linked, 'keyEpoch'),
+            heldByEpoch: number(linked, 'heldByEpoch'),
+        });
+    const keyEpoch = number(standing, 'keyEpoch');
+    const lastKeyEpoch = optionalNumber(standing, 'lastKeyEpoch');
+    const epochs = [
+        keyEpoch,
+        lastKeyEpoch,
+        linked && number(linked, 'keyEpoch'),
+        linked && number(linked, 'heldByEpoch'),
+    ];
+    if (epochs.some((n) => n != null && !Number.isSafeInteger(n))) return undefined;
+    const { listed } = standing;
+    const isPast = typeof place.onClosedList === 'boolean';
+    if (listed !== true && (listed === false ? lastKeyEpoch : keyEpoch) === undefined)
+        return undefined;
+    if (!isPast && !present && place.linked !== null) return undefined;
+    const vouched = {
+        keys: {
+            writer: { kind: 'link', linkId: '', generation: 1 },
+            signingPublicKey: new Uint8Array(0),
+            mlDsaPublicKey: new Uint8Array(0),
+        },
+        standing: typeof listed !== 'boolean' ? { keyEpoch } : { listed, lastKeyEpoch },
+    } as VouchedLink;
+    const at = isPast ? { onClosedList: place.onClosedList } : { linked: present };
+    return ok(linkTrust(vouched, at as LinkRecordPlace) !== null);
 }
 
 /*

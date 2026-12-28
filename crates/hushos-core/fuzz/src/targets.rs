@@ -45,6 +45,7 @@ pub const TARGETS: &[&str] = &[
     "replaced",
     "ring",
     "past",
+    "link_writer",
 ];
 
 /// The verdict of `target` on `data`; `None` for a target this crate does not have.
@@ -75,6 +76,7 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "replaced" => with_json(data, replaced),
         "ring" => with_json(data, ring),
         "past" => with_json(data, past),
+        "link_writer" => with_json(data, link_writer),
         // Not in TARGETS: its twin is the web's archive reader, compared by
         // apps/web/src/lib/archives/differential.ts rather than packages/crypto.
         "archive" => archive(data),
@@ -777,14 +779,17 @@ fn entry_upgrade_kind(value: &Value) -> Option<Value> {
             }
         }
     }
-    Some(either(fuzzing::entry_upgrade(&entry, &pin, &Value::Array(links).to_string()), |(from, before, after)| {
-        assert!(!(before && after), "an entry from before the upgrade and from after it");
-        json!({
-            "from": from.map(|from| json!([from.kem_public_key, from.keys_signature])),
-            "before": before,
-            "after": after,
-        })
-    }))
+    Some(either(
+        fuzzing::entry_upgrade(&entry, &pin, &Value::Array(links).to_string()),
+        |(from, before, after)| {
+            assert!(!(before && after), "an entry from before the upgrade and from after it");
+            json!({
+                "from": from.map(|from| json!([from.kem_public_key, from.keys_signature])),
+                "before": before,
+                "after": after,
+            })
+        },
+    ))
 }
 
 /* A list of strings; anything else does not fit. */
@@ -1637,6 +1642,108 @@ pub fn record_integrity(value: &Value) -> Option<Value> {
     }
     verdict["carried"] = json!(carried);
     Some(ok(verdict))
+}
+
+/// The keys of a link that lets people edit (link_writer.rs):
+/// - `word`: the statement its maker signs over these keys, or refused;
+/// - `vouch`: the word of a fixture, of the web's or the core's, served with these fields in place of its own.
+///   Invariant: it vouches only for the generation, item, key epoch and maker it was signed for;
+/// - `trust`: whether a signature counts (link_trust). Numbers JavaScript can't hold are skipped.
+pub fn link_writer(value: &Value) -> Option<Value> {
+    const SAFE: u64 = (1 << 53) - 1;
+    let safe = |n: Option<u64>| n.is_none_or(|n| n <= SAFE);
+    let word = || {
+        let word = value.get("word")?;
+        Some(LinkWord {
+            at: LinkGeneration {
+                workspace_id: text(word, "workspaceId")?,
+                link_id: text(word, "linkId")?,
+                generation: number(word, "generation")?,
+            },
+            node_id: text(word, "nodeId")?,
+            key_epoch: number(word, "keyEpoch")?,
+            granter_user_id: text(word, "granterUserId")?,
+            granter_key_version: number(word, "granterKeyVersion")?,
+        })
+    };
+    let public = |of: &Value| {
+        Some(LinkPublicKeys {
+            signing_public_key: shape::bytes(of, "signingPublicKey")?,
+            ml_dsa_public_key: shape::bytes(of, "mlDsaPublicKey")?,
+        })
+    };
+    match text(value, "op")?.as_str() {
+        "word" => Some(either(link_word_statement(word()?, public(value)?), |s| ok_bytes(&s))),
+        "vouch" => {
+            let fixture = fixtures::link_writer(&text(value, "by")?)?;
+            let (word, at, said) = (word()?, &fixture["at"], &fixture["word"]);
+            let user_id = text(at, "userId").unwrap().to_lowercase();
+            let key_version = number(said, "granterKeyVersion").unwrap();
+            let current = WriterKeys {
+                writer: RecordWriter::Account { user_id: user_id.clone(), key_version },
+                signing_public_key: shape::bytes(said, "signingPublicKey").unwrap(),
+                ml_dsa_public_key: shape::bytes(said, "mlDsaPublicKey").unwrap(),
+            };
+            let vouched = link_vouched_by_maker(
+                word.clone(),
+                public(fixture).unwrap(),
+                shape::bytes(said, "signature").unwrap(),
+                Some(TrustedWriter { current, retired: vec![], seen: false }),
+            );
+            if vouched.is_some() {
+                let is = |served: &str, key: &str| {
+                    assert_eq!(served.to_lowercase(), text(at, key).unwrap().to_lowercase(), "{key}");
+                };
+                is(&word.at.workspace_id, "workspaceId");
+                is(&word.at.link_id, "linkId");
+                is(&word.node_id, "nodeId");
+                is(&word.granter_user_id, "userId");
+                assert_eq!(Some(word.at.generation), number(at, "generation"));
+                assert_eq!(Some(word.key_epoch), number(said, "keyEpoch"));
+                assert_eq!(word.granter_key_version, key_version);
+            }
+            Some(ok(json!(vouched.is_some())))
+        }
+        "trust" => {
+            let (standing, place) = (value.get("standing")?, value.get("place")?);
+            let vouched = VouchedLink {
+                keys: WriterKeys {
+                    writer: RecordWriter::Link { link_id: String::new(), generation: 1 },
+                    signing_public_key: vec![],
+                    ml_dsa_public_key: vec![],
+                },
+                standing: match standing.get("listed").and_then(Value::as_bool) {
+                    Some(true) => LinkStanding::Listed,
+                    Some(false) => LinkStanding::Unlisted {
+                        last_key_epoch: shape::optional_number(standing, "lastKeyEpoch")?,
+                    },
+                    None => LinkStanding::Word { key_epoch: number(standing, "keyEpoch")? },
+                },
+            };
+            let linked = place.get("linked").filter(|linked| linked.is_object());
+            let epochs = [
+                number(standing, "keyEpoch"),
+                shape::optional_number(standing, "lastKeyEpoch").flatten(),
+                linked.and_then(|item| number(item, "keyEpoch")),
+                linked.and_then(|item| number(item, "heldByEpoch")),
+            ];
+            if !epochs.into_iter().all(safe) {
+                return None;
+            }
+            let place = match place.get("onClosedList").and_then(Value::as_bool) {
+                Some(on_closed_list) => LinkRecordPlace::Past { on_closed_list },
+                None if place.get("linked")?.is_null() => LinkRecordPlace::Present { linked: None },
+                None => LinkRecordPlace::Present {
+                    linked: Some(LinkedItem {
+                        key_epoch: number(linked?, "keyEpoch")?,
+                        held_by_epoch: number(linked?, "heldByEpoch")?,
+                    }),
+                },
+            };
+            Some(ok(json!(link_trust(Some(vouched), place).is_some())))
+        }
+        _ => None,
+    }
 }
 
 /// The sealed `photo` value (photo.rs). Starting with a printable byte, or empty: the value's own text, a
@@ -3053,7 +3160,8 @@ mod tests {
         });
         for case in read("entry-upgrade-cases.json")["cases"].as_array().unwrap() {
             let of = |part: &str, name: &Value| world[part][name.as_str().unwrap()].clone();
-            let links: Vec<_> = case["links"].as_array().unwrap().iter().map(|name| of("links", name)).collect();
+            let links: Vec<_> =
+                case["links"].as_array().unwrap().iter().map(|name| of("links", name)).collect();
             let mut input = json!({
                 "kind": "entry_upgrade",
                 "entry": of("entries", &case["entry"]),
@@ -3077,7 +3185,8 @@ mod tests {
             let verdict = pins(&input).expect("a case is the kind's shape");
             let wanted = &case["expected"];
             let got = &verdict["out"];
-            let as_stated = json!({ "from": !got["from"].is_null(), "before": got["before"], "after": got["after"] });
+            let as_stated =
+                json!({ "from": !got["from"].is_null(), "before": got["before"], "after": got["after"] });
             let holds = if wanted.is_null() { verdict == refused() } else { as_stated == *wanted };
             assert!(holds, "{}: {verdict}", case["name"]);
         }

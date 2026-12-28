@@ -121,10 +121,11 @@ Today the token alone gets the ciphertext, and the server can't check the passwo
 So a write needs a key that only the whole address, and the password if there is one, can give:
 
 ```
-writingSeed = HKDF-SHA256(linkKey, info = ["hushos/drive/link-write/v1", linkId, workspaceId, generation])
+Ed25519 seed   = KDF(linkKey, "ed25519", generation)
+ML-DSA-87 seed = KDF(linkKey, "ml-dsa-87", generation)
 ```
 
-From the seed comes an Ed25519 and ML-DSA pair. The server stores the public half. A new **generation** starts when the link is made, when its password changes and when it is turned from view to edit. Earlier generations' public keys are kept, marked ended, so old records can still be named. **Every end of a generation comes with a key change** (section 6), a new password included. That is what gives one rule for which signatures still count.
+`KDF` and every other format is in section 18. The server stores the public half. A new **generation** starts when the link is made, when its password changes and when it is turned from view to edit. Earlier generations' public keys are kept, marked ended, so old records can still be named. **Every end of a generation comes with a key change** (section 6), a new password included. That is what gives one rule for which signatures still count.
 
 "Can add files" needs no writing key: nothing a visitor signs is stored there, so there is nothing for anyone to check later. The page only has to show the server that it holds the whole address and the password. It sends a **pass** made from `linkKey`, of which the server keeps a hash (section 17).
 
@@ -167,7 +168,7 @@ A new verdict, `by-link`:
 - **Gone when the page is closed,** unless they tick "Remember my name", which is off. It is then kept in that browser, for these pages only, and never sent to us in the clear.
 - Two people on one link can type the same name, and an editor of the folder can write one into a file's attributes. It is evidence of nothing, and no wording may suggest it is.
 
-An edit link asks the same. Where the name goes in a version's record is settled with the formats of E2.
+An edit link asks the same. There the name travels with the version it was saved with, sealed under a key of its own and never signed (section 18).
 
 ### The maker's note
 
@@ -671,7 +672,13 @@ Each fails on something a person, an operator or an attacker would notice.
 5. **"Can edit"**, after "Can add files". It waits for the three pieces above, and for the server to refuse apps that don't know edit links. With that, every app that opens such a folder reads what a link wrote, so nothing has to be out one release ahead, and edit links needn't be kept to My files. The last is looked at again in E2.
 
     - **E1, leaving a link paused**, server and web. A device that says it knows edit links still ends every one it leaves out of its batch, as with view links. Only the maker's devices can seal an edit link (section 6), so another family member's new app would end the maker's link where the plan says it is paused. The server needs a way for such a device to leave one paused.
-    - **E2, keys:** link signatures, `by-link`, generations, the family record, the walker's `rekeyed` record and renewing statements, in TypeScript and Rust, with fixtures.
+    - **E2, keys and formats**, as built, in TypeScript (`drive/link-writer.ts`) and Rust (`drive/link_writer.rs`): section 18. Both hold to the same cases, each opens what the other made, and a fuzz target compares them. **No app calls any of it yet**, no server route takes any of it, and a family still signs view links only.
+        - **The maker needs an identity on version 3** (`docs/identity-v3-design.md`), which signs the word for the link's keys. So does whoever locks what a link wrote again: only version 2 of a record's statement can name a link as its writer.
+        - **A link signs only what it wrote itself.** The forms for taking something in and for locking it again are a person's; under a link's keys they are a bad signature.
+        - **`by-link` is a verdict of its own** in every place that judges a version 2 record, so nothing that asks for `verified` takes a link's record for a person's.
+        - **After a key change** the marker rests on whoever made it: the link has to be named as the one who wrote the record, the record has to say that its signature was good then, and the change itself has to be signed by keys the reader knows. Otherwise it reads as unchecked. Under keys that person has replaced since, it reads as signed with replaced keys, like the change.
+        - **A word by keys its maker has replaced counts no longer.** Their device says it again under the present ones: E4's, with resuming.
+        - **The family record**: an app from here on reads a link's record with role `editor`, and only for a link served with the very keys it names. The other way round too: a view link served with a record of one that edits is refused.
     - **E3, server:** the writer type, the checks of section 5, `before_link_version`, undo, removing a single version after a report. Not reachable from any client.
     - **E4, reading what a link wrote**, on the web, and resuming a paused link.
     - **E5, writing**, on the web: the visitor's page, changing a link, Turn off and undo. The security page and the roadmap with it.
@@ -756,3 +763,37 @@ Each fails on something a person, an operator or an attacker would notice.
 **"Stopped" is the server's word.** Stopping a link makes the server refuse tickets and clear what it holds. Nothing the maker's device can check says that a file was sent before that. So the server together with somebody who had the link could still add files after the maker stopped it, if it kept the maker's record, and the maker's device couldn't tell. A new password is no different: the public keys stay the same. **An option for later:** the maker's settings are a sealed document that every device of theirs already reads. The ids of stopped links could be kept there, and a device would take in nothing more through those. A server that holds the newest settings back would still get past it. Not decided, and not built.
 
 **The weakest part** is that one seed opens everything sent through a link, for as long as the link lives and a copy of the maker's record exists. A key for each day would limit that, and the maker's device would have to be there to publish it. For a link that lives 30 days I'd accept it.
+
+## 18. The formats of "Can edit"
+
+`encode`, `Seal` and `linkKey` are those of section 17. `KDF(key, name, generation)` is HKDF-SHA-256 of 32 bytes to 32, with salt `"hushos/drive/link-write/v1"` and info `encode(["hushos/drive/link-write", 1, name, workspaceId, linkId, generation])`. Each format has one version and one length, and anything else is refused. A hybrid signature of a person on identity version 3 is Ed25519 (64) and ML-DSA-87 (4,627) over the same bytes, under the context `"hushos/identity/v3"`. A link's lattice half, whatever it signs, is under `"hushos/drive/link-writer/v1"`.
+
+| What                  | Format                                                                                                                                                                                                                           | Bytes                              | Kept by                                                |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------ |
+| **Writing keys**      | Two seeds, `KDF(linkKey, "ed25519", generation)` and `KDF(linkKey, "ml-dsa-87", generation)`                                                                                                                                     | 32 each                            | Nobody: made again each time                           |
+| **Public keys**       | Ed25519 (32) and ML-DSA-87 (2,592)                                                                                                                                                                                               | 2,624                              | The server, one pair for each generation               |
+| **Keys' digest**      | `SHA-256(encode(["hushos/drive/link-writer-keys", 1, workspaceId, linkId, generation, ed25519, SHA-256(mlDsa87)]))`                                                                                                              | 32                                 | Nobody: made again each time                           |
+| **Maker's word**      | The maker's hybrid signature over `encode(["hushos/drive/link-writer", 1, workspaceId, nodeId, keyEpoch, linkId, generation, keys' digest, granterUserId, granterKeyVersion])`. In My files; a new one with each key change      | 4,691                              | The server, given to whoever can open the item         |
+| **Family record**     | The share record every link in a family folder has, with role `editor` and the keys' digest where a view link has nothing                                                                                                        | as today                           | The server and the family's signed list, by its digest |
+| **Maker's record**    | `Seal(KDF(settings key, "maker", generation), ["hushos/drive/link-write/maker", 1, userId, nodeId, workspaceId, linkId, generation], secret, token, stretched password)`. 32 zeros where there is no password                    | 136                                | The server, given only to the maker                    |
+| **Ticket**            | The link's signature, Ed25519 then ML-DSA-87, over `encode(["hushos/drive/link-ticket", 1, workspaceId, linkId, generation, challenge])`, with the server's 32 random bytes                                                      | 4,691                              | Nobody: checked and dropped                            |
+| **A name, a version** | The statement everybody signs (`docs/identity-v3-design.md` 4), form `written`, writer `["link", linkId, generation]`                                                                                                            | 64, and a batch signature of 4,627 | The row, like anybody's                                |
+| **Typed name**        | `Seal(KDF(content key, "name", generation), ["hushos/drive/link-write/name", 1, nodeId, versionId, objectId, workspaceId, linkId, generation], text)`, the text packed as a title is (section 17). Always there, also when empty | 442                                | The row of the version                                 |
+
+**Why each names what it does.** The keys follow from the workspace, the link and the generation, and so does their digest: no other link's keys fit, nor this one's from before a new password. The word names the item's key epoch, so one from before a key change says nothing after it. The record names no epoch, so a key change by anybody leaves it as it is.
+
+**Which signatures count.** A reader needs somebody it trusts to have vouched for the keys: in My files the drive's owner as the reader trusts them, in a family a record that verifies. Then it is about which key of the linked item the record's own item hangs from. That is the present one, or, while a key change hasn't reached the item yet, the one before. The reader knows it from its own copy of the drive: the envelopes it opens name the key they are under. The item's own key epoch doesn't say, since a new item in My files starts at a low one, whatever its folder has.
+
+| The record is                                                             | It counts if                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| under its item's present key, and the reader sees the item the link is on | My files: the word names the key the item hangs from or a later one, up to the linked item's present one. A family: the signed list has the link's record; or it no longer does, the key change that came with that hasn't reached the item, and the key it hangs from is one the link still went with |
+| the same, and the reader was only given something inside                  | the server serves a word at all, or the family's list has the record                                                                                                                                                                                                                                   |
+| an earlier version, under a past key                                      | the signed list that closed that key has it, whatever became of the link                                                                                                                                                                                                                               |
+
+So one key change after another doesn't bring an ended link back: during the second, what waits for it hangs from the key the first one made. In a family the list says that a link ended and not when, so which key was its last is the server's word, asked only of what a key change hasn't reached. Unsaid, the record doesn't count.
+
+A record that doesn't count is by an unknown signer, not a bad signature: nobody is blamed. The rows are held by `link-writer-cases.json`, for both languages.
+
+**The typed name goes with the version**, not in the file's sealed details as for a file that was sent: a visitor who edits isn't the only one who writes those, and a key change locks them again. Its key follows from the version's content key, which no key change touches. So whoever can open a version can read the name typed with it, an earlier version included, and nobody has to lock it again. It is not signed: the server could leave it out, and everyone with the link can type any name.
+
+**The ticket is a signature**, where "add files" sends a pass (section 17): the visitor has these keys anyway, and what the server kept of a pass would be one more thing that opens the link's door.

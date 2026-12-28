@@ -27,8 +27,6 @@ pub(crate) struct MlDsa {
 }
 
 pub(crate) struct Ed25519 {
-    /// The size `ed25519_dalek` has in its types; the table's twin names it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub public_key: usize,
     pub signature: usize,
 }
@@ -101,6 +99,14 @@ pub(crate) const ADD_FILES_TITLE: usize = sealed(SHORT_TEXT_BODY);
 pub(crate) const ADD_FILES_MAKER_RECORD: usize = sealed(4 * KEY_BYTES);
 #[cfg(test)]
 pub(crate) const ADD_FILES_DROP_KEY: usize = hybrid_seal(&ML_KEM_1024, KEY_BYTES + DIGEST_BYTES, 0);
+
+/// A link that lets people edit (drive/link_writer.rs): the maker's word for its keys, what shows the server that a
+/// visitor has them, and what is sealed of it and with what it wrote.
+#[cfg(test)]
+pub(crate) const LINK_WRITER_WORD: usize = IDENTITY_3_SIGNATURE;
+pub(crate) const LINK_WRITER_TICKET: usize = hybrid_signature(&ML_DSA_87);
+pub(crate) const LINK_WRITER_MAKER_RECORD: usize = sealed(3 * KEY_BYTES);
+pub(crate) const LINK_WRITER_NAME: usize = sealed(SHORT_TEXT_BODY);
 
 /// A node's or a link's key under another key, and an origin's opening key.
 pub(crate) const KEY_ENVELOPE: usize = sealed(KEY_BYTES);
@@ -200,6 +206,12 @@ mod tests {
                     "title": ADD_FILES_TITLE,
                     "makerRecord": ADD_FILES_MAKER_RECORD,
                     "dropKey": ADD_FILES_DROP_KEY,
+                },
+                "linkWriter": {
+                    "word": LINK_WRITER_WORD,
+                    "ticket": LINK_WRITER_TICKET,
+                    "makerRecord": LINK_WRITER_MAKER_RECORD,
+                    "name": LINK_WRITER_NAME,
                 },
                 "keyEnvelope": KEY_ENVELOPE,
                 "historyEntry": HISTORY_ENTRY,

@@ -67,6 +67,7 @@ const [manager, member, outsider, leaver] = (await Promise.all(
 )) as [Person, Person, Person, Person];
 const people = [manager, member, leaver];
 const LINK = 'c1c1c1c1-0000-4000-8000-000000000001';
+const EDIT_LINK = 'c1c1c1c1-0000-4000-8000-00000000000e';
 const OTHER_NODE = '0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f';
 
 const wire = (signed: SignedGroupStatement) => ({
@@ -268,6 +269,7 @@ async function recordBy(
     nodeId = NODE,
     grantee = outsider.userId,
     to: Person = outsider,
+    linkKeys = '',
 ): Promise<SignedShareRecord> {
     return signShareRecord(
         chain,
@@ -276,9 +278,9 @@ async function recordBy(
             nodeId,
             grantee,
             granteeKeyDigest: grantee.startsWith('link:')
-                ? ''
+                ? linkKeys
                 : await granteeKeysDigest(keysOf(to)),
-            role: 'viewer',
+            role: linkKeys ? 'editor' : 'viewer',
             granterUserId: who.userId,
         },
         who.signer,
@@ -325,6 +327,17 @@ const openBefore = await at(open, 2);
 const byMember = await recordBy(member, openBefore);
 const byLeaver = await recordBy(leaver, openBefore);
 const link = await recordBy(member, openBefore, NODE, linkGrantee(LINK));
+/* A link that lets people edit names the keys it writes with (linkKeysDigest in link-writer.ts). */
+const LINK_KEYS = encode(new Uint8Array(32).fill(0xe1));
+const OTHER_LINK_KEYS = encode(new Uint8Array(32).fill(0xe2));
+const editLink = await recordBy(
+    member,
+    openBefore,
+    NODE,
+    linkGrantee(EDIT_LINK),
+    outsider,
+    LINK_KEYS,
+);
 const lateLeaver = await recordBy(leaver, openBefore, OTHER_NODE);
 const narrowMember = await recordBy(member, await at(narrowing, 2));
 const narrowManager = await recordBy(manager, await at(narrowing, 3), OTHER_NODE);
@@ -334,13 +347,20 @@ type RecordCase = {
     chain: 'open' | 'narrowing';
     head: number;
     signed: SignedShareRecord;
-    expect: { workspaceId: string; nodeId: string; grantee: string; granteeKeysOf: number | null };
+    expect: {
+        workspaceId: string;
+        nodeId: string;
+        grantee: string;
+        granteeKeysOf: number | null;
+        linkKeys?: string;
+    };
     expected: Awaited<ReturnType<typeof verifyShareRecord>> extends infer V
         ? V extends { ok: true }
             ? { ok: true; digest: string }
             : V
         : never;
 };
+const editDigest = await digestFor(editLink);
 const recordCases: RecordCase[] = [
     {
         name: 'a member’s share under everyone',
@@ -363,6 +383,29 @@ const recordCases: RecordCase[] = [
         },
         expected: { ok: true, digest: await digestFor(link) },
     },
+    ...(
+        [
+            ['a link that edits, with the keys it names', editLink, EDIT_LINK, LINK_KEYS, true],
+            ['a link that edits, served other keys', editLink, EDIT_LINK, OTHER_LINK_KEYS, false],
+            ['a link that edits, served as one that opens', editLink, EDIT_LINK, undefined, false],
+            ['a link that opens, served as one that edits', link, LINK, LINK_KEYS, false],
+        ] as const
+    ).map(([name, signed, id, linkKeys, ok]) => ({
+        name,
+        chain: 'open' as const,
+        head: 3,
+        signed,
+        expect: {
+            workspaceId: AREA,
+            nodeId: NODE,
+            grantee: linkGrantee(id),
+            granteeKeysOf: null,
+            linkKeys,
+        },
+        expected: ok
+            ? { ok: true as const, digest: editDigest }
+            : { ok: false as const, reason: 'keys' as const },
+    })),
     {
         name: 'sealed to other keys than it names',
         chain: 'open',
@@ -517,6 +560,15 @@ const linkItem = {
     record: link,
 };
 
+const editList = await listBy(member, openBefore, null, [link, editLink]);
+const editItem = (id: string, linkKeys?: string) => ({
+    ...linkItem,
+    id,
+    grantee: linkGrantee(EDIT_LINK),
+    linkKeys,
+    record: editLink,
+});
+
 type CarryCase = {
     name: string;
     chain: 'open' | 'narrowing' | 'flip' | 'back';
@@ -549,6 +601,29 @@ const carryCases: CarryCase[] = [
             ended: [
                 { id: 'unrecorded', reason: 'no-record' },
                 { id: 'late', reason: 'not-listed' },
+            ],
+            fromRemoved: 0,
+        },
+    },
+    {
+        name: 'a link that edits is carried with the keys its record names, and with no others',
+        chain: 'open',
+        head: 3,
+        document: editList.document,
+        mark: null,
+        items: [
+            linkItem,
+            editItem('edit', LINK_KEYS),
+            editItem('swapped', OTHER_LINK_KEYS),
+            editItem('unnamed'),
+            { ...linkItem, id: 'widened', linkKeys: LINK_KEYS },
+        ],
+        expected: {
+            carried: ['edit', 'link'],
+            ended: [
+                { id: 'swapped', reason: 'record' },
+                { id: 'unnamed', reason: 'record' },
+                { id: 'widened', reason: 'record' },
             ],
             fromRemoved: 0,
         },

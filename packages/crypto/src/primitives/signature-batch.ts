@@ -21,10 +21,12 @@ export type Writer =
     | { kind: 'account'; userId: string; keyVersion: number }
     | { kind: 'link'; linkId: string; generation: number };
 
+/* What a link signs in, whatever it signs (drive/link-writer.ts). */
+export const LINK_WRITER_SIGNATURE_CONTEXT = 'hushos/drive/link-writer/v1';
 /* What the kind signs its lattice half under, so that one kind's signature is never another's, under the same keys too. */
 const CONTEXTS: Record<Writer['kind'], string> = {
     account: IDENTITY_V3_SIGNATURE_CONTEXT,
-    link: 'hushos/drive/link-writer/v1',
+    link: LINK_WRITER_SIGNATURE_CONTEXT,
 };
 export const BATCH_MAX = 256;
 const HASH = 32;

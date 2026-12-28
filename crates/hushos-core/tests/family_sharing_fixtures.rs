@@ -228,6 +228,7 @@ fn every_record_gets_the_web_s_verdict() {
                 node_id: &s(expect, "nodeId"),
                 grantee: &s(expect, "grantee"),
                 grantee_keys: keys.as_ref(),
+                link_keys: expect["linkKeys"].as_str(),
             },
         );
         let said = match verdict {
@@ -282,6 +283,7 @@ fn every_key_change_carries_and_ends_what_the_web_s_does() {
                 node_id: s(item, "nodeId"),
                 grantee: s(item, "grantee"),
                 grantee_keys: keys_of(&people, &item["granteeKeysOf"]),
+                link_keys: item["linkKeys"].as_str().map(Into::into),
                 record: item["record"].as_object().map(|_| signed_record(&item["record"])),
             })
             .collect();

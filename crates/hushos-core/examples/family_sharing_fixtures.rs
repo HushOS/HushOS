@@ -18,6 +18,7 @@ use std::fs;
 use std::path::PathBuf;
 
 const LINK: &str = "c1c1c1c1-0000-4000-8000-000000000001";
+const EDIT_LINK: &str = "c1c1c1c1-0000-4000-8000-00000000000e";
 const OTHER_NODE: &str = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
 
 fn record_json(record: &SignedShareRecord) -> Value {
@@ -71,6 +72,10 @@ fn main() {
     let by_member = sign(&member, NODE, outsider_keys());
     let by_leaver = sign(&leaver, NODE, outsider_keys());
     let link = sign(&member, NODE, ShareGrantee::Link { link_id: LINK.into() });
+    let link_keys = e(&[0xe1; 32]);
+    let edit_link =
+        sign_edit_link_record(&before, AREA, NODE, EDIT_LINK, &link_keys, &member.user_id, &member.keys)
+            .unwrap();
     let late = sign(&leaver, OTHER_NODE, outsider_keys());
     let digest_of = |record: &SignedShareRecord| share_record_digest(record.clone()).unwrap();
     // Sharing is off on roster 1: nobody signs a record then.
@@ -107,6 +112,7 @@ fn main() {
         node_id: node.into(),
         grantee: grantee.into(),
         grantee_keys: keys.then(|| outsider_grantee.clone()),
+        link_keys: None,
         record: Some(record.clone()),
     };
     let link_grantee = link_grantee(LINK.into()).unwrap();
@@ -270,6 +276,7 @@ fn main() {
                         .unwrap(),
                     kem_public_key: who.kem(),
                 }),
+                link_keys: None,
                 record: Some(record.clone()),
             },
             n,
@@ -597,6 +604,10 @@ fn main() {
             { "name": "a link", "head": 2, "signed": record_json(&link),
               "expect": { "workspaceId": AREA, "nodeId": NODE, "grantee": link_grantee, "granteeKeysOf": null },
               "digest": digest_of(&link) },
+            { "name": "a link that edits", "head": 2, "signed": record_json(&edit_link),
+              "expect": { "workspaceId": AREA, "nodeId": NODE, "grantee": format!("link:{EDIT_LINK}"),
+                          "granteeKeysOf": null, "linkKeys": link_keys },
+              "digest": digest_of(&edit_link) },
             { "name": "a removed member's earlier share, read at the head", "head": 3, "signed": record_json(&by_leaver),
               "expect": { "workspaceId": AREA, "nodeId": NODE, "grantee": outsider.user_id, "granteeKeysOf": 3 },
               "digest": digest_of(&by_leaver) },

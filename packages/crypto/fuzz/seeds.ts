@@ -15,6 +15,8 @@ import {
     joinCheckCases,
     joinSessionScenarios,
     keptCases,
+    linkWriter,
+    linkWriterCases,
     lookCases,
     pastCases,
     replacedCases,
@@ -870,6 +872,31 @@ export function documents(target: Target): Uint8Array[] {
                 json({ ...k, name: undefined, expected: undefined }),
             );
         }
+        case 'link_writer':
+            return [
+                ...(['web', 'core'] as const).flatMap((by) => {
+                    const { at, word, signingPublicKey, mlDsaPublicKey } = linkWriter(by);
+                    const { workspaceId, linkId, generation, nodeId } = at;
+                    const { keyEpoch, granterUserId, granterKeyVersion } = word;
+                    const said = {
+                        workspaceId,
+                        linkId,
+                        generation,
+                        nodeId,
+                        keyEpoch,
+                        granterUserId,
+                        granterKeyVersion,
+                    };
+                    return [
+                        json({ op: 'word', word: said, signingPublicKey, mlDsaPublicKey }),
+                        json({ op: 'vouch', by, word: said }),
+                        json({ op: 'vouch', by, word: { ...said, keyEpoch: keyEpoch + 1 } }),
+                    ];
+                }),
+                ...linkWriterCases().trust.map((k: Json) =>
+                    json({ op: 'trust', standing: k.standing, place: k.place }),
+                ),
+            ];
         case 'area_ledger':
             // Each scenario's steps, and its first half: a walk or a write cut short.
             return ledgerScenarios().scenarios.flatMap((k: Json) => [

@@ -130,6 +130,10 @@ pub fn record_statement(record: SignedRecord, form: RecordForm, writer: RecordWr
 }
 
 fn message(record: &SignedRecord, form: &RecordForm, writer: &RecordWriter) -> CoreResult<Vec<u8>> {
+    // Taking something in and locking it again are what a person's device does.
+    if is_link(writer) && !matches!(form, RecordForm::Written) {
+        return Err(input("Invalid signature form."));
+    }
     let sealed = json!(digest(record.envelope()));
     let (domain, workspace_id, node_id, fields) = match record {
         SignedRecord::Metadata { statement, .. } => (
@@ -168,6 +172,10 @@ fn message(record: &SignedRecord, form: &RecordForm, writer: &RecordWriter) -> C
         parts.extend(origin_parts(origin)?);
     }
     Ok(context(&parts))
+}
+
+fn is_link(writer: &RecordWriter) -> bool {
+    matches!(writer, RecordWriter::Link { .. })
 }
 
 /// The Ed25519 half over a record's statement, by the writer's 32-byte seed.
@@ -209,10 +217,14 @@ fn keys_of<'a>(writer: &RecordWriter, trusted: Option<&'a TrustedWriter>) -> Opt
     trusted.retired.iter().find(|keys| keys.writer.same(writer)).map(|keys| (keys, true))
 }
 
-/// What a record of version 2 reads as: the words of [`Integrity`], and two more.
+/// What a record of version 2 reads as: the words of [`Integrity`], and three more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignedVerdict {
     Of(Integrity),
+    /// It came through a link, whose signature holds. Whoever had the link wrote it, its maker maybe, and it says no
+    /// more than that. `trusted` has the link's keys only where its signature still counts:
+    /// [`link_trust`](crate::link_trust).
+    ByLink,
     /// Whoever locked the record again signed that, with keys the reader knows. It says nothing of who wrote it:
     /// [`kept_integrity`] does.
     Rekeyed,
@@ -261,6 +273,9 @@ fn signer_verdict(
         Asked::Proof(None) => return of(Integrity::Unchecked),
         Asked::Proof(Some(proof)) if batch_verify(writer, &keys.ml_dsa_public_key, &message, proof) => {}
         Asked::Proof(Some(_)) => return of(Integrity::BadSignature),
+    }
+    if is_link(writer) {
+        return SignedVerdict::ByLink;
     }
     of(match form {
         _ if retired => Integrity::RetiredKey,
@@ -366,6 +381,9 @@ pub struct OriginVerdicts {
 
 /// The three answers, joined here and nowhere else. `node_key` `None`: the reader doesn't hold it. `trust` `None`: what
 /// the reader trusts did not load. Either missing is `Unchecked`.
+///
+/// A link's record was good when the keys changed, or never: its generation may have ended since, and only whoever made
+/// the change looked before that (`of_link`). So `trust.origin` has its keys whether or not it still goes on.
 pub fn kept_integrity(
     row: RekeyedRow,
     node_key: Option<Vec<u8>>,
@@ -392,6 +410,7 @@ pub fn kept_integrity(
     let attested = matches!(rekeyer, SignedVerdict::Of(Integrity::Verified | Integrity::Seen));
     let bound = origin_bound(&record, &origin, &node_key, attested);
     let trusted = trust.origin.as_ref();
+    let held = origin.held;
     let kept = record.with_envelope(&origin.envelope);
     let own =
         |form| signer_verdict(&kept, &form, &origin.writer, Some(&origin.signature), by_origin, trusted);
@@ -403,7 +422,17 @@ pub fn kept_integrity(
         (_, KeptForm::Resealed) => own(RecordForm::Resealed),
         (_, KeptForm::VersionOne) => of(version_one(&kept, &origin, trusted)),
     };
+    let origin = if origin == SignedVerdict::ByLink { of_link(held, rekeyer) } else { origin };
     OriginVerdicts { origin, rekeyer, bound }
+}
+
+/* A link's good signature on a kept record, by the word of whoever made the key change that they looked at it. */
+fn of_link(held: bool, rekeyer: SignedVerdict) -> SignedVerdict {
+    match rekeyer {
+        SignedVerdict::Of(Integrity::Verified | Integrity::Seen) if held => SignedVerdict::ByLink,
+        SignedVerdict::Of(Integrity::RetiredKey) if held => rekeyer,
+        _ => SignedVerdict::Of(Integrity::Unchecked),
+    }
 }
 
 /*
@@ -464,12 +493,16 @@ fn origin_bound(record: &SignedRecord, origin: &KeptOrigin, node_key: &[u8], att
 
 /*
  * The kept record's verdict by a version 1 signature, tried as each of its three forms under the one pair of keys the
- * statement of the key change names. It says nothing of a file's bytes, so it is none for a file in suite 4.
+ * statement of the key change names. It says nothing of a file's bytes, so it is none for a file in suite 4, and no
+ * link ever signed in it.
  */
 fn version_one(kept: &SignedRecord, origin: &KeptOrigin, trusted: Option<&TrustedWriter>) -> Integrity {
     let Some((keys, retired)) = keys_of(&origin.writer, trusted) else {
         return Integrity::UnknownSigner;
     };
+    if is_link(&origin.writer) {
+        return Integrity::BadSignature;
+    }
     let messages = match kept {
         SignedRecord::Metadata { statement, envelope } => metadata_messages(statement, envelope),
         SignedRecord::Version { statement, .. } if statement.content_suite == SIGNED_CONTENT_SUITE => {

@@ -1,0 +1,291 @@
+{
+    "trust": [
+        {
+            "name": "a word for the present key",
+            "standing": {
+                "keyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 4,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": true
+        },
+        {
+            "name": "a word for the key before, on what has the new one",
+            "standing": {
+                "keyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 9
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a word for the key before, on what the change hasn't reached",
+            "standing": {
+                "keyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": true
+        },
+        {
+            "name": "a word for the key before last, on what the last change hasn't reached",
+            "standing": {
+                "keyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 12,
+                    "heldByEpoch": 9
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a word for the present key, on what the change hasn't reached",
+            "standing": {
+                "keyEpoch": 9
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": true
+        },
+        {
+            "name": "a word for a key the item doesn't have yet",
+            "standing": {
+                "keyEpoch": 9
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 4,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a word for a key the item doesn't have yet, on what the change hasn't reached",
+            "standing": {
+                "keyEpoch": 12
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a word, for somebody who can't see the item",
+            "standing": {
+                "keyEpoch": 4
+            },
+            "place": {
+                "linked": null
+            },
+            "counts": true
+        },
+        {
+            "name": "a listed link",
+            "standing": {
+                "listed": true
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 4,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": true
+        },
+        {
+            "name": "a listed link, on what the change hasn't reached",
+            "standing": {
+                "listed": true
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": true
+        },
+        {
+            "name": "a listed link, for somebody who can't see the item",
+            "standing": {
+                "listed": true
+            },
+            "place": {
+                "linked": null
+            },
+            "counts": true
+        },
+        {
+            "name": "a link off the list, on what has the new keys",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 9
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a link off the list, on the keys it last went with",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 4,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a link off the list, on what the change hasn't reached",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": true
+        },
+        {
+            "name": "a link off the list, on what a later change hasn't reached",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": 4
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 12,
+                    "heldByEpoch": 9
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a link off the list, on what has the new keys, said to have ended later",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": 12
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 12,
+                    "heldByEpoch": 12
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a link off the list nobody says when, on what the change hasn't reached",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": null
+            },
+            "place": {
+                "linked": {
+                    "keyEpoch": 9,
+                    "heldByEpoch": 4
+                }
+            },
+            "counts": false
+        },
+        {
+            "name": "a link off the list, for somebody who can't see the item",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": 4
+            },
+            "place": {
+                "linked": null
+            },
+            "counts": false
+        },
+        {
+            "name": "an earlier version on its closed list, though the link has ended",
+            "standing": {
+                "listed": false,
+                "lastKeyEpoch": null
+            },
+            "place": {
+                "onClosedList": true
+            },
+            "counts": true
+        },
+        {
+            "name": "an earlier version on its closed list, the word long out of date",
+            "standing": {
+                "keyEpoch": 1
+            },
+            "place": {
+                "onClosedList": true
+            },
+            "counts": true
+        },
+        {
+            "name": "an earlier version the closed list doesn't have, the link still on the family's",
+            "standing": {
+                "listed": true
+            },
+            "place": {
+                "onClosedList": false
+            },
+            "counts": false
+        },
+        {
+            "name": "an earlier version the closed list doesn't have, the word up to date",
+            "standing": {
+                "keyEpoch": 4
+            },
+            "place": {
+                "onClosedList": false
+            },
+            "counts": false
+        }
+    ],
+    "after": {
+        "by-link": "rekeyed",
+        "verified": "resealed",
+        "seen": "resealed",
+        "saved-from-link": "resealed",
+        "resealed": "resealed",
+        "retired-key": "resealed",
+        "unknown-signer": "resealed",
+        "bad-signature": "resealed",
+        "unsigned": "resealed",
+        "unchecked": "resealed",
+        "rekeyed": "resealed",
+        "newer-app": "resealed"
+    }
+}

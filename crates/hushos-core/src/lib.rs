@@ -53,6 +53,7 @@ pub use drive::free_name::*;
 pub use drive::history::*;
 pub use drive::kept::*;
 pub use drive::link_note::*;
+pub use drive::link_writer::*;
 pub use drive::links::*;
 pub use drive::look::*;
 pub use drive::made::*;

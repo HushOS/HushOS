@@ -51,9 +51,10 @@ const ROLES: readonly ShareRole[] = ['editor', 'viewer'];
 /*
  * ["hushos/group/share",1,groupId,workspaceId,nodeId,grantee,granteeKeyDigest,
  *  role,granterUserId,granterKeyVersion,rosterVersion]
- * grantee: the grantee's user id, or `link:<linkId>` for a link, whose
- * granteeKeyDigest is "" and role `viewer`. A user's granteeKeyDigest is
- * granteeKeysDigest of the keys the share is sealed to.
+ * grantee: the grantee's user id, or `link:<linkId>` for a link. A user's
+ * granteeKeyDigest is granteeKeysDigest of the keys the share is sealed to;
+ * that of a link with role `editor` is linkKeysDigest (link-writer.ts) of the
+ * keys it writes with; and a link with role `viewer` has none, "".
  */
 export type ShareRecord = {
     groupId: string;
@@ -82,8 +83,9 @@ export function shareRecordStatement(record: ShareRecord) {
     const link = typeof record.grantee === 'string' && LINK_GRANTEE.test(record.grantee);
     if (!link) uuid(record.grantee, 'grantee');
     const role = oneOf(record.role, ROLES, 'share role');
-    if (link && (record.granteeKeyDigest !== '' || role !== 'viewer'))
-        throw new CryptoError('Invalid share record.');
+    // A view link has no keys of its own to name; one that edits signs with some, and names them.
+    const keyless = link && role === 'viewer';
+    if (keyless && record.granteeKeyDigest !== '') throw new CryptoError('Invalid share record.');
     return encodeStatement([
         RECORD_DOMAIN,
         1,
@@ -91,7 +93,7 @@ export function shareRecordStatement(record: ShareRecord) {
         uuid(record.workspaceId, 'workspace id'),
         uuid(record.nodeId, 'node id'),
         record.grantee,
-        link ? '' : digestOf(record.granteeKeyDigest, 'grantee key digest'),
+        keyless ? '' : digestOf(record.granteeKeyDigest, 'grantee key digest'),
         role,
         uuid(record.granterUserId, 'user id'),
         integer(record.granterKeyVersion, 'key version'),
@@ -238,7 +240,9 @@ export type RecordVerdict =
  * it names on the chain (`rosters`, from rostersOnChain); the granter
  * active and allowed to share on it, at the key version their entry names;
  * the signature theirs under that entry; and, for a user, the keys the share
- * is sealed to the ones it names.
+ * is sealed to the ones it names. A link's record has to be of the kind the
+ * link is served as: `linkKeys`, the digest of the keys one that edits writes
+ * with (linkKeysDigest in link-writer.ts), and none for a view link.
  */
 export async function verifyShareRecord(input: {
     chain: AcceptedRosters;
@@ -249,6 +253,7 @@ export async function verifyShareRecord(input: {
         nodeId: string;
         grantee: string;
         granteeKeys: { encryptionPublicKey: Uint8Array; kemPublicKey: Uint8Array } | null;
+        linkKeys?: string | null;
     };
 }): Promise<RecordVerdict> {
     requireAccepted(input.chain);
@@ -287,7 +292,8 @@ export async function verifyShareRecord(input: {
             return { ok: false, reason: 'keys' };
         }
         if (named !== record.granteeKeyDigest) return { ok: false, reason: 'keys' };
-    }
+    } else if (record.granteeKeyDigest !== (expect.linkKeys ?? ''))
+        return { ok: false, reason: 'keys' };
     return { ok: true, record, digest: await shareRecordDigest(statement) };
 }
 
@@ -1037,6 +1043,8 @@ export type CarryItem = {
     grantee: string;
     /* A share's grantee keys, as this device trusts them (null for a link, or none trusted). */
     granteeKeys: { encryptionPublicKey: Uint8Array; kemPublicKey: Uint8Array } | null;
+    /* The digest of the keys a link that edits writes with (linkKeysDigest); none for a view link. */
+    linkKeys?: string | null;
     record: SignedShareRecord | null;
 };
 export type CarryReason =
@@ -1120,6 +1128,7 @@ export async function carryShares(input: {
                 nodeId: item.nodeId,
                 grantee: item.grantee,
                 granteeKeys: item.granteeKeys,
+                linkKeys: item.linkKeys,
             },
         });
         if (!verdict.ok) {
