@@ -1,4 +1,5 @@
 import type { DriveNode } from '@hushos/drive/client';
+import { THUMBNAIL_MAX_BYTES } from '@hushos/crypto/drive';
 import { plannedSize } from '@hushos/drive/transfers';
 import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
@@ -49,8 +50,9 @@ vi.mock('@/lib/drive/drive', () => ({
     fileNow: async (node: DriveNode) => node,
     folderQueryOptions: () => ({
         queryKey: ['album'],
-        queryFn: () => ({ children: world.inside }),
-        staleTime: 0,
+        queryFn: () => ({ children: [...world.inside] }),
+        // As the app's: a listing this recent is otherwise taken as it is.
+        staleTime: 15_000,
     }),
     invalidateFolders: async () => {},
     refuseWrite: () => null,
@@ -76,7 +78,7 @@ vi.mock('@/lib/viewers/previews', () => ({
     }),
 }));
 
-const { addToAlbum, whatToAdd } = await import('./add-to-album');
+const { aboutStored, addToAlbum, sameAdding, whatToAdd } = await import('./add-to-album');
 const client = new QueryClient();
 const alone = (photos: readonly DriveNode[]) => [...photos];
 const into = (outside: boolean) => ({ workspaceId: FAMILY, outside, album });
@@ -117,6 +119,40 @@ describe('what goes in, and what it takes', () => {
             count: 0,
             there: 1,
         });
+    });
+});
+
+test('files from this device are never said to take less than they do, whatever their preview', () => {
+    for (const size of [1, 700, 5000, 65_000, 3 * MB, 300 * MB])
+        for (const preview of [0, 700, THUMBNAIL_MAX_BYTES])
+            expect(aboutStored([{ size }, { size }])).toBeGreaterThanOrEqual(
+                2 * plannedSize(size, preview),
+            );
+});
+
+describe('looked at again before they go', () => {
+    const [one, two] = [photo('one', FAMILY), photo('two', FAMILY)];
+
+    test('one somebody else added meanwhile stays out, and what goes in is no longer what was said', async () => {
+        const said = await whatToAdd(client, [one, two], alone, into(false));
+        expect(sameAdding(said, await whatToAdd(client, [one, two], alone, into(false)))).toBe(
+            true,
+        );
+        world.inside = [photo('theirs', FAMILY, { object: 'object-one' })];
+        const now = await whatToAdd(client, [one, two], alone, into(false));
+        expect(now).toMatchObject({ nodes: [two], count: 1, bytes: 9000, there: 1 });
+        expect(sameAdding(said, now)).toBe(false);
+    });
+
+    test('nor is it where a photo was edited to another size since', async () => {
+        const said = await whatToAdd(client, [one], alone, into(false));
+        const edited = photo('one', FAMILY, { stored: 12_000 });
+        expect(sameAdding(said, await whatToAdd(client, [edited], alone, into(false)))).toBe(false);
+    });
+
+    test('what went in before an error is not said again, or counted', async () => {
+        const left = await whatToAdd(client, [one, two], alone, into(false), new Set(['one']));
+        expect(left).toMatchObject({ nodes: [two], count: 1, bytes: 9000, there: 0 });
     });
 });
 

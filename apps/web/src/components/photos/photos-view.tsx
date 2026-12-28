@@ -51,6 +51,7 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import {
     driveClient,
     familyAccessOf,
@@ -130,10 +131,12 @@ function Timeline() {
     const phone = useIsMobile();
     const catalogues = useCataloguesVersion();
     /* What goes into an album, or null for one made empty; closed, neither. */
-    const [adding, setAdding] = useState<{ picked: ToAdd | null } | null>(null);
-    const [covering, setCovering] = useState(false);
+    const [adding, setAdding] = useState<{ picked: ToAdd | null; from: string } | null>(null);
+    /* The album whose cover is being chosen. */
+    const [covering, setCovering] = useState<string | null>(null);
     const theirs = typeof whose === 'object';
     const tab = albumId ? null : showing === 'albums' ? 'albums' : 'all';
+    const scope = `${groupOf(whose)} ${tab ?? albumId}`;
     const familys = useMemo(
         // Nobody's, where there is no family: never one's own.
         () => (theirs ? all : photosFor(adding && family ? family.id : '')),
@@ -146,6 +149,19 @@ function Timeline() {
     const inAlbum = useMemo(
         () => photosFor(albumFamily, albumId),
         [photosFor, albumFamily, albumId],
+    );
+    // What is open over the photos goes with them: other photos are shown, or the album was deleted.
+    if (adding && (adding.from !== scope || !family || (albumId && !album))) setAdding(null);
+    if (covering && covering !== album?.folder.id) setCovering(null);
+    useClosesWithFolder(
+        [
+            ...(adding?.picked && 'nodes' in adding.picked ? adding.picked.nodes : []),
+            ...(album && (adding || covering) ? [album.folder] : []),
+        ],
+        () => {
+            setAdding(null);
+            setCovering(null);
+        },
     );
     const photos = albumId ? inAlbum : all;
     const cover = album && album.cover !== null ? familys.idAt(album.cover) : null;
@@ -160,7 +176,7 @@ function Timeline() {
         backup,
     });
     const top = useQuery(folderQueryOptions(rootId)).data;
-    const mayChange = album !== undefined && familyAccessOf(album.folder)?.writable === true;
+    const mayChange = album?.settled === true && familyAccessOf(album.folder)?.writable === true;
     // As the family's managers set it; Share itself asks again.
     const mayShare = useQuery({
         queryKey: ['photos', 'may-share', album?.folder.workspaceId],
@@ -172,7 +188,7 @@ function Timeline() {
     const pushed = useRef(false);
 
     const { viewable, current, place, ended } = useViewed(photos, preview, catalogues);
-    const selection = usePhotoSelection(photos, `${groupOf(whose)} ${tab ?? albumId}`, catalogues);
+    const selection = usePhotoSelection(photos, scope, catalogues);
     const access = useAccessIndex(true);
     const inherited = (node: DriveNode) =>
         driveClient.ancestorsOf(node.id).some((above) => access.has(above.id));
@@ -192,8 +208,8 @@ function Timeline() {
         clear: selection.clear,
         ...(albumId && { trashLabel: 'Remove from album', mayShare }),
     });
-    const add = (nodes: DriveNode[]) => setAdding({ picked: { nodes } });
-    const over = adding !== null || covering;
+    const add = (nodes: DriveNode[]) => setAdding({ picked: { nodes }, from: scope });
+    const over = adding !== null || covering !== null;
     /* Whether the viewer is open: an address may name a photo that isn't here, and an editor outlasts one. */
     const [viewing, setViewing] = useState(false);
     const onMenu = usePhotoKeys(selection, list, !viewing && !over && tab !== 'albums');
@@ -229,7 +245,7 @@ function Timeline() {
         </Button>
     );
     const make = homes.length > 0 && (
-        <Button onClick={() => setAdding({ picked: null })}>
+        <Button onClick={() => setAdding({ picked: null, from: scope })}>
             <PlusIcon />
             New album
         </Button>
@@ -242,9 +258,9 @@ function Timeline() {
                     mayChange={mayChange}
                     // An empty one offers it in the middle.
                     onAdd={inside && photos.count > 0 ? pick : undefined}
-                    onCover={() => setCovering(true)}
+                    onCover={() => album && setCovering(album.folder.id)}
                     onRename={list.rename}
-                    onShare={album && list.capsOf([album.folder]).share ? list.share : null}
+                    onShare={mayChange && list.capsOf([album.folder]).share ? list.share : null}
                     onDelete={(folder) => {
                         void navigate({ search: { of, show: 'albums' }, replace: true });
                         void list.trash([folder]);
@@ -367,8 +383,7 @@ function Timeline() {
                     onPicked={
                         album &&
                         ((files) => {
-                            const { folder, children: known } = target;
-                            setAdding({ picked: { files, album: folder, known } });
+                            setAdding({ picked: { files, album: target.folder }, from: scope });
                         })
                     }
                 />
@@ -390,10 +405,10 @@ function Timeline() {
                 <CoverDialog
                     photos={photos}
                     cover={cover === null ? null : photos.indexOf(cover)}
-                    open={covering}
-                    onOpenChange={setCovering}
+                    open={covering !== null}
+                    onOpenChange={(open) => !open && setCovering(null)}
                     onPick={(photo) => {
-                        setCovering(false);
+                        setCovering(null);
                         void changeCover(queryClient, album.folder, photo);
                     }}
                 />

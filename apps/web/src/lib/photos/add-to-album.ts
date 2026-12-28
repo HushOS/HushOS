@@ -1,4 +1,5 @@
 import { withAlbum } from '@hushos/drive/album';
+import { THUMBNAIL_MAX_BYTES } from '@hushos/crypto/drive';
 import { contentSize, type DriveNode } from '@hushos/drive/client';
 import { plannedSize } from '@hushos/drive/transfers';
 import type { QueryClient } from '@tanstack/react-query';
@@ -43,12 +44,13 @@ export type Into = { workspaceId: string; outside: boolean };
 const isNear = (node: DriveNode, into: Into) =>
     node.workspaceId === into.workspaceId && !into.outside;
 
-/* `album`: null for one still to be made. */
+/* `album`: null for one still to be made. `gone`: what went in already, which is said no more (`addToAlbum`). */
 export async function whatToAdd(
     queryClient: QueryClient,
     photos: readonly DriveNode[],
     whole: (photos: readonly DriveNode[]) => DriveNode[],
     into: Into & { album: DriveNode | null },
+    gone: ReadonlySet<string> = new Set(),
 ): Promise<Adding> {
     const adding: Adding = { nodes: [], count: 0, bytes: 0, there: 0, large: 0, closed: 0 };
     const isThere = into.album
@@ -56,8 +58,10 @@ export async function whatToAdd(
         : () => false;
     for (const photo of photos) {
         // Each half by itself: an album may have a Live Photo's picture without its video.
-        const files = whole([photo]).filter((file) => !isThere(file));
+        const left = whole([photo]).filter(({ id }) => !gone.has(id));
+        const files = left.filter((file) => !isThere(file));
         const sizes = files.map(contentSize);
+        if (!left.length) continue;
         if (!files.length) adding.there++;
         else if (sizes.includes(null)) adding.closed++;
         else if (files.some((file, at) => !isNear(file, into) && sizes[at]! > SAVE_COPY_MAX_BYTES))
@@ -70,6 +74,21 @@ export async function whatToAdd(
     }
     return adding;
 }
+/* Whether what goes in is still what was said: somebody may have added one of the photos meanwhile. */
+export const sameAdding = (a: Adding, b: Adding) =>
+    a.count === b.count &&
+    a.bytes === b.bytes &&
+    a.nodes.length === b.nodes.length &&
+    a.nodes.every(({ id, currentVersion }, at) => {
+        const other = b.nodes[at]!;
+        return id === other.id && currentVersion?.id === other.currentVersion?.id;
+    });
+/*
+ * About what files from this device will take: a preview is made as each goes up, so the largest there can
+ * be is counted. Never less than what they do take.
+ */
+export const aboutStored = (files: readonly Pick<File, 'size'>[]) =>
+    files.reduce((sum, { size }) => sum + plannedSize(size, THUMBNAIL_MAX_BYTES), 0);
 /* A copy takes what the original does; one encrypted again what an upload of it will, its preview with it. */
 const chargedFor = (node: DriveNode, into: Into) =>
     isNear(node, into)
@@ -86,9 +105,7 @@ async function thereAlready(
     photos: readonly DriveNode[],
     album: DriveNode,
 ) {
-    const { children } = await queryClient.fetchQuery(
-        folderQueryOptions(album.id, album.workspaceId),
-    );
+    const children = await inIt(queryClient, album);
     const files = children.filter(({ kind }) => kind === 'file');
     const stored = new Set(files.map(({ currentVersion }) => currentVersion?.objectId));
     const sizes = new Set(files.map(contentSize));
@@ -107,6 +124,11 @@ async function thereAlready(
             (fingerprint !== undefined && known.has(fingerprint))
         );
     };
+}
+/* As the server has it now: others may be adding too. */
+async function inIt(queryClient: QueryClient, album: DriveNode) {
+    const options = folderQueryOptions(album.id, album.workspaceId);
+    return (await queryClient.fetchQuery({ ...options, staleTime: 0 })).children;
 }
 async function fingerprints(files: readonly DriveNode[]) {
     const found = new Map<string, string>();
@@ -158,9 +180,7 @@ export async function addToAlbum(
     };
     if (near.length) await copyInto(queryClient, near, album, (done) => went(near[done - 1]!));
     if (!far.length) return nodes.some((node) => !isNear(node, into));
-    const { children } = await queryClient.fetchQuery(
-        folderQueryOptions(album.id, album.workspaceId),
-    );
+    const children = await inIt(queryClient, album);
     const names = copyNames(
         far.map(({ name }) => name),
         children.map(({ name }) => name),

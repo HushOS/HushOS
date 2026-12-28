@@ -1,5 +1,5 @@
 import type { DriveNode } from '@hushos/drive/client';
-import { plannedSize } from '@hushos/drive/transfers';
+import { nameKey } from '@hushos/crypto/drive';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { PlusIcon } from 'lucide-react';
@@ -27,10 +27,18 @@ import {
 } from '@/components/ui/select';
 import { toast } from '@/components/ui/toast';
 import { seen, seersOf, type Seer } from '@/lib/drive/backup-here';
+import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import { driveError, folderQueryOptions, formatBytes } from '@/lib/drive/drive';
 import { filesFromInput } from '@/lib/drive/transfers/dropped-files';
 import { enqueueDropped } from '@/lib/drive/transfers/uploads';
-import { addToAlbum, makeAlbum, whatToAdd, type Adding } from '@/lib/photos/add-to-album';
+import {
+    aboutStored,
+    addToAlbum,
+    makeAlbum,
+    sameAdding,
+    whatToAdd,
+    type Adding,
+} from '@/lib/photos/add-to-album';
 import { photosWord, type Album } from '@/lib/photos/albums';
 import type { AlbumHome } from '@/lib/photos/album-homes';
 import type { Photos } from '@/lib/photos/timeline';
@@ -43,9 +51,7 @@ import { cue } from '@/lib/platform/sounds';
 
 type FamilyName = { id: string; name: string };
 /* What goes in: photos of HushOS's, or files from this device into the album that is open. */
-export type ToAdd =
-    | { nodes: DriveNode[] }
-    | { files: File[]; album: DriveNode; known: DriveNode[] };
+export type ToAdd = { nodes: DriveNode[] } | { files: File[]; album: DriveNode };
 type What = {
     /* Null to make an empty album. */
     picked: ToAdd | null;
@@ -85,13 +91,18 @@ function Steps({ photos, albums, ...what }: What & { photos: Photos; albums: rea
     const files = picked && 'files' in picked ? picked : null;
     const those = useMemo(
         () =>
-            albums.filter(({ folder }) =>
-                homes.some(({ workspaceId }) => workspaceId === folder.workspaceId),
+            albums.filter(
+                ({ folder, settled }) =>
+                    settled && homes.some(({ workspaceId }) => workspaceId === folder.workspaceId),
             ),
         [albums, homes],
     );
     useCovers(photos, those);
     const back = picked ? () => setInto(null) : null;
+    // Deleted, or its folder went from this device: another is chosen.
+    const chosen = into && into !== 'new' ? into : null;
+    if (chosen && !albums.some(({ folder }) => folder.id === chosen.id)) setInto(null);
+    useClosesWithFolder(chosen ? [chosen] : [], () => setInto(null));
     if (files) return <Into {...what} album={files.album} onBack={null} />;
     if (into === 'new') return <NewAlbum {...what} onBack={back} />;
     if (into) return <Into {...what} album={into} onBack={() => setInto(null)} />;
@@ -187,7 +198,8 @@ function NewAlbum({ onBack, ...what }: What & { onBack: (() => void) | null }) {
     /* Kept through a second try: the album is there by then, and isn't made again. */
     const [made, setMade] = useState<DriveNode | null>(null);
     const called = name.trim();
-    const taken = !made && top.data?.children.some((child) => child.name === called);
+    const taken =
+        !made && top.data?.children.some((child) => nameKey(child.name) === nameKey(called));
     return (
         <Confirm
             {...what}
@@ -306,20 +318,22 @@ function Confirm({
     const outside = seers.data?.some(({ kind }) => kind !== 'family') ?? false;
     const nodes = picked && 'nodes' in picked ? picked.nodes : null;
     const files = picked && 'files' in picked ? picked : null;
+    const addingKey = ['photos', 'album-adding', opening, folder?.id, isNew, outside];
+    const addingNow = () =>
+        whatToAdd(
+            queryClient,
+            nodes!,
+            whole,
+            { workspaceId: folder!.workspaceId, outside, album: isNew ? null : folder },
+            gone.current,
+        );
     const adding = useQuery({
         ...fresh,
         enabled: seers.data !== undefined && nodes !== null,
-        queryKey: ['photos', 'album-adding', opening, folder?.id, isNew, outside],
-        queryFn: () =>
-            whatToAdd(queryClient, nodes!, whole, {
-                workspaceId: folder!.workspaceId,
-                outside,
-                album: isNew ? null : folder,
-            }),
+        queryKey: addingKey,
+        queryFn: addingNow,
     });
-    const uses = files
-        ? files.files.reduce((sum, { size }) => sum + plannedSize(size, 0), 0)
-        : adding.data?.bytes;
+    const uses = files ? aboutStored(files.files) : adding.data?.bytes;
     const failed = unread !== undefined || seers.isError || adding.isError;
     const pending = progress !== null;
     const what = adding.data;
@@ -336,6 +350,13 @@ function Confirm({
                 setProgress(null);
                 return setError('Who can see them has changed.');
             }
+            // And somebody may have put one of the photos in.
+            const plan = what && (await addingNow());
+            if (what && plan && !sameAdding(what, plan)) {
+                queryClient.setQueryData(addingKey, plan);
+                setProgress(null);
+                return setError('What goes in has changed.');
+            }
             const into = await album();
             const uploading =
                 what !== undefined &&
@@ -347,8 +368,7 @@ function Confirm({
                     gone.current,
                     setProgress,
                 ));
-            if (files)
-                await enqueueDropped(queryClient, into, filesFromInput(files.files), files.known);
+            if (files) await enqueueDropped(queryClient, into, filesFromInput(files.files), []);
             cue('success');
             if (shown.current) {
                 onOpenChange(false);
@@ -374,6 +394,8 @@ function Confirm({
                 });
             setError(driveError(error));
             setProgress(null);
+            // What went in already is no part of the next try.
+            if (gone.current.size) void adding.refetch();
         }
     }
 
@@ -433,7 +455,7 @@ function Confirm({
                             {uses === undefined ? (
                                 <Spinner />
                             ) : (
-                                `${formatBytes(uses)} of family space`
+                                `${files ? 'About ' : ''}${formatBytes(uses)} of family space`
                             )}
                         </Fact>
                     )}

@@ -227,3 +227,27 @@ test('a name in another spelling is the same name, there already or dropped twic
     await enqueueDropped(new QueryClient(), folderNode('A'), dropped(composed, apart), []);
     expect(went()).toEqual([`A/${composed}`, 'A/cafe\u0301 (2).txt']);
 });
+
+/* The file that is there may be shared by itself, with people who can't open the rest of the album. */
+describe('into an album, whichever page it is dropped on', () => {
+    const album = (id: string, name = id) =>
+        ({
+            ...folderNode(id, name),
+            metadata: { name, attributes: { album: '1' } },
+        }) as unknown as DriveNode;
+
+    test('a photo of a name that is there is a new one: never over the other, and nothing is asked', async () => {
+        world.now.A = [fileNode('Map.png'), fileNode('map (2).png')];
+        // The page's own rows may be older: they have neither yet.
+        await enqueueDropped(new QueryClient(), album('A'), dropped('map.png', 'map.png'), []);
+        expect(world.asked).toEqual([]);
+        expect(went()).toEqual(['A/map (3).png', 'A/map (4).png']);
+    });
+
+    test('and so it is with a dropped folder that falls together with one', async () => {
+        world.now = { A: [album('trip', 'Trip')], trip: [fileNode('map.png', 'trip')] };
+        await enqueueDropped(new QueryClient(), folderNode('A'), dropped('Trip/map.png'), []);
+        expect(world.asked).toEqual([]);
+        expect(went()).toEqual(['trip/map (2).png']);
+    });
+});

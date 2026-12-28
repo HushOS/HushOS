@@ -1,3 +1,4 @@
+import { isAlbum } from '@hushos/drive/album';
 import type { DriveClient, DriveNode } from '@hushos/drive/client';
 import type { NodeView } from '@hushos/drive/api';
 import { createIndexedDbJournal, type JournalEntry, type QueuedEntry } from '@hushos/drive/journal';
@@ -187,6 +188,8 @@ async function askReplace({
     children: DriveNode[];
 }): Promise<'replace' | { keep: string } | null> {
     const taken = new Set(children.map((child) => child.name));
+    // Nothing in an album is replaced by what is added to it (enqueueDropped).
+    if (isAlbum(parent)) return { keep: nextName(name, taken) };
     const at = { workspaceId: parent.workspaceId, folderId: parent.id };
     const decision = await askCollision({
         fileName: name,

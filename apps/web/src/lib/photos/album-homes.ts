@@ -6,7 +6,7 @@ export type AlbumHome = { workspaceId: string; rootId: string; name: string };
 export function albumHomes(groupId: string): AlbumHome[] {
     return spaceEntries().flatMap(({ workspaceId, groupId: of, client, searchable, folder }) => {
         const root = client.workspace?.root;
-        if (of !== groupId || !searchable || !root) return [];
+        if (of !== groupId || !searchable || !root || !client.rowSettled(root.id)) return [];
         const access = familyAccessOf(root);
         return access?.writable
             ? [{ workspaceId, rootId: root.id, name: folder ?? 'Family folder' }]

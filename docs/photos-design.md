@@ -482,7 +482,8 @@ _As built on the web, 2026-12-28 (`packages/drive/src/album.ts`, its twin `crate
 
 - The mark is `album` = "1" and the cover `cover` = the photo's id, two of the folder's sealed attributes.
 - Only a family's albums, from Photos of that family. Albums of one's own wait until a stored file counts once: until then each would cost its photos a second time.
-- A photo goes in as a copy, with its details: the choice of section 7.3 comes with PR 5c. Before anything goes, the last step says who can see the album and how much of the family's space it uses, for files from the device too. If that audience changes before the button is pressed, it is said again first. Into an album somebody outside the family can open, every photo is encrypted again.
+- A photo goes in as a copy, with its details: the choice of section 7.3 comes with PR 5c. Before anything goes, the last step says who can see the album and how much of the family's space it uses, for files from the device too ("About": their previews are made as they go up, and the largest there can be is counted). When the button is pressed, both are looked at again, and what changed is said first: who can see it, or a photo somebody else has added meanwhile. Into an album somebody outside the family can open, every photo is encrypted again.
+- Nothing added to an album replaces a file in it, from Photos or from Files: it goes beside it under a free name, and nothing is asked. The file that is there may be shared by itself with others.
 - One's own photo in an album isn't in Yours a second time (mark 16 of the photo index, `photo-index-cases.md`, rule 8). So one uploaded straight into an album is only among the family's.
 - Two people choosing a cover at once: the last one has it, and whatever else was changed about the album meanwhile stays.
 
