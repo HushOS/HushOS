@@ -2537,13 +2537,13 @@ class DriveViewModelTest {
         val app = RuntimeEnvironment.getApplication()
         val (file, _) = versionOpen("text".toByteArray())
         val tapped = model.state.value.reading!!
-        model.unreadable(app, tapped)
+        model.unreadable(app, tapped, missing = false)
         eventually("it went") { shadowOf(app).nextStartedActivity != null }
         model.read(tapped.uri, tapped.file, tapped.workspace, tapped.marked)
         sealedAgain(file)
         model.checkReading()
         eventually("the other record is open") { model.state.value.reading.let { it != null && it.uri != tapped.uri } }
-        model.unreadable(app, model.state.value.reading!!)
+        model.unreadable(app, model.state.value.reading!!, missing = false)
         repeat(20) { main() }
         assertNull(shadowOf(app).nextStartedActivity)
         assertNull(model.state.value.reading)

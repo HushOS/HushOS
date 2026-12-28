@@ -100,6 +100,22 @@ private fun bytesOf(context: android.content.Context, uri: Uri): ByteArray? = ru
 /* A copy's text as the reader draws it: none for an empty file, null where the copy can't be read. */
 internal fun markdownOf(context: android.content.Context, uri: Uri): List<MdBlock>? = bytesOf(context, uri)?.let { MarkdownDocument.parse(it.decodeToString()) }
 
+/* What the reader made of a copy: a Markdown document, a page of another kind, or neither, where `missing` says it couldn't be read at all. */
+internal sealed interface CopyRead {
+    data class Document(val blocks: List<MdBlock>) : CopyRead
+    data class Page(val shown: Reader.Shown) : CopyRead
+    data class Unreadable(val missing: Boolean) : CopyRead
+}
+
+/* Read and parsed off the main thread: a long file shouldn't hold up the bar. Null while a newer text is on its way: this one isn't read for it. */
+internal suspend fun copyRead(context: android.content.Context, reading: Reading): CopyRead? = if (reading.waiting) null else withContext(Dispatchers.IO) {
+    if (MarkdownDocument.handles(reading.name, reading.mime)) markdownOf(context, reading.uri)?.let(CopyRead::Document) ?: CopyRead.Unreadable(missing = true)
+    else bytesOf(context, reading.uri).let { bytes ->
+        if (bytes == null) CopyRead.Unreadable(missing = true)
+        else Reader.read(reading.name, reading.mime, bytes)?.let(CopyRead::Page) ?: CopyRead.Unreadable(missing = false)
+    }
+}
+
 /*
  * A file read from a copy already here: text, code or a table (Reader) as the viewer shows them, one that turns out not
  * to be text on to another app by itself; and Markdown, drawn as a document rather than handed to whichever app claims text: the
@@ -108,20 +124,17 @@ internal fun markdownOf(context: android.content.Context, uri: Uri): List<MdBloc
  * be selected; Open in another app hands the file on as before. iOS's MarkdownView draws the same.
  */
 @Composable
-fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Unit, unreadable: () -> Unit, edit: (() -> Unit)? = null, updateOwed: Boolean = false, verdict: @Composable () -> Unit = {}) {
+fun MarkdownViewer(reading: Reading, close: () -> Unit, openElsewhere: () -> Unit, unreadable: (missing: Boolean) -> Unit, edit: (() -> Unit)? = null, updateOwed: Boolean = false, verdict: @Composable () -> Unit = {}) {
     val alpine = Alpine.colors
     val context = LocalContext.current
     var blocks by remember(reading.uri) { mutableStateOf<List<MdBlock>?>(null) }
     var read by remember(reading.uri) { mutableStateOf<Reader.Shown?>(null) }
-    LaunchedEffect(reading.uri) {
-        // Read and parsed off the main thread: a long file shouldn't hold up the bar.
-        if (MarkdownDocument.handles(reading.name, reading.mime)) {
-            blocks = withContext(Dispatchers.IO) { markdownOf(context, reading.uri) }
-            if (blocks == null) unreadable()
-        }
-        else {
-            read = withContext(Dispatchers.IO) { bytesOf(context, reading.uri)?.let { Reader.read(reading.name, reading.mime, it) } }
-            if (read == null) unreadable()
+    LaunchedEffect(reading.uri, reading.waiting) {
+        when (val copy = copyRead(context, reading)) {
+            is CopyRead.Document -> blocks = copy.blocks
+            is CopyRead.Page -> read = copy.shown
+            is CopyRead.Unreadable -> unreadable(copy.missing)
+            null -> {}
         }
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
