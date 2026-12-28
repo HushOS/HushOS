@@ -437,7 +437,7 @@ extension OnFakeDrive {
             let base = try #require(file.node.currentVersion?.id)
             let typed = Draft(frame: DraftFrame(baseVersionId: base, format: TextFormat(encoding: .utf8, lineEnding: .lf, mixed: false), savedAt: DraftStore.clock()),
                               text: "typed", selection: DraftSelection(from: 0, to: 0), sourceVersionId: base)
-            #expect(await vault.writeDraft(typed, of: file, asked: nil, store: store))
+            #expect(await vault.writeDraft(typed, of: file, asked: store.generation, store: store))
             vault.close()
             try await Self.empties(vault, ["a name": file.name])
             guard case .unavailable = await vault.readDraft(of: file, store: store) else { Issue.record("the closed vault answered"); return }

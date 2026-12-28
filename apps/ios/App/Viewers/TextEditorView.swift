@@ -782,6 +782,7 @@ struct TextEditorScreen: View {
         let from = loadFrom ?? item
         // Read under the vault this editor opened with, and shown only while its session lasts.
         guard let token = session.take(store.vault) else { return }
+        draftSession.opened()
         let vault = token.owner
         do {
             // The row in the file's own folder and workspace, and its bytes read for that row's version in that
@@ -814,7 +815,6 @@ struct TextEditorScreen: View {
                 var found: PendingDraft?
                 if loadFrom == nil, !draftAsked {
                     draftAsked = true
-                    draftSession.opened()
                     let looked = await DraftLane.read { await vault.readDraft(of: file) }
                     // Closed, or another session, while it was read: nothing reaches the screen either way.
                     guard session.live(token, current: store.vault) else { return }
@@ -1091,7 +1091,7 @@ extension TextEditorScreen {
             let vault = store.vault
             // Asked under the generation this editor opened with: a wipe since (a sign-out, another account) keeps
             // nothing it writes.
-            let asked = draftSession.asked()
+            let asked = draftSession.generation
             draftSession.write({ await vault.writeDraft(kept, of: file, asked: asked) }, kept: { draftNotKept = !$0 })
         }
     }
