@@ -1,0 +1,43 @@
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_e3c4f2375fd9e0 377
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_f3cbb9202bff5e 880
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_9fb54f945514d4 791-792,798-801,805-811
+apps/web/src/lib/api/past-keys.db.test.ts
+  s_4677cab5ae2f49::t_03093617b9b1a3 399-414,422-426,436
+packages/db/drizzle/20261228164900_versions_index/snapshot.json
+  s_4677cab5ae2f49::t_b5d19eb294dcb9 2-152
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_aee6862de1a210 4885-4901,4930-4931,4980-4981,5100-5102,5110,5112,5127-5128
+packages/db/src/drive.versions.test.ts
+  s_4677cab5ae2f49::t_429b93eb01a69d 86-97,102,205,208,214-274,279,286,395-401
+packages/db/src/history.test.ts
+  s_4677cab5ae2f49::t_307579ce194b89 5,30-36,309-357
+packages/db/src/history.ts
+  s_4677cab5ae2f49::t_025bc6c6e05e24 56-58,60-66,75-77,79-89,93-94,118-119,121-127,129,239,244
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_8f2f9950254e3d 14
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_e1c9bc6d6cd8be 326-334,386,664-675
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_a6cf4a123609c1 929-933
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_31a5b99ab913ae 1363,1504,1510,1518,1524
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "37f6af3a55d4d5dde837ff2f39a22ab1f8e13e3b",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
