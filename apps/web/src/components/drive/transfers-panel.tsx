@@ -75,7 +75,7 @@ function statusLine(item: UploadItem, offline: boolean) {
     const sent = `${formatBytes(shown.loaded)} of ${formatBytes(shown.total)}`;
     switch (item.status) {
         case 'queued':
-            return 'Waiting';
+            return item.waitingFor ?? 'Waiting';
         case 'preparing':
             // Kept only by this tab: a reload asks for the file again, as for any upload.
             return item.waitingFor
@@ -85,7 +85,8 @@ function statusLine(item: UploadItem, offline: boolean) {
             if (offline) return `${WAITING} · ${sent}`;
             return item.bytesPerSecond ? `${sent} · ${formatRate(item.bytesPerSecond)}` : sent;
         case 'paused':
-            if (!item.needsFile) return `Paused · ${sent}`;
+            // A copy has no file to choose: its bytes come back from this device.
+            if (!item.needsFile || item.origin === 'copy') return `Paused · ${sent}`;
             // Came back after a reload: what the store already has, or nothing yet.
             return item.startedAt === null
                 ? `Choose “${item.name}” again to finish`

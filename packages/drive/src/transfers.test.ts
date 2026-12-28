@@ -21,6 +21,7 @@ import {
     type TransferManagerOptions,
 } from './transfers';
 import {
+    deviceLocks,
     CHUNK,
     NODE_ID,
     WS_ID,
@@ -1840,58 +1841,6 @@ describe('a key change this device has not heard of (409 rotating)', () => {
     });
 });
 
-/*
- * The device's Web Locks as the app takes them (transfers.ts claimUpload): one tab holds an
- * upload at a time, until it lets go or closes, and then the first tab waiting for it has it.
- * As the browser's, a wait aborted once it was granted stays granted until it is let go.
- */
-function deviceLocks() {
-    type Holder = { tab: symbol; grant: () => void };
-    const holders = new Map<string, Holder>();
-    const queues = new Map<string, Holder[]>();
-    const free = (id: string, holder: Holder) => {
-        if (holders.get(id) !== holder) return;
-        holders.delete(id);
-        const next = queues.get(id)?.shift();
-        if (!next) return;
-        holders.set(id, next);
-        next.grant();
-    };
-    const tab = () => {
-        const tab = Symbol('tab');
-        return {
-            claim: (id: string, wait?: AbortSignal) => {
-                let answer!: (held: boolean) => void;
-                const held = new Promise<boolean>((resolve) => (answer = resolve));
-                const holder = { tab, grant: () => answer(true) };
-                if (!holders.has(id)) {
-                    holders.set(id, holder);
-                    answer(true);
-                } else if (!wait) answer(false);
-                else {
-                    const queue = queues.get(id) ?? [];
-                    queues.set(id, queue);
-                    queue.push(holder);
-                    wait.addEventListener('abort', () => {
-                        if (!queue.includes(holder)) return;
-                        queue.splice(queue.indexOf(holder), 1);
-                        answer(false);
-                    });
-                }
-                return { held, release: () => free(id, holder) };
-            },
-            close: () => {
-                for (const [id, queue] of queues)
-                    queues.set(
-                        id,
-                        queue.filter((waiting) => waiting.tab !== tab),
-                    );
-                for (const [id, holder] of holders) if (holder.tab === tab) free(id, holder);
-            },
-        };
-    };
-    return Object.assign(tab, { holders });
-}
 /* What a tab's claim answers, held back until `gate` resolves: a Web Lock still being granted. */
 type Claim = NonNullable<TransferManagerOptions['claim']>;
 const answeredAfter =

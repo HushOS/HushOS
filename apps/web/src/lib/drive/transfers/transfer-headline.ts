@@ -81,6 +81,9 @@ export function transferHeadline({
     if (waiting) return out(`${plural(waiting, 'file')} waiting for a folder update`, 'waiting');
     if (paused) return out(`${paused} paused`, 'paused');
     if (failed) return out(`${plural(failed, 'transfer')} didn’t finish`, 'failed');
+    // Copies taken up again, with others still being read before them.
+    const queued = count('queued');
+    if (queued) return out(`${plural(queued, 'file')} waiting`, 'waiting');
     const cancelled = count('cancelled');
     if (cancelled && doneUploads + doneDownloads === 0)
         return out(`${plural(cancelled, 'transfer')} cancelled`, 'cancelled');

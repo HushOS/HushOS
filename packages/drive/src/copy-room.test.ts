@@ -1,45 +1,46 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { COPIES_FAILED, COPY_ROOM_BYTES, createCopyRoom } from './copy-room';
-import { SignedOutError, type UploadItem } from './transfers';
+import { SignedOutError } from './transfers';
 
 /*
  * How much of the files being encrypted again the tab holds at once. `hold` stands for one that is read and
  * queued: it goes on once there is room, and its bytes are held until its upload is through.
  */
 
-const queue = {
-    uploads: [] as Partial<UploadItem>[],
-    hear: () => {},
-};
-const { roomForCopy } = createCopyRoom({
-    getState: () => ({ uploads: queue.uploads as UploadItem[], active: 0, bytesPerSecond: 0 }),
-    subscribe: (listener) => {
-        queue.hear = listener;
-        return () => true;
-    },
-});
+type Copy = { id: string; status: 'moving' | 'paused' | 'failed' | 'gone'; size: number };
+let queue: Copy[] = [];
+function createRoom() {
+    return createCopyRoom({
+        limit: COPY_ROOM_BYTES,
+        held() {
+            const held = { moving: 0, paused: 0, failed: 0 };
+            for (const { status, size } of queue) if (status !== 'gone') held[status] += size;
+            return held;
+        },
+        ended: () => new SignedOutError(),
+    });
+}
+let { look, take, roomForCopy } = createRoom();
 const MB = 1024 * 1024;
 const tick = () => new Promise((resolve) => setTimeout(resolve));
-const say = (id: string, change: Partial<UploadItem>) => {
-    queue.uploads = queue.uploads.map((item) => (item.id === id ? { ...item, ...change } : item));
-    queue.hear();
+const say = (id: string, status: Copy['status']) => {
+    queue = queue.map((copy) => (copy.id === id ? { ...copy, status } : copy));
+    look();
 };
 async function hold(id: string, size: number) {
     const room = await roomForCopy(size, () => true);
-    queue.uploads = [...queue.uploads, { id, status: 'queued', needsFile: false }];
-    room.heldBy(id, size);
+    queue = [...queue, { id, status: 'moving', size }];
+    room.release();
 }
-beforeEach(async () => {
-    // What the test before still held is gone with its uploads.
-    queue.uploads = [];
-    queue.hear();
-    await tick();
+beforeEach(() => {
+    queue = [];
+    ({ look, take, roomForCopy } = createRoom());
 });
 
 test('twenty files of 60 MB: never more than fit are held, and all of them go in the end', async () => {
     const files = Array.from({ length: 20 }, (_, n) => `file-${n}`);
     let most = 0;
-    const heldNow = () => queue.uploads.filter(({ status }) => status !== 'done').length * 60 * MB;
+    const heldNow = () => queue.filter(({ status }) => status !== 'gone').length * 60 * MB;
     const run = (async () => {
         for (const id of files) {
             await hold(id, 60 * MB);
@@ -47,12 +48,12 @@ test('twenty files of 60 MB: never more than fit are held, and all of them go in
         }
     })();
     for (const id of files) {
-        await vi.waitFor(() => expect(queue.uploads.some((item) => item.id === id)).toBe(true));
+        await vi.waitFor(() => expect(queue.some((item) => item.id === id)).toBe(true));
         await tick();
-        say(id, { status: 'done' });
+        say(id, 'gone');
     }
     await run;
-    expect(queue.uploads).toHaveLength(20);
+    expect(queue).toHaveLength(20);
     expect(most).toBe(240 * MB);
     expect(most).toBeLessThanOrEqual(COPY_ROOM_BYTES);
 });
@@ -67,10 +68,10 @@ test('the largest file allowed goes, alone, and so does one after a read that fa
     await largest;
     let next = false;
     void hold('next', 1).then(() => void (next = true));
-    say('largest', { status: 'paused' });
+    say('largest', 'paused');
     await tick();
     expect(next).toBe(false);
-    say('largest', { status: 'cancelled' });
+    say('largest', 'gone');
     await vi.waitFor(() => expect(next).toBe(true));
 });
 
@@ -79,12 +80,12 @@ test('where only failed ones are left it says so, rather than wait for ever or r
     await hold('first', 200 * MB);
     const second = hold('second', 100 * MB);
     second.catch(() => {});
-    say('first', { status: 'failed' });
+    say('first', 'failed');
     await expect(second).rejects.toThrow(COPIES_FAILED);
     // Its bytes gone too, there is room again.
-    say('first', { needsFile: true });
+    say('first', 'gone');
     await hold('third', 100 * MB);
-    expect(queue.uploads.at(-1)).toMatchObject({ id: 'third' });
+    expect(queue.at(-1)).toMatchObject({ id: 'third' });
 });
 
 test('one that waited through a sign-out reads nothing for whoever is signed in then', async () => {
@@ -94,8 +95,8 @@ test('one that waited through a sign-out reads nothing for whoever is signed in 
     waiting.catch(() => {});
     await tick();
     current = false;
-    queue.uploads = [];
-    queue.hear();
+    queue = [];
+    look();
     await expect(waiting).rejects.toBeInstanceOf(SignedOutError);
 });
 
@@ -108,7 +109,7 @@ describe('a file that is another size by the time it is read', () => {
         void room.fit(100 * MB).then((did) => (waited = did));
         await tick();
         expect(waited).toBeNull();
-        say('first', { status: 'done' });
+        say('first', 'gone');
         await vi.waitFor(() => expect(waited).toBe(true));
         // It counts at its new size from here on.
         let next = false;
@@ -132,4 +133,81 @@ describe('a file that is another size by the time it is read', () => {
         await vi.waitFor(() => expect(went).toHaveLength(2));
         rooms[went[1]!]!.release();
     });
+});
+
+describe('one that is taken up again, in the same line', () => {
+    const waiting = (size: number) => {
+        const it = { here: true, said: [] as boolean[], in: false, left: false };
+        void take({
+            size,
+            still: () => it.here,
+            waits: (stuck) => void it.said.push(stuck),
+        }).then((held) => {
+            if (held) it.in = true;
+            else it.left = true;
+        });
+        return it;
+    };
+
+    test('goes before whoever came after it, small as they are', async () => {
+        await hold('first', 200 * MB);
+        const large = waiting(200 * MB);
+        const small = waiting(10 * MB);
+        await tick();
+        expect([large.in, small.in]).toEqual([false, false]);
+        expect(large.said.at(-1)).toBe(false);
+        say('first', 'gone');
+        await tick();
+        expect([large.in, small.in]).toEqual([true, true]);
+    });
+
+    test('that only the person can make room for holds up nobody, and says so, until they do', async () => {
+        await hold('first', 200 * MB);
+        say('first', 'paused');
+        const large = waiting(200 * MB);
+        const small = waiting(10 * MB);
+        await tick();
+        expect([large.in, small.in]).toEqual([false, true]);
+        expect(large.said.at(-1)).toBe(true);
+        say('first', 'moving');
+        expect(large.said.at(-1)).toBe(false);
+        const next = waiting(10 * MB);
+        await tick();
+        expect(next.in).toBe(false);
+    });
+
+    test('that isn’t waited for any more leaves the line, and lets the next one by', async () => {
+        await hold('first', 200 * MB);
+        const large = waiting(200 * MB);
+        const small = waiting(10 * MB);
+        large.here = false;
+        look();
+        await tick();
+        expect(large).toMatchObject({ in: false, left: true });
+        expect(small.in).toBe(true);
+    });
+});
+
+test('one that turns out smaller keeps its place, and the rest of it is free', async () => {
+    await hold('first', 100 * MB);
+    const room = await roomForCopy(100 * MB, () => true);
+    let next = false;
+    void hold('next', 150 * MB).then(() => (next = true));
+    await tick();
+    let waited: boolean | null = null;
+    void room.fit(80 * MB).then((did) => (waited = did));
+    await tick();
+    expect([waited, next]).toEqual([false, false]);
+    expect(await room.fit(6 * MB)).toBe(false);
+    await vi.waitFor(() => expect(next).toBe(true));
+});
+
+test('one larger than all of the room goes, by itself', async () => {
+    await hold('first', 1);
+    let went = false;
+    void hold('huge', COPY_ROOM_BYTES + 1).then(() => (went = true));
+    await tick();
+    expect(went).toBe(false);
+    say('first', 'gone');
+    await vi.waitFor(() => expect(went).toBe(true), { timeout: 2_000 });
 });

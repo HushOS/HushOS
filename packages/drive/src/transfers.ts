@@ -27,6 +27,13 @@ import { isBehind, isUnsent, KEY_CHANGE_GIVE_UP_MS, markUnsent } from './write-g
 import type { DriveErrorCode } from './protocol';
 import { DriveApiError, heldCode, LostAccessError, passing } from './api';
 import type { DriveNode, Rpc, RpcOptions } from './client';
+import {
+    createCopyRoom,
+    WAITS_FOR_COPIES,
+    type CopiesHeld,
+    type CopyHold,
+    type CopyRoom,
+} from './copy-room';
 import { backoffDelay, nobodyAnswered, type Reach } from './reach';
 import { RECORD_UNSURE } from './trust';
 import { holdFolder } from './walk-holds';
@@ -85,6 +92,7 @@ export type UploadItem = {
     /*
      * While preparing: why it waits before anything is made (a family folder's
      * key change has not reached the folder yet). It carries on by itself.
+     * While queued: a copy taken up again that only the person can make room for.
      */
     waitingFor?: string | null;
     error: string | null;
@@ -184,6 +192,8 @@ export type EnqueueInput = {
     signAs?: UploadSignatures;
     /* The stash the app wrote this upload's bytes to, so a reload can reopen them. */
     stash?: string;
+    /* The room its bytes were read in (roomForCopy), let go of once they count as the upload's. */
+    room?: Pick<CopyRoom, 'release'>;
     /* A move: the file this one is a re-encrypted copy of. */
     move?: UploadMove;
     /*
@@ -364,6 +374,8 @@ export type TransferManagerOptions = {
     /* Without one, every enqueue is taken (tests, and pages with no account). */
     session?: UploadSession;
     stash?: UploadStash;
+    /* How many bytes of copies this tab may hold at once (copy-room.ts); no bound without it. */
+    copyRoom?: number;
     /*
      * Opens the keys a restored upload needs, parents first, and returns the parent
      * folder (and the file being replaced) as nodes. The app implements it with
@@ -489,6 +501,8 @@ type Internal = {
     unverified: UploadFile | null;
     /* The one being checked now. */
     checking: UploadFile | null;
+    /* Its stash is being opened, or waits for the room to be: once at a time. */
+    opening: boolean;
     /* For a replacement: the version it was chosen to replace; undefined when the journal doesn't say. */
     expected: string | null | undefined;
     /* An in-memory file's bytes, once moved to the worker: the id they are read by there. */
@@ -966,6 +980,51 @@ export function createTransferManager(options: TransferManagerOptions) {
     function emit() {
         dirty = true;
         for (const listener of listeners) listener();
+        room.look();
+    }
+
+    /*
+     * The bytes of copies the worker has: put here as they are sent to it, and out once it let go of them,
+     * or is gone. Where its answer to the sending was lost they may be there, and stay counted until the lock
+     * that loss ends in (crypto-transport.ts).
+     */
+    const inWorker = new Map<string, { u: Internal; bytes: number; going: boolean }>();
+    /* What copies hold in this page and the worker, looked at anew each time. A tool's results have their own budget. */
+    function copiesHeld(): CopiesHeld {
+        const held: CopiesHeld = { moving: 0, paused: 0, failed: 0 };
+        const standing = ({ item, checking }: Internal) => {
+            if (item.status === 'failed') return 'failed';
+            // Being checked, it goes on by itself.
+            return item.status === 'paused' && !checking ? 'paused' : 'moving';
+        };
+        for (const u of uploads.values()) {
+            if (u.item.origin !== 'copy') continue;
+            // A check that failed lets go of its file as it ends: not kept, as `unverified` is.
+            const checking = u.item.status === 'failed' ? null : u.checking;
+            for (const file of new Set([u.file, u.unverified, checking]))
+                if (file && inMemory(file))
+                    for (const part of file.parts) held[standing(u)] += part.byteLength;
+        }
+        for (const { u, bytes, going } of inWorker.values())
+            held[going ? 'moving' : standing(u)] += bytes;
+        return held;
+    }
+    const room = createCopyRoom({
+        limit: options.copyRoom ?? Infinity,
+        held: copiesHeld,
+        ended: () => new SignedOutError(),
+    });
+    /* The worker is asked to let go of a source, which it does behind the work it was given before. */
+    async function dropSource(sourceId: string) {
+        const known = inWorker.get(sourceId);
+        if (known) known.going = true;
+        await rpc('driveSourceRelease', { sourceId }).catch(() => {});
+        if (inWorker.delete(sourceId)) room.look();
+    }
+    /* A lock ended the worker, and everything it had with it. */
+    function workerGone() {
+        inWorker.clear();
+        room.look();
     }
     function loadedOf(u: Internal) {
         let inFlight = 0;
@@ -1124,6 +1183,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             return;
         }
         locks++;
+        inWorker.clear();
         for (const u of uploads.values()) {
             u.prepared = false;
             // The worker took an in-memory file's bytes with it. Ones it never had go too where a
@@ -1157,16 +1217,19 @@ export function createTransferManager(options: TransferManagerOptions) {
             wake(u);
         }
         reach.prune();
+        room.look();
     }
 
     /*
      * The app's word that the device locked. An upload at work hears it from the worker; one that only
      * waits out an outage asks the worker nothing, and would have HushOS asked for all the while. A
-     * request still out finds the keys gone once it fails (`goesOn`).
+     * request still out finds the keys gone once it fails (`goesOn`). A copy that sits paused or failed
+     * hears of it only as it goes on: what the worker held of it is gone all the same.
      */
     function deviceLocked() {
-        if (reach.waited()) locked();
-        else locks++;
+        if (reach.waited()) return locked();
+        locks++;
+        workerGone();
     }
 
     /*
@@ -1509,18 +1572,27 @@ export function createTransferManager(options: TransferManagerOptions) {
             const buffers = [...new Set(file.parts.map((part) => part.buffer))].filter(
                 (buffer): buffer is ArrayBuffer => buffer instanceof ArrayBuffer,
             );
-            await rpc(
-                'driveSourceAttach',
-                // A feed's source starts empty, at the size declared, and fills as it is pumped.
-                file.feed
-                    ? { sourceId, parts: [], size: file.size }
-                    : { sourceId, parts: file.parts },
-                { transfer: buffers },
-            );
+            if (u.item.origin === 'copy')
+                inWorker.set(sourceId, { u, bytes: file.size, going: false });
+            try {
+                await rpc(
+                    'driveSourceAttach',
+                    // A feed's source starts empty, at the size declared, and fills as it is pumped.
+                    file.feed
+                        ? { sourceId, parts: [], size: file.size }
+                        : { sourceId, parts: file.parts },
+                    { transfer: buffers },
+                );
+            } catch (error) {
+                // Never sent, or refused: it has none of them. Lost on the way: see inWorker.
+                if (!isLockError(error) || !detached(file)) inWorker.delete(sourceId);
+                room.look();
+                throw error;
+            }
             // Cancelled or removed while the bytes were on their way: nothing will release them
             // later (journalForget saw no source), so they are released now.
             if (uploads.get(u.item.id) !== u || u.item.status === 'cancelled') {
-                await rpc('driveSourceRelease', { sourceId }).catch(() => {});
+                await dropSource(sourceId);
                 throw new Error('This upload was stopped.');
             }
             // Set here, before `attaching` clears, so no read in between moves the parts again.
@@ -1620,6 +1692,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         clearBackoff(u);
         u.inFlight.clear();
         u.prepared = false;
+        if (u.sourceId) inWorker.delete(u.sourceId);
         u.sourceId = null;
         u.attaching = null;
         if (u.file && inMemory(u.file)) {
@@ -1641,8 +1714,9 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.stream = null;
             room?.();
         }
-        if (sourceId) await rpc('driveSourceRelease', { sourceId }).catch(() => {});
+        if (sourceId) await dropSource(sourceId);
         if (u.file && inMemory(u.file)) u.file = null;
+        room.look();
     }
     /* The upload is settled: every row goes, and the stash with it. */
     async function journalForget(u: Internal) {
@@ -3355,6 +3429,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             file,
             unverified: null,
             checking: null,
+            opening: false,
             expected: undefined,
             sourceId: null,
             attaching: null,
@@ -3512,6 +3587,8 @@ export function createTransferManager(options: TransferManagerOptions) {
             uploads.set(id, u);
             order.push(id);
             ids.push(id);
+            // In the same step as its bytes count here: never twice, and never not at all.
+            input.room?.release();
         }
         emit();
         void schedule();
@@ -3738,6 +3815,69 @@ export function createTransferManager(options: TransferManagerOptions) {
     }
 
     /*
+     * A copy's bytes back from its stash, once there is room for them (copy-room.ts). Until then it is
+     * queued, without a file and so without a slot, its rows and its stash as they were: a reload, or
+     * another tab once this one closes, takes it up as before. It asks the server nothing meanwhile, so
+     * what was begun of it may run out, and it then starts over (attachBegun).
+     * Whoever asked for it hears back once it waits: the next they ask for may be what makes it room.
+     */
+    function reopenStashed(u: Internal) {
+        if (u.opening) return undefined;
+        return new Promise<void>((settle, refuse) => {
+            fromStashInTurn(u, settle).then(settle, refuse);
+        });
+    }
+    async function fromStashInTurn(u: Internal, waiting: () => void) {
+        const { generation } = u;
+        const lock = locks;
+        const at: { status: 'paused' | 'queued' } = { status: 'paused' };
+        const still = () => stands(u, generation) && lock === locks && u.item.status === at.status;
+        let hold: CopyHold | null = null;
+        let checked: Promise<unknown> | undefined;
+        u.opening = true;
+        try {
+            hold = await room.take({
+                size: u.item.size,
+                still,
+                waits(stuck) {
+                    const waitingFor = stuck ? WAITS_FOR_COPIES : null;
+                    if (at.status === 'queued' && u.item.waitingFor === waitingFor) return;
+                    at.status = 'queued';
+                    set(u, { ...at, error: null, waitingFor });
+                    waiting();
+                },
+            });
+            const goes = hold !== null && still();
+            if (at.status === 'queued') {
+                // A lock no upload at work heard of: it is told as those are.
+                const waits = stands(u, generation) && u.item.status === 'queued';
+                set(u, {
+                    waitingFor: null,
+                    ...(waits && { status: 'paused' }),
+                    ...(waits && lock !== locks && { error: 'Unlock this device to continue.' }),
+                });
+                at.status = 'paused';
+            }
+            if (!goes) return;
+            const file = await fromStash(u);
+            if (typeof file === 'string') hold?.release();
+            if (u.item.status !== 'paused') return;
+            if (typeof file !== 'string') checked = attachFile(u.item.id, file);
+            else if (file === 'lost') await lost(u);
+            else if (file === 'locked') {
+                // Paused already, so locked() leaves it: it says why itself.
+                locked();
+                set(u, { error: 'Unlock this device to continue.' });
+            } else set(u, { error: 'This copy couldn’t be read just now. Try again.' });
+        } finally {
+            u.opening = false;
+            // Counted as the upload's from here on (`checking`), or gone.
+            hold?.release();
+        }
+        await checked;
+    }
+
+    /*
      * Continues a paused upload. One that lost its worker state (reload, lock) has
      * its keys reopened from the journal and its parts reconciled with the store
      * first; if the store no longer has the upload, it starts over.
@@ -3751,15 +3891,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 return;
             }
             if (u.stash) {
-                const file = await fromStash(u);
-                if (u.item.status !== 'paused') return;
-                if (typeof file !== 'string') await attachFile(id, file);
-                else if (file === 'lost') await lost(u);
-                else if (file === 'locked') {
-                    // Paused already, so locked() leaves it: it says why itself.
-                    locked();
-                    set(u, { error: 'Unlock this device to continue.' });
-                } else set(u, { error: 'This copy couldn’t be read just now. Try again.' });
+                await reopenStashed(u);
                 return;
             }
             if (onlyHere(u.item.origin)) {
@@ -3834,6 +3966,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             return u.entry ? await attachBegun(u, u.entry, file) : await attachQueued(u, file);
         } finally {
             if (u.checking === file) u.checking = null;
+            room.look();
         }
     }
     /* The file is proven: what the upload sends from now on. */
@@ -4034,11 +4167,11 @@ export function createTransferManager(options: TransferManagerOptions) {
         options.onEvent?.({ type: 'cancelled', item: u.item });
         await rpc('driveUploadCancel', { objectId: u.objectId }).catch(() => {});
         // Then, each on its own, none waiting on another: the worker forgets the upload (its key
-        // and any ciphertext an aborted PUT kept) and lets go of its bytes, on its own turn,
-        // behind whatever it is doing (another upload's PUT on a slow line, for minutes); the
-        // server lets go of the reservation (asked after the worker's cancel, which answers at
-        // once: a sign-out meanwhile sends nothing for that session); and the journal rows and
-        // the stash go.
+        // and any ciphertext an aborted PUT kept) and lets go of its bytes, on its own turn, behind
+        // what it was asked before (chunks to encrypt, a stash to open; never a PUT, which it doesn't
+        // wait for); the server lets go of the reservation (asked after the worker's cancel, which
+        // answers at once: a sign-out meanwhile sends nothing for that session); and the journal
+        // rows and the stash go.
         const forgotten = rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
         u.thumbnail = null;
         u.unverified = null;
@@ -4192,19 +4325,22 @@ export function createTransferManager(options: TransferManagerOptions) {
     }
 
     /*
-     * The row of an upload that may go on, null once it is over. Past the end written down here the
-     * server says: it may have given more time and its answer, or the row's change, been lost. No
-     * answer ends nothing: the upload is listed, and asked about again as it resumes (reconcile).
+     * The row of an upload that may go on, `over` once it can't, and `expired` where nothing came of
+     * it on the server, so that its bytes, if this device has them, are to be sent again. Past the end
+     * written down here the server says: it may have given more time and its answer, or the row's
+     * change, been lost. No answer ends nothing: the upload is listed, and asked about again as it
+     * resumes (reconcile).
      */
-    async function stillThere(entry: JournalEntry): Promise<JournalEntry | null> {
+    async function stillThere(entry: JournalEntry): Promise<JournalEntry | 'over' | 'expired'> {
         if (new Date(entry.expiresAt).getTime() > now()) return entry;
         try {
             const { upload } = await api.uploadState(entry.workspaceId, entry.uploadId);
             // Its bytes are all there, and the server is making the file of them.
             if (upload.status === 'completing') return entry;
             const { expiresAt } = upload;
-            if (!['open', 'conflicted'].includes(upload.status)) return null;
-            if (new Date(expiresAt).getTime() <= now()) return null;
+            if (upload.status === 'aborted') return 'expired';
+            if (!['open', 'conflicted'].includes(upload.status)) return 'over';
+            if (new Date(expiresAt).getTime() <= now()) return 'expired';
             await journal
                 ?.update(entry.id, (row) =>
                     row.uploadId === entry.uploadId ? { ...row, expiresAt } : row,
@@ -4212,7 +4348,9 @@ export function createTransferManager(options: TransferManagerOptions) {
                 .catch(() => {});
             return { ...entry, expiresAt };
         } catch (error) {
-            return abortSettled(error) ? null : entry;
+            // Cleared away once its time ran out, as attachBegun has it too (`standing`).
+            if (error instanceof DriveApiError && error.status === 404) return 'expired';
+            return abortSettled(error) ? 'over' : entry;
         }
     }
 
@@ -4245,17 +4383,21 @@ export function createTransferManager(options: TransferManagerOptions) {
             options.onEvent?.({ type: 'restored', item: u.item });
         };
         for (const kept of entries) {
-            queuedById.delete(kept.id);
             if (epoch !== at) return [];
-            const entry = kept.contentSuite === CONTENT_SUITE ? await stillThere(kept) : null;
+            const stands = kept.contentSuite === CONTENT_SUITE ? await stillThere(kept) : 'over';
             if (epoch !== at) return [];
-            if (uploads.has(kept.id) || forgottenSince(kept, began)) continue;
             const queued = waiting.find((row) => row.id === kept.id) ?? null;
+            // Its reservation ran out, and a copy's bytes are here: taken up below as one never begun.
+            const again = stands === 'expired' && queued?.stash && options.stash;
+            const entry = typeof stands === 'string' ? null : stands;
+            if (!again) queuedById.delete(kept.id);
+            if (uploads.has(kept.id) || forgottenSince(kept, began)) continue;
             // Over, or begun under the previous suite, which nothing here can
             // resume: the server's side is aborted and the file goes back to the person.
             if (!entry) {
                 await api.abortUpload(kept.workspaceId, kept.uploadId).catch(() => {});
                 await journal.remove(kept.id).catch(() => {});
+                if (again) continue;
                 if (queued) await journal.removeQueued(kept.id).catch(() => {});
                 if (kept.stash && options.stash)
                     await options.stash.remove(kept.stash).catch(() => {});
@@ -4544,6 +4686,7 @@ export function createTransferManager(options: TransferManagerOptions) {
 
     return {
         enqueue,
+        roomForCopy: room.roomForCopy,
         dropEpochs,
         forgetWorkspace,
         forgetAll,
