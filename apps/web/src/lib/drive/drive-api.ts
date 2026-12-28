@@ -241,11 +241,17 @@ const serverApi: DriveApi = {
         unwrapDrive(api().nodes({ id: nodeId }).versions.get({ query: { workspaceId } })),
     restoreVersion: (workspaceId, versionId) =>
         unwrapDrive(api().versions({ id: versionId }).restore.post({ workspaceId })),
-    history: (workspaceId, nodeId, after) =>
+    history: (workspaceId, nodeId, after, listsOnce) =>
         unwrapDrive(
             api()
                 .nodes({ id: nodeId })
-                .history.get({ query: after ? { workspaceId, after } : { workspaceId } }),
+                .history.get({
+                    query: {
+                        workspaceId,
+                        ...(after ? { after } : {}),
+                        ...(listsOnce ? { lists: 'once' as const } : {}),
+                    },
+                }),
         ),
     restoreVersions: (workspaceId, files) =>
         unwrapDrive(api().workspaces({ id: workspaceId }).versions.restore.post({ files })),

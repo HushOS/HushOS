@@ -365,7 +365,7 @@ export const historyResponse = t.Object({
             keyId: t.String(),
             keyEnvelope: t.Nullable(t.String()),
             keyEpoch: t.Integer(),
-            listed: t.String(),
+            listed: t.Nullable(t.String()),
             // The list's signature covers which of their keys it was made with.
             signer: t.Object({ id: t.String(), keyVersion: t.Integer() }),
             signature: t.String(),

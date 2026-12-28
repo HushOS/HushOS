@@ -608,18 +608,26 @@ class DriveApi(val session: Shared.Session) : RootApi {
         var whole = true
         var after: String? = null
         val asked = HashSet<String>()
+        // Each past key's list is served once, on the first page that needs it. By its signature, which says if it is that one.
+        val lists = HashMap<String, String>()
+        fun at(key: JSONObject) = key.getString("keyId") + "." + key.getString("signature")
+        fun page(once: String?): JSONObject {
+            val body = certain { answer(open("/nodes/$nodeId/history" + q("workspaceId" to workspaceId, "after" to after, "lists" to once), "GET")) }
+            // Every route answers with JSON: a page in its place (a Wi-Fi sign-in) is no answer.
+            return try { JSONObject(body) } catch (_: JSONException) { throw Unreachable() }
+        }
         while (true) {
-            val body = try {
-                certain { answer(open("/nodes/$nodeId/history" + q("workspaceId" to workspaceId, "after" to after), "GET")) }
+            val page = try {
+                // Signed again since the page that had it: this one whole, then.
+                page("once").takeUnless { it.getJSONArray("pastKeys").objects().any { key -> key.isNull("listed") && at(key) !in lists } } ?: page(null)
             } catch (refused: ApiError) {
                 // A server from before it, which tells everybody who may see the file of every version.
                 if (after == null && refused.status == 501) return FileVersions(shown(versions(nodeId, workspaceId)), whole = true)
                 throw refused
             }
-            // Every route answers with JSON: a page in its place (a Wi-Fi sign-in) is no answer.
-            val page = try { JSONObject(body) } catch (_: JSONException) { throw Unreachable() }
             val versions = page.getJSONArray("versions").objects()
             val pastKeys = page.getJSONArray("pastKeys").objects().associateBy { it.getString("keyId") }
+            for (key in pastKeys.values) if (key.isNull("listed")) lists[at(key)]?.let { key.put("listed", it) } else lists[at(key)] = key.getString("listed")
             for (version in versions) listed.add(VersionListView.from(version, if (version.isNull("keyId")) null else pastKeys[version.getString("keyId")]))
             whole = whole && page.getBoolean("whole")
             val next = if (page.isNull("nextCursor")) return FileVersions(shown(listed), whole) else page.getString("nextCursor")

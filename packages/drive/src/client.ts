@@ -7632,8 +7632,18 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     async function listVersions(node: Pick<DriveNode, 'id' | 'workspaceId'>) {
         const listed: (VersionListView & { pastKey?: PastKey })[] = [];
         let whole = true;
+        // Each list is served once, on the first page that needs it. By its signature, which says if it is that one.
+        const lists = new Map<string, string>();
+        const at = (key: { keyId: string; signature: string }) => `${key.keyId}.${key.signature}`;
         for (let after: string | undefined; ;) {
-            const page = await api.history(node.workspaceId, node.id, after);
+            const ask = (listsOnce: boolean) =>
+                api.history(node.workspaceId, node.id, after, listsOnce);
+            let page = await ask(true);
+            // Signed again since the page that had it: this one whole, then.
+            if (page.pastKeys.some((key) => key.listed === null && !lists.has(at(key))))
+                page = await ask(false);
+            for (const key of page.pastKeys)
+                if (key.listed !== null) lists.set(at(key), key.listed);
             whole &&= page.whole === true;
             for (const { keyId, keyEpoch: ofEpoch, ...version } of page.versions) {
                 const past = page.pastKeys.find((each) => each.keyId === keyId);
@@ -7641,7 +7651,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     listed.push(version);
                     continue;
                 }
-                const { signer, ...entry } = past;
+                // None at all is what no honest server sends: such a list is signed by nobody.
+                const { signer, ...entry } = { ...past, listed: lists.get(at(past)) ?? '' };
                 const by = { signerId: signer.id, signerKeyVersion: signer.keyVersion };
                 listed.push({ ...version, pastKey: { ...entry, ...by, ofEpoch } });
             }

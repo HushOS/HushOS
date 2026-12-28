@@ -27,6 +27,9 @@ class PastShelf {
     /* The last page names the first one as the next: the list goes round, for so many pages. */
     @Volatile var rounds = 0
     @Volatile var pages = 0
+    /* The lists served, one for each time; and what happens after a page, by its number. */
+    @Volatile var lists = 0
+    @Volatile var afterPage: (Int) -> Unit = {}
     /* The rings taken, in order. */
     val rings = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
 
@@ -114,18 +117,22 @@ class PastShelf {
     }
 
     /* A page of a file's versions, newest first, after the version `after`. `row`: one as the server lists it. */
-    fun page(node: FakeDrive.Node, after: String?, row: (FakeDrive.Version) -> JSONObject): JSONObject {
+    fun page(node: FakeDrive.Node, after: String?, listsOnce: Boolean = false, row: (FakeDrive.Version) -> JSONObject): JSONObject {
         val rest = if (after == null) node.versions.toList() else node.versions.drop(node.versions.indexOfFirst { it.id == after } + 1)
         val some = rest.take(page)
         val again = node.versions.first().id.takeIf { ++pages < rounds }
         val own = entries[node.id].orEmpty()
+        // As packages/db's listHistory: a list an earlier page had is left out, for whoever says it keeps them.
+        val had = if (listsOnce) node.versions.take(node.versions.size - rest.size).mapNotNull { names[it.id]?.first }.toSet() else emptySet()
         return JSONObject().put("versions", JSONArray(some.map { version ->
             val name = names[version.id]
             row(version).put("keyId", name?.first ?: JSONObject.NULL).put("keyEpoch", name?.second ?: JSONObject.NULL)
         })).put("pastKeys", JSONArray(some.mapNotNull { names[it.id]?.first }.distinct().mapNotNull(own::get).map { entry ->
-            JSONObject().put("keyId", entry.keyId).put("keyEnvelope", entry.envelope ?: JSONObject.NULL).put("keyEpoch", entry.keyEpoch).put("listed", base64urlEncode(entry.listed))
+            if (entry.keyId !in had) lists++
+            JSONObject().put("keyId", entry.keyId).put("keyEnvelope", entry.envelope ?: JSONObject.NULL).put("keyEpoch", entry.keyEpoch)
+                .put("listed", if (entry.keyId in had) JSONObject.NULL else base64urlEncode(entry.listed))
                 .put("signer", JSONObject().put("id", entry.signer).put("name", "Somebody").put("keyVersion", 1)).put("signature", entry.signature)
-        })).put("nextCursor", if (some.size < rest.size) some.last().id else again ?: JSONObject.NULL).put("whole", whole)
+        })).put("nextCursor", if (some.size < rest.size) some.last().id else again ?: JSONObject.NULL).put("whole", whole).also { afterPage(pages) }
     }
 
     /* The list that closes a key: a line of 32 bytes for each signed version, in the order of the bytes (packages/db/src/signatures.ts, listedVersion). */

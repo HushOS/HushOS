@@ -35,7 +35,7 @@ extension OnFakeDrive {
                 if method == "GET", rest.count == 3, rest[0] == "nodes", rest[2] == "history" {
                     return server.lock.withLock {
                         guard let node = server.tree[rest[1]] else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
-                        let page = try? past.page(node, after: query.first { $0.name == "after" }?.value) { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }
+                        let page = try? past.page(node, after: query.first { $0.name == "after" }?.value, listsOnce: query.contains { $0.name == "lists" && $0.value == "once" }) { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }
                         return page.map { (200, $0) } ?? (500, ["message": "Unreadable"])
                     }
                 }
