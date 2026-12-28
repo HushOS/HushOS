@@ -1,0 +1,57 @@
+.github/workflows/ci.yml
+  s_4677cab5ae2f49::t_f66c60dc1825ab 398-405
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_a8e48d09da5282 586
+docs/drive-design.md
+  s_4677cab5ae2f49::t_2b0f76bb577b6a 139-148,2015-2026,2136-2148
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_e535bbb2d37698 552-560,575
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_42d4035febd797 108-126,134
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_d5da0487e29564 5847-5848,5852,5859-5861,5888-5890,5892-5906,5908-5912,5914-5920,5929,5932-5948,5951-5955,5958-5963,5966-5970
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_5a916a82bf3d45 20
+packages/db/src/replica-lock.ts
+  s_4677cab5ae2f49::t_25cd59f765110b 1-48
+packages/drive/src/copy-object.ts
+  s_4677cab5ae2f49::t_430a37ede9cd33 1-342
+packages/drive/src/jobs.ts
+  s_4677cab5ae2f49::t_56a940defbe55b 7,9,82-83,90,96-97,99,101-103,115-248,250,518
+packages/drive/src/replicate.store.test.ts
+  s_b2163462225136::t_0352b6362382d8 1-498
+packages/drive/src/storage.ts
+  s_4677cab5ae2f49::t_799cfe83085320 9,86,196-222,270-272
+packages/drive/test/garage.ts
+  s_4677cab5ae2f49::t_f43059f00edd6e 1-66
+packages/jobs/src/client.ts
+  s_4677cab5ae2f49::t_f69355a1401dba 21,55,88,231-253
+packages/jobs/src/jobs/drive.ts
+  s_4677cab5ae2f49::t_cea2944d04d586 11,49-62,81-82,86-88
+packages/jobs/src/worker.ts
+  s_4677cab5ae2f49::t_cb3b4707a8bc00 27,209,221-223,246,250,257,295
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b127f87cd4fc2b162cda529930dd4a7cde0e63d9",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_b2163462225136": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bb00-6762-7182-a642-bc7dcee1a89e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
