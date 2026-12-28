@@ -1,0 +1,27 @@
+packages/crypto/src/drive/files-v4-cases.test.ts
+  s_4677cab5ae2f49::t_3dc000db24a8ee 4,109-115,133-135
+packages/crypto/src/drive/link-writer.test.ts
+  s_4677cab5ae2f49::t_ac1f60846e6848 10,282-382
+packages/crypto/src/drive/link-writer.ts
+  s_4677cab5ae2f49::t_241078b1dc0572 25-30,126-128,130-134,145-162,197-198,215-217,252,261,263,278,280,368-376,443,445,497,499
+packages/crypto/src/drive/signed-records.ts
+  s_4677cab5ae2f49::t_e421788ba9d8cb 82-106,147-148,182-193,235-236,238,241-243,250-252,267-268,281,296,340-341,343-354,356-358,370
+packages/crypto/src/primitives/reused-buffer-testkit.ts
+  s_4677cab5ae2f49::t_fcdd638c7bf632 30-57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4eef60b8e716b7250ef2371d03d8a0e5cc4cc42a",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
