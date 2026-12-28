@@ -1,0 +1,105 @@
+apps/web/src/components/drive/photo-details.test.tsx
+  s_4677cab5ae2f49::t_47e48227cc80bd 9,97
+apps/web/src/lib/account/device-session.test.ts
+  s_4677cab5ae2f49::t_ce7804864850f2 8,84
+apps/web/src/lib/drive/drive-api.answers.test.ts
+  s_4677cab5ae2f49::t_be25f4435e55a1 37-68,79,84-87,89-90,94-95,101,107,110,112-114,118-119,121-123
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_472106119682a7 62-69,71-80,95-96,101-102
+apps/web/src/lib/drive/transfers/downloads.test.ts
+  s_4677cab5ae2f49::t_e5308d2f7ea323 13,21,159,161
+apps/web/src/lib/drive/transfers/downloads.ts
+  s_43540cfa857840::t_bf56d1705b43a4 16,53,138
+apps/web/src/lib/drive/transfers/transfers.ts
+  s_4677cab5ae2f49::t_28cc7f60bfafd3 43,269,425
+apps/web/src/lib/platform/api-client.ts
+  s_4677cab5ae2f49::t_b4ac80da7a1a37 48-51,82-83,95-96
+apps/web/src/lib/platform/reach.test.ts
+  s_4677cab5ae2f49::t_dc0a387cfe6e8c 1-49
+apps/web/src/lib/platform/reach.ts
+  s_4677cab5ae2f49::t_b7f667f63ea79c 1-29
+apps/web/src/lib/platform/use-offline.ts
+  s_4677cab5ae2f49::t_17f4e140814d2d 2,5-7,10,14,22
+apps/web/src/lib/tools/ranges.test.ts
+  s_4677cab5ae2f49::t_85075f423160b5 8,101
+packages/db/src/drive.moves.test.ts
+  s_4677cab5ae2f49::t_a53e08069fdbe7 143,152-163,166-197,293-300,450-511
+packages/db/src/drive.ts
+  s_01f69efdba56ca::t_cece6cd8d83074 2,53,2695-2803,2829-2830,2895-2896,2975-2988,3046
+packages/db/src/drive.uploads.test.ts
+  s_4677cab5ae2f49::t_9ef4d89cb6e390 5,153-453
+packages/db/src/object-ids.ts
+  s_4677cab5ae2f49::t_88f6f49d002a90 1-31
+packages/db/src/sent-files.test.ts
+  s_4677cab5ae2f49::t_2351c8bb6d889f 227-234
+packages/db/src/sent-files.ts
+  s_4677cab5ae2f49::t_adf28483fe61cd 8,178-182
+packages/drive/package.json
+  s_4677cab5ae2f49::t_6ce47ecedea63f 22
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_25c70d0eb4c894 760-761,768-787
+packages/drive/src/client.rotation.test.ts
+  s_4677cab5ae2f49::t_c26331e4c7a584 26,466
+packages/drive/src/downloads.test.ts
+  s_4677cab5ae2f49::t_26a58630bb99bc 2,6,112-113,209,263-278,284-285,299,314-316,386-423,425-429,432-437,440-614,620-623,633,637-683
+packages/drive/src/downloads.ts
+  s_4677cab5ae2f49::t_8e08bd677bb148 3,13,132-133,219,311,329-372,413,419,432,442-444,475,480-481,484,487,515-524,546,574-583,593,880,894-898,902,1025-1037,1040,1057-1059,1061,1098-1099,1112,1142
+packages/drive/src/reach.test.ts
+  s_4677cab5ae2f49::t_cf22a40064b799 1-131
+packages/drive/src/reach.ts
+  s_4677cab5ae2f49::t_dcfea7fbd446df 1-117
+packages/drive/src/row-now.test.ts
+  s_4677cab5ae2f49::t_9acb8934442007 34,333
+packages/drive/src/server.ts
+  s_43e3433657c27a::t_969311e3a110a9 2184-2185,2189
+packages/drive/src/server.upload-access.test.ts
+  s_4677cab5ae2f49::t_848e98b0e8c961 32-34,41-45,51-52,66-67,142-167,238-247
+packages/drive/src/transfers.harness.ts
+  s_4677cab5ae2f49::t_62fa003aad6625 8,64-68,136-137,425,430,561,661-668,675,722-724,727-732
+packages/drive/src/transfers.outage.test.ts
+  s_4677cab5ae2f49::t_dee34eb020a213 1-838
+packages/drive/src/transfers.test.ts
+  s_4677cab5ae2f49::t_dfcbf5470baae7 2444-2470
+packages/drive/src/transfers.ts
+  s_4677cab5ae2f49::t_38e586c1cb84c8 28,30,62-64,465-466,547-548,552-561,781-792,882,896,1047-1052,1110-1118,1149-1232,1235-1340,1353,1811,1965-1967,2165-2166,2168-2170,2251,2335,2351-2358,2365,2367-2369,2516,2528-2529,2535-2547,2550,2643-2650,2654-2655,2704-2717,2739-2757,2907-2909,2929,3020,3069-3078,3091,3150-3168,3180-3199,3204-3206,3211-3212,3223-3224,3238-3239,3262-3264,3267-3268,3330,3334-3338,3478,3496-3500,3504,3535-3536,3580-3585,3589-3590,3603-3605,3626,3636-3656,3663-3664,3670,3725,3738,3741,3745,3801,3885,3888,3898-3900,3941-3942,3944-3947,3968,4322-4323,4444,4498
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "eba9bb494655508dc861b9fcecad87c6d2fedf20",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_43540cfa857840": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bc01-03e5-7753-8053-f5351c32ef40",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_43e3433657c27a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bbee-1959-7893-8d94-e27aa09268a3",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
