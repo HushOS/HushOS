@@ -136,6 +136,35 @@ struct LargeFile {
     }
 }
 
+extension LargeFile {
+    /* So many pictures in their own drive, each with as large a small picture as there is, all of one stored object. */
+    static func pictures(_ count: Int, of f: FamilyFixture, at url: URL) throws -> [NodeView] {
+        let (workspace, writer) = (f.personal, f.member)
+        let key = try randomBytes(length: 32), contentKey = try randomBytes(length: 32), nonce = try randomBytes(length: 16)
+        let objectId = try newId(kind: .object, scopeId: workspace).id
+        let suite = HushOSCore.contentSuite()
+        let content = Content(workspaceId: workspace, objectId: objectId, suite: suite, key: contentKey, nonce: nonce, plaintextSize: 4096, thumbnailBytes: UInt32(Thumbnails.maxBytes))
+        let layout = try contentLayout(suite: suite, plaintextSize: 4096, thumbnailBytes: UInt32(Thumbnails.maxBytes))
+        try seal(content, to: url)
+        return try (0 ..< count).map { number in
+            let id = try newId(kind: .node, scopeId: workspace).id
+            let bare = try FamilyFixture.node(id: id, in: workspace, parent: f.personalRoot.id, parentKey: f.personalRootKey, key: key, kind: .file, name: "\(number).jpg", writer: writer)
+            let versionId = try newId(kind: .version, scopeId: workspace).id
+            let sealed = try versionSeal(ctx: VersionContext(workspaceId: workspace, nodeId: id, versionId: versionId, objectId: objectId),
+                                         nodeKey: key, contentKey: contentKey, plaintextSize: 4096, thumbnailBytes: UInt32(Thumbnails.maxBytes))
+            let signature = try versionSign(signingSeed: writer.keys.signingSeed,
+                                            statement: VersionStatement(workspaceId: workspace, nodeId: id, versionId: versionId, objectId: objectId, contentSuite: suite),
+                                            contentKeyEnvelope: sealed.envelope)
+            var version = VersionView(id: versionId, objectId: objectId, contentKeyEnvelope: base64urlEncode(bytes: sealed.envelope), status: "ready", contentSuite: suite,
+                                      chunkCount: Int(layout.chunkCount), contentNonce: base64urlEncode(bytes: nonce), plaintextSize: nil,
+                                      ciphertextSize: String(layout.ciphertextSize), readyAt: "2026-10-18T10:00:00.000Z")
+            version.signer = Signer(id: writer.userId)
+            version.signature = base64urlEncode(bytes: signature)
+            return bare.with(version: version)
+        }
+    }
+}
+
 /* The object store over this Mac's own network, in small pieces with a breath between them, so a chunk takes a while to come. */
 final class LoopbackStore: @unchecked Sendable {
     private let listener: NWListener

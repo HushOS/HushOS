@@ -8,22 +8,49 @@ public enum Thumbnails {
     public static let maxBytes = 65_536
     /* The long edge, as the web's: large enough for a grid tile on a dense screen. */
     public static let side = 512
-    /* What a video is waited for, as on the web: then it goes up without a picture. */
-    private static let videoWait = Duration.seconds(30)
+    /* What a picture or a video is waited for, as on the web: then the file goes up without one. */
+    static let wait = Duration.seconds(30)
 
-    /* `name`: the file's own, since a copy on its way has none. It tells a picture or a video whose type says nothing, as in the lists. */
-    public static func make(for fileURL: URL, name: String, mime: String?) async -> Data? {
+    /*
+     * `name`: the file's own, since a copy on its way has none. It tells a picture or a video whose type says nothing, as in the
+     * lists. `room`: how much memory it may take, in a process iOS ends for taking too much; a file that needs more gets none.
+     */
+    public static func make(for fileURL: URL, name: String, mime: String?, room: Int? = nil) async -> Data? {
+        await inTime(wait) { await drawn(fileURL, name: name, mime: mime, room: room) } late: {}
+    }
+
+    /* A picture or a video, by its type or its name: nothing else has a small picture. */
+    static func has(name: String, mime: String?) -> Bool {
+        let kind = ItemKind.file(name: name, mime: mime)
+        return kind == .video || kind == .image || (mime == nil && UTType(filenameExtension: (name as NSString).pathExtension)?.conforms(to: .image) == true)
+    }
+
+    /* The same, for as long as it takes: a picture's decoder can't be told to stop. */
+    static func drawn(_ fileURL: URL, name: String, mime: String?, room: Int?) async -> Data? {
         let named = UTType(filenameExtension: (name as NSString).pathExtension)
         let kind = ItemKind.file(name: name, mime: mime)
         if kind == .video {
             let type = mime.flatMap { $0.lowercased().hasPrefix("video/") ? $0 : nil } ?? named?.preferredMIMEType
-            guard let frame = await frame(of: fileURL, mime: type) else { return nil }
+            guard let frame = await frame(of: fileURL, mime: type, room: room) else { return nil }
             return encoded { edge in scaled(frame, to: edge) }
         }
-        guard kind == .image || (mime == nil && named?.conforms(to: .image) == true), let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
+        guard has(name: name, mime: mime) else { return nil }
+        // On a thread of its own: one that never ends takes none of those everything else here runs on.
+        return await withCheckedContinuation { made in
+            Thread.detachNewThread { made.resume(returning: picture(of: fileURL, room: room)) }
+        }
+    }
+
+    private static func picture(of fileURL: URL, room: Int?) -> Data? {
+        guard var source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
+        var whole = true
+        if let room {
+            guard let plan = PreviewPlan(source, at: fileURL, room: room) else { return nil }
+            (source, whole) = (plan.source, plan.whole)
+        }
         return encoded { edge in
             let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailFromImageAlways: whole,
                 kCGImageSourceThumbnailMaxPixelSize: edge,
                 kCGImageSourceCreateThumbnailWithTransform: true,
             ]
@@ -53,7 +80,7 @@ public enum Thumbnails {
      * HDR one would come out grey). Nil for one this device can't decode, or not in time: then nothing more is asked of the
      * system, and what it is still doing is not waited for.
      */
-    private static func frame(of url: URL, mime: String?) async -> CGImage? {
+    private static func frame(of url: URL, mime: String?, room: Int?) async -> CGImage? {
         // The queue's copies have no ending to tell the kind of file by.
         let asset = AVURLAsset(url: url, options: mime.map { [AVURLAssetOverrideMIMETypeKey: $0] })
         // Told to stop from another thread, which it allows.
@@ -64,7 +91,12 @@ public enum Thumbnails {
         // Within half a second: near enough, and far fewer frames to decode than the exact one.
         generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 2)
         generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 2)
-        return await inTime(videoWait) {
+        return await inTime(wait) {
+            if let room {
+                guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+                      let (size, kinds) = try? await track.load(.naturalSize, .formatDescriptions), let kind = kinds.first,
+                      PreviewPlan.video(width: size.width, height: size.height, codec: kind.mediaSubType.rawValue) <= room else { return nil }
+            }
             guard let seconds = try? await asset.load(.duration).seconds, !Task.isCancelled else { return nil }
             let at = seconds.isFinite ? min(1, max(0, seconds / 2)) : 0
             if let near = try? await generator.image(at: CMTime(seconds: at, preferredTimescale: 600)).image { return near }
