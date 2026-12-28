@@ -1,0 +1,63 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/drive/DriveApi.kt
+  s_4677cab5ae2f49::t_e50fc18836bf23 611-618,620-622,630
+apps/android/app/src/test/kotlin/com/hushos/app/data/FakeDrive.kt
+  s_4677cab5ae2f49::t_fdd49a21af6805 1323
+apps/android/app/src/test/kotlin/com/hushos/app/data/PastShelf.kt
+  s_4677cab5ae2f49::t_e19c7e93685b32 30-32,120,125-126,131-133,135
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/PastKeysTest.kt
+  s_4677cab5ae2f49::t_f165512e4ea32f 738-769
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Versions.swift
+  s_4677cab5ae2f49::t_c031f40160a179 18-19,28,138-150,153,177,181,183-189
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyPastKeysTests.swift
+  s_4677cab5ae2f49::t_d79cffd219ab96 38
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/PastKeysTests.swift
+  s_4677cab5ae2f49::t_684609d1dc66c0 593-621
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/PastShelf.swift
+  s_4677cab5ae2f49::t_8092da746da219 39-41,156,165-167,174-176
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/RotationTests.swift
+  s_4677cab5ae2f49::t_292f0b48a6f280 1183-1184
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_6a81b4834d3d03 368
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_8c823f597f5e66 877
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_5c91dc4ec18a8a 774-779,789
+apps/web/src/lib/api/past-keys.db.test.ts
+  s_4677cab5ae2f49::t_195b9650073d39 85,99,444-469
+apps/web/src/lib/drive/drive-api.ts
+  s_4677cab5ae2f49::t_4d22a5bf2c3393 244,248-254
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_c9e8f7739eeaba 4923-4927,4929,4944,4965,4972-4986,5004-5005
+packages/db/src/history.test.ts
+  s_4677cab5ae2f49::t_0557109e8483ee 360-396
+packages/db/src/history.ts
+  s_4677cab5ae2f49::t_2460eadbd26b7f 552-561,568-572
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_1afb6cbf998cdc 935-939,1561-1567
+packages/drive/src/client.past-keys.test.ts
+  s_4677cab5ae2f49::t_7f760be06a4784 667-668,717-718,750-792
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_9e6a7f472db79c 7635-7637,7639-7646,7654-7655
+packages/drive/src/row-now.test.ts
+  s_4677cab5ae2f49::t_fcd6178f4d34f7 302-303
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_70b45151b23399 1394,1403,1420
+packages/drive/test/family.ts
+  s_4677cab5ae2f49::t_dce662bd1db0aa 400-401
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a53071647d037a278ab69e63fb94d25ffe3e73ac",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
