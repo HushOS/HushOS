@@ -560,7 +560,7 @@ export function harness(
         },
         uploadState: async (_ws: string, id: string) => {
             const upload = server.uploads.get(id);
-            if (!upload) throw new Error('not found');
+            if (!upload) throw new DriveApiError('This upload no longer exists.', 'not-found', 404);
             return {
                 upload: { id, status: upload.status, expiresAt: upload.expiresAt } as never,
                 parts: [...upload.parts].map(([partNumber, etag]) => ({

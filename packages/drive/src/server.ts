@@ -2039,10 +2039,16 @@ const MAX_PADDED_BYTES = () =>
             Number(storageEnv.DRIVE_MAX_FILE_BYTES) + THUMBNAIL_MAX_BYTES + CHUNK_TAG_BYTES,
         ),
     ));
+/* The limit as it is said, in the units the apps use: rounded down, so a file of that size fits. */
+export function sizeLimit(bytes: bigint) {
+    const [unit, name] = bytes >= 1024n ** 3n ? [1024n ** 3n, 'GB'] : [1024n ** 2n, 'MB'];
+    const tenths = (bytes * 10n) / unit;
+    return `${tenths / 10n}${tenths % 10n ? `.${tenths % 10n}` : ''} ${name}`;
+}
 const tooLarge = () =>
     new DriveError(
         'too-large',
-        `Files can be at most ${storageEnv.DRIVE_MAX_FILE_BYTES / 1024n ** 3n} GiB on this server.`,
+        `Files can be at most ${sizeLimit(storageEnv.DRIVE_MAX_FILE_BYTES)} on this server.`,
         413,
     );
 export function parseCiphertextSize(value: string, chunkCount: number) {

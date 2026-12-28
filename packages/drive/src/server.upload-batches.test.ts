@@ -437,6 +437,46 @@ describe('beginning', () => {
             expect(await left(moved.upload.id)).toBe(4);
         });
 
+        test('time is counted from when the lock is had: one that ended in the wait stays ended', async () => {
+            const [ended, open] = [await sent(), await sent()];
+            const held = lockObserver();
+            /* More is asked for, and waits for the lock held here. */
+            const asks = async (id: string) => {
+                await held.query('begin');
+                await held.query('select 1 from workspaces where id = $1 for update', [
+                    owner.workspaceId,
+                ]);
+                const answer = more(id).then(
+                    () => null,
+                    (error: unknown) => error,
+                );
+                await vi.waitFor(async () => {
+                    expect(await held.waitingOn('workspaces')).toBe(true);
+                });
+                return { answer };
+            };
+            try {
+                const first = await asks(ended);
+                await held.query(
+                    'update drive_uploads set expires_at = clock_timestamp() where id = $1',
+                    [ended],
+                );
+                await held.query('commit');
+                expect(await first.answer).toMatchObject({ code: 'expired' });
+                const second = await asks(open);
+                const [had] = (await held.query('select clock_timestamp() as at')) as {
+                    at: Date;
+                }[];
+                await held.query('commit');
+                expect(await second.answer).toBeNull();
+                expect((await row(open)).expiresAt.getTime()).toBeGreaterThanOrEqual(
+                    had!.at.getTime() + 60 * 3600_000,
+                );
+            } finally {
+                await held.end();
+            }
+        });
+
         test('one that ended meanwhile stays ended', async () => {
             const longer = (id: string) =>
                 driveRepository.extendUpload(owner.workspaceId, id, owner.userId, {

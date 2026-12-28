@@ -3033,7 +3033,8 @@ export async function extendUpload(
     { hours, most }: { hours: number; most: number },
 ) {
     return db.transaction(async (tx) => {
-        // Under the workspace's lock, which ending a share or a membership takes too.
+        // Under the workspace's lock, which ending a share or a membership takes too. The time is the
+        // clock's below: now() is when this began, before it waited for the lock.
         await lockWorkspace(tx, workspaceId);
         const its = and(eq(driveUploads.id, uploadId), eq(driveUploads.workspaceId, workspaceId));
         const [at] = await tx.select({ nodeId: driveUploads.nodeId }).from(driveUploads).where(its);
@@ -3042,7 +3043,7 @@ export async function extendUpload(
             await tx
                 .update(driveUploads)
                 .set({
-                    expiresAt: sql`least(now() + make_interval(hours => ${hours}), ${driveUploads.createdAt} + make_interval(hours => ${most}))`,
+                    expiresAt: sql`least(clock_timestamp() + make_interval(hours => ${hours}), ${driveUploads.createdAt} + make_interval(hours => ${most}))`,
                 })
                 .where(
                     and(
@@ -3056,7 +3057,7 @@ export async function extendUpload(
                         ),
                         eq(driveUploads.status, 'open'),
                         isNull(driveUploads.moveNodeId),
-                        gt(driveUploads.expiresAt, sql`now()`),
+                        gt(driveUploads.expiresAt, sql`clock_timestamp()`),
                     ),
                 );
         const [stands] = await tx

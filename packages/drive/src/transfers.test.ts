@@ -962,16 +962,75 @@ describe('journal and restore', () => {
         );
     });
 
-    test('an expired journal entry is discarded and the server told', async () => {
-        const { id, second, entry } = await interrupted();
-        second.journal.entries.set(id, {
-            ...entry,
-            expiresAt: new Date(Date.now() - 1).toISOString(),
+    describe('past the end written down here, the server says how an upload stands', () => {
+        const PAST = new Date(Date.now() - 1).toISOString();
+        const LATER = new Date(Date.now() + 24 * 3600_000).toISOString();
+        async function past() {
+            const it = await interrupted();
+            it.second.journal.entries.set(it.id, { ...it.entry, expiresAt: PAST });
+            return { ...it, upload: it.second.server.uploads.get('up-1')! };
+        }
+
+        test.each([
+            ['open', PAST],
+            ['aborted', LATER],
+            ['completed', LATER],
+        ])(
+            'over (%s, its end %s): the row goes and the server is told',
+            async (status, expiresAt) => {
+                const { second, upload } = await past();
+                Object.assign(upload, { status, expiresAt });
+                expect(await second.manager.restore('ws')).toEqual([]);
+                expect(second.server.aborted).toEqual(['up-1']);
+                expect(second.journal.entries.size).toBe(0);
+            },
+        );
+
+        test('being finished: it stays', async () => {
+            const { id, second, upload } = await past();
+            upload.status = 'completing';
+            expect(await second.manager.restore('ws')).toEqual([id]);
+            expect(second.server.aborted).toEqual([]);
         });
-        const restored = await second.manager.restore('ws');
-        expect(restored).toEqual([]);
-        expect(second.server.aborted).toEqual(['up-1']);
-        expect(second.journal.entries.size).toBe(0);
+
+        test('gone from the server: the row goes', async () => {
+            const { second } = await past();
+            second.server.uploads.delete('up-1');
+            expect(await second.manager.restore('ws')).toEqual([]);
+            expect(second.journal.entries.size).toBe(0);
+        });
+
+        test('given more time, its answer lost: it goes on from the parts that landed', async () => {
+            const { id, landed, second, upload } = await past();
+            upload.expiresAt = LATER;
+            expect(await second.manager.restore('ws')).toEqual([id]);
+            expect(second.journal.entries.get(id)!.expiresAt).toBe(LATER);
+            await second.manager.attachFile(id, fakeFile(6 * CHUNK, 'movie.mp4'));
+            await settle(2_000);
+            expect(second.item(id).status).toBe('done');
+            expect(second.server.aborted).toEqual([]);
+            expect(second.calls.filter((c) => c === 'driveUploadSend')).toHaveLength(6 - landed);
+        });
+
+        test('no answer: nothing is let go of, and it goes on once there is one', async () => {
+            const { id, landed, second, upload } = await past();
+            upload.expiresAt = LATER;
+            const { uploads } = second.server;
+            // The line is down: any look at an upload fails, and says nothing of it.
+            const down = vi.spyOn(uploads, 'get').mockImplementation(() => {
+                throw new TypeError('Failed to fetch');
+            });
+            expect(await second.manager.restore('ws')).toEqual([id]);
+            await second.manager.attachFile(id, fakeFile(6 * CHUNK, 'movie.mp4'));
+            await settle(500);
+            expect(second.server.aborted).toEqual([]);
+            expect(second.journal.entries.has(id)).toBe(true);
+            down.mockRestore();
+            await second.manager.attachFile(id, fakeFile(6 * CHUNK, 'movie.mp4'));
+            await settle(2_000);
+            expect(second.item(id).status).toBe('done');
+            expect(second.calls.filter((c) => c === 'driveUploadSend')).toHaveLength(6 - landed);
+        });
     });
 
     test('a lock pauses everything and resume reopens from the journal', async () => {

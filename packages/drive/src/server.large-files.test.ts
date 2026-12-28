@@ -88,9 +88,21 @@ test('every file up to the limit fits the parts a store takes, and the next is t
     for (const bytes of [limit + 1, 79 * GiB, 1024 * GiB]) {
         const of = declared(bytes, THUMBNAIL_MAX_BYTES);
         expect(() => server.parseCiphertextSize(of.ciphertextSize, of.chunkCount)).toThrow(
-            'Files can be at most 77 GiB on this server.',
+            'Files can be at most 77.9 GB on this server.',
         );
     }
+});
+
+test('the limit is said in full, and never as more than it is', () => {
+    const said = [32 * GiB, 1.5 * GiB, 78 * GiB - 1, GiB, GiB - 1, 500 * 1024 ** 2];
+    expect(said.map((bytes) => server.sizeLimit(BigInt(bytes)))).toEqual([
+        '32 GB',
+        '1.5 GB',
+        '77.9 GB',
+        '1 GB',
+        '1023.9 MB',
+        '500 MB',
+    ]);
 });
 
 test('a large file needs room for every stored byte, to the byte', async () => {
