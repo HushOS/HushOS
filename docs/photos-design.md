@@ -59,6 +59,8 @@ The extension needs full library access, and its fixed address can't follow a se
 - **Swiping HushOS away in the app switcher cancels its transfers, and the system won't start it again until the person opens it.** Backup screens say so when it has happened: "Backup stopped because HushOS was closed. Open it now and then to keep going."
 - **A quiet backup must not look like a working one.** Backup shows "Last backed up" and how many are waiting. If seven days pass with no finished run, the phone itself shows "Photos haven't been backed up for a week. Open HushOS." It is set on the phone after each run and moved forward by the next, so it needs neither the background nor our server.
 - Never write "instantly", "in real time" or "always" about the iPhone, on any page. Proton tells its own users the same: background time of roughly 30 seconds to 4 minutes, and to open the app for the fastest backup.
+- **What starts a pass on the iPhone** (`BackupPasses`, while HushOS is unlocked): it opens or comes back to the screen; the photo library changes, ten seconds after the first change; the network, Wi-Fi or enough battery is back; the charger, where something waits for it (the monthly reading of a picked folder, the rest of the month's question, a file that broke off too often); another choice or folder; and iOS, once it has sent what it had. Then the next photos are encrypted and handed over before iOS is told that HushOS is through, within the half minute it gives. What a pass leaves is tried again after 5 seconds, 30 seconds, 2 minutes, and then every 10 minutes while HushOS runs.
+- Not built yet: the continued task and the processing task above. An iPhone whose HushOS was closed for good, or that iOS has nothing left to send for, goes on when it is opened.
 
 **Android.** WorkManager wakes HushOS when the photo library changes and runs under the conditions chosen (Wi-Fi, battery not low, room on the phone).
 
@@ -354,6 +356,8 @@ Asking the person "do you use a Shared Library?" would rest other people's photo
 - **What can’t be read is no answer:** a choice, a session, a list or an upload the phone can’t read just now is asked for again later. Nothing is cancelled, let go of or called backed up for it.
 - **Once a month a large video is read again like every other photo of a picked folder,** also one that is partly there, whose first reading then no longer counts. They come after the photos, one at a time, only while the phone charges, and the reading goes on from the last one that was read to its end. The month begins before the first of them is sent, since a first round can take many runs.
 - **What doesn't go this way:** the two halves of a Live Photo, and on the iPhone a video Photos gives the app no file for. Each needs room for a copy.
+
+**Videos turned off** holds for what isn't encrypted yet, and a video of over 64 MB that is partly there is let go of. A smaller one that is already with the system still arrives: it was chosen as it was handed over, and taking it back would send it a second time once Videos is on again.
 
 A new phone that already holds the old one's photos (Quick Start, iCloud) finds their fingerprints and sends only what is missing, into the folder the person's other phones use unless they pick another.
 

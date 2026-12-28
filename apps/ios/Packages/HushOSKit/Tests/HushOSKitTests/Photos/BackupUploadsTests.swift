@@ -154,7 +154,10 @@ extension OnFakeDrive {
         #expect(try await here.vault.beginBackup(in: here.place, audience: [], []).isEmpty)
     }
 
-    /* The system stops the app as photos are begun. Fails if those begun before it hold room that nobody knows of. */
+    /*
+     * The system stops the app as photos are begun. Fails if those begun before it hold room that nobody knows of: only the caller
+     * can write them down, and nobody else is asked anything any more.
+     */
     @Test func oneStoppedHalfwayLeavesNoRoomHeld() async throws {
         let here = try await Here()
         var failed: String?
@@ -163,10 +166,27 @@ extension OnFakeDrive {
             withUnsafeCurrentTask { $0?.cancel() }
             throw CancellationError()
         })
-        let beginning = Task { try await here.begin([here.photo("one"), here.photo("two")]) }
-        await #expect(throws: CancellationError.self) { try await beginning.value }
-        #expect(here.server.begins.count == 1)
-        #expect(here.routes.held.isEmpty)
+        func begins() -> Task<[BackupBegun], any Error> { Task { try await here.vault.beginBackup(in: here.place, audience: [], [here.photo("one"), here.photo("two")]) } }
+        let begun = try await begins().value
+        #expect(begun.map(Self.why) == [.later, nil] && here.server.begins.count == 1)
+        guard case .ready(let one) = begun[1] else { return }
+        #expect(Array(here.routes.held.keys) == [one.upload.id])
+        here.routes.refuses = { _ in "unavailable" }
+        await #expect(throws: CancellationError.self) { _ = try await begins().value }
+    }
+
+    /* It is locked while the photos of a batch are read for their hashes, or sealed one after another. Fails if the rest is, or if the server hears of any. */
+    @Test func aBatchGoesNoFurtherBehindTheLock() async throws {
+        let here = try await Here(), photos = try (1 ... 4).map { try here.photo("photo \($0)") }
+        for at in 1 ... 8 {
+            nonisolated(unsafe) var asks = 0
+            let turn = BackupTurn {
+                asks += 1
+                if asks >= at { throw SessionOver(locked: true) }
+            }
+            await #expect(throws: SessionOver.self, "\(at)") { try await BackupTurn.$current.withValue(turn) { _ = try await here.vault.beginBackup(in: here.place, audience: [], photos) } }
+            #expect(asks == at && here.server.begins.isEmpty)
+        }
     }
 
     /* The store fails for one photo of a batch. Fails if it is begun a second time under other ids, for the first may hold room by then. */
@@ -357,19 +377,24 @@ extension OnFakeDrive {
         #expect(here.routes.held.isEmpty)
     }
 
-    /* The system stops the app while a photo is sealed. Fails if the request that lets go of it is stopped with the rest. */
-    @Test func oneStoppedWhileItIsSealedHoldsNoRoom() async throws {
+    /* The system stops the app while a photo is sealed. Fails if the server is asked anything more, or if the caller is told that it is let go of. */
+    @Test func oneStoppedWhileItIsSealedStaysOnTheList() async throws {
         let here = try await Here()
         guard case .ready(let begun) = try await here.begin([here.photo("one")])[0] else { Issue.record("not begun"); return }
         let parts = here.folder.appendingPathComponent("parts")
         let sealing = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            do { return try await here.vault.sealBackup(begun, into: parts) } catch {
-                #expect(await here.vault.dropBackup(begun.upload))
-                throw error
+            return try await BackupTurn.$current.withValue(BackupTurn()) {
+                do { return try await here.vault.sealBackup(begun, into: parts) } catch {
+                    #expect(await !here.vault.dropBackup(begun.upload))
+                    throw error
+                }
             }
         }
         await #expect(throws: CancellationError.self) { try await sealing.value }
+        #expect(here.routes.held.count == 1)
+        #expect(await here.vault.dropBackup(begun.upload))
+        #expect(here.routes.held.isEmpty)
         #expect(here.routes.held.isEmpty)
     }
 

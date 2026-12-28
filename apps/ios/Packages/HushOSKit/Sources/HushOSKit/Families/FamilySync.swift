@@ -744,28 +744,39 @@ public actor FamilySync: FamilyJudge {
         await vault.useFamilyJudge(self)
         running[summary.id, default: 0] += 1
         defer { running[summary.id, default: 1] -= 1 }
-        let revised = await exclusive(summary.id) {
+        let turn = BackupTurn.current
+        let revised = await exclusive(summary.id) { () -> Revised? in
+            // For a pass of photo backup that was stopped as it waited nothing is asked any more, and nothing is said of the family.
+            if let turn, (try? turn.mayWork()) == nil { return nil }
             // The Files location's revocation generation before the check begins: an acceptance a let-go overtook adds nothing.
             let observed = self.filesDomains?.generation(summary.id)
             return await self.revisedRun(summary, observed: observed)
         }
+        guard let revised else { return Revised(state: .failed(FamilyWords.noAnswer), revision: Self.latestRevision(), cause: .noAnswer) }
         if FamilyReleases.letsGo(revised.state) { releases.post(summary.id, revised) }
         return revised
     }
 
-    /* `body` once every earlier piece of work on the family has finished, and before any queued after it. */
+    /*
+     * `body` once every earlier piece of work on the family has finished, and before any queued after it. Once begun it is the
+     * family's, and goes to its end: also where a pass of photo backup began it, and is stopped meanwhile (`BackupTurn.apart`).
+     */
     func exclusive<T: Sendable>(_ groupId: String, _ body: @escaping @Sendable () async -> T) async -> T {
         let previous = tails[groupId]
-        let task = Task { () -> T in
-            _ = await previous?.value
-            return await body()
+        let task = BackupTurn.apart {
+            Task { () -> T in
+                _ = await previous?.value
+                return await body()
+            }
         }
         tails[groupId] = Task { _ = await task.value }
         return await task.value
     }
 
     func exclusive<T: Sendable>(_ groupId: String, _ body: @escaping @Sendable () async throws -> T) async throws -> T {
+        let turn = BackupTurn.current
         let result: Result<T, Error> = await exclusive(groupId) {
+            do { try turn?.mayWork() } catch { return .failure(error) }
             do { return .success(try await body()) } catch { return .failure(error) }
         }
         return try result.get()
