@@ -56,7 +56,7 @@ const replacedWhen = (iso: string) =>
 /*
  * A file's versions: the current one and the one it displaced. The earlier
  * version can be opened in the viewer, downloaded as it was, restored (the two
- * swap, nothing is purged) or discarded now rather than after 30 days.
+ * swap, nothing is purged) or discarded now rather than at the next save or after 30 days.
  */
 /* A listed version's own check: who added it, as the server says, and whether that holds. */
 function versionIssues(version: {
@@ -183,10 +183,11 @@ function VersionList({
     const listed = versions.isSuccess ? versions.data : undefined;
     const current = listed?.find((version) => version.current);
     const earlier = listed?.find((version) => !version.current);
-    // The earlier version goes 30 days after it was replaced, that is, after the current one landed.
-    const replacedAt = current ? Date.parse(current.readyAt ?? current.createdAt) : NaN;
-    // Never more than 30: the dialog may have opened before the current version landed (an upload
-    // finishing while it is open), or the server's clock may run ahead of this one.
+    // The earlier version goes 30 days after it was replaced. Not after the current one landed: a
+    // restored one landed long before.
+    const replacedAt = Date.parse(earlier?.supersededAt ?? '');
+    // Never more than 30: the dialog may have opened before the earlier version was replaced (an
+    // upload finishing while it is open), or the server's clock may run ahead of this one.
     const daysLeft = Number.isFinite(replacedAt)
         ? Math.max(0, 30 - Math.floor(Math.max(0, openedAt - replacedAt) / 86_400_000))
         : null;
@@ -313,7 +314,7 @@ function VersionList({
                         </div>
                     ) : (
                         <p className="px-3 py-5 text-sm text-muted-foreground">
-                            Older versions stay here for 30 days.
+                            The version before stays for 30 days, or until the next save.
                         </p>
                     ))}
             </div>

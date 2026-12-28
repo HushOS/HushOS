@@ -1266,6 +1266,7 @@ export const storageResponse = t.Object({
     trashItems: t.Integer(),
     supersededBytes: t.String(),
     supersededVersions: t.Integer(),
+    removableBytes: t.String(),
 });
 
 /*

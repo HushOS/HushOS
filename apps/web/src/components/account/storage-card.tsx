@@ -116,6 +116,8 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
     const own = storage.data.own ? Number(storage.data.own.usedBytes) : used;
     const trash = breakdown.data ? Number(breakdown.data.trashBytes) : null;
     const versions = breakdown.data ? Number(breakdown.data.supersededBytes) : null;
+    // What Remove deletes: those of files in the Trash too, which the Trash's own figure has.
+    const removable = Number(breakdown.data?.removableBytes ?? 0);
     const parts =
         trash !== null && versions !== null
             ? { files: Math.max(0, own - trash - versions), versions, trash }
@@ -238,7 +240,10 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                     <AlertDialogHeader>
                         <AlertDialogTitle>Remove earlier versions?</AlertDialogTitle>
                         <AlertDialogDescription>
-                            This deletes {formatBytes(parts?.versions ?? 0)} and can’t be undone.
+                            This deletes {formatBytes(removable)}
+                            {removable > (parts?.versions ?? 0) &&
+                                ', including from files in the Trash,'}{' '}
+                            and can’t be undone.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

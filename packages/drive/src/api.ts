@@ -1287,8 +1287,11 @@ export interface LinkApi {
 export type StorageBreakdown = {
     trashBytes: string;
     trashItems: number;
+    /* Earlier versions, but for those of files in the Trash: `trashBytes` has them. */
     supersededBytes: string;
     supersededVersions: number;
+    /* What discarding every earlier version frees, those of files in the Trash too. */
+    removableBytes: string;
 };
 
 /*

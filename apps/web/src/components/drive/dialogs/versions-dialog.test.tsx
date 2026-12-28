@@ -12,6 +12,7 @@ const world = vi.hoisted(() => {
         current,
         createdAt: day,
         readyAt: day,
+        supersededAt: current ? null : day,
         objectStatus: 'ready',
         content: null,
         integrity: null,
@@ -163,4 +164,16 @@ test('a version this person may not delete is there to restore, and offers no De
     opened(new QueryClient());
     expect(await screen.findByRole('button', { name: 'Restore earlier version' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Delete earlier version' })).toBeNull();
+});
+
+test('after a restore the days left are the replaced version’s own, not the restored one’s', async () => {
+    const ago = (days: number) => new Date(Date.now() - days * 86_400_000 - 60_000).toISOString();
+    const listed = await world.list();
+    world.list = async () => [
+        // Restored: it landed 25 days ago, and took the other's place 2 days ago.
+        { ...(listed[0] as object), createdAt: ago(25), readyAt: ago(25) },
+        { ...(listed[1] as object), createdAt: ago(10), readyAt: ago(10), supersededAt: ago(2) },
+    ];
+    opened(new QueryClient());
+    expect(await screen.findByText(/deleted in 28 days/)).toBeVisible();
 });

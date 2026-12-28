@@ -117,7 +117,7 @@ export function StorageFullDialog() {
     const again =
         refused.length === 1 ? `Uploading “${refused[0]!.name}” again.` : 'Uploading them again.';
     const trashBytes = BigInt(breakdown.data?.trashBytes ?? '0');
-    const supersededBytes = BigInt(breakdown.data?.supersededBytes ?? '0');
+    const removableBytes = BigInt(breakdown.data?.removableBytes ?? '0');
 
     async function retryRefused() {
         await queryClient.invalidateQueries({ queryKey: storageQueryOptions.queryKey });
@@ -184,7 +184,7 @@ export function StorageFullDialog() {
     }
 
     const available = storage.data ? BigInt(storage.data.availableBytes) : null;
-    const nothingToFree = breakdown.data && trashBytes === 0n && supersededBytes === 0n;
+    const nothingToFree = breakdown.data && trashBytes === 0n && removableBytes === 0n;
 
     return (
         <Dialog open={open} onOpenChange={(value) => !working && setOpen(value)}>
@@ -257,11 +257,11 @@ export function StorageFullDialog() {
                                 ? 'Removing…'
                                 : breakdown.isPending
                                   ? ''
-                                  : supersededBytes === 0n
+                                  : removableBytes === 0n
                                     ? 'None'
-                                    : `Frees ${formatBytes(supersededBytes)}`
+                                    : `Frees ${formatBytes(removableBytes)}`
                         }
-                        disabled={working !== null || breakdown.isPending || supersededBytes === 0n}
+                        disabled={working !== null || breakdown.isPending || removableBytes === 0n}
                         onClick={() => void discardVersions()}
                     />
                     {nothingToFree && !canUpgrade && (

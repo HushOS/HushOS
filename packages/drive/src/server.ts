@@ -1818,6 +1818,7 @@ export async function storageBreakdown(userId: string, workspaceId: string) {
         trashItems: breakdown.trashItems,
         supersededBytes: breakdown.supersededBytes.toString(),
         supersededVersions: breakdown.supersededVersions,
+        removableBytes: breakdown.removableBytes.toString(),
     };
 }
 
@@ -1906,7 +1907,7 @@ export async function discardSupersededVersions(userId: string, workspaceId: str
     await requireHolder(userId, workspaceId, notEveryVersion);
     const { status, purged } = await driveRepository.discardSupersededVersions(workspaceId, userId);
     if (status === 'forbidden') throw notEveryVersion();
-    const remaining = (await driveRepository.getStorageBreakdown(workspaceId)).supersededVersions;
+    const remaining = (await driveRepository.getStorageBreakdown(workspaceId)).removableVersions;
     return { purged, remaining };
 }
 

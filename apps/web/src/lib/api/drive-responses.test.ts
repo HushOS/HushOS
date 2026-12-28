@@ -1742,6 +1742,7 @@ const cases: Record<string, Case> = {
                 trashItems: 12,
                 supersededBytes: '0',
                 supersededVersions: 0,
+                removableBytes: '0',
             } satisfies Reply<typeof drive.storageBreakdown>,
         },
         stray: () => [],

@@ -5765,6 +5765,8 @@ export async function deleteExpiredTombstones(tombstoneDays: number, limit = 100
  * What a person could free without losing anything current: bytes held by
  * everything in the trash (trashed roots and all beneath them, with what
  * waits to be taken in there) and by earlier versions of files. Both count against quota until purged.
+ * `superseded` leaves out those of files in the trash, which `trash` has. `removable` is what
+ * discardSupersededVersions takes, those too.
  */
 export async function getStorageBreakdown(workspaceId: string) {
     const [row] = await db.transaction(async (tx) => {
@@ -5774,6 +5776,8 @@ export async function getStorageBreakdown(workspaceId: string) {
             trash_items: number;
             superseded_bytes: string;
             superseded_versions: number;
+            removable_bytes: string;
+            removable_versions: number;
         }>(sql`
             with recursive trashed as (
                 select id from drive_nodes
@@ -5797,8 +5801,8 @@ export async function getStorageBreakdown(workspaceId: string) {
                 where s.workspace_id = ${workspaceId} and s.status = 'waiting'
                   and l.node_id in (select id from trashed)
             ),
-            superseded as (
-                select v.id, v.node_id, v.object_id,
+            removable as (
+                select v.id, v.node_id, v.object_id, v.node_id in (select id from trashed) as in_trash,
                        -- Freed by deleting them all: not what the present version was restored from.
                        case when exists (select 1 from file_versions p
                                          where p.id = n.current_version_id and p.object_id = v.object_id)
@@ -5811,15 +5815,18 @@ export async function getStorageBreakdown(workspaceId: string) {
                   and v.superseded_at is not null
                   and n.current_version_id is distinct from v.id
                   and n.purged_at is null
-                  and v.node_id not in (select id from trashed)
-            )
+            ),
+            -- Once for the versions of a file that share them.
+            removable_objects as (select distinct node_id, object_id, in_trash, bytes from removable)
             select
                 ((select coalesce(sum(bytes), 0) from trash_versions) + (select bytes from trash_waiting))::text
                     as trash_bytes,
                 (select count(*) from trashed)::int as trash_items,
-                (select coalesce(sum(bytes), 0) from (select distinct node_id, object_id, bytes from superseded) once)::text
+                (select coalesce(sum(bytes), 0) from removable_objects where not in_trash)::text
                     as superseded_bytes,
-                (select count(*) from superseded)::int as superseded_versions
+                (select count(*) from removable where not in_trash)::int as superseded_versions,
+                (select coalesce(sum(bytes), 0) from removable_objects)::text as removable_bytes,
+                (select count(*) from removable)::int as removable_versions
         `);
         return rows;
     });
@@ -5828,6 +5835,8 @@ export async function getStorageBreakdown(workspaceId: string) {
         trashItems: row?.trash_items ?? 0,
         supersededBytes: BigInt(row?.superseded_bytes ?? '0'),
         supersededVersions: row?.superseded_versions ?? 0,
+        removableBytes: BigInt(row?.removable_bytes ?? '0'),
+        removableVersions: row?.removable_versions ?? 0,
     };
 }
 
