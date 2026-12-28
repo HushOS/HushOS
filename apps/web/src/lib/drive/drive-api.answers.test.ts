@@ -81,6 +81,14 @@ describe.each([
     });
 });
 
+test('a network that says it wants signing in to (511) is no answer either', async () => {
+    network = async () => new Response('<title>Sign in</title>', { status: 511 });
+    for (const [, ask] of ASKED)
+        expect(await ask().catch((error: unknown) => error)).toMatchObject({
+            line: { unanswered: true },
+        });
+});
+
 /*
  * The upload engine on a Wi-Fi that wants signing in to, its last request sent by the app's client.
  * `reaches` is whether the server saw it.

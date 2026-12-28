@@ -1,3 +1,4 @@
+import { nobodyAnswered } from '@hushos/drive/reach';
 import {
     DriveApiError,
     type AddPageApi,
@@ -92,8 +93,10 @@ async function unwrapDrive<
                   : 'unavailable',
             status,
             body?.data,
-            // What `fetch` threw, in Eden's own 503: nobody answered.
-            value instanceof Error ? { unanswered: true } : retryAfter(headers),
+            // What `fetch` threw, in Eden's own 503, or a network's own page: nobody answered.
+            value instanceof Error || nobodyAnswered(status)
+                ? { unanswered: true }
+                : retryAfter(headers),
         );
     }
     // Every route answers with an object. Anything else is another page's (a proxy's sign-in): nothing

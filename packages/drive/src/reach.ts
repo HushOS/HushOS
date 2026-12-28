@@ -13,6 +13,11 @@
 export type Waited = 'answered' | 'back' | 'over';
 type Waiter = { live: () => boolean; resolve: (how: Waited) => void };
 
+/* 511: a network that wants signing in to, by its own admission. It stands in for whoever was asked. */
+const NETWORK_SIGN_IN = 511;
+/* Whether a status is no answer of the one that was asked: none came (0), or the network's own. */
+export const nobodyAnswered = (status: number) => status === 0 || status === NETWORK_SIGN_IN;
+
 const MIN_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 60_000;
 export function backoffDelay(attempt: number, random = Math.random) {

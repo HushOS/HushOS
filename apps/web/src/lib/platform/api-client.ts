@@ -1,5 +1,6 @@
 import { treaty } from '@elysia/eden';
 import { CLIENT_HEADER } from '@hushos/drive/protocol';
+import { nobodyAnswered } from '@hushos/drive/reach';
 import { GROUP_WRITE_HEADER, GROUP_WRITE_PROTOCOL } from '@hushos/groups/protocol';
 import type { Api } from '@/lib/api.server';
 import { OFFLINE_WORDS } from '@/lib/platform/network';
@@ -79,8 +80,10 @@ export async function unwrapUnread<R extends { data: unknown; error: unknown }>(
             code ? { code } : {},
             typeof status === 'number' ? { status } : {},
             answered ? { answered: true } : {},
-            // What `fetch` threw: nobody answered (`passing`, @hushos/drive/api).
-            value instanceof Error ? { unanswered: true } : {},
+            // What `fetch` threw, or a network's own page: nobody answered (`passing`, @hushos/drive/api).
+            value instanceof Error || (typeof status === 'number' && nobodyAnswered(status))
+                ? { unanswered: true }
+                : {},
         );
     }
     return data as NonNullable<R['data']>;

@@ -439,6 +439,66 @@ describe('download manager', () => {
         expect(h.attempts.get('o-c:1')).toBe(6);
     });
 
+    test('a chunk that waits is let go of once the one before it failed for good', async () => {
+        const { line, options } = outage();
+        const h = harness({
+            ...options,
+            decide: async (_object, index) => {
+                if (index === 1) {
+                    line.out = true;
+                    return options.decide();
+                }
+                if (index !== 0) return null;
+                await new Promise((resolve) => setTimeout(resolve, 60_000));
+                return { ok: false, status: 404, retryable: false, message: 'Gone.' };
+            },
+        });
+        h.manager.download([file('c', 3 * CHUNK)]);
+        await settle(59_000);
+        expect(h.reach.lost()).toBe(true);
+        await settle(1_100);
+        expect(h.manager.getState().downloads[0]).toMatchObject({
+            status: 'failed',
+            error: 'Gone.',
+        });
+        expect(h.reach.lost()).toBe(false);
+        const asked = h.questions.length;
+        await settle(3_600_000);
+        expect(h.questions).toHaveLength(asked);
+    });
+
+    test('a network that wants signing in to answers for the store as well (511): it waits', async () => {
+        const { line, options } = outage();
+        const h = harness({
+            ...options,
+            decide: () => {
+                const dropped = options.decide();
+                return dropped && { ...dropped, status: 511 };
+            },
+        });
+        h.manager.download([file('c', 6 * CHUNK)]);
+        await settle(60);
+        line.out = true;
+        await settle(30 * 60_000);
+        expect(h.manager.getState().downloads[0]!.status).toBe('downloading');
+        line.out = false;
+        await settle(70_000);
+        expect(h.manager.getState().downloads[0]!.status).toBe('done');
+    });
+
+    test('a chunk the worker was told to drop is not waited for', async () => {
+        const h = harness({
+            decide: (_object, index) =>
+                index === 1
+                    ? { ok: false, status: 0, retryable: false, message: 'Cancelled.' }
+                    : null,
+        });
+        h.manager.download([file('c', 3 * CHUNK)]);
+        await settle(5_000);
+        expect(h.manager.getState().downloads[0]!.status).toBe('failed');
+        expect(h.questions).toHaveLength(0);
+    });
+
     test('one that starts in an outage lists its folders and asks for its address once it is over', async () => {
         const { line, options } = outage();
         const h = harness({ ...options, zip: true, folders: { trip: [file('a', CHUNK)] } });
@@ -559,7 +619,9 @@ describe('download manager', () => {
         ];
         h.lists.push(...lists);
         h.manager.download([folder('one'), folder('two')]);
-        await settle(5 * 60_000);
+        await settle(59_000);
+        expect(h.reach.lost()).toBe(true);
+        await settle(1_100);
         expect(h.manager.getState().downloads[0]).toMatchObject({
             status: 'failed',
             error: 'No longer shared.',

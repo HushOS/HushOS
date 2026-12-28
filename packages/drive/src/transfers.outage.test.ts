@@ -24,6 +24,8 @@ function bench(options: Parameters<typeof harness>[0] = {}) {
         /* HushOS, and the store, out of reach. */
         server: false,
         store: false,
+        /* What the store's side says then: nothing, or a network's own 511. */
+        says: 0,
         /* The next answer of this step is lost: the server has done it. */
         loses: null as Step | null,
         /* What this step is answered with instead, for as long as it says. */
@@ -51,7 +53,7 @@ function bench(options: Parameters<typeof harness>[0] = {}) {
             if (line.store)
                 return {
                     ok: false,
-                    status: 0,
+                    status: line.says,
                     retryable: true,
                     message: 'The connection dropped.',
                 };
@@ -89,7 +91,7 @@ function bench(options: Parameters<typeof harness>[0] = {}) {
     };
 }
 const root = node('root', null);
-const settleIn = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const settleIn = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 describe('an outage the browser doesn’t know of', () => {
     test('half an hour long, in the middle of a file: it goes on by itself, and sends nothing twice that arrived', async () => {
@@ -437,6 +439,76 @@ describe('a fault, HushOS being there', () => {
         }
     });
 
+    test('a network that wants signing in to answers for the store as well (511): it waits', async () => {
+        const b = bench();
+        b.line.says = 511;
+        const id = b.add(9);
+        await settle(50);
+        b.out(true);
+        await settle(30 * MINUTE);
+        expect(b.item(id)).toMatchObject({ status: 'uploading', error: null });
+        b.out(false);
+        await settle(2 * MINUTE);
+        expect(b.item(id).status).toBe('done');
+    });
+
+    test('a part that fails late, its upload over by then, has HushOS asked for no more', async () => {
+        for (const removed of [false, true]) {
+            const late: (() => void)[] = [];
+            const dropped = {
+                ok: false as const,
+                status: 0,
+                retryable: true,
+                message: 'The connection dropped.',
+            };
+            const b = bench({
+                answers: () => false,
+                send: (_objectId, index) =>
+                    index === 0
+                        ? Promise.resolve({
+                              ok: false as const,
+                              status: 400,
+                              retryable: false,
+                              message: 'Refused.',
+                          })
+                        : new Promise((resolve) => late.push(() => resolve(dropped))),
+            });
+            const id = b.add(3);
+            await settle(50);
+            expect(b.item(id)).toMatchObject({ status: 'failed', error: 'Refused.' });
+            expect(late).toHaveLength(2);
+            if (removed) b.manager.remove(id);
+            for (const fail of late) fail();
+            await settle(60 * MINUTE);
+            expect(b.questions).toHaveLength(0);
+            expect(b.reach.lost()).toBe(false);
+        }
+    });
+
+    test('asked to wait before more addresses, no part of the file asks meanwhile', async () => {
+        const asked: number[] = [];
+        const b = bench({
+            firstUrls: 3,
+            // One after the other, so each frees its place at another moment.
+            send: async (_objectId, index) => {
+                await settleIn(1_000 * (index + 1));
+                return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
+            },
+        });
+        b.line.refuses = (step) => {
+            if (step !== 'uploadPartUrls') return null;
+            asked.push(Date.now());
+            if (asked.length > 1) return null;
+            return new DriveApiError('Too many.', 'unavailable', 429, undefined, {
+                retryAfterMs: 90_000,
+            });
+        };
+        const id = b.add(9);
+        await settle(5 * MINUTE);
+        expect(b.item(id).status).toBe('done');
+        expect(asked[1]! - asked[0]!).toBeGreaterThanOrEqual(90_000);
+    });
+
     test('asked to wait, it waits as long as it was told', async () => {
         const b = bench({ firstUrls: 1 });
         for (const step of ['beginUpload', 'uploadPartUrls'] as const) {
@@ -463,14 +535,55 @@ describe('a fault, HushOS being there', () => {
         await settle(50);
         const { partsDone } = b.item(id);
         b.out(true);
-        await settle(3 * 60 * MINUTE);
-        // Handed out for a day, as this device reads it; the store lets them go after an hour.
+        await settle(30 * MINUTE);
+        // This device takes them to be good for longer still; the store has let them go.
         b.line.turnsAway = (url) => !url.endsWith('?again');
         b.out(false);
         await settle(2 * MINUTE);
         expect(partsDone).toBeGreaterThan(0);
         expect(b.item(id)).toMatchObject({ status: 'done', partsDone: 9 });
         expect(b.server.uploads.size).toBe(1);
+    });
+
+    test('addresses that ran out for several parts at once, the later part heard first', async () => {
+        const from: unknown[] = [];
+        const b = bench({
+            // The third part's refusal comes first; the other two find its request already out.
+            send: async (_objectId, index, url) => {
+                await settleIn(index === 2 ? 10 : 20);
+                if (url.endsWith('?again'))
+                    return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
+                return { ok: false, status: 403, retryable: false, message: 'Refused.' };
+            },
+            urlsHold: () => settleIn(500),
+        });
+        const api = b.api as unknown as DriveApi;
+        const urls = api.uploadPartUrls.bind(api);
+        api.uploadPartUrls = (ws, upload, part, count) => {
+            from.push(part);
+            return urls(ws, upload, part, count);
+        };
+        const id = b.add(3);
+        await settle(MINUTE);
+        expect(b.item(id)).toMatchObject({ status: 'done', error: null });
+        expect(from).toEqual([3, 1]);
+    });
+
+    test('an address that never comes ends it, and says so', async () => {
+        const b = bench({ firstUrls: 1 });
+        const api = b.api as unknown as DriveApi;
+        let asked = 0;
+        api.uploadPartUrls = async () => {
+            asked++;
+            return { parts: [], urlExpiresAt: new Date(Date.now() + 60 * MINUTE).toISOString() };
+        };
+        const id = b.add(3);
+        await settle(5 * MINUTE);
+        expect(b.item(id)).toMatchObject({
+            status: 'failed',
+            error: 'No upload URL for this part.',
+        });
+        expect(asked).toBeLessThan(5);
     });
 
     test('a store that refuses a new address too means it: it ends, and says so', async () => {

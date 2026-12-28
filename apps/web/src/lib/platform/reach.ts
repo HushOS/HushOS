@@ -1,4 +1,4 @@
-import { createReach } from '@hushos/drive/reach';
+import { createReach, nobodyAnswered } from '@hushos/drive/reach';
 import { API_SERVICE } from '@hushos/shared';
 
 /* Whether this server answers this browser, asked while a transfer waits for that and at no other time. */
@@ -19,8 +19,7 @@ export async function hushosAnswers(
         redirect: 'manual',
         signal: AbortSignal.timeout(GIVE_UP_MS),
     });
-    // 511: a network that wants signing in to, by its own admission.
-    if (response.status >= 400) return response.status !== 511;
+    if (response.status >= 400) return !nobodyAnswered(response.status);
     if (!response.ok) return false;
     const body = (await response.json()) as { service?: unknown } | null;
     return body?.service === API_SERVICE;

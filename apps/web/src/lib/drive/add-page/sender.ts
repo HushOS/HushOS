@@ -3,7 +3,7 @@ import type { AddPage } from '@hushos/drive/add-links-client';
 import { DriveApiError, type PartUrls } from '@hushos/drive/api';
 import type { Rpc } from '@hushos/drive/client';
 import { MAX_PART_URLS_PER_REQUEST, PART_URL_TTL_SECONDS } from '@hushos/drive/protocol';
-import { backoffDelay, type Reach } from '@hushos/drive/reach';
+import { backoffDelay, nobodyAnswered, type Reach } from '@hushos/drive/reach';
 import { isNetworkFailure, OFFLINE_WORDS } from '@/lib/platform/network';
 
 /*
@@ -555,7 +555,7 @@ export function createSender(options: SenderOptions) {
                 // Almost always an address that ran out: another, and once more.
                 if (result.status === 403) urls.delete(part);
                 else if (!result.retryable) throw new Error(DID_NOT_SEND);
-                if (result.status === 0 && (await outlasted(signal))) tries = 0;
+                if (nobodyAnswered(result.status) && (await outlasted(signal))) tries = 0;
                 else if (++spent >= MAX_TRIES) throw new Error(DID_NOT_SEND);
                 else await pauseFor(tries, undefined, signal);
             }

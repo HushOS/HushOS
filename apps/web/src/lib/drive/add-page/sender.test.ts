@@ -268,6 +268,20 @@ test('a begin whose answer was lost, and whose time ran out in the outage, ends 
     expect(log.received).toHaveLength(2);
 });
 
+test('a network that wants signing in to answers for the store as well (511): the file waits', async () => {
+    const { sender, add, line, log, say } = setUp();
+    say.piece = () => (line.off ? { ok: false, status: 511, retryable: true } : undefined);
+    add([file('a.txt', 45)]);
+    await vi.advanceTimersByTimeAsync(50);
+    line.off = true;
+    await seconds(30 * 60);
+    expect(statuses(sender)).toEqual(['sending']);
+    line.off = false;
+    await seconds(60);
+    expect(statuses(sender)).toEqual(['sent']);
+    expect(log.received).toHaveLength(1);
+});
+
 test('the store alone out of reach: the file fails after its tries', async () => {
     const { sender, add, log, say } = setUp();
     say.piece = () => ({ ok: false, status: 0, retryable: true });

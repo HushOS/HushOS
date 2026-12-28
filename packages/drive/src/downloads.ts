@@ -10,7 +10,7 @@ import {
     type Rpc,
 } from './client';
 import { fromRowNow } from './row-now';
-import { backoffDelay, type Reach } from './reach';
+import { backoffDelay, nobodyAnswered, type Reach } from './reach';
 
 /*
  * The download engine. A file is fetched from its presigned URL one chunk at a
@@ -229,10 +229,12 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         dirty = true;
         for (const listener of listeners) listener();
     }
+    /* At work, or held: once it failed, was cancelled or is done, nothing waits or asks for it. */
     const isActive = (d: Internal) =>
-        d.item.status === 'preparing' ||
-        d.item.status === 'downloading' ||
-        d.item.status === 'paused';
+        !d.cancelled &&
+        (d.item.status === 'preparing' ||
+            d.item.status === 'downloading' ||
+            d.item.status === 'paused');
     const isRunning = (d: Internal) =>
         d.item.status === 'preparing' || d.item.status === 'downloading';
     function loadedOf(d: Internal) {
@@ -409,7 +411,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         let closed = false;
         const inFlightKey = (index: number) => `${objectId}:${index}`;
         const cancelled = () =>
-            closed || (track !== null && (track.cancelled || track.generation !== generation));
+            closed || (track !== null && (!isActive(track) || track.generation !== generation));
         const live = () => !cancelled();
 
         // One URL per file, refreshed when it nears expiry; chunks asking at the
@@ -521,7 +523,11 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                         continue;
                     }
                 }
-                if (result.retryable && result.status === 0 && !(await counts(track, live, lock))) {
+                if (
+                    result.retryable &&
+                    nobodyAnswered(result.status) &&
+                    !(await counts(track, live, lock))
+                ) {
                     attempt--;
                     continue;
                 }
@@ -580,7 +586,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                         return true;
                     }
                 };
-                if (status === 0 && (await outlasted())) {
+                if (nobodyAnswered(status) && (await outlasted())) {
                     attempt--;
                     continue;
                 }
