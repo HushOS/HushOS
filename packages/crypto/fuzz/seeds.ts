@@ -15,6 +15,8 @@ import {
     joinCheckCases,
     joinSessionScenarios,
     keptCases,
+    linkWriter,
+    linkWriterCases,
     lookCases,
     pastCases,
     replacedCases,
@@ -872,6 +874,87 @@ export function documents(target: Target): Uint8Array[] {
                 json({ ...k, name: undefined, expected: undefined }),
             );
         }
+        case 'link_writer':
+            return [
+                ...(['web', 'core'] as const).flatMap((by) => {
+                    const {
+                        at,
+                        word,
+                        family,
+                        signingPublicKey,
+                        mlDsaPublicKey,
+                        challenge,
+                        ticket,
+                    } = linkWriter(by);
+                    const { workspaceId, linkId, generation, nodeId } = at;
+                    const { keyEpoch, granterUserId, granterKeyVersion } = word;
+                    const entry = {
+                        digest: family.signedDigest,
+                        nodeId: family.signed.nodeId,
+                        grantee: family.signed.grantee,
+                    };
+                    const said = {
+                        workspaceId,
+                        linkId,
+                        generation,
+                        nodeId,
+                        keyEpoch,
+                        granterUserId,
+                        granterKeyVersion,
+                    };
+                    return [
+                        json({ op: 'word', word: said, signingPublicKey, mlDsaPublicKey }),
+                        json({ op: 'vouch', by, word: said }),
+                        json({ op: 'vouch', by, word: { ...said, keyEpoch: keyEpoch + 1 } }),
+                        ...[
+                            {},
+                            { generation: generation + 1 },
+                            { challenge: challenge.slice(4) },
+                            { ticket: ticket.slice(4) },
+                            { ticket: `${ticket.slice(0, 90)}AAAA${ticket.slice(94)}` },
+                            { ticket: `${ticket.slice(0, -8)}AAAA${ticket.slice(-4)}` },
+                        ].map((other) =>
+                            json({
+                                op: 'ticket',
+                                by,
+                                workspaceId,
+                                linkId,
+                                generation,
+                                challenge,
+                                ticket,
+                                ...other,
+                            }),
+                        ),
+                        ...[
+                            {},
+                            { generation: generation + 1 },
+                            { areaKeyVersion: family.areaKeyVersion + 1 },
+                            { groupId: workspaceId },
+                            { nodeId: linkId },
+                            { record: family.record.slice(4) },
+                            { entry: { ...entry, digest: challenge } },
+                            { entry: { ...entry, nodeId: linkId } },
+                        ].map((other) =>
+                            json({
+                                op: 'family',
+                                by,
+                                workspaceId,
+                                linkId,
+                                generation,
+                                nodeId,
+                                groupId: family.groupId,
+                                areaKeyVersion: family.areaKeyVersion,
+                                record: family.record,
+                                entry,
+                                ...other,
+                            }),
+                        ),
+                    ];
+                }),
+                ...linkWriterCases().trust.map((k: Json) =>
+                    json({ op: 'trust', standing: k.standing, place: k.place }),
+                ),
+            ];
         case 'area_ledger':
             // Each scenario's steps, and its first half: a walk or a write cut short.
             return ledgerScenarios().scenarios.flatMap((k: Json) => [

@@ -44,6 +44,7 @@ export const look = plain('look');
 export const replaced = plain('replaced');
 export const ring = plain('ring');
 export const past = plain('past');
+export const link_writer = plain('link_writer');
 
 const USERS = [
     '00000001-abcd-4abc-8abc-abcdefabcdef',

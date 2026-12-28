@@ -106,6 +106,7 @@ fn proof(cases: &Value, of: &Value) -> Option<BatchProof> {
 }
 fn verdict(of: &Value) -> SignedVerdict {
     SignedVerdict::Of(match of.as_str().unwrap() {
+        "by-link" => return SignedVerdict::ByLink,
         "rekeyed" => return SignedVerdict::Rekeyed,
         "newer-app" => return SignedVerdict::NewerApp,
         "verified" => Integrity::Verified,

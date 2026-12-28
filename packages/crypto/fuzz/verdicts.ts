@@ -74,6 +74,17 @@ import {
 import { checkGroupPin, keyCommitment, pinVerified, type GroupPin } from '../src/trust/pins';
 import { readableLinks } from '../src/account/identity-links';
 import { contentLength, decryptChunk, encryptChunk } from '../src/drive/drive';
+import {
+    linkTrust,
+    linkWordStatement,
+    openFamilyLinkRecord,
+    verifyLinkTicket,
+    vouchedByMaker,
+    type LinkRecordPlace,
+    type LinkWord,
+    type VouchedLink,
+} from '../src/drive/link-writer';
+import { vouching } from '../src/drive/link-writer-testkit';
 import { entryAfterUpgrade, entryBeforeUpgrade, upgradedFrom } from '../src/groups/entry-upgrade';
 import { judgeKept, keptRef, type KeptInput } from '../src/drive/kept';
 import { judgeLook, type LookInput } from '../src/drive/look';
@@ -172,6 +183,7 @@ import {
     coreLedger,
     coreRosterCalls,
     groups,
+    linkWriter,
     people,
     photoCases,
     shareGrantee,
@@ -221,6 +233,7 @@ export const TARGETS = [
     'replaced',
     'ring',
     'past',
+    'link_writer',
 ] as const;
 export type Target = (typeof TARGETS)[number];
 
@@ -2260,6 +2273,8 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return addLinksDocument(data);
         case 'drop_details':
             return dropDetails(data);
+        case 'link_writer':
+            return withJson(data, linkWriterVerdict);
         case 'chunk':
             return chunk(data);
         case 'look':
@@ -2401,6 +2416,178 @@ function dropDetails(data: Uint8Array): Verdict {
     } catch {
         return refused;
     }
+}
+
+/*
+ * The keys of a link that lets people edit (link-writer.ts), as targets.rs has it: the statement its maker
+ * signs, a fixture's word served with other fields, a ticket checked by a fixture's keys, a family's record
+ * opened in another place or with another entry on the list, and whether a signature counts.
+ */
+function linkWordOf(value: unknown): LinkWord | undefined {
+    if (!isObject(value)) return undefined;
+    return all({
+        workspaceId: text(value, 'workspaceId'),
+        linkId: text(value, 'linkId'),
+        generation: number(value, 'generation'),
+        nodeId: text(value, 'nodeId'),
+        keyEpoch: number(value, 'keyEpoch'),
+        granterUserId: text(value, 'granterUserId'),
+        granterKeyVersion: number(value, 'granterKeyVersion'),
+    });
+}
+async function linkWriterVerdict(value: Doc): Promise<Verdict | undefined> {
+    const op = text(value, 'op');
+    if (op === 'word') {
+        const word = linkWordOf(value.word);
+        const keys = all({
+            signingPublicKey: bytes(value, 'signingPublicKey'),
+            mlDsaPublicKey: bytes(value, 'mlDsaPublicKey'),
+        });
+        if (!word || !keys) return undefined;
+        return either(() => linkWordStatement(word, keys), encode);
+    }
+    if (op === 'vouch') {
+        const by = text(value, 'by');
+        const word = linkWordOf(value.word);
+        if ((by !== 'web' && by !== 'core') || !word) return undefined;
+        const { at, word: said, ...link } = linkWriter(by);
+        const keyVersion = said.granterKeyVersion;
+        const served = {
+            word,
+            keys: {
+                signingPublicKey: decode(link.signingPublicKey),
+                mlDsaPublicKey: decode(link.mlDsaPublicKey),
+            },
+            signature: decode(said.signature),
+        };
+        const maker = {
+            writer: { kind: 'account' as const, userId: at.userId.toLowerCase(), keyVersion },
+            signingPublicKey: decode(said.signingPublicKey),
+            mlDsaPublicKey: decode(said.mlDsaPublicKey),
+        };
+        const vouched = await vouchedByMaker(served, { current: maker, retired: [] });
+        if (vouched) {
+            const signedFor = { ...at, ...said };
+            for (const [key, of] of Object.entries(word))
+                invariant(
+                    String(of).toLowerCase() ===
+                        String(signedFor[key as keyof LinkWord]).toLowerCase(),
+                    `a word vouched for another ${key} than it was signed for`,
+                );
+        }
+        return ok(vouched !== null);
+    }
+    if (op === 'ticket') {
+        const by = text(value, 'by');
+        const at = all({
+            workspaceId: text(value, 'workspaceId'),
+            linkId: text(value, 'linkId'),
+            generation: number(value, 'generation'),
+        });
+        const [challenge, ticket] = [bytes(value, 'challenge'), bytes(value, 'ticket')];
+        if ((by !== 'web' && by !== 'core') || !at || !challenge || !ticket) return undefined;
+        const link = linkWriter(by);
+        const keys = {
+            signingPublicKey: decode(link.signingPublicKey),
+            mlDsaPublicKey: decode(link.mlDsaPublicKey),
+        };
+        return either(
+            () => verifyLinkTicket(keys, at, challenge, ticket),
+            (held) => {
+                if (held) {
+                    invariant(
+                        encode(challenge) === link.challenge,
+                        'a ticket held for another challenge',
+                    );
+                    for (const [key, of] of Object.entries(at))
+                        invariant(
+                            String(of).toLowerCase() ===
+                                String(link.at[key as keyof typeof at]).toLowerCase(),
+                            `a ticket held for another ${key} than it was signed for`,
+                        );
+                }
+                return held;
+            },
+        );
+    }
+    if (op === 'family') {
+        const by = text(value, 'by');
+        const ctx = all({
+            workspaceId: text(value, 'workspaceId'),
+            linkId: text(value, 'linkId'),
+            generation: number(value, 'generation'),
+            groupId: text(value, 'groupId'),
+            areaKeyVersion: number(value, 'areaKeyVersion'),
+            nodeId: text(value, 'nodeId'),
+        });
+        const served = isObject(value.entry) ? value.entry : {};
+        const entry = all({
+            digest: text(served, 'digest'),
+            nodeId: text(served, 'nodeId'),
+            grantee: text(served, 'grantee'),
+        });
+        const envelope = bytes(value, 'record');
+        if ((by !== 'web' && by !== 'core') || !ctx || !entry || !envelope) return undefined;
+        const { at, family } = linkWriter(by);
+        const said = await vouching(family.signed, entry);
+        return either(
+            () => openFamilyLinkRecord(envelope, decode(family.areaKey), ctx, said),
+            (opened) => {
+                invariant(encode(envelope) === family.record, 'another record than was sealed');
+                const own = { ...at, ...family };
+                for (const [key, of] of Object.entries(ctx))
+                    invariant(
+                        String(of).toLowerCase() ===
+                            String(own[key as keyof typeof ctx]).toLowerCase(),
+                        `a family’s record opened for another ${key} than it was sealed for`,
+                    );
+                const { nodeId, grantee } = family.signed;
+                invariant(
+                    isDeepStrictEqual(entry, { digest: family.signedDigest, nodeId, grantee }),
+                    'a family’s record opened by an entry that isn’t its own',
+                );
+                return encode(opened.secret);
+            },
+        );
+    }
+    if (op !== 'trust' || !isObject(value.standing) || !isObject(value.place)) return undefined;
+    const { standing, place } = value as { standing: Doc; place: Doc };
+    const linked = isObject(place.linked) ? place.linked : null;
+    const present =
+        linked &&
+        all({
+            keyEpoch: number(linked, 'keyEpoch'),
+            heldByEpoch: number(linked, 'heldByEpoch'),
+        });
+    const keyEpoch = number(standing, 'keyEpoch');
+    const lastKeyEpoch = optionalNumber(standing, 'lastKeyEpoch');
+    const epochs = [
+        keyEpoch,
+        lastKeyEpoch,
+        linked && number(linked, 'keyEpoch'),
+        linked && number(linked, 'heldByEpoch'),
+    ];
+    if (epochs.some((n) => n != null && !Number.isSafeInteger(n))) return undefined;
+    const { listed } = standing;
+    const isPast = typeof place.onClosedList === 'boolean';
+    if (listed !== true && (listed === false ? lastKeyEpoch : keyEpoch) === undefined)
+        return undefined;
+    if (!isPast && !present && place.linked !== null) return undefined;
+    const vouched = {
+        keys: {
+            writer: { kind: 'link', linkId: '', generation: 1 },
+            signingPublicKey: new Uint8Array(0),
+            mlDsaPublicKey: new Uint8Array(0),
+        },
+        standing:
+            typeof listed !== 'boolean'
+                ? { by: 'maker', keyEpoch }
+                : { by: 'family', listed, lastKeyEpoch },
+    } as VouchedLink;
+    const at = isPast
+        ? { under: 'past', onClosedList: place.onClosedList }
+        : { under: 'present', linked: present };
+    return ok(linkTrust(vouched, at as LinkRecordPlace) !== null);
 }
 
 /*

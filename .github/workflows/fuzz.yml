@@ -208,6 +208,7 @@ jobs:
                     - replaced
                     - ring
                     - past
+                    - link_writer
                     # Its "TypeScript" run is the web's zip reader against the core (differential.ts).
                     - archive
                     # The same for tar and tar.gz: the web's tar reader against the core.

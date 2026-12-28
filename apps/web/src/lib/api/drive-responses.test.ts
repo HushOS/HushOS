@@ -1242,7 +1242,7 @@ const cases: Record<string, Case> = {
                         versions: [],
                         shares: [],
                         links: [],
-                        // Its maker's device names the kind.
+                        // To a device that names the kind.
                         editLinks: [{ id: linkId, kdfVersion: 2, record: null }],
                     }),
                 ],

@@ -288,6 +288,15 @@ data class ContactPin(
     }
 }
 
+/*
+ * What somebody may do with a share or link of a folder, by who made it: null for nobody any more, whose account is gone. In
+ * a family it is its maker's to change, and theirs or a manager's to end; the server judges.
+ */
+class ShareRights(private val me: String?, private val inFamily: Boolean, private val manager: Boolean) {
+    fun mayChange(madeBy: String?): Boolean = !inFamily || (madeBy != null && madeBy.equals(me, ignoreCase = true))
+    fun mayEnd(madeBy: String?): Boolean = mayChange(madeBy) || manager
+}
+
 /* A share as the owner sees it. */
 /* `sharedById`: in a family folder, who made it (the server says so to the family only). */
 data class OwnedShare(val id: String, val role: String, val keyEpoch: ULong, val createdAt: String, val suite: Int, val granteeId: String, val granteeName: String, val granteeEmail: String,

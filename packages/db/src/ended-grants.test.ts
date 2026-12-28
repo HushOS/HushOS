@@ -233,7 +233,7 @@ describe('a share and a link that end', () => {
                                 versions: [],
                                 shares: [],
                                 links: [],
-                                // Left out, an edit link waits for its maker's device; this is that device.
+                                // Left out, an edit link waits; a device that knows the kind can say it has ended.
                                 unsealableLinks: [link.id],
                                 linkRoles: ['editor'],
                             },

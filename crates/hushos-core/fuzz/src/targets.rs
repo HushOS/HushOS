@@ -47,6 +47,7 @@ pub const TARGETS: &[&str] = &[
     "replaced",
     "ring",
     "past",
+    "link_writer",
 ];
 
 /// The verdict of `target` on `data`; `None` for a target this crate does not have.
@@ -79,6 +80,7 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "replaced" => with_json(data, replaced),
         "ring" => with_json(data, ring),
         "past" => with_json(data, past),
+        "link_writer" => with_json(data, link_writer),
         // Not in TARGETS: its twin is the web's archive reader, compared by
         // apps/web/src/lib/archives/differential.ts rather than packages/crypto.
         "archive" => archive(data),
@@ -1644,6 +1646,198 @@ pub fn record_integrity(value: &Value) -> Option<Value> {
     }
     verdict["carried"] = json!(carried);
     Some(ok(verdict))
+}
+
+/// The keys of a link that lets people edit (link_writer.rs):
+/// - `word`: the statement its maker signs over these keys, or refused;
+/// - `vouch`: the word of a fixture, of the web's or the core's, served with these fields in place of its own.
+///   Invariant: it vouches only for the generation, item, key epoch and maker it was signed for;
+/// - `ticket`: whether a ticket answers this challenge for this generation, by a fixture's keys. Invariant: only the
+///   challenge and the generation it was signed for;
+/// - `family`: the family's record of a fixture's link, opened in this place under its folder's key, with this entry on
+///   the folder's list. Invariant: only as it was sealed, in its own place, with its own entry;
+/// - `trust`: whether a signature counts (link_trust). Numbers JavaScript can't hold are skipped.
+pub fn link_writer(value: &Value) -> Option<Value> {
+    const SAFE: u64 = (1 << 53) - 1;
+    let safe = |n: Option<u64>| n.is_none_or(|n| n <= SAFE);
+    let word = || {
+        let word = value.get("word")?;
+        Some(LinkWord {
+            at: LinkGeneration {
+                workspace_id: text(word, "workspaceId")?,
+                link_id: text(word, "linkId")?,
+                generation: number(word, "generation")?,
+            },
+            node_id: text(word, "nodeId")?,
+            key_epoch: number(word, "keyEpoch")?,
+            granter_user_id: text(word, "granterUserId")?,
+            granter_key_version: number(word, "granterKeyVersion")?,
+        })
+    };
+    let public = |of: &Value| {
+        Some(LinkPublicKeys {
+            signing_public_key: shape::bytes(of, "signingPublicKey")?,
+            ml_dsa_public_key: shape::bytes(of, "mlDsaPublicKey")?,
+        })
+    };
+    match text(value, "op")?.as_str() {
+        "word" => Some(either(link_word_statement(word()?, public(value)?), |s| ok_bytes(&s))),
+        "vouch" => {
+            let fixture = fixtures::link_writer(&text(value, "by")?)?;
+            let (word, at, said) = (word()?, &fixture["at"], &fixture["word"]);
+            let user_id = text(at, "userId").unwrap().to_lowercase();
+            let key_version = number(said, "granterKeyVersion").unwrap();
+            let current = WriterKeys {
+                writer: RecordWriter::Account { user_id: user_id.clone(), key_version },
+                signing_public_key: shape::bytes(said, "signingPublicKey").unwrap(),
+                ml_dsa_public_key: shape::bytes(said, "mlDsaPublicKey").unwrap(),
+            };
+            let vouched = link_vouched_by_maker(
+                word.clone(),
+                public(fixture).unwrap(),
+                shape::bytes(said, "signature").unwrap(),
+                Some(TrustedWriter { current, retired: vec![], seen: false }),
+            );
+            if vouched.is_some() {
+                let is = |served: &str, key: &str| {
+                    assert_eq!(served.to_lowercase(), text(at, key).unwrap().to_lowercase(), "{key}");
+                };
+                is(&word.at.workspace_id, "workspaceId");
+                is(&word.at.link_id, "linkId");
+                is(&word.node_id, "nodeId");
+                is(&word.granter_user_id, "userId");
+                assert_eq!(Some(word.at.generation), number(at, "generation"));
+                assert_eq!(Some(word.key_epoch), number(said, "keyEpoch"));
+                assert_eq!(word.granter_key_version, key_version);
+            }
+            Some(ok(json!(vouched.is_some())))
+        }
+        "ticket" => {
+            let fixture = fixtures::link_writer(&text(value, "by")?)?;
+            let at = LinkGeneration {
+                workspace_id: text(value, "workspaceId")?,
+                link_id: text(value, "linkId")?,
+                generation: number(value, "generation")?,
+            };
+            let (challenge, ticket) = (shape::bytes(value, "challenge")?, shape::bytes(value, "ticket")?);
+            let held = link_ticket_verify(public(fixture).unwrap(), at.clone(), challenge.clone(), ticket);
+            if matches!(held, Ok(true)) {
+                let signed = &fixture["at"];
+                assert_eq!(Some(challenge), shape::bytes(fixture, "challenge"));
+                assert_eq!(Some(at.generation), number(signed, "generation"));
+                for (served, key) in [(&at.workspace_id, "workspaceId"), (&at.link_id, "linkId")] {
+                    assert_eq!(served.to_lowercase(), text(signed, key).unwrap().to_lowercase(), "{key}");
+                }
+            }
+            Some(either(held, |held| json!(held)))
+        }
+        "family" => {
+            let fixture = fixtures::link_writer(&text(value, "by")?)?;
+            let (family, own, entry) = (&fixture["family"], &fixture["at"], value.get("entry")?);
+            let signed = &family["signed"];
+            let said = |key: &str| text(signed, key).unwrap();
+            let record = ShareRecord {
+                group_id: said("groupId"),
+                workspace_id: said("workspaceId"),
+                node_id: said("nodeId"),
+                grantee: said("grantee"),
+                grantee_key_digest: said("granteeKeyDigest"),
+                role: ShareRole::Editor,
+                granter_user_id: said("granterUserId"),
+                granter_key_version: number(signed, "granterKeyVersion").unwrap(),
+                roster_version: number(signed, "rosterVersion").unwrap(),
+            };
+            let entry = FamilyShareEntry {
+                digest: text(entry, "digest")?,
+                added_at: 1,
+                node_id: text(entry, "nodeId")?,
+                grantee: text(entry, "grantee")?,
+            };
+            let ctx = FamilyLinkRecordContext {
+                at: LinkGeneration {
+                    workspace_id: text(value, "workspaceId")?,
+                    link_id: text(value, "linkId")?,
+                    generation: number(value, "generation")?,
+                },
+                group_id: text(value, "groupId")?,
+                area_key_version: number(value, "areaKeyVersion")?,
+                node_id: text(value, "nodeId")?,
+            };
+            let envelope = shape::bytes(value, "record")?;
+            let list = VerifiedFamilyShares {
+                list: FamilySharesList {
+                    group_id: record.group_id.clone(),
+                    workspace_id: record.workspace_id.clone(),
+                    list_version: 1,
+                    previous_digest: String::new(),
+                    writer_user_id: record.granter_user_id.clone(),
+                    writer_key_version: 1,
+                    roster_version: record.roster_version,
+                    entries: vec![entry.clone()],
+                },
+                digest: String::new(),
+                document_version: None,
+            };
+            let area_key = shape::bytes(family, "areaKey").unwrap();
+            let opened =
+                family_link_record_open(ctx.clone(), area_key, envelope.clone(), Some(record), Some(&list));
+            if opened.is_ok() {
+                assert_eq!(Some(envelope), shape::bytes(family, "record"), "as it was sealed");
+                assert_eq!(Some(ctx.at.generation), number(own, "generation"));
+                assert_eq!(Some(ctx.area_key_version), number(family, "areaKeyVersion"));
+                for (served, of, key) in [
+                    (&ctx.at.workspace_id, own, "workspaceId"),
+                    (&ctx.at.link_id, own, "linkId"),
+                    (&ctx.node_id, own, "nodeId"),
+                    (&ctx.group_id, family, "groupId"),
+                ] {
+                    assert_eq!(served.to_lowercase(), text(of, key).unwrap().to_lowercase(), "{key}");
+                }
+                assert_eq!(Some(entry.digest), text(family, "signedDigest"));
+                assert_eq!((entry.node_id, entry.grantee), (said("nodeId"), said("grantee")));
+            }
+            Some(either(opened, |record| json!(shape::encoded(&record.secret))))
+        }
+        "trust" => {
+            let (standing, place) = (value.get("standing")?, value.get("place")?);
+            let vouched = VouchedLink {
+                keys: WriterKeys {
+                    writer: RecordWriter::Link { link_id: String::new(), generation: 1 },
+                    signing_public_key: vec![],
+                    ml_dsa_public_key: vec![],
+                },
+                standing: match standing.get("listed").and_then(Value::as_bool) {
+                    Some(true) => LinkStanding::Listed,
+                    Some(false) => LinkStanding::Unlisted {
+                        last_key_epoch: shape::optional_number(standing, "lastKeyEpoch")?,
+                    },
+                    None => LinkStanding::Word { key_epoch: number(standing, "keyEpoch")? },
+                },
+            };
+            let linked = place.get("linked").filter(|linked| linked.is_object());
+            let epochs = [
+                number(standing, "keyEpoch"),
+                shape::optional_number(standing, "lastKeyEpoch").flatten(),
+                linked.and_then(|item| number(item, "keyEpoch")),
+                linked.and_then(|item| number(item, "heldByEpoch")),
+            ];
+            if !epochs.into_iter().all(safe) {
+                return None;
+            }
+            let place = match place.get("onClosedList").and_then(Value::as_bool) {
+                Some(on_closed_list) => LinkRecordPlace::Past { on_closed_list },
+                None if place.get("linked")?.is_null() => LinkRecordPlace::Present { linked: None },
+                None => LinkRecordPlace::Present {
+                    linked: Some(LinkedItem {
+                        key_epoch: number(linked?, "keyEpoch")?,
+                        held_by_epoch: number(linked?, "heldByEpoch")?,
+                    }),
+                },
+            };
+            Some(ok(json!(link_trust(Some(vouched), place).is_some())))
+        }
+        _ => None,
+    }
 }
 
 /// The sealed `photo` value (photo.rs). Starting with a printable byte, or empty: the value's own text, a

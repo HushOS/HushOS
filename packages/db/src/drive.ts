@@ -6817,7 +6817,7 @@ export async function listNodeShares(workspaceId: string, nodeId: string) {
             createdAt: driveShares.createdAt,
             suite: shareSuite,
             grantee: { id: users.id, name: users.name, email: users.email },
-            sharedById: driveShares.sharedBy,
+            sharedById: makerOf(driveShares),
             record: driveShares.record,
             recordSignature: driveShares.recordSignature,
             recordMlDsaKey: driveShares.recordMlDsaKey,
@@ -7007,7 +7007,7 @@ export async function listSharesByGranter(userId: string) {
                 // The grantee's served identity, for the owner to check against the pin
                 // before re-sealing an older share.
                 granteeIdentity: publicIdentityColumns,
-                sharedById: driveShares.sharedBy,
+                sharedById: makerOf(driveShares),
                 record: driveShares.record,
                 recordSignature: driveShares.recordSignature,
                 recordMlDsaKey: driveShares.recordMlDsaKey,
@@ -7282,7 +7282,6 @@ const linkColumns = {
     lastUsedAt: driveLinks.lastUsedAt,
     createdAt: driveLinks.createdAt,
     revokedAt: driveLinks.revokedAt,
-    sharedById: driveLinks.sharedBy,
     record: driveLinks.record,
     recordSignature: driveLinks.recordSignature,
     recordMlDsaKey: driveLinks.recordMlDsaKey,
@@ -7293,7 +7292,7 @@ const linkColumns = {
  */
 const managedLinkColumns = {
     ...linkColumns,
-    makerId: makerOf(driveLinks),
+    sharedById: makerOf(driveLinks),
     noteEnvelope: driveLinks.noteEnvelope,
 };
 

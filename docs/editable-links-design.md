@@ -54,7 +54,7 @@ A released app can end a link it doesn't know, today. The device that changes a 
 No app update can fix that, since the apps are already out. It is fixed on the server, and **nothing has to ship in the apps first**:
 
 - **"Can add files" links are never in `drive_links`.** They have a table of their own. They hold no key of the folder, so a key change has nothing to do for them, and no released app is ever told of them: not in its work, not in the clean-up, not in its lists. They are not in the owner's sharing ledger or a family's sealed list either.
-- **Edit links are in `drive_links`, with a role**, since a view link can become one. A device asking for a key change's work says which kinds of link it knows. One that says nothing is taken to know view links only. An edit link is then left out of its work, and out of both ways of ending links. It is **paused**: it opens for nobody until one of the maker's newer devices seals it for the new key (section 6).
+- **Edit links are in `drive_links`, with a role**, since a view link can become one. A device asking for a key change's work says which kinds of link it knows. One that says nothing is taken to know view links only. An edit link is then left out of its work, and out of both ways of ending links. It is **paused**: it opens for nobody until a newer device seals it for the new key: the owner's in My files, any member's in a family (section 6).
 
 From reading the code on main, not from running a released app: both phones keep fields of the sharing ledger they don't know when they save it, an unknown notification reads "New activity in HushOS", and an edit link opened in an older app is an ordinary view link there. Turning one off from an older app works.
 
@@ -123,10 +123,13 @@ Today the token alone gets the ciphertext, and the server can't check the passwo
 So a write needs a key that only the whole address, and the password if there is one, can give:
 
 ```
-writingSeed = HKDF-SHA256(linkKey, info = ["hushos/drive/link-write/v1", linkId, workspaceId, generation])
+Ed25519 seed   = KDF(linkKey, "ed25519", generation, token)
+ML-DSA-87 seed = KDF(linkKey, "ml-dsa-87", generation, token)
 ```
 
-From the seed comes an Ed25519 and ML-DSA pair. The server stores the public half. A new **generation** starts when the link is made, when its password changes and when it is turned from view to edit. Earlier generations' public keys are kept, marked ended, so old records can still be named. **Every end of a generation comes with a key change** (section 6), a new password included. That is what gives one rule for which signatures still count.
+The token is in there so that the keys stand for the whole address: whoever signs for them has signed for the address too, and nobody can put another token beside the right secret and have an address shown that leads elsewhere (section 6).
+
+`KDF` and every other format is in section 18. The server stores the public half. A new **generation** starts when the link is made, when its password changes, when it gets a new address (section 11) and when it is turned from view to edit. Earlier generations' public keys are kept, marked ended, so old records can still be named. **Every end of a generation comes with a key change** (section 6), a new password included. That is what gives one rule for which signatures still count.
 
 "Can add files" needs no writing key: nothing a visitor signs is stored there, so there is nothing for anyone to check later. The page only has to show the server that it holds the whole address and the password. It sends a **pass** made from `linkKey`, of which the server keeps a hash (section 17).
 
@@ -137,7 +140,7 @@ The server can't be the one to say which key belongs to the link, or it would na
 - **My files.** The maker's device signs, hybrid: `["hushos/drive/link-writer", 1, workspaceId, nodeId, keyEpoch, linkId, generation, keysDigest, granterUserId, granterKeyVersion]`. People the folder is shared with check it against the maker they already trust. The owner's own devices go by their sealed sharing ledger, which records the link's role and generation.
 - **Family folders.** The share record that exists, with role `editor` and the digest of the writing keys as `granteeKeyDigest`. Shipped clients and the server refuse exactly that today (`family-shares.ts` requires role `viewer` and an empty digest for a link), and an old client could end a link it refuses. So every client reads it one release before any writes it.
 
-`keyEpoch` is there so a stopped link's statement can't be replayed: after the key change it names an old epoch. So a key change has to renew the statement of every link that goes on, when another share on the folder is stopped, say. The maker's walking device signs it for the new epoch in the batch that carries the link's envelope, and the two are stored in one transaction. If someone else's device walks, or an older one of the maker's, the link is paused until a newer device of the maker's has done both. (The family record names no epoch and needs no renewing.)
+`keyEpoch` is there so a stopped link's statement can't be replayed: after the key change it names an old epoch. So a key change in My files has to renew the statement of every link that goes on, when another share on the folder is stopped, say. The maker's walking device signs it for the new epoch in the batch that carries the link's envelope, and the two are stored in one transaction. If an older device of theirs walks, the link is paused until a newer one has done both. (The family record names no epoch and needs no renewing.)
 
 The epoch helps a reader who can see the linked folder. Someone who was only given a folder inside it can't tell, and has the server's word. The family record has no epoch, so there too it is the server's word until the family's sealed list of shares says the link ended.
 
@@ -169,7 +172,7 @@ A new verdict, `by-link`:
 - **Gone when the page is closed,** unless they tick "Remember my name", which is off. It is then kept in that browser, for these pages only, and never sent to us in the clear.
 - Two people on one link can type the same name, and an editor of the folder can write one into a file's attributes. It is evidence of nothing, and no wording may suggest it is.
 
-An edit link asks the same. Where the name goes in a version's record is settled with the formats of E2.
+An edit link asks the same. There the name travels with the version it was saved with, sealed under a key of its own and never signed (section 18).
 
 ### The maker's note
 
@@ -213,7 +216,7 @@ A visitor first shows that they hold the address and the password. For an edit l
 2. The link's kind allows this action, now, not when the ticket was made.
 3. The ticket is this link's and names its latest generation.
 4. The item is inside the link's item: walk up to it, as reads do. Not in the Trash. The link's own item can't be renamed, moved or trashed.
-5. In a family: the family still allows it, and the maker is still a member.
+5. In a family: the family still allows it, and neither a removal nor a paused member holds its edit links (section 11). Whether the maker is still a member isn't asked.
 6. The link's allowance, item count and open uploads; then the owner's or family's space.
 7. The folder isn't being given new keys (409 `rotating`), the epoch is current, the version is the one the edit started from. A new folder is at most 10 below the link's item.
 8. The record's signature holds under the stored public key, over a statement naming this link. The visitor can't choose the signer: a record that names a person is refused.
@@ -244,6 +247,7 @@ The end date could go in the maker's signature, but a reader has only the server
 | Edit to view           | Every write refused, open uploads released         | Key change. The link is carried over as a view link.                                                                                            |
 | Edit, turned off       | Refused for reading and writing                    | Key change, as today                                                                                                                            |
 | Edit, password changed | New generation. The old password writes nothing.   | Key change, new for edit links. It also shuts the old password out of reading what comes next.                                                  |
+| Edit, new address      | New generation. The old address opens nothing.     | Key change, as for a new password. In a family folder (section 11).                                                                             |
 | Add files, turned off  | Refused                                            | None. What waits is taken in, then the seed is deleted.                                                                                         |
 | End date passes        | Refused                                            | None today, and none for view or add files. New for edit: the maker's device turns the link off when it next opens, and the key change follows. |
 
@@ -251,12 +255,27 @@ Changing from edit to view, or changing the password, needs the key change so th
 
 A stopped link stays stopped. There is no "turn on again", because the address may have been the problem.
 
-One hole to close with it: `secretEnvelope` keeps the link's secret sealed under the item's own key, so the owner can show the address again. The server gives it only to members, but a server working with anyone who can view the item could open it, and for an edit link that yields the writing key. So the secret of a link that writes is sealed **under a key from the maker's settings key instead**, in My files and in families, and bound to the link but not to an epoch.
+One hole to close with it: `secretEnvelope` keeps the link's secret sealed under the item's own key, so the owner can show the address again. The server gives it only to members, but a server working with anyone who can view the item could open it, and for an edit link that yields the writing key. So the secret of a link that writes, with its token and stretched password, is never under the item's key:
 
-Two things follow:
+- **In My files** it is in a record under a key from the maker's settings key.
+- **In a family folder** it is in a record under a key from the family folder's own key, which only members have. Somebody one item is shared with doesn't have it, nor does a view link's visitor. The record names no account: the link is the family's, whoever made it (decided 28 December 2026, section 16).
 
-- **Only the maker's devices can seal an edit link for new keys.** When another family member changes a folder's keys, or an older app does, the link is paused, and a device of the maker's resumes it when next opened. It needs nothing from before the change: it has the secret, and the folder's new key. Visitors read "This link isn’t available right now." The row in the share sheet says "Paused until Maya opens HushOS", for a manager who wonders.
-- Only the maker can copy the address again.
+Both are bound to the item, the link and its generation, and to no key epoch of the item.
+
+**Any member's device can seal a family's edit link for new keys**, and resume one that an older app left out. It needs the record and the item's new key, and nothing of the maker's. Until then the link is paused: visitors read "This link isn’t available right now." In My files only the owner's devices change keys, so there it is one of theirs. Every member can also copy the address again, as with a family's view link.
+
+**What the family's record proves.** That it opens says only that somebody with the folder's key sealed it: any member, or one who has left and still has an old key. It doesn't say who. A device that believed it could seal the item's new key for a stranger's secret, and hand that stranger the folder. So the check that counts is another one, and it is part of opening:
+
+- the link has a share record somebody in the family signed, that verifies, and that is on the folder's signed list for this very item;
+- the secret, the token and the password in the family's record make the very keys that record names.
+
+If not, nothing is given out, and the link stays paused: a device that can't open the record never reports the link as ended. What this leaves:
+
+- **A member can spoil the record.** Any member can put a false one in the place of the right one, and the link then pauses for everybody until somebody who still has the address, or a manager with a new address, mends it. They can't make it lead elsewhere. The server can do as much by losing it.
+- **An old record served again** opens for as long as the link's signed record is on the list, and says what it said: the same address. After a new address or a new password its keys are no longer the ones on the list, and it doesn't open.
+- **The version of the folder's key** is named, so a record can't be passed off as one under newer keys. One under an earlier version still opens for a device that has that key: an older app's key change leaves it there. The next newer device seals it under the present one.
+- **Two members at once** seal the same secret, so either record is right. The server takes one per generation, and refuses one for a generation that has ended or under a key of the folder that isn't the present one.
+- **A member still on version 2 keys** can do all of this, since the list and the records take their signature. What they can't do is lock again what a link _wrote_, which needs version 3 (section 18): their device leaves that item to somebody else's.
 
 What it doesn't cover: a link that began as a view link had its secret under the item's key, and a server may have kept that copy. Turned into an edit link it keeps its address, so its secret too. Someone who could view the item, with such a server, could then write through it, as "someone with the link". A link made as an edit link has no such copy.
 
@@ -451,8 +470,29 @@ The iPhone, Android and Mac apps make, change, stop and undo links, take files i
 
 - **Who may.** The family's setting for sharing outside (Off, Managers, Everyone) covers all three kinds. It isn't split per kind: "may share with strangers" is the question it asks. When it is switched off or narrowed, links end as they do today.
 - **Where.** An edit link can't be on a family folder's top, only on something inside it: the top changes keys only when the family's keys are replaced, which is too much to need for turning off a link. "Can add files" can be on the top, since it never needs a key change.
-- **Who sees it.** Every member sees the links on the item, their kind and who made them. Managers can end any. The maker's note is the maker's alone (section 4).
-- **When the maker leaves or is removed.** For "Can add files", section 19: leaving changes nothing for the link, a removal shuts the links that person made until a manager has said which go on, and what was sent stays and is taken in by any other member's device.
+- **Who sees it.** Every member sees the links on the item, their kind and who made them, and can copy the address of one. Managers can end any. The maker's note is the maker's alone (section 4).
+- **An edit link is the family's, not its maker's** (decided 28 December 2026). It doesn't end because the person who made it goes. Three cases:
+
+    | What happens                    | The family's edit links                                                                                                                                                                                                      |
+    | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | A member **leaves** by themself | Go on at their addresses. Managers are told that this person still knows them, and offered **New address** and **Turn off** for each.                                                                                        |
+    | A member is **removed**         | All of them only show, from the transaction that removes the member, until a manager has chosen for each: **New address**, **Keep** or **Turn off**. For those the removed person made, New address is chosen to start with. |
+    | A member is **paused**          | All of them only show while the pause stands. Then they go on as they were.                                                                                                                                                  |
+    - A member who deletes their account leaves the family first, and the link stays without a maker's name (`docs/family-sharing-design.md`).
+    - All, and not only the ones that person made: every member can read every address.
+    - The choice is owed by the family, not by the manager who removed: any manager's device shows it, some links can be chosen now and the rest later, and it is held on the server so that it outlives a closed app.
+    - "Only show" is the server's refusal, in the transaction of every write (section 5). It signs nothing and changes no keys. An upload that is open then doesn't land, and its bytes are released.
+    - A removal's key change goes on meanwhile and carries the links, so they go on showing.
+
+- **A new address** is a new token, a new secret and a new generation of the same link, with its dates, its allowance and what it brought. It is made by a manager's device:
+    1. It signs a new share record for the link's new keys, in its own person's name. On the folder's list it takes the place of the old one, so the old address is vouched for by nobody.
+    2. It seals the family's record under the folder's present key. **Never under one the person who left has:** while the folder still waits for its new keys, the new address waits too.
+    3. The key change follows, as for a new password, and what came through the old address is judged by section 4: an earlier version still reads "by link" if the list that closed its key has it.
+
+    Who used the old address needs to be sent the new one, and the screen says so. The old record is taken off the list by its own digest: item and link are the same for both.
+
+- **Keep** signs nothing and changes nothing but the server's refusal.
+- **A "Can add files" link of a family's folder** goes by section 19: leaving changes nothing for the link, a removal shuts the links that person made until a manager has said which go on, and what was sent stays and is taken in by any other member's device.
 - **Whose space.** The family's. The link's allowance is what keeps one link from filling it for everyone.
 - **Children.** Child accounts are designed and not built (`docs/groups-design.md` 3.6). Their default, no public links until a guardian allows it, covers all three kinds. One addition: in a family with a child, only managers may make a link that writes, whatever the setting, because what strangers add appears in front of the child. The server enforces both.
 
@@ -475,6 +515,19 @@ The iPhone, Android and Mac apps make, change, stop and undo links, take files i
 | Pretend to be the owner or a member                     | Refused by the server; and the writer named in the signature, for every client that checks                   |
 | Stay in after the link is turned off                    | Refused at once; what they already downloaded is theirs                                                      |
 | See what is in an "add files" folder                    | They have no key for it                                                                                      |
+
+**A member of the family**
+
+- **Can read the address of every edit link in the folders they are in, and write through it as "someone with the link".** What they write then says it came by link, not who. They could change the same files under their own name; what they gain is that it isn't said. That is the price of links that belong to the family (section 6).
+- Can put a false record of a link's address in the place of the right one. It opens nowhere, and the link pauses.
+- Can keep an address, and hand it to anybody, as with a view link.
+
+**Somebody who has left the family, or was removed**
+
+- **May still know the address of every edit link the family had, and it works until somebody turns the link off or gives it a new address.** After a removal it only shows until a manager has chosen. After leaving by themself it goes on, and managers are told.
+- Has the folder's old key, so can still seal a family's record under it. Even with the server's help it opens nowhere, unless it says what the signed list already says.
+- After **Keep**, or when nobody acts on a member who left, can go on writing through the address for as long as the link lives.
+- Together with a dishonest server: can write while a removal's choices are open or a pause stands, since those holds are the server's word, and after New address or Turn off until the key change is done.
 
 **The owner or maker** (the visitor trusts them, perhaps wrongly)
 
@@ -505,6 +558,7 @@ To change in the PR that ships each kind, not before:
 | Links, exact terms          | Nothing                                                                                                | "Add files": sealed to keys the address names; opens on the owner's devices, or in a family's folder on any member's. What somebody removed from the family could still open (section 19)                                                                                                                                            |
 | Signatures                  | "Every name and every version is also signed by the account that wrote it."                            | Three cases, kept apart. Written by an account: signed by it. Changed through an edit link: signed with the link's key, which says it came through the link and not who. Sent to an "add files" link: signed by the device that added it, which says it came through a link. The sender signed nothing, and nobody vouches for them. |
 | Signatures                  | "A key that only opens a folder, such as a link’s, can no longer plant a file or rename one unnoticed" | Stays true of a view link; an edit link can add and change, marked                                                                                                                                                                                                                                                                   |
+| Links, in a family          | Nothing                                                                                                | An edit link belongs to the family: every member can read its address, and so change files as "someone with the link", without a name. Somebody who has left may still know it, until it is turned off or gets a new address                                                                                                         |
 | Stopping                    | One account of turning off a link                                                                      | That "add files" needs no key change, and edit to view does one                                                                                                                                                                                                                                                                      |
 | What the server sees        | "which account wrote each change", "that a link exists"                                                | Adds: that a change came through a link, a link's kind and its counts; that a link has a note, not what it says                                                                                                                                                                                                                      |
 | Versions, on every page     | One earlier version                                                                                    | The rules of `docs/version-history-design.md`, in its own release                                                                                                                                                                                                                                                                    |
@@ -519,6 +573,7 @@ The same words stand in the terms, the privacy policy, `llms.txt`, the compariso
 Each fails on something a person, an operator or an attacker would notice.
 
 - **Crypto twins**, fixtures shared by TypeScript and Rust: a swapped public key, blind or link id in the "add files" box is refused; a drop moved to another link, workspace or object doesn't open; a sent file's name that breaks the rules, sent by a changed page, is left out and the file is added; a note moved to another link, account or drive doesn't open; its copy in a taken-in file opens for the maker, not for anyone else the folder is shared with, and not on another file; a wrong password gives another pass and another writing key; an earlier generation doesn't verify; a link's signature never verifies as an account's in any form, nor the reverse.
+- **Crypto twins, a family's record of a link:** opened in another family, folder, item, link or generation, or under another version of the folder's key; one with another secret, token or password than the signed list vouches for; one whose share record is off the list, or on it for another item; the maker's record in its place and the reverse; an old address after a new one.
 - **Server**: each check in section 5 refused by itself, at begin and at completion; turned off, expired or made view between the two; the token without the writing key; one visit touching another's upload; the last bytes of an allowance taken by two uploads at once; the space given back after abort, undo and purge; every user-only function refusing a link.
 - **Space**: a link with no limit, stopped by the reserve while the owner's own upload still goes through; two uploads at once at that edge; each notice once, also when the space was freed and filled again; notices with share notices off; managers told in a family, other members not.
 - **The note**: a manager and another member get none from the server, in any list; an older app's password change and key change leave it as it was; only the maker can change it.
@@ -530,7 +585,7 @@ Each fails on something a person, an operator or an attacker would notice.
 - **Key changes**: another share on the folder is stopped, and the surviving edit link still works and still verifies for a person the folder is shared with. A link's earlier version still reads "by link" after its generation ended and two key changes; one planted later under the past key doesn't. A present record of the old password doesn't count once its item has new keys.
 - **Reports**: a request page removed, and the folder, its files and the waiting ones are there; a stranger's file reported through its folder, removed, and the owner's files are there; a link's version removed from a person's file, and the earlier one restores.
 - **Taking in**: a file taken in opens byte for byte, with its thumbnail, at sizes around the padding steps; a drop whose size doesn't fit its object is kept aside, and so is one that is wrong within the same padding step (8,500 against 8,000 and a 300-byte thumbnail); a folder that can't take the file, and another chosen; two devices at once; a drop handed over again after it was taken in, also when the file was moved or is in the Trash; killed after publishing and before the drop is closed; a drop that doesn't open; a folder in the Trash; a key change running.
-- **Families**: those of section 19; maker removed during an upload; sharing narrowed; an old client meeting an `editor` link record; a link on a folder's top refused.
+- **Families**: those of section 19; an edit link resumed by a member who didn't make it, its maker gone; a member removed during an upload through any of the family's edit links; a removal's choices begun by one manager and ended by another; a paused member, and what goes on after; two managers giving one link a new address at once; two members sealing one link at once; a new address while the folder waits for its new keys; sharing narrowed; an old client meeting an `editor` link record; a link on a folder's top refused.
 - **Browser specs**: both visitor pages at phone size in WebKit, with a password, ended, and full; two visitors saving one file, on a link to its folder and on a link to the file alone.
 
 ## 15. Order of PRs
@@ -670,15 +725,23 @@ Each fails on something a person, an operator or an attacker would notice.
 5. **"Can edit"**, after "Can add files". It waits for the three pieces above, and for the server to refuse apps that don't know edit links. With that, every app that opens such a folder reads what a link wrote, so nothing has to be out one release ahead, and edit links needn't be kept to My files. The last is looked at again in E2.
 
     - **E1, leaving a link paused**, as built. All of it is the server's to decide, so no app can end such a link by leaving it out. Behind `DRIVE_EDIT_LINKS_ENABLED`, off by default: while it is off, `editor` is a kind the server doesn't know.
-        - **Whose work it is.** A device that names `editor` in `linkRoles` gets `editLinks` beside `links`, in Drive's work and in a family's top folder: the edit links its own account made, and nobody else's. Only that account's batch seals one again (`editLinks`, the link's id and its envelope) or says that it can't (`unsealableLinks`, which ends it). From anybody else, both are passed over.
-        - **Left out, it waits** under the old key, whoever left it out, its maker's device too. It opens for nobody until a later key change by its maker's device takes it along. Resuming it outside a key change comes with E4.
-        - **Once its maker has left the family it ends** with the next key change, whoever makes it: nobody could seal it again. That holds with the switch off too, since it only ends what is dead. Ending it when they leave is E3's (section 11), and so is taking it off the family's signed list, which this doesn't.
+        - **Whose work it is.** A device that names `editor` in `linkRoles` gets `editLinks` beside `links`, in Drive's work and in a family's top folder: every edit link there, whoever made it. Its batch seals one again (`editLinks`, the link's id and its envelope) or says that it has ended (`unsealableLinks`). From a device that doesn't name the kind both are passed over.
+        - **Left out, it waits** under the old key, whoever left it out and whether or not its maker is still there. It opens for nobody until a later key change takes it along. Resuming it outside a key change comes with E4.
+        - Until E2 it was work for its maker's device alone, and ended once its maker had left the family. Both went on 28 December 2026 (section 16).
         - **No secret under the item's key.** An edit link among `links`, where each has one, isn't taken, and one that is sealed again keeps none (section 6).
         - **The web says nothing new yet.** It goes on naming no kinds until it can seal one (E4).
-    - **E2, keys:** link signatures, `by-link`, generations, the family record, the walker's `rekeyed` record and renewing statements, in TypeScript and Rust, with fixtures.
-    - **E3, server:** the writer type, the checks of section 5, `before_link_version`, undo, removing a single version after a report. Not reachable from any client.
-    - **E4, reading what a link wrote**, on the web, and resuming a paused link.
-    - **E5, writing**, on the web: the visitor's page, changing a link, Turn off and undo. The security page and the roadmap with it.
+    - **E2, keys and formats**, as built, in TypeScript (`drive/link-writer.ts`) and Rust (`drive/link_writer.rs`): section 18. Both hold to the same cases, each opens what the other made, and a fuzz target compares them. **No app calls any of it yet**, no server route takes any of it, and a family still signs view links only.
+        - **The maker needs an identity on version 3** (`docs/identity-v3-design.md`), which signs the word for the link's keys. So does whoever locks what a link wrote again: only version 2 of a record's statement can name a link as its writer.
+        - **A link signs only what it wrote itself.** The forms for taking something in and for locking it again are a person's; under a link's keys they are a bad signature. So is a file in suite 1 to 3: a link's signature always covers the stored bytes.
+        - **`by-link` is a verdict of its own** in every place that judges a version 2 record, so nothing that asks for `verified` takes a link's record for a person's.
+        - **After a key change** the marker rests on whoever made it: the link has to be named as the one who wrote the record, the record has to say that its signature was good then, and the change itself has to be signed by keys the reader knows. Otherwise it reads as unchecked. Under keys that person has replaced since, it reads as signed with replaced keys, like the change.
+        - **A word by keys its maker has replaced counts no longer.** Their device says it again under the present ones: E4's, with resuming.
+        - **The family record**: an app from here on reads a link's record with role `editor`, and only for a link served with the very keys it names. The other way round too: a view link served with a record of one that edits is refused.
+        - **A key change carries a family's edit link as it carries a view link**, whether or not its maker is still in the family.
+        - **The family's record of a link** opens only together with the link's signed record on the folder's list (section 6).
+    - **E3, server:** the writer type, the checks of section 5, `before_link_version`, undo, removing a single version after a report. Not reachable from any client. For families: the record beside the link with the version of the folder's key it is under, taken only for the link's present generation and the folder's present key; the holds of a removal and of a paused member, and the choices a removal leaves owed; a new address.
+    - **E4, reading what a link wrote**, on the web, and resuming a paused link: in a family by any member's device, which also seals the family's record again when the folder's key has changed.
+    - **E5, writing**, on the web: the visitor's page, changing a link, Turn off and undo, and in a family New address, Keep and Turn off after somebody goes. The security page and the roadmap with it.
     - **E6, iPhone and Android:** E4 and E5.
 
 6. **After "Can edit":** a link with a folder of its own (section 20). Then: a screen for sending in the phone apps, images, replacing with a file.
@@ -699,13 +762,13 @@ Each fails on something a person, an operator or an attacker would notice.
 8. **Keep every version a person wrote for 30 days when a link's save replaces it?** Recommended: yes, and it isn't optional: without it two saves by a stranger destroy a file. The same decision as number 5 in the version history note.
 9. **"Turn off and undo" beside "Turn off", able to put a file back for 30 days from the day the link changed it?** Recommended: yes. It leaves alone what someone has changed since, and says before you confirm how many files can't be put back. Longer would mean keeping old versions for as long as the link lives, up to a year.
 10. **No access log, no visitor addresses and no limit on opens, though others offer them?** Recommended: yes. Show counts and the last use. We say we don't log addresses, and that is worth more.
-11. **In a family, end a member's writing links when they leave or are removed?** Recommended: yes, unlike view links. Files not yet added are lost, and leaving says so first. **Decided differently for "Can add files", 28 December 2026:** the link goes on when its maker leaves, and waits for a manager's choice when they are removed; what was sent stays (section 19).
+11. **In a family, end a member's writing links when they leave or are removed?** Recommended: yes, unlike view links. Files not yet added are lost, and leaving says so first. **Changed, 28 December 2026:** neither kind ends when its maker leaves. "Can add files" links go on, wait for a manager's choice when their maker is removed, and what was sent stays (section 19). Edit links belong to the family: they go on when a member leaves, and only show after a removal until a manager has chosen for each (section 11). The price is in section 12.
 12. **In a family with a child account, only managers make links that write?** Recommended: yes, when child accounts are built.
 13. **Turning an edit link back to view, or changing its password, changes the folder's keys, as turning it off does?** Recommended: yes. The person sees it take effect at once; the rest happens in the background.
 14. **Ask before downloading a file that came through a link and can run on a computer?** Recommended: yes, once per file, and nothing for ordinary files.
 15. **Let owners report what someone added through their link?** Recommended: yes. The operator sees that it came through a link and that the sender is unknown, and removes only that. For a request page, removing ends the link and touches no files.
 16. **On a phone, "add files" links open in the browser, even where the app is installed?** Recommended: yes. It works on every phone from the first day, and the apps still make the links and receive the files. It is an exception to building everything in all apps at once. A screen in the apps, where big files go on in the background, is a later step.
-17. **An edit link pauses when someone else in the family changes the folder's keys, until the person who made it opens HushOS?** Recommended: yes. The alternative keeps a copy of the link's secret where someone who may only view could reach it with our server's help.
+17. **An edit link pauses when someone else in the family changes the folder's keys, until the person who made it opens HushOS?** Recommended: yes. The alternative keeps a copy of the link's secret where someone who may only view could reach it with our server's help. **Changed, 28 December 2026:** any member's device resumes it. The secret is kept under a key from the family folder's own key, which nobody who may only view one item has (section 6).
 18. **A private note on every link, for its maker?** Decided: yes (section 4). It is never shown to whoever opens the link, and the link's page doesn't name the maker. In a family folder managers can't read it: only the maker, since it is there for whoever makes the link to keep track.
 
 ## 17. The formats of "Can add files", and of the note
@@ -760,6 +823,41 @@ Each fails on something a person, an operator or an attacker would notice.
 **"Stopped" is the server's word.** Stopping a link makes the server refuse tickets and clear what it holds. Nothing the maker's device can check says that a file was sent before that. So the server together with somebody who had the link could still add files after the maker stopped it, if it kept the maker's record, and the maker's device couldn't tell. A new password is no different: the public keys stay the same. **An option for later:** the maker's settings are a sealed document that every device of theirs already reads. The ids of stopped links could be kept there, and a device would take in nothing more through those. A server that holds the newest settings back would still get past it. Not decided, and not built.
 
 **The weakest part** is that one seed opens everything sent through a link, for as long as the link lives and a copy of the maker's record exists. A key for each day would limit that, and the maker's device would have to be there to publish it. For a link that lives 30 days I'd accept it.
+
+## 18. The formats of "Can edit"
+
+`encode`, `Seal` and `linkKey` are those of section 17. `KDF(key, name, generation)` is HKDF-SHA-256 of 32 bytes to 32, with salt `"hushos/drive/link-write/v1"` and info `encode(["hushos/drive/link-write", 1, name, workspaceId, linkId, generation])`; for the writing keys the token is one more field at its end. Each format has one version and one length, and anything else is refused. A hybrid signature of a person on identity version 3 is Ed25519 (64) and ML-DSA-87 (4,627) over the same bytes, under the context `"hushos/identity/v3"`. A link's lattice half, whatever it signs, is under `"hushos/drive/link-writer/v1"`.
+
+| What                  | Format                                                                                                                                                                                                                                                                                           | Bytes                              | Kept by                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------- | ------------------------------------------------------ |
+| **Writing keys**      | Two seeds, `KDF(linkKey, "ed25519", generation, token)` and `KDF(linkKey, "ml-dsa-87", generation, token)`                                                                                                                                                                                       | 32 each                            | Nobody: made again each time                           |
+| **Public keys**       | Ed25519 (32) and ML-DSA-87 (2,592)                                                                                                                                                                                                                                                               | 2,624                              | The server, one pair for each generation               |
+| **Keys' digest**      | `SHA-256(encode(["hushos/drive/link-writer-keys", 1, workspaceId, linkId, generation, ed25519, SHA-256(mlDsa87)]))`                                                                                                                                                                              | 32                                 | Nobody: made again each time                           |
+| **Maker's word**      | The maker's hybrid signature over `encode(["hushos/drive/link-writer", 1, workspaceId, nodeId, keyEpoch, linkId, generation, keys' digest, granterUserId, granterKeyVersion])`. In My files; a new one with each key change                                                                      | 4,691                              | The server, given to whoever can open the item         |
+| **Family record**     | The share record every link in a family folder has, with role `editor` and the keys' digest where a view link has nothing                                                                                                                                                                        | as today                           | The server and the family's signed list, by its digest |
+| **Maker's record**    | `Seal(KDF(settings key, "maker", generation), ["hushos/drive/link-write/maker", 1, userId, nodeId, workspaceId, linkId, generation], secret, token, stretched password)`. In My files. 32 zeros where there is no password                                                                       | 136                                | The server, given only to the maker                    |
+| **Family's record**   | `Seal(KDF(folder's key, "family", generation), ["hushos/drive/link-write/family", 1, groupId, version of the folder's key, nodeId, workspaceId, linkId, generation], secret, token, stretched password)`. In a family folder. Opens only for the keys the family record on the signed list names | 136                                | The server, given to the folder's members              |
+| **Ticket**            | The link's signature, Ed25519 then ML-DSA-87, over `encode(["hushos/drive/link-ticket", 1, workspaceId, linkId, generation, challenge])`, with the server's 32 random bytes                                                                                                                      | 4,691                              | Nobody: checked and dropped                            |
+| **A name, a version** | The statement everybody signs (`docs/identity-v3-design.md` 4), form `written`, writer `["link", linkId, generation]`                                                                                                                                                                            | 64, and a batch signature of 4,627 | The row, like anybody's                                |
+| **Typed name**        | `Seal(KDF(content key, "name", generation), ["hushos/drive/link-write/name", 1, nodeId, versionId, objectId, workspaceId, linkId, generation], text)`, the text packed as a title is (section 17). Always there, also when empty                                                                 | 442                                | The row of the version                                 |
+
+**Why each names what it does.** The keys follow from the workspace, the link, the generation and the address, and so does their digest: no other link's keys fit, nor this one's from before a new password or a new address. The family's record names the version of the folder's key, which the maker's has no use for, and no account. The word names the item's key epoch, so one from before a key change says nothing after it. The record names no epoch, so a key change by anybody leaves it as it is.
+
+**Which signatures count.** A reader needs somebody it trusts to have vouched for the keys: in My files the drive's owner as the reader trusts them, in a family a record that verifies. Then it is about which key of the linked item the record's own item hangs from. That is the present one, or, while a key change hasn't reached the item yet, the one before. The reader knows it from its own copy of the drive: the envelopes it opens name the key they are under. The item's own key epoch doesn't say, since a new item in My files starts at a low one, whatever its folder has.
+
+| The record is                                                             | It counts if                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| under its item's present key, and the reader sees the item the link is on | My files: the word names the key the item hangs from or a later one, up to the linked item's present one. A family: the signed list has the link's record; or it no longer does, the key change that came with that hasn't reached the item, and the key it hangs from is one the link still went with |
+| the same, and the reader was only given something inside                  | the server serves a word at all, or the family's list has the record                                                                                                                                                                                                                                   |
+| an earlier version, under a past key                                      | the signed list that closed that key has it, whatever became of the link                                                                                                                                                                                                                               |
+
+So one key change after another doesn't bring an ended link back: during the second, what waits for it hangs from the key the first one made. In a family the list says that a link ended and not when, so which key was its last is the server's word, asked only of what a key change hasn't reached. Unsaid, the record doesn't count.
+
+A record that doesn't count is by an unknown signer, not a bad signature: nobody is blamed. The rows are held by `link-writer-cases.json`, for both languages.
+
+**The typed name goes with the version**, not in the file's sealed details as for a file that was sent: a visitor who edits isn't the only one who writes those, and a key change locks them again. Its key follows from the version's content key, which no key change touches. So whoever can open a version can read the name typed with it, an earlier version included, and nobody has to lock it again. It is not signed: the server could leave it out, and everyone with the link can type any name.
+
+**The ticket is a signature**, where "add files" sends a pass (section 17): the visitor has these keys anyway, and what the server kept of a pass would be one more thing that opens the link's door.
 
 ## 19. A family's folder: any member takes the files in
 

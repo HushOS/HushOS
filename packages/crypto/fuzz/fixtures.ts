@@ -10,6 +10,7 @@ import {
     type IdentityEnvelope,
 } from '../src/account/identity';
 import { decode } from '../src/primitives/keys';
+import type { LinkWriterFixture } from '../src/drive/link-writer-testkit';
 import type { GranteeSecrets } from '../src/drive/shares';
 
 /*
@@ -48,6 +49,15 @@ export const web = () => read('crates/hushos-core/fixtures/web.json');
 export const photoCases = () => read('crates/hushos-core/fixtures/photo-cases.json');
 /* crates/hushos-core/fixtures/photo-index-cases.json: a photo index's entries as a third implementation packs them. */
 export const photoIndexCases = () => read('crates/hushos-core/fixtures/photo-index-cases.json');
+/* A link that lets people edit, as this twin or the core made it (web-link-writer.json, core-link-writer.json). */
+export const linkWriter = (by: 'web' | 'core'): LinkWriterFixture =>
+    read(
+        by === 'web'
+            ? 'crates/hushos-core/fixtures/web-link-writer.json'
+            : 'packages/crypto/src/__fixtures__/core-link-writer.json',
+    );
+/* crates/hushos-core/fixtures/link-writer-cases.json: which signatures of such a link count. */
+export const linkWriterCases = () => read('crates/hushos-core/fixtures/link-writer-cases.json');
 /* packages/crypto/src/__fixtures__/core-groups.json: the group history, seals and cases. */
 export const groups = () => read('packages/crypto/src/__fixtures__/core-groups.json');
 /* crates/hushos-core/fixtures/web-groups.json: the same history as this twin signed it. */

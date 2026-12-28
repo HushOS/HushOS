@@ -190,6 +190,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "link_writer"
+path = "fuzz_targets/link_writer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "pins"
 path = "fuzz_targets/pins.rs"
 test = false
