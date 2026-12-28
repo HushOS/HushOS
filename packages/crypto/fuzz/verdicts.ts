@@ -75,6 +75,7 @@ import { contentLength, decryptChunk, encryptChunk } from '../src/drive/drive';
 import {
     linkTrust,
     linkWordStatement,
+    verifyLinkTicket,
     vouchedByMaker,
     type LinkRecordPlace,
     type LinkWord,
@@ -2380,7 +2381,8 @@ async function chunk(data: Uint8Array): Promise<Verdict> {
 
 /*
  * The keys of a link that lets people edit (link-writer.ts), as targets.rs has it: the statement its maker
- * signs, a fixture's word served with other fields, and whether a signature counts.
+ * signs, a fixture's word served with other fields, a ticket checked by a fixture's keys, and whether a
+ * signature counts.
  */
 function linkWordOf(value: unknown): LinkWord | undefined {
     if (!isObject(value)) return undefined;
@@ -2436,6 +2438,39 @@ async function linkWriterVerdict(value: Doc): Promise<Verdict | undefined> {
         }
         return ok(vouched !== null);
     }
+    if (op === 'ticket') {
+        const by = text(value, 'by');
+        const at = all({
+            workspaceId: text(value, 'workspaceId'),
+            linkId: text(value, 'linkId'),
+            generation: number(value, 'generation'),
+        });
+        const [challenge, ticket] = [bytes(value, 'challenge'), bytes(value, 'ticket')];
+        if ((by !== 'web' && by !== 'core') || !at || !challenge || !ticket) return undefined;
+        const link = linkWriter(by);
+        const keys = {
+            signingPublicKey: decode(link.signingPublicKey),
+            mlDsaPublicKey: decode(link.mlDsaPublicKey),
+        };
+        return either(
+            () => verifyLinkTicket(keys, at, challenge, ticket),
+            (held) => {
+                if (held) {
+                    invariant(
+                        encode(challenge) === link.challenge,
+                        'a ticket held for another challenge',
+                    );
+                    for (const [key, of] of Object.entries(at))
+                        invariant(
+                            String(of).toLowerCase() ===
+                                String(link.at[key as keyof typeof at]).toLowerCase(),
+                            `a ticket held for another ${key} than it was signed for`,
+                        );
+                }
+                return held;
+            },
+        );
+    }
     if (op !== 'trust' || !isObject(value.standing) || !isObject(value.place)) return undefined;
     const { standing, place } = value as { standing: Doc; place: Doc };
     const linked = isObject(place.linked) ? place.linked : null;
@@ -2465,9 +2500,14 @@ async function linkWriterVerdict(value: Doc): Promise<Verdict | undefined> {
             signingPublicKey: new Uint8Array(0),
             mlDsaPublicKey: new Uint8Array(0),
         },
-        standing: typeof listed !== 'boolean' ? { keyEpoch } : { listed, lastKeyEpoch },
+        standing:
+            typeof listed !== 'boolean'
+                ? { by: 'maker', keyEpoch }
+                : { by: 'family', listed, lastKeyEpoch },
     } as VouchedLink;
-    const at = isPast ? { onClosedList: place.onClosedList } : { linked: present };
+    const at = isPast
+        ? { under: 'past', onClosedList: place.onClosedList }
+        : { under: 'present', linked: present };
     return ok(linkTrust(vouched, at as LinkRecordPlace) !== null);
 }
 

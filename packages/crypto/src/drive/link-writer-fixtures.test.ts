@@ -52,7 +52,10 @@ describe.each([
             },
         );
         const { keyEpoch } = said;
-        const trusted = linkTrust(vouched, { linked: { keyEpoch, heldByEpoch: keyEpoch } });
+        const trusted = linkTrust(vouched, {
+            under: 'present',
+            linked: { keyEpoch, heldByEpoch: keyEpoch },
+        });
         const { metadataVersion, envelope, signature: first, latticeSignature } = link.metadata;
         const written = await wholeIntegrity(
             {

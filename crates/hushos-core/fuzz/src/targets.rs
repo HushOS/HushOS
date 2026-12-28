@@ -1648,6 +1648,8 @@ pub fn record_integrity(value: &Value) -> Option<Value> {
 /// - `word`: the statement its maker signs over these keys, or refused;
 /// - `vouch`: the word of a fixture, of the web's or the core's, served with these fields in place of its own.
 ///   Invariant: it vouches only for the generation, item, key epoch and maker it was signed for;
+/// - `ticket`: whether a ticket answers this challenge for this generation, by a fixture's keys. Invariant: only the
+///   challenge and the generation it was signed for;
 /// - `trust`: whether a signature counts (link_trust). Numbers JavaScript can't hold are skipped.
 pub fn link_writer(value: &Value) -> Option<Value> {
     const SAFE: u64 = (1 << 53) - 1;
@@ -1703,6 +1705,25 @@ pub fn link_writer(value: &Value) -> Option<Value> {
                 assert_eq!(word.granter_key_version, key_version);
             }
             Some(ok(json!(vouched.is_some())))
+        }
+        "ticket" => {
+            let fixture = fixtures::link_writer(&text(value, "by")?)?;
+            let at = LinkGeneration {
+                workspace_id: text(value, "workspaceId")?,
+                link_id: text(value, "linkId")?,
+                generation: number(value, "generation")?,
+            };
+            let (challenge, ticket) = (shape::bytes(value, "challenge")?, shape::bytes(value, "ticket")?);
+            let held = link_ticket_verify(public(fixture).unwrap(), at.clone(), challenge.clone(), ticket);
+            if matches!(held, Ok(true)) {
+                let signed = &fixture["at"];
+                assert_eq!(Some(challenge), shape::bytes(fixture, "challenge"));
+                assert_eq!(Some(at.generation), number(signed, "generation"));
+                for (served, key) in [(&at.workspace_id, "workspaceId"), (&at.link_id, "linkId")] {
+                    assert_eq!(served.to_lowercase(), text(signed, key).unwrap().to_lowercase(), "{key}");
+                }
+            }
+            Some(either(held, |held| json!(held)))
         }
         "trust" => {
             let (standing, place) = (value.get("standing")?, value.get("place")?);

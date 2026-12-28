@@ -875,7 +875,8 @@ export function documents(target: Target): Uint8Array[] {
         case 'link_writer':
             return [
                 ...(['web', 'core'] as const).flatMap((by) => {
-                    const { at, word, signingPublicKey, mlDsaPublicKey } = linkWriter(by);
+                    const { at, word, signingPublicKey, mlDsaPublicKey, challenge, ticket } =
+                        linkWriter(by);
                     const { workspaceId, linkId, generation, nodeId } = at;
                     const { keyEpoch, granterUserId, granterKeyVersion } = word;
                     const said = {
@@ -891,6 +892,19 @@ export function documents(target: Target): Uint8Array[] {
                         json({ op: 'word', word: said, signingPublicKey, mlDsaPublicKey }),
                         json({ op: 'vouch', by, word: said }),
                         json({ op: 'vouch', by, word: { ...said, keyEpoch: keyEpoch + 1 } }),
+                        ...[
+                            {},
+                            { generation: generation + 1 },
+                            { challenge: challenge.slice(4) },
+                            { ticket: ticket.slice(4) },
+                            { ticket: `${ticket.slice(0, 90)}AAAA${ticket.slice(94)}` },
+                            { ticket: `${ticket.slice(0, -8)}AAAA${ticket.slice(-4)}` },
+                        ].map((other) =>
+                            json({
+                                ...{ op: 'ticket', by, workspaceId, linkId, generation },
+                                ...{ challenge, ticket, ...other },
+                            }),
+                        ),
                     ];
                 }),
                 ...linkWriterCases().trust.map((k: Json) =>

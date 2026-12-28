@@ -1,4 +1,9 @@
-import type { LinkWriterRecordContext, WriterNameContext } from './link-writer';
+import type {
+    LinkRecordPlace,
+    LinkStanding,
+    LinkWriterRecordContext,
+    WriterNameContext,
+} from './link-writer';
 
 /*
  * One generation of a link that lets people edit, as either language made it
@@ -39,3 +44,13 @@ export type LinkWriterFixture = {
     nameEnvelope: string;
     noNameEnvelope: string;
 };
+
+/*
+ * A standing and a place as crates/hushos-core/fixtures/link-writer-cases.json has them, which names no
+ * kind: a standing has either `listed` or the word's epoch, a place either `onClosedList` or `linked`.
+ */
+type Row = Record<string, unknown>;
+export const standingOf = (row: Row) =>
+    ({ by: 'listed' in row ? 'family' : 'maker', ...row }) as LinkStanding;
+export const placeOf = (row: Row) =>
+    ({ under: 'onClosedList' in row ? 'past' : 'present', ...row }) as LinkRecordPlace;

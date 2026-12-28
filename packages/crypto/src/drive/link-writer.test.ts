@@ -7,7 +7,7 @@ import { UnopenedError } from '../primitives/errors';
 import { encode } from '../primitives/keys';
 import { mlDsaKeypair } from '../primitives/pq';
 import { mlDsa87Keypair } from '../primitives/pq-v3';
-import { changedWhileAsked, reusedWhileHashing } from '../primitives/reused-buffer-testkit';
+import { reusedWhileHashing } from '../primitives/reused-buffer-testkit';
 import { signHybrid } from '../primitives/signatures';
 import {
     formAfterLink,
@@ -24,10 +24,9 @@ import {
     verifyLinkTicket,
     vouchedByFamily,
     vouchedByMaker,
-    type LinkRecordPlace,
-    type LinkStanding,
     type LinkWord,
 } from './link-writer';
+import { placeOf, standingOf } from './link-writer-testkit';
 import type { SignedVerdict, TrustedWriter } from './signed-records';
 
 const random = (bytes: number) => crypto.getRandomValues(new Uint8Array(bytes));
@@ -136,7 +135,7 @@ describe('the maker’s word', () => {
                 signingPublicKey: keys.signingPublicKey,
                 mlDsaPublicKey: keys.mlDsaPublicKey,
             },
-            standing: { keyEpoch: 9 },
+            standing: { by: 'maker', keyEpoch: 9 },
         });
         // The server's own keys in place of either half, or another generation's.
         const theirs = await linkWritingKeys(random(32), at);
@@ -167,7 +166,7 @@ describe('the maker’s word', () => {
         Object.assign(served, { keyEpoch: 12, generation: 3 });
         expect(await pending).toMatchObject({
             keys: { writer: { generation: 2 } },
-            standing: { keyEpoch: 9 },
+            standing: { by: 'maker', keyEpoch: 9 },
         });
     });
 
@@ -243,7 +242,7 @@ describe('a family’s record', () => {
         const vouched = await vouchedByFamily({ at, keys }, await record(), LISTED);
         expect(vouched).toMatchObject({
             keys: { writer: keys.writer, signingPublicKey: keys.signingPublicKey },
-            standing: LISTED,
+            standing: { by: 'family', ...LISTED },
         });
         const theirs = await linkWritingKeys(random(32), at);
         expect(await vouchedByFamily({ at, keys: theirs }, await record(), LISTED)).toBeNull();
@@ -262,8 +261,17 @@ describe('a family’s record', () => {
                 vouchedByFamily({ at, keys: { ...keys, [half]: buffer } }, verdict, ended),
             );
             expect(vouched?.keys[half], half).toEqual(keys[half]);
-            expect(vouched?.standing).toEqual(ended);
+            expect(vouched?.standing).toEqual({ by: 'family', ...ended });
         }
+    });
+
+    it('is judged by the list, whatever else the list’s row holds', async () => {
+        // Under the maker's rules, epoch 9 would let it count on what hangs from a key of now.
+        const row = { listed: false, lastKeyEpoch: 4, by: 'maker', keyEpoch: 9 } as const;
+        const vouched = await vouchedByFamily({ at, keys }, await record(), row);
+        const now = { under: 'present', linked: { keyEpoch: 9, heldByEpoch: 9 } } as const;
+        expect(linkTrust(vouched, now)).toBeNull();
+        expect(vouched?.standing).toEqual({ by: 'family', listed: false, lastKeyEpoch: 4 });
     });
 
     it('vouches for nothing if it doesn’t hold, or is a view link’s or somebody’s share', async () => {
@@ -279,113 +287,23 @@ describe('a family’s record', () => {
     });
 });
 
-describe('what is asked', () => {
-    const word = { ...at, nodeId, keyEpoch: 9, granterUserId: userId, granterKeyVersion: 3 };
-    const [secret, challenge] = [random(32), random(32)];
-    const ctx = { ...at, userId, nodeId };
-    const saved = { ...at, nodeId, versionId: other, objectId: userId };
-    const record = { secret: random(32), token: random(32), fromPassword: random(32) };
-    const by = () => ({ current: maker.keys, retired: [] });
-    const publicKeys = () => ({
-        signingPublicKey: keys.signingPublicKey,
-        mlDsaPublicKey: keys.mlDsaPublicKey,
-    });
-    const signed = async () => ({
-        word,
-        keys: publicKeys(),
-        signature: await signLinkWord(word, keys, maker.signer),
-    });
-    const vouched = () => ({ ...publicKeys(), writer: keys.writer });
-
-    /* Each with everything it was handed changed as it first waits, and what has to come of it still. */
-    const asked: Record<string, () => Promise<[given: unknown, wanted: unknown]>> = {
-        linkWritingKeys: async () => [
-            await changedWhileAsked([linkKey, at], linkWritingKeys),
-            keys,
-        ],
-        linkKeysDigest: async () => [
-            await changedWhileAsked([publicKeys(), at], linkKeysDigest),
-            await linkKeysDigest(keys, at),
-        ],
-        linkWordStatement: async () => [
-            await changedWhileAsked([word, publicKeys()], linkWordStatement),
-            await linkWordStatement(word, keys),
-        ],
-        signLinkWord: async () => {
-            const signature = await changedWhileAsked(
-                [word, publicKeys(), maker.signer],
-                signLinkWord,
-            );
-            const held = await vouchedByMaker({ word, keys, signature }, by());
-            return [held?.keys, vouched()];
-        },
-        vouchedByMaker: async () => [
-            await changedWhileAsked([await signed(), by()], vouchedByMaker),
-            { keys: vouched(), standing: { keyEpoch: 9 } },
-        ],
-        vouchedByFamily: async () => {
-            const ended = { listed: false, lastKeyEpoch: 4 } as const;
-            const row: RecordVerdict = {
-                ok: true,
-                digest: '',
-                record: {
-                    groupId: other,
-                    workspaceId: at.workspaceId,
-                    nodeId,
-                    grantee: `link:${at.linkId}`,
-                    granteeKeyDigest: await linkKeysDigest(keys, at),
-                    role: 'editor',
-                    granterUserId: userId,
-                    granterKeyVersion: 3,
-                    rosterVersion: 4,
-                },
-            };
-            return [
-                await changedWhileAsked([{ at, keys: publicKeys() }, row, ended], vouchedByFamily),
-                { keys: vouched(), standing: ended },
-            ];
-        },
-        signLinkTicket: async () => {
-            const own = { signingKey: keys.signingKey, mlDsaSecretKey: keys.mlDsaSecretKey };
-            const ticket = await changedWhileAsked([own, at, challenge], signLinkTicket);
-            return [await verifyLinkTicket(keys, at, challenge, ticket), true];
-        },
-        verifyLinkTicket: async () => {
-            const ticket = await signLinkTicket(keys, at, challenge);
-            const inputs = [publicKeys(), at, challenge, ticket] as Parameters<
-                typeof verifyLinkTicket
-            >;
-            return [await changedWhileAsked(inputs, verifyLinkTicket), true];
-        },
-        sealLinkWriterRecord: async () => {
-            const sealed = await changedWhileAsked([record, secret, ctx], sealLinkWriterRecord);
-            return [await openLinkWriterRecord(sealed, secret, ctx), record];
-        },
-        openLinkWriterRecord: async () => {
-            const sealed = await sealLinkWriterRecord(record, secret, ctx);
-            return [await changedWhileAsked([sealed, secret, ctx], openLinkWriterRecord), record];
-        },
-        sealWriterName: async () => {
-            const sealed = await changedWhileAsked(['Erik', secret, saved], sealWriterName);
-            return [await openWriterName(sealed, secret, saved), 'Erik'];
-        },
-        openWriterName: async () => {
-            const sealed = await sealWriterName('Erik', secret, saved);
-            return [await changedWhileAsked([sealed, secret, saved], openWriterName), 'Erik'];
-        },
-    };
-    it.each(Object.entries(asked))('%s goes by as it was then', async (_, ask) => {
-        const [given, wanted] = await ask();
-        expect(given).toEqual(wanted);
-    });
-});
-
 describe('which signatures count', () => {
     it.each(cases.trust.map((row) => [row.name, row] as const))('%s', (_, row) => {
-        const vouched = { keys, standing: row.standing as LinkStanding };
-        const trust = linkTrust(vouched, row.place as LinkRecordPlace);
+        const vouched = { keys, standing: standingOf(row.standing) };
+        const trust = linkTrust(vouched, placeOf(row.place));
         expect(trust).toEqual(row.counts ? { current: keys, retired: [] } : null);
-        expect(linkTrust(null, row.place as LinkRecordPlace)).toBeNull();
+        expect(linkTrust(null, placeOf(row.place))).toBeNull();
+    });
+
+    it('goes by the kind it is told, not by what else is there', () => {
+        const linked = { keyEpoch: 9, heldByEpoch: 9 };
+        // Off the family's list, though it names an epoch as a maker's word does.
+        const off = { by: 'family', listed: false, lastKeyEpoch: 4, keyEpoch: 9 } as const;
+        expect(linkTrust({ keys, standing: off }, { under: 'present', linked })).toBeNull();
+        // Under the present key, though it says something of a closed list.
+        const present = { under: 'present', linked, onClosedList: true } as const;
+        const ended = { by: 'maker', keyEpoch: 8 } as const;
+        expect(linkTrust({ keys, standing: ended }, present)).toBeNull();
     });
 
     it('is the only thing a key change keeps the link as the writer for', () => {

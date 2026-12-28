@@ -8,8 +8,11 @@ import { mlDsa87Keypair, mlDsa87Sign, mlDsa87Verify } from '../primitives/pq-v3'
 import { LINK_WRITER_SIGNATURE_CONTEXT, sameWriter } from '../primitives/signature-batch';
 import {
     digest,
+    hybridKeysCopy,
     signStatement,
     verifyStatement,
+    withSigningKeys,
+    type HybridPublicKey,
     type HybridSigningKey,
 } from '../primitives/signatures';
 import { signHybridV3, verifyHybridV3 } from '../primitives/signatures-v3';
@@ -146,25 +149,8 @@ export async function linkWritingKeys(linkKey: Uint8Array, link: LinkGeneration)
     }
 }
 
-/* `sign` with a copy of the keys that nobody else can change while it runs, wiped after. */
-async function withSigningKeys<T>(
-    keys: HybridSigningKey,
-    sign: (own: HybridSigningKey) => Promise<T>,
-) {
-    const own = {
-        signingKey: copyOf(keys.signingKey),
-        mlDsaSecretKey: copyOf(keys.mlDsaSecretKey),
-    };
-    try {
-        return await sign(own);
-    } finally {
-        own.signingKey.fill(0);
-        own.mlDsaSecretKey.fill(0);
-    }
-}
-
 /* A generation's public keys as the server serves them: nobody's word yet. */
-export type LinkPublicKeys = { signingPublicKey: Uint8Array; mlDsaPublicKey: Uint8Array };
+export type LinkPublicKeys = HybridPublicKey;
 
 /*
  * SHA-256 of ["hushos/drive/link-writer-keys", 1, workspaceId, linkId, generation, ed25519, sha256(mlDsa87)],
@@ -224,7 +210,7 @@ export async function signLinkWord(word: LinkWord, keys: LinkPublicKeys, maker: 
  * or null if it doesn't.
  */
 export type FamilyStanding = { listed: true } | { listed: false; lastKeyEpoch: number | null };
-export type LinkStanding = { keyEpoch: number } | FamilyStanding;
+export type LinkStanding = { by: 'maker'; keyEpoch: number } | ({ by: 'family' } & FamilyStanding);
 /* Keys somebody the reader trusts has vouched for. */
 export type VouchedLink = { keys: WriterKeys; standing: LinkStanding };
 
@@ -233,12 +219,6 @@ const writerKeysOf = (
     at: LinkGeneration,
     { signingPublicKey, mlDsaPublicKey }: LinkPublicKeys,
 ): WriterKeys => ({ writer: writerOf(at), signingPublicKey, mlDsaPublicKey });
-/* Taken before anything is awaited, so that what was checked is what is given back. */
-const publicKeysOf = (keys: LinkPublicKeys): LinkPublicKeys => ({
-    signingPublicKey: copyOf(keys.signingPublicKey),
-    mlDsaPublicKey: copyOf(keys.mlDsaPublicKey),
-});
-
 /*
  * The link's keys if its maker vouches for them in My files, or null. `maker` is whoever may: the drive's
  * owner, as the reader trusts them, never as the server names them. A word by keys they have replaced
@@ -250,7 +230,7 @@ export async function vouchedByMaker(
 ): Promise<VouchedLink | null> {
     if (!maker) return null;
     const current = writerKeysCopy(maker.current);
-    const [word, keys] = [{ ...served.word }, publicKeysOf(served.keys)];
+    const [word, keys] = [{ ...served.word }, hybridKeysCopy(served.keys)];
     const signature = copyOf(served.signature);
     try {
         const by = {
@@ -261,7 +241,10 @@ export async function vouchedByMaker(
         if (!sameWriter(by, current.writer)) return null;
         const statement = await linkWordStatement(word, keys);
         if (!(await verifyHybridV3(statement, signature, current))) return null;
-        return { keys: writerKeysOf(word, keys), standing: { keyEpoch: word.keyEpoch } };
+        return {
+            keys: writerKeysOf(word, keys),
+            standing: { by: 'maker', keyEpoch: word.keyEpoch },
+        };
     } catch (error) {
         if (error instanceof CryptoError) return null;
         throw error;
@@ -277,8 +260,11 @@ export async function vouchedByFamily(
     record: RecordVerdict,
     list: FamilyStanding,
 ): Promise<VouchedLink | null> {
-    const standing = { ...list };
-    const [at, keys] = [{ ...served.at }, publicKeysOf(served.keys)];
+    // Of its own fields alone: whatever else the list's row holds is no part of the answer.
+    const standing: LinkStanding = list.listed
+        ? { by: 'family', listed: true }
+        : { by: 'family', listed: false, lastKeyEpoch: list.lastKeyEpoch };
+    const [at, keys] = [{ ...served.at }, hybridKeysCopy(served.keys)];
     if (!record.ok || record.record.role !== 'editor') return null;
     try {
         const { workspaceId, grantee, granteeKeyDigest } = record.record;
@@ -309,8 +295,8 @@ export async function vouchedByFamily(
  * - or it is an earlier version under a past key: whether the signed list that closed that key has it.
  */
 export type LinkRecordPlace =
-    | { linked: { keyEpoch: number; heldByEpoch: number } | null }
-    | { onClosedList: boolean };
+    | { under: 'present'; linked: { keyEpoch: number; heldByEpoch: number } | null }
+    | { under: 'past'; onClosedList: boolean };
 
 /*
  * The keys to judge a record by, for recordIntegrity and wholeIntegrity, or null where a link's
@@ -322,9 +308,9 @@ export function linkTrust(link: VouchedLink | null, place: LinkRecordPlace): Tru
     return link && counts(link.standing, place) ? { current: link.keys, retired: [] } : null;
 }
 function counts(standing: LinkStanding, place: LinkRecordPlace) {
-    if ('onClosedList' in place) return place.onClosedList;
+    if (place.under === 'past') return place.onClosedList;
     const { linked } = place;
-    if ('keyEpoch' in standing)
+    if (standing.by === 'maker')
         return (
             !linked ||
             (linked.heldByEpoch <= standing.keyEpoch && standing.keyEpoch <= linked.keyEpoch)
@@ -383,7 +369,7 @@ export async function verifyLinkTicket(
 ) {
     if (signature.length !== SIZES.linkWriter.ticket) return false;
     const statement = ticketStatement(at, challenge);
-    const { signingPublicKey, mlDsaPublicKey } = publicKeysOf(keys);
+    const { signingPublicKey, mlDsaPublicKey } = hybridKeysCopy(keys);
     const [first, second] = [
         copyOf(signature.subarray(0, SIZES.ed25519.signature)),
         copyOf(signature.subarray(SIZES.ed25519.signature)),
