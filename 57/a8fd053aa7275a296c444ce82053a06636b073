@@ -1,0 +1,185 @@
+.github/workflows/ci.yml
+  s_4677cab5ae2f49::t_09eec5e937d2f1 404,707,756-763,781-785,813,853-854,857-865,879-895,1380
+.github/workflows/webkit.yml
+  s_4677cab5ae2f49::t_21d2d23fff5d4f 90-92,94,102-109,125,129,169,171,185
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_cbd582f1b8e307 683,691,715
+apps/web/src/components/drive/list-actions.tsx
+  s_4677cab5ae2f49::t_8c8d5ac22838d4 96-99,127-128,172-179,356,382
+apps/web/src/components/drive/node-actions.tsx
+  s_4677cab5ae2f49::t_886a9ce818f711 16,128-129,292,508-509,536-538,587-594,651,653
+apps/web/src/components/drive/upload-controls.tsx
+  s_4677cab5ae2f49::t_19e2a67a894a89 29,36-37,50
+apps/web/src/components/photos/add-to-album-dialog.test.tsx
+  s_4677cab5ae2f49::t_149e8f0e5dce61 1-296
+apps/web/src/components/photos/add-to-album-dialog.tsx
+  s_4677cab5ae2f49::t_59491b5f73e7a6 1-573
+apps/web/src/components/photos/albums.test.tsx
+  s_4677cab5ae2f49::t_663387077eb5ec 1-106
+apps/web/src/components/photos/albums.tsx
+  s_4677cab5ae2f49::t_ba7c65cb48fe44 1-147
+apps/web/src/components/photos/cover-dialog.tsx
+  s_4677cab5ae2f49::t_865748f504c8a4 1-122
+apps/web/src/components/photos/photo-grid.tsx
+  s_4677cab5ae2f49::t_9635c11b12f4c1 108,120-121,406,472,641
+apps/web/src/components/photos/photos-view.test.tsx
+  s_4677cab5ae2f49::t_13c44a1c1db6ba 14,41-49,55-56,60-65,76,92-101,121,140-153,218-219,275-384
+apps/web/src/components/photos/photos-view.tsx
+  s_4677cab5ae2f49::t_f3ee19d68ed31e 4,7,10,13-14,16-17,19-20,26-27,37-39,43-53,61,64-65,68,71,75-76,94-95,99-102,108,110,130,137-188,190-191,194-195,199-206,211,218,222,229,231-232,235,240-241,252-265,268-285,289-341,346,349,352-365,367,383,387-405,407,409-411,413,415-445,448-471,475,485,530-531,549-662
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_336f8cd1cc7668 251-255,289,297-299
+apps/web/src/lib/api/system.server.ts
+  s_4677cab5ae2f49::t_7e0e0d372e2268 4,109-110
+apps/web/src/lib/drive/album-cover.ts
+  s_4677cab5ae2f49::t_30594e2ac61ec2 1-30
+apps/web/src/lib/drive/copy-room.test.ts
+  s_4677cab5ae2f49::t_7e566aec8cc8c4 1-137
+apps/web/src/lib/drive/copy-room.ts
+  s_4677cab5ae2f49::t_b78bb8be1e9afc 1-95
+apps/web/src/lib/drive/drive.ts
+  s_4677cab5ae2f49::t_454a9265c3a6be 567-575,582-583,590,607
+apps/web/src/lib/drive/move-across.test.ts
+  s_4677cab5ae2f49::t_72643b273e8538 25-26,28-30,33,55,62-64,66-71,87,91-98,101,108-117,226-272
+apps/web/src/lib/drive/move-across.ts
+  s_4677cab5ae2f49::t_30a119ab1bc0a4 1,4,18,20,116-123,128,138-139,156,162-166,176-189,223-230,232-252,254-267
+apps/web/src/lib/drive/save-copy.test.ts
+  s_4677cab5ae2f49::t_71c59444303f65 26-33,56-62,65,67,73,76,81-87,180,255-325
+apps/web/src/lib/drive/save-copy.ts
+  s_4677cab5ae2f49::t_deb10f2e960a19 6,8-16,31,66-67,69-74,79-80,88-170,190-195,198-199,202,206
+apps/web/src/lib/drive/transfers/account-events.ts
+  s_4677cab5ae2f49::t_56a47235b4fffb 1-20
+apps/web/src/lib/drive/transfers/transfers.ts
+  s_4677cab5ae2f49::t_4232e1a848bf80 1,192-193
+apps/web/src/lib/drive/transfers/uploads.test.ts
+  s_4677cab5ae2f49::t_4ce8a114b94551 230-261
+apps/web/src/lib/drive/transfers/uploads.ts
+  s_4677cab5ae2f49::t_6dcfdcf8b392f5 1,34-35,42,64-68,152-154,170
+apps/web/src/lib/drive/trash-nodes.test.ts
+  s_4677cab5ae2f49::t_a2b84442844b23 9,19-20,25,40-41,130-137
+apps/web/src/lib/photos/add-to-album.test.ts
+  s_4677cab5ae2f49::t_03edad384dea8b 1-457
+apps/web/src/lib/photos/add-to-album.ts
+  s_4677cab5ae2f49::t_998d0488e195e4 1-289
+apps/web/src/lib/photos/album-homes.ts
+  s_4677cab5ae2f49::t_3b20c3b09feea6 1-15
+apps/web/src/lib/photos/albums.ts
+  s_4677cab5ae2f49::t_62bd150602ce5a 1-87
+apps/web/src/lib/photos/photos.ts
+  s_4677cab5ae2f49::t_d1c5cbf11b88ea 60-63,66,68,75
+apps/web/src/lib/photos/pictures.test.ts
+  s_4677cab5ae2f49::t_07c124d884dd13 91-104
+apps/web/src/lib/photos/pictures.ts
+  s_4677cab5ae2f49::t_333fdfbbf9437c 54,181-182,185,199-201
+apps/web/src/lib/photos/timeline.test.ts
+  s_4677cab5ae2f49::t_8c65d102739a1a 4,147,154,241
+apps/web/src/lib/photos/timeline.ts
+  s_4677cab5ae2f49::t_796730b42b96af 8,12,21-22,164-171,174,176-183,208,268-281
+apps/web/src/routes/_authenticated/app/_drive/photos.tsx
+  s_4677cab5ae2f49::t_72dae80319376c 4-6,10-23
+crates/hushos-core/fixtures/album-cases.json
+  s_4677cab5ae2f49::t_1f9e10265dced3 1-124
+crates/hushos-core/fixtures/make_photo_index_cases.py
+  s_4677cab5ae2f49::t_72f403d43dd507 154,156,159,168,184,234-248,292-294,434
+crates/hushos-core/fixtures/photo-index-cases.json
+  s_4677cab5ae2f49::t_2d2a57ef31f53e 719,726-727,746-747,766-767,786-787,806-807,826-827,846-847,866-867,886-887,906-907,926-927,946-947,966-967,986-1007,1031-1032,1051-1052,1071-1072,1091-1092,1111-1112,1131-1132,1151-1152,1171-1172,1191-1192,1211-1212,1237-1238,1258-1259,1279-1280,1300-1301,1325-1326,1346-1347,1367-1368,1388-1389,1409-1410,1430-1431,1456-1457,1477-1478,1498-1499,1519-1520,1538-1574,1749,1758,1776-1785
+crates/hushos-core/fixtures/photo-index-cases.md
+  s_4677cab5ae2f49::t_096d142991b786 28,62,67-69
+crates/hushos-core/src/drive.rs
+  s_4677cab5ae2f49::t_5065ffdab4d48d 1,5
+crates/hushos-core/src/drive/album.rs
+  s_4677cab5ae2f49::t_fdd6dd87c8c697 1-106
+crates/hushos-core/src/drive/photo_index.rs
+  s_4677cab5ae2f49::t_388777b1715712 61-64,289-291,371,447,594-595,597-601,603-608,612-613,715
+crates/hushos-core/src/drive/photo_index/tests.rs
+  s_4677cab5ae2f49::t_76b85bcdbecee2 90,215,232,256-269,284
+crates/hushos-core/src/drive/photo_timeline.rs
+  s_4677cab5ae2f49::t_033f02f109ce28 7,18,112
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_f690616d6980e6 39
+docs/drive-design.md
+  s_4677cab5ae2f49::t_0121e8993e3cb4 858-862,1537,2121
+docs/photos-design.md
+  s_4677cab5ae2f49::t_5e39d30d28e1b3 471,481-497
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_a0ab041e210e5c 137
+e2e/README.md
+  s_4677cab5ae2f49::t_d444e955f1b39d 39-40
+e2e/areas.ts
+  s_4677cab5ae2f49::t_e37225001d5114 118
+e2e/durations.json
+  s_4677cab5ae2f49::t_a54892e4a33e62 2-25,27-36,39-53,61,73,76-82,85-96,99-102,104-107,109-110,113-127,129-139,141,147,151,159-169,172-182,185-191,193-220
+e2e/families.spec.ts
+  s_4677cab5ae2f49::t_3085eae9bd8dd6 797-802,804-811,2144-2161,2361,2459
+e2e/timing-reporter.ts
+  s_4677cab5ae2f49::t_add01ee0297653 1,14-16,18-25,27-28,35-51
+packages/crypto/src/drive/photo-index.test.ts
+  s_4677cab5ae2f49::t_ac30e2143683ca 15,17,19,235-243
+packages/crypto/src/drive/photo-index.ts
+  s_4677cab5ae2f49::t_b87e5978e7da02 28,30-31,277-278,280-287,306,313-317
+packages/drive/package.json
+  s_4677cab5ae2f49::t_a59335f64a513d 17
+packages/drive/src/album.test.ts
+  s_4677cab5ae2f49::t_bf3fa102c089cf 1-37
+packages/drive/src/album.ts
+  s_4677cab5ae2f49::t_5ed7de0c253247 1-48
+packages/drive/src/client.attributes.test.ts
+  s_4677cab5ae2f49::t_113d8627a4a809 2,125,131,744-860
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_da47013512acda 47,2258,2328,2331,4124-4155,4182-4186,4193-4196,4901-4910,4912,4917-4926,8259
+packages/drive/src/jobs.ts
+  s_4677cab5ae2f49::t_afb36d9cee2077 313-319,611-613,625,636-641
+packages/drive/src/photos.test.ts
+  s_4677cab5ae2f49::t_d428a4a6406f24 8,160-168,422,424,431-432,942-972
+packages/drive/src/photos.ts
+  s_4677cab5ae2f49::t_720a2eb3190ddf 11-12,20,270-274,279-282,336,384,392,425
+packages/drive/src/replicate.store.test.ts
+  s_4677cab5ae2f49::t_2ff59eb6098b44 1326-1340,1550-1551,1564-1565,1568-1569,1599-1600,1614-1623
+packages/jobs/src/client.ts
+  s_4677cab5ae2f49::t_fc48774316d04e 2,75-83,294
+packages/jobs/src/jobs/cleanup-expired.ts
+  s_4677cab5ae2f49::t_f6175b15a38f43 2,5,32
+packages/jobs/src/jobs/drive.ts
+  s_4677cab5ae2f49::t_87f9abd383207f 20,22,42
+packages/jobs/src/jobs/failed.ts
+  s_4677cab5ae2f49::t_523fe6d8977e62 1-12
+packages/jobs/src/jobs/groups.ts
+  s_4677cab5ae2f49::t_5ffb817369b266 7,42,108
+packages/jobs/src/jobs/reconcile-billing.ts
+  s_4677cab5ae2f49::t_0b626376fe7dfb 11,14,26-32,40,49,57,63,70,75,82,101,125,148
+packages/jobs/src/jobs/release.ts
+  s_4677cab5ae2f49::t_d18a219ae2b781 6,167-168,170
+packages/jobs/src/worker.ts
+  s_4677cab5ae2f49::t_cc6671dd4df2fe 10,79
+packages/logging/src/index.ts
+  s_4677cab5ae2f49::t_a78c6393171b66 10
+packages/logging/src/nitro.test.ts
+  s_4677cab5ae2f49::t_5328f5641b9f9b 36-41,152-155
+packages/logging/src/privacy.test.ts
+  s_4677cab5ae2f49::t_2a0ba4412ab016 3-9,23-25,193,209-210,228-306
+packages/logging/src/privacy.ts
+  s_4677cab5ae2f49::t_4b418ed64e94fc 148-180,185-186,189-191,194-214
+scripts/ci-images.ts
+  s_4677cab5ae2f49::t_ca8192292494da 1-28
+scripts/e2e-durations.ts
+  s_4677cab5ae2f49::t_32e9f61ad3ae6e 27
+scripts/e2e-ran.ts
+  s_4677cab5ae2f49::t_e9251d9ea538d6 1-74
+scripts/e2e-shard.ts
+  s_4677cab5ae2f49::t_f1e0d2570482e6 8,19,27,34,41,51-57,77,79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "57a8fd053aa7275a296c444ce82053a06636b073",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
