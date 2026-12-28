@@ -453,7 +453,7 @@ The iPhone, Android and Mac apps make, change, stop and undo links, take files i
 - **Who may.** The family's setting for sharing outside (Off, Managers, Everyone) covers all three kinds. It isn't split per kind: "may share with strangers" is the question it asks. When it is switched off or narrowed, links end as they do today.
 - **Where.** An edit link can't be on a family folder's top, only on something inside it: the top changes keys only when the family's keys are replaced, which is too much to need for turning off a link. "Can add files" can be on the top, since it never needs a key change.
 - **Who sees it.** Every member sees the links on the item, their kind and who made them. Managers can end any. The maker's note is the maker's alone (section 4).
-- **When the maker leaves or is removed.** Today a view link outlives its maker. A writing link ends in the same transaction as the membership: the maker knows the address, and would otherwise keep a way to write into the family after being removed. What was sent to their "add files" link and isn't taken in yet **stays**, and any other member's device takes it in. A manager can take the link over first, and it goes on under the same address (section 18).
+- **When the maker leaves or is removed.** For "Can add files", section 18: leaving changes nothing for the link, a removal shuts the links that person made until a manager has said which go on, and what was sent stays and is taken in by any other member's device.
 - **Whose space.** The family's. The link's allowance is what keeps one link from filling it for everyone.
 - **Children.** Child accounts are designed and not built (`docs/groups-design.md` 3.6). Their default, no public links until a guardian allows it, covers all three kinds. One addition: in a family with a child, only managers may make a link that writes, whatever the setting, because what strangers add appears in front of the child. The server enforces both.
 
@@ -700,7 +700,7 @@ Each fails on something a person, an operator or an attacker would notice.
 8. **Keep every version a person wrote for 30 days when a link's save replaces it?** Recommended: yes, and it isn't optional: without it two saves by a stranger destroy a file. The same decision as number 5 in the version history note.
 9. **"Turn off and undo" beside "Turn off", able to put a file back for 30 days from the day the link changed it?** Recommended: yes. It leaves alone what someone has changed since, and says before you confirm how many files can't be put back. Longer would mean keeping old versions for as long as the link lives, up to a year.
 10. **No access log, no visitor addresses and no limit on opens, though others offer them?** Recommended: yes. Show counts and the last use. We say we don't log addresses, and that is worth more.
-11. **In a family, end a member's writing links when they leave or are removed?** Recommended: yes, unlike view links. Files not yet added are lost, and leaving says so first. **Changed, 28 December 2026:** the link still ends, but what was sent stays, and another member's device takes it in (section 18).
+11. **In a family, end a member's writing links when they leave or are removed?** Recommended: yes, unlike view links. Files not yet added are lost, and leaving says so first. **Decided differently for "Can add files", 28 December 2026:** the link goes on when its maker leaves, and waits for a manager's choice when they are removed; what was sent stays (section 18).
 12. **In a family with a child account, only managers make links that write?** Recommended: yes, when child accounts are built.
 13. **Turning an edit link back to view, or changing its password, changes the folder's keys, as turning it off does?** Recommended: yes. The person sees it take effect at once; the rest happens in the background.
 14. **Ask before downloading a file that came through a link and can run on a computer?** Recommended: yes, once per file, and nothing for ordinary files.
@@ -717,10 +717,10 @@ Each fails on something a person, an operator or an attacker would notice.
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------- |
 | **Seed**                        | 32 random bytes. X25519 private key = `KDF(seed, "x25519", 32)`. ML-KEM-1024 seed = `KDF(seed, "ml-kem-1024", 64)`                                                                                                                                                                                                                                                                                                                             | 32                     | The maker's record, and a family's folder's list (section 18) |
 | **Public keys**                 | X25519 (32) and ML-KEM-1024 (1,568)                                                                                                                                                                                                                                                                                                                                                                                                            | 1,600                  | The box                                                       |
-| **Secret**                      | `SHA-256(encode(["hushos/drive/request/secret", 1, linkId, workspaceId, blind, SHA-256(public keys)]))`, with 32 random bytes as `blind`                                                                                                                                                                                                                                                                                                       | 32                     | The address, after #                                          |
-| **Box**                         | `Seal(KDF(linkKey, "box", 32), ["hushos/drive/request/box", 1, workspaceId, linkId], blind, public keys)`                                                                                                                                                                                                                                                                                                                                      | 1,672                  | The server, given to whoever has the token                    |
+| **Secret**                      | `SHA-256(encode(["hushos/drive/request/secret", 1, linkId, workspaceId, blind, SHA-256(public keys), pin]))`, with 32 random bytes as `blind`, and `pin` as in section 18, 32 zeros in My files                                                                                                                                                                                                                                                | 32                     | The address, after #                                          |
+| **Box**                         | `Seal(KDF(linkKey, "box", 32), ["hushos/drive/request/box", 1, workspaceId, linkId], blind, public keys, pin)`                                                                                                                                                                                                                                                                                                                                 | 1,704                  | The server, given to whoever has the token                    |
 | **Title**                       | `Seal(KDF(linkKey, "title", 32), ["hushos/drive/request/title", 1, workspaceId, linkId], text)`. The text is its length (2 bytes), at most 400 bytes of UTF-8, then zeros. Always there, also when empty                                                                                                                                                                                                                                       | 442                    | The same                                                      |
-| **Maker's record**              | `Seal(KDF(settings key, "maker", 32), ["hushos/drive/request/maker", 1, userId, workspaceId, nodeId, linkId, generation], seed, blind, token, stretched password)`                                                                                                                                                                                                                                                                             | 168                    | The server, given only to the maker                           |
+| **Maker's record**              | `Seal(KDF(settings key, "maker", 32), ["hushos/drive/request/maker", 1, userId, workspaceId, nodeId, linkId, generation], seed, blind, token, stretched password, pin)`                                                                                                                                                                                                                                                                        | 200                    | The server, given only to the maker                           |
 | **Pass**                        | `KDF(linkKey, "pass", 32)`. Sent once per visit, in the body of the request for a ticket. The server keeps its SHA-256                                                                                                                                                                                                                                                                                                                         | 32                     | Nobody: made again each time                                  |
 | **Ticket**                      | AES-256-GCM under a key from the server's hash key, as the share cursor: link, generation, visit id, end                                                                                                                                                                                                                                                                                                                                       | server's own           | The page, for 30 minutes                                      |
 | **Drop: the key**               | Report suite 3's seal of 32 random bytes to the public keys, with info `"hushos/drive/request-drop/v1"` and fields `["hushos/drive/request-drop", 1, "ml-kem-1024", workspaceId, linkId, dropId, objectId]`, which are also hashed beside the key inside                                                                                                                                                                                       | 1,704                  | The server, given only to the maker                           |
@@ -764,15 +764,15 @@ Each fails on something a person, an operator or an attacker would notice.
 
 ## 18. A family's folder: any member takes the files in
 
-**Decided, 28 December 2026, not built.** What opens the files sent through a link belongs to the family's folder, not to the person who made the link. Any member who may add to the folder takes them in, whoever made the link. When the maker leaves or is removed, the link ends as before, but what was sent stays. My files doesn't change.
+**Decided, 28 December 2026, not built.** What opens the files sent through a link belongs to the family's folder, not to the person who made the link. Any member who may add to the folder takes them in, whoever made the link. When the maker leaves, the link goes on. When the maker is removed, a manager says which of their links go on. What was sent stays either way. My files doesn't change.
 
 A family's folder here is one with its own workspace key, which only members hold: a folder of the family's top level with everything in it.
 
 ### What it costs
 
-1. **Somebody removed from the family keeps the key of every link that was live then, not only of theirs.** Our server refuses them from that moment. If it were dishonest and helped them, they could open what still waited, and also **everything sent later through those links until each ends, after it was taken in too**. An end date is a year away at most, but it can be put off again and again, so there is no longest time. A link's address names its keys, so other keys mean another address. Everything else added to the folder after a removal is safe from them once its keys have changed; this isn't. Until now this held for the maker's account alone.
-2. **A member can spoil a file by taking it in wrongly**, so that it opens for nobody. Only the maker could before. The other members otherwise can't destroy what isn't theirs. Accepted for the first version (question 3).
-3. **Every member's device can make out the address** of every link in the folder. It lets whoever has it send, no more.
+1. **Somebody removed from the family keeps the key of every link that was live then, not only of theirs.** Our server refuses them from that moment. If it were dishonest and helped them, they could open what still waited, and also **everything sent later through those links until each ends, after it was taken in too**. An end date is a year away at most, but it can be put off again and again, so there is no longest time. What this comes to, and why nothing is renewed, is under "Should a removal renew the other links?". A link's address names its keys, so other keys mean another address. Everything else added to the folder after a removal is safe from them once its keys have changed; this isn't. Until now this held for the maker's account alone.
+2. **A member can spoil a file by taking it in wrongly**, so that it opens for nobody. Only the maker could before. The other members otherwise can't destroy what isn't theirs. Accepted for the first version. A mistake is caught, since the device reads back what it stored; malice isn't.
+3. **Every member's device can make out the address** of every link in the folder, and somebody removed may have kept it. It lets whoever has it send, no more. A new address or a password ends that.
 
 ### Why the address holds only a key that locks
 
@@ -782,18 +782,18 @@ The sender's browser could put the file into the folder by itself if the address
 
 In a sealed document of the family's folder, beside its tags (`tags`) and the list of what it shares (`family-shares`): kind `add-links`, under the folder's workspace key.
 
-`{ "format": 1, "links": { "<linkId>": ["<nodeId>", "<seed>", "<blind>", "<token>"] } }`
+`{ "format": 1, "links": { "<linkId>": ["<nodeId>", "<seed>", "<blind>", "<token>", "<pin>"] } }`
 
-- **The seed** opens what was sent. The blind and the token are there so that a manager can take the link over under its address. The password isn't, stretched or plain. Nor is the title.
-- **An entry never changes.** Two devices that write at once merge by link id. When a device writes the document it leaves out links that are over and have nothing waiting, as the server lists them. A link takes about 220 bytes. The document holds 256 KiB, room for 1,000 links; the next is refused with "Turn off a link first." It is padded as every such document is.
+- **The seed** opens what was sent. The blind, the token and the pin (below) make the address, so any manager can copy it and change the link. The password isn't there, stretched or plain. Nor is the title.
+- **An entry never changes.** Two devices that write at once merge by link id. When a device writes the document it leaves out links that are over and have nothing waiting, as the server lists them. A link takes about 270 bytes. The document holds 256 KiB, room for 900 links; the next is refused with "Turn off a link first." It is padded as every such document is.
 - **It is written with the link, in one transaction.** Making a link in a family's folder carries the document's next version, and is refused without it. If another device wrote it meanwhile, the server hands back the newer one, and the device merges and asks again. So no link is live whose key only its maker has.
 - **It follows every change of the folder's key, by anybody.** The server already takes no such change that leaves out one of the folder's sealed documents, and names what was left out. The new key and the document sealed again are stored together. A key change inside the folder (a share stopped) touches neither. Of the released apps, 1.16.0 for the web and Android carries a kind it doesn't know. The iPhone's doesn't: its change of the folder's key is refused and waits for another device. It asks for no more once the server refuses apps older than 2.0, which the other formats of that version need anyway.
 - **It has an empty form in every client**, as `tags` has, so that one which doesn't open is replaced and never holds up a removal.
 - **Its contents stay with the keys**: in the web's worker and in the core. A page asks to have a drop opened or an address made, and never gets a seed.
-- The maker's record stays as it is, for the maker's own changes to the link. If an entry is missing or isn't what it was, the maker's device puts it back from there. For a link of My files there is no document.
+- The maker's record stays beside it, for the maker's own changes to the link. Nothing waits for it: if it is gone, or a manager has changed the password since, the maker's device goes by the document like anyone's. If an entry is missing or isn't what it was, the maker's device puts it back from the record. For a link of My files there is no document.
 
 **Not to each member's keys.** That is one seal of 1.7 KB for each member and link, made again whenever somebody joins or gets new keys, by a member whose device is open. Someone who joins couldn't open what waits until then. Fifty members and a hundred links are 5,000 seals.
-**Not in the link's row, under the workspace key.** A key change would have to know the row. An app that doesn't would leave it under the old key, which need not be kept for anybody.
+**Not in the link's row, under the workspace key**, as a link that edits has its record. There a key change of the item seals the link again anyway, and one that is left out pauses. For a link that adds files no key change seals anything, so it would have to know the row. An app that doesn't would leave it under the old key, which need not be kept for anybody.
 **Not under the folder's own key or among its details.** People outside the family have that key through a share, and so do visitors of a view link.
 
 ### Who takes in, and what the device goes by
@@ -805,6 +805,11 @@ In a sealed document of the family's folder, beside its tags (`tags`) and the li
 - **Someone still on earlier account keys** takes in like anyone else. The link has keys of its own, and the file is signed in the form their account uses.
 - **Someone who joins** between the sending and the taking in gets the folder's key, and with it the document. They see the file and take it in.
 - **Who can open the folder** is asked as it is today. In a family every device knows whom the folder is shared with from the family's list, so the question is rare. It is asked of whoever has the folder open, never by itself.
+
+**Read back before it is closed.** Taking in publishes the file and keeps the drop, marked as taken in and by which file. The device then reads the file back from the server as any device would, opens its key, name and version by the folder's keys, and compares them with what it meant to store. Only then does it close the drop, which deletes it. The bytes were checked before and don't move. A device that stops in between leaves the drop: after ten minutes any member's device that may take in does the check instead.
+
+- **If the file doesn't open while its drop is still there,** the next device to look seals it anew, under the same ids and in the same place, unless somebody has changed it since. Nobody notices but by a moment's wait.
+- **If it doesn't open once the drop is closed,** it is a file that opens for nobody, like any other: "This file can’t be opened." It keeps its place, a key change carries it along as it is, and a manager can delete it for good. The app says nothing of a second copy, since there is none. No drop is kept for 30 days in the first version: that would also keep what somebody removed could open.
 
 **Two devices at once.** The file's id and its version's come from the drop: `newId`'s 16 bytes are `KDF(seed, "node", 16)` and `KDF(seed, "version", 16)`, with the info's list ending in the object's id. Both devices make the same two. The first publishes. The second hears that it is there, under the id it already shows. If the answer was lost, asking again gives the same answer, whoever asks. Once the file is deleted forever, a drop handed over again is refused for as long as the server remembers the id, 90 days. After that nothing does. An honest server has no drop left to hand over by then, and a dishonest one could forget the id sooner, so no list of spent ids is kept for good.
 
@@ -826,35 +831,44 @@ Nobody in the family should notice a wait. A device that opens the folder asks f
 
 - **The device that takes the file in signs it**, in the form that says it was saved from a link. The signature names that account, since a signature has to; no screen does. It reads "Maya, by link" or "By link".
 - **Nobody in the family counts as its writer.** `created_by` and `written_by` stay empty in a family's folder. Otherwise whoever happened to take a stranger's file in could delete it for good by themselves. So any member can move it to the Trash, and a manager deletes it for good.
-- **Deleting one that waits**, and Turn off and undo, are for the maker and the managers. Once the maker has gone, the managers.
+- **Deleting one that waits**, and Turn off and undo, are for the maker and the managers. Once the maker has gone, the managers. So is every change of the link: title, password, space, end date.
 - **The maker's note** stays the maker's alone. Another member's device can't read it, so it leaves no copy in a file it takes in. The maker's own devices still show it in Info by the link's id, for as long as the link is there. The field's words stay true.
-- **Notices.** "New files came through a link." goes to the maker, and after a take-over to whoever has the link now. Nothing waits for it: the files show in the folder for everybody. Those about space go to the maker and the managers, as today.
+- **Notices.** "New files came through a link." goes to the maker, and to every manager once the maker is no longer in the family. Nothing waits for it: the files show in the folder for everybody. Those about space go to the maker and the managers, as today.
 - **Space** is the family's, from the moment a file arrives, and taking it in charges nothing.
 
 ### When the maker goes, or the folder does
 
-| What happens                               | The link                                  | What waits                                                                     |
-| ------------------------------------------ | ----------------------------------------- | ------------------------------------------------------------------------------ |
-| The maker leaves, or deletes their account | Ends. Leaving says how many links stop    | Stays. Any member takes it in. The row keeps no maker once the account is gone |
-| The maker is removed                       | Ends, unless the manager keeps it (below) | Stays, as above                                                                |
-| The maker is paused, or suspended by us    | Refuses while that lasts                  | Others take it in                                                              |
-| The maker never opens HushOS again         | Goes on until its end                     | Others take it in. A manager can turn it off or take it over                   |
-| The family's setting for sharing is off    | Ends                                      | Stays and is taken in: the setting is about giving out, not about what came    |
-| The folder is in the Trash                 | Opens for nobody                          | Waits, unsaid, until the folder is put back                                    |
-| The folder is deleted for good             | Ends                                      | Goes with it. The question counts it, for everybody who may delete the folder  |
-| Somebody else is removed                   | Goes on                                   | Others take it in                                                              |
+| What happens                               | The link                                                                                       | What waits                                                                    |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| The maker leaves, or deletes their account | Goes on at its address. The managers are offered "New address" and "Turn off"                  | Stays. Any member takes it in                                                 |
+| The maker is removed                       | Takes nothing more until a manager has chosen: Keep, New address or Turn off (below)           | Stays, as above                                                               |
+| The maker is paused, or suspended by us    | Refuses while that lasts                                                                       | Others take it in                                                             |
+| The maker never opens HushOS again         | Goes on until its end. A manager can change it, copy its address or turn it off                | Others take it in                                                             |
+| The family's setting for sharing is off    | Ends                                                                                           | Stays and is taken in: the setting is about giving out, not about what came   |
+| The setting is narrowed to managers        | Ends if a member who isn't a manager made it. One whose maker has gone stays, as the managers' | Stays                                                                         |
+| The folder is in the Trash                 | Opens for nobody                                                                               | Waits, unsaid, until the folder is put back                                   |
+| The folder is deleted for good             | Ends                                                                                           | Goes with it. The question counts it, for everybody who may delete the folder |
+| Somebody else is removed                   | Goes on                                                                                        | Others take it in                                                             |
 
-An upload still on its way when a link ends isn't finished, as today.
+An upload still on its way when a link ends or is shut isn't finished, as today.
 
-### Keeping a link when its maker goes
+### A link whose maker has gone
 
-The company still wants the address on its poster to work. **Recommended: a manager takes the link over, with the same address.** Their device reads the seed, the blind and the token from the document, seals a maker's record for its own account and sends it with the change. From then on the link is that manager's: its row, its changes, its notices. Nothing changes for senders. It can be done at any time, also for a maker who is there and doesn't answer. Removing somebody who has links offers it in the same question: "Keep their 2 links working", off unless ticked. The take-over goes first, then the removal.
+**It needs nobody to take it over.** What a sender's page asks for is in the link's row: the token's hash, the salt, the box, the title. What opens the files is in the folder's document. So the server keeps the row and clears who made it once their account is gone. It no longer asks whether the maker may still add to the folder, but whether the family still allows such links. A link with a password goes on too, with the same password.
 
-A link with a password asks the manager for a new one, or none, and for its title again: both are sealed under the old password, which only the maker knows. Senders then need the new password.
+**What only the maker had**, and what comes instead:
 
-**What a removed maker can still do** with a link that was kept: what anybody with the address can, which is to send files, without a name. With a new password not even that. They can't see the folder or what others sent. With a dishonest server's help they could open what is sent, as anybody removed could (What it costs, 1). A **new link with a new address** ends all of that, and costs that everybody who has the old address needs the new one. It is the answer where what comes in is sensitive, or where the person removed is likely to send rubbish.
+- **The title of a link with a password.** It is sealed under the password. The managers' list shows such a link by its folder and its date. A manager who changes the title or the password types both.
+- **The password.** Nobody else can be shown it. A manager sets a new one, and the address stays.
+- **The maker's note.** It goes when the maker has left.
 
-Once the link has ended it can't be brought back: the server has cleared it.
+**When the maker leaves by themselves**, nothing changes for senders. The managers see "Maya left. 2 links for adding files go on.", with New address and Turn off.
+
+**When the maker is removed**, the server shuts the links that person made in the same transaction: nothing more can be sent. The sender's page says "This link isn’t taking files right now." The removal asks for each link: **Keep** (the same address), **New address** or **Turn off**. The choices go with the removal, so a link that is kept is never shut. New address is chosen beforehand, as for links that edit. If the removal stops half way, or was made by an app that doesn't ask, the links stay shut, and the folder's list of links shows any manager the same three choices.
+
+**A new address** is a new link on the same folder, with the same space and end date, and the old one is turned off once the new one stands. The title goes along; with a password, the manager types title and password. Whoever had the old address has to be sent the new one, and the button says so: "The old address stops working."
+
+**What a removed maker can still do** with a link that was kept: what anybody with the address can, which is to send files, without a name. With a new password not even that. They can't see the folder or what others sent. With a dishonest server's help they could open what is sent, as anybody removed could (What it costs, 1).
 
 ### What somebody removed could still read
 
@@ -864,7 +878,30 @@ Once the link has ended it can't be brought back: the server has cleared it.
 - **With a copy of the database and the store taken later, from an honest server:** what waited at the moment of the copy, through those links. The drop is deleted once a file is taken in, and it alone holds the file's key for them. Taking in soon is what keeps this small.
 - **Never:** links made after the folder's keys changed, and the rest of the folder.
 
-**Should a removal end or renew the other links?** Recommended: no. A new key is a new address, so every removal would break every link of the folder for everybody who holds one, to guard against a server that breaks its word for the one person. A view link carried over a removal gives more: the whole item, to anybody who kept its address, with an honest server. We say it on the security page, and a manager can make a new link. An address could name a signing key instead, which then vouches for changing keys. The removed person would have that key too, senders' pages would need another format and a signature that holds against quantum computers, and it isn't worth it.
+### Should a removal renew the other links?
+
+Everything else that comes into a folder after a removal is sealed under keys the removed person never had. What comes through a link that was live then isn't. Three answers were compared.
+
+**1. A new key under the same address.** The address would name, besides the link's first key, the family's signing key (`docs/groups-design.md` 2.2), which only managers hold and every member knows. After a removal, a manager's device makes a new locking key for each live link, signs it with the family's key, and writes its seed into the folder's document. The sender's page takes the newest key that carries that signature.
+
+- **The address** stays as long as it is: its secret is a digest, and one more value goes into it. The page is served about 5 KB more for a new key, and as much again for each time the family's own key changed.
+- **An old key served again.** A sender's page can't notice. It knows only the address, which names the first key too. A number on each key helps a browser that was there before and remembers it; most senders come once. A date until which a key counts would need a manager's device to sign again and again, and a family without one would lose its links. So a server that lies to the page undoes all of it.
+- **A removed manager** held the family's signing key and can sign a key of their own. The family's devices refuse that by the member list. The sender's page can't, unless strangers are served who the members are. So against a removed manager with the server's help nothing is left.
+- **No manager's device there:** a removal is made by one, so the new keys could be made in it. When somebody leaves by themselves they wait for a manager, as the folder's own keys do.
+- **A password** is no obstacle: the new key can be sealed under the address's secret alone, which a manager can make. **My files** needs none of it: nobody can be removed from it.
+- **The cost:** a signed statement and its check in both languages, several seeds for a link in the document, the number of the key in every drop, a table on the server, a step in the removal on three clients, and the check of two kinds of signature on the sender's page.
+
+**What it would buy:** protection from a server that serves pages honestly and yet hands what it stores to somebody who was removed, over a longer time. A copy that leaks once shows only what waits at that moment, because a drop is deleted once it is taken in. And a server that is ready to lie doesn't need the removed person: the sender's page is code it serves, and it can read what is typed and picked there (section 12). No key change can mend that.
+
+**2. A new address for every live link at each removal.** It protects the senders who get the new address, and no others: somebody with the old one is as open to a lying server as before. Every removal would break every link of the family's, the poster and the mail signature included. As the rule for everybody's links it costs too much. As a choice it is there: New address, for any link, at any time.
+
+**3. As designed:** links of other members go on with their keys, and the security page says so.
+
+**Recommended: the third, and the address carries the room for the first.** Renewing isn't worth its price while senders use a page. It would be worth more with a screen for sending in the apps, whose code the server doesn't serve and which can remember the newest key. An address on a poster can live for years, so what it doesn't name now it can't name later. So from the first link on, a family's link has a **pin**:
+
+`pin = SHA-256(encode(["hushos/drive/request/renewer", 1, linkId, groupId, groupKeyVersion, groupKeyDigest]))`
+
+It is made from the family's signing key as the maker's device knows it, and stands in the secret, the box and the folder's document. In My files it is 32 zeros. Today's page takes it as it is, checks the address with it, and does nothing else. It tells whoever has the address nothing about the family, and differs from link to link. A wrong pin costs only that the link can't be renewed later.
 
 ### A folder of My files, shared with somebody who may edit
 
@@ -884,29 +921,30 @@ None exist but on test servers, and nothing is moved. A link in a family's folde
 |                               | Holding files back, losing them, going on with a stopped link with a sender's help | Can, as before (section 17)                                                                                                                                                                                                                       |
 | Somebody removed              | Writing the document or adding a link after the removal                            | Refused by the server; and sealed under a key no longer in use                                                                                                                                                                                    |
 |                               | Doing it with the server's help before the keys have changed                       | Can add an entry, which the change carries over. It lets that person's own files into the folder, as "By link". They gain nothing to read by it. The managers see the link in the list if the server shows it; else only its files                |
+|                               | Sending through a link they made                                                   | Shut in the removal's transaction, until a manager keeps it                                                                                                                                                                                       |
 | A visitor                     | Rubbish, false sizes, names that confuse, a file that can run                      | As in section 3. It isn't shown as a row unless the drop opens and its name passes; a wrong size is found as it is opened or taken in, and then the row goes. The question before a file that can run is asked for a row that isn't taken in, too |
-| A member                      | Spoiling the document or an entry                                                  | The maker's device puts the entry back. With the maker gone, what is sent through that link opens for nobody, and a manager has to turn it off. The version's writer is known to the server                                                       |
-|                               | Taking a file in wrongly                                                           | It opens for nobody (question 3). The signature names who did it                                                                                                                                                                                  |
+| A member                      | Spoiling the document or an entry                                                  | The maker's device puts the entry back. With the maker gone, what is sent through that link opens for nobody, and a manager gives it a new address. The version's writer is known to the server                                                   |
+|                               | Taking a file in wrongly                                                           | An app's mistake is found when it is read back, and mended. Somebody who means it closes the drop too, and the file opens for nobody. The signature names who did it                                                                              |
 |                               | Deleting what waits                                                                | Refused but for the maker and the managers. Taking it in and to the Trash can be put back for 30 days                                                                                                                                             |
 | A rollback of a device's copy | Showing a file again that was taken in and deleted                                 | An honest server has no drop to hand over, and refuses the id for 90 days. A dishonest one can bring the file back. Nothing is shown before the device has read the drive to its head                                                             |
 
 ### Asked of the design
 
-- **The maker never opens HushOS again:** files come in, show and are taken in by anyone. The link runs to its end, or a manager takes it over.
-- **The only manager is away:** nothing that comes in waits for them. A removal, a take-over and deleting for good do.
+- **The maker never opens HushOS again:** files come in, show and are taken in by anyone. A manager can do all else.
+- **The only manager is away:** nothing that comes in waits for them. A removal, changing a colleague's link and deleting for good do.
 - **Fifty members, some of whom may only view:** one document, whatever their number. All see the file at once; the first device that may takes it in, and the others hear that it is done.
 - **Someone joins in between:** they see it as soon as they have the folder.
-- **The maker is removed and the address must live:** it is kept in the same question.
+- **The maker is removed and the address must live:** Keep, in the same question.
 
 ### What the security page and the screens say
 
 On the security page, under Links, with the switch (A4):
 
-> A link for adding files holds only a key that locks. Whoever has it can’t see the folder, and what they send is opened by your devices: yours in My files, any member’s in a family folder. Someone removed from the family is refused at once. But their device may have kept what opens files sent through links that were on then. If our server were dishonest and helped them, they could read what is sent through those links until they end. For anything sensitive, turn those links off and make new ones.
+> A link for adding files holds only a key that locks. Whoever has it can’t see the folder, and what they send is opened by your devices: yours in My files, any member’s in a family folder. Someone removed from the family is refused at once. But their device may have kept what opens files sent through links that were on then. If our server were dishonest and helped them, they could read what is sent through those links until they end. For anything sensitive, give those links a new address.
 
 Under Stopping: that a removal doesn't change those links' keys. In the exact terms: where the key is kept, and that the file's signature is the device's that added it.
 
-The sender's page needs no other words: "People with access to the folder can open what you send and see your name." The maker's screens say nothing of keys. The removal has "Keep their 2 links working". Leaving has "Your 2 links for adding files stop working."
+The sender's page needs no other words: "People with access to the folder can open what you send and see your name." The maker's screens say nothing of keys. The removal lists that person's links with Keep, New address and Turn off. Leaving has "Your 2 links for adding files go on."
 
 ### Order of PRs
 
@@ -915,13 +953,14 @@ The sender's page needs no other words: "People with access to the folder can op
 3. **Web takes in** for every member.
 4. **iPhone and Android take in.**
 5. **Shown at once**, all clients.
-6. **A manager takes a link over**, all clients.
+6. **A link whose maker has gone**, all clients: the choices in the removal, New address, a manager's changes.
 
-1 to 5 come before the switch. 6 can follow: what it needs is in the document from the first link on. **The first version of an app that has these links** must know the document and its empty form, carry it in a key change, take in what others' links brought, and make the ids from the drop. It has to have 1 and 4.
+All six come before the switch: once 2 is in, a removal shuts links, and without 6 nobody could open them again. 3 and 4 can go side by side, and so can 5 and 6. **The first version of an app that has these links** must know the document and its empty form, carry it in a key change, take in what others' links brought, make the ids from the drop, and put the pin into the address.
 
-### Questions
+### Decided, 28 December 2026
 
-1. **Does a link end with its maker, or stay as view links do?** Recommended: it ends, as decided, and the removal offers to keep it. It is a way to write into the family without a name, known to somebody who was just removed.
-2. **Say on the security page that a removed member could read later files with a dishonest server's help, and change no keys?** Recommended: yes.
-3. **Keep the sealed drop for 30 days after a file is taken in, so that a manager can take it in again if it was spoiled?** Recommended: not in the first version. It would also keep what somebody removed could open 30 days longer.
-4. **Is 6 in version 2.0?** Recommended: yes if it holds nothing up. Otherwise the first update after it.
+1. A link goes on when its maker leaves. When the maker is removed it takes nothing until a manager has chosen, as with links that edit.
+2. No sealed original is kept after a file is taken in, in the first version. The device reads back what it stored first.
+3. Notices never depend on one person.
+
+Open: whether to renew links at a removal. Recommended: not now, with the pin in every address from the first version.
