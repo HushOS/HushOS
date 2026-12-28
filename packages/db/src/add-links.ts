@@ -266,8 +266,7 @@ export async function stopAddLink(workspaceId: string, linkId: string, userId: s
             .where(and(eq(driveAddLinks.id, linkId), eq(driveAddLinks.workspaceId, workspaceId)))
             .for('update');
         if (!link) return 'not-found' as const;
-        if (!(await mayEnd(tx, workspaceId, userId, null, link.makerUserId)))
-            return 'forbidden' as const;
+        if (!(await mayEnd(tx, workspaceId, userId, link.makerUserId))) return 'forbidden' as const;
         if (link.revokedAt) return 'ended' as const;
         await endAddLinks(tx, eq(driveAddLinks.id, linkId));
         return 'ok' as const;

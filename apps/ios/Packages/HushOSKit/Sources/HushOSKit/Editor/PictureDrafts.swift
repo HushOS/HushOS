@@ -31,44 +31,46 @@ extension DraftStore {
     static let picture = "picture"
     static let object = "object"
 
-    private func record(_ slot: String) -> URL { folder.appendingPathComponent("\(slot).\(Self.picture)") }
-    private func object(_ slot: String, _ content: Content) -> URL { folder.appendingPathComponent("\(slot).\(content.objectId.lowercased()).\(Self.object)") }
+    private func record(_ base: URL) -> URL { base.appendingPathExtension(Self.picture) }
+    private func object(_ base: URL, _ content: Content) -> URL { base.appendingPathExtension("\(content.objectId.lowercased()).\(Self.object)") }
 
     /* False when it couldn't be kept, as a text's; what was kept before stays then. */
     @discardableResult
-    public func write(_ work: PictureWork, of bytes: Data, at place: DraftPlace, key: Data, asked: UInt64? = nil) -> Bool {
-        let asked = asked ?? generation
+    public func write(_ work: PictureWork, of bytes: Data, at place: DraftPlace, key: Data, asked: DraftGeneration) -> Bool {
         var kept = false
         FileLock.withLock(lockPath, activity: activity) { kept = writeLocked(work, of: bytes, at: place, key: key, asked: asked) }
         return kept
     }
 
-    private func writeLocked(_ work: PictureWork, of bytes: Data, at place: DraftPlace, key: Data, asked: UInt64) -> Bool {
-        guard asked == generation, let slot = try? slot(place, key: key),
+    private func writeLocked(_ work: PictureWork, of bytes: Data, at place: DraftPlace, key: Data, asked: DraftGeneration) -> Bool {
+        guard let spot = try? spot(place, key: key), stands(asked, spot.tag),
               let content = try? contentNew(workspaceId: place.workspaceId, plaintextSize: UInt64(bytes.count), thumbnailBytes: 0),
               let sealed = try? pictureDraftSeal(accountKey: key, userId: place.userId, workspaceId: place.workspaceId, nodeId: place.nodeId,
                                                  draft: PictureDraft(baseVersionId: work.base, sourceVersionId: work.source, parentId: work.parent, savedAt: now(), content: content,
                                                                      photo: work.photo, apart: work.apart, changes: .init(work.changes), saved: .init(work.saved),
                                                                      known: work.known.map { PictureVersion(versionId: $0, operations: $1.operations, location: $1.location) })) else { return false }
-        Unbacked.folder(folder)
-        let object = object(slot, content)
+        meanwhile?()
+        makeFolder(spot)
+        let record = record(spot.now)
+        let object = object(spot.now, content)
         var landed = false
         // Its picture first, whole and on the disk: the record never names one that isn't there.
         defer { if !landed { try? FileManager.default.removeItem(at: object) } }
         do {
             try Self.seal(bytes, content, to: object)
-            try Data(sealed.utf8).write(to: record(slot), options: [.atomic, .completeFileProtection])
+            try Data(sealed.utf8).write(to: record, options: [.atomic, .completeFileProtection])
         } catch {
             return false
         }
-        // A wipe came while this wrote: what it published goes.
-        guard asked == generation else {
-            try? FileManager.default.removeItem(at: record(slot))
+        // A wipe came while this wrote: what it published goes. An end can't have (`writeLocked` of a text).
+        guard unwiped(asked) else {
+            try? FileManager.default.removeItem(at: record)
             return false
         }
         landed = true
-        dropObjects(of: slot, but: object)
-        keepCaps(record(slot))
+        dropObjects(of: spot.now, but: object)
+        drop(spot.old)
+        keepCaps(written: "\(spot.tag)/\(record.lastPathComponent)")
         return true
     }
 
@@ -78,24 +80,26 @@ extension DraftStore {
         return found
     }
 
-    /* Whether there is one, without a look at it: one too old or that doesn't open is found out as it is read. */
+    /* Whether there is one, without a look at it: one too old or that doesn't open, or a phone that can't say, is found out as it is read. */
     public func holdsPicture(at place: DraftPlace, key: Data) -> Bool {
-        (try? slot(place, key: key)).map { FileManager.default.fileExists(atPath: record($0).path) } ?? false
+        (try? spot(place, key: key).holding(Self.picture)) != nil
     }
 
     private func pictureLocked(at place: DraftPlace, key: Data) -> PictureLookup {
-        guard let slot = try? slot(place, key: key) else { return .unavailable }
-        guard FileManager.default.fileExists(atPath: record(slot).path) else { return .absent }
-        guard let sealed = try? String(contentsOf: record(slot), encoding: .utf8) else { return .unavailable }
+        guard let spot = try? spot(place, key: key) else { return .unavailable }
+        let holding: URL?
+        do { holding = try spot.holding(Self.picture) } catch { return .unavailable }
+        guard let base = holding else { return .absent }
+        guard let sealed = try? String(contentsOf: record(base), encoding: .utf8) else { return .unavailable }
         // What doesn't open here, or is too old, is nobody's to show.
         func gone() -> PictureLookup {
-            drop(slot)
+            drop(base)
             return .absent
         }
         guard let draft = try? pictureDraftOpen(accountKey: key, userId: place.userId, workspaceId: place.workspaceId, nodeId: place.nodeId, record: sealed),
               now() <= draft.savedAt + draftLimits().maxAgeMs else { return gone() }
-        let object = object(slot, draft.content)
-        guard FileManager.default.fileExists(atPath: object.path) else { return gone() }
+        let object = object(base, draft.content)
+        if (try? Self.missing(object)) == true { return gone() }
         guard let ciphertext = try? Data(contentsOf: object, options: .mappedIfSafe) else { return .unavailable }
         guard let bytes = try? Self.open(ciphertext, draft.content) else { return gone() }
         return .found(PictureWork(base: draft.baseVersionId, source: draft.sourceVersionId, parent: draft.parentId, saved: ImageEdit(draft.saved), changes: ImageEdit(draft.changes),
@@ -106,35 +110,35 @@ extension DraftStore {
     /* Whether nothing of it is left to come back. */
     @discardableResult
     public func removePicture(at place: DraftPlace, key: Data) -> Bool {
-        guard let slot = try? slot(place, key: key) else { return false }
+        guard let spot = try? spot(place, key: key) else { return false }
         var gone = false
         FileLock.withLock(lockPath, activity: activity) {
-            drop(slot)
-            gone = !FileManager.default.fileExists(atPath: record(slot).path)
+            drop(spot.now)
+            drop(spot.old)
+            gone = [spot.now, spot.old].allSatisfy { (try? Self.missing(record($0))) == true }
         }
         return gone
     }
 
-    private func drop(_ slot: String) {
-        try? FileManager.default.removeItem(at: record(slot))
-        dropObjects(of: slot)
+    private func drop(_ base: URL) {
+        try? FileManager.default.removeItem(at: record(base))
+        dropObjects(of: base)
     }
 
-    private var objects: [URL] {
-        ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == Self.object }
-    }
-
-    /* Base64url has no point in it: what is before the first one is the slot. */
-    private func dropObjects(of slot: String, but kept: URL? = nil) {
-        for url in objects where url.lastPathComponent.hasPrefix("\(slot).") && url.lastPathComponent != kept?.lastPathComponent {
-            try? FileManager.default.removeItem(at: url)
+    private func dropObjects(of base: URL, but kept: URL? = nil) {
+        let place = base.deletingLastPathComponent()
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: place.path)) ?? []
+        where name.hasPrefix("\(base.lastPathComponent).") && name.hasSuffix(".\(Self.object)") && name != kept?.lastPathComponent {
+            try? FileManager.default.removeItem(at: place.appendingPathComponent(name))
         }
     }
 
     /* Those no record is there for: it went past the caps, or HushOS stopped before it was written. */
     func dropObjects() {
-        for url in objects where !FileManager.default.fileExists(atPath: record(String(url.lastPathComponent.prefix { $0 != "." })).path) {
-            try? FileManager.default.removeItem(at: url)
+        // Base64url has no point in it: what is before the first one is where its record is.
+        for name in names() where name.hasSuffix(".\(Self.object)")
+            && (try? Self.missing(record(folder.appendingPathComponent(String(name.prefix { $0 != "." }))))) == true {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
         }
     }
 
@@ -170,8 +174,22 @@ extension DraftStore {
  */
 @MainActor public final class KeptPicture {
     private var owned: Bool
+    /* The store's generation when this editor opened, as a text's (`DraftSession.generation`): it goes where the changes go. */
+    public private(set) var generation: DraftGeneration?
     /* `owned`: the editor opened with a draft. */
     public init(owned: Bool = false) { self.owned = owned }
+
+    /* The editor is opening its file, nothing of it read yet. */
+    public func opened(_ store: DraftStore = .shared) {
+        if generation == nil { generation = store.generation }
+    }
+
+    /* The same editor's, for a picture it read: whether a draft gave it. */
+    public func reading(owned: Bool) -> KeptPicture {
+        let next = KeptPicture(owned: owned)
+        next.generation = generation
+        return next
+    }
 
     /* Whether it was written. */
     public func keep(_ write: @escaping @Sendable () async -> Bool) -> Task<Bool, Never> {
@@ -206,8 +224,8 @@ private extension ImageEdit {
 
 extension Vault {
     /* `file`'s picture and the changes to it, kept on this phone only; false when it couldn't be. */
-    public func keepPicture(_ work: PictureWork, of bytes: Data, for file: Opened, asked: UInt64?, store: DraftStore = .shared) -> Bool {
-        guard let key = try? unlockAccount() else { return false }
+    public func keepPicture(_ work: PictureWork, of bytes: Data, for file: Opened, asked: DraftGeneration?, store: DraftStore = .shared) -> Bool {
+        guard let asked, let key = try? unlockAccount() else { return false }
         return store.write(work, of: bytes, at: draftPlace(of: file), key: key, asked: asked)
     }
 

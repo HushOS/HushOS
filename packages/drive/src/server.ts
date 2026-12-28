@@ -38,7 +38,6 @@ import type {
 import { objectKey, primaryStore } from './storage';
 import { groupsEnv } from '@hushos/env/groups';
 import { identityV3 } from '@hushos/env/identity-v3';
-import { encodeLink, type UpgradeLink } from '@hushos/crypto/identity-v3';
 import { storageEnv } from '@hushos/env/storage';
 import {
     ANCESTOR_WALK_CAP,
@@ -1805,7 +1804,7 @@ async function withUpgrades(people: Map<string, PersonIdentity>) {
         const link = links.get(person.id);
         // Not once those keys were replaced too: then a contact walks the links instead.
         return link && link.newKeyVersion === person.keyVersion
-            ? { ...person, upgrade: encodeLink(link)[0] as { kind: 'upgrade' } & UpgradeLink }
+            ? { ...person, upgrade: link }
             : person;
     });
 }

@@ -2,10 +2,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, Link, Navigate } from '@tanstack/react-router';
 import { FolderXIcon, RotateCcwIcon, UsersIcon } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
+import { EmptyState } from '@/components/drive/file-list';
 import { useDrive } from '@/components/drive/drive-shell';
-import { FamilyAreaProvider, type FamilyArea } from '@/components/drive/family-area';
-import { FolderView } from '@/components/drive/folder-view';
+import { areaBeingFound, type FamilyArea } from '@/components/drive/family-area';
+import { FolderPage } from '@/components/drive/folder-page';
 import { FamilySpaceScope } from '@/components/families/family-space';
 import { Button } from '@/components/ui/button';
 import { driveError, driveKeys } from '@/lib/drive/drive';
@@ -16,7 +16,15 @@ import {
     type DeviceFolder,
 } from '@/lib/families/device-family-state';
 import { activeFamily, familiesQueryOptions } from '@/lib/families/families';
-import { areaOf, membersById, openArea, useAreaFeed, useFamilySpace } from '@/lib/families/spaces';
+import {
+    areaOf,
+    knownAreaOf,
+    membersById,
+    openArea,
+    openedArea,
+    useAreaFeed,
+    useFamilySpace,
+} from '@/lib/families/spaces';
 import { errorCopy } from '@/lib/groups/copy';
 
 export const Route = createFileRoute('/_authenticated/app/_drive/family/folders/$folderId')({
@@ -35,12 +43,14 @@ export const Route = createFileRoute('/_authenticated/app/_drive/family/folders/
  */
 function FamilyFolderRoute() {
     const { userId } = useDrive();
+    const { folderId } = Route.useParams();
     const families = useQuery(familiesQueryOptions(userId));
     const device = useDeviceFamily(userId);
     // The folders this device kept show before the server says which family that is, or while it
     // can't be asked.
     const drawn = families.data ? null : device;
-    if (families.isPending && !drawn) return <SkeletonRows rows={3} />;
+    if (families.isPending && !drawn)
+        return <FolderPage folderId={folderId} area={areaBeingFound()} />;
     if (families.isError && !drawn)
         return (
             <EmptyState
@@ -57,7 +67,19 @@ function FamilyFolderRoute() {
     const groupId = drawn?.groupId ?? activeFamily(families.data)?.id;
     if (!groupId) return <Navigate to="/app/family" replace />;
     return (
-        <FamilySpaceScope key={groupId} groupId={groupId}>
+        <FamilySpaceScope
+            key={groupId}
+            groupId={groupId}
+            waiting={
+                <FolderPage
+                    folderId={folderId}
+                    area={areaBeingFound({
+                        groupId,
+                        family: activeFamily(families.data)?.name ?? drawn?.family,
+                    })}
+                />
+            }
+        >
             <FamilyFolderPage />
         </FamilySpaceScope>
     );
@@ -67,7 +89,9 @@ function FamilyFolderRoute() {
  * A folder inside one of the family's folders: the same page as a folder in
  * My files, listed, checked and written by that family folder's own Drive
  * client. Which family folder holds it is found first (its top folder, one
- * listed already, or each asked in turn after a reload). Before the family's check answers, the
+ * listed already, or each asked in turn after a reload): where that is known here, and the folder's
+ * client open, the page has it in its first frame; until it is, the page's frame stands with
+ * placeholders in it. Before the family's check answers, the
  * folder is drawn from this device's copy, in the very list the checked one goes on in, so nothing
  * on the page starts over when it does; nothing in it acts meanwhile (FolderView's `fromDevice`).
  */
@@ -88,15 +112,17 @@ function FamilyFolderPage() {
             areaOf(space.userId, groupId, space.areas, folderId, (listing) =>
                 queryClient.setQueryData(driveKeys.folder(folderId), listing),
             ),
-        // Meanwhile this folder stays where it was found, while that family folder is still
-        // listed and open: the page keeps its list rather than flashing empty rows.
+        // At once where it is known here. Meanwhile this folder stays where it was found, while
+        // that family folder is still listed and open: the page keeps its list rather than flashing
+        // empty rows.
         placeholderData: (previous, previousQuery) =>
-            previous &&
+            knownAreaOf(space.userId, groupId, space.areas, folderId) ??
+            (previous &&
             previousQuery?.queryKey[2] === groupId &&
             previousQuery.queryKey[4] === folderId &&
             space.areas.some((area) => area.workspaceId === previous && area.opened)
                 ? previous
-                : undefined,
+                : undefined),
         enabled: space.device === null,
         staleTime: Infinity,
         retry: false,
@@ -105,6 +131,8 @@ function FamilyFolderPage() {
     const opened = useQuery({
         queryKey: [...driveKeys.all, 'space', state?.workspaceId ?? '', 'open'],
         queryFn: () => openArea(space.userId, groupId, state!),
+        // Its client already open here (search and Recent open every family folder's).
+        placeholderData: () => state && openedArea(space.userId, groupId, state),
         enabled: state !== undefined && state.opened !== null,
         staleTime: Infinity,
         retry: false,
@@ -139,7 +167,6 @@ function FamilyFolderPage() {
                 </Button>
             </EmptyState>
         );
-    if (waiting && !kept) return <SkeletonRows />;
     const error = located.error ?? opened.error;
     if (!waiting && (error || !state))
         return (
@@ -186,10 +213,6 @@ function FamilyFolderPage() {
             unchecked: space.unchecked || undefined,
         };
     else if (kept) area = { ...shared, ...kept, write: 'writable', rotation: null, device: true };
-    else return <SkeletonRows />;
-    return (
-        <FamilyAreaProvider value={area}>
-            <FolderView key={folderId} folderId={folderId} />
-        </FamilyAreaProvider>
-    );
+    else area = areaBeingFound(shared);
+    return <FolderPage folderId={folderId} area={area} />;
 }

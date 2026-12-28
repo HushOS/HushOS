@@ -15,6 +15,7 @@ import {
     type SQL,
 } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
+import { encodeLink, type ServedLink, type UpgradeLink } from '@hushos/crypto/identity-v3';
 import {
     keysStatementV3,
     replacementStatement,
@@ -28,8 +29,11 @@ import { isUpgradeLink } from './upgraded';
 import { departAllForDeletion } from './groups';
 import { ownStorage, poolName, storageFigures } from './pool';
 import { pgCode } from './readiness';
-import { keyedHash } from './hash-key';
+import { retireWorkspaceObjects } from './retire-objects';
 import {
+    driveFormerSealers,
+    driveLinks,
+    driveShares,
     driveUploads,
     folderRegistrations,
     notificationRegistrations,
@@ -56,6 +60,7 @@ import {
     verifyHybrid,
     type SuccessionStatementInput,
 } from './signatures';
+import { tell, type Telling } from './security-notices';
 import {
     PENDING_FACTOR_SECONDS,
     SECURITY_EVENT_DAYS,
@@ -92,6 +97,15 @@ import {
     users,
     type DeviceKind,
 } from './schema';
+
+export {
+    consumeRateLimit,
+    rateLimitEndsAt,
+    rateLimitHasRoom,
+    releaseRateLimit,
+    reserveRateLimit,
+} from './rate-limits';
+export { consumeDeviceNotice } from './security-notices';
 
 const userFields = { id: users.id, name: users.name, email: users.email, role: users.role };
 // For writers that touch enrollments by email; never returned to a client.
@@ -867,118 +881,23 @@ export async function revokeOthersIn(
 }
 
 /*
- * Counts one use of a bucket and says whether it is within the limit. Callers
- * name the bucket by a digest of its key (`auth:address:<ip>` and the like);
- * the row keeps that digest keyed again under the server hash key, so a dump of
- * the table cannot be matched to an address, an email or an account.
- */
-export async function consumeRateLimit(bucket: Buffer, limit: number, windowMs: number) {
-    const keyHash = keyedHash(bucket);
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + windowMs);
-    const [row] = await db
-        .insert(authRateLimits)
-        .values({ keyHash, count: 1, expiresAt })
-        .onConflictDoUpdate({
-            target: authRateLimits.keyHash,
-            set: {
-                count: sql`case when ${authRateLimits.expiresAt} <= ${now} then 1 else least(${authRateLimits.count} + 1, ${limit + 1}) end`,
-                expiresAt: sql`case when ${authRateLimits.expiresAt} <= ${now} then ${expiresAt} else ${authRateLimits.expiresAt} end`,
-            },
-        })
-        .returning({ count: authRateLimits.count });
-    return row !== undefined && row.count <= limit;
-}
-
-/*
- * Takes one use of a bucket if it has room, and otherwise leaves it exactly as it is: for a use
- * that may be given back (`releaseRateLimit`). `consumeRateLimit` counts a refused call too, so
- * giving back the one before it would leave the bucket full of nothing. One statement: uses
- * taken at the same moment never go past the limit between them. Returns when the window it was
- * taken in ends, to give it back in that one, or null when there was no room.
- */
-export async function reserveRateLimit(bucket: Buffer, limit: number, windowMs: number) {
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + windowMs);
-    const over = sql`${authRateLimits.expiresAt} <= ${now}`;
-    const [taken] = await db
-        .insert(authRateLimits)
-        .values({ keyHash: keyedHash(bucket), count: 1, expiresAt })
-        .onConflictDoUpdate({
-            target: authRateLimits.keyHash,
-            set: {
-                count: sql`case when ${over} then 1 else ${authRateLimits.count} + 1 end`,
-                expiresAt: sql`case when ${over} then ${expiresAt} else ${authRateLimits.expiresAt} end`,
-            },
-            setWhere: sql`${over} or ${authRateLimits.count} < ${limit}`,
-        })
-        .returning({ window: authRateLimits.expiresAt });
-    return taken?.window ?? null;
-}
-
-/*
- * Whether a bucket still has room for one more use, without taking it: for a
- * budget charged only when the thing it bounds actually happens (a group's
- * stored rosters), so refused or replayed calls cost nothing.
- */
-export async function rateLimitHasRoom(bucket: Buffer, limit: number) {
-    const [row] = await db
-        .select({ count: authRateLimits.count })
-        .from(authRateLimits)
-        .where(
-            and(
-                eq(authRateLimits.keyHash, keyedHash(bucket)),
-                gt(authRateLimits.expiresAt, new Date()),
-            ),
-        );
-    return !row || row.count < limit;
-}
-
-/* When a bucket's current window ends: what tells one window of it from the next. */
-export async function rateLimitEndsAt(bucket: Buffer) {
-    const [row] = await db
-        .select({ expiresAt: authRateLimits.expiresAt })
-        .from(authRateLimits)
-        .where(eq(authRateLimits.keyHash, keyedHash(bucket)));
-    return row?.expiresAt ?? null;
-}
-
-/*
- * Takes one use back off a bucket, for a count of things that should have finished and
- * did (a password proof started, then completed). The row goes at zero. It is locked first:
- * two uses given back at the same moment are both taken off. With `window` (what
- * `reserveRateLimit` returned), only in that window: a later one counts other uses.
- */
-export async function releaseRateLimit(bucket: Buffer, window?: Date) {
-    const bucketRow = eq(authRateLimits.keyHash, keyedHash(bucket));
-    await db.transaction(async (tx) => {
-        const [row] = await tx
-            .select({ count: authRateLimits.count, expiresAt: authRateLimits.expiresAt })
-            .from(authRateLimits)
-            .where(bucketRow)
-            .for('update');
-        if (!row || (window && row.expiresAt.getTime() !== window.getTime())) return;
-        if (row.count <= 1) await tx.delete(authRateLimits).where(bucketRow);
-        else
-            await tx
-                .update(authRateLimits)
-                .set({ count: row.count - 1 })
-                .where(bucketRow);
-    });
-}
-
-/*
  * Removes expired rows in bounded batches so a large backlog never holds a lock or
  * a connection for long. Runs from the background worker, never inside a request.
  */
 export async function cleanupExpired(options: { batchSize?: number; signal?: AbortSignal } = {}) {
     const batch = Math.max(1, Math.min(options.batchSize ?? 500, 5_000));
     const now = new Date();
-    async function sweep(table: PgTable, key: PgColumn, expiresAt: PgColumn) {
+    // `passHeld`: rows someone holds are left for the next sweep, never waited for.
+    async function sweep(
+        table: PgTable,
+        key: PgColumn,
+        expiresAt: PgColumn,
+        { passHeld = false } = {},
+    ) {
         let total = 0;
         while (!options.signal?.aborted) {
             const result = await db.execute<never>(
-                sql`delete from ${table} where ${key} in (select ${key} from ${table} where ${expiresAt} < ${now} limit ${batch})`,
+                sql`delete from ${table} where ${key} in (select ${key} from ${table} where ${expiresAt} < ${now} limit ${batch}${passHeld ? sql` for update skip locked` : sql``})`,
             );
             const deleted = result.rowCount ?? 0;
             total += deleted;
@@ -1021,7 +940,11 @@ export async function cleanupExpired(options: { batchSize?: number; signal?: Abo
             accountRecoveryAttempts.expiresAt,
         ),
         sessions: sessionsSwept,
-        rateLimits: await sweep(authRateLimits, authRateLimits.keyHash, authRateLimits.expiresAt),
+        // A change that owes notices holds its account's buckets until it commits, more than one
+        // of them: waiting here for one while holding another could stop both.
+        rateLimits: await sweep(authRateLimits, authRateLimits.keyHash, authRateLimits.expiresAt, {
+            passHeld: true,
+        }),
         removedTokens: await sweep(
             removedSessionTokens,
             removedSessionTokens.tokenHash,
@@ -1070,6 +993,25 @@ export async function cleanupExpired(options: { batchSize?: number; signal?: Abo
         idleDevices: await repeat(() =>
             db.execute(
                 sql`update ${accountDevices} set revoked_at = ${now} where ${accountDevices.id} in (select ${accountDevices.id} from ${accountDevices} where ${accountDevices.revokedAt} is null and ${accountDevices.signingPublicKey} is not null and ${accountDevices.lastSeenAt} < ${idleCutoff} and ${noSession} limit ${batch})`,
+            ),
+        ),
+        // What a server from before `former_sealer_id` leaves, which it doesn't clear when it seals a
+        // share anew, nor a deleted maker's note on a link. The conditions are on the updates too: a
+        // row changed while one waited on it is read again there.
+        staleSealers: await repeat(() =>
+            db.execute(
+                sql`update ${driveShares} set former_sealer_id = null where ${driveShares.formerSealerId} is not null and ${driveShares.granterUserId} is not null and ${driveShares.id} in (select ${driveShares.id} from ${driveShares} where ${driveShares.formerSealerId} is not null and ${driveShares.granterUserId} is not null limit ${batch})`,
+            ),
+        ),
+        orphanedNotes: await repeat(() =>
+            db.execute(
+                sql`update ${driveLinks} set note_envelope = null where ${driveLinks.granterUserId} is null and ${driveLinks.noteEnvelope} is not null and ${driveLinks.id} in (select ${driveLinks.id} from ${driveLinks} where ${driveLinks.granterUserId} is null and ${driveLinks.noteEnvelope} is not null limit ${batch})`,
+            ),
+        ),
+        // Kept keys no live share opens under any more: it ended, or was sealed anew.
+        formerSealers: await repeat(() =>
+            db.execute(
+                sql`delete from ${driveFormerSealers} where ${driveFormerSealers.userId} in (select ${driveFormerSealers.userId} from ${driveFormerSealers} where not exists (select 1 from ${driveShares} where ${openedByFormer}) limit ${batch})`,
             ),
         ),
         // Revoked rows, with the names they carried, go 90 days after.
@@ -1126,6 +1068,7 @@ export async function resetAccountPassword(input: {
         // How `encryptedKey` is stored; left as it is when the caller does not say.
         Partial<Pick<typeof accountKeys.$inferInsert, 'envelopeVersion'>>;
     recovery: Omit<typeof accountRecoveryKeys.$inferInsert, 'userId'>;
+    telling?: Telling;
 }) {
     return db.transaction(async (tx) => {
         const [row] = await tx
@@ -1194,6 +1137,7 @@ export async function resetAccountPassword(input: {
                     eq(accountEnrollments.purpose, 'recover'),
                 ),
             );
+        await tell(tx, input.telling, { userId: user.id, kind: 'password-reset', data: {} });
         return user;
     });
 }
@@ -1341,12 +1285,16 @@ async function deleteAccountRow(tx: Tx, user: { id: string; normalizedEmail: str
         .select()
         .from(personalWorkspaces)
         .where(eq(personalWorkspaces.userId, user.id));
-    if (personal) await tx.delete(workspaces).where(eq(workspaces.id, personal.workspaceId));
+    if (personal) {
+        await retireWorkspaceObjects(tx, personal.workspaceId);
+        await tx.delete(workspaces).where(eq(workspaces.id, personal.workspaceId));
+    }
     await tx
         .delete(accountEnrollments)
         .where(eq(accountEnrollments.normalizedEmail, user.normalizedEmail));
     await forgetInviter(tx, user.id);
     await forgetUploader(tx, user.id);
+    await keepSealer(tx, user.id);
     await tx.delete(users).where(eq(users.id, user.id));
 }
 
@@ -1392,6 +1340,55 @@ async function forgetUploader(tx: Tx, userId: string) {
         // The session named too: the index on saves from an editor holds only those.
         .where(and(isNotNull(driveUploads.editSessionId), eq(driveUploads.editedBy, userId)));
 }
+
+/*
+ * What this account shared from a family's folders is the family's, and goes on for whoever has it.
+ * A share opens under the keys of whoever sealed it last: where that is this account, its public keys
+ * stay beside it (driveFormerSealers) until the key change this departure owes seals it anew. Of a link
+ * only its maker's private note goes, which nobody else can open. My files went with their workspace.
+ */
+async function keepSealer(tx: Tx, userId: string) {
+    await tx
+        .update(driveLinks)
+        .set({ noteEnvelope: null })
+        .where(and(eq(driveLinks.granterUserId, userId), isNotNull(driveLinks.noteEnvelope)));
+    const sealed = await tx
+        .update(driveShares)
+        .set({ formerSealerId: userId })
+        .where(and(eq(driveShares.granterUserId, userId), isNull(driveShares.revokedAt)))
+        .returning({ id: driveShares.id });
+    if (!sealed.length) return;
+    const [identity] = await tx
+        .select()
+        .from(accountIdentities)
+        .where(eq(accountIdentities.userId, userId));
+    const { mlDsaPublicKey, kemPublicKey, keysSignature } = identity ?? {};
+    // Keys of version 1 seal no share that opens now.
+    if (!identity || !mlDsaPublicKey || !kemPublicKey || !keysSignature) return;
+    const links = await tx
+        .select(linkFields)
+        .from(accountIdentityHistory)
+        .where(eq(accountIdentityHistory.userId, userId))
+        .orderBy(asc(accountIdentityHistory.keyVersion));
+    await tx.insert(driveFormerSealers).values({
+        userId,
+        version: identity.version,
+        keyVersion: identity.keyVersion,
+        encryptionPublicKey: identity.encryptionPublicKey,
+        signingPublicKey: identity.signingPublicKey,
+        mlDsaPublicKey,
+        kemPublicKey,
+        keysSignature,
+        links: links.flatMap(encodeLink),
+    });
+}
+
+/* A live share that opens under the kept keys of somebody who deleted their account. */
+const openedByFormer = and(
+    eq(driveShares.formerSealerId, driveFormerSealers.userId),
+    isNull(driveShares.granterUserId),
+    isNull(driveShares.revokedAt),
+);
 
 export async function getAccountSetup(userId: string) {
     const [row] = await db
@@ -1621,6 +1618,7 @@ export async function changeAccountSecurity(input: {
      * it was written.
      */
     replacement?: { tokenHash: Buffer; expiresAt: Date };
+    telling?: Telling;
 }): Promise<boolean | 'replaced' | TwoStepRefusal> {
     try {
         return await db.transaction((tx) => changeSecurity(tx, input));
@@ -1852,6 +1850,12 @@ async function changeSecurity(
                     eq(accountEnrollments.purpose, 'recover'),
                 ),
             );
+        if (input.action !== 'password')
+            await tell(tx, input.telling, {
+                userId: user.id,
+                kind: input.action === 'master-key' ? 'account-key-rotated' : 'phrase-replaced',
+                data: {},
+            });
         // The device that made the change and passed the step with it, signed in again by
         // the change, when its client asked: see `replacement` above.
         if (!input.replacement || !stepped || !current.deviceId) return true;
@@ -1920,14 +1924,28 @@ export async function upgradeLinkOf(userId: string, keyVersion: number) {
     return link ?? null;
 }
 
-/* The upgrade's link of everybody among these who has one, by their id, also where those keys were replaced since. */
+/*
+ * The upgrade's link of everybody among these who has one, by their id and as it is served, also where
+ * those keys were replaced since; and of those whose kept keys still open a share (driveFormerSealers).
+ */
 export async function upgradeLinksOf(userIds: string[]) {
-    if (!userIds.length) return new Map<string, never>();
+    const out = new Map<string, { kind: 'upgrade' } & UpgradeLink>();
+    if (!userIds.length) return out;
+    const add = (userId: string, links: ServedLink[]) => {
+        for (const link of links)
+            if ('kind' in link && link.kind === 'upgrade') out.set(userId, link);
+    };
     const rows = await db
         .select({ userId: accountIdentityHistory.userId, ...linkFields })
         .from(accountIdentityHistory)
         .where(and(inArray(accountIdentityHistory.userId, userIds), isUpgradeLink));
-    return new Map(rows.map(({ userId, ...link }) => [userId, link]));
+    for (const { userId, ...link } of rows) add(userId, encodeLink(link));
+    for (const { userId, links } of await db
+        .select({ userId: driveFormerSealers.userId, links: driveFormerSealers.links })
+        .from(driveFormerSealers)
+        .where(inArray(driveFormerSealers.userId, userIds)))
+        add(userId, links);
+    return out;
 }
 
 /* Another person's public identity, by email: what a share is sealed to. */
@@ -2449,6 +2467,28 @@ export async function successionChain(userId: string, from: number) {
             ),
         )
         .orderBy(asc(accountIdentityHistory.keyVersion));
+}
+
+/*
+ * The same of somebody who deleted their account, as they are served, for whoever still has a share
+ * that opens under their kept keys; null for anybody else.
+ */
+export async function formerSealerLinks(
+    userId: string,
+    { granteeUserId, from }: { granteeUserId: string; from: number },
+) {
+    const [kept] = await db
+        .select({ links: driveFormerSealers.links })
+        .from(driveFormerSealers)
+        .innerJoin(driveShares, openedByFormer)
+        .where(
+            and(
+                eq(driveFormerSealers.userId, userId),
+                eq(driveShares.granteeUserId, granteeUserId),
+            ),
+        )
+        .limit(1);
+    return kept?.links.filter((link) => link.oldKeyVersion >= from) ?? null;
 }
 
 /*

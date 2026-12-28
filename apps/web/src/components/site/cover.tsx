@@ -144,6 +144,7 @@ export function CoverArt({
     width,
     height,
     fill = false,
+    still = false,
     className,
 }: {
     word: string;
@@ -159,6 +160,8 @@ export function CoverArt({
     height?: number;
     /* Fill a box of any shape, cropping the art's edges rather than letterboxing it. */
     fill?: boolean;
+    /* Draw the dots as a few paths, for a page of many covers: a tenth of the markup, no flicker. */
+    still?: boolean;
     className?: string;
 }) {
     // A misspelt tone in a post's frontmatter falls back to blue rather than failing the page.
@@ -167,7 +170,7 @@ export function CoverArt({
     // The wash starts a few rows under the word, however tall the word is drawn.
     const washTop = Math.min(rows - 3, bottom + 2) / rows;
     const next = random(seed);
-    const dots: { x: number; y: number; noise: boolean; alpha: number }[] = [];
+    const dots: Dot[] = [];
     for (let y = 0; y < rows; y++)
         for (let x = 0; x < cols; x++) {
             const roll = next();
@@ -195,7 +198,8 @@ export function CoverArt({
             </defs>
             <rect width="100%" height="100%" fill={field} />
             <rect width="100%" height="100%" fill={`url(#${pattern})`} />
-            {dots.map((dot) => (
+            {still && <StillDots dots={dots} ink={ink} />}
+            {(still ? [] : dots).map((dot) => (
                 <circle
                     key={`${dot.x},${dot.y}`}
                     cx={dot.x * CELL + CELL / 2}
@@ -218,6 +222,28 @@ export function CoverArt({
     );
 }
 
+type Dot = { x: number; y: number; noise: boolean; alpha: number };
+
+/* Each dot is a line of no length with a round end; the loose ones share four strengths. */
+function StillDots({ dots, ink }: { dots: Dot[]; ink: string }) {
+    const strengths = new Map<number, string>();
+    for (const { x, y, alpha } of dots) {
+        const strength = Math.ceil(alpha * 8) / 8;
+        const at = `M${x * CELL + CELL / 2} ${y * CELL + CELL / 2}h0`;
+        strengths.set(strength, (strengths.get(strength) ?? '') + at);
+    }
+    return [...strengths].map(([strength, d]) => (
+        <path
+            key={strength}
+            d={d}
+            stroke={ink}
+            strokeWidth={6.8}
+            strokeLinecap="round"
+            opacity={strength}
+        />
+    ));
+}
+
 export function Cover({
     word,
     tone,
@@ -226,6 +252,7 @@ export function Cover({
     rows,
     dither,
     fill,
+    still,
     className,
 }: {
     word: string;
@@ -235,6 +262,7 @@ export function Cover({
     rows?: number;
     dither?: boolean;
     fill?: boolean;
+    still?: boolean;
     className?: string;
 }) {
     const pattern = useId();
@@ -247,6 +275,7 @@ export function Cover({
             rows={rows}
             dither={dither}
             fill={fill}
+            still={still}
             pattern={pattern}
             className={cn('block w-full', fill ? 'h-full' : 'h-auto', className)}
         />

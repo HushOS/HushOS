@@ -1,5 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as auth from '../src/auth';
+import { db } from '../src/client';
+import { opaqueCredentials } from '../src/schema';
 import { keysStatement } from '../src/signatures';
 import type { HybridSigner } from './helpers';
 
@@ -138,4 +140,33 @@ export function freshV2(userId: string, signer: HybridSigner, keyVersion: number
             }),
         ),
     };
+}
+
+/* A session of an account made without the ceremony (createTestAccount): the token its cookie holds. */
+export async function sessionToken(userId: string) {
+    await db
+        .insert(opaqueCredentials)
+        .values({
+            userId,
+            registrationRecord: 'record',
+            profileVersion: 1,
+            serverSetupId: 'primary',
+        })
+        .onConflictDoNothing();
+    const token = randomBytes(32).toString('base64url');
+    const session = await auth.createSession({
+        userId,
+        credentialVersion: 1,
+        tokenHash: sha256(token),
+        previousTokenHash: null,
+        expiresAt: new Date(Date.now() + HOUR),
+    });
+    if (!session) throw new Error('Session was not created.');
+    return token;
+}
+
+/* Such an account deleted the way its person deletes it: signed in, through deleteAccount. */
+export async function deletesAccount(userId: string) {
+    const sessionTokenHash = sha256(await sessionToken(userId));
+    return auth.deleteAccount({ userId, credentialVersion: 1, sessionTokenHash });
 }

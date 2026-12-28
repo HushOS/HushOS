@@ -395,7 +395,7 @@ test('what was sent through their links goes with them: a family gets its space 
         return files.map(({ object }) => object.id);
     };
     const family = await sentTo(areaIds[0]!);
-    await sentTo(maker.workspaceId);
+    const own = await sentTo(maker.workspaceId);
     expect(await drive.getStorage(areaIds[0]!)).toMatchObject({ used: MIB, reserved: MIB });
 
     expect(await maker.remove()).toBe(true);
@@ -404,7 +404,8 @@ test('what was sent through their links goes with them: a family gets its space 
     expect(await db.select().from(driveObjects)).toEqual([]);
     expect(await drive.getStorage(areaIds[0]!)).toMatchObject({ used: 0n, reserved: 0n });
     const queued = (await db.select().from(driveObjectDeletions)).map(({ objectId }) => objectId);
-    expect(queued).toEqual(expect.arrayContaining(family));
+    // The person's own drive too: once its rows are gone, nothing else knows of its objects.
+    expect(queued.sort()).toEqual([...family, ...own].sort());
 });
 
 /*
@@ -543,6 +544,27 @@ test('is deleted however it is named: every key that leaves a row behind can los
         workspaceId: areaId,
         nodeId: familyRoot,
         granterUserId: organizer.userId,
+        tokenHash: randomBytes(32),
+        keyEpoch: 1,
+        linkEnvelope: randomBytes(72),
+        linkSalt: randomBytes(16),
+        ...record,
+    });
+    // And sealed by them, the last to do so.
+    await db.insert(driveShares).values({
+        workspaceId: areaId,
+        nodeId: familyRoot,
+        granterUserId: leaver.userId,
+        granteeUserId: (await createTestAccount()).userId,
+        role: 'viewer',
+        keyEpoch: 1,
+        shareEnvelope: randomBytes(4565),
+        ...record,
+    });
+    await db.insert(driveLinks).values({
+        workspaceId: areaId,
+        nodeId: familyRoot,
+        granterUserId: leaver.userId,
         tokenHash: randomBytes(32),
         keyEpoch: 1,
         linkEnvelope: randomBytes(72),

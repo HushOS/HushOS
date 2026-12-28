@@ -568,16 +568,15 @@
 }
 
 /*
- * Drive's motion (the Marks direction): rows and tiles enter by fading in, rising
- * 6px and sharpening from a 2px blur over 0.3s, 22ms apart and no later than the
- * fourteenth (--i from reveal() in file-list.tsx); a row's mark presses to 92% and a
- * row's hover fades in, except while a box is drawn. Buttons press to 96%
- * (components/ui/button.tsx). None of it runs under reduced motion.
+ * Drive's motion (the Marks direction): a row or tile that arrives in a list already on
+ * screen fades in and rises 6px over 0.3s (lib/drive/entrance.ts says which do; a list that
+ * opens is there at once). A row's mark presses to 92% and a row's hover fades in, except
+ * while a box is drawn. Buttons press to 96% (components/ui/button.tsx). None of it runs
+ * under reduced motion.
  */
 @media (prefers-reduced-motion: no-preference) {
     [data-reveal] {
         animation: row-in 0.3s cubic-bezier(0.2, 0, 0, 1) both;
-        animation-delay: calc(min(var(--i, 0), 14) * 22ms);
     }
 
     [data-node-id] {
@@ -604,7 +603,13 @@
     from {
         opacity: 0;
         translate: 0 6px;
-        filter: blur(2px);
+    }
+}
+
+/* Placeholders keep out of sight until a wait has lasted (useQuiet in file-list.tsx). */
+@keyframes quiet {
+    from {
+        visibility: hidden;
     }
 }
 

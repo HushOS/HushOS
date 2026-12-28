@@ -1465,6 +1465,201 @@ describe('what the server does about its own faults', () => {
     }, 60_000);
 });
 
+describe('an answer whose action the database refuses', () => {
+    /* Runs `work` while the database refuses `what`, such as `insert on account_security_events`. */
+    async function refusing(what: string, work: () => Promise<void>) {
+        const query = (text: string) => edge.db.$client.query(text);
+        await query(`create or replace function refuse_row() returns trigger language plpgsql
+                     as $$ begin raise exception 'refused'; end $$`);
+        await query(`create trigger refuse_row before ${what} for each row
+                     execute function refuse_row()`);
+        try {
+            await work();
+        } finally {
+            await query(`drop trigger refuse_row on ${what.split(' ').at(-1)}`);
+        }
+    }
+    const LOG = 'insert on account_security_events';
+    /* The edge's reply to a failure of the server's: none of the step's own refusals. */
+    const FAULT = {
+        status: 503,
+        body: { message: expect.stringContaining('temporarily unavailable') },
+    };
+    type Stepped = Awaited<ReturnType<typeof stepped>>;
+    const attempts = async () => edge.db.select().from(edge.schema.twoStepAttempts);
+
+    test.each([
+        {
+            does: 'a sign-in with the app',
+            tries: 12,
+            refuses: LOG,
+            ready: async ({ who, secret }: Stepped) => {
+                const { token } = await toStep(who);
+                const code = await appCode(secret);
+                return () => answer(token, { kind: 'totp', code });
+            },
+        },
+        {
+            does: 'a sign-in with a backup code',
+            tries: 12,
+            refuses: LOG,
+            ready: async ({ who, codes }: Stepped) => {
+                const { token } = await toStep(who);
+                return () => answer(token, { kind: 'backup', code: codes[0]! });
+            },
+        },
+        {
+            does: 'new backup codes',
+            tries: 6,
+            refuses: LOG,
+            ready: async ({ cookie, secret }: Stepped) => {
+                const { token } = await challenge(cookie, 'two-step');
+                const twoStep = { token, proof: { kind: 'totp', code: await appCode(secret) } };
+                return async () => {
+                    const { proof } = await edge.passwordProof('/two-step/reauth', {}, { cookie });
+                    const input = { ...proof, twoStep };
+                    return edge.call('POST', '/two-step/backup-codes', input, { cookie });
+                };
+            },
+        },
+        {
+            does: 'a deletion',
+            tries: 6,
+            refuses: 'delete on users',
+            ready: async ({ cookie, secret }: Stepped) => {
+                const { token } = await challenge(cookie, 'delete');
+                const twoStep = { token, proof: { kind: 'totp', code: await appCode(secret) } };
+                return async () => {
+                    const { proof } = await edge.passwordProof('/delete/start', {}, { cookie });
+                    return edge.call('POST', '/delete/finish', { ...proof, twoStep }, { cookie });
+                };
+            },
+        },
+    ])(
+        '$does: a right answer takes nothing from the budget or its token, so the same one passes once the fault is over',
+        async ({ refuses, ready, tries }) => {
+            const account = await stepped();
+            // A change starts with the password, ten times in 15 minutes for a session: so its
+            // device's budget has one place left from the start, and any try would keep it.
+            const codes = edge.sha256(`auth:two-step:codes:device:${account.deviceId}`);
+            for (let used = 0; tries < 10 && used < 9; used++)
+                await edge.authRepository.consumeRateLimit(codes, 10, 15 * 60_000);
+            const run = await ready(account);
+            await refusing(refuses, async () => {
+                // On one token, which takes five answers.
+                for (let index = 0; index < tries; index++)
+                    expect(await run()).toMatchObject(FAULT);
+            });
+            expect(await attempts()).toMatchObject([{ answers: 0, failures: 0 }]);
+            expect((await rows.state(account.who.userId)).consecutiveFailures).toBe(0);
+            expect((await run()).status).toBe(200);
+        },
+        120_000,
+    );
+
+    test.each([
+        { given: 'wrong', code: wrongCode },
+        // The code that turned the step on, and the app read as it was before that.
+        { given: 'used already', code: (secret: string) => appCode(secret, -1) },
+    ])(
+        'an answer that was $given keeps its place in the budget and its slot, also when it could not be counted',
+        async ({ code }) => {
+            const { who, secret } = await stepped();
+            const { getTotpFactor } = edge.twoStepRepository;
+            const read = vi
+                .spyOn(edge.twoStepRepository, 'getTotpFactor')
+                .mockImplementation(async (userId) => {
+                    const factor = await getTotpFactor(userId);
+                    return factor && { ...factor, lastStep: 0 };
+                });
+            try {
+                await refusing(LOG, async () => {
+                    for (let token = 0; token < 2; token++) {
+                        const step = await toStep(who);
+                        const guess = { kind: 'totp', code: await code(secret) };
+                        for (let index = 0; index < 5; index++)
+                            expect(await answer(step.token, guess)).toMatchObject(FAULT);
+                        expect(await answer(step.token, guess)).toMatchObject({
+                            status: 401,
+                            body: { code: 'step-expired' },
+                        });
+                    }
+                });
+            } finally {
+                read.mockRestore();
+            }
+            const step = await toStep(who);
+            expect(
+                await answer(step.token, { kind: 'totp', code: await appCode(secret) }),
+            ).toMatchObject({ status: 429, body: { code: 'step-limited' } });
+        },
+        120_000,
+    );
+});
+
+describe('a right answer whose action fails while others are checked', () => {
+    /*
+     * Answers `token` while `meanwhile` happens between the check and the action, which then
+     * fails. Hands back what `meanwhile` made, to be looked at out here: a check that threw in
+     * there would pass for the action's failure.
+     */
+    async function failing<T>(token: string, code: string, meanwhile: () => Promise<T>) {
+        const made: T[] = [];
+        const opened = vi
+            .spyOn(edge.twoStepRepository, 'openSteppedSession')
+            .mockImplementationOnce(async () => {
+                made.push(await meanwhile());
+                throw new Error('stopped');
+            });
+        try {
+            expect((await answer(token, { kind: 'totp', code })).status).toBe(503);
+        } finally {
+            opened.mockRestore();
+        }
+        expect(made).toHaveLength(1);
+        return made[0]!;
+    }
+    /* Sends `count` wrong codes, five to a token. */
+    async function wrongOnes({ who, secret }: Awaited<ReturnType<typeof stepped>>, count: number) {
+        const code = await wrongCode(secret);
+        const replies = [];
+        for (let sent = 0; sent < count;) {
+            const { token } = await toStep(who);
+            for (let slot = 0; slot < 5 && sent < count; slot++, sent++)
+                replies.push((await answer(token, { kind: 'totp', code })).status);
+        }
+        return replies;
+    }
+    const LIMITED = { status: 429, body: { code: 'step-limited' } };
+
+    test('nine wrong codes, and one refused beside it: its place in the budget is there again', async () => {
+        const account = await stepped();
+        expect(await wrongOnes(account, 9)).toEqual(Array(9).fill(401));
+        const [first, beside] = [await toStep(account.who), await toStep(account.who)];
+        const code = await appCode(account.secret);
+        const right = { kind: 'totp', code };
+        expect(await failing(first.token, code, () => answer(beside.token, right))).toMatchObject(
+            LIMITED,
+        );
+        expect((await answer(first.token, right)).status).toBe(200);
+    }, 90_000);
+
+    test('the budget’s fifteen minutes end while it runs: it takes nothing off the next ones', async () => {
+        const account = await stepped();
+        expect(await wrongOnes(account, 1)).toEqual([401]);
+        vi.setSystemTime(Date.now() + 14 * 60_000);
+        const { token } = await toStep(account.who);
+        const replies = await failing(token, await appCode(account.secret), () => {
+            vi.setSystemTime(Date.now() + 2 * 60_000);
+            return wrongOnes(account, 10);
+        });
+        expect(replies).toEqual(Array(10).fill(401));
+        const next = await toStep(account.who);
+        const code = await appCode(account.secret);
+        expect(await answer(next.token, { kind: 'totp', code })).toMatchObject(LIMITED);
+    }, 90_000);
+});
+
 describe('what the account hears and keeps of wrong answers', () => {
     test('a failed sign-in and a failed change are told apart: only the first can say nobody got in', async () => {
         const { who, cookie } = await stepped();

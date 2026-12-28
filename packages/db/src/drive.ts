@@ -4,6 +4,7 @@ import { log, sanitizeFailure } from '@hushos/logging';
 import {
     and,
     asc,
+    count,
     desc,
     eq,
     gt,
@@ -20,6 +21,7 @@ import {
 } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { dropSentFiles, endAddLinks, holdsAddLinks } from './add-links-end';
+import { copyWhenRetired } from './retire-objects';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
 import {
@@ -27,6 +29,7 @@ import {
     familySharing,
     inFamily,
     isRekeyDue,
+    makerOf,
     mayEnd,
     rekeyDue,
     topFolders,
@@ -66,6 +69,7 @@ import {
     accountIdentityHistory,
     driveAddLinks,
     driveKeptNames,
+    driveFormerSealers,
     driveLinks,
     driveNodes,
     driveObjectDeletions,
@@ -2427,24 +2431,22 @@ async function retireObjectIfUnreferenced(tx: Tx, objectId: string) {
         .where(and(eq(fileVersions.objectId, objectId), ne(fileVersions.status, 'purged')))
         .limit(1);
     if (live) return false;
-    const [object] = await tx.delete(driveObjects).where(eq(driveObjects.id, objectId)).returning({
-        workspaceId: driveObjects.workspaceId,
-        objectKey: driveObjects.objectKey,
-        status: driveObjects.status,
-        replicatedAt: driveObjects.replicatedAt,
-    });
-    if (!object) return false;
-    await tx
-        .insert(driveObjectDeletions)
-        .values({
-            objectId,
-            workspaceId: object.workspaceId,
-            objectKey: object.objectKey,
-            published: object.status === 'ready',
-            replicated: object.replicatedAt !== null,
-        })
-        .onConflictDoNothing();
-    return true;
+    const { rows } = await tx.execute<{ id: string }>(sql`
+        with gone as (
+            delete from ${driveObjects} where ${driveObjects.id} = ${objectId}
+            returning id, workspace_id, object_key, status, replicated_at, copy_begun, ciphertext_size
+        ),
+        queued as (
+            insert into ${driveObjectDeletions}
+                (object_id, workspace_id, object_key, published, replicated, copy_begun, ciphertext_size)
+            select id, workspace_id, object_key, status = 'ready', replicated_at is not null,
+                ${copyWhenRetired(sql`status`, sql`copy_begun`)}, ciphertext_size
+            from gone
+            on conflict do nothing
+        )
+        select id from gone
+    `);
+    return rows.length > 0;
 }
 
 /* How long a refused upload with an audience waits for its uploader, from its first refusal. */
@@ -5765,7 +5767,7 @@ export async function purgeExpiredSupersededVersions(retentionDays: number, limi
  * or leaves it meanwhile deletes no more: `forbidden`, with what went before it gone.
  */
 export async function discardSupersededVersions(workspaceId: string, deleter: string, limit = 200) {
-    return purgeSupersededVersions({ retentionDays: 0, limit, person: { workspaceId, deleter } });
+    return purgeSupersededVersions({ limit, person: { workspaceId, deleter } });
 }
 
 /*
@@ -5781,7 +5783,8 @@ async function purgeSupersededVersions({
     limit,
     person,
 }: {
-    retentionDays: number;
+    /* Left out: all of them. The time is the app's and `now()` the database's, so none is compared. */
+    retentionDays?: number;
     limit: number;
     person?: { workspaceId: string; deleter: string };
 }) {
@@ -5791,7 +5794,7 @@ async function purgeSupersededVersions({
         join drive_nodes n on n.id = v.node_id
         where v.status = 'ready'
           and v.superseded_at is not null
-          and v.superseded_at < now() - make_interval(days => ${retentionDays})
+          ${retentionDays === undefined ? sql`` : sql`and v.superseded_at < now() - make_interval(days => ${retentionDays})`}
           and n.current_version_id is distinct from v.id
           ${person ? sql`and v.workspace_id = ${person.workspaceId}` : sql`and not ${toCompare(sql`v`)}`}
         order by v.superseded_at
@@ -5942,35 +5945,111 @@ export async function getStorageBreakdown(workspaceId: string) {
     };
 }
 
-/* Outbox rows whose primary copy is still there, oldest first. */
-export async function listPendingObjectDeletions(limit = 200) {
+/* A deleted object whose only copy is the primary's: it stays until the replica has one. */
+const waitsForCopy = and(
+    eq(driveObjectDeletions.published, true),
+    eq(driveObjectDeletions.replicated, false),
+);
+const primaryStillThere = and(
+    isNull(driveObjectDeletions.doneAt),
+    isNull(driveObjectDeletions.primaryDeletedAt),
+);
+
+/* Those a store refused last time come after all the others, however many they are. */
+const failedLast = (failedAt: AnyPgColumn) => sql`${failedAt} asc nulls first`;
+
+/*
+ * No object there is has the row's key. An id is used once (object-ids.ts), but wasn't always, and
+ * what a row left from then would delete are the bytes of a file.
+ */
+const keyOfNoObject = sql`not exists (
+    select 1 from ${driveObjects} where ${driveObjects.objectKey} = ${driveObjectDeletions.objectKey})`;
+
+/* Asked again right before a store is told to delete, as a page of rows takes a while. */
+export async function isKeyOfAnObject(objectKey: string) {
+    const rows = await db
+        .select({ id: driveObjects.id })
+        .from(driveObjects)
+        .where(eq(driveObjects.objectKey, objectKey));
+    return rows.length > 0;
+}
+
+/*
+ * Outbox rows whose primary copy can go now, oldest first. With a replica those that wait for their
+ * copy are left out, however many they are: they would fill the page and hold up all the others.
+ */
+export async function listPendingObjectDeletions(limit = 200, replica = false) {
     return db
         .select()
         .from(driveObjectDeletions)
         .where(
             and(
-                isNull(driveObjectDeletions.doneAt),
-                isNull(driveObjectDeletions.primaryDeletedAt),
+                primaryStillThere,
+                replica ? sql`not ${waitsForCopy}` : undefined,
                 // An open or held report names the object: it stays until the report lets go.
-                heldObjectCondition(driveObjectDeletions.objectId),
+                heldObjectCondition(driveObjectDeletions.objectKey),
+                keyOfNoObject,
             ),
         )
-        .orderBy(asc(driveObjectDeletions.createdAt))
+        .orderBy(failedLast(driveObjectDeletions.failedAt), asc(driveObjectDeletions.createdAt))
         .limit(limit);
 }
 
+/* How many wait for their copy. */
+export async function countDeletionsWaiting() {
+    const [row] = await db
+        .select({ waiting: count() })
+        .from(driveObjectDeletions)
+        .where(and(primaryStillThere, waitsForCopy));
+    return row?.waiting ?? 0;
+}
+
 /*
- * The primary copy is gone. With a replica copy to keep for the undo window the
- * row waits until `deleteReplicaAfter`; without one it is done.
+ * Rows that were closed though a copy may be at the replica and it was never asked to delete it: by a
+ * worker of a version before `copy_begun`, or while no replica was configured. With one they are
+ * opened again, the undo window counted from when the primary copy went.
  */
-export async function markPrimaryDeleted(objectId: string, deleteReplicaAfter: Date | null) {
+export async function reopenDeletions(undoDays: number, limit = 1000) {
+    const { rows } = await db.execute<{ object_id: string }>(sql`
+        update drive_object_deletions set
+            done_at = null,
+            primary_deleted_at = coalesce(primary_deleted_at, done_at),
+            delete_replica_after = greatest(
+                now(), coalesce(primary_deleted_at, done_at) + make_interval(days => ${undoDays}))
+        where object_id in (
+            select object_id from drive_object_deletions
+            where done_at is not null and delete_replica_after is null
+              and (replicated or copy_begun is distinct from false)
+              and ${keyOfNoObject}
+            limit ${limit}
+            for update skip locked)
+        returning object_id
+    `);
+    return rows.length;
+}
+
+/*
+ * The primary copy is gone. With a replica the row waits until `undoUntil`, and then the copy there
+ * goes, whether or not the row knows of one: a worker that was killed, or one of an older version,
+ * may have made it and told nobody, and deleting what isn't there does no harm. Only an upload that
+ * never became a file is done with: none was ever copied.
+ *
+ * Without a replica (null) the row is done. Should one be configured again, reopenDeletions finds those
+ * whose object it had, or may have.
+ */
+export async function markPrimaryDeleted(objectId: string, undoUntil: Date | null) {
     const now = new Date();
+    const copied = sql`(${driveObjectDeletions.replicated} or ${driveObjectDeletions.copyBegun} is distinct from false)`;
     await db
         .update(driveObjectDeletions)
         .set({
             primaryDeletedAt: now,
-            deleteReplicaAfter,
-            doneAt: deleteReplicaAfter ? null : now,
+            failedAt: null,
+            deleteReplicaAfter:
+                undoUntil && sql`case when ${copied} then ${undoUntil}::timestamptz end`,
+            doneAt: undoUntil
+                ? sql`case when ${copied} then null else ${now}::timestamptz end`
+                : now,
         })
         .where(eq(driveObjectDeletions.objectId, objectId));
 }
@@ -5985,9 +6064,13 @@ export async function listReplicaDeletionsDue(limit = 200) {
                 isNull(driveObjectDeletions.doneAt),
                 sql`${driveObjectDeletions.primaryDeletedAt} is not null`,
                 sql`${driveObjectDeletions.deleteReplicaAfter} <= now()`,
+                keyOfNoObject,
             ),
         )
-        .orderBy(asc(driveObjectDeletions.deleteReplicaAfter))
+        .orderBy(
+            failedLast(driveObjectDeletions.failedAt),
+            asc(driveObjectDeletions.deleteReplicaAfter),
+        )
         .limit(limit);
 }
 
@@ -5998,44 +6081,212 @@ export async function markObjectDeletionDone(objectId: string) {
         .where(eq(driveObjectDeletions.objectId, objectId));
 }
 
+/* A store refused to delete the object, or didn't answer. The row stays open. */
+export async function noteDeletionFailed(objectId: string) {
+    await db
+        .update(driveObjectDeletions)
+        .set({ failedAt: sql`now()` })
+        .where(eq(driveObjectDeletions.objectId, objectId));
+}
+
 /*
- * Objects the replica does not hold yet: live ready objects, and outbox rows for
- * published objects that were purged before replication caught up, whose only
- * copy must reach the replica before the primary may go.
+ * What `drive.replicate` still owes the replica: live ready objects it does not hold, and outbox rows
+ * for published objects that were purged before replication caught up, whose only copy must reach the
+ * replica before the primary may go.
  */
-export async function listUnreplicatedObjects(limit = 100) {
+const liveCopyOwed = and(eq(driveObjects.status, 'ready'), isNull(driveObjects.replicatedAt));
+const retiredCopyOwed = and(primaryStillThere, waitsForCopy);
+
+/*
+ * The oldest of them, those that failed before after all the others, and without those in `except`.
+ * `sizes` keeps to objects over a size, or up to one.
+ * An outbox row from before it said the size (null) is in both, until `noteDeletionSize`.
+ */
+export async function listUnreplicatedObjects(
+    limit = 100,
+    sizes: { over?: bigint; upTo?: bigint } = {},
+    except: string[] = [],
+): Promise<{ objectId: string; objectKey: string; size: bigint | null }[]> {
+    // One parameter, however many they are.
+    const wanted = (id: AnyPgColumn) => sql`${id} <> all(${sql.param(except)}::uuid[])`;
+    const fits = (size: AnyPgColumn) =>
+        and(
+            sizes.over === undefined ? undefined : gt(size, sizes.over),
+            sizes.upTo === undefined ? undefined : lte(size, sizes.upTo),
+        );
     const live = await db
-        .select({ objectId: driveObjects.id, objectKey: driveObjects.objectKey })
+        .select({
+            objectId: driveObjects.id,
+            objectKey: driveObjects.objectKey,
+            size: driveObjects.ciphertextSize,
+            failedAt: driveObjects.copyFailedAt,
+            createdAt: driveObjects.createdAt,
+        })
         .from(driveObjects)
-        .where(and(eq(driveObjects.status, 'ready'), isNull(driveObjects.replicatedAt)))
-        .orderBy(asc(driveObjects.createdAt))
+        .where(and(liveCopyOwed, fits(driveObjects.ciphertextSize), wanted(driveObjects.id)))
+        .orderBy(failedLast(driveObjects.copyFailedAt), asc(driveObjects.createdAt))
         .limit(limit);
     const retired = await db
         .select({
             objectId: driveObjectDeletions.objectId,
             objectKey: driveObjectDeletions.objectKey,
+            size: driveObjectDeletions.ciphertextSize,
+            failedAt: driveObjectDeletions.failedAt,
+            createdAt: driveObjectDeletions.createdAt,
         })
         .from(driveObjectDeletions)
         .where(
             and(
-                eq(driveObjectDeletions.published, true),
-                eq(driveObjectDeletions.replicated, false),
-                isNull(driveObjectDeletions.primaryDeletedAt),
+                retiredCopyOwed,
+                or(
+                    isNull(driveObjectDeletions.ciphertextSize),
+                    // Without a range, any: `or` leaves out what is undefined.
+                    fits(driveObjectDeletions.ciphertextSize) ?? sql`true`,
+                ),
+                wanted(driveObjectDeletions.objectId),
             ),
         )
-        .orderBy(asc(driveObjectDeletions.createdAt))
-        .limit(Math.max(0, limit - live.length));
-    return [...live, ...retired];
+        .orderBy(failedLast(driveObjectDeletions.failedAt), asc(driveObjectDeletions.createdAt))
+        .limit(limit);
+    const at = (time: Date | null) => time?.getTime() ?? 0;
+    return [...live, ...retired]
+        .sort((a, b) => at(a.failedAt) - at(b.failedAt) || at(a.createdAt) - at(b.createdAt))
+        .slice(0, limit)
+        .map(({ objectId, objectKey, size }) => ({ objectId, objectKey, size }));
 }
 
-/* The replica holds the object: recorded on the object row, or on its outbox row if purge got there first. */
-export async function markObjectReplicated(objectId: string) {
-    const now = new Date();
-    await db.update(driveObjects).set({ replicatedAt: now }).where(eq(driveObjects.id, objectId));
+/* A copy failed: the next run comes to this object after those that never did. */
+export async function noteCopyFailed(objectId: string) {
+    const live = await db
+        .update(driveObjects)
+        .set({ copyFailedAt: sql`now()` })
+        .where(eq(driveObjects.id, objectId))
+        .returning({ id: driveObjects.id });
+    if (!live.length) await noteDeletionFailed(objectId);
+}
+
+/* The size of an object whose outbox row doesn't say it, as the store gave it. */
+export async function noteDeletionSize(objectId: string, size: bigint) {
     await db
         .update(driveObjectDeletions)
-        .set({ replicated: true })
-        .where(eq(driveObjectDeletions.objectId, objectId));
+        .set({ ciphertextSize: size })
+        .where(
+            and(
+                eq(driveObjectDeletions.objectId, objectId),
+                isNull(driveObjectDeletions.ciphertextSize),
+            ),
+        );
+}
+
+/*
+ * Before a copy's first byte: writes down that the replica may have one from now on. False when none
+ * is owed any more, and then none may be made. The object row first: a purge that takes it meanwhile
+ * has written the outbox row by the time this looks there.
+ */
+export async function beginCopy(objectId: string) {
+    const live = await db
+        .update(driveObjects)
+        .set({ copyBegun: true })
+        .where(and(eq(driveObjects.id, objectId), liveCopyOwed))
+        .returning({ id: driveObjects.id });
+    if (live.length) return true;
+    const retired = await db
+        .update(driveObjectDeletions)
+        .set({ copyBegun: true })
+        .where(and(eq(driveObjectDeletions.objectId, objectId), retiredCopyOwed))
+        .returning({ id: driveObjectDeletions.objectId });
+    return retired.length > 0;
+}
+
+/*
+ * The primary holds nothing to copy of an object that was deleted, or not what it should, so its
+ * deletion waits for no copy.
+ * False for one that wasn't: the audit says that its file is unavailable.
+ */
+export async function stopWaitingForCopy(objectId: string) {
+    const rows = await db
+        .update(driveObjectDeletions)
+        .set({ published: false })
+        .where(and(eq(driveObjectDeletions.objectId, objectId), retiredCopyOwed))
+        .returning({ id: driveObjectDeletions.objectId });
+    return rows.length > 0;
+}
+
+/* Whether an object may be at the primary: a file has it, or its deletion hasn't got there yet. */
+export async function primaryIsWanted(objectId: string) {
+    const rows = await db
+        .select({ id: driveObjects.id })
+        .from(driveObjects)
+        .where(eq(driveObjects.id, objectId))
+        .union(
+            db
+                .select({ id: driveObjectDeletions.objectId })
+                .from(driveObjectDeletions)
+                .where(
+                    and(
+                        eq(driveObjectDeletions.objectId, objectId),
+                        isNull(driveObjectDeletions.primaryDeletedAt),
+                    ),
+                ),
+        );
+    return rows.length > 0;
+}
+
+/* Which of these objects a copy is still owed for. One statement, so a purge under way can't hide one between two. */
+export async function copiesOwed(objectIds: string[]) {
+    if (!objectIds.length) return new Set<string>();
+    const rows = await db
+        .select({ id: driveObjects.id })
+        .from(driveObjects)
+        .where(and(inArray(driveObjects.id, objectIds), liveCopyOwed))
+        .union(
+            db
+                .select({ id: driveObjectDeletions.objectId })
+                .from(driveObjectDeletions)
+                .where(and(inArray(driveObjectDeletions.objectId, objectIds), retiredCopyOwed)),
+        );
+    return new Set(rows.map((row) => row.id));
+}
+
+/*
+ * The replica holds the object: recorded on the object row, or on its outbox row if purge got there
+ * first. False when neither waits for it: its deletion was over before the copy was, and nothing
+ * would ever delete that copy. So its outbox row is opened again, with the copy due at once.
+ */
+export async function markObjectReplicated(row: { objectId: string; objectKey: string }) {
+    const { objectId, objectKey } = row;
+    const now = new Date();
+    return db.transaction(async (tx) => {
+        const live = await tx
+            .update(driveObjects)
+            .set({ replicatedAt: now, copyFailedAt: null })
+            .where(eq(driveObjects.id, objectId))
+            .returning({ id: driveObjects.id });
+        const retired = await tx
+            .update(driveObjectDeletions)
+            .set({ replicated: true, failedAt: null })
+            .where(
+                and(
+                    eq(driveObjectDeletions.objectId, objectId),
+                    isNull(driveObjectDeletions.doneAt),
+                ),
+            )
+            .returning({ id: driveObjectDeletions.objectId });
+        if (live.length || retired.length) return true;
+        const due = { replicated: true, deleteReplicaAfter: now, doneAt: null };
+        await tx
+            .insert(driveObjectDeletions)
+            .values({
+                objectId,
+                workspaceId: objectKey.split('/')[1]!,
+                objectKey,
+                published: true,
+                primaryDeletedAt: now,
+                ...due,
+            })
+            .onConflictDoUpdate({ target: driveObjectDeletions.objectId, set: due });
+        return false;
+    });
 }
 
 /*
@@ -6148,7 +6399,9 @@ export async function knownObjectKeys(keys: string[]) {
     const deletions = await db
         .select({ key: driveObjectDeletions.objectKey })
         .from(driveObjectDeletions)
-        .where(inArray(driveObjectDeletions.objectKey, keys));
+        .where(
+            and(inArray(driveObjectDeletions.objectKey, keys), isNull(driveObjectDeletions.doneAt)),
+        );
     return new Set([...objects, ...deletions].map((row) => row.key));
 }
 
@@ -6565,7 +6818,7 @@ export async function createShare(input: CreateShare) {
         const [existing] = await tx
             .select({
                 id: driveShares.id,
-                maker: sql<string>`coalesce(${driveShares.sharedBy}, ${driveShares.granterUserId})`,
+                maker: makerOf(driveShares),
             })
             .from(driveShares)
             .where(
@@ -6604,6 +6857,7 @@ export async function createShare(input: CreateShare) {
             granterUserId: input.granterUserId,
             granteeUserId: input.granteeUserId,
             role: input.role,
+            formerSealerId: null,
             keyEpoch: input.keyEpoch,
             shareEnvelope: input.shareEnvelope,
             updatedAt: new Date(),
@@ -6694,6 +6948,37 @@ export async function listNodeShares(workspaceId: string, nodeId: string) {
         .orderBy(asc(driveShares.createdAt));
 }
 
+const formerSealerColumns = {
+    id: driveFormerSealers.userId,
+    keyVersion: driveFormerSealers.keyVersion,
+    identityVersion: driveFormerSealers.version,
+    encryptionPublicKey: driveFormerSealers.encryptionPublicKey,
+    signingPublicKey: driveFormerSealers.signingPublicKey,
+    mlDsaPublicKey: driveFormerSealers.mlDsaPublicKey,
+    kemPublicKey: driveFormerSealers.kemPublicKey,
+    keysSignature: driveFormerSealers.keysSignature,
+};
+/*
+ * Whom a received share is shown as sealed by. Every app reads a name and an address there, so of
+ * somebody who deleted their account it gets the name the apps give anyone they can't name, and none.
+ */
+type Sealer = Record<'encryptionPublicKey' | 'signingPublicKey', Buffer> &
+    Record<'mlDsaPublicKey' | 'kemPublicKey' | 'keysSignature', Buffer | null> & {
+        id: string;
+        name: string;
+        email: string;
+        keyVersion: number;
+        identityVersion: number;
+    };
+function sealerOf(
+    granter: { [K in keyof Sealer]: Sealer[K] | null },
+    former: Omit<Sealer, 'name' | 'email'> | null,
+): Sealer | null {
+    // Together from their account and its identity, or not at all: neither is there without the other.
+    if (granter.id && granter.keyVersion) return granter as Sealer;
+    return former && { ...former, name: 'Someone', email: '' };
+}
+
 /*
  * "Shared with me": every live share to the caller whose node still exists
  * and is not in the trash, with the node itself and the granter's identity
@@ -6731,6 +7016,8 @@ export async function listSharesForGrantee(userId: string) {
                     email: users.email,
                     ...publicIdentityColumns,
                 },
+                // Or whose keys it still opens under, once they deleted their account.
+                former: formerSealerColumns,
                 // A family share (docs/family-sharing-design.md 5): who made it and their record,
                 // and the family's name, which is all the recipient learns of the family.
                 sharedBy: driveShares.sharedBy,
@@ -6740,8 +7027,15 @@ export async function listSharesForGrantee(userId: string) {
                 familyName: groups.name,
             })
             .from(driveShares)
-            .innerJoin(users, eq(users.id, driveShares.granterUserId))
-            .innerJoin(accountIdentities, eq(accountIdentities.userId, driveShares.granterUserId))
+            .leftJoin(users, eq(users.id, driveShares.granterUserId))
+            .leftJoin(accountIdentities, eq(accountIdentities.userId, driveShares.granterUserId))
+            .leftJoin(
+                driveFormerSealers,
+                and(
+                    isNull(driveShares.granterUserId),
+                    eq(driveFormerSealers.userId, driveShares.formerSealerId),
+                ),
+            )
             .innerJoin(workspaces, eq(workspaces.id, driveShares.workspaceId))
             .leftJoin(groups, eq(groups.id, workspaces.groupId))
             .where(
@@ -6768,7 +7062,8 @@ export async function listSharesForGrantee(userId: string) {
                   .innerJoin(accountIdentities, eq(accountIdentities.userId, users.id))
                   .where(inArray(users.id, makerIds))
             : [];
-        const out: (Omit<(typeof rows)[number], 'nodeId' | 'changeSeq'> & {
+        const out: (Omit<(typeof rows)[number], 'nodeId' | 'changeSeq' | 'granter' | 'former'> & {
+            granter: NonNullable<ReturnType<typeof sealerOf>>;
             /* Where the share's feed starts: the owner's sequence now, sealed. */
             feedCursor: string;
             node: NodeRow & { currentVersion: VersionRow | null };
@@ -6779,9 +7074,18 @@ export async function listSharesForGrantee(userId: string) {
             if (!chain || chain.purged || chain.trashed) continue;
             const [node] = await selectNodes(tx, [row.nodeId]);
             if (!node) continue;
-            const { nodeId: _nodeId, changeSeq, ...rest } = row;
+            const { nodeId: _nodeId, changeSeq, former, ...rest } = row;
+            const granter = sealerOf(row.granter, former);
+            // Nobody's keys are there to open it with: the next key change seals it under somebody's.
+            if (!granter) continue;
             const maker = row.record ? (makers.find((at) => at.id === row.sharedBy) ?? null) : null;
-            out.push({ ...rest, feedCursor: sealShareCursor(row.id, changeSeq), node, maker });
+            out.push({
+                ...rest,
+                granter,
+                feedCursor: sealShareCursor(row.id, changeSeq),
+                node,
+                maker,
+            });
         }
         return out;
     });
@@ -6828,7 +7132,7 @@ export async function listSharesByGranter(userId: string) {
             .where(
                 and(
                     // Who made it: a family share a key change sealed again stays its maker's.
-                    sql`coalesce(${driveShares.sharedBy}, ${driveShares.granterUserId}) = ${userId}`,
+                    eq(makerOf(driveShares), userId),
                     isNull(driveShares.revokedAt),
                     // A family's share outlives a maker who left (decision 3), but it is the
                     // family's then: who it is shared with is no longer theirs to see.
@@ -6944,8 +7248,7 @@ export async function revokeShare(workspaceId: string, shareId: string, userId: 
         if (!workspace) return null;
         const [share] = await tx
             .select({
-                sharedBy: driveShares.sharedBy,
-                granterUserId: driveShares.granterUserId,
+                maker: makerOf(driveShares),
                 recorded: sql<boolean>`${driveShares.record} is not null`,
                 revokedAt: driveShares.revokedAt,
                 nodeId: driveShares.nodeId,
@@ -6955,8 +7258,7 @@ export async function revokeShare(workspaceId: string, shareId: string, userId: 
             .where(and(eq(driveShares.id, shareId), eq(driveShares.workspaceId, workspaceId)))
             .for('update');
         if (!share) return null;
-        if (!(await mayEnd(tx, workspaceId, userId, share.sharedBy, share.granterUserId)))
-            return 'forbidden' as const;
+        if (!(await mayEnd(tx, workspaceId, userId, share.maker))) return 'forbidden' as const;
         if (share.revokedAt) {
             /*
              * Ended, and since shared with the same person again: ending the old one must not be
@@ -7105,7 +7407,7 @@ const linkColumns = {
  */
 const managedLinkColumns = {
     ...linkColumns,
-    makerId: sql<string>`coalesce(${driveLinks.sharedBy}, ${driveLinks.granterUserId})`,
+    makerId: makerOf(driveLinks),
     noteEnvelope: driveLinks.noteEnvelope,
 };
 
@@ -7131,7 +7433,7 @@ export async function listLinksByGranter(userId: string) {
             .from(driveLinks)
             .where(
                 and(
-                    sql`coalesce(${driveLinks.sharedBy}, ${driveLinks.granterUserId}) = ${userId}`,
+                    eq(makerOf(driveLinks), userId),
                     isNull(driveLinks.revokedAt),
                     // A family link outlives a maker who left, but its use is no longer theirs to see.
                     grantedByMember(userId, driveLinks.workspaceId),
@@ -7185,8 +7487,7 @@ export async function updateLink(input: {
             .select({
                 id: driveLinks.id,
                 nodeId: driveLinks.nodeId,
-                sharedBy: driveLinks.sharedBy,
-                granterUserId: driveLinks.granterUserId,
+                maker: makerOf(driveLinks),
                 keyEpoch: driveLinks.keyEpoch,
                 recorded: sql<boolean>`${driveLinks.record} is not null`,
             })
@@ -7204,12 +7505,9 @@ export async function updateLink(input: {
         // its password and expiry as a link in My files does, changed by its maker or a manager.
         if ((await inGroupArea(tx, input.workspaceId)) && !link.recorded)
             return familySharingRefused;
-        if (!(await mayEnd(tx, input.workspaceId, input.userId, link.sharedBy, link.granterUserId)))
+        if (!(await mayEnd(tx, input.workspaceId, input.userId, link.maker)))
             return { status: 'forbidden' as const };
-        if (
-            input.noteEnvelope !== undefined &&
-            (link.sharedBy ?? link.granterUserId) !== input.userId
-        )
+        if (input.noteEnvelope !== undefined && link.maker !== input.userId)
             return { status: 'forbidden' as const };
         const chain = await walk(tx, link.nodeId);
         if (!chain || chain.purged) return { status: 'not-found' as const };
@@ -7255,8 +7553,7 @@ export async function revokeLink(workspaceId: string, linkId: string, userId: st
         if (!workspace) return null;
         const [link] = await tx
             .select({
-                sharedBy: driveLinks.sharedBy,
-                granterUserId: driveLinks.granterUserId,
+                maker: makerOf(driveLinks),
                 recorded: sql<boolean>`${driveLinks.record} is not null`,
                 revokedAt: driveLinks.revokedAt,
             })
@@ -7264,8 +7561,7 @@ export async function revokeLink(workspaceId: string, linkId: string, userId: st
             .where(and(eq(driveLinks.id, linkId), eq(driveLinks.workspaceId, workspaceId)))
             .for('update');
         if (!link) return null;
-        if (!(await mayEnd(tx, workspaceId, userId, link.sharedBy, link.granterUserId)))
-            return 'forbidden' as const;
+        if (!(await mayEnd(tx, workspaceId, userId, link.maker))) return 'forbidden' as const;
         if (link.revokedAt) return 'ended' as const;
         const [row] = await tx
             .update(driveLinks)
