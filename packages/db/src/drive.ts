@@ -7754,25 +7754,30 @@ export async function authorizeLink(tokenHash: Buffer, nodeId: string) {
     });
 }
 
-/* The subset of `versionIds` inside a live link's subtree. */
+/* The subset of `versionIds` inside a live link's subtree, and the item the link is on. */
 export async function authorizeLinkVersions(tokenHash: Buffer, versionIds: string[]) {
-    if (!versionIds.length) return { workspaceId: null, allowed: new Set<string>() };
+    if (!versionIds.length)
+        return { workspaceId: null, linkedId: null, allowed: new Set<string>() };
     const rows = await db
         .select({ id: fileVersions.id, nodeId: fileVersions.nodeId })
         .from(fileVersions)
         .where(inArray(fileVersions.id, versionIds));
     const allowed = new Set<string>();
     let workspaceId: string | null = null;
+    let linkedId: string | null = null;
     const byNode = new Map<string, boolean>();
     for (const row of rows) {
         if (!byNode.has(row.nodeId)) {
             const access = await authorizeLink(tokenHash, row.nodeId);
             byNode.set(row.nodeId, access !== null);
-            if (access) workspaceId = access.workspaceId;
+            if (access) {
+                workspaceId = access.workspaceId;
+                linkedId = access.boundary;
+            }
         }
         if (byNode.get(row.nodeId)) allowed.add(row.id);
     }
-    return { workspaceId, allowed };
+    return { workspaceId, linkedId, allowed };
 }
 
 /* ------------------------------------------------------------------------- */

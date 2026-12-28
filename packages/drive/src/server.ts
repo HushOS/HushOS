@@ -3373,6 +3373,8 @@ export async function limited(what: string, most: number, during: number) {
  * check, while testing it against keys from contact lookup would tell an
  * anonymous holder of the URL who wrote the files. `workspaceId` stays: it is
  * bound into every envelope.
+ *
+ * Of the linked item itself, also nothing of the folder it lies in (visitorView).
  */
 export type VisitorVersionView = Omit<
     VersionView,
@@ -3399,7 +3401,16 @@ function visitorVersion(version: VersionView): VisitorVersionView {
     } = version;
     return rest;
 }
-function visitorView(node: NodeView): VisitorNodeView {
+/*
+ * What stands for the linked item's folder, for its key as sealed in that folder and for the epoch
+ * it was sealed at. A visitor opens the linked item with the link's own envelope and never asks for
+ * what is above it, so none of the three is used; but every app reads them as a node's, so they stay
+ * and keep their form. An id no folder has, rather than null, which means the top of a drive.
+ */
+const NO_FOLDER = '00000000-0000-4000-8000-000000000000';
+const NO_KEY_ENVELOPE = b64(Buffer.alloc(SIZES.keyEnvelope));
+/* `linkedId`: the item the link is on, which is told apart from what lies in it. */
+function visitorView(node: NodeView, linkedId: string): VisitorNodeView {
     const {
         metadataSigner: _signer,
         metadataSignature: _signature,
@@ -3411,6 +3422,16 @@ function visitorView(node: NodeView): VisitorNodeView {
     } = node;
     return {
         ...rest,
+        ...(node.id === linkedId
+            ? {
+                  parentId: NO_FOLDER,
+                  parentKeyEpoch: 1,
+                  keyEnvelope: NO_KEY_ENVELOPE,
+                  prevKeyEnvelope: null,
+                  prevKeyEpoch: null,
+                  prevParentKeyEpoch: null,
+              }
+            : {}),
         changeSeq: null,
         currentVersion: currentVersion ? visitorVersion(currentVersion) : null,
     };
@@ -3432,7 +3453,7 @@ export async function openLink(token: string, address: string) {
             linkEnvelope: b64(resolved.link.linkEnvelope),
             expiresAt: resolved.link.expiresAt?.toISOString() ?? null,
         },
-        node: visitorView(nodeView(resolved.node)),
+        node: visitorView(nodeView(resolved.node), resolved.node.id),
     };
 }
 
@@ -3452,24 +3473,27 @@ export async function linkChildren(
         boundary: access.boundary,
     });
     if (result.status !== 'ok') throw linkGone();
+    const view = (row: Parameters<typeof nodeView>[0]) =>
+        visitorView(nodeView(row), access.boundary);
     return {
-        folder: visitorView(nodeView(result.folder)),
-        ancestors: result.ancestors.map((row) => visitorView(nodeView(row))),
-        children: result.children.map((row) => visitorView(nodeView(row))),
+        folder: view(result.folder),
+        ancestors: result.ancestors.map(view),
+        children: result.children.map(view),
         nextCursor: result.nextCursor,
     };
 }
 
 export async function linkDownloadUrl(token: string, address: string, versionId: string) {
     await limitLink(token, address);
-    const { workspaceId, allowed } = await driveRepository.authorizeLinkVersions(hashToken(token), [
-        versionId,
-    ]);
-    if (!workspaceId || !allowed.has(versionId)) throw linkGone();
+    const { workspaceId, linkedId, allowed } = await driveRepository.authorizeLinkVersions(
+        hashToken(token),
+        [versionId],
+    );
+    if (!workspaceId || !linkedId || !allowed.has(versionId)) throw linkGone();
     const presigned = await presignDownload(workspaceId, versionId, SHARE_URL_TTL_SECONDS);
     return {
         ...presigned,
-        node: visitorView(presigned.node),
+        node: visitorView(presigned.node, linkedId),
         version: visitorVersion(presigned.version),
     };
 }
