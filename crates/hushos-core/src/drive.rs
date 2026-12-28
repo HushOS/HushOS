@@ -10,6 +10,7 @@ pub(crate) mod backup_send;
 pub(crate) mod backup_waiting;
 pub(crate) mod batch;
 pub(crate) mod chunk_opening;
+pub(crate) mod chunk_sealing;
 pub(crate) mod colour;
 pub(crate) mod content_root;
 pub(crate) mod content_v4;

@@ -1,7 +1,7 @@
 import { appEnv } from '@hushos/env/app';
 import { readBillingEnabled, readFamiliesSold } from '@/lib/billing/billing';
 import { SECURITY_UPDATED } from '@/lib/site/security';
-import { comparisons } from '@/lib/site/compare';
+import { comparisonNames } from '@/lib/site/compare-names';
 import { createFileRoute } from '@tanstack/react-router';
 import { posts } from '@/lib/site/content';
 import { publicOrigin } from '@/lib/site/social';
@@ -22,7 +22,7 @@ import { frontmatter as security } from '@/content/security.mdx?meta';
 const pages: { path: string; lastmod?: string }[] = [
     { path: '/' },
     { path: '/about', lastmod: String(about.updated) },
-    ...comparisons.map((entry) => ({ path: `/vs/${entry.slug}` })),
+    ...comparisonNames.map((entry) => ({ path: `/vs/${entry.slug}` })),
     { path: '/blog' },
     ...posts.map(({ slug, meta }) => ({ path: `/blog/${slug}`, lastmod: meta.updated })),
     { path: '/security', lastmod: SECURITY_UPDATED },

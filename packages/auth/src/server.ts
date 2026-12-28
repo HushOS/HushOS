@@ -45,15 +45,7 @@ import { ready, server, client } from '@hushos/crypto/server';
 import { SECURITY_CHANGE_IDENTITY_BYTES, SECURITY_CHANGE_REST_BYTES } from './limits';
 import { afterReply, allEnded } from './after-reply';
 import { notify } from './notifications';
-import {
-    checkChangeStep,
-    beforeSpending,
-    noticeOfReset,
-    noticeOfRotation,
-    settleChangeStep,
-    startLoginStep,
-    type StepInput,
-} from './two-step';
+import { owing, startLoginStep, withStep, type StepInput } from './two-step';
 import { log as serverLog } from '@hushos/logging';
 import { boundAttemptHolds, type BoundPurpose } from './bound-attempt';
 import { hash, noticeWhen, randomToken, serverSetup } from './internal';
@@ -162,7 +154,33 @@ async function limitPasswordAttempts(key: string) {
  * sees only those, and past five in an hour the account's email hears of it.
  */
 const UNFINISHED_LIMIT = 5;
-async function limitBoundAttempts(binding: { userId: string; sessionTokenHash: Buffer }) {
+const UNFINISHED_MS = 60 * 60_000;
+const unfinishedBucket = (userId: string) => hash(`auth:security:unfinished:${userId}`);
+/* How long a started password proof can be finished. */
+const PASSWORD_ATTEMPT_MS = 5 * 60_000;
+
+/*
+ * Takes a start that finished off the count, in the hour it was counted in. One that began before
+ * the present hour did is on no count any more: the present one holds others' tries.
+ *
+ * `startedAt` is one moment, taken before the start is counted: the count goes by it, and the
+ * attempt keeps it (`startLogin`). So an hour the start opened begins at it exactly, and one that
+ * somebody opens after the start was counted begins later, whichever server's clock it goes by:
+ * the hour the start is in has to end first. One case is left: somebody opens an hour between that
+ * moment and the count. The start is in it and is not taken off, so the notice comes a try early,
+ * never late.
+ */
+async function finishedStart(userId: string, startedAt: number) {
+    const bucket = unfinishedBucket(userId);
+    const window = await authRepository.rateLimitEndsAt(bucket);
+    if (window && window.getTime() - UNFINISHED_MS <= startedAt)
+        await authRepository.releaseRateLimit(bucket, window);
+}
+
+async function limitBoundAttempts(
+    binding: { userId: string; sessionTokenHash: Buffer },
+    startedAt: Date,
+) {
     const tooMany = () => new AuthError('Too many attempts. Please try again in 15 minutes.', 429);
     if (
         !(await authRepository.consumeRateLimit(
@@ -181,9 +199,11 @@ async function limitBoundAttempts(binding: { userId: string; sessionTokenHash: B
     )
         throw tooMany();
     const withinUnfinished = await authRepository.consumeRateLimit(
-        hash(`auth:security:unfinished:${binding.userId}`),
+        unfinishedBucket(binding.userId),
         UNFINISHED_LIMIT,
-        60 * 60_000,
+        UNFINISHED_MS,
+        undefined,
+        startedAt,
     );
     // Once per hour at most, however long the guessing goes on.
     if (
@@ -223,7 +243,7 @@ export async function consumeBoundAttempt(
         proof.finishLoginRequest,
     );
     if (!attempt || !holds) throw failure();
-    await authRepository.releaseRateLimit(hash(`auth:security:unfinished:${user.id}`));
+    await finishedStart(user.id, attempt.expiresAt.getTime() - PASSWORD_ATTEMPT_MS);
     return attempt.sealKeyId;
 }
 
@@ -584,7 +604,9 @@ export async function startLogin(
     address = 'unknown',
 ) {
     const normalizedEmail = normalizeEmail(email);
-    if (binding) await limitBoundAttempts(binding);
+    // Before anything is counted: `finishedStart` goes by it.
+    const startedAt = new Date();
+    if (binding) await limitBoundAttempts(binding, startedAt);
     else await limitPasswordAttempts(`auth:login:${normalizedEmail}:${address}`);
     await assertCredentialsMatchSetup();
     const credential = await authRepository.findCredential(normalizedEmail);
@@ -617,7 +639,7 @@ export async function startLogin(
         sealKeyId: await sealKeyId(),
         purpose: binding?.purpose ?? 'login',
         sessionTokenHash: binding?.sessionTokenHash ?? null,
-        expiresAt: new Date(Date.now() + 5 * 60_000),
+        expiresAt: new Date(startedAt.getTime() + PASSWORD_ATTEMPT_MS),
     });
     return {
         attemptToken,
@@ -1817,8 +1839,7 @@ export async function notifyDevices(
     /* How a new device signed in, when it passed a second step: the kind of method, never a name. */
     signedInWith?: string,
 ) {
-    if (!(await authRepository.consumeRateLimit(hash(`auth:notice:${userId}`), 10, 60 * 60_000)))
-        return;
+    if (!(await authRepository.consumeDeviceNotice(userId))) return;
     const user = await authRepository.getUserById(userId);
     if (!user) return;
     // Every device too, within the same bound. A push problem is never the mail's.
@@ -2001,6 +2022,7 @@ export async function finishRecovery(
     } catch {
         throw failure();
     }
+    const { telling, send } = owing();
     const user = await authRepository.resetAccountPassword({
         userId: attempt.userId,
         enrollmentId: enrollment.id,
@@ -2027,9 +2049,12 @@ export async function finishRecovery(
             oldRecovery.recoveryVersion + 1,
             oldRecovery.keyVersion,
         ),
+        telling,
     });
     if (!user) throw failure();
-    noticeOfReset(attempt.userId);
+    // Whoever did it could open the address's mail and had the phrase; the owner, if that was
+    // someone else, hears of it here and nowhere else.
+    send();
     return { user };
 }
 
@@ -2256,58 +2281,52 @@ export async function finishAccountDeletion(
     // (docs/two-step-design.md 4): after the password, and before anything billed to the
     // account is touched. A missing or wrong answer is refused here, with the plan as it was;
     // the repository spends the answer with the deletion, and refuses again if it must.
-    const step = await checkChangeStep({
-        userId: user.id,
-        sessionToken: token,
-        purpose: 'delete',
-        step: input.twoStep,
-    });
-    const deletion = {
-        userId: user.id,
-        credentialVersion: user.credentialVersion,
-        sessionTokenHash: hash(token),
-        twoStep: step?.proof,
-    };
-    /*
-     * Anything billed to the account stops before the account goes; an outage there leaves the
-     * account in place rather than a subscription without an owner. A stopped plan can't be
-     * brought back, so the whole deletion is rehearsed first: whatever would refuse or fail it
-     * does so with the plan as it was. That can take a while (a large account, a lock), and the
-     * step, the session or their family may have changed since it was checked, so the checks are
-     * made once more right before the plan is stopped. The step's answer was right and is not
-     * spent yet: its budget goes back if any of these stops the deletion.
-     */
-    if (beforeDelete) {
-        for (const rehearse of ['all', 'checks'] as const) {
-            const rehearsed = await beforeSpending(step, () =>
-                authRepository.deleteAccount({ ...deletion, rehearse }),
-            );
-            if (rehearsed === true) continue;
-            await settleChangeStep(step, rehearsed, false);
-            throw notDeleted(rehearsed, 'Your') ?? failure();
-        }
-        await beforeSpending(step, () => beforeDelete(user.id));
-    }
-    const deleted = await authRepository.deleteAccount(deletion);
-    // A step the repository refused after all (its code was used meanwhile, or the step was
-    // turned on since the check above) is answered as the step's own refusal. Billing has
-    // already stopped by then: the refusal says so rather than pretend nothing happened.
-    try {
-        await settleChangeStep(step, deleted, deleted === true, { accountGone: true });
-    } catch (error) {
-        if (beforeDelete && error instanceof AuthError && error.status === 403)
+    let planStopped = false;
+    const deleted = await withStep(
+        { userId: user.id, sessionToken: token, purpose: 'delete', step: input.twoStep },
+        async (twoStep) => {
+            const deletion = {
+                userId: user.id,
+                credentialVersion: user.credentialVersion,
+                sessionTokenHash: hash(token),
+                twoStep,
+            };
+            /*
+             * Anything billed to the account stops before the account goes; an outage there leaves
+             * the account in place rather than a subscription without an owner. A stopped plan
+             * can't be brought back, so the whole deletion is rehearsed first: whatever would
+             * refuse or fail it does so with the plan as it was. That can take a while (a large
+             * account, a lock), and the step, the session or their family may have changed since
+             * it was checked, so the checks are made once more right before the plan is stopped.
+             */
+            if (beforeDelete) {
+                for (const rehearse of ['all', 'checks'] as const) {
+                    const rehearsed = await authRepository.deleteAccount({ ...deletion, rehearse });
+                    if (rehearsed !== true) return rehearsed;
+                }
+                await beforeDelete(user.id);
+                planStopped = true;
+            }
+            return authRepository.deleteAccount(deletion);
+        },
+        (result) => result === true,
+    ).catch((error: unknown) => {
+        // A step the repository refused after all (its code was used meanwhile, or the step was
+        // turned on since the check above) is answered as the step's own refusal. Once billing
+        // has stopped the refusal says so, rather than pretend nothing happened.
+        if (planStopped && error instanceof AuthError && error.status === 403)
             throw new AuthError(
                 'Your plan was stopped, but your account wasn’t deleted. It needs your second step.',
                 403,
                 { code: error.code },
             );
         throw error;
-    }
-    // Another holder left between the rehearsal and here (docs/groups-server.md 3). Billing
-    // has already stopped; say so rather than pretend nothing happened.
+    });
+    // Another holder may leave between the rehearsal and the deletion (docs/groups-server.md 3).
+    // Billing has already stopped then; say so rather than pretend nothing happened.
     if (deleted !== true)
         throw (
-            notDeleted(deleted, beforeDelete ? 'Your plan was stopped, but your' : 'Your') ??
+            notDeleted(deleted, planStopped ? 'Your plan was stopped, but your' : 'Your') ??
             failure()
         );
     return { success: true };
@@ -2489,60 +2508,68 @@ export async function finishSecurityChange(
     // The second step, for an account that has it on: after the password, and before the
     // first write. The repository spends the answer in the transaction that makes the change,
     // so a refused step never leaves a new credential behind.
-    const step = await checkChangeStep({
-        userId: user.id,
-        sessionToken: token,
-        purpose: input.action,
-        step: input.twoStep,
-    });
-    // Only a change that passes the step can sign its own device back in, and only when asked.
-    const replacement = input.keepSession && step ? randomToken() : null;
+    const replacement = randomToken();
+    const { telling, send } = owing();
     // A part that does not decode stops the change for its own reason, after a right answer.
-    const changed = await beforeSpending(step, async () =>
-        authRepository.changeAccountSecurity({
+    const changed = await withStep(
+        {
             userId: user.id,
-            action: input.action,
-            sessionTokenHash: hash(token),
-            credentialVersion: user.credentialVersion,
-            registrationRecord: input.registrationRecord,
-            envelope: {
-                keyVersion,
-                ...(await envelopeToStore(startedUnder, user.id, input.envelope.credentialVersion, {
-                    wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
-                    wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
-                    encryptedKey: decodeField(input.envelope.encryptedKey, 48),
-                })),
-            },
-            recovery: input.recovery
-                ? decodeRecovery(input.recovery, old.recovery.recoveryVersion + 1, keyVersion)
-                : undefined,
-            // The identity keeps its own key version (or takes the root's, when higher); the
-            // repository holds it to the current one, since a succession moves it on its own.
-            identity: input.identity
-                ? await decodeIdentity(input.identity, input.identity.keyVersion, user.id)
-                : undefined,
-            identityHistory:
-                input.identityHistory && (await decodeHistory(input.identityHistory, user.id)),
-            settingsKey: input.settingsKey ? decodeSettingsKey(input.settingsKey) : undefined,
-            workspaces: input.workspaces?.map((grant) =>
-                decodeWorkspaceGrant({ id: grant.workspaceId, grant }, keyVersion),
-            ),
-            twoStep: step?.proof,
-            replacement: replacement
-                ? {
-                      tokenHash: hash(replacement),
-                      expiresAt: new Date(
-                          Date.now() + twoStepRepository.REPLACEMENT_SESSION_SECONDS * 1000,
-                      ),
-                  }
-                : undefined,
-        }),
+            sessionToken: token,
+            purpose: input.action,
+            step: input.twoStep,
+        },
+        async (step) =>
+            authRepository.changeAccountSecurity({
+                userId: user.id,
+                action: input.action,
+                sessionTokenHash: hash(token),
+                credentialVersion: user.credentialVersion,
+                registrationRecord: input.registrationRecord,
+                envelope: {
+                    keyVersion,
+                    ...(await envelopeToStore(
+                        startedUnder,
+                        user.id,
+                        input.envelope.credentialVersion,
+                        {
+                            wrappingSalt: decodeField(input.envelope.wrappingSalt, 32),
+                            wrappingNonce: decodeField(input.envelope.wrappingNonce, 24),
+                            encryptedKey: decodeField(input.envelope.encryptedKey, 48),
+                        },
+                    )),
+                },
+                recovery: input.recovery
+                    ? decodeRecovery(input.recovery, old.recovery.recoveryVersion + 1, keyVersion)
+                    : undefined,
+                // The identity keeps its own key version (or takes the root's, when higher); the
+                // repository holds it to the current one, since a succession moves it on its own.
+                identity: input.identity
+                    ? await decodeIdentity(input.identity, input.identity.keyVersion, user.id)
+                    : undefined,
+                identityHistory:
+                    input.identityHistory && (await decodeHistory(input.identityHistory, user.id)),
+                settingsKey: input.settingsKey ? decodeSettingsKey(input.settingsKey) : undefined,
+                workspaces: input.workspaces?.map((grant) =>
+                    decodeWorkspaceGrant({ id: grant.workspaceId, grant }, keyVersion),
+                ),
+                twoStep: step,
+                telling,
+                // Only a change that passes the step can sign its own device back in, and only when asked.
+                replacement:
+                    input.keepSession && step
+                        ? {
+                              tokenHash: hash(replacement),
+                              expiresAt: new Date(
+                                  Date.now() + twoStepRepository.REPLACEMENT_SESSION_SECONDS * 1000,
+                              ),
+                          }
+                        : undefined,
+            }),
+        (result) => result === true || result === 'replaced',
     );
-    const done = changed === true || changed === 'replaced';
-    await settleChangeStep(step, changed, done);
-    if (!done) throw failure();
-    // A rotation replaces the recovery phrase: the account is told, by mail, that it did.
-    if (input.action !== 'password') noticeOfRotation(user.id, input.action);
+    if (!changed) throw failure();
+    // A rotation replaces the recovery phrase: the account is told that it did.
+    send();
     return { success: true, sessionToken: changed === 'replaced' ? replacement : null };
 }
 

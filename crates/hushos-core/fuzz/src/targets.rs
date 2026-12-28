@@ -1853,7 +1853,8 @@ pub fn photo_index(data: &[u8]) -> Value {
     fuzzing::photo_index(&body).map_or_else(refused, ok)
 }
 
-/// A stored chunk opened in pieces (chunk_opening.rs), held to `chunk_decrypt`, and both to the web's `decryptChunk`.
+/// A stored chunk sealed and opened in pieces (chunk_sealing.rs, chunk_opening.rs), held to `chunk_encrypt` and
+/// `chunk_decrypt`, and both to the web's `encryptChunk` and `decryptChunk`: the sealed bytes are in the verdict.
 /// The suite's bit, the file's size, how long the pieces are, then changes of three bytes each: one bit, a cut, a
 /// byte behind it. Invariants: in pieces and in one go give one answer, and bytes changed after the proof never make
 /// the whole chunk.
@@ -1871,7 +1872,16 @@ pub fn chunk(data: &[u8]) -> Value {
         thumbnail_bytes: 0,
     };
     let plain: Vec<u8> = (0..size).map(|at| (at * 31) as u8).collect();
-    let mut sealed = chunk_encrypt(content.clone(), 0, plain).expect("a chunk of its length seals");
+    let sealer = ChunkSealer::new(content.clone(), 0).expect("the layout is a file's");
+    let mut sealed = vec![];
+    for piece in plain.chunks(step) {
+        sealed.extend(sealer.seal(piece.to_vec()).expect("a piece of its bytes seals"));
+    }
+    while let Some(more) = Some(sealer.rest().expect("all its bytes came")).filter(|more| !more.is_empty()) {
+        sealed.extend(more);
+    }
+    let whole = chunk_encrypt(content.clone(), 0, plain).expect("a chunk of its length seals");
+    assert_eq!(sealed, whole, "sealed in pieces, other bytes than in one go");
     for change in changes.chunks_exact(3).take(16) {
         let at = u16::from_le_bytes([change[1], change[2]]) as usize % sealed.len().max(1);
         match change[0] % 3 {
@@ -1887,6 +1897,7 @@ pub fn chunk(data: &[u8]) -> Value {
     }
     assert_eq!(opener.prove().is_ok(), opened.is_ok(), "in pieces, another answer than in one go");
     let Ok(opened) = opened else { return refused() };
+    let stored = whole.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let end = opener.sealed_length() as usize;
     let mut again = vec![];
     for piece in sealed[..end].chunks(step) {
@@ -1902,7 +1913,9 @@ pub fn chunk(data: &[u8]) -> Value {
         .chunks(step)
         .try_for_each(|piece| opener.open(piece.to_vec()).map(|more| late += more.len()));
     assert!(ended.is_err() && (size == 0 || late < size), "a chunk changed after its proof came out whole");
-    ok(json!({ "bytes": opened.iter().map(|byte| format!("{byte:02x}")).collect::<String>() }))
+    ok(
+        json!({ "bytes": opened.iter().map(|byte| format!("{byte:02x}")).collect::<String>(), "stored": stored }),
+    )
 }
 
 fn photo_json(details: &PhotoDetails) -> Value {

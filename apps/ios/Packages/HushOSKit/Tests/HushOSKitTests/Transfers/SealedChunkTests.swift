@@ -173,7 +173,8 @@ import Testing
         await #expect(throws: CancellationError.self) { try await third.value }
         second.cancel()
         await #expect(throws: CancellationError.self) { try await second.value }
-        #expect(await starts.next() == 4)
+        // Required: waiting for one whose turn was lost never ends.
+        try #require(await starts.next() == 4)
         try await fourth.value
         gate.yield()
         try await first.value

@@ -66,7 +66,7 @@ vi.mock('@hushos/db', () => {
         authRepository: {
             getSession: async () => ({ user: USER, device: { id: DEVICE_ID } }),
             getUserById: async () => USER,
-            consumeRateLimit: async () => true,
+            consumeDeviceNotice: async () => true,
             registerDevice: async (input: { kind: string; name: string }) => {
                 device.kind = input.kind;
                 device.name = input.name;

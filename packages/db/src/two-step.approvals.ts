@@ -17,6 +17,7 @@ import {
     type DeviceRequestState,
     type TwoStepPurpose,
 } from './schema';
+import { tellFailure, tellMethodAdded, type OwedNotice, type Telling } from './security-notices';
 import { lockAccount, sessionIsCurrent, type Executor, type Tx } from './sessions';
 import {
     deviceStepCommitment,
@@ -250,13 +251,49 @@ const poolOf = (deviceId: string | null): StepPool =>
     deviceId ? { kind: 'device', deviceId } : { kind: 'account' };
 
 /*
+ * Counts a request that failed as the failed step it is, and stores what that sets off with it
+ * (docs/two-step-design.md 12): a line in the log, and the notice a wrong code would set off.
+ * **This wasn't me** sends that notice at once: the owner just said someone else has their password.
+ */
+async function countRequest(
+    tx: Tx,
+    request: Pick<CountedRequest, 'userId' | 'purpose' | 'class' | 'deviceId'> & { id: string },
+    reason: DeviceRequestEnd,
+    telling: Telling | undefined,
+): Promise<CountedRequest> {
+    const { userId, purpose, deviceId } = request;
+    const pool = await countPoolFailure(tx, userId, poolOf(deviceId));
+    await tellFailure(tx, telling, {
+        userId,
+        purpose,
+        method: 'device',
+        deviceId,
+        atOnce: reason === 'not-me',
+        ...pool,
+    });
+    return {
+        userId,
+        requestId: request.id,
+        purpose,
+        class: request.class,
+        reason,
+        deviceId,
+        ...pool,
+    };
+}
+
+/*
  * Ends the account's requests whose time is up or whose token is gone, under its lock. One from
  * a sign-in that proved no device and was never answered is a failed step, counted here once
  * (docs/two-step-design.md 12): whoever raised it had the password and nothing else. One that
  * was replaced while its token lived is counted with it when the token ends unused. A request of
  * a known device or a step-up just ends.
  */
-async function settleAccount(tx: Tx, userId: string): Promise<CountedRequest[]> {
+async function settleAccount(
+    tx: Tx,
+    userId: string,
+    telling: Telling | undefined,
+): Promise<CountedRequest[]> {
     const now = new Date();
     const live = sql`exists (select 1 from ${twoStepAttempts} where ${twoStepAttempts.tokenHash} = ${twoStepDeviceRequests.tokenHash} and ${twoStepAttempts.expiresAt} > ${now})`;
     const over = await tx
@@ -321,28 +358,24 @@ async function settleAccount(tx: Tx, userId: string): Promise<CountedRequest[]> 
                 counted: failed,
             })
             .where(eq(twoStepDeviceRequests.id, request.id));
-        if (!failed) continue;
-        counted.push({
-            userId,
-            requestId: request.id,
-            purpose: request.purpose,
-            class: request.class,
-            reason: 'expired',
-            deviceId: null,
-            ...(await countPoolFailure(tx, userId, { kind: 'account' })),
-        });
+        if (failed)
+            counted.push(
+                await countRequest(tx, { ...request, userId, deviceId: null }, 'expired', telling),
+            );
     }
     return counted;
 }
 
 /*
  * Ends what is over, for one account or (the worker's sweep) for every account that has any:
- * what was counted as a failed step comes back, for the caller to log and tell the account.
+ * what was counted as a failed step comes back. Each account's notices are handed on once its own
+ * transaction has committed: one that fails is passed over, and owes nothing.
  */
 export async function settleDeviceRequests(
     userId?: string,
     /* The sweep's accounts that could not be settled this time, for the caller's log. */
     onFailed?: (failed: { userId: string; error: unknown }[]) => void,
+    telling?: Telling,
 ): Promise<CountedRequest[]> {
     const now = new Date();
     // Asked on every look at an account's requests: with none still open, no lock is taken.
@@ -385,11 +418,17 @@ export async function settleDeviceRequests(
     const failed: { userId: string; error: unknown }[] = [];
     for (const account of accounts)
         try {
+            const owed: OwedNotice[] = [];
+            const own = {
+                notify: telling?.notify,
+                told: (notice: OwedNotice) => owed.push(notice),
+            };
             counted.push(
                 ...(await db.transaction(async (tx) =>
-                    (await lockAccount(tx, account)) ? settleAccount(tx, account) : [],
+                    (await lockAccount(tx, account)) ? settleAccount(tx, account, own) : [],
                 )),
             );
+            for (const notice of owed) telling?.told?.(notice);
         } catch (error) {
             // One account's trouble (a lock held, a row gone meanwhile) never keeps the sweep
             // from the accounts after it: it is told of, and met again at the next sweep.
@@ -453,6 +492,7 @@ export async function createDeviceRequest(input: {
      * else tells the person's own device from one someone opened with their password.
      */
     approverDeviceId?: string | null;
+    telling?: Telling;
 }): Promise<CreateRequestResult> {
     return db.transaction(async (tx): Promise<CreateRequestResult> => {
         const [seen] = await tx
@@ -462,7 +502,7 @@ export async function createDeviceRequest(input: {
         if (!seen || !(await lockAccount(tx, seen.userId))) return { status: 'gone' };
         const attempt = await readAttempt(tx, input.tokenHash);
         if (!attempt) return { status: 'gone' };
-        const counted = await settleAccount(tx, attempt.userId);
+        const counted = await settleAccount(tx, attempt.userId, input.telling);
         const asked = await requestFor(tx, attempt);
         if (!asked) return { status: 'unavailable', counted };
         const { userId } = attempt;
@@ -950,6 +990,7 @@ export async function denyDeviceRequest(input: {
     sessionTokenHash: Buffer;
     requestId: string;
     reason: 'denied' | 'wrong-code' | 'not-me' | 'mismatch';
+    telling?: Telling;
 }): Promise<{ status: 'ok'; counted: CountedRequest | null } | { status: 'gone' }> {
     return db.transaction(async (tx) => {
         const found = await approvable(tx, input);
@@ -974,15 +1015,7 @@ export async function denyDeviceRequest(input: {
         if (!failed) return { status: 'ok', counted: null };
         return {
             status: 'ok',
-            counted: {
-                userId: request.userId,
-                requestId: request.id,
-                purpose: request.purpose,
-                class: request.class,
-                reason: input.reason,
-                deviceId: request.deviceId,
-                ...(await countPoolFailure(tx, request.userId, poolOf(request.deviceId))),
-            },
+            counted: await countRequest(tx, request, input.reason, input.telling),
         };
     });
 }
@@ -1142,6 +1175,7 @@ export async function confirmDeviceFactor(input: {
     code: string;
     backupCodes?: { keyId: Buffer; hashes: Buffer[] };
     removeOthers?: boolean;
+    telling?: Telling;
 }): Promise<ConfirmDeviceFactorResult> {
     return db.transaction(async (tx): Promise<ConfirmDeviceFactorResult> => {
         if (!(await lockAccount(tx, input.userId)) || !(await sessionIsCurrent(tx, input)))
@@ -1191,15 +1225,7 @@ export async function confirmDeviceFactor(input: {
                 .where(eq(twoStepDeviceRequests.id, request.id));
             return {
                 status: 'code',
-                counted: {
-                    userId: request.userId,
-                    requestId: request.id,
-                    purpose: request.purpose,
-                    class: request.class,
-                    reason: 'wrong-code',
-                    deviceId: request.deviceId,
-                    ...(await countPoolFailure(tx, request.userId, poolOf(request.deviceId))),
-                },
+                counted: await countRequest(tx, request, 'wrong-code', input.telling),
             };
         }
         const confirmed = await confirmedFactors(tx, input.userId);
@@ -1286,6 +1312,11 @@ export async function confirmDeviceFactor(input: {
                         eq(accountDevices.userId, input.userId),
                     ),
                 );
+        await tellMethodAdded(tx, input, {
+            method: 'device',
+            turnedOn,
+            devicesRemoved: others.removed,
+        });
         return { status: 'ok', turnedOn, approverDeviceId, devicesRemoved: others.removed };
     });
 }

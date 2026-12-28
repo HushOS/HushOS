@@ -2343,7 +2343,7 @@ async function photo(data: Uint8Array): Promise<Verdict> {
     return ok({ details: opened.details, own: opened.own });
 }
 
-/* A small file's one chunk, changed as the input says (`chunk` in targets.rs, where it is opened in pieces too). */
+/* A small file's one chunk, changed as the input says (`chunk` in targets.rs, where it is sealed and opened in pieces too). */
 async function chunk(data: Uint8Array): Promise<Verdict> {
     if (data.length < 4) return refused;
     const size = (data[1]! | (data[2]! << 8)) % 4097;
@@ -2362,6 +2362,7 @@ async function chunk(data: Uint8Array): Promise<Verdict> {
     const plain = new Uint8Array(padded);
     for (let at = 0; at < size; at++) plain[at] = at * 31;
     let sealed = await encryptChunk(plain, key, nonce, ctx);
+    const stored = Buffer.from(sealed).toString('hex');
     for (let change = 0; change < 16 && 4 + change * 3 + 3 <= data.length; change++) {
         const [kind, low, high] = data.subarray(4 + change * 3);
         const at = (low! | (high! << 8)) % Math.max(1, sealed.length);
@@ -2376,7 +2377,7 @@ async function chunk(data: Uint8Array): Promise<Verdict> {
         if (error instanceof CryptoError) return refused;
         throw error;
     }
-    return ok({ bytes: Buffer.from(opened.subarray(0, size)).toString('hex') });
+    return ok({ bytes: Buffer.from(opened.subarray(0, size)).toString('hex'), stored });
 }
 
 /*
