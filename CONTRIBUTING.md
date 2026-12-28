@@ -583,6 +583,7 @@ Tests are required where a mistake costs money or data: billing, crypto, and tra
 ### Database tests
 
 - They run against throwaway databases: `DATABASE_URL`'s name with `_test_<package>` appended. Set `TEST_DATABASE_URL` (in the shell or `.env`) to start from another name.
+- The tests of the copies to the replica (`packages/drive/src/replicate.store.test.ts`) also need the local Garage (`bun run infra:up`). They make two buckets of their own there and remove them.
 - `packages/db/test/global-setup.ts` creates and migrates that database on each run, then copies it once for each worker, because files run side by side. The copies' names carry the run and the worker (`<name>_test_db` + `r4k2zqw1`), and are dropped when the run ends, or by the next one if it was killed.
 - A test may assume nobody else is in its database, but not on its server: filter `pg_locks` and `pg_stat_activity` by the current database, and give roles random names.
 - `resetDatabase` empties the app's tables; most files call it before every test. The development database is never touched.

@@ -1662,6 +1662,7 @@ export async function rotateNodeIn(
                                     prevKeyEpoch: resealed && node.prevKeyEpoch,
                                 }),
                           granterUserId: input.userId,
+                          formerSealerId: null,
                           shareEnvelope: share.shareEnvelope,
                           keyEpoch: epoch,
                           updatedAt: now,

@@ -189,7 +189,7 @@ export const overviewResponse = t.Object({
         bytes: t.String(),
         lastAuditedAt: t.Nullable(t.String()),
     }),
-    outbox: t.Object({ pending: t.Integer() }),
+    outbox: t.Object({ pending: t.Integer(), failed: t.Integer() }),
     reports: t.Object({ open: t.Integer(), held: t.Integer() }),
     missing: t.Array(
         t.Object({

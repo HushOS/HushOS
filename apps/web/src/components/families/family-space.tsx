@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate } from '@tanstack/react-router';
 import { RotateCcwIcon, UsersIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo, type ReactNode } from 'react';
-import { EmptyState, SkeletonRows } from '@/components/drive/file-list';
+import { EmptyState, SkeletonRows, useSince } from '@/components/drive/file-list';
 import { useDrive } from '@/components/drive/drive-shell';
 import { CheckingLine, ForkAlert } from '@/components/families/family-alerts';
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -52,13 +52,19 @@ export function FamilySpaceScope({
     groupId,
     children,
     joinScreen = true,
+    waiting: asked,
 }: {
     groupId: string;
     children: ReactNode;
+    /* Drawn while nothing of the family is known yet: what of the page stands above its list, too. */
+    waiting?: ReactNode;
     /* Whether a family still being joined leads to its join screen; Trash shows nothing instead. */
     joinScreen?: boolean;
 }) {
     const { userId } = useDrive();
+    const since = useSince(groupId);
+    // The same from here on and while the family is checked (FamilySpaceView).
+    const waiting = asked === undefined ? <SkeletonRows rows={3} since={since} /> : asked;
     const capabilities = useQuery(capabilitiesQueryOptions);
     const families = useQuery({
         ...familiesQueryOptions(userId),
@@ -94,12 +100,12 @@ export function FamilySpaceScope({
                 }}
                 device={device}
                 joinScreen={joinScreen}
+                waiting={waiting}
             >
                 {children}
             </FamilySpaceView>
         );
-    if (families.isPending || (capabilities.isPending && !families.data))
-        return <SkeletonRows rows={3} />;
+    if (families.isPending || (capabilities.isPending && !families.data)) return waiting;
     if (capabilities.data && capabilities.data.groups !== true)
         return (
             <EmptyState
@@ -142,6 +148,7 @@ export function FamilySpaceScope({
             sync={sync}
             device={device}
             joinScreen={joinScreen}
+            waiting={waiting}
         >
             {children}
         </FamilySpaceView>
@@ -165,6 +172,7 @@ export function FamilySpaceView({
     children,
     joinScreen = true,
     alerts = true,
+    waiting = <SkeletonRows rows={3} />,
 }: {
     userId: string;
     groupId: string;
@@ -179,6 +187,8 @@ export function FamilySpaceView({
     children: ReactNode;
     joinScreen?: boolean;
     alerts?: boolean;
+    /* As FamilySpaceScope's. */
+    waiting?: ReactNode;
 }) {
     const queryClient = useQueryClient();
     const active = summary?.state === 'active';
@@ -259,7 +269,7 @@ export function FamilySpaceView({
         </div>
     );
     if (couldntCheck && !drawn) return couldntCheck;
-    if ((!result && !drawn) || (unchecked && !areas.length)) return <SkeletonRows rows={3} />;
+    if ((!result && !drawn) || (unchecked && !areas.length)) return waiting;
 
     const space: FamilySpace = {
         userId,

@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { useDrive } from '@/components/drive/drive-shell';
-import { FolderView } from '@/components/drive/folder-view';
+import { FolderPage } from '@/components/drive/folder-page';
 
 export const Route = createFileRoute('/_authenticated/app/_drive/drive/')({
     head: () => ({ meta: [{ title: 'Drive · HushOS' }] }),
@@ -15,7 +15,7 @@ export const Route = createFileRoute('/_authenticated/app/_drive/drive/')({
 
 function RootFolder() {
     const { rootId } = useDrive();
-    return <FolderView key={rootId} folderId={rootId} />;
+    return <FolderPage folderId={rootId} />;
 }
 
 function DriveRootPage() {

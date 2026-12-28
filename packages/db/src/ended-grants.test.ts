@@ -73,6 +73,7 @@ async function grantsOn(node: { id: string; keyEpoch: number }) {
             shareEnvelope: randomBytes(4565),
             prevShareEnvelope: randomBytes(4565),
             prevKeyEpoch: 1,
+            formerSealerId: randomUUID(),
         })
         .returning();
     const [link] = await db
@@ -127,6 +128,7 @@ async function expectEmptied({ node, share, link }: Grants, madeAt = share.creat
         shareEnvelope: Buffer.alloc(0),
         prevShareEnvelope: null,
         prevKeyEpoch: null,
+        formerSealerId: null,
         createdAt: madeAt,
         updatedAt: shareNow.revokedAt,
         revokedAt: shareNow.revokedAt,
@@ -317,7 +319,7 @@ describe('a share and a link that end', () => {
 test('the migration empties what ended before it and leaves the rest', async () => {
     // Every migration that writes what ending clears, in order.
     const statements = readdirSync(new URL('../drizzle/', import.meta.url))
-        .filter((name) => /^\d{14}_(ended_grants|link_note)$/.test(name))
+        .filter((name) => /^\d{14}_(ended_grants|link_note|former_sealers)$/.test(name))
         .sort()
         .flatMap((name) =>
             readFileSync(new URL(`../drizzle/${name}/migration.sql`, import.meta.url), 'utf8')
@@ -349,6 +351,8 @@ test('the migration empties what ended before it and leaves the rest', async () 
             'drop function drive_shares_end',
             'drop function drive_links_end',
             'alter table drive_shares drop constraint drive_shares_ended_empty',
+            'alter table drive_shares drop column former_sealer_id',
+            'drop table drive_former_sealers',
             // Its two checks go with it.
             'alter table drive_links drop column note_envelope',
             'alter table drive_links alter column token_hash set not null',
@@ -365,7 +369,11 @@ test('the migration empties what ended before it and leaves the rest', async () 
     await expectEmptied(ended, at);
     expect((await shareRow(ended.share.id)).revokedAt).toEqual(at);
     expect((await linkRow(ended.link.id)).revokedAt).toEqual(at);
-    // Its note went with the column above.
-    await expectUntouched({ ...live, link: { ...live.link, noteEnvelope: null } });
+    // Two of its fields went with the columns above.
+    await expectUntouched({
+        ...live,
+        share: { ...live.share, formerSealerId: null },
+        link: { ...live.link, noteEnvelope: null },
+    });
     expect(await heard()).toEqual(before);
 });

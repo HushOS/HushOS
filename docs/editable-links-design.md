@@ -479,6 +479,7 @@ The iPhone, Android and Mac apps make, change, stop and undo links, take files i
     | A member **leaves** by themself | Go on at their addresses. Managers are told that this person still knows them, and offered **New address** and **Turn off** for each.                                                                                        |
     | A member is **removed**         | All of them only show, from the transaction that removes the member, until a manager has chosen for each: **New address**, **Keep** or **Turn off**. For those the removed person made, New address is chosen to start with. |
     | A member is **paused**          | All of them only show while the pause stands. Then they go on as they were.                                                                                                                                                  |
+    - A member who deletes their account leaves the family first, and the link stays without a maker's name (`docs/family-sharing-design.md`).
     - All, and not only the ones that person made: every member can read every address.
     - The choice is owed by the family, not by the manager who removed: any manager's device shows it, some links can be chosen now and the rest later, and it is held on the server so that it outlives a closed app.
     - "Only show" is the server's refusal, in the transaction of every write (section 5). It signs nothing and changes no keys. An upload that is open then doesn't land, and its bytes are released.

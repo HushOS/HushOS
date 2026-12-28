@@ -319,6 +319,17 @@ test('a link that ended takes nothing more, and what it has stays said', async (
     expect(wouldLose(sender.getState())).toBe(false);
 });
 
+test('begun with the answer lost, and refused when asked again days later, it goes under new ids', async () => {
+    const answers = [new TypeError('Failed to fetch'), refused(409)];
+    const { sender, say, log, add } = setUp();
+    say.begin = () => answers.shift();
+    add([file('a.jpg', 20)]);
+    await seconds(60);
+    expect(log.begun).toEqual(['drop-1', 'drop-1', 'drop-2']);
+    expect(log.received).toEqual([{ name: 'a.jpg', from: null }]);
+    expect(statuses(sender)).toEqual(['sent']);
+});
+
 test('one that arrived in part goes again whole, under a new key', async () => {
     const { sender, add, log, say } = setUp();
     say.complete = once(refused(409, 'invalid'));
