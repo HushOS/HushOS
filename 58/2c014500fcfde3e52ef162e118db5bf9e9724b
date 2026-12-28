@@ -1,0 +1,163 @@
+.github/workflows/cases.yml
+  s_bfe45321d87d2e::t_77113c09e6cfad 73
+apps/web/src/components/account/storage-card.tsx
+  s_bfe45321d87d2e::t_9a6bc108fb85e7 20-24,123-124,203,247-253
+apps/web/src/components/drive/add-page/add-page.tsx
+  s_bfe45321d87d2e::t_94765f41571a09 57,155
+apps/web/src/components/drive/dialogs/storage-full-dialog.tsx
+  s_bfe45321d87d2e::t_4bfb85394ef219 27,121,159,185,258,260-262,264
+apps/web/src/components/drive/dialogs/versions-dialog.test.tsx
+  s_bfe45321d87d2e::t_5bd1be97c667e9 15,41-45,172-187
+apps/web/src/components/drive/dialogs/versions-dialog.tsx
+  s_bfe45321d87d2e::t_adcef574cad83d 59,186-190,317,334
+apps/web/src/components/drive/folder-view.tsx
+  s_bfe45321d87d2e::t_020261c210c479 614-615,617,694,1018-1019,1600,1602,1618-1628
+apps/web/src/components/drive/home-view.tsx
+  s_bfe45321d87d2e::t_bbf9c0183edd47 12,454-455,491-501
+apps/web/src/components/drive/list-actions.tsx
+  s_bfe45321d87d2e::t_0ddbd518eeef3e 96-99,127-128,172-179,356,382
+apps/web/src/components/drive/node-actions.tsx
+  s_bfe45321d87d2e::t_5446922b0facab 16,128-129,292,508-509,536-538,587-594,651,653
+apps/web/src/components/drive/photo-details.test.tsx
+  s_bfe45321d87d2e::t_ab7108094e339f 9,97
+apps/web/src/components/drive/upload-controls.tsx
+  s_bfe45321d87d2e::t_bfa0c6db43c051 4-5,15,29,36-37,50,85,94,96-97,104-113,116-131,151,153-154,157-158,173-189
+apps/web/src/components/photos/add-to-album-dialog.test.tsx
+  s_bfe45321d87d2e::t_3fa4727e332f21 1-296
+apps/web/src/components/photos/add-to-album-dialog.tsx
+  s_bfe45321d87d2e::t_5616b09867e144 1-573
+apps/web/src/components/photos/albums.test.tsx
+  s_bfe45321d87d2e::t_c43e8c299df646 1-106
+apps/web/src/components/photos/albums.tsx
+  s_bfe45321d87d2e::t_ecf610d06c7ec2 1-15,17,19-55,59-60,62-90,92-93,95-126,129-131,133-136,138-143,146
+apps/web/src/components/photos/cover-dialog.tsx
+  s_bfe45321d87d2e::t_adba20efbf24b0 1-122
+apps/web/src/components/photos/photo-grid.tsx
+  s_bfe45321d87d2e::t_6c1e30a81ee83f 108,120-121,406,472,641
+apps/web/src/components/photos/photos-view.test.tsx
+  s_bfe45321d87d2e::t_0d3c47cdcbfb4d 14,41-49,55-56,60-65,76,92-101,121,140-153,218-219,275-384
+apps/web/src/components/photos/photos-view.tsx
+  s_bfe45321d87d2e::t_1721074c1c6438 4,7,10,13-14,16-17,19-20,26-27,37-39,43-53,61,64-65,68,71,75-76,94-95,99-102,108,110,130,137-188,190-191,194-195,199-206,211,218,222,229,231-232,235,240-241,252-265,268-285,289-341,346,349,352-365,367,383,387-405,407,409-411,413,415-445,448-471,475,485,530-531,549-662
+apps/web/src/content/legal/privacy.mdx
+  s_bfe45321d87d2e::t_b6151d92ac74c7 135
+apps/web/src/content/security.mdx
+  s_bfe45321d87d2e::t_e93c5e3b07117e 4,712
+apps/web/src/lib/account/device-session.test.ts
+  s_bfe45321d87d2e::t_f270403f48db0e 8,84
+apps/web/src/lib/api/drive-responses.server.ts
+  s_bfe45321d87d2e::t_217d47c25c6197 1269,1273-1274,1278-1284
+apps/web/src/lib/api/drive-responses.test.ts
+  s_bfe45321d87d2e::t_0aa43762c4af49 32,493,1744,1750-1760,2015
+apps/web/src/lib/api/drive.server.ts
+  s_bfe45321d87d2e::t_833b17a320b5ea 69,1213
+apps/web/src/lib/api/shared.server.ts
+  s_bfe45321d87d2e::t_fc8cd3678de667 242-246,280,288-290
+apps/web/src/lib/api/system.server.ts
+  s_bfe45321d87d2e::t_f28b18aa5e0947 4,109-110
+apps/web/src/lib/billing/storage.test.ts
+  s_bfe45321d87d2e::t_7db316f6c921fa 10-12,33-37,41,51-68
+apps/web/src/lib/billing/storage.ts
+  s_bfe45321d87d2e::t_51b7cd2dd362e2 4,25-42,54
+apps/web/src/lib/drive/add-page/sender.test.ts
+  s_bfe45321d87d2e::t_dac20d41dec008 4,155-162,185,189,208-329
+apps/web/src/lib/drive/add-page/sender.ts
+  s_bfe45321d87d2e::t_d13ecc986e7324 6,141-144,180-181,186,346-347,352-363,366,370,377,385-386,389-391,558-560,657
+apps/web/src/lib/drive/album-cover.ts
+  s_bfe45321d87d2e::t_4ad47384456592 1-30
+apps/web/src/lib/drive/copy-room.test.ts
+  s_bfe45321d87d2e::t_d2dea65b6aa93e 1-137
+apps/web/src/lib/drive/copy-room.ts
+  s_bfe45321d87d2e::t_9b08d7ada49e62 1-95
+apps/web/src/lib/drive/drive-api.answers.test.ts
+  s_bfe45321d87d2e::t_71dfe7b6102202 37-68,79,84-95,97-98,102-103,109,115,118,120-122,126-127,129-131
+apps/web/src/lib/drive/drive-api.ts
+  s_bfe45321d87d2e::t_116d24289c9e53 1,63-70,72-81,96-99,104-105
+apps/web/src/lib/drive/drive.ts
+  s_bfe45321d87d2e::t_221d0e50372902 567-575,582-583,590,607
+apps/web/src/lib/drive/move-across.test.ts
+  s_bfe45321d87d2e::t_e4e94ae59a0327 25-26,28-30,33,55,62-64,66-71,87,91-98,101,108-117,226-272
+apps/web/src/lib/drive/move-across.ts
+  s_bfe45321d87d2e::t_ae42b9beaa6727 1,4,18,20,116-123,128,138-139,156,162-166,176-189,223-230,232-252,254-267
+apps/web/src/lib/drive/save-copy.test.ts
+  s_bfe45321d87d2e::t_dc06186370e125 26-33,56-62,65,67,73,76,81-87,180,255-325
+apps/web/src/lib/drive/save-copy.ts
+  s_bfe45321d87d2e::t_126886b90eb54b 6,8-16,31,66-67,69-74,79-80,88-170,190-195,198-199,202,206
+apps/web/src/lib/drive/transfers/account-events.ts
+  s_bfe45321d87d2e::t_c345fc452f1d2d 1-4,6-7,9-13,15-16,18-20
+apps/web/src/lib/drive/transfers/downloads.test.ts
+  s_bfe45321d87d2e::t_2dc3fff929bd38 13,21,159,161
+apps/web/src/lib/drive/transfers/downloads.ts
+  s_bfe45321d87d2e::t_482a55354dd813 16,53,138
+apps/web/src/lib/drive/transfers/transfers.ts
+  s_bfe45321d87d2e::t_be6b462df1a9d2 1,44,192-193,272,428
+apps/web/src/lib/drive/transfers/uploads.test.ts
+  s_bfe45321d87d2e::t_17c44c91107146 56,76,230-261
+apps/web/src/lib/drive/transfers/uploads.ts
+  s_bfe45321d87d2e::t_527b54f9e82e5f 1,17,34-35,42,64-68,152-154,170
+apps/web/src/lib/drive/trash-nodes.test.ts
+  s_bfe45321d87d2e::t_8bf4f7b55b3783 9,19-20,25,40-41,130-137
+apps/web/src/lib/families/spaces.ts
+  s_bfe45321d87d2e::t_58f73716e8f58c 638-641
+apps/web/src/lib/photos/add-to-album.test.ts
+  s_bfe45321d87d2e::t_7b8b56fcf47137 2-5,8-9,12-115,117-145,148-158,161-176,178,180-199,202-236,239-245,248-252,254-256,258,260-262,264-273,276-284,287-332,335-341,344-355,358-369,371-381,385-411,414-455
+apps/web/src/lib/photos/add-to-album.ts
+  s_bfe45321d87d2e::t_904db7f6c3ebb5 1-289
+apps/web/src/lib/photos/album-homes.ts
+  s_bfe45321d87d2e::t_dbda6479246f9e 1-15
+apps/web/src/lib/photos/albums.ts
+  s_bfe45321d87d2e::t_f18c79d40c121d 1-87
+apps/web/src/lib/photos/photos.ts
+  s_bfe45321d87d2e::t_6a41ce0424d462 60-63,66,68,75
+apps/web/src/lib/photos/pictures.test.ts
+  s_bfe45321d87d2e::t_0e926b0e0ac7de 91-104
+apps/web/src/lib/photos/pictures.ts
+  s_bfe45321d87d2e::t_5e2ca7e7515ec4 54,181-182,185,199-201
+apps/web/src/lib/photos/timeline.test.ts
+  s_bfe45321d87d2e::t_cad3cfc3b4c08e 4,147,154,241
+apps/web/src/lib/photos/timeline.ts
+  s_bfe45321d87d2e::t_6a74011f0312c6 8,12,21-22,164-171,174,176-183,208,268-281
+apps/web/src/lib/platform/api-client.test.ts
+  s_bfe45321d87d2e::t_dce4ebe675ca91 13,15-16,29-36
+apps/web/src/lib/platform/api-client.ts
+  s_bfe45321d87d2e::t_33be0765ffefb0 3,49-52,83-86,98-99
+apps/web/src/lib/platform/reach.test.ts
+  s_bfe45321d87d2e::t_81a4d60d5295ce 1-2,4,6-7,9-11,13-15,17-23,25-30,32-36,38-44,46-48
+apps/web/src/lib/platform/reach.ts
+  s_bfe45321d87d2e::t_a0f068655f05a0 1-28
+apps/web/src/lib/platform/use-offline.ts
+  s_bfe45321d87d2e::t_a3bd8a34836ece 2,5-7,10,14,22
+apps/web/src/lib/site/security.ts
+  s_bfe45321d87d2e::t_aef257c8158c20 2
+apps/web/src/lib/tools/ranges.test.ts
+  s_bfe45321d87d2e::t_d0909f35e5a135 8,101
+apps/web/src/routes/_authenticated/app/_drive/photos.tsx
+  s_bfe45321d87d2e::t_5cf1d130e2221b 4-6,10-23
+docs/drive-design.md
+  s_bfe45321d87d2e::t_1f3844b9fead8b 858-862,1537,2120
+docs/editing-design.md
+  s_bfe45321d87d2e::t_92a97c2d286758 13,93
+docs/fast-open-design.md
+  s_bfe45321d87d2e::t_20cf1cdad066bb 118
+docs/photos-design.md
+  s_bfe45321d87d2e::t_4e1d6a44423618 471,481-497
+docs/self-hosting.md
+  s_bfe45321d87d2e::t_bd134cc3c562e2 137,1607
+e2e/drop-while-checking.spec.ts
+  s_bfe45321d87d2e::t_c4000a82018173 59
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "582c014500fcfde3e52ef162e118db5bf9e9724b",
+  "prompts": {},
+  "sessions": {
+    "s_bfe45321d87d2e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a2d776fb646af11af",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
