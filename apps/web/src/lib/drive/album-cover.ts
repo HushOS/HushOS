@@ -1,7 +1,7 @@
 import { chosenCover, withCover } from '@hushos/drive/album';
 import type { DriveNode } from '@hushos/drive/client';
 import { clientFor } from '@/lib/drive/drive';
-import { onTransferEvent } from '@/lib/drive/transfers/transfers';
+import { onAccountTransferEvent } from '@/lib/drive/transfers/account-events';
 
 /*
  * An album that is copied into another drive, photo by photo: each photo has a new id there, so the cover
@@ -16,7 +16,7 @@ export const attributesFor = ({ metadata }: DriveNode) =>
 /* `photo`, of the album `from`, goes up into `made` as this upload. */
 export function coverOnceUp(from: DriveNode, made: DriveNode, photo: DriveNode, upload: string) {
     if (chosenCover(from) !== photo.id) return;
-    const stop = onTransferEvent(({ type, item }) => {
+    const stop = onAccountTransferEvent(({ type, item }) => {
         if (item.id !== upload) return;
         if (type === 'cancelled' || type === 'lost') stop();
         if (type !== 'done') return;

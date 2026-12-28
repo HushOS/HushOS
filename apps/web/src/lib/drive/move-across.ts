@@ -17,7 +17,7 @@ import { familiesSyncQueryOptions } from '@/lib/families/families';
 import { activeFamily, familiesQueryOptions } from '@/lib/families/families-shell';
 import { copyStart, queueFileCopy, SAVE_COPY_MAX_BYTES } from '@/lib/drive/save-copy';
 import { openArea } from '@/lib/families/spaces';
-import { onTransferEvent } from '@/lib/drive/transfers/transfers';
+import { onAccountTransferEvent } from '@/lib/drive/transfers/account-events';
 
 /*
  * Moving between a person's own files and their family's folders
@@ -238,20 +238,24 @@ async function removeEmptied(queryClient: QueryClient, folder: DriveNode, onMove
 /*
  * How the uploads of a move end, heard from before its first is queued: a large folder's first files are
  * through long before its last one is read. `then` runs once every one of them landed, and never where one
- * didn't.
+ * didn't. Until the move knows which are its own, how any upload ended is kept; after that, only theirs.
  */
 function watchUploads() {
     const ended = new Map<string, boolean>();
+    let ours: ReadonlySet<string> | null = null;
     let settle = () => {};
-    const stop = onTransferEvent(({ type, item }) => {
+    const stop = onAccountTransferEvent(({ type, item }) => {
         const landed = type === 'done';
         if (!landed && type !== 'failed' && type !== 'cancelled' && type !== 'lost') return;
-        if (!ended.has(item.id)) ended.set(item.id, landed);
+        if (ended.has(item.id) || ours?.has(item.id) === false) return;
+        ended.set(item.id, landed);
         settle();
     });
     return {
         stop,
         allOf(queued: readonly string[], then: () => Promise<void>) {
+            ours = new Set(queued);
+            for (const id of ended.keys()) if (!ours.has(id)) ended.delete(id);
             settle = () => {
                 const ends = queued.map((id) => ended.get(id));
                 if (!ends.includes(false) && ends.includes(undefined)) return;

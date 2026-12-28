@@ -27,6 +27,7 @@ const world = vi.hoisted(() => ({
     trash: vi.fn(async () => {}),
     /* The cover of the folder made for an album. */
     cover: null as string | null,
+    signOut: () => {},
 }));
 
 const [ALBUM, PHOTO] = ['a', 'b'].map((digit) => `00000000-0000-4000-8000-00000000000${digit}`);
@@ -90,7 +91,11 @@ vi.mock('@/lib/auth/auth-client', () => ({
     authClient: { store: { getState: () => ({ unlockedUserId: 'maya' }) } },
 }));
 vi.mock('@/lib/account/device-session', () => ({
-    deviceSession: { generation: () => 1, open: () => true },
+    deviceSession: {
+        generation: () => 1,
+        open: () => true,
+        onSignedOut: (listener: () => void) => void (world.signOut = listener),
+    },
 }));
 vi.mock('@/lib/drive/transfers/stash', () => ({ stashBytes: async () => null }));
 vi.mock('@/lib/viewers/previews', () => ({
@@ -250,6 +255,17 @@ describe('a move across spaces', () => {
             world.onQueued = null;
             await vi.waitFor(() => expect(onMoved).toHaveBeenCalledTimes(1));
             expect(world.trash).toHaveBeenCalledWith('mine', 'source-folder');
+            expect(world.said.size).toBe(0);
+        });
+
+        /* Its uploads end without a word then, so it would hear every upload of whoever comes next. */
+        test('and a sign-out ends the watch, the cover’s with it', async () => {
+            world.said.clear();
+            const attributes = { album: '1', cover: PHOTO };
+            const album = { ...folder, id: ALBUM, metadata: { name: 'Lake', attributes } };
+            await moveAcross(queryClient, [folder, album as unknown as DriveNode], destination);
+            expect(world.said.size).toBe(3);
+            world.signOut();
             expect(world.said.size).toBe(0);
         });
 
