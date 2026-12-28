@@ -1451,6 +1451,7 @@ const restoreVersionRefusals = {
     'bad-signature': () => badSignature(),
     conflict: () => new DriveError('conflict', 'This version already exists.', 409),
 };
+type Restored = Awaited<ReturnType<typeof restoreRepository.restoreAsNew>>;
 /*
  * Earlier versions as new ones on top, each file for itself: the device sealed the record again under the file's
  * present key, and the server points it at the same stored bytes (packages/db restore.ts).
@@ -1495,9 +1496,20 @@ export async function restoreVersions(
             status: 'refused' as const,
             reason,
         });
-        const tryOne = await tried(async () =>
-            access ? restoreRepository.restoreAsNew(file) : { status: 'not-found' as const },
-        );
+        const restoreOne = () =>
+            tried(async () =>
+                access ? restoreRepository.restoreAsNew(file) : { status: 'not-found' as const },
+            );
+        let tryOne = await restoreOne();
+        // It may be there, with only the answer lost. Asked again, the same version is found, not made twice.
+        if (
+            'error' in tryOne &&
+            driveRepository.mayHaveCommitted<Restored>(
+                tryOne.error,
+                ({ status }) => status === 'ok',
+            )
+        )
+            tryOne = await restoreOne();
         if ('error' in tryOne) {
             const { error } = tryOne;
             const byIdentity =
@@ -2275,8 +2287,9 @@ export const closeUpload = (at: { objectKey: string; multipartId: string }) =>
         .catch(() => {});
 /*
  * Writes down an upload that was just opened at the store, which is closed there again when nothing came of
- * it: an answer that `keeps` says no to, or a failure. Not where the database may have committed and only its
- * answer was lost: the row then names the upload, and the same begin sent again goes on with it.
+ * it: an answer that `keeps` says no to, or a failure. Not where the database may have committed one that it
+ * says yes to, and only the answer was lost: the row then names the upload, and the same begin sent again goes
+ * on with it.
  */
 export async function noteUpload<T>(
     at: { objectKey: string; multipartId: string },
@@ -2287,7 +2300,7 @@ export async function noteUpload<T>(
     try {
         result = await write();
     } catch (error) {
-        if (!driveRepository.mayHaveCommitted(error)) await closeUpload(at);
+        if (!driveRepository.mayHaveCommitted(error, keeps)) await closeUpload(at);
         throw error;
     }
     if (!keeps(result)) await closeUpload(at);
