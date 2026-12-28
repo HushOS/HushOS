@@ -1,0 +1,32 @@
+docs/groups-server.md
+  s_4677cab5ae2f49::t_3e1b9d4529e26d 276
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_6af3342ac192cc 361-369,392,426-431
+docs/integrity-design.md
+  s_4677cab5ae2f49::t_6b42bf2a5149f1 394
+docs/version-history-design.md
+  s_4677cab5ae2f49::t_87ca9923b9ebba 200
+crates/hushos-core/src/drive/history.rs
+  s_4677cab5ae2f49::t_9cc8120d81e56c 265
+  s_4677cab5ae2f49::t_67733439b4c5a7 410-431
+apps/web/src/lib/platform/server/body-caps.ts
+  s_4677cab5ae2f49::t_1e945fb1da2616 27-29
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_790543a9ce7a54 1415-1419
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6da355d28d639fe2f7fd7f3f79169e9ec9a5fbe0",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
