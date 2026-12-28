@@ -68,10 +68,12 @@ The maker's device:
 2. Computes the fragment's secret from them, instead of picking it at random:
 
     ```
-    secret = SHA-256(encode(["hushos/drive/request/secret", 1, linkId, workspaceId, blind, sha256(publicKeys)]))
+    secret = SHA-256(encode(["hushos/drive/request/secret", 1, linkId, workspaceId, blind, sha256(publicKeys), pin]))
     ```
 
-3. Seals `blind || publicKeys` under a key derived from `linkKey`, and the title under a second key derived from it.
+    `pin` is 32 zeros in My files. In a family's folder it is a digest that names the family's signing key (section 18).
+
+3. Seals `blind || publicKeys || pin` under a key derived from `linkKey`, and the title under a second key derived from it.
 4. Seals the seed, with what it needs to show the address again and to change the password, under a key derived from its settings key, the way the rollback marks are.
 
 The address is `/add/<token>#<secret>`, not `/s/`. Released phone apps open every `/s/` link themselves and would say this one doesn't exist. They leave `/add/` to the browser, so it works on every phone from the first day. What is done for `/s/` to keep links out of analytics, search engines and referrers has to be done for it too.
@@ -732,7 +734,7 @@ Each fails on something a person, an operator or an attacker would notice.
 
 **Text.** A name from a sender has 1 to 60 characters, a title and a note at most 100, in Unicode NFC, with the ends trimmed. No control characters, line breaks, characters that set the direction of text, or half of a surrogate pair. Checked when sealing and when opening, but for a note: opening one checks the length and the characters, not the normal form or the ends, since versions of Unicode differ between devices. A sender's name also needs one character that can be seen: spaces, joiners, fillers and tags alone are refused, inside a name they are fine. A sender's name that fails is left out; a title or a note that fails reads as none. A file's type is `type/subtype` without parameters, and its time is UTC as ISO 8601 writes it, `2026-12-01T09:00:00.000Z`; anything else is left out when sealing and when opening, and the file stays.
 
-**Opening a link.** The page derives `linkKey`, opens the box, computes the secret again from what is inside, and goes on only if it is the one in its address. Until then it has sent nothing but the token. **Changing the password** makes a new salt, so a new `linkKey`: box, title and record are sealed again, the pass's hash is replaced, and the generation goes up, which ends every ticket. The address stays. Without another title it seals the one this device last saw, and names that one: if another device has changed it since, the server refuses, and the device reads the new title first.
+**Opening a link.** The page derives `linkKey`, opens the box, computes the secret again from what is inside, and goes on only if it is the one in its address. Until then it has sent nothing but the token. **Changing the password** makes a new salt, so a new `linkKey`: box, title and record are sealed again, the pass's hash is replaced, and the generation goes up, which ends every ticket. The address stays. In a family's folder a manager can do it too, without the maker's record: section 18 says what becomes of that. Without another title it seals the one this device last saw, and names that one: if another device has changed it since, the server refuses, and the device reads the new title first.
 
 **The generation in the maker's record** keeps a record from before a password change from being taken for the present one. With it the maker's device would seal a new title under the old key, and visitors couldn't open it. The device learns the number from the server, so one that hands back the old record with the old number isn't caught. All it gains is a title nobody can read, and it can withhold the title anyway.
 
@@ -785,7 +787,7 @@ In a sealed document of the family's folder, beside its tags (`tags`) and the li
 `{ "format": 1, "links": { "<linkId>": ["<nodeId>", "<seed>", "<blind>", "<token>", "<pin>"] } }`
 
 - **The seed** opens what was sent. The blind, the token and the pin (below) make the address, so any manager can copy it and change the link. The password isn't there, stretched or plain. Nor is the title.
-- **An entry never changes.** Two devices that write at once merge by link id. When a device writes the document it leaves out links that are over and have nothing waiting, as the server lists them. A link takes about 270 bytes. The document holds 256 KiB, room for 900 links; the next is refused with "Turn off a link first." It is padded as every such document is.
+- **An entry never changes.** Two devices that write at once merge by link id. When a device writes the document it leaves out links that are over and need it no more, as the server lists them: nothing of theirs waits, and no drop of theirs is still open ("Read back before it is closed"). A link takes about 270 bytes. The document holds 256 KiB, room for over 950 links. At 900 the next is refused with "Turn off a link first."; what is above is for new addresses (below). It is padded as every such document is.
 - **It is written with the link, in one transaction.** Making a link in a family's folder carries the document's next version, and is refused without it. If another device wrote it meanwhile, the server hands back the newer one, and the device merges and asks again. So no link is live whose key only its maker has.
 - **It follows every change of the folder's key, by anybody.** The server already takes no such change that leaves out one of the folder's sealed documents, and names what was left out. The new key and the document sealed again are stored together. A key change inside the folder (a share stopped) touches neither. Of the released apps, 1.16.0 for the web and Android carries a kind it doesn't know. The iPhone's doesn't: its change of the folder's key is refused and waits for another device. It asks for no more once the server refuses apps older than 2.0, which the other formats of that version need anyway.
 - **It has an empty form in every client**, as `tags` has, so that one which doesn't open is replaced and never holds up a removal.
@@ -806,7 +808,7 @@ In a sealed document of the family's folder, beside its tags (`tags`) and the li
 - **Someone who joins** between the sending and the taking in gets the folder's key, and with it the document. They see the file and take it in.
 - **Who can open the folder** is asked as it is today. In a family every device knows whom the folder is shared with from the family's list, so the question is rare. It is asked of whoever has the folder open, never by itself.
 
-**Read back before it is closed.** Taking in publishes the file and keeps the drop, marked as taken in and by which file. The device then reads the file back from the server as any device would, opens its key, name and version by the folder's keys, and compares them with what it meant to store. Only then does it close the drop, which deletes it. The bytes were checked before and don't move. A device that stops in between leaves the drop: after ten minutes any member's device that may take in does the check instead.
+**Read back before it is closed.** Taking in publishes the file and keeps the drop, marked as taken in and by which file. The device then reads the file back from the server as any device would, opens its key, name and version by the folder's keys, and compares them with what it meant to store. Only then does it close the drop, which deletes it. Until then the link's entry stays in the document, also when the link is over. The bytes were checked before and don't move. A device that stops in between leaves the drop: after ten minutes any member's device that may take in does the check instead.
 
 - **If the file doesn't open while its drop is still there,** the next device to look seals it anew, under the same ids and in the same place, unless somebody has changed it since. Nobody notices but by a moment's wait.
 - **If it doesn't open once the drop is closed,** it is a file that opens for nobody, like any other: "This file can’t be opened." It keeps its place, a key change carries it along as it is, and a manager can delete it for good. The app says nothing of a second copy, since there is none. No drop is kept for 30 days in the first version: that would also keep what somebody removed could open.
@@ -858,7 +860,7 @@ An upload still on its way when a link ends or is shut isn't finished, as today.
 
 **What only the maker had**, and what comes instead:
 
-- **The title of a link with a password.** It is sealed under the password. The managers' list shows such a link by its folder and its date. A manager who changes the title or the password types both.
+- **The title of a link with a password.** It is sealed under the password. The managers' list shows such a link by its folder and its date. A manager who changes the title or the password types both. **What happens to the maker's record:** the manager's device can't seal one for the maker, and sends none. It takes the seed, the blind, the token and the pin from the document, and seals box and title anew under the new password. The server puts these in, raises the generation and deletes the maker's record, all in one step. From then on the maker's device has no record either, so it can't seal with the old password by mistake: it goes by the document and types both, like a manager.
 - **The password.** Nobody else can be shown it. A manager sets a new one, and the address stays.
 - **The maker's note.** It goes when the maker has left.
 
@@ -866,7 +868,7 @@ An upload still on its way when a link ends or is shut isn't finished, as today.
 
 **When the maker is removed**, the server shuts the links that person made in the same transaction: nothing more can be sent. The sender's page says "This link isn’t taking files right now." The removal asks for each link: **Keep** (the same address), **New address** or **Turn off**. The choices go with the removal, so a link that is kept is never shut. New address is chosen beforehand, as for links that edit. If the removal stops half way, or was made by an app that doesn't ask, the links stay shut, and the folder's list of links shows any manager the same three choices.
 
-**A new address** is a new link on the same folder, with the same space and end date, and the old one is turned off once the new one stands. The title goes along; with a password, the manager types title and password. Whoever had the old address has to be sent the new one, and the button says so: "The old address stops working."
+**A new address** is a new link on the same folder, with the same space and end date, and the old one ends **in the same transaction**: the server takes both or neither. So the old one's place is free, and a folder with its 100 links can have an address renewed. The title goes along; with a password, the manager types title and password. The old link's entry stays in the document while files of it wait. If the document has no room for both, New address is refused with "Add the waiting files first.", and Keep and Turn off are still there. Whoever had the old address has to be sent the new one, and the question says so: "The old address stops working."
 
 **What a removed maker can still do** with a link that was kept: what anybody with the address can, which is to send files, without a name. With a new password not even that. They can't see the folder or what others sent. With a dishonest server's help they could open what is sent, as anybody removed could (What it costs, 1).
 
@@ -909,7 +911,7 @@ It is made from the family's signing key as the maker's device knows it, and sta
 
 ### Links from before
 
-None exist but on test servers, and nothing is moved. A link in a family's folder without an entry is opened by its maker's devices only, and the first of them to look writes the entry. If the maker has gone, nobody can open what waits, and a manager's only choice is Delete.
+None exist but on test servers, since nobody can make one while the switch is off. Their addresses have no pin, and no reader for the old form is built: the migration that brings the pin deletes them, with what still waits. A link without an entry can't be made any more. If one is missing all the same, the maker's device puts it back; with the maker gone, nobody can open what waits, and a manager's only choice is Delete.
 
 ### Attacks
 
