@@ -1,0 +1,32 @@
+apps/ios/AGENTS.md
+  h_f7ba60a6997566 372-373
+apps/ios/App/Viewers/ImageEditorView.swift
+  h_f7ba60a6997566 125,553,636,976
+apps/ios/App/Viewers/TextEditorView.swift
+  h_f7ba60a6997566 785,1094
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/Drafts.swift
+  h_f7ba60a6997566 8-11,45-53,72-93,96-114,119-120,130-138,141-233,239-255,257,261-268,275,278,284-285,288-289,291,293,297-300,303,307-308,312-316,318-325,327-328,330-331,347-351,355,362-365,370,561-563,565,569,601-603
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/PictureDrafts.swift
+  h_f7ba60a6997566 34-35,39,45-46,52-55,61,65-67,71-73,83,85,89-93,96,101-102,113,116-118,123-125,128-132,138-141,177-178,182-193,227-228
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Account/AccountStoreTests.swift
+  h_f7ba60a6997566 48
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/CatalogueFeedTests.swift
+  h_f7ba60a6997566 2094
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/DraftsTests.swift
+  h_f7ba60a6997566 3,12-19,44,73,106,151-467,568-570,575-576,583
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/PictureDraftsTests.swift
+  h_f7ba60a6997566 24,41-45,69,136-152
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/VaultCloseTests.swift
+  h_f7ba60a6997566 440
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0a5a1038f628b74e55a892049aa565214aa28710",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
