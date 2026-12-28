@@ -136,16 +136,16 @@ The code lives in `packages/drive`, `packages/db/src/drive.ts` and `packages/cry
 
 ### Worker jobs as they run
 
-| Job                    | Schedule and behaviour                                                                                                                                                                                                                                          |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `drive.expire-uploads` | As designed                                                                                                                                                                                                                                                     |
-| `drive.delete-objects` | As designed                                                                                                                                                                                                                                                     |
-| `drive.replicate`      | Every five minutes, and `drive.replicate-large` every minute beside it for objects over 64 MiB. A copy that was cut off goes on where it stopped; see [Backups](#backups)                                                                                       |
-| `drive.purge`          | Trash and superseded versions past 30 days, tombstones past 90                                                                                                                                                                                                  |
-| `drive.audit-usage`    | As designed                                                                                                                                                                                                                                                     |
-| `drive.audit-objects`  | Nightly, least recently confirmed first; `drive.audit-replica` weekly when a replica is configured. A primary copy the replica still holds is copied back rather than reported                                                                                  |
-| `drive.orphan-sweep`   | A bounded page of the bucket nightly, continuing from a stored cursor; paused by `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL` after a restore. Then the copies begun at the replica and never finished: ended after a day once nothing owes them, after a week in any case |
-| `drive.tier`           | A no-op unless `STORAGE_COLD_CLASS` names the provider's class; a read warms an object back on the next nightly pass, not on the request                                                                                                                        |
+| Job                    | Schedule and behaviour                                                                                                                                                                                                                                                                                                                       |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `drive.expire-uploads` | As designed                                                                                                                                                                                                                                                                                                                                  |
+| `drive.delete-objects` | As designed                                                                                                                                                                                                                                                                                                                                  |
+| `drive.replicate`      | Every five minutes, and `drive.replicate-large` every minute beside it for objects over 64 MiB. A copy that was cut off goes on where it stopped; see [Backups](#backups)                                                                                                                                                                    |
+| `drive.purge`          | Trash and superseded versions past 30 days, tombstones past 90                                                                                                                                                                                                                                                                               |
+| `drive.audit-usage`    | As designed                                                                                                                                                                                                                                                                                                                                  |
+| `drive.audit-objects`  | Nightly, least recently confirmed first; `drive.audit-replica` weekly when a replica is configured. A primary copy the replica still holds is copied back rather than reported                                                                                                                                                               |
+| `drive.orphan-sweep`   | A bounded page of the bucket nightly, continuing from a stored cursor; paused by `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL` after a restore. Then the copies begun at the replica and never finished: ended after a day once nothing owes them, after a week in any case. Then a count of what the replica holds that nothing names (`leftAtReplica`) |
+| `drive.tier`           | A no-op unless `STORAGE_COLD_CLASS` names the provider's class; a read warms an object back on the next nightly pass, not on the request                                                                                                                                                                                                     |
 
 ### Goals for the first release
 
@@ -855,7 +855,11 @@ The store is never touched:
 A copy costs quota like any other file even though the bytes are stored once. So purging either copy gives the bytes back predictably, and nobody has to explain reference counting on a billing page.
 
 - Copying a folder is the client copying node by node with progress, since each node needs a rewrap the server cannot do. The cost is visible and the client's.
-- A copy into a share, later, must re-encrypt into a new object, because sharing is the operation that widens who can read the key, and copy must not do that silently.
+- Within one workspace a copy is always this copy, whoever can open the folder it goes into: a shared one, a family's, an album. Sharing a file hands out the same content key, so a copy in a shared folder gives nobody more than sharing the file would. For that to stay so, these hold:
+    - An object never changes. Each version of a file's bytes gets a new object, a new content key and a new nonce, so whoever holds a copy never reads what the original becomes later.
+    - Each copy has its own node key, its own envelopes and its own signatures. The key of one opens nothing of the other but the bytes both have.
+    - Downloads, history, reports and deletion go by node, never by object id: being let into one copy lets nobody into another.
+- What a copy tells: the server sees which file was copied, where to, and that both are the same stored file. Someone who can open both sees that too.
 
 ### Moves across workspaces
 
@@ -1530,7 +1534,7 @@ Every node-addressed request already walks the ancestors.
 - Everything an editor uploads lands in the owner's workspace and counts against the owner's quota.
 - Begin checks the owner's allowance and refuses with 402 whoever is uploading, and the editor sees the owner's free space.
 - Node rows record `created_by`, so the owner can see who added what.
-- A copy into a share re-encrypts into a new object under a fresh content key, as the copy rule says.
+- A copy within the owner's workspace points at the same object, as the copy rule says. One brought in from another workspace is encrypted again under a fresh content key.
 
 ### Each share has its own feed
 
@@ -2113,6 +2117,8 @@ Why both tables and the age bound:
 - The age bound protects an upload whose completion is in flight.
 - It also protects a database restored from a backup: after a restore, the sweep is paused for the length of the backup window. So objects the restored database no longer knows about are not destroyed before someone decides whether they matter.
 
+The replica is listed too, by the same rules and from a cursor of its own, but only counted. Versions of the worker before the deletion covered every copy could leave some there, of accounts deleted since. The event says how many objects and bytes under `leftAtReplica`, without a key or an account, and nothing is deleted. Beside them it says how many objects were `listed`, and how many of those that no row names were `tooYoung`, so that none left can be told from none seen. An object whose deletion is still owed counts as named: it goes with the outbox. A pass that takes several runs is the sum of theirs, up to the one that says `completed`.
+
 The inverse check runs too. `drive.audit-objects` takes the `ready` and `missing` objects least recently confirmed (`audited_at`) nightly, and:
 
 - confirms each exists with the recorded size;
@@ -2136,7 +2142,7 @@ Database backups are already an operator duty; Drive adds the bucket.
 - Replication is the application's, driven by the database.
 - Bucket versioning at the store stays off wherever it can be turned off. Backblaze B2 always keeps versions.
     - A store that keeps them only hides what is deleted by name. So the worker lists the versions of the object's exact key and deletes each by its id, markers included, at the primary and at the replica. The outbox row is closed only then.
-    - R2 and Garage answer that they don't know the listing; there the object is deleted by name. When a store that lists no versions says that it put a marker over the object, the deletion counts as failed: the bytes are still there.
+    - R2 and Garage answer that they don't know the listing; there the object is deleted by name. When a store that lists no versions says that it put a marker over the object, the deletion counts as failed: the bytes are still there. The worker remembers that of the bucket until it is started again, and deletes nothing more by name there, or every try would add a marker. It can't ask instead whether the object is hidden already: AWS says so in its answer to `HEAD`, Backblaze's documentation doesn't.
     - A deletion that a store refuses (a missing right, Object Lock) stays open, comes after all the others in the next run, and is counted for the operator.
     - What earlier versions of the worker only hid is found by the nightly sweep, which lists the markers under `ws/` and deletes what has been hidden for a week and no row names.
     - Evidence copies are still deleted by name, as Object Lock is advised there and refuses anything else until it ends.

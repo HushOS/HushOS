@@ -6,6 +6,7 @@ import {
     sentFilesRepository,
     withReplicaLock,
 } from '@hushos/db';
+import { sanitizeFailure } from '@hushos/logging';
 import {
     ANSWER_WITHIN_MS,
     copyObject,
@@ -309,8 +310,13 @@ export async function replicateObjects(
     return locked.held ? counts : { ...counts, skipped: 'another worker is copying' as const };
 }
 
-const said = (error: unknown) =>
-    error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+/* What a store answered, for the event. Of a failed query only its class and code: its message holds the keys. */
+function said(error: unknown) {
+    if (!(error instanceof Error)) return String(error);
+    if (!('params' in error)) return `${error.name}: ${error.message}`;
+    const failure = sanitizeFailure(error);
+    return [failure?.kind, failure?.cause?.code].filter(Boolean).join(', ');
+}
 
 export const COPY_LEFT_DAYS = 1;
 export const COPY_AT_MOST_DAYS = 7;
@@ -339,14 +345,11 @@ export async function sweepCopies(
             const { uploads, next } = await replica.listUploads(ORPHAN_PREFIX, marker);
             listed += uploads.length;
             // Read after the listing: a copy begins only once its object is owed one.
-            const idOf = (key: string) => /[0-9a-f-]{36}$/.exec(key)?.[0] ?? '';
-            const owed = await driveRepository.copiesOwed(
-                uploads.flatMap(({ key }) => idOf(key) || []),
-            );
+            const owed = await driveRepository.copiesOwedByKey(uploads.map(({ key }) => key));
             for (const { key, uploadId, begunAt } of uploads) {
                 if (!begunAt) continue;
                 const days = (now - begunAt.getTime()) / day;
-                if (days <= (owed.has(idOf(key)) ? COPY_AT_MOST_DAYS : COPY_LEFT_DAYS)) continue;
+                if (days <= (owed.has(key) ? COPY_AT_MOST_DAYS : COPY_LEFT_DAYS)) continue;
                 await replica.abortMultipart(key, uploadId);
                 ended++;
             }
@@ -536,7 +539,12 @@ type Listed = { key: string; modifiedAt: Date | null };
  * anything younger than the age bound waits for the next pass, and a key with
  * no timestamp is never touched.
  */
-export function selectOrphans(listed: Listed[], known: Set<string>, now: Date, minAgeDays: number) {
+export function selectOrphans<T extends Listed>(
+    listed: T[],
+    known: Set<string>,
+    now: Date,
+    minAgeDays: number,
+) {
     const cutoff = now.getTime() - minAgeDays * 24 * 3600 * 1000;
     return listed.filter(
         (entry) =>
@@ -593,6 +601,54 @@ export async function sweepOrphans(
         }
     }
     await driveRepository.setSweepCursor('orphans', cursor);
+    return counts;
+}
+
+/*
+ * What the replica holds that nothing names: the copies of accounts deleted before their deletion
+ * covered the replica too. Only counted, never deleted: `list` is all this can do there. The orphan
+ * sweep's rules and its bounded pages, from a cursor of its own; a pass that took several runs is the
+ * sum of theirs, up to the one that says `completed`. What it looked at is said beside it, as none of
+ * five thousand and none of an empty listing are not the same: how many the replica listed, and how
+ * many of those nothing names either but that aren't a week old there.
+ *
+ * Numbers alone, as this goes into the log. Nor is an error passed on, as a query's message holds the
+ * keys it was asked for: its kind is said, and the next run counts those pages again.
+ */
+export async function countLeftAtReplica(
+    { replica }: { replica: Pick<ObjectStore, 'list'> | null },
+    options: { pausedUntil?: Date | null; pages?: number; now?: Date } = {},
+) {
+    if (!replica) return { skipped: 'no replica' as const };
+    const now = options.now ?? new Date();
+    if (options.pausedUntil && options.pausedUntil > now) return { skipped: 'paused' as const };
+    const counts = { listed: 0, tooYoung: 0, objects: 0, bytes: 0, completed: false };
+    try {
+        let cursor = await driveRepository.getSweepCursor('left-at-replica');
+        for (let page = 0; page < (options.pages ?? 20); page++) {
+            // The outbox is drained beside this: what it deletes from here on may still be listed.
+            const begun = await driveRepository.databaseNow();
+            const { objects, truncated } = await replica.list(ORPHAN_PREFIX, cursor, 1000);
+            const known = await driveRepository.knownObjectKeys(
+                objects.map(({ key }) => key),
+                begun,
+            );
+            const unnamed = objects.filter(({ key }) => !known.has(key));
+            const left = selectOrphans(objects, known, now, ORPHAN_MIN_AGE_DAYS);
+            counts.listed += objects.length;
+            counts.tooYoung += unnamed.length - left.length;
+            counts.objects += left.length;
+            for (const { size } of left) counts.bytes += size;
+            cursor = truncated ? (objects.at(-1)?.key ?? cursor) : null;
+            if (!truncated) {
+                counts.completed = true;
+                break;
+            }
+        }
+        await driveRepository.setSweepCursor('left-at-replica', cursor);
+    } catch (error) {
+        return { failed: sanitizeFailure(error) };
+    }
     return counts;
 }
 

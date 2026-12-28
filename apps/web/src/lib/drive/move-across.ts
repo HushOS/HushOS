@@ -1,7 +1,7 @@
-import { lastChanged, contentSize, type DriveNode } from '@hushos/drive/client';
-import type { MemoryFile } from '@hushos/drive/transfers';
+import { contentSize, type DriveNode } from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
 import { driveApi } from '@/lib/drive/drive-api';
+import { attributesFor, coverOnceUp } from '@/lib/drive/album-cover';
 import { signedAs } from '@/lib/drive/checked';
 import {
     clientFor,
@@ -15,11 +15,9 @@ import { freeNames } from '@/lib/drive/free-name';
 import { SHARE_STAYS } from '@/lib/drive/shared-folder';
 import { familiesSyncQueryOptions } from '@/lib/families/families';
 import { activeFamily, familiesQueryOptions } from '@/lib/families/families-shell';
-import { openReader, readAll } from '@/lib/viewers/previews';
-import { copyStart, queueCopy, SAVE_COPY_MAX_BYTES } from '@/lib/drive/save-copy';
+import { copyStart, queueFileCopy, SAVE_COPY_MAX_BYTES } from '@/lib/drive/save-copy';
 import { openArea } from '@/lib/families/spaces';
-import { thumbnailBytes } from '@/lib/viewers/thumbnails';
-import { onTransferEvent } from '@/lib/drive/transfers/transfers';
+import { onAccountTransferEvent } from '@/lib/drive/transfers/account-events';
 
 /*
  * Moving between a person's own files and their family's folders
@@ -115,40 +113,19 @@ export async function moveAcross(
     const tick = () => options.onProgress?.(++done);
 
     async function moveFile(node: DriveNode, parent: DriveNode, name: string) {
-        // Again before each file: a family sync may have changed either end meanwhile.
-        const refused = moveRefusal(node, parent);
-        if (refused) throw new Error(refused);
-        const version = node.currentVersion;
-        if (!version) throw new Error(`“${node.name}” has no content yet, so it can’t move.`);
-        const signAs = await signedAs(node);
-        const reader = openReader(node, true);
-        let id: string;
-        try {
-            // Short of the whole file, the copy would replace the original with part of it.
-            const { bytes, truncated } = await readAll(reader, MOVE_MAX_BYTES);
-            if (truncated || bytes.byteLength !== contentSize(node))
-                throw new Error(`“${node.name}” couldn’t be read whole, so it wasn’t moved.`);
-            const file: MemoryFile = {
-                kind: 'memory',
-                name,
-                size: bytes.byteLength,
-                type: node.metadata?.mime ?? '',
-                lastModified: Date.parse(lastChanged(node)) || Date.now(),
-                parts: [bytes],
-                thumbnail: await thumbnailBytes(node),
-            };
-            // Sealed to the stash first, so a reload continues the move rather than losing it.
-            id = await queueCopy(start, bytes, {
-                file,
+        const id = await queueFileCopy(start, node, async () => {
+            // Again before each file: a family sync may have changed either end meanwhile.
+            const refused = moveRefusal(node, parent);
+            if (refused) throw new Error(refused);
+            const version = node.currentVersion;
+            if (!version) throw new Error(`“${node.name}” has no content yet, so it can’t move.`);
+            return {
+                node,
                 parent,
                 name,
-                origin: 'copy',
                 // Signed as the person moving it, as a copy is: a family folder's writer
                 // becomes the mover (docs/families-shared-pool.md 3.8).
-                signAs,
-                // Its record's attributes come along, every key this client does not know included.
-                attributes: node.metadata?.attributes,
-                photo: (await clientFor(node.workspaceId).photoOf(node)) ?? undefined,
+                signAs: await signedAs(node),
                 move: {
                     of: {
                         workspaceId: node.workspaceId,
@@ -158,10 +135,8 @@ export async function moveAcross(
                         ...(node.changeSeq !== null && { changeSeq: node.changeSeq }),
                     },
                 },
-            });
-        } finally {
-            await reader.close();
-        }
+            };
+        });
         tick();
         return id;
     }
@@ -178,14 +153,17 @@ export async function moveAcross(
         if (refused) throw new Error(refused);
         const [made] = await into.createFolderPath(parent, [name], {
             signAs: (await signedAs(node)).metadata,
-            attributes: node.metadata?.attributes,
+            attributes: attributesFor(node),
         });
         folders.push({ from: node, to: made! });
         tick();
         const queued: string[] = [];
         const children = await clientFor(node.workspaceId).listFolder(node.id);
-        for (const child of children.children)
-            queued.push(...(await moveTree(child, made!, child.name, folders)));
+        for (const child of children.children) {
+            const moved = await moveTree(child, made!, child.name, folders);
+            if (child.kind === 'file') coverOnceUp(node, made!, child, moved[0]!);
+            queued.push(...moved);
+        }
         return queued;
     }
 
@@ -195,9 +173,20 @@ export async function moveAcross(
         for (const node of nodes) {
             const name = free.next(node.name);
             const folders: { from: DriveNode; to: DriveNode }[] = [];
-            const queued = await moveTree(node, destination, name, folders);
-            if (node.kind === 'folder')
-                removeWhenMoved(queryClient, node, queued, () => options.onMoved?.(folders));
+            if (node.kind === 'file') {
+                await moveTree(node, destination, name, folders);
+                continue;
+            }
+            const landing = watchUploads();
+            try {
+                const queued = await moveTree(node, destination, name, folders);
+                landing.allOf(queued, () =>
+                    removeEmptied(queryClient, node, () => options.onMoved?.(folders)),
+                );
+            } catch (error) {
+                landing.stop();
+                throw error;
+            }
         }
     } finally {
         await invalidateFolders(queryClient, destination.id);
@@ -231,37 +220,49 @@ async function refuseLarge(node: DriveNode): Promise<void> {
  * nobody moved. One whose move failed or was cancelled stays, with whatever
  * didn't move. Kept in this tab only: after a reload an emptied folder stays.
  */
-function removeWhenMoved(
-    queryClient: QueryClient,
-    folder: DriveNode,
-    queued: string[],
-    onMoved: () => void,
-) {
-    const waiting = new Set(queued);
-    const finish = async () => {
-        stop();
-        const client = clientFor(folder.workspaceId);
-        const stack = [folder.id];
-        while (stack.length) {
-            const listing = await client.listFolder(stack.pop()!);
-            for (const child of listing.children) {
-                if (child.kind === 'file') return;
-                stack.push(child.id);
-            }
+async function removeEmptied(queryClient: QueryClient, folder: DriveNode, onMoved: () => void) {
+    const client = clientFor(folder.workspaceId);
+    const stack = [folder.id];
+    while (stack.length) {
+        const listing = await client.listFolder(stack.pop()!);
+        for (const child of listing.children) {
+            if (child.kind === 'file') return;
+            stack.push(child.id);
         }
-        await driveApi.trash(folder.workspaceId, folder.id);
-        onMoved();
-        await invalidateFolders(queryClient, folder.parentId);
-    };
-    const stop = onTransferEvent((event) => {
-        if (!waiting.has(event.item.id)) return;
-        if (event.type === 'failed' || event.type === 'cancelled' || event.type === 'lost') {
-            stop();
-            return;
-        }
-        if (event.type !== 'done') return;
-        waiting.delete(event.item.id);
-        if (waiting.size === 0) void finish().catch(() => {});
+    }
+    await driveApi.trash(folder.workspaceId, folder.id);
+    onMoved();
+    await invalidateFolders(queryClient, folder.parentId);
+}
+
+/*
+ * How the uploads of a move end, heard from before its first is queued: a large folder's first files are
+ * through long before its last one is read. `then` runs once every one of them landed, and never where one
+ * didn't. Until the move knows which are its own, how any upload ended is kept; after that, only theirs.
+ */
+function watchUploads() {
+    const ended = new Map<string, boolean>();
+    let ours: ReadonlySet<string> | null = null;
+    let settle = () => {};
+    const stop = onAccountTransferEvent(({ type, item }) => {
+        const landed = type === 'done';
+        if (!landed && type !== 'failed' && type !== 'cancelled' && type !== 'lost') return;
+        if (ended.has(item.id) || ours?.has(item.id) === false) return;
+        ended.set(item.id, landed);
+        settle();
     });
-    if (waiting.size === 0) void finish().catch(() => {});
+    return {
+        stop,
+        allOf(queued: readonly string[], then: () => Promise<void>) {
+            ours = new Set(queued);
+            for (const id of ended.keys()) if (!ours.has(id)) ended.delete(id);
+            settle = () => {
+                const ends = queued.map((id) => ended.get(id));
+                if (!ends.includes(false) && ends.includes(undefined)) return;
+                stop();
+                if (!ends.includes(false)) void then().catch(() => {});
+            };
+            settle();
+        },
+    };
 }

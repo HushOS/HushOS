@@ -5,6 +5,7 @@ import {
     photoAt,
     PHOTO_OWN,
     PHOTO_SHOWN,
+    PHOTO_YOURS,
     photoMarksAt,
     unpackPhotoIndex,
     type PhotoTable,
@@ -155,6 +156,15 @@ function drive(workspaceId = WS) {
                 kind: 'folder',
                 parentId: parent,
                 metadataEnvelope: sealed({ name: `Folder ${n}` }),
+            }),
+        /* A folder that becomes an album, or is one no more. */
+        album: (n: number, is: boolean) =>
+            write(id(n), {
+                metadataEnvelope: JSON.stringify({
+                    name: `Folder ${n}`,
+                    ...(is && { attributes: { album: '1' } }),
+                }),
+                metadataVersion: rows.get(id(n))!.node.metadataVersion + 1,
             }),
         file: (n: number, said: Said, parent = ROOT) =>
             write(id(n), {
@@ -409,13 +419,17 @@ describe('a device that holds nothing yet, and a feed of many pages', () => {
 
     test('the newest photos are drawn meanwhile, none of the Trash, and the tree then says the rest', async () => {
         const { server, pages, newest } = many();
+        server.album(5, true);
         const at = worker(server, createMemoryMirror());
+        for (const n of [10, 11]) at.own.add(id(n));
         const index = indexOf(at);
         await index.start();
         const built = at.client.buildCatalogue(WS);
         newest.resolve();
         await vi.waitFor(() => expect(shown(index)).toEqual([10, 11]));
         expect(index.isEarly).toBe(true);
+        // The one in an album isn't among one's own.
+        expect(numbers(index.table, PHOTO_YOURS)).toEqual([10]);
         expect(index.early(id(10))).toMatchObject({
             name: 'IMG_10.jpg',
             integrity: expect.anything(),
@@ -923,6 +937,37 @@ describe('an index that is no use here is built again', () => {
         await done(rebuilt);
         expect(shown(rebuilt)).toEqual([1]);
     });
+});
+
+/* Fails if a photo stands in Yours twice, there and as its copy in an album; or if one is gone from it once
+ * its folder is an album no more, or it was moved out. */
+test('one’s own photo in an album is the family’s alone, for as long as it is right in it', async () => {
+    const server = drive();
+    server.folder(7);
+    server.folder(8, id(7));
+    for (const [n, parent] of [
+        [1, ROOT],
+        [2, id(7)],
+        [3, id(8)],
+    ] as const)
+        server.file(n, photo(n), parent);
+    server.album(7, true);
+    const now = worker(server, createMemoryMirror());
+    for (const n of [1, 2, 3]) now.own.add(id(n));
+    const index = indexOf(now);
+    const yours = () => numbers(index.table, PHOTO_YOURS).sort((a, b) => a - b);
+    await now.client.buildCatalogue(WS);
+    await index.start();
+    await done(index);
+    expect(yours()).toEqual([1, 3]);
+    expect(numbers(index.table, PHOTO_SHOWN).sort((a, b) => a - b)).toEqual([1, 2, 3]);
+    server.album(7, false);
+    server.album(8, true);
+    await now.client.catchUp();
+    await vi.waitFor(() => expect(yours()).toEqual([1, 2]));
+    server.move(3, ROOT);
+    await now.client.catchUp();
+    await vi.waitFor(() => expect(yours()).toEqual([1, 2, 3]));
 });
 
 describe('what is read again', () => {

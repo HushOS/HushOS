@@ -4,11 +4,12 @@ import {
     photoIdAt,
     photoPairings,
     PHOTO_ENTRY_BYTES,
-    PHOTO_OWN,
     PHOTO_SHOWN,
+    PHOTO_YOURS,
     timelineOf,
     type PhotoHalf,
     type PhotoPairing,
+    type Timeline,
 } from '@hushos/crypto/photo-index';
 import type { DriveClient, DriveNode } from '@hushos/drive/client';
 import type { PhotoIndex } from '@hushos/drive/photos';
@@ -17,8 +18,8 @@ import { splitName } from '@/lib/drive/free-name';
 /*
  * What Photos draws (docs/photos-design.md 4): the photo index of the person's own drive and of each family
  * folder on this device, each kept in step by its own client (@hushos/drive/photos), and their photos in one
- * order. Yours is the own drive, and what this person's own phones put in the family's folder; a family's is
- * everything in its folders. Indexes run only while the page is open. Kept free of the app's clients
+ * order. Yours is the own drive, and what this person put in the family's folder, but for albums, whose photos
+ * it has already; a family's is everything in its folders. Indexes run only while the page is open. Kept free of the app's clients
  * (photos.ts binds them), so it is tested on its own.
  */
 
@@ -160,14 +161,26 @@ export function createPhotoSpaces({
 }
 export type PhotoSpaces = ReturnType<typeof createPhotoSpaces>;
 
-/* The photos of a page, newest first. `groupId`: a family's; null for this person's own. */
-export function photosOf(spaces: readonly Space[], groupId: string | null) {
-    const those = groupId === null ? spaces : spaces.filter((space) => space.groupId === groupId);
+/*
+ * The photos of a page, newest first. `groupId`: a family's; null for this person's own. `album`: only what
+ * is directly in that folder, all under one heading.
+ */
+export function photosOf(spaces: readonly Space[], groupId: string | null, album?: string) {
+    const all = groupId === null ? spaces : spaces.filter((space) => space.groupId === groupId);
+    const those =
+        album === undefined ? all : all.filter(({ client }) => client.catalogued(album) !== null);
     const tables = those.map(({ index, groupId: family }) => ({
         table: index.table,
-        wanted: groupId === null && family !== null ? PHOTO_SHOWN | PHOTO_OWN : PHOTO_SHOWN,
+        wanted: groupId === null && family !== null ? PHOTO_SHOWN | PHOTO_YOURS : PHOTO_SHOWN,
     }));
-    const { source, slot, months } = timelineOf(tables);
+    /* The folder a photo is in, by its place in a table. */
+    const folderAt = (table: number, slot: number) => {
+        const { client, index } = those[table]!;
+        const id = photoIdAt(tables[table]!.table, slot);
+        return (client.catalogued(id) ?? index.early(id))?.parentId ?? null;
+    };
+    const order = timelineOf(tables);
+    const { source, slot, months } = album === undefined ? order : onlyIn(order, album, folderAt);
     /* A photo as the index has it, for drawing it: nothing more is known of it until its row is open. */
     const at = (photo: number) => {
         const space = those[source[photo]!]!;
@@ -192,6 +205,7 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
         /* Its id alone: spelled out once, as a selection reads thousands of them. */
         idAt: (photo: number) =>
             (ids[photo] ??= photoIdAt(tables[source[photo]!]!.table, slot[photo]!)),
+        folderOf: (photo: number) => folderAt(source[photo]!, slot[photo]!),
         /* Where a photo stands in the order, or -1. */
         indexOf(id: string) {
             // By its first bytes: spelling out 50,000 ids to compare them would hold the page.
@@ -249,6 +263,20 @@ export function photosOf(spaces: readonly Space[], groupId: string | null) {
         read: spaces.length
             ? those.map(({ groupId: family, read }) => ({ family: family !== null, read }))
             : null,
+    };
+}
+function onlyIn(
+    { source, slot }: Timeline,
+    album: string,
+    folderAt: (table: number, slot: number) => string | null,
+): Timeline {
+    const here = [...slot.keys()].filter((at) => folderAt(source[at]!, slot[at]!) === album);
+    const { length: count } = here;
+    return {
+        source: Uint8Array.from(here, (at) => source[at]!),
+        slot: Uint32Array.from(here, (at) => slot[at]!),
+        // One heading for them all, whatever month each is of.
+        months: count ? [{ year: 0, month: 1, first: 0, count }] : [],
     };
 }
 export type Photos = ReturnType<typeof photosOf>;

@@ -468,7 +468,7 @@ The 17 seconds are the whole list, before anything else can be done with it: 5 s
 - The timeline shows such a photo once. Info names the albums it is in.
 - **Remove from album** removes that entry only. **Delete** in the timeline says "Also in Lisbon 2024 and Family. Delete everywhere?" and offers both.
 - **Sharing an album is sharing the folder.** Someone who can edit it can remove photos from the album; the originals in the library are separate entries they can't reach. That is why adding copies and doesn't move.
-- **Adding to an album that is already shared** encrypts the photo again as a new stored file, as `docs/drive-design.md` requires, and that one does count.
+- **Adding to an album that is already shared** is the same copy: within one space no photo is encrypted again, whoever can open the album (`docs/drive-design.md`, Copy within a workspace). It carries the photo's details, time and place included, as sharing the photo itself does. A copy without them is section 7.3's own path.
 - Order inside an album is by date taken. An order by hand is left out.
 - **The cover** is the newest photo until someone picks one: **Set as cover** on a photo in the album, or **Change cover** in the album's menu.
     - It is the photo's id in the album folder's own sealed details, beside its colour. So everyone who can open the album sees the same cover, and the server can't tell which photo it is, only that the folder's details changed. It is the quiet kind of write (section 5.3), so the album doesn't jump to the top of Recent.
@@ -477,6 +477,23 @@ The 17 seconds are the whole list, before anything else can be done with it: 5 s
     - Only a photo that is in the album counts. An id that points anywhere else is ignored.
     - Copying the album, or moving it to a family, gives every photo a new id. Our apps rewrite the cover with them; an older app doesn't, and the newest photo stands in.
     - **Older apps** keep the value through a rename, a move or a new colour, since every client carries details it doesn't know, and show the plain folder as today.
+
+_As built on the web, 2026-12-28 (`packages/drive/src/album.ts`, its twin `crates/hushos-core/src/drive/album.rs`, and `fixtures/album-cases.json`):_
+
+- The mark is `album` = "1" and the cover `cover` = the photo's id, two of the folder's sealed attributes.
+- Only a family's albums, from Photos of that family. Albums of one's own wait until a stored file counts once: until then each would cost its photos a second time.
+- A photo goes in as a copy, with its details: the choice of section 7.3 comes with PR 5c. Before anything goes, the last step says who can see the album and how much of the family's space it uses, for files from the device too ("About": their previews are made as they go up, and the largest there can be is counted). When the button is pressed, both are looked at again, and what changed is said first: who can see it, a photo somebody else has added meanwhile, or one that was saved again. A photo replaced between being picked and the first time this is said is told as such too. What goes in is the version that was said; one saved again while the others go in isn't added, and the dialog asks again.
+- Photos encrypted again wait for each other, for minutes at times. So who can see the album is asked again before each one, a server copy too, but not twice within two seconds: hundreds copied in a row cost one question every two seconds. If somebody is new it stops there, says so, and goes on at the next press. What went in stays in. A photo that has to be read whole first is asked about once more when it is read, right before it is queued, and so are files from the device: from there on it goes up by itself, whoever is let in meanwhile.
+- A photo counts as there only while nothing above it is in the Trash, for every copy and move between spaces. Its own row doesn't say so, and its bytes could still be read.
+- The same photo picked twice (an original and its copy in another album) goes in once, by the same rule that tells what the album already has: the stored bytes, or a fingerprint this account sealed. After a try that failed, what went in counts by the version that went. The last step says how many were picked twice.
+- What is said when it is done, or went wrong, belongs to the session it began in: after a lock or a sign-out nothing is said, and Open in the message leads nowhere.
+- An album is a folder, and anything may be put in it from Files. Delete album asks first where it holds something Photos doesn't show, and names it: "“Tickets.pdf” and 2 other items in it go to the Trash too." Where that can't be read, or something in it doesn't open, it asks too. A photo's own video or RAW is nothing else, and each counts as shown only in the version Photos shows: one replaced since, or one that doesn't open, is asked about.
+- From another space each photo is read whole, encrypted again and uploaded. At most 256 MB of such files are held in the tab at once, for every copy and move between spaces; the next is read when an upload is through. Copies that go on after a reload, or that a tab takes over from one that closed, aren't counted yet: until they are, those and new ones together can hold more than that. One that turns out larger once its turn comes waits again for that much, and one whose size isn't known goes alone.
+- Only the covers in sight are fetched, with half a screen around them, and none once the list is left.
+- The cover an album's copy starts with never replaces one somebody has chosen for the copy meanwhile.
+- Nothing added to an album replaces a file in it, from Photos or from Files: it goes beside it under a free name, and nothing is asked. The file that is there may be shared by itself with others.
+- One's own photo in an album isn't in Yours a second time (mark 16 of the photo index, `photo-index-cases.md`, rule 8). So one uploaded straight into an album is only among the family's.
+- Two people choosing a cover at once: the last one has it, and whatever else was changed about the album meanwhile stays.
 
 ### 4.4 Selecting
 

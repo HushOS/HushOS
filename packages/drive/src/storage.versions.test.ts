@@ -73,11 +73,17 @@ test('once the credentials may list versions, what was only hidden goes, without
     to.rules.lists = 'yes';
     await to.store.delete(KEY);
     expect(to.kept.size).toBe(0);
-    // Nor is it taken for hiding from then on, should it keep no versions any more.
-    Object.assign(to.rules, { keeps: false, lists: 'refused' });
+});
+
+test('a listing answered elsewhere puts no further marker over what may not be listed', async () => {
+    to.rules.refuses = (prefix) => prefix === KEY;
     await put(KEY);
-    await to.store.delete(KEY);
-    expect(to.kept.size).toBe(0);
+    for (let nights = 0; nights < 3; nights++) {
+        await expect(to.store.delete(KEY)).rejects.toThrow(NotDeleted);
+        // The nightly sweep of what is hidden, which may list it from further up.
+        expect(await to.store.listHidden('ws/', null)).toMatchObject({ hidden: [{ key: KEY }] });
+    }
+    expect(to.kept.get(KEY)).toHaveLength(2);
 });
 
 test('a version that may not be deleted is said, with the store’s answer', async () => {

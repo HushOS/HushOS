@@ -33,7 +33,12 @@ describe('an error escaping a server route', () => {
         expect((thrown as Error).message).toBe('Request failed.');
         expect((thrown as { status: number }).status).toBe(500);
         expect((thrown as Error).cause).toBeUndefined();
-        expect(lines).toContainEqual({ failure: { kind: 'TypeError' } });
+        expect(lines).toContainEqual({
+            failure: {
+                kind: 'TypeError',
+                at: expect.arrayContaining([expect.stringMatching(/nitro\.test\.ts:\d+/)]),
+            },
+        });
         // Logged as an error, so the event carries the failure at error level.
         expect(
             lines.some((line) => line instanceof Error && line.message === 'Request failed.'),
@@ -144,7 +149,9 @@ describe('a server function failing inside a server route', () => {
         const outer = await withoutDetail(inner, () => log);
         expect(outer).toBe(inner);
         expect(lines.filter((line) => line instanceof Error)).toHaveLength(1);
-        expect(lines).toContainEqual({ failure: { kind: 'RangeError' } });
-        expect(lines).not.toContainEqual({ failure: { kind: 'Error' } });
+        expect(lines).toContainEqual({ failure: expect.objectContaining({ kind: 'RangeError' }) });
+        expect(lines).not.toContainEqual({
+            failure: expect.objectContaining({ kind: 'Error' }),
+        });
     });
 });

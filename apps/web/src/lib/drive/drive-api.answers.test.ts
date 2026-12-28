@@ -34,6 +34,38 @@ const ASKED: [string, () => Promise<unknown>][] = [
 describe.each([
     ['a page', PAGE],
     ['nothing', () => new Response(null)],
+    [
+        'a page in pieces',
+        () =>
+            new Response(
+                new ReadableStream({
+                    start(pieces) {
+                        pieces.enqueue(new TextEncoder().encode('<!doctype html>'));
+                        pieces.enqueue(new TextEncoder().encode('<title>Sign in</title>'));
+                        pieces.close();
+                    },
+                }),
+                {
+                    headers: {
+                        'content-type': 'text/html; charset=utf-8',
+                        'transfer-encoding': 'chunked',
+                    },
+                },
+            ),
+    ],
+    [
+        'the beginning of an answer',
+        () =>
+            new Response(
+                new ReadableStream({
+                    start(pieces) {
+                        pieces.enqueue(new TextEncoder().encode('{"status":'));
+                        pieces.error(new TypeError('terminated'));
+                    },
+                }),
+                { headers: { 'content-type': 'application/json' } },
+            ),
+    ],
 ] as const)('%s in the place of the server’s answer', (_kind, answer) => {
     test.each(ASKED)('leaves %s to be asked for again', async (_name, ask) => {
         network = async () => answer();
@@ -44,44 +76,59 @@ describe.each([
             message: OFFLINE_WORDS,
             code: 'unavailable',
             status: 502,
+            line: { unanswered: true },
         });
     });
 });
 
-/* The upload engine, its last request sent by the app's client. `reaches` is whether the server saw it. */
+test('a network that says it wants signing in to (511) is no answer either', async () => {
+    network = async () => new Response('<title>Sign in</title>', { status: 511 });
+    for (const [, ask] of ASKED)
+        expect(await ask().catch((error: unknown) => error)).toMatchObject({
+            line: { unanswered: true },
+        });
+});
+
+/*
+ * The upload engine on a Wi-Fi that wants signing in to, its last request sent by the app's client.
+ * `reaches` is whether the server saw it.
+ */
 function uploading(reaches: boolean) {
-    const h = harness();
+    const wifi = { signedIn: false, pages: 0 };
+    const h = harness({ answers: () => wifi.signedIn });
     const finish = h.api.completeUpload;
-    let pages = 1;
     h.api.completeUpload = (async (...args: Parameters<DriveApi['completeUpload']>) => {
         network = async () => {
-            if (!pages) return Response.json(await finish(...args));
-            pages -= 1;
+            if (wifi.signedIn) return Response.json(await finish(...args));
+            wifi.pages += 1;
             if (reaches) await finish(...args);
             return PAGE();
         };
         return driveApi.completeUpload(...args);
     }) as DriveApi['completeUpload'];
-    return h;
+    return { h, wifi };
 }
 test.each([
     ['the server never saw', false],
     ['the server had taken', true],
 ])(
-    'an upload’s end %s isn’t done on a page, and Retry finishes it once',
+    'an upload’s end %s isn’t done on a page, and is finished once behind it',
     async (_name, reaches) => {
         vi.useFakeTimers();
-        const h = uploading(reaches);
+        const { h, wifi } = uploading(reaches);
         const [id] = h.manager.enqueue([{ file: fakeFile(2 * CHUNK), parent: node('root', null) }]);
-        await settle(2_000);
-        expect(h.item(id!)).toMatchObject({ status: 'failed', error: OFFLINE_WORDS });
+        await settle(30 * 60_000);
+        expect(wifi.pages).toBeGreaterThan(0);
+        expect(['done', 'failed']).not.toContain(h.item(id!).status);
         expect(h.published).toEqual([]);
         expect(h.journal.entries.size).toBe(1);
 
-        await h.manager.retry(id!);
-        await settle(2_000);
+        wifi.signedIn = true;
+        await settle(2 * 60_000);
         expect(h.item(id!).status).toBe('done');
-        expect(h.server.completed).toEqual([{ id: 'up-1', parts: [1, 2] }]);
+        // Asked again it is the same upload's end, and one file.
+        expect(h.server.uploads.size).toBe(1);
+        expect(h.published).toEqual(['n']);
         expect(h.journal.entries.size).toBe(0);
     },
 );

@@ -54,6 +54,7 @@ import {
 } from '@/lib/drive/add-page/sender';
 import { headline } from '@/lib/drive/add-page/words';
 import { addPageApi, driveApi } from '@/lib/drive/drive-api';
+import { reach } from '@/lib/platform/reach';
 import { useOffline } from '@/lib/platform/use-offline';
 import { holdPageWhile } from '@/lib/platform/leave-guard';
 
@@ -151,6 +152,7 @@ function startSending(page: AddPage, opener: LinkOpener): Opened {
         ready: (file, how) => loadReadyFile().then(({ readyFile }) => readyFile(file, how)),
         reopen: () => opener.again(),
         from: choices.from,
+        reach,
     });
     return { sender, choices, opener };
 }

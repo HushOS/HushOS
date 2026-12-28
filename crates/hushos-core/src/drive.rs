@@ -1,8 +1,9 @@
-//! Drive: grants, nodes, metadata and version envelopes, content chunks, shares, links and their notes, links that take files, links that edit, reports, folder colours, what a record says of its file, the files a phone keeps sealed, who may see what a phone backs up, what a clean-up made, kept keys and a file's past keys.
+//! Drive: grants, nodes, metadata and version envelopes, content chunks, shares, links and their notes, links that take files, links that edit, reports, folder colours, photo albums, what a record says of its file, the files a phone keeps sealed, who may see what a phone backs up, what a clean-up made, kept keys and a file's past keys.
 
 pub(crate) mod add_files;
 pub(crate) mod add_links;
 pub(crate) mod add_links_document;
+pub(crate) mod album;
 pub(crate) mod backup_large;
 pub(crate) mod backup_photo;
 pub(crate) mod backup_record;

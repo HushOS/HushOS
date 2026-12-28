@@ -26,12 +26,15 @@ export function UploadInputs({
     known,
     handle,
     onQueued,
+    onPicked,
 }: {
     folder: DriveNode;
     known: DriveNode[];
     handle?: Ref<UploadPicker>;
     /* The files of one choice that are on their way, once each name that was taken is settled. */
     onQueued?: (files: QueuedFile[]) => void;
+    /* Has them instead: nothing goes up until it says so. */
+    onPicked?: (files: File[]) => void;
 }) {
     const queryClient = useQueryClient();
     const files = useRef<HTMLInputElement>(null);
@@ -44,6 +47,7 @@ export function UploadInputs({
         const list = Array.from(input.files ?? []);
         input.value = '';
         if (!list.length) return;
+        if (onPicked) return onPicked(list);
         try {
             const queued = await enqueueDropped(queryClient, folder, filesFromInput(list), known);
             onQueued?.(queued);

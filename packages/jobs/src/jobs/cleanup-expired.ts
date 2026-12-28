@@ -1,7 +1,8 @@
 import { authRepository, groupsRepository, notificationsRepository } from '@hushos/db';
-import { createLogger, sanitizeFailure } from '@hushos/logging';
+import { createLogger } from '@hushos/logging';
 import type { Job } from 'pg-boss';
 import type { JobPayloads, queues } from '../client';
+import { failed } from './failed';
 
 /*
  * Deletes expired auth rows (enrollments, login and recovery attempts, sessions,
@@ -28,9 +29,7 @@ export async function cleanupExpired(job: Job<JobPayloads[typeof queues.cleanupE
         event.set({ removed: counts, durationMs: Math.round(performance.now() - started) });
         return counts;
     } catch (error) {
-        if (error instanceof Error) event.error(error);
-        event.set({ failure: sanitizeFailure(error) });
-        throw error;
+        throw failed(event, error);
     } finally {
         event.emit();
     }

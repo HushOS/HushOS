@@ -23,6 +23,14 @@ const world = vi.hoisted(() => ({
     reachedSeal: false,
     /* What a source checks as now, or null while that can't be told. */
     checks: { metadata: 'verified', version: 'verified' } as Record<string, string> | null,
+    /* How many files were read, each this large; and what is in the queue. */
+    reads: 0,
+    size: null as number | null,
+    /* The file as it is once its turn comes. */
+    now: null as unknown,
+    trashed: null as string | null,
+    uploads: [] as { id: string; status: string; needsFile: boolean }[],
+    hear: () => {},
 }));
 type Store = StoreApi<{ unlockedUserId: string | null }>;
 const auth = vi.hoisted(() => ({ store: undefined as unknown as Store }));
@@ -45,24 +53,38 @@ vi.mock('@/lib/auth/auth-client', async () => {
 const enqueue = vi.hoisted(() =>
     vi.fn((_inputs: { stash?: string }[], _from?: unknown) => ['upload-1']),
 );
-vi.mock('@/lib/drive/transfers/transfers', () => ({ transfers: { enqueue } }));
+vi.mock('@/lib/drive/transfers/transfers', () => ({
+    transfers: {
+        enqueue,
+        getState: () => ({ uploads: world.uploads }),
+        subscribe: (listener: () => void) => void (world.hear = listener),
+    },
+}));
 vi.mock('@/lib/drive/drive', () => ({
     // What the source's own value says of the file: its id, to tell whose was asked for.
-    driveClient: { photoOf: async ({ id }: DriveNode) => ({ of: id }) },
+    driveClient: {},
     clientFor: () => ({
+        photoOf: async ({ id }: DriveNode) => ({ of: id }),
         checkToSign: async () => {
             if (!world.checks) throw new Error(RECORD_UNSURE);
             return world.checks;
         },
     }),
-    fileNow: async (node: DriveNode) => node,
+    fileNow: async (node: DriveNode) => world.now ?? node,
     folderQueryOptions: () => ({}),
     invalidateFolders: async () => {},
+    trashedNow: ({ id }: DriveNode) => id === world.trashed,
     nextName: (name: string) => name,
 }));
 vi.mock('@/lib/viewers/previews', () => ({
     openReader: () => ({ close: async () => {} }),
-    readAll: async () => ({ bytes: new TextEncoder().encode('MAYA-PAYROLL'), truncated: false }),
+    readAll: async () => {
+        world.reads++;
+        const bytes = world.size
+            ? new Uint8Array(world.size)
+            : new TextEncoder().encode('MAYA-PAYROLL');
+        return { bytes, truncated: false };
+    },
 }));
 vi.mock('@/lib/viewers/thumbnails', () => ({
     thumbnailBytes: async () => {
@@ -155,7 +177,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const { saveCopy } = await import('./save-copy');
+const { copyStart, queueFileCopy, saveCopy } = await import('./save-copy');
 const { deviceSession } = await import('@/lib/account/device-session');
 
 const queryClient = { fetchQuery: async () => ({ children: [] }) } as unknown as QueryClient;
@@ -228,6 +250,77 @@ describe('saving a copy across a sign-out', () => {
         expect(stash).toBeTruthy();
         expect(enqueue.mock.calls[0]![0][0]!.stash).toBe(stash);
     });
+});
+
+/* Every copy and move out of a space reads its files here: a selection of videos would fill the tab. */
+test('a file is read only once the ones before it have made room', async () => {
+    const size = 200 * 1024 * 1024;
+    Object.assign(world, { reads: 0, size, uploads: [] });
+    enqueue.mockImplementation(() => {
+        const id = `large-${world.uploads.length}`;
+        world.uploads = [...world.uploads, { id, status: 'queued', needsFile: false }];
+        return [id];
+    });
+    const large = { ...file, currentVersion: { plaintextSize: size } } as unknown as DriveNode;
+    const saving = saveCopy(queryClient, [large, { ...large, id: 'g' }], destination, 'drive');
+    await vi.waitFor(() => expect(world.uploads).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(world.reads).toBe(1);
+    world.uploads = [{ ...world.uploads[0]!, status: 'done' }];
+    world.hear();
+    await saving;
+    expect(world.reads).toBe(2);
+    Object.assign(world, { size: null, uploads: [] });
+});
+
+/* Its bytes can be read from the Trash too: a copy of it would be there after all. */
+test('one that went to the Trash with its folder is not copied', async () => {
+    world.reads = 0;
+    world.trashed = file.id;
+    const saving = saveCopy(queryClient, [file], destination, 'drive');
+    await expect(saving).rejects.toThrow('“payroll.xlsx” is no longer there.');
+    expect(world.reads).toBe(0);
+    world.trashed = null;
+});
+
+test('what is refused once it is read is neither queued nor left on disk', async () => {
+    const still = async () => {
+        // Kept by now: this is the last thing asked.
+        expect(disk.stashes()).toHaveLength(1);
+        throw new Error('Somebody new.');
+    };
+    const copy = { node: file, parent: destination, name: 'payroll.xlsx', still };
+    const copying = queueFileCopy(copyStart(), file, async () => copy);
+    await expect(copying).rejects.toThrow('Somebody new.');
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(disk.stashes()).toEqual([]);
+});
+
+/* A photo saved again while it waited, or one whose size isn't known: listed small, it would go beside others. */
+test.each([
+    ['larger by then', 200 * 1024 * 1024],
+    ['of a size nobody knows', undefined],
+])('one that is %s is read only once that much fits', async (_, plaintextSize) => {
+    const waits = { id: 'first', status: 'queued', needsFile: false };
+    Object.assign(world, { reads: 0, size: 100 * 1024 * 1024, uploads: [] });
+    enqueue.mockImplementation(() => {
+        world.uploads = [waits];
+        return ['first'];
+    });
+    const first = { ...file, currentVersion: { plaintextSize: world.size } };
+    await saveCopy(queryClient, [first as unknown as DriveNode], destination, 'drive');
+    expect(world.reads).toBe(1);
+    world.now = { ...file, currentVersion: { plaintextSize } };
+    world.size = plaintextSize ?? 12;
+    const saving = saveCopy(queryClient, [file], destination, 'drive');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(world.reads).toBe(1);
+    world.uploads = [{ ...waits, status: 'done' }];
+    world.hear();
+    await saving;
+    expect(world.reads).toBe(2);
+    Object.assign(world, { size: null, uploads: [], now: null });
+    world.hear();
 });
 
 describe('what a copy keeps of its source', () => {

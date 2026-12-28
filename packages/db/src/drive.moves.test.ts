@@ -140,6 +140,45 @@ async function family(quota: bigint | null) {
 }
 
 /* An upload begin of `bytes` into `into`'s top folder, a move of `moveOf` when given. */
+async function beginInput(
+    userId: string,
+    into: Place,
+    bytes: bigint,
+    moveOf?: MoveOf,
+    parent = into.root,
+) {
+    const epoch = (await drive.allocateKeyEpochs(into.workspaceId, 1))!.from;
+    const objectId = randomUUID();
+    return {
+        workspaceId: into.workspaceId,
+        userId,
+        node: {
+            existing: false as const,
+            id: randomUUID(),
+            parentId: parent.id,
+            envelopes: {
+                keyEpoch: epoch,
+                parentKeyEpoch: parent.epoch,
+                keyEnvelope: randomBytes(72),
+                metadataEnvelope: randomBytes(100),
+            },
+        },
+        version: { id: randomUUID(), contentKeyEnvelope: randomBytes(72) },
+        object: {
+            id: objectId,
+            objectKey: `ws/${into.workspaceId}/${objectId}`,
+            contentSuite: 2,
+            chunkSize: 8 * 1024 * 1024,
+            chunkCount: 1,
+            contentNonce: randomBytes(16),
+            ciphertextSize: bytes,
+        },
+        multipartId: `mp-${objectId}`,
+        expiresAt: new Date(Date.now() + DAY),
+        ...(moveOf && { moveOf }),
+    };
+}
+
 async function begin(
     userId: string,
     into: Place,
@@ -148,42 +187,14 @@ async function begin(
     parent = into.root,
     forms?: Forms,
 ) {
-    const epoch = (await drive.allocateKeyEpochs(into.workspaceId, 1))!.from;
-    const objectId = randomUUID();
-    const nodeId = randomUUID();
-    const versionId = randomUUID();
-    const result = await signed.beginUpload(
-        {
-            workspaceId: into.workspaceId,
-            userId,
-            node: {
-                existing: false,
-                id: nodeId,
-                parentId: parent.id,
-                envelopes: {
-                    keyEpoch: epoch,
-                    parentKeyEpoch: parent.epoch,
-                    keyEnvelope: randomBytes(72),
-                    metadataEnvelope: randomBytes(100),
-                },
-            },
-            version: { id: versionId, contentKeyEnvelope: randomBytes(72) },
-            object: {
-                id: objectId,
-                objectKey: `ws/${into.workspaceId}/${objectId}`,
-                contentSuite: 2,
-                chunkSize: 8 * 1024 * 1024,
-                chunkCount: 1,
-                contentNonce: randomBytes(16),
-                ciphertextSize: bytes,
-            },
-            multipartId: `mp-${objectId}`,
-            expiresAt: new Date(Date.now() + DAY),
-            ...(moveOf && { moveOf }),
-        },
-        forms,
-    );
-    return { result, nodeId, versionId, objectId };
+    const input = await beginInput(userId, into, bytes, moveOf, parent);
+    const result = await signed.beginUpload(input, forms);
+    return {
+        result,
+        nodeId: input.node.id,
+        versionId: input.version.id,
+        objectId: input.object.id,
+    };
 }
 
 async function complete(workspaceId: string, uploadId: string, bytes: bigint) {
@@ -277,6 +288,14 @@ async function node(nodeId: string) {
         .from(driveNodes)
         .where(eq(driveNodes.id, nodeId));
     return row ?? null;
+}
+
+async function changeSeqOf(nodeId: string) {
+    const [row] = await db
+        .select({ changeSeq: driveNodes.changeSeq })
+        .from(driveNodes)
+        .where(eq(driveNodes.id, nodeId));
+    return row!.changeSeq!;
 }
 
 async function uploadRow(uploadId: string) {
@@ -426,6 +445,68 @@ describe('moves within one pool', () => {
         expect(second.result.status).toBe('moving');
         expect(await node(second.nodeId)).toBeNull();
         expect(await own(area.workspaceId)).toEqual({ used: 0n, reserved: 0n });
+    });
+
+    test('begun again, its answer lost: the same move, and only the same one', async () => {
+        const { ana, area } = await family(4n * GIB);
+        const file = await stored(ana.userId, ana, 300n * MIB);
+        const listed = await changeSeqOf(file.nodeId);
+        const input = await beginInput(ana.userId, area, 400n * MIB, {
+            ...moveOf(file),
+            changeSeq: listed,
+        });
+        const first = await signed.beginUpload(input);
+        expect(first).toMatchObject({ status: 'ok', again: false });
+        expect(await signed.beginUpload(input)).toEqual({ ...first, again: true });
+        // What the copy takes beyond its source, once.
+        expect(await own(area.workspaceId)).toEqual({ used: 0n, reserved: 100n * MIB });
+        const another = await stored(ana.userId, ana, 300n * MIB);
+        for (const otherwise of [
+            undefined,
+            { ...input.moveOf!, changeSeq: listed + 1 },
+            moveOf(another),
+            { ...moveOf(file), versionId: another.versionId },
+        ])
+            expect((await signed.beginUpload({ ...input, moveOf: otherwise })).status).not.toBe(
+                'ok',
+            );
+        expect(await own(area.workspaceId)).toEqual({ used: 0n, reserved: 100n * MIB });
+    });
+
+    test('completed twice, one after the other and at once: one copy, one source gone, counted once', async () => {
+        const { ana, groupId, area } = await family(4n * GIB);
+        for (const together of [false, true]) {
+            const file = await stored(ana.userId, ana, 300n * MIB);
+            const before = await exactUsage(groupId);
+            const landed = await own(area.workspaceId);
+            const moved = await begin(ana.userId, area, 300n * MIB, moveOf(file));
+            if (moved.result.status !== 'ok') throw new Error(moved.result.status);
+            const { uploadId } = moved.result;
+            const once = async () => {
+                const started = await drive.startCompleting(area.workspaceId, uploadId);
+                if (started.status !== 'ok') return started.status;
+                return (await drive.finishCompleting(area.workspaceId, uploadId, 300n * MIB))
+                    .status;
+            };
+            const answers = together
+                ? await Promise.all([once(), once()])
+                : [await once(), await once()];
+            expect([...answers].sort()).toEqual(['completed', 'published']);
+            expect(await exactUsage(groupId)).toEqual(before);
+            expect(await own(ana.workspaceId)).toEqual({ used: 0n, reserved: 0n });
+            expect(await own(area.workspaceId)).toEqual({
+                used: landed.used + 300n * MIB,
+                reserved: 0n,
+            });
+            expect((await node(moved.nodeId))?.currentVersionId).toBe(moved.versionId);
+            // Its bytes go to the deletion outbox once.
+            const [gone] = await db
+                .select({ objectId: fileVersions.objectId, status: fileVersions.status })
+                .from(fileVersions)
+                .where(eq(fileVersions.id, file.versionId));
+            expect(gone!.status).toBe('purged');
+        }
+        expect(await db.select().from(driveObjectDeletions)).toHaveLength(2);
     });
 
     test('moves in opposite directions at once all finish (no deadlock)', async () => {

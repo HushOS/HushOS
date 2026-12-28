@@ -757,10 +757,32 @@ export class DriveApiError extends Error {
         readonly code: DriveErrorCode | 'unavailable',
         readonly status: number,
         readonly data?: unknown,
+        /* No answer of HushOS's came at all, whatever `status` stands for that; or how long it said to wait. */
+        readonly line: { unanswered?: boolean; retryAfterMs?: number } = {},
     ) {
         super(message);
         this.name = 'DriveApiError';
     }
+}
+
+/* Longer than this, what a server asks to be left alone for is a refusal. */
+const MOST_WAIT_MS = 15 * 60_000;
+/*
+ * A request that may go through unchanged when it is sent again: one that had no answer (`unanswered`),
+ * or a server in trouble, or asking for a rest (`waitMs`, where it said how long). Null for a refusal,
+ * and for whatever isn't about the line.
+ */
+export function passing(error: unknown): { unanswered: boolean; waitMs: number } | null {
+    // The other clients' errors (groups, accounts) say it by a mark or by a status of 0.
+    const { unanswered, status } = (error ?? {}) as { unanswered?: unknown; status?: unknown };
+    if (!(error instanceof DriveApiError))
+        return unanswered === true || status === 0 ? { unanswered: true, waitMs: 0 } : null;
+    if (error.line.unanswered) return { unanswered: true, waitMs: 0 };
+    const trouble = error.status >= 500 && error.status !== 501;
+    if (!trouble && error.status !== 408 && error.status !== 429) return null;
+    const seconds = (error.data as { retryInSeconds?: unknown } | undefined)?.retryInSeconds;
+    const waitMs = error.line.retryAfterMs ?? (typeof seconds === 'number' ? seconds * 1000 : 0);
+    return waitMs > MOST_WAIT_MS ? null : { unanswered: false, waitMs };
 }
 
 /*
@@ -1287,8 +1309,14 @@ export interface LinkApi {
 export type StorageBreakdown = {
     trashBytes: string;
     trashItems: number;
+    /* Earlier versions, but for those of files in the Trash: `trashBytes` has them. */
     supersededBytes: string;
     supersededVersions: number;
+    /*
+     * What discarding every earlier version frees, those of files in the Trash too. Left out by a server
+     * from before it.
+     */
+    removableBytes?: string;
 };
 
 /*
@@ -1496,7 +1524,13 @@ export interface DriveApi {
     purge(workspaceId: string, nodeId: string): Promise<{ purged: boolean }>;
     emptyTrash(workspaceId: string): Promise<{ purged: number; remaining: number }>;
     storageBreakdown(workspaceId: string): Promise<StorageBreakdown>;
-    discardSupersededVersions(workspaceId: string): Promise<{ purged: number; remaining: number }>;
+    /*
+     * `remaining` leaves out those of files in the Trash: the released phone apps stop at 0, and show a size
+     * without them. `removable` is all that are left; a server from before it leaves it out.
+     */
+    discardSupersededVersions(
+        workspaceId: string,
+    ): Promise<{ purged: number; remaining: number; removable?: number }>;
     copy(workspaceId: string, sourceNodeId: string, input: CopyInput): Promise<{ node: NodeView }>;
     versions(workspaceId: string, nodeId: string): Promise<{ versions: VersionListView[] }>;
     restoreVersion(workspaceId: string, versionId: string): Promise<{ node: NodeView }>;
