@@ -553,8 +553,12 @@ type Internal = {
     wakes: Set<() => void>;
     /* It waited out an outage: what the server let go of meanwhile starts over by itself, once. */
     outlasted: boolean;
-    /* The server asked for a rest before it hands out more addresses: until then nobody asks it for one. */
-    addressesHeld: { until: number; error: DriveApiError } | null;
+    /*
+     * Until when the server asked for a rest before it hands out more addresses: nobody asks it for one
+     * before, nor is that a try, however often it is paused and goes on meanwhile.
+     */
+    addressesHeldUntil: number;
+    addressesRest: ReturnType<typeof setTimeout> | null;
     /* Being asked what became of it after one (`endedMeanwhile`). */
     settling: Promise<boolean> | null;
     /* A begin of these ids had no answer, so the server may hold them already. */
@@ -1046,6 +1050,8 @@ export function createTransferManager(options: TransferManagerOptions) {
     function clearBackoff(u: Internal) {
         for (const timer of u.backoff) clearTimeout(timer);
         u.backoff.clear();
+        if (u.addressesRest) clearTimeout(u.addressesRest);
+        u.addressesRest = null;
         u.unanswered.clear();
         wake(u);
     }
@@ -1178,6 +1184,12 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.generation === generation &&
         uploads.get(u.item.id) === u &&
         u.item.status !== 'cancelled';
+    /*
+     * Its parts are being sent: it isn't paused, over or taken off the list. A pause and a failure leave
+     * the generation as it is, so whatever a part waited for, this is asked before it goes on.
+     */
+    const sending = (u: Internal, generation: number) =>
+        stands(u, generation) && u.item.status === 'uploading';
     /* `work`, or null as soon as something became of the upload. */
     async function unlessWoken<T>(u: Internal, work: Promise<T>): Promise<T | null> {
         let woken!: () => void;
@@ -1308,14 +1320,12 @@ export function createTransferManager(options: TransferManagerOptions) {
             return true;
         };
         if (over()) return;
-        // It failed, was paused or taken off the list while this part was on its way.
-        const sending = () => stands(u, generation) && u.item.status === 'uploading';
-        if (!sending()) return void schedule();
         // An editor's save has its tries and no more: it is told, and has its own ways on.
         if (passes.unanswered && !failsAtOnce(u)) {
             const waiting = {};
             u.unanswered.set(part, waiting);
-            const still = () => u.unanswered.get(part) === waiting && sending() && lock === locks;
+            const still = () =>
+                u.unanswered.get(part) === waiting && sending(u, generation) && lock === locks;
             const how = await reach.wait(still);
             if (over()) return;
             if (!still()) return;
@@ -1371,13 +1381,6 @@ export function createTransferManager(options: TransferManagerOptions) {
 
     async function ensureUrls(u: Internal, from: number) {
         if (u.fetchingUrls) return u.fetchingUrls;
-        const held = u.addressesHeld;
-        if (held && held.until > now()) {
-            const { message, code, status } = held.error;
-            const line = { retryAfterMs: held.until - now() };
-            throw new DriveApiError(message, code, status, undefined, line);
-        }
-        u.addressesHeld = null;
         u.fetchingUrls = (async () => {
             if (!u.uploadId) return;
             const id = u.uploadId;
@@ -1398,8 +1401,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         })()
             .catch((error: unknown) => {
                 const waitMs = passing(error)?.waitMs;
-                if (waitMs && error instanceof DriveApiError)
-                    u.addressesHeld = { until: now() + waitMs, error };
+                if (waitMs) u.addressesHeldUntil = now() + waitMs;
                 throw error;
             })
             .finally(() => {
@@ -1414,7 +1416,7 @@ export function createTransferManager(options: TransferManagerOptions) {
     async function newUrl(u: Internal, generation: number, part: number) {
         const old = u.urls.get(part);
         // Each request it finds out was begun by another part on its way.
-        for (let n = 0; n <= maxPartsInFlight && u.generation === generation; n++) {
+        for (let n = 0; n <= maxPartsInFlight && sending(u, generation); n++) {
             const own = !u.fetchingUrls;
             await ensureUrls(u, part);
             const entry = u.urls.get(part);
@@ -1422,6 +1424,21 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (own) break;
         }
         return null;
+    }
+    /* The address a part has, if it still works for a while. */
+    function urlOf(u: Internal, part: number) {
+        const entry = u.urls.get(part);
+        return entry && entry.expiresAt - now() >= 60_000 ? entry : null;
+    }
+    /* Whether a part has to wait for an address until the server's rest is over; it is handed out then. */
+    function restsForUrl(u: Internal, part: number) {
+        const left = u.addressesHeldUntil - now();
+        if (left <= 0 || urlOf(u, part)) return false;
+        u.addressesRest ??= setTimeout(() => {
+            u.addressesRest = null;
+            void schedule();
+        }, left);
+        return true;
     }
     function rememberUrls(u: Internal, parts: PartUrl[], urlExpiresAt: string) {
         const expiresAt = new Date(urlExpiresAt).getTime();
@@ -2558,18 +2575,17 @@ export function createTransferManager(options: TransferManagerOptions) {
         const unreserve = () => {
             if (u.generation === generation) u.inFlight.delete(part);
         };
-        let entry = u.urls.get(part) ?? null;
+        let entry = urlOf(u, part);
         /* Its address was asked for now, for this try. */
         let fresh = false;
-        if (!entry || entry.expiresAt - now() < 60_000) {
+        if (!entry) {
             try {
                 entry = await newUrl(u, generation, part);
             } catch (error) {
                 unreserve();
                 const passes = passing(error);
                 if (!passes) throw error;
-                if (u.generation !== generation || u.item.status !== 'uploading')
-                    return void schedule();
+                if (!sending(u, generation)) return void schedule();
                 await sendAgain(
                     u,
                     generation,
@@ -2582,7 +2598,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             }
             fresh = true;
         }
-        if (u.generation !== generation || u.item.status !== 'uploading') {
+        if (!sending(u, generation)) {
             unreserve();
             // Its slot is free again (paused while its address was fetched): another upload may take it.
             void schedule();
@@ -2593,6 +2609,13 @@ export function createTransferManager(options: TransferManagerOptions) {
             throw new Error('No upload URL for this part.');
         }
         ensureTicker();
+        // Paused it starts over as well, and stays paused; one that failed meanwhile stays failed.
+        const changed = async () => {
+            unreserve();
+            if (!stands(u, generation) || u.item.status === 'failed') return;
+            u.changing = true;
+            await startOver(u);
+        };
         let result: UploadPartResult;
         try {
             const encrypted = await rpc('driveUploadEncrypt', {
@@ -2604,28 +2627,19 @@ export function createTransferManager(options: TransferManagerOptions) {
             // sending these too would hand the store two plaintexts under one nonce. Start over.
             const before = u.digests.get(part) ?? u.entry?.parts[part]?.digest;
             if (before !== undefined && before !== encrypted.digest) {
-                u.inFlight.delete(part);
-                if (u.generation === generation) {
-                    u.changing = true;
-                    await startOver(u);
-                }
-                return;
+                return await changed();
             }
             // Other bytes than the ones its record names the hash and the details of: sent again as a
             // file that changes, its record saying neither.
             const check = u.checks?.[index];
             if (check !== undefined && check !== encrypted.check) {
-                u.inFlight.delete(part);
-                if (u.generation === generation) {
-                    u.changing = true;
-                    await startOver(u);
-                }
-                return;
+                return await changed();
             }
             u.digests.set(part, encrypted.digest);
             await journalPart(u, part, { digest: encrypted.digest });
-            if (u.generation !== generation || u.item.status !== 'uploading') {
-                u.inFlight.delete(part);
+            if (!sending(u, generation)) {
+                unreserve();
+                void schedule();
                 return;
             }
             result = await rpc(
@@ -2641,7 +2655,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 },
             );
         } catch (error) {
-            u.inFlight.delete(part);
+            unreserve();
             if (u.generation !== generation) return;
             if (isLockError(error)) {
                 locked();
@@ -2651,10 +2665,11 @@ export function createTransferManager(options: TransferManagerOptions) {
                 await sourceGone(u);
                 return;
             }
+            if (!sending(u, generation)) return void schedule();
             fail(u, wordsOf(u, error, 'The upload failed.'));
             return;
         }
-        u.inFlight.delete(part);
+        unreserve();
         if (u.generation !== generation) return;
         if (result.ok) {
             u.parts.set(part, { etag: result.etag, bytes: result.bytes });
@@ -2680,6 +2695,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             void schedule();
             return;
         }
+        if (!sending(u, generation)) return void schedule();
         if (!result.retryable) {
             fail(u, result.message);
             return;
@@ -3291,14 +3307,17 @@ export function createTransferManager(options: TransferManagerOptions) {
                     if (slots <= 0) break;
                     // A part waiting on its backoff keeps its slot free for others.
                     if (u.backoff.size && (u.attempts.get(part) ?? 0) > 0) continue;
+                    if (restsForUrl(u, part)) continue;
                     slots--;
                     const { generation } = u;
                     void putPart(u, part).catch(async (error: unknown) => {
                         if (u.generation !== generation) return;
                         u.inFlight.delete(part);
                         if (isLockError(error)) return locked();
+                        // A refusal that comes once it is paused or over says nothing more of it.
+                        if (!sending(u, generation)) return void schedule();
                         if (await endedMeanwhile(u, error)) return;
-                        if (u.generation !== generation) return;
+                        if (!sending(u, generation)) return void schedule();
                         letGo(u, error);
                         fail(u, wordsOf(u, error, 'The upload failed.'));
                     });
@@ -3366,7 +3385,8 @@ export function createTransferManager(options: TransferManagerOptions) {
             backoff: new Set(),
             wakes: new Set(),
             outlasted: false,
-            addressesHeld: null,
+            addressesHeldUntil: 0,
+            addressesRest: null,
             settling: null,
             unheard: false,
             finishAsked: false,
@@ -3637,7 +3657,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         clearBackoff(u);
         u.unheard = false;
         u.finishAsked = false;
-        u.addressesHeld = null;
+        u.addressesHeldUntil = 0;
         u.uploadId = null;
         u.prepared = false;
         // Fresh ids, minted again in the folder's workspace at the next prepare, and all bound to them.

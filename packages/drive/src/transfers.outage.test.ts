@@ -509,6 +509,52 @@ describe('a fault, HushOS being there', () => {
         expect(asked[1]! - asked[0]!).toBeGreaterThanOrEqual(90_000);
     });
 
+    test('paused and resumed within that rest, however often, it spends no try and asks nothing', async () => {
+        const asked: number[] = [];
+        const b = bench({ firstUrls: 3 });
+        b.line.refuses = (step) => {
+            if (step !== 'uploadPartUrls') return null;
+            asked.push(Date.now());
+            if (asked.length > 1) return null;
+            return new DriveApiError('Too many.', 'unavailable', 429, undefined, {
+                retryAfterMs: 90_000,
+            });
+        };
+        const id = b.add(9);
+        await settle(5_000);
+        expect(asked).toHaveLength(1);
+        for (let n = 0; n < 10; n++) {
+            await b.manager.pause(id);
+            await settle(1_000);
+            await b.manager.resume(id);
+            await settle(2_000);
+            expect(b.item(id)).toMatchObject({ status: 'uploading', error: null });
+        }
+        expect(asked).toHaveLength(1);
+        await settle(2 * MINUTE);
+        expect(b.item(id).status).toBe('done');
+        expect(asked).toHaveLength(2);
+        expect(asked[1]! - asked[0]!).toBeGreaterThanOrEqual(90_000);
+    });
+
+    test('paused for the whole of that rest, nothing is asked until it goes on', async () => {
+        const b = bench({ firstUrls: 3 });
+        b.line.refuses = (step) =>
+            step === 'uploadPartUrls' && b.count(step) === 1
+                ? new DriveApiError('Too many.', 'unavailable', 429, undefined, {
+                      retryAfterMs: 90_000,
+                  })
+                : null;
+        const id = b.add(9);
+        await settle(5_000);
+        await b.manager.pause(id);
+        await settle(60 * MINUTE);
+        expect(b.count('uploadPartUrls')).toBe(1);
+        await b.manager.resume(id);
+        await settle(MINUTE);
+        expect(b.item(id).status).toBe('done');
+    });
+
     test('asked to wait, it waits as long as it was told', async () => {
         const b = bench({ firstUrls: 1 });
         for (const step of ['beginUpload', 'uploadPartUrls'] as const) {
@@ -567,6 +613,109 @@ describe('a fault, HushOS being there', () => {
         await settle(MINUTE);
         expect(b.item(id)).toMatchObject({ status: 'done', error: null });
         expect(from).toEqual([3, 1]);
+    });
+
+    test('paused while a part waits for another’s addresses, it asks for no more, and stays paused', async () => {
+        const holds: (() => void)[] = [];
+        const b = bench({
+            send: async (_objectId, index, url) => {
+                await settleIn(index === 2 ? 10 : 20);
+                if (url.endsWith('?again'))
+                    return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
+                return { ok: false, status: 403, retryable: false, message: 'Refused.' };
+            },
+            urlsHold: () =>
+                holds.length ? Promise.resolve() : new Promise((resolve) => holds.push(resolve)),
+        });
+        const id = b.add(3);
+        await settle(500);
+        expect(holds).toHaveLength(1);
+        await b.manager.pause(id);
+        let refuse = true;
+        b.line.refuses = (step) =>
+            refuse && step === 'uploadPartUrls' ? new DriveApiError('No.', 'forbidden', 403) : null;
+        holds[0]!();
+        await settle(MINUTE);
+        expect(b.item(id)).toMatchObject({ status: 'paused', error: null });
+        expect(b.count('uploadPartUrls')).toBe(1);
+        refuse = false;
+        await b.manager.resume(id);
+        await settle(MINUTE);
+        expect(b.item(id).status).toBe('done');
+    });
+
+    test.each([
+        ['an address', 'uploadPartUrls'],
+        ['a part', 'send'],
+    ])('refused %s only after it was paused, it stays paused and goes on', async (_name, step) => {
+        const late: (() => void)[] = [];
+        const once = () =>
+            late.length ? Promise.resolve() : new Promise<void>((resolve) => late.push(resolve));
+        const events: string[] = [];
+        const b = bench({
+            firstUrls: step === 'send' ? 9 : 1,
+            ...(step === 'send' && {
+                send: async (_objectId: string, index: number) => {
+                    if (index !== 1 || late.length)
+                        return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
+                    await once();
+                    return { ok: false, status: 400, retryable: false, message: 'Refused.' };
+                },
+            }),
+            onEvent: (event) => events.push(event.type),
+        });
+        if (step !== 'send') {
+            const api = b.api as unknown as DriveApi;
+            const urls = api.uploadPartUrls.bind(api);
+            api.uploadPartUrls = async (...args) => {
+                if (late.length) return urls(...args);
+                await once();
+                throw new DriveApiError('No.', 'forbidden', 403);
+            };
+        }
+        const id = b.add(3);
+        await settle(500);
+        expect(late).toHaveLength(1);
+        await b.manager.pause(id);
+        late[0]!();
+        await settle(MINUTE);
+        expect(b.item(id)).toMatchObject({ status: 'paused', error: null });
+        expect(events).not.toContain('failed');
+        await b.manager.resume(id);
+        await settle(MINUTE);
+        expect(b.item(id).status).toBe('done');
+    });
+
+    test('an upload that failed is told so once, and a changed file found later doesn’t start it over', async () => {
+        const holds: (() => void)[] = [];
+        const events: string[] = [];
+        let again = false;
+        const b = bench({
+            digest: (file, index) => (again && index === 1 ? 'changed' : `d-${file.name}-${index}`),
+            encryptHold: (index) =>
+                again && index === 1
+                    ? new Promise<void>((resolve) => holds.push(resolve))
+                    : undefined,
+            send: async (_objectId, index) => {
+                if (index === 1 && !again) {
+                    again = true;
+                    return { ok: false, status: 503, retryable: true, message: 'In trouble.' };
+                }
+                await settleIn(5_000);
+                return { ok: false, status: 400, retryable: false, message: 'Refused.' };
+            },
+            onEvent: (event) => events.push(event.type),
+        });
+        const id = b.add(3);
+        await settle(4_000);
+        expect(holds).toHaveLength(1);
+        await settle(4_000);
+        expect(b.item(id)).toMatchObject({ status: 'failed', error: 'Refused.' });
+        holds[0]!();
+        await settle(MINUTE);
+        expect(b.item(id)).toMatchObject({ status: 'failed', error: 'Refused.' });
+        expect(events.filter((type) => type === 'failed')).toHaveLength(1);
+        expect(b.count('beginUpload')).toBe(1);
     });
 
     test('an address that never comes ends it, and says so', async () => {
