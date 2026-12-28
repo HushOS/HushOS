@@ -98,6 +98,9 @@ import {
  *    already spent (`reason: 'spent'`), it has counted the wrong answer itself, once, and
  *    hands back that count (`failure`): the caller leaves the bucket charged, and does not
  *    call `recordStepFailure` for it again.
+ * 6. Right, but not spent (the gated function threw, or refused for another reason): both go
+ *    back, the bucket's use and the slot. `SpentNotCounted` is the exception: that answer was
+ *    used already, so both stay taken.
  *
  * What the account is told of any of this (the devices' event, the security log's line) is stored
  * in the same transaction (security-notices.ts). `telling` hands the caller the notices that are
@@ -108,6 +111,7 @@ export {
     BACKUP_CODE_COUNT,
     PENDING_FACTOR_SECONDS,
     SECURITY_EVENT_DAYS,
+    SpentNotCounted,
     STEP_NOTICE_FAILURES,
     STEP_TOKEN_ANSWERS,
     TOTP_FREEZE_FAILURES,

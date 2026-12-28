@@ -447,7 +447,8 @@ export async function recordStepFailure(
  * Gives back the slot an answer took, when the answer could not be looked at for a reason of
  * the server's own (a key it no longer has): nothing was guessed, so nothing is used up. Only
  * a slot that is still open goes back; one already counted wrong stays counted. Also when a right
- * answer was not spent, because the person has to be told something first (`last-method`).
+ * answer was not spent: its action failed or refused, or the person has to be told something
+ * first (`last-method`). A token that is over has no slot to take back, and nothing changes.
  */
 export async function returnStepAnswer(answer: StepAttempt) {
     await db.transaction(async (tx) => {
@@ -562,6 +563,17 @@ export class StepRefused extends Error {
 }
 
 /*
+ * An answer that was used already, whose count as a wrong one could not be written. Told apart
+ * from an action that failed under a right answer: this one keeps its slot and its budget.
+ */
+export class SpentNotCounted extends Error {
+    constructor(cause: unknown) {
+        super('An answer that was used already could not be counted.', { cause });
+        this.name = 'SpentNotCounted';
+    }
+}
+
+/*
  * For the `catch` around a gated transaction: the refusal an error carries, or null when the
  * error is something else and must be thrown on. A spent answer is counted as the wrong
  * answer it is, here, after the transaction that refused it has rolled back, and the count
@@ -571,14 +583,17 @@ export async function settleRefusal(error: unknown): Promise<TwoStepRefusal | nu
     if (!(error instanceof StepRefused)) return null;
     const { refused } = error;
     if (refused.reason !== 'spent') return { status: 'two-step', reason: refused.reason };
+    const failure = await recordStepFailure(refused.attempt, {
+        method: refused.proof.spend.method,
+        counter: refused.counter,
+        telling: refused.proof.telling,
+    }).catch((cause: unknown) => {
+        throw new SpentNotCounted(cause);
+    });
     return {
         status: 'two-step',
         reason: 'spent',
-        failure: await recordStepFailure(refused.attempt, {
-            method: refused.proof.spend.method,
-            counter: refused.counter,
-            telling: refused.proof.telling,
-        }),
+        failure,
         ...(refused.counter ? { counter: true } : {}),
     };
 }

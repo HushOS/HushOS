@@ -16,9 +16,12 @@ import type { Executor, Tx } from './sessions';
 
 /*
  * What tells an account of a change to its sign-in (docs/two-step-design.md 7): the event its
- * devices fetch, and the line of its security log. Both are written in the transaction of what
- * they tell of, so none of the three is there without the others, and a change that is refused or
- * rolled back leaves none. The email and the pings follow the commit and are the caller's.
+ * devices fetch, and the line of its security log. Each one that applies is written in the
+ * transaction of the change, so the change is never there without them, nor they without it, and
+ * one that is refused or rolled back leaves none. Some changes have only an event (a password
+ * reset, a new phrase or account key, the other devices removed), some only a line (the default
+ * changed, a sign-in with an app, a key or another device, a wrong answer too early or too late in
+ * the hour for a notice). The email and the pings follow the commit and are the caller's.
  *
  * The caller holds the account's lock. The order: families, accounts by id, the account's rows,
  * its budgets, its registrations last.
