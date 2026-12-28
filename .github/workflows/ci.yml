@@ -673,12 +673,13 @@ jobs:
     # production Content Security Policy, the one hushos.com serves. Cookies are Secure only for
     # an https APP_ORIGIN, so http://localhost works as it did; in CI the server sends one
     # request per connection (server/plugins/request-context.ts), as the dev server did.
-    # Families off, as hushos.com runs until billing charges for family folders: this suite
-    # covers the off path (families.spec.ts checks they stay hidden), with the phone-sized
-    # project for mobile.spec.ts. Files are split by measured time (scripts/e2e-shard.ts).
+    # Families on, as on hushos.com, with the phone-sized project for mobile.spec.ts. Specs are
+    # split by measured time (scripts/e2e-shard.ts), the blocks of families.spec.ts one by one.
+    # The small `off` job has a server without families (GROUPS_ENABLED=false), where
+    # families.spec.ts checks they stay hidden.
     # A public repository's standard runners cost nothing, and the plan offers no larger ones.
     e2e:
-        name: Browser tests (chromium ${{ matrix.shard }}/6)
+        name: Browser tests (${{ matrix.shard == 'off' && 'families off' || format('chromium {0}/10', matrix.shard) }})
         needs: [changes, build]
         if: needs.changes.outputs.browser == 'true' && needs.changes.outputs.reused_browser != 'true'
         runs-on: ubuntu-latest
@@ -686,7 +687,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                shard: [1, 2, 3, 4, 5, 6]
+                shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 'off']
         steps:
             - uses: actions/checkout@v7
             - uses: oven-sh/setup-bun@v2
@@ -699,10 +700,10 @@ jobs:
                   name: web-output
             - name: Unpack the server output
               run: tar -xf web-output.tar -C apps/web
-            - name: Local infrastructure (Postgres, Mailpit, Garage) and environment, families off
+            - name: Local infrastructure (Postgres, Mailpit, Garage) and environment
               run: |
                   bun run setup
-                  echo 'GROUPS_ENABLED=false' >> .env
+                  echo 'GROUPS_ENABLED=${{ matrix.shard != 'off' }}' >> .env
                   echo 'PHOTOS_ENABLED=true' >> .env
                   bun scripts/ci-images.ts db mailpit garage garage-init
                   bun run infra:up
@@ -748,15 +749,21 @@ jobs:
               env:
                   TRUSTED_PROXY_HEADER: x-forwarded-for
                   TURBO_LOG_ORDER: stream
+            # GROUPS_ENABLED reaches the specs from .env too: a server that says otherwise fails the
+            # run instead of skipping what needs families.
             - name: Run the browser suite against the production build
+              if: matrix.shard != 'off'
               # Assigned first, so a shard script that fails stops the step rather than run every file.
               run: |
-                  shard=$(bun scripts/e2e-shard.ts chromium ${{ matrix.shard }} 6)
+                  shard=$(bun scripts/e2e-shard.ts chromium ${{ matrix.shard }} 10)
                   bun run e2e -- --project=chromium --project=mobile "$shard"
+            - name: Run the tests of a server with families off
+              if: matrix.shard == 'off'
+              run: bun run e2e -- --project=chromium e2e/families.spec.ts --grep 'families off'
             # What it ran and what it skipped, for `e2e-ran`.
             - uses: actions/upload-artifact@v7
               with:
-                  name: e2e-ran-chromium-${{ matrix.shard }}
+                  name: e2e-ran-${{ matrix.shard }}
                   path: scratchpad/e2e-ran.json
                   if-no-files-found: error
                   retention-days: 1
@@ -778,109 +785,11 @@ jobs:
                       scratchpad/e2e-server.log
                   retention-days: 7
 
-    # Families on, as on hushos.com and by default elsewhere, against the production build, as the
-    # other browser jobs. It runs the specs that read GROUPS_ENABLED, which scripts/e2e-shard.ts
-    # finds by that, and splits them by measured time: each block of families.spec.ts is serial and
-    # makes its own people. The switch is written out rather than left to the default, so a change
-    # of default cannot quietly turn these jobs into a second run of the off path.
-    e2e-families:
-        name: Browser tests (families ${{ matrix.shard }}/4)
-        needs: [changes, build]
-        if: needs.changes.outputs.browser == 'true' && needs.changes.outputs.reused_browser != 'true'
-        runs-on: ubuntu-latest
-        timeout-minutes: 30
-        strategy:
-            fail-fast: false
-            matrix:
-                shard: [1, 2, 3, 4]
-        steps:
-            - uses: actions/checkout@v7
-            - uses: oven-sh/setup-bun@v2
-              with:
-                  bun-version: 1.4.5
-            - run: bun scripts/ci-install.ts
-              timeout-minutes: 5
-            - uses: actions/download-artifact@v8
-              with:
-                  name: web-output
-            - name: Unpack the server output
-              run: tar -xf web-output.tar -C apps/web
-            - name: Local infrastructure (Postgres, Mailpit, Garage) and environment, families on
-              run: |
-                  bun run setup
-                  echo 'GROUPS_ENABLED=true' >> .env
-                  echo 'PHOTOS_ENABLED=true' >> .env
-                  bun scripts/ci-images.ts db mailpit garage garage-init
-                  bun run infra:up
-            - name: Apply migrations
-              run: bun run db:migrate
-            - name: Playwright version
-              id: playwright
-              run: echo "version=$(bunx playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
-            - name: Cache Chromium
-              uses: actions/cache@v6
-              with:
-                  path: ~/.cache/ms-playwright
-                  key: playwright-${{ runner.os }}-chromium-${{ steps.playwright.outputs.version }}
-            # As in the browser tests above: apt reuses the cached system packages.
-            - name: Cache Playwright's system packages
-              uses: actions/cache@v6
-              with:
-                  path: ~/.cache/playwright-apt
-                  key: playwright-apt-${{ runner.os }}-${{ steps.playwright.outputs.version }}
-            - name: Install Chromium for Playwright
-              run: |
-                  mkdir -p ~/.cache/playwright-apt/partial
-                  printf 'Dir::Cache::Archives "%s/.cache/playwright-apt/";\nAPT::Keep-Downloaded-Packages "true";\nBinary::apt::APT::Keep-Downloaded-Packages "true";\n' "$HOME" \
-                      | sudo tee /etc/apt/apt.conf.d/90playwright-cache > /dev/null
-                  bunx playwright install --with-deps chromium
-                  sudo chown -R "$(id -u):$(id -g)" ~/.cache/playwright-apt
-            - name: Start the production server and the jobs worker
-              run: |
-                  mkdir -p scratchpad
-                  setsid bash -c 'exec bun run start >> scratchpad/e2e-server.log 2>&1' &
-                  for i in $(seq 1 30); do
-                      if curl -sf -o /dev/null http://localhost:5173/api/ready; then echo "ready after $((i * 2)) s"; exit 0; fi
-                      sleep 2
-                  done
-                  echo "the server never answered"
-                  tail -n 60 scratchpad/e2e-server.log
-                  exit 1
-              env:
-                  TRUSTED_PROXY_HEADER: x-forwarded-for
-                  TURBO_LOG_ORDER: stream
-            # GROUPS_ENABLED reaches the spec from .env too: with it on, a server that says
-            # families are off fails the run instead of skipping it.
-            - name: Run the family specs against the production build
-              run: |
-                  shard=$(bun scripts/e2e-shard.ts families ${{ matrix.shard }} 4)
-                  bun run e2e -- --project=chromium "$shard"
-            # What it ran and what it skipped, for `e2e-ran`.
-            - uses: actions/upload-artifact@v7
-              with:
-                  name: e2e-ran-families-${{ matrix.shard }}
-                  path: scratchpad/e2e-ran.json
-                  if-no-files-found: error
-                  retention-days: 1
-                  overwrite: true
-            - name: Show the end of the server log
-              if: failure()
-              run: tail -n 60 scratchpad/e2e-server.log || true
-            - name: Keep traces of failures and the server log
-              if: failure() || hashFiles('test-results/**/trace.zip') != ''
-              uses: actions/upload-artifact@v7
-              with:
-                  name: playwright-traces-families-${{ matrix.shard }}-${{ github.run_attempt }}
-                  path: |
-                      test-results
-                      scratchpad/e2e-server.log
-                  retention-days: 7
-
     # A skipped test is green, so one that every job skips goes unnoticed: this fails for it, by
-    # name. Only after both suites ran.
+    # name. Only after they all passed.
     e2e-ran:
         name: Every browser test ran
-        needs: [e2e, e2e-families]
+        needs: e2e
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v7
@@ -1083,7 +992,7 @@ jobs:
     # here, names a commit all three images have reached.
     latest:
         name: Move latest to this commit
-        needs: [changes, check, test, build, rust, e2e, e2e-families, images, images-publish]
+        needs: [changes, check, test, build, rust, e2e, images, images-publish]
         if: >-
             !cancelled() &&
             github.event_name == 'push' && github.ref == 'refs/heads/main' &&
@@ -1093,8 +1002,7 @@ jobs:
             needs.build.result == 'success' && needs.images.result == 'success' &&
             needs.images-publish.result == 'success' &&
             (needs.rust.result == 'success' || needs.rust.result == 'skipped') &&
-            (needs.e2e.result == 'success' || needs.e2e.result == 'skipped') &&
-            (needs.e2e-families.result == 'success' || needs.e2e-families.result == 'skipped')
+            (needs.e2e.result == 'success' || needs.e2e.result == 'skipped')
         runs-on: ubuntu-latest
         timeout-minutes: 10
         concurrency:
@@ -1376,7 +1284,6 @@ jobs:
                 android,
                 push-image,
                 e2e,
-                e2e-families,
                 e2e-ran,
                 images,
                 images-publish,

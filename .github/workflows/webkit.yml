@@ -87,11 +87,10 @@ jobs:
                   path: web-output.tar
                   retention-days: 1
 
-    # macOS runners have no Docker: the infrastructure runs natively. Families off for the main
-    # suite and on for the specs that need them, as in ci.yml, split by measured time
-    # (scripts/e2e-shard.ts).
+    # macOS runners have no Docker: the infrastructure runs natively. Families on, as in
+    # ci.yml and on hushos.com. Split by measured time (scripts/e2e-shard.ts).
     e2e-webkit:
-        name: Browser tests (${{ matrix.suite }} ${{ matrix.shard }}/${{ matrix.total }}, macOS)
+        name: Browser tests (webkit ${{ matrix.shard }}/7, macOS)
         needs: build-macos
         if: ${{ !(github.run_attempt > 48 && github.triggering_actor == 'github-actions[bot]') }}
         runs-on: macos-15
@@ -99,14 +98,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                include:
-                    - { suite: webkit, shard: 1, total: 5 }
-                    - { suite: webkit, shard: 2, total: 5 }
-                    - { suite: webkit, shard: 3, total: 5 }
-                    - { suite: webkit, shard: 4, total: 5 }
-                    - { suite: webkit, shard: 5, total: 5 }
-                    - { suite: webkit-families, shard: 1, total: 2 }
-                    - { suite: webkit-families, shard: 2, total: 2 }
+                shard: [1, 2, 3, 4, 5, 6, 7]
         steps:
             - uses: actions/checkout@v7
               with:
@@ -126,7 +118,7 @@ jobs:
               run: |
                   brew install postgresql@18 mailpit garage
                   bun run setup
-                  echo 'GROUPS_ENABLED=${{ matrix.suite == 'webkit-families' }}' >> .env
+                  echo 'GROUPS_ENABLED=true' >> .env
                   echo 'PHOTOS_ENABLED=true' >> .env
                   scripts/infra-native.sh
               env:
@@ -166,9 +158,9 @@ jobs:
               # falls back to Playwright's own split by test count.
               run: |
                   if [ -f scripts/e2e-shard.ts ] && [ -f e2e/durations.json ]; then
-                      shard=$(bun scripts/e2e-shard.ts ${{ matrix.suite }} ${{ matrix.shard }} ${{ matrix.total }})
+                      shard=$(bun scripts/e2e-shard.ts webkit ${{ matrix.shard }} 7)
                   else
-                      shard=--shard=${{ matrix.shard }}/${{ matrix.total }}
+                      shard=--shard=${{ matrix.shard }}/7
                   fi
                   bun run e2e -- --project=webkit "$shard"
             - name: Show the end of the server and infrastructure logs
@@ -182,7 +174,7 @@ jobs:
               if: failure() || hashFiles('test-results/**/trace.zip') != ''
               uses: actions/upload-artifact@v7
               with:
-                  name: playwright-traces-${{ matrix.suite }}-${{ matrix.shard }}-${{ github.run_attempt }}
+                  name: playwright-traces-webkit-${{ matrix.shard }}-${{ github.run_attempt }}
                   path: |
                       test-results
                       scratchpad/e2e-server.log

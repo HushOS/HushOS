@@ -5,7 +5,7 @@
  * short tests and families.spec.ts's skipped ones once made one WebKit shard take 8.5 minutes
  * beside another's 3.5.
  *
- *   bun scripts/e2e-shard.ts <chromium|webkit|families|webkit-families> <shard> <total>
+ *   bun scripts/e2e-shard.ts <chromium|webkit> <shard> <total>
  *
  * The units are the spec files, and the serial blocks of a file in parallel mode that
  * e2e/durations.json lists one by one (families.spec.ts). Each goes to the shard with the least
@@ -16,7 +16,7 @@
  * splitting a file. Each shard runs two workers, so a unit longer than half a shard's time
  * sets that shard's length: split the file rather than add shards.
  */
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import durations from '../e2e/durations.json';
@@ -48,13 +48,8 @@ for (const unit of Object.keys(times))
         );
 
 const units = new Map(Object.entries(times));
-// A families job runs the specs that read its server's switch, and only those; the other suites
-// run every spec, where the parts that need families on skip themselves.
-const takes = (file: string) =>
-    !suite.endsWith('families') || readFileSync(join(e2e, file), 'utf8').includes('GROUPS_ENABLED');
-for (const unit of units.keys()) if (!takes(fileOf(unit))) units.delete(unit);
 const listed = new Set([...units.keys()].map(fileOf));
-for (const file of specs) if (takes(file) && !listed.has(file)) units.set(file, DEFAULT_SECONDS);
+for (const file of specs) if (!listed.has(file)) units.set(file, DEFAULT_SECONDS);
 
 const shards = Array.from({ length: total }, () => ({ time: 0, units: [] as string[] }));
 const longestFirst = [...units].sort(([a, x], [b, y]) => y - x || a.localeCompare(b));
@@ -74,9 +69,8 @@ for (const [index, { time, units }] of shards.entries())
 const list = join(mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(), 'e2e-shard-')), 'tests');
 const mine = shards[shard - 1]!;
 if (mine === catchAll) {
-    // Everything no other shard lists, except the files this suite leaves out.
     const elsewhere = shards.flatMap((other) => (other === mine ? [] : other.units));
-    writeFileSync(list, [...elsewhere, ...specs.filter((file) => !takes(file))].join('\n'));
+    writeFileSync(list, elsewhere.join('\n'));
     console.log(`--test-list-invert=${list}`);
 } else {
     writeFileSync(list, mine.units.join('\n'));
