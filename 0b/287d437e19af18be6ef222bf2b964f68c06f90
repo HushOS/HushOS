@@ -1,0 +1,33 @@
+.github/workflows/ci.yml
+  s_4677cab5ae2f49::t_607b1a6cfb1281 676-679,682,690,703,706,752-753,755,758,760-762,766,789,792,995,1005
+.github/workflows/webkit.yml
+  s_4677cab5ae2f49::t_5abcdc5aa1e36d 90-91,93,101,121,161,163,177
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_6a0227e7cd1e70 683-684,715
+e2e/README.md
+  s_4677cab5ae2f49::t_be412df0b56a25 39
+e2e/durations.json
+  s_4677cab5ae2f49::t_81934cbcb5acf3 3-12,14-22,24-32,35-43,45,47-53,55-56,58-71,73,77-78,80-84,86-87,90-96,98-116,118,122-123,125-127,129,132,134,136,138-174
+scripts/e2e-durations.ts
+  s_4677cab5ae2f49::t_25eed10fe22fdf 26
+scripts/e2e-shard.ts
+  s_4677cab5ae2f49::t_7aa7b72d766536 8,19,52,73
+scripts/verify-server.ts
+  s_4677cab5ae2f49::t_68775da739203f 210
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0b287d437e19af18be6ef222bf2b964f68c06f90",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
