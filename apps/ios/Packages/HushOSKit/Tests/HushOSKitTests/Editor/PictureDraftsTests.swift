@@ -21,7 +21,7 @@ import Testing
     deinit { try? FileManager.default.removeItem(at: folder) }
 
     func store(now: UInt64 = PictureDraftsTests.now) -> DraftStore { DraftStore(folder: folder, now: { now }) }
-    func files() -> [URL] { (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] }
+    func files() -> [URL] { store().names().map { folder.appendingPathComponent($0) } }
     func found(_ lookup: PictureLookup) -> (PictureWork, Data)? { if case .found(let work, let bytes) = lookup { (work, bytes) } else { nil } }
     func isAbsent(_ lookup: PictureLookup) -> Bool { if case .absent = lookup { true } else { false } }
 
@@ -38,10 +38,11 @@ import Testing
         #expect(isAbsent(store().picture(at: DraftPlace(userId: place.userId, workspaceId: place.workspaceId, nodeId: Self.base), key: key)))
         #expect(isAbsent(store().picture(at: place, key: Data(repeating: 9, count: 32))))
         // Saved or given up: nothing of the picture stays, and what the disk keeps isn't called gone.
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
-        #expect(!store().removePicture(at: place, key: key))
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
-        #expect(store().removePicture(at: place, key: key))
+        let place = try #require(files().first).deletingLastPathComponent().path, at = self.place
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: place)
+        #expect(!store().removePicture(at: at, key: key))
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: place)
+        #expect(store().removePicture(at: at, key: key))
         #expect(files().isEmpty)
     }
 
@@ -65,7 +66,7 @@ import Testing
 
     /* Signed out since the editor opened, too old, or pushed out by fifty newer ones. Fails if the picture stays without its record. */
     @Test func nothingStaysPastAWipeItsAgeOrTheCaps() {
-        #expect(!store().write(work, of: Data("a".utf8), at: place, key: key, asked: store().generation + 1) && files().isEmpty)
+        #expect(!store().write(work, of: Data("a".utf8), at: place, key: key, asked: DraftGeneration(wipe: "another", ends: 0)) && files().isEmpty)
         store().write(work, of: Data("a".utf8), at: place, key: key)
         #expect(isAbsent(store(now: Self.now + draftLimits().maxAgeMs + 1).picture(at: place, key: key)) && files().isEmpty)
         for n in 0...50 {
@@ -130,6 +131,23 @@ import Testing
         #expect(await !dropping.value && disk.withLock { $0 })
         refuses.withLock { $0 = false }
         #expect(await kept.drop(remove).value && !disk.withLock { $0 })
+    }
+
+    /*
+     * The screens are rebuilt (an unfold) with a picture unsaved, after its family's end was found by another process. Fails if the editor
+     * presented again writes it back under a generation of its own.
+     */
+    @MainActor @Test func aRebuiltEditorKeepsTheGenerationItOpenedUnder() throws {
+        let first = KeptPicture()
+        first.opened(store())
+        let read = first.reading(owned: false)
+        #expect(store().write(work, of: Data("picture".utf8), at: place, key: key, asked: try #require(read.generation)))
+        #expect(store().removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key))
+        read.opened(store())
+        #expect(!store().write(work, of: Data("picture".utf8), at: place, key: key, asked: try #require(read.generation)) && files().isEmpty)
+        let next = KeptPicture()
+        next.opened(store())
+        #expect(store().write(work, of: Data("picture".utf8), at: place, key: key, asked: try #require(next.generation)))
     }
 
     /*

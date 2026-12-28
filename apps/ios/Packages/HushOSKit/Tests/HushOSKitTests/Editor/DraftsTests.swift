@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import Synchronization
 import Testing
 @testable import HushOSKit
 
@@ -8,6 +9,14 @@ import Testing
  * restore decision follows the version the text started from; the write turn carries a burst of typing into one write.
  * The sign-out wipe is AccountStoreTests' (local/drafts is one of the account's files).
  */
+extension DraftStore {
+    /* Written by an editor that opened just now. */
+    @discardableResult
+    func write(_ draft: Draft, at place: DraftPlace, key: Data) -> Bool { write(draft, at: place, key: key, asked: generation) }
+    @discardableResult
+    func write(_ work: PictureWork, of bytes: Data, at place: DraftPlace, key: Data) -> Bool { write(work, of: bytes, at: place, key: key, asked: generation) }
+}
+
 @Suite final class DraftsTests {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("drafts-" + UUID().uuidString, isDirectory: true)
     let key = Data((1...32).map { UInt8($0) })
@@ -32,7 +41,7 @@ import Testing
     }
 
     func everything() -> String {
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        let files = store().names().map { folder.appendingPathComponent($0) }
         return files.map { (try? String(contentsOf: $0, encoding: .utf8)) ?? "" }.joined(separator: "\n")
     }
 
@@ -61,7 +70,7 @@ import Testing
 
     @Test func aChangedRecordIsDeletedNeverOffered() throws {
         store().write(draft("mine"), at: place, key: key)
-        let file = try #require(try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+        let file = folder.appendingPathComponent(try #require(store().names().first))
         var record = try String(contentsOf: file, encoding: .utf8)
         // Another time beside the same sealed text: the associated data no longer holds.
         record = record.replacingOccurrences(of: String(Self.now), with: String(Self.now - 1))
@@ -94,7 +103,7 @@ import Testing
         try Data("{}".utf8).write(to: other)
         var reclassed: [String] = []
         Unbacked.protectAll(local) { reclassed.append($0.standardizedFileURL.path) }
-        let record = try #require(try FileManager.default.contentsOfDirectory(at: drafts.folder, includingPropertiesForKeys: nil).first)
+        let record = drafts.folder.appendingPathComponent(try #require(drafts.names().first))
         // The group's class goes on everything else in local/, never on a draft (written with complete protection).
         #expect(reclassed.contains(other.standardizedFileURL.path))
         #expect(!reclassed.contains(record.standardizedFileURL.path))
@@ -137,6 +146,323 @@ import Testing
         #expect(store().count == 0)
         // Asked after the wipe: kept.
         #expect(store().write(draft("after"), at: place, key: key))
+    }
+
+    static let folderTwo = "1d4f2a1b-9c8e-4f7a-b6d5-e4c3b2a1f0e9"
+    static let turned = PictureWork(base: base, source: nil, parent: nil, saved: ImageEdit(), changes: ImageEdit([.rotate(turns: 1)]), known: [:], photo: "a.jpg", apart: false)
+    var elsewhere: DraftPlace { DraftPlace(userId: place.userId, workspaceId: Self.folderTwo, nodeId: place.nodeId) }
+
+    /* Fails if an end leaves a text or a picture of the folder, or takes another folder's. */
+    @Test func anEndTakesAllThatIsUnsavedInItsFolderAndNothingElse() throws {
+        for at in [place, node(1), elsewhere] {
+            #expect(store().write(draft("mine"), at: at, key: key) && store().write(Self.turned, of: Data("a".utf8), at: at, key: key))
+        }
+        // Which files the folder has is asked only for what an earlier version left: reading a large family's list costs.
+        #expect(store().removeWorkspace(place.workspaceId.uppercased(), userId: place.userId.uppercased(), files: { Issue.record("asked"); return [] }, key: key))
+        #expect(store().names().count == 3)
+        #expect(!store().read(at: elsewhere, key: key).isAbsent && store().holdsPicture(at: elsewhere, key: key))
+        #expect(store().read(at: place, key: key).isAbsent && !store().holdsPicture(at: node(1), key: key))
+    }
+
+    /*
+     * The end comes from another process (the Files extension's check) between an editor's open and its write. Fails if the text or the
+     * picture is kept; if a folder that didn't end loses its write; or if somebody invited back into the same family can't keep a draft
+     * there again.
+     */
+    @Test func anEndInAnotherProcessVoidsWhatWasAskedBeforeItAndNothingAfter() {
+        let asked = store().generation
+        #expect(DraftStore(folder: folder).removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key))
+        #expect(!store().write(draft("late"), at: place, key: key, asked: asked))
+        #expect(!store().write(Self.turned, of: Data("late".utf8), at: place, key: key, asked: asked) && store().names().isEmpty)
+        #expect(store().write(draft("its own"), at: elsewhere, key: key, asked: asked))
+        let back = store().generation
+        #expect(store().write(draft("invited back"), at: place, key: key, asked: back))
+        #expect(store().read(at: place, key: key).draft?.text == "invited back")
+        // Another folder's end since is nothing to it.
+        #expect(DraftStore(folder: folder).removeWorkspace(Self.folderTwo, userId: place.userId, files: { [] }, key: key))
+        #expect(store().write(draft("and again"), at: place, key: key, asked: back))
+        // A sign-out takes the note of them too, and what comes after it counts from there.
+        store().wipe()
+        #expect(!FileManager.default.fileExists(atPath: folder.path + ".ends"))
+        let next = store().generation
+        #expect(store().write(draft("signed in again"), at: place, key: key, asked: next))
+        #expect(store().removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key))
+        #expect(!store().write(draft("late"), at: place, key: key, asked: next))
+    }
+
+    /* The lock is another process's, or the disk refuses. Fails if the end is taken for done: its record would go, and the draft stay for good. */
+    @Test func anEndThatCouldntTakeThemSaysSo() throws {
+        store().write(draft("mine"), at: place, key: key)
+        var busy = store()
+        busy.activity = .expired
+        var done = true
+        FileLock.withLock(folder.path + ".lock") { done = busy.removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key) }
+        #expect(!done && store().count == 1)
+        let theirs = folder.appendingPathComponent(try #require(store().names().first)).deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: theirs)
+        #expect(!store().removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key))
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: theirs)
+        #expect(store().removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key) && store().count == 0)
+    }
+
+    private func mode(_ mode: Int, _ path: String) throws { try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: path) }
+
+    /*
+     * What an earlier version left is there, and the phone can't list the store just now. Fails if the end is taken for done, before or
+     * after it took what it could; if what can't be seen is said to be absent, or taken for a file; or if a cap takes it.
+     */
+    @Test func whatCantBeListedIsNeverTakenForNothing() throws {
+        try earlier(place, "theirs", picture: true)
+        store().write(draft("since"), at: node(4), key: key)
+        let files = { [place = self.place.nodeId] in [place] }
+        try mode(0o300, folder.path)
+        #expect(!store().removeWorkspace(place.workspaceId, userId: place.userId, files: files, key: key))
+        try mode(0o700, folder.path)
+        #expect(store().read(at: place, key: key).draft?.text == "theirs" && store().holdsPicture(at: place, key: key))
+        // Asked for all the same then: by the time it deletes, the store may be listed again.
+        try mode(0o300, folder.path)
+        let later = { [folder, place = self.place.nodeId] in
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            return [place]
+        }
+        #expect(store().removeWorkspace(place.workspaceId, userId: place.userId, files: later, key: key) && store().names().isEmpty)
+
+        #expect(store().write(draft("mine"), at: place, key: key) && store().write(Self.turned, of: Data("a".utf8), at: place, key: key))
+        let theirs = try store().spot(place, key: key).now.deletingLastPathComponent().path
+        for unseen in [theirs, folder.path] {
+            try mode(0, unseen)
+            defer { try? mode(0o700, unseen) }
+            #expect(store().names().isEmpty)
+            if case .unavailable = store().read(at: place, key: key) {} else { Issue.record("the text is taken for none") }
+            if case .unavailable = store().picture(at: place, key: key) {} else { Issue.record("the picture is taken for none") }
+            #expect(!store().removePicture(at: place, key: key))
+            store(now: Self.now + 40 * Self.day).keepCaps(written: "")
+        }
+        // Listed, but not to be looked into: its record can't be seen beside it.
+        try mode(0o600, theirs)
+        store().dropObjects()
+        #expect(!store().removeWorkspace(place.workspaceId, userId: place.userId, files: files, key: key))
+        try mode(0o700, theirs)
+        #expect(store().read(at: place, key: key).draft?.text == "mine" && store().names().count == 3)
+        guard case .found = store().picture(at: place, key: key) else { Issue.record("the picture is lost"); return }
+    }
+
+    /*
+     * Another account signs in from the Files sheet, and an editor opens before the wipe got the lock. Fails if it reads the last
+     * account's count of ends as this one's: an end after it would let its write through.
+     */
+    @Test func aGenerationReadWhileAWipeWaitsNeverCountsEndsOfTheOneBefore() throws {
+        for _ in 1...3 { #expect(store().removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key)) }
+        let before = store().generation, wiped = DispatchSemaphore(value: 0)
+        var asked = before
+        FileLock.withLock(folder.path + ".lock") {
+            DispatchQueue.global().async { [folder] in
+                DraftStore(folder: folder).wipe()
+                wiped.signal()
+            }
+            for _ in 0..<1000 where asked.wipe == before.wipe {
+                usleep(5000)
+                asked = store().generation
+            }
+        }
+        wiped.wait()
+        #expect(asked.wipe != before.wipe && store().write(draft("theirs"), at: elsewhere, key: key, asked: asked))
+        #expect(store().removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key))
+        #expect(!store().write(draft("late"), at: place, key: key, asked: asked))
+        #expect(!store().write(draft("the last account's"), at: elsewhere, key: key, asked: before))
+    }
+
+    /*
+     * A sign-out has named itself and waits for the lock, or never gets it. Before it goes on, an editor opens and its folder ends; or a
+     * second sign-out does all it has to first. Fails if the sign-out takes the note of that end with it: the editor would write again.
+     */
+    @Test(arguments: [false, true], [false, true]) func aWipeNeverTakesAnEndNotedSinceItBegan(again: Bool, locked: Bool) throws {
+        #expect(store().removeWorkspace(Self.folderTwo, userId: place.userId, files: { [] }, key: key))
+        let opened = Mutex(DraftGeneration?.none), held = Mutex(Int32(-1))
+        var wiping = store()
+        wiping.activity = .expired
+        wiping.meanwhile = { [folder, place, key] in
+            let other = DraftStore(folder: folder)
+            if again { other.wipe() }
+            opened.withLock { $0 = other.generation }
+            #expect(other.removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key))
+            guard !locked else { return }
+            // Another process has it from here on.
+            let lock = open(folder.path + ".lock", O_RDWR)
+            #expect(flock(lock, LOCK_EX | LOCK_NB) == 0)
+            held.withLock { $0 = lock }
+        }
+        wiping.wipe()
+        _ = held.withLock { close($0) }
+        let asked = try #require(opened.withLock { $0 })
+        #expect(!store().write(draft("late"), at: place, key: key, asked: asked))
+        #expect(store().write(draft("its own"), at: elsewhere, key: key, asked: asked))
+        // Without one it goes: whose folders ended is nothing to the next account.
+        store().wipe()
+        #expect(!FileManager.default.fileExists(atPath: folder.path + ".ends"))
+    }
+
+    /*
+     * A sign-out has found an old note and is about to delete it as a folder ends in another process. Fails if it does so without the lock:
+     * that end would say it is done, and its note be gone.
+     */
+    @Test(arguments: [false, true]) func aWipeDeletesTheOldNoteUnderTheLockOnly(taken: Bool) throws {
+        #expect(store().removeWorkspace(Self.folderTwo, userId: place.userId, files: { [] }, key: key))
+        let lock = open(folder.path + ".lock", O_RDWR), named = Mutex(false), opened = Mutex(DraftGeneration?.none)
+        defer { close(lock) }
+        if taken { #expect(flock(lock, LOCK_EX | LOCK_NB) == 0) }
+        var wiping = store()
+        wiping.activity = .expired
+        wiping.meanwhile = { [folder, place, key] in
+            // The first call comes as the sign-out has named itself, the next as it is about to delete.
+            guard named.withLock({ let was = $0; $0 = true; return was }) else { return }
+            flock(lock, LOCK_UN)
+            var other = DraftStore(folder: folder)
+            other.activity = .expired
+            let asked = other.generation
+            if other.removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key) { opened.withLock { $0 = asked } }
+        }
+        wiping.wipe()
+        guard let asked = opened.withLock({ $0 }) else { return }
+        #expect(!store().write(draft("late"), at: place, key: key, asked: asked))
+    }
+
+    /*
+     * A sign-out that never gets the lock comes as an end is being noted, and an editor opens right after it. Fails if the end is noted
+     * only for the time before that sign-out: the editor would write into the folder that ended.
+     */
+    @Test func anEndIsNotedUnderAWipeThatCameMeanwhile() throws {
+        let opened = Mutex(DraftGeneration?.none)
+        var ending = store()
+        ending.meanwhile = { [folder] in
+            guard opened.withLock({ $0 }) == nil else { return }
+            var wiping = DraftStore(folder: folder)
+            wiping.activity = .expired
+            wiping.wipe()
+            opened.withLock { $0 = wiping.generation }
+        }
+        #expect(ending.removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key))
+        let asked = try #require(opened.withLock { $0 })
+        #expect(!store().write(draft("late"), at: place, key: key, asked: asked) && store().write(draft("its own"), at: elsewhere, key: key, asked: asked))
+    }
+
+    /*
+     * The disk stops answering while a draft is being written. Fails if the note of the ends, which nobody else can have changed, costs the
+     * draft and the one before it; or if what may have outlived a sign-out stays.
+     */
+    @Test func aWriteGoesByTheLastWipeOnlyOnceItLanded() throws {
+        #expect(store().removeWorkspace(Self.folderTwo, userId: place.userId, files: { [] }, key: key))
+        store().write(draft("before"), at: place, key: key)
+        let asked = store().generation
+        for (file, kept) in [(".ends", true), (".generation", false)] {
+            let path = folder.path + file
+            if file == ".generation" { try Data(try #require(asked.wipe).utf8).write(to: URL(fileURLWithPath: path)) }
+            var writing = store()
+            writing.meanwhile = { try? FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path) }
+            #expect(writing.write(draft("since"), at: place, key: key, asked: asked) == kept)
+            try mode(0o600, path)
+            #expect(writing.write(Self.turned, of: Data("a".utf8), at: place, key: key, asked: asked) == kept)
+            try mode(0o600, path)
+            #expect(store().read(at: place, key: key).draft?.text == (kept ? "since" : nil))
+            #expect(store().holdsPicture(at: place, key: key) == kept)
+        }
+    }
+
+    /*
+     * The note of the ends can't be read just now, then is damaged. Fails if the first is more than no answer; or if the second keeps
+     * every later draft from being kept and every end from being done, or lets an editor open since before it write.
+     */
+    @Test(arguments: [false, true], 0 ..< 5) func aNoteThatCantBeReadIsNoAnswerAndADamagedOneBeginsAnew(byAnEnd: Bool, damaged: Int) throws {
+        let note = URL(fileURLWithPath: folder.path + ".ends")
+        #expect(store().removeWorkspace(Self.folderTwo, userId: place.userId, files: { [] }, key: key))
+        let open = store().generation
+        #expect(store().write(draft("mine"), at: place, key: key, asked: open))
+        let noted = try Data(contentsOf: note)
+        try mode(0, note.path)
+        #expect(!store().write(draft("unsure"), at: place, key: key, asked: open) && store().generation.wipe == nil)
+        #expect(!store().removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key))
+        try mode(0o600, note.path)
+        #expect(try Data(contentsOf: note) == noted && store().generation == open && store().read(at: place, key: key).draft?.text == "mine")
+
+        let wipe = try #require(open.wipe)
+        let made = { (count: UInt64, folders: String) in #"{"wipe":"\#(wipe)","count":\#(count),"folders":{\#(folders)}}"# }
+        let damage = ["{", made(1, #""x":2"#), made(1, #""x":0"#), made(1, #""x":1,"y":1"#), made(.max, "")][damaged]
+        try Data(damage.utf8).write(to: note)
+        #expect(!store().write(draft("unsure"), at: place, key: key, asked: open))
+        if byAnEnd {
+            #expect(store().removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key) && store().count == 0)
+        }
+        let next = store().generation
+        #expect(!store().write(draft("open since before"), at: elsewhere, key: key, asked: open))
+        #expect(store().write(draft("opened again"), at: place, key: key, asked: next))
+        #expect(store().removeWorkspace(place.workspaceId, userId: place.userId, files: { [] }, key: key) && store().count == 0)
+        #expect(!store().write(draft("late"), at: place, key: key, asked: next))
+    }
+
+    /* As versions before 2.0.0 kept them: straight in the store. */
+    private func earlier(_ at: DraftPlace, _ text: String, picture: Bool = false) throws {
+        #expect(store().write(draft(text), at: at, key: key))
+        if picture {
+            #expect(store().write(Self.turned, of: Data(text.utf8), at: at, key: key))
+        }
+        let spot = try store().spot(at, key: key)
+        let (from, slot) = (spot.now.deletingLastPathComponent(), spot.now.lastPathComponent)
+        for name in try FileManager.default.contentsOfDirectory(atPath: from.path) where name.hasPrefix(slot) {
+            try FileManager.default.moveItem(at: from.appendingPathComponent(name), to: folder.appendingPathComponent(name))
+        }
+    }
+
+    /*
+     * HushOS stopped between a file's new record and the removal of its old one, with as many files kept as there may be. Fails if the file
+     * counts twice, so that somebody else's draft goes, or if an old record goes that no new one of its kind has replaced.
+     */
+    @Test func aRecordKeptBothWaysCountsOnce() throws {
+        try earlier(node(1), "from before", picture: true)
+        store().write(draft("since"), at: node(1), key: key)
+        try earlier(node(2), "from before")
+        for n in 3 ..< 50 { store().write(draft("d\(n)", savedAt: Self.now - 50_000 + UInt64(n)), at: node(n), key: key) }
+        let spot = try store().spot(node(49), key: key), text = "json"
+        try FileManager.default.copyItem(at: spot.now.appendingPathExtension(text), to: spot.old.appendingPathExtension(text))
+        #expect(store().write(draft("again"), at: node(48), key: key))
+        #expect(store().read(at: node(3), key: key).draft?.text == "d3")
+        #expect(store().read(at: node(49), key: key).draft?.text == "d49")
+        #expect(store().read(at: node(2), key: key).draft?.text == "from before" && store().holdsPicture(at: node(1), key: key))
+        #expect(!FileManager.default.fileExists(atPath: spot.old.appendingPathExtension(text).path))
+    }
+
+    /* Fails if an update loses what was unsaved, if the earlier text stays beside or before the one written since, or if a removal leaves it to come back. */
+    @Test func whatAnEarlierVersionKeptIsFoundReplacedAndRemoved() throws {
+        try earlier(place, "from before", picture: true)
+        #expect(!store().read(at: place, key: key).isAbsent && store().holdsPicture(at: place, key: key))
+        #expect(store().read(at: place, key: key).draft?.text == "from before")
+        guard case .found(let work, let bytes) = store().picture(at: place, key: key) else { Issue.record("the picture is lost"); return }
+        #expect(bytes == Data("from before".utf8))
+        // HushOS stopped between the new record and the old one's removal: the new one is what comes back.
+        let old = try store().spot(place, key: key).old.appendingPathExtension("json")
+        let before = try Data(contentsOf: old)
+        store().write(draft("since"), at: place, key: key)
+        try before.write(to: old)
+        #expect(store().read(at: place, key: key).draft?.text == "since")
+        store().write(draft("since"), at: place, key: key)
+        store().write(work, of: Data("since".utf8), at: place, key: key)
+        #expect(store().names().count == 3 && store().names().allSatisfy { $0.contains("/") })
+        #expect(store().read(at: place, key: key).draft?.text == "since")
+        try earlier(node(2), "from before", picture: true)
+        store().remove(at: node(2), key: key)
+        #expect(store().read(at: node(2), key: key).isAbsent && store().removePicture(at: node(2), key: key) && store().names().count == 3)
+    }
+
+    /* Fails if an end leaves an earlier version's draft of a file this phone lists there, or takes one of another folder. */
+    @Test func anEndTakesWhatAnEarlierVersionKeptOfTheFilesItIsGiven() throws {
+        try earlier(place, "theirs", picture: true)
+        try earlier(elsewhere, "another folder's")
+        // Never listed here: the one there is no finding, until its 30 days are over.
+        try earlier(node(3), "never listed")
+        let listed = [node(9).nodeId, place.nodeId.uppercased()]
+        #expect(store().removeWorkspace(place.workspaceId, userId: place.userId, files: { listed }, key: key))
+        #expect(store().read(at: place, key: key).isAbsent && !store().holdsPicture(at: place, key: key))
+        #expect(store().read(at: elsewhere, key: key).draft?.text == "another folder's")
+        #expect(store().names().count == 2)
     }
 
     @Test func theRestoreFollowsTheVersionTheTextStartedFrom() {
@@ -239,20 +565,22 @@ import Testing
         session.opened(store())
         // Another account signed in from the Files sheet while the app was away: the account's drafts wiped.
         DraftStore(folder: folder).wipe()
-        // The editor's next turn (a flush as the app comes back) asks under the generation it opened with.
-        #expect(!store().write(draft("the last account's text"), at: place, key: key, asked: session.asked(store())))
+        // The editor's next turn (a flush as the app comes back) asks under the generation it opened with, though its file is read again.
+        session.opened(store())
+        #expect(!store().write(draft("the last account's text"), at: place, key: key, asked: session.generation!))
         #expect(store().count == 0)
         // A new editor, opened after the wipe, writes.
         let next = DraftSession()
         next.opened(store())
-        #expect(store().write(draft("this account's"), at: place, key: key, asked: next.asked(store())))
+        #expect(DraftSession().generation == nil)
+        #expect(store().write(draft("this account's"), at: place, key: key, asked: next.generation!))
     }
 
     @Test func aWipeThatNeverGetsTheLockStillVoidsAWriteAlreadyUnderWay() {
         var writing = store()
         let folder = folder
         // The wipe comes from another process while this writer holds the lock, and times out on it.
-        writing.beforePublish = {
+        writing.meanwhile = {
             var wiping = DraftStore(folder: folder)
             wiping.activity = .expired
             wiping.wipe()
