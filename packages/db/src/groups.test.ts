@@ -16,11 +16,13 @@ import {
     signerFor,
     onLastConnection,
 } from '../test/helpers';
+import { letEdit } from '../test/edit-link';
 import * as signed from '../test/signed';
 import * as auth from './auth';
 import { db } from './client';
 import * as drive from './drive';
 import { isMember } from './drive';
+import { keepLink } from './edit-links';
 import * as groups from './groups';
 import { scopedId } from './ids';
 import * as rotations from './rotations';
@@ -1891,6 +1893,77 @@ describe('departures', () => {
                 route: { kind: 'remove', userId: pending.userId },
             }),
         ).toEqual({ status: 'members-changed', reason: 'remove-target' });
+    });
+
+    /* What the family's managers owe for links that let people edit (family-shares.ts, oweLinkChoices). */
+    async function withEditLink() {
+        const f = await threeMembers();
+        const root = await areaRoot(f.group, f.creator.userId);
+        const { id } = await letEdit(await linkOf(f.group, root, f.creator.userId));
+        const owes = async () => {
+            const [link] = await db.select().from(driveLinks).where(eq(driveLinks.id, id));
+            return { choice: link!.choice, since: link!.choiceSince, live: !link!.revokedAt };
+        };
+        /* The other manager removed, built on the list as it was at first. */
+        const remove = () => {
+            const removal = roster(f.head, f.creator.userId, 'remove leaver', {
+                changes: [{ userId: f.leaver.userId, status: 'left', roles: ['members'] }],
+                dropsHolder: true,
+            });
+            return groups.appendChain({
+                groupId: f.group.groupId,
+                uploaderUserId: f.creator.userId,
+                expectedRevision: f.head.revision,
+                route: { kind: 'remove', userId: f.leaver.userId },
+                roster: removal,
+                succession: succession(after(f.head, removal), f.creator.userId, 'remove leaver'),
+                cache: {},
+            });
+        };
+        const leave = (who = f.leaver) => groups.leaveGroup(f.group.groupId, who.userId);
+        return { ...f, linkId: id, owes, remove, leave };
+    }
+
+    test('somebody who leaves as they are removed counts as removed, whichever comes first', async () => {
+        for (const order of ['leaves first', 'removed first', 'at once']) {
+            const f = await withEditLink();
+            if (order === 'leaves first') await f.leave();
+            const both = await Promise.all([
+                f.remove(),
+                ...(order === 'at once' ? [f.leave()] : []),
+            ]);
+            expect(both[0]!.status, order).toBe('ok');
+            if (order === 'removed first')
+                expect(await f.leave()).toEqual({ status: 'not-member' });
+            expect(await f.owes(), order).toMatchObject({ choice: 'removed', live: true });
+            await resetDatabase();
+        }
+    });
+
+    test('a later leaving takes back nothing a removal owes, and asks again', async () => {
+        const f = await withEditLink();
+        await okHead(await f.remove());
+        const { since } = await f.owes();
+        expect(await f.leave(f.stayer)).toEqual({ status: 'left' });
+        const after2 = await f.owes();
+        expect(after2.choice).toBe('removed');
+        expect(after2.since!.getTime()).toBeGreaterThan(since!.getTime());
+        expect(
+            await keepLink({
+                workspaceId: f.group.areaId,
+                linkId: f.linkId,
+                userId: f.creator.userId,
+                since: since!,
+            }),
+        ).toEqual({ status: 'stale' });
+    });
+
+    test('a removal or leaving that is refused owes nothing', async () => {
+        const f = await withEditLink();
+        expect((await f.leave(f.creator)).status).toBe('organizer');
+        await okHead(await groups.appendChain(rosterWrite(f.group, f.head, f.creator.userId, 'x')));
+        expect(await f.remove()).toMatchObject({ status: 'stale' });
+        expect(await f.owes()).toEqual({ choice: null, since: null, live: true });
     });
 
     test('a holder who only had a self-grant to an area they made leaves it due for rotation', async () => {

@@ -35,7 +35,7 @@ import { admissionFits, lockPool } from './pool';
 import { pgCode } from './readiness';
 import type { RequestHalves } from './record-signatures';
 import { unheldWorkspaceCondition } from './reports';
-import { endDisallowedShares } from './family-shares';
+import { endDisallowedShares, oweLinkChoices } from './family-shares';
 import {
     rootWorkIn,
     rotateNodeIn,
@@ -1180,7 +1180,10 @@ async function lockAreas(tx: Tx, groupId: string) {
  * they could reach (by a grant, a self-grant or a share to them) is marked
  * due for rotation.
  */
-async function revokeAccess(tx: Tx, groupId: string, userId: string) {
+async function revokeAccess(tx: Tx, groupId: string, userId: string, how: 'left' | 'removed') {
+    // Somebody who leaves while a manager has them paused counts as removed: nothing they know of the
+    // family's links goes on for it. Asked before the pause goes with their membership.
+    const owes = how === 'removed' || (await liveHold(tx, groupId, userId)) ? 'removed' : 'left';
     // A hold on them, and every hold they placed, ends with their membership.
     await tx
         .delete(groupHolds)
@@ -1256,6 +1259,7 @@ async function revokeAccess(tx: Tx, groupId: string, userId: string) {
         )!;
         await dropSentFiles(tx, theirs);
         await endAddLinks(tx, theirs);
+        await oweLinkChoices(tx, groupId, owes);
     }
     if (reached.size > 0)
         await tx
@@ -1886,6 +1890,8 @@ async function applyRoster(
             // They left (or their account went) while the removal was in flight: a plain mark-left.
             if (member?.state !== 'active' && departed.has(change.userId)) {
                 dropsHolder ||= heldBefore;
+                // Of the family's links it is the removal it was meant to be.
+                await oweLinkChoices(tx, groupId, 'removed', { leftOnly: true });
                 continue;
             }
             if (member?.state !== 'active') membersChanged('remove-target');
@@ -1894,7 +1900,7 @@ async function applyRoster(
                 .update(groupMemberships)
                 .set({ state: 'removed', leftAt: now, updatedAt: now })
                 .where(where);
-            await revokeAccess(tx, groupId, change.userId);
+            await revokeAccess(tx, groupId, change.userId, 'removed');
         } else if (change.status === 'active') {
             if (member?.state !== 'active') membersChanged('entry-not-member');
             if (!sameRoles(member!.roles, change.roles)) {
@@ -2138,7 +2144,7 @@ async function depart(tx: Tx, groupId: string, userId: string): Promise<LeaveRes
     if (others.length === 0) {
         if (await billedPlan(tx, groupId)) return { status: 'billed' };
         await leave();
-        await revokeAccess(tx, groupId, userId);
+        await revokeAccess(tx, groupId, userId, 'left');
         await tx
             .update(groups)
             .set({ dissolvedAt: now, updatedAt: now })
@@ -2153,7 +2159,7 @@ async function depart(tx: Tx, groupId: string, userId: string): Promise<LeaveRes
     const blocked = blocker(membership.roles, others);
     if (blocked) return { status: blocked };
     await leave();
-    await revokeAccess(tx, groupId, userId);
+    await revokeAccess(tx, groupId, userId, 'left');
     await tx
         .insert(groupDepartures)
         .values({ groupId, userId, heldMembers: membership.roles.includes('members') })

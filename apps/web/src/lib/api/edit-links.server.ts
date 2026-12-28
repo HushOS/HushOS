@@ -9,6 +9,7 @@ import {
     editChallengeResponse,
     editLinkResponse,
     editVisitResponse,
+    linkResponse,
     linkWritersResponse,
 } from '@/lib/api/drive-responses.server';
 import {
@@ -25,6 +26,7 @@ import {
     linkTokenSchema,
     requestAddress,
     requireClient,
+    resealedFields,
     shareRecordSchema,
     uuidSchema,
     visitTicketSchema,
@@ -151,6 +153,31 @@ const routes = new Elysia()
                 },
                 async ({ user, params, body }) =>
                     editLinks.makeViewLink(user.id, body.workspaceId, params.id, body),
+            )
+            .post(
+                '/drive/edit-links/:id/keep',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({ workspaceId: uuidSchema, since: endSchema }),
+                    response: { 200: linkResponse },
+                },
+                async ({ user, params, body }) =>
+                    editLinks.keepLink(user.id, body.workspaceId, params.id, body.since),
+            )
+            .post(
+                '/drive/edit-links/:id/seal',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({
+                        ...resealedFields,
+                        workspaceId: uuidSchema,
+                        generation: epochSchema,
+                        keyEpoch: epochSchema,
+                    }),
+                    response: { 200: editLinkResponse },
+                },
+                async ({ user, params, body }) =>
+                    editLinks.sealEditLink(user.id, body.workspaceId, params.id, body),
             )
             // Who wrote what came through a link: for whoever can open the item, a share's grantee too.
             .post(

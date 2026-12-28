@@ -7541,6 +7541,8 @@ export const managedLinkColumns = {
     writerRecord: driveLinks.writerRecord,
     writerRecordKeyVersion: driveLinks.writerRecordKeyVersion,
     spaceLimit: driveLinks.spaceLimit,
+    choice: driveLinks.choice,
+    choiceSince: driveLinks.choiceSince,
 };
 
 /* The owner's view of a node's links: live ones, never the token, which was shown once. */

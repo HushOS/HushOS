@@ -243,7 +243,9 @@ export type DriveErrorCode =
      * A family folder is owed new keys, since somebody left or was removed: a link there gets no new
      * password or address until it has them.
      */
-    | 'folder-owed-keys';
+    | 'folder-owed-keys'
+    /* A view link can't start to edit at an address somebody took with them (LinkChoiceView, in `choice`). */
+    | 'choice-owed';
 
 /* ------------------------------------------------------------------------- */
 /* The client header                                                          */

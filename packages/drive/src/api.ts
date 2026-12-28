@@ -1101,8 +1101,16 @@ export type LinkView = {
         writerRecordKeyVersion: number | null;
         /* Bytes, as a decimal string; null for no limit of the link's own. */
         spaceLimit: string | null;
+        choice?: LinkChoiceView;
     };
 };
+/*
+ * What a family's managers have to choose for a link because somebody who knew its address went: a new
+ * address, to keep it, or to turn it off. After a removal it only shows until then. `since` names the
+ * choice when a manager keeps the link. A refusal to let a view link edit may say 'old' (DriveErrorCode
+ * 'choice-owed'): it is from before departures were noted, and takes a new address.
+ */
+export type LinkChoiceView = { after: 'left' | 'removed'; since: string };
 /* In a family folder: the link's record, and the folder's list with it on, sealed under `keyVersion` of its key. */
 export type FamilyLinkInput = {
     record: ShareRecordView;
@@ -1152,6 +1160,17 @@ export type ViewLinkChange = {
     secretEnvelope: string;
     family?: FamilyLinkInput;
 };
+/*
+ * An edit link sealed again at the generation it is at, for its item's present key: `linkEnvelope` for one a
+ * key change left behind, `word` in My files, `writerRecord` with the version of the folder's key it is
+ * under, null in My files.
+ */
+export type ResealedLink = {
+    linkEnvelope?: string;
+    word?: string;
+    writerRecord?: { envelope: string; keyVersion: number | null };
+};
+export type LinkSealInput = ResealedLink & { generation: number; keyEpoch: number };
 export type LinkWritersInput = {
     workspaceId: string;
     /* An item the caller can open, of the drive the links are in. */

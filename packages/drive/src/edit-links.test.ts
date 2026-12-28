@@ -185,6 +185,21 @@ describe('a page that has the link', () => {
         ).toHaveProperty('ticket');
     });
 
+    test('while it only shows, is told so and gets no ticket', async () => {
+        const l = await link();
+        await l.make();
+        const answered = await l.answer(await l.ask());
+        await db.$client.query(
+            `update drive_links set choice = 'removed', choice_since = now() where id = $1`,
+            [l.id],
+        );
+        const held = { code: 'held', status: 403 };
+        await expect(l.ask()).rejects.toMatchObject(held);
+        await expect(links.startEditVisit(l.token, ADDRESS, answered)).rejects.toMatchObject(held);
+        await driveRepository.revokeLink(owner.workspaceId, l.id, owner.userId);
+        await expect(l.ask()).rejects.toMatchObject({ status: 404 });
+    });
+
     test('nothing for a view link, one that ended, or one past its end date', async () => {
         const view = await viewLink(owner, place);
         await expect(links.askEditor(view, ADDRESS)).rejects.toMatchObject({ status: 404 });
@@ -231,6 +246,25 @@ test('one is made only under an id its maker’s drive gave, with one voucher an
             secretEnvelope: b64(randomBytes(136)),
         }),
     ).rejects.toMatchObject({ status: 404 });
+});
+
+test('a view link somebody took with them says what is to be chosen before it edits', async () => {
+    await viewLink(owner, place);
+    const [view] = await db.select().from(driveLinks);
+    const since = '2026-12-28T10:00:00.123Z';
+    await db.$client.query(`update drive_links set choice = 'left', choice_since = $1`, [since]);
+    await expect(
+        links.changeEditLink(owner.userId, owner.workspaceId, view!.id, {
+            ...(await generation(view!.id, 1, hybridKeys('first'))),
+            generation: 0,
+            keyEpoch: place.keyEpoch,
+            expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+        }),
+    ).rejects.toMatchObject({
+        code: 'choice-owed',
+        status: 409,
+        data: { choice: { after: 'left', since } },
+    });
 });
 
 test('whoever can open the item reads who a link’s keys are vouched for by, and nobody else', async () => {

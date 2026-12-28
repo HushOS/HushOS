@@ -44,6 +44,8 @@ test('nothing sets them on by default, and their routes answer as routes that ar
         ['POST', `/nodes/${id}/edit-links`, { workspaceId }],
         ['POST', `/edit-links/${id}/generation`, { workspaceId }],
         ['POST', `/edit-links/${id}/view`, { workspaceId }],
+        ['POST', `/edit-links/${id}/keep`, { workspaceId }],
+        ['POST', `/edit-links/${id}/seal`, { workspaceId }],
         ['POST', '/link-writers', { workspaceId, nodeId: id, writers: [] }],
     ] as ['GET' | 'POST', string, object?][])
         expect(await ask(method, path, body), `${method} ${path}`).toEqual(none);

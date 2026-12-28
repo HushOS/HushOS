@@ -1239,7 +1239,7 @@ export const driveApi = new Elysia()
                 '/drive/nodes/:id/rotation/items',
                 {
                     params: t.Object({ id: uuidSchema }),
-                    query: t.Object({ pastKeys: pastKeysQuery }),
+                    query: t.Object({ pastKeys: pastKeysQuery, linkRoles: linkRolesQuery }),
                     body: t.Object({
                         workspaceId: uuidSchema,
                         items: t.Array(uuidSchema, { minItems: 1, maxItems: 200 }),
@@ -1253,6 +1253,7 @@ export const driveApi = new Elysia()
                         params.id,
                         body.items,
                         query.pastKeys === '1',
+                        query.linkRoles?.split(','),
                     ),
             )
             .post(
