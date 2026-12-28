@@ -61,6 +61,7 @@ const LISTS = [
     'create-flicker',
     'create-folder',
     'drive',
+    'folder-open',
     'list-keyboard',
     'long-list',
     'mobile',
