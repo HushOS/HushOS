@@ -59,6 +59,10 @@ async function retype(page: Page, text: string) {
     await expect(editor(page)).toContainText(text);
 }
 
+/* Coming back to the tab, which starts a check of the families: WebKit's bringToFront says nothing of it. */
+const comeBack = (page: Page) =>
+    page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+
 /* Which editor wrote each draft this browser holds: the drafts themselves are sealed. */
 function drafts(page: Page) {
     return page.evaluate(async () => {
@@ -205,9 +209,7 @@ test.describe.serial('unsaved text at the end of a family', () => {
         ] as const) {
             await openEditor(sam.page);
             const held = await hold(sam.page, pattern, respond);
-            await sam.page.evaluate(() =>
-                document.dispatchEvent(new Event('visibilitychange', { bubbles: true })),
-            );
+            await comeBack(sam.page);
             await expect.poll(held.asked, { timeout: 60_000 }).toBeGreaterThan(0);
             await retype(sam.page, text);
             held.answer();
@@ -261,7 +263,16 @@ test.describe.serial('unsaved text at the end of a family', () => {
         // The first tab finds out by itself: its editor closes, and the text of both is gone.
         await sam.page.bringToFront();
         await expect(editor(sam.page)).toHaveCount(0, { timeout: 120_000 });
-        await expect.poll(() => drafts(sam.page), { timeout: 60_000 }).toEqual([]);
+        // The check that ends it runs as he comes back, unless one ran within the last minute.
+        await expect
+            .poll(
+                async () => {
+                    await comeBack(sam.page);
+                    return drafts(sam.page);
+                },
+                { timeout: 90_000, intervals: [5_000] },
+            )
+            .toEqual([]);
 
         // The second goes on with its text on screen, says it isn't kept, and keeps none.
         await retype(other, 'typed after the end');
