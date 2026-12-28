@@ -64,7 +64,7 @@ await post(`UpdateBucket?id=${id}`, {
             ID: 'abort-incomplete-uploads',
             Status: 'Enabled',
             Filter: { Prefix: '' },
-            // A day after the last of ours (QUEUED_UPLOAD_MOST_HOURS): sooner, its parts would go while it is open.
+            // A day after the last of ours (UPLOAD_MOST_HOURS): sooner, its parts would go while it is open.
             AbortIncompleteMultipartUpload: { DaysAfterInitiation: 8 },
         },
     ],

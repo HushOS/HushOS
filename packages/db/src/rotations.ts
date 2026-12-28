@@ -113,6 +113,23 @@ export const ROTATION_BATCH = 200;
 export function knownLinkRoles(named: readonly string[] = []): LinkRole[] {
     return named.includes('editor') ? ['viewer', 'editor'] : ['viewer'];
 }
+/*
+ * Whether an edit link (docs/editable-links-design.md 6) is this device's to carry. What opens one is
+ * kept under its maker's own settings key and never under the item's, so no other account can seal it:
+ * it is work for its maker's device alone, which seals it or says it can't. Left out by anybody, that
+ * device too, it waits under the old key.
+ */
+const linkMaker = sql`coalesce(${driveLinks.sharedBy}, ${driveLinks.granterUserId})`;
+function editLinkOf(userId: string, linkRoles?: readonly string[]) {
+    return knownLinkRoles(linkRoles).includes('editor')
+        ? and(eq(driveLinks.role, 'editor'), sql`${linkMaker} = ${userId}`)
+        : sql`false`;
+}
+/* One nobody will ever carry: its maker has left the family. */
+const editLinkLeftBehind = and(
+    eq(driveLinks.role, 'editor'),
+    sql`not ${grantedByMember(linkMaker, driveLinks.workspaceId)}`,
+);
 
 export type RotationRow = typeof driveRotations.$inferSelect;
 
@@ -286,6 +303,8 @@ export type RotationWorkNode = NodeRow & {
         kdfVersion: number;
         record: WorkRecord | null;
     }[];
+    /* The edit links the asking device is to seal again (editLinkOf); absent when it names none. */
+    editLinks?: { id: string; kdfVersion: number; record: WorkRecord | null }[];
 };
 export type WorkRecord = { statement: Buffer; signature: Buffer; mlDsaKey: Buffer };
 
@@ -293,8 +312,8 @@ export type WorkRecord = { statement: Buffer; signature: Buffer; mlDsaKey: Buffe
  * Each node with everything sealed under its key, as the rotation re-seals it:
  * its ready versions, its live shares with the grantee's identity, and its live
  * links, leaving out any share or link whose granter has left the group (the
- * rotation revokes those as unsealed) and any link of a kind the device doesn't
- * know (knownLinkRoles). Rows in `page` order.
+ * rotation revokes those as unsealed). Edit links are apart, and only those that
+ * are the asking device's (editLinkOf). Rows in `page` order.
  */
 /* A share's or link's record as the walk checks it, or null for one made without (My files, or before records). */
 function recordOf(row: {
@@ -309,7 +328,8 @@ function recordOf(row: {
 async function workNodes(
     tx: Tx,
     page: SubtreeRow[],
-    linkRoles: readonly string[] = [],
+    /* Who asks, and the kinds of link their device names. */
+    asking: { userId: string; linkRoles?: readonly string[] } | null,
     pastKeys?: PastKeys,
 ): Promise<RotationWorkNode[]> {
     const ids = page.map((row) => row.id);
@@ -403,6 +423,7 @@ async function workNodes(
               .select({
                   id: driveLinks.id,
                   nodeId: driveLinks.nodeId,
+                  role: driveLinks.role,
                   hasPassword: driveLinks.hasPassword,
                   secretEnvelope: driveLinks.secretEnvelope,
                   kdfVersion: driveLinks.kdfVersion,
@@ -415,10 +436,15 @@ async function workNodes(
                   and(
                       inArray(driveLinks.nodeId, ids),
                       isNull(driveLinks.revokedAt),
-                      inArray(driveLinks.role, knownLinkRoles(linkRoles)),
                       or(
-                          isNotNull(driveLinks.record),
-                          grantedByMember(driveLinks.granterUserId, driveLinks.workspaceId),
+                          and(
+                              eq(driveLinks.role, 'viewer'),
+                              or(
+                                  isNotNull(driveLinks.record),
+                                  grantedByMember(driveLinks.granterUserId, driveLinks.workspaceId),
+                              ),
+                          ),
+                          asking ? editLinkOf(asking.userId, asking.linkRoles) : undefined,
                       ),
                   ),
               )
@@ -482,7 +508,7 @@ async function workNodes(
                         record: recordOf(s),
                     })),
                 links: links
-                    .filter((l) => l.nodeId === row.id)
+                    .filter((l) => l.nodeId === row.id && l.role === 'viewer')
                     .map((l) => ({
                         id: l.id,
                         hasPassword: l.hasPassword,
@@ -490,6 +516,17 @@ async function workNodes(
                         kdfVersion: l.kdfVersion,
                         record: recordOf(l),
                     })),
+                ...(knownLinkRoles(asking?.linkRoles).includes('editor')
+                    ? {
+                          editLinks: links
+                              .filter((l) => l.nodeId === row.id && l.role === 'editor')
+                              .map((l) => ({
+                                  id: l.id,
+                                  kdfVersion: l.kdfVersion,
+                                  record: recordOf(l),
+                              })),
+                      }
+                    : {}),
             },
         ];
     });
@@ -501,7 +538,11 @@ async function workNodes(
  * removal) re-keys in its own transaction, read before any Drive rotation
  * exists to list it. Null when the workspace has no root.
  */
-export async function rootWorkIn(tx: Tx, workspaceId: string, linkRoles?: readonly string[]) {
+export async function rootWorkIn(
+    tx: Tx,
+    workspaceId: string,
+    asking: { userId: string; linkRoles?: readonly string[] },
+) {
     const [root] = await tx
         .select({ id: driveNodes.id })
         .from(driveNodes)
@@ -513,7 +554,7 @@ export async function rootWorkIn(tx: Tx, workspaceId: string, linkRoles?: readon
             ),
         );
     if (!root) return null;
-    const [node] = await workNodes(tx, [{ id: root.id, depth: 0 }], linkRoles);
+    const [node] = await workNodes(tx, [{ id: root.id, depth: 0 }], asking);
     return node ?? null;
 }
 
@@ -529,7 +570,8 @@ type RotationWorkInput = {
     targetEpoch: number;
     after?: { depth: number; id: string } | null;
     limit?: number;
-    /* The kinds of link the asking device names (knownLinkRoles). */
+    /* Who asks, and the kinds of link their device names (editLinkOf). Without them, view links alone. */
+    userId?: string;
     linkRoles?: readonly string[];
     pastKeys?: PastKeys;
 };
@@ -605,7 +647,8 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
     `);
     const page = result.rows.slice(0, limit);
     const last = page.at(-1);
-    const nodes = await workNodes(tx, page, input.linkRoles, input.pastKeys);
+    const asking = input.userId ? { userId: input.userId, linkRoles: input.linkRoles } : null;
+    const nodes = await workNodes(tx, page, asking, input.pastKeys);
     // Asked for before every batch: the change is being walked (underUnrotatedParent).
     await rotationAsked(tx, input.workspaceId, input.rootId);
     return {
@@ -654,7 +697,7 @@ export async function rotationItems(input: {
                 chain.ancestors.some(({ id: above }) => above === input.rootId);
             if (inside && !(await inFrozen(tx, id))) rows.push({ id, depth: chain.depth });
         }
-        return workNodes(tx, rows, undefined, input.pastKeys);
+        return workNodes(tx, rows, null, input.pastKeys);
     });
 }
 
@@ -741,7 +784,15 @@ export type RotatedNodeInput = {
          */
         shares: { id: string; shareEnvelope: Buffer; prevShareEnvelope?: Buffer | null }[];
         links: { id: string; linkEnvelope: Buffer; secretEnvelope: Buffer }[];
-        /* Links the owner's device could not re-seal: revoked, since nobody could open them anyway. */
+        /*
+         * The maker's own edit links (editLinkOf). Their secret is nowhere under the item's key, so
+         * there is none to send: one sent among `links` isn't taken.
+         */
+        editLinks?: { id: string; linkEnvelope: Buffer }[];
+        /*
+         * Links the device could not re-seal: revoked, since nobody could open them anyway. An edit link
+         * only if it is the device's to carry.
+         */
         unsealableLinks: string[];
         /* The kinds of link the device names: it seals and ends no other (knownLinkRoles). */
         linkRoles?: readonly string[];
@@ -1651,8 +1702,8 @@ export async function rotateNodeIn(
                 ),
             );
     }
-    // Neither sealed again nor ended if it is of a kind this device doesn't know.
-    const knownLink = inArray(driveLinks.role, knownLinkRoles(rotated.linkRoles));
+    // An edit link is sealed again, or ended, by its maker's device alone; from any other it is passed over.
+    const ownEditLink = editLinkOf(input.userId, rotated.linkRoles);
     for (const link of rotated.links)
         await tx
             .update(driveLinks)
@@ -1666,12 +1717,29 @@ export async function rotateNodeIn(
                 and(
                     eq(driveLinks.id, link.id),
                     eq(driveLinks.nodeId, item.id),
-                    knownLink,
+                    eq(driveLinks.role, 'viewer'),
                     isNull(driveLinks.revokedAt),
                     or(
                         isNotNull(driveLinks.record),
                         grantedByMember(driveLinks.granterUserId, driveLinks.workspaceId),
                     ),
+                ),
+            );
+    for (const link of rotated.editLinks ?? [])
+        await tx
+            .update(driveLinks)
+            .set({
+                linkEnvelope: link.linkEnvelope,
+                secretEnvelope: null,
+                keyEpoch: epoch,
+                kdfVersion: LINK_KDF_VERSION,
+            })
+            .where(
+                and(
+                    eq(driveLinks.id, link.id),
+                    eq(driveLinks.nodeId, item.id),
+                    ownEditLink,
+                    isNull(driveLinks.revokedAt),
                 ),
             );
     if (rotated.unsealableLinks.length)
@@ -1682,12 +1750,12 @@ export async function rotateNodeIn(
                 and(
                     inArray(driveLinks.id, rotated.unsealableLinks),
                     eq(driveLinks.nodeId, item.id),
-                    knownLink,
+                    or(eq(driveLinks.role, 'viewer'), ownEditLink),
                     isNull(driveLinks.revokedAt),
                 ),
             );
-    // Anything still sealed under the old key that the client did not re-seal is dead: revoke it,
-    // but for the links it doesn't know.
+    // Anything still sealed under the old key that the client did not re-seal is dead: revoke it. An
+    // edit link waits there for its maker's device instead, unless there will be none.
     await tx
         .update(driveShares)
         .set({ revokedAt: now, updatedAt: now })
@@ -1704,7 +1772,7 @@ export async function rotateNodeIn(
         .where(
             and(
                 eq(driveLinks.nodeId, item.id),
-                knownLink,
+                or(eq(driveLinks.role, 'viewer'), editLinkLeftBehind),
                 isNull(driveLinks.revokedAt),
                 sql`${driveLinks.keyEpoch} < ${epoch}`,
             ),

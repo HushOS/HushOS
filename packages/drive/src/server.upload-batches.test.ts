@@ -390,15 +390,91 @@ describe('beginning', () => {
             expect(uploadExpiresAt).toBe((await row(id)).expiresAt.toISOString());
         });
 
-        test('one begun alone keeps its day', async () => {
+        test('one begun alone has a day again, and only for whoever began it', async () => {
             const { upload } = await server.beginUpload(
                 owner.userId,
                 owner.workspaceId,
                 await uploadInput(owner, owner, year),
             );
             await age(upload.id, 20, 4);
-            await more(upload.id);
+            await share(owner, year, sam, 'editor');
+            await more(upload.id, sam);
             expect(await left(upload.id)).toBe(4);
+            await more(upload.id);
+            expect(await left(upload.id)).toBe(24);
+        });
+
+        test('nobody whose access ended as they asked, and no move, gets more time', async () => {
+            await share(owner, year, sam, 'editor');
+            const { upload } = await server.beginUpload(
+                sam.userId,
+                owner.workspaceId,
+                await uploadInput(sam, owner, year),
+            );
+            await age(upload.id, 20, 4);
+            // Past the look at their access, as the share ends.
+            await db.$client.query('update drive_shares set revoked_at = now()');
+            const longer = (by: Account) =>
+                driveRepository.extendUpload(owner.workspaceId, upload.id, by.userId, {
+                    hours: 24,
+                    most: 168,
+                });
+            await longer(sam);
+            expect(await left(upload.id)).toBe(4);
+            // Under the row's rules of a move out of another drive.
+            const moved = await server.beginUpload(
+                owner.userId,
+                owner.workspaceId,
+                await uploadInput(owner, owner, year),
+            );
+            await age(moved.upload.id, 20, 4);
+            await db.$client.query(
+                `update drive_uploads set move_workspace_id = $2, move_node_id = $3, move_version_id = $3,
+                    move_change_seq = 1, move_freed_bytes = 0, move_by = $4 where id = $1`,
+                [moved.upload.id, sam.workspaceId, randomUUID(), owner.userId],
+            );
+            await more(moved.upload.id);
+            expect(await left(moved.upload.id)).toBe(4);
+        });
+
+        test('time is counted from when the lock is had: one that ended in the wait stays ended', async () => {
+            const [ended, open] = [await sent(), await sent()];
+            const held = lockObserver();
+            /* More is asked for, and waits for the lock held here. */
+            const asks = async (id: string) => {
+                await held.query('begin');
+                await held.query('select 1 from workspaces where id = $1 for update', [
+                    owner.workspaceId,
+                ]);
+                const answer = more(id).then(
+                    () => null,
+                    (error: unknown) => error,
+                );
+                await vi.waitFor(async () => {
+                    expect(await held.waitingOn('workspaces')).toBe(true);
+                });
+                return { answer };
+            };
+            try {
+                const first = await asks(ended);
+                await held.query(
+                    'update drive_uploads set expires_at = clock_timestamp() where id = $1',
+                    [ended],
+                );
+                await held.query('commit');
+                expect(await first.answer).toMatchObject({ code: 'expired' });
+                const second = await asks(open);
+                const [had] = (await held.query('select clock_timestamp() as at')) as {
+                    at: Date;
+                }[];
+                await held.query('commit');
+                expect(await second.answer).toBeNull();
+                expect((await row(open)).expiresAt.getTime()).toBeGreaterThanOrEqual(
+                    had!.at.getTime() + 60 * 3600_000,
+                );
+            } finally {
+                await held.end();
+            }
         });
 
         test('one that ended meanwhile stays ended', async () => {

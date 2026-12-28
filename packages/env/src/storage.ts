@@ -13,6 +13,11 @@ const flag = z
 
 // 8 MiB parts and S3's 10,000-part ceiling put the hard cap just under 80 GiB.
 const MAX_FILE_CEILING = 10_000n * 8n * 1024n * 1024n;
+/*
+ * What of that a file can have. Past 64 GiB an object is padded to whole GiB, and 79 are more than
+ * 10,000 parts: 78, less the room for a thumbnail (64 KiB and its tag).
+ */
+const LARGEST_FILE = 78n * 1024n ** 3n - 65_552n;
 
 /*
  * The primary object store, needed by the web app and the worker. Any S3-compatible
@@ -72,6 +77,13 @@ export const storageEnv = createEnv({
          */
         DRIVE_ADD_LINKS_ENABLED: flag,
         /*
+         * Links that let people edit (docs/editable-links-design.md 6). Being built: none can be made
+         * yet, so leave it off. While it is off an edit link is a kind this server doesn't know: it is
+         * handed to no device, and none can seal or end one in a key change. One whose maker has left the
+         * family ends with the next change all the same: nobody could open it again.
+         */
+        DRIVE_EDIT_LINKS_ENABLED: flag,
+        /*
          * A key change leaves a file's earlier versions as they are and carries their keys
          * (docs/version-history-design.md 4). Being built: leave it off. On, a key change is only for
          * apps that say they know the past keys, and the others are told to update. Not to be turned off
@@ -87,7 +99,8 @@ export const storageEnv = createEnv({
             .transform(BigInt)
             .refine((value) => value >= 1n && value <= MAX_FILE_CEILING, {
                 message: 'DRIVE_MAX_FILE_BYTES must be between 1 and 83886080000.',
-            }),
+            })
+            .transform((value) => (value > LARGEST_FILE ? LARGEST_FILE : value)),
     },
     runtimeEnv: process.env,
     emptyStringAsUndefined: true,

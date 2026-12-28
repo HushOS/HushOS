@@ -56,6 +56,7 @@ import {
     MAX_KEPT_CONFIRM,
     MAX_TRASH_BATCH,
     MAX_PART_URLS_PER_REQUEST,
+    MAX_PARTS,
     RETIRED_SHARE_ENVELOPE_BYTES,
     MAX_SHARE_ENVELOPE_BYTES,
     SHARE_ENVELOPE_LENGTHS,
@@ -67,7 +68,6 @@ import {
     NAME_MAX_CODE_POINTS,
     PART_URL_TTL_SECONDS,
     QUEUED_PART_URL_TTL_SECONDS,
-    QUEUED_UPLOAD_MOST_HOURS,
     QUEUED_UPLOAD_TTL_HOURS,
     BATCH_PART_URLS,
     MAX_BATCH_PARTS,
@@ -77,6 +77,7 @@ import {
     TOMBSTONE_DAYS,
     TRASH_RETENTION_DAYS,
     TRASH_BATCHES_PER_MINUTE,
+    UPLOAD_MOST_HOURS,
     UPLOAD_TTL_HOURS,
     DOCUMENT_KINDS,
     WORKSPACE_DOCUMENT_BYTES,
@@ -2038,19 +2039,27 @@ const MAX_PADDED_BYTES = () =>
             Number(storageEnv.DRIVE_MAX_FILE_BYTES) + THUMBNAIL_MAX_BYTES + CHUNK_TAG_BYTES,
         ),
     ));
+/* The limit as it is said, in the units the apps use: rounded down, so a file of that size fits. */
+export function sizeLimit(bytes: bigint) {
+    const [unit, name] = bytes >= 1024n ** 3n ? [1024n ** 3n, 'GB'] : [1024n ** 2n, 'MB'];
+    const tenths = (bytes * 10n) / unit;
+    return `${tenths / 10n}${tenths % 10n ? `.${tenths % 10n}` : ''} ${name}`;
+}
+const tooLarge = () =>
+    new DriveError(
+        'too-large',
+        `Files can be at most ${sizeLimit(storageEnv.DRIVE_MAX_FILE_BYTES)} on this server.`,
+        413,
+    );
 export function parseCiphertextSize(value: string, chunkCount: number) {
-    if (!Number.isInteger(chunkCount) || chunkCount < 1 || chunkCount > 10_000)
+    if (!Number.isInteger(chunkCount) || chunkCount < 1)
         throw new DriveError('invalid', 'Invalid chunk count.');
+    if (chunkCount > MAX_PARTS) throw tooLarge();
     if (!/^[0-9]{1,16}$/.test(value)) throw new DriveError('invalid', 'Invalid object size.');
     const size = BigInt(value);
     if (!validObjectSize(Number(size), chunkCount))
         throw new DriveError('invalid', 'The object size does not fit its chunk count.');
-    if (size - BigInt(CHUNK_TAG_BYTES * chunkCount) > MAX_PADDED_BYTES())
-        throw new DriveError(
-            'too-large',
-            `Files can be at most ${Number(storageEnv.DRIVE_MAX_FILE_BYTES / (1024n * 1024n * 1024n))} GiB on this server.`,
-            413,
-        );
+    if (size - BigInt(CHUNK_TAG_BYTES * chunkCount) > MAX_PADDED_BYTES()) throw tooLarge();
     return size;
 }
 
@@ -2254,7 +2263,7 @@ function requireOpen({ status, expiresAt }: { status: string; expiresAt: Date })
 
 /*
  * More presigned part URLs; they expire (presignParts) and can always be reissued. Whoever began the
- * upload in a batch has longer to finish it from then on (QUEUED_UPLOAD_TTL_HOURS).
+ * upload has its time again from then on: a large file takes longer than a day on a slow line.
  */
 export async function uploadPartUrls(
     userId: string,
@@ -2267,17 +2276,14 @@ export async function uploadPartUrls(
     requireOpen(row);
     if (!Number.isInteger(from) || from < 1 || from > (row.chunkCount ?? 0))
         throw new DriveError('invalid', 'Invalid part number.');
-    let { expiresAt } = row;
-    if (row.begunBy === userId) {
-        const now = await driveRepository.extendUpload(workspaceId, uploadId, userId, {
-            hours: QUEUED_UPLOAD_TTL_HOURS,
-            most: QUEUED_UPLOAD_MOST_HOURS,
-        });
-        if (!now) throw uploadGone();
-        // It may have been finished, or have ended, since it was read.
-        requireOpen(now);
-        ({ expiresAt } = now);
-    }
+    const now = await driveRepository.extendUpload(workspaceId, uploadId, userId, {
+        hours: row.audience ? QUEUED_UPLOAD_TTL_HOURS : UPLOAD_TTL_HOURS,
+        most: UPLOAD_MOST_HOURS,
+    });
+    if (!now) throw uploadGone();
+    // It may have been finished, or have ended, since it was read.
+    requireOpen(now);
+    const { expiresAt } = now;
     return {
         ...(await presignParts(row, from, Math.min(Math.max(1, count), MAX_PART_URLS_PER_REQUEST))),
         uploadExpiresAt: expiresAt.toISOString(),
@@ -3932,6 +3938,15 @@ export function rotationWorkView(row: RotationWorkRow) {
             kdfVersion: link.kdfVersion,
             record: recordView(link.record),
         })),
+        ...(row.editLinks
+            ? {
+                  editLinks: row.editLinks.map((link) => ({
+                      id: link.id,
+                      kdfVersion: link.kdfVersion,
+                      record: recordView(link.record),
+                  })),
+              }
+            : {}),
     };
 }
 /* A file's past keys, and the lists its key change closes (packages/db history.ts). */
@@ -4066,12 +4081,20 @@ function rotatingElsewhere(data?: { results: { id: string; status: string }[] })
 
 const CURSOR = /^(\d{1,3}):([0-9a-f-]{36})$/;
 
+/*
+ * The kinds of link a device names (packages/db rotations.ts, knownLinkRoles) that this server serves.
+ * While DRIVE_EDIT_LINKS_ENABLED is off an edit link is a kind it doesn't know: handed to nobody, and no
+ * device's batch seals or ends one. (One whose maker has left ends either way: rotations.ts.)
+ */
+export function servedLinkRoles(named?: readonly string[]) {
+    return storageEnv.DRIVE_EDIT_LINKS_ENABLED ? named : named?.filter((role) => role !== 'editor');
+}
+
 export async function rotationWork(
     userId: string,
     workspaceId: string,
     nodeId: string,
     after?: string | null,
-    /* The kinds of link the device names (packages/db rotations.ts, knownLinkRoles). */
     linkRoles?: readonly string[],
     knowsPastKeys = false,
 ) {
@@ -4087,7 +4110,8 @@ export async function rotationWork(
         rootId: nodeId,
         targetEpoch: rotation.targetEpoch,
         after: cursor ? { depth: Number(cursor[1]), id: cursor[2]! } : null,
-        linkRoles,
+        userId,
+        linkRoles: servedLinkRoles(linkRoles),
         pastKeys,
     });
     if (!work.nodes.length && !after) {
@@ -4162,6 +4186,8 @@ export type RotatedNodeWire = {
         }[];
         shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
         links: { id: string; linkEnvelope: string; secretEnvelope: string }[];
+        /* The device's own edit links, which have no secret under the item's key. */
+        editLinks?: { id: string; linkEnvelope: string }[];
         unsealableLinks: string[];
         /* Something carried may open with a kept key that was out of reach: what is kept stays. */
         hold?: boolean;
@@ -4278,8 +4304,12 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                       linkEnvelope: decodeEnvelope(link.linkEnvelope, SIZES.keyEnvelope),
                       secretEnvelope: linkSecretEnvelope(link.secretEnvelope),
                   })),
+                  editLinks: node.rotated.editLinks?.map((link) => ({
+                      id: link.id,
+                      linkEnvelope: decodeEnvelope(link.linkEnvelope, SIZES.keyEnvelope),
+                  })),
                   unsealableLinks: node.rotated.unsealableLinks,
-                  linkRoles: node.rotated.linkRoles,
+                  linkRoles: servedLinkRoles(node.rotated.linkRoles),
                   ring: node.rotated.ring ? ringInput(node.rotated.ring) : null,
               }
             : null,

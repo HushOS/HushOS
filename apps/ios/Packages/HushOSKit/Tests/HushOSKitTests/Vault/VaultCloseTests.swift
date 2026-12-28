@@ -363,6 +363,37 @@ extension OnFakeDrive {
     }
 
     /*
+     * A large upload past its first day, given more time as its addresses were asked for again, and then cancelled from elsewhere.
+     * Fails if the phone keeps only the first end: it would take the upload for expired, and send the file again.
+     */
+    @Test func moreTimeIsKeptWithTheAddresses() async throws {
+        let server = try FakeDrive()
+        let vault = try await KeyChangeElsewhereTests().launched(server)
+        let content = try temporaryFile("content", Data("marker".utf8))
+        let folder = content.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var sealed = try await vault.sealUpload(fileURL: content, name: "film.mov", mime: nil, in: server.a, replacing: nil, thumbnail: nil, into: folder)
+        let first = Date(timeIntervalSince1970: 2_000_000_000), day: TimeInterval = 24 * 3600
+        sealed.expiresAt = first
+        var end: String? = (first + day).ISO8601Format()
+        server.intercept = { method, parts, _ in
+            guard method == "GET", parts.last == "parts" else { return nil }
+            var answer: [String: Any] = ["parts": [["partNumber": 1, "length": 0, "url": "https://drive.test/store/fresh"] as [String: Any]],
+                                         "urlExpiresAt": "2099-01-01T00:00:00Z"]
+            answer["uploadExpiresAt"] = end
+            return (200, answer)
+        }
+        let fresh = try await vault.readdressed(sealed, parts: [1])
+        #expect(fresh.urls[1] == "https://drive.test/store/fresh")
+        let cancelled = DriveAPIError.server(409, "This upload is aborted.")
+        #expect(await vault.setback(of: cancelled, on: fresh, restarts: 0, asked: false, in: folder, now: first + 3600) == .fail)
+        #expect(await vault.setback(of: cancelled, on: fresh, restarts: 0, asked: false, in: folder, now: first + day) == .startAgain)
+        // A server that gives no more time says nothing of it: the end it began with stands.
+        end = nil
+        #expect(try await vault.readdressed(sealed, parts: [1]).expiresAt == first)
+    }
+
+    /*
      * The server had refused the upload for good just as the session ended. Fails if the closed vault still judges it: the queue
      * would begin it again, give it up, or have it aborted under a session that is over.
      */
