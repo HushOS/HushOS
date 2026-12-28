@@ -1,0 +1,49 @@
+crates/hushos-core/examples/family_sharing_fixtures.rs
+  s_8bd9913459f3b0::t_3de6829a3167d4 253-276,313-319,468-500,589
+crates/hushos-core/fixtures/web-family-sharing.json
+  s_4677cab5ae2f49::t_7975c50c779f27 22,33,44,55,71,73,79,81,87,89,110,112,118,120,126,128,134,136,157,159,180,182,188,190,196,198,219,221,227,229,235,237,243,245,251,253,259,261,394,414,434,455,476,496,517,537,557,577,600,616,631,646,663,689,700,718,729,756,768,779,791,803,814,839-1081,1089,1114,1125,1148,1173,1184,1195,1218,1230,1248,1303,1328,1344,1369,1380,1391,1414,1439,1455,1481,1492,1508,1520,1531,1558,1570,1588,1600,1623,1635,1659,1671,1694,1706,1724,1749,1760,1787,1799,1831,1854,1866,1877,1900,1912,1936,1948,1970,1983,1996,2009,2022,2035,2055,2088,2121,2141
+crates/hushos-core/src/groups/family_shares.rs
+  s_4677cab5ae2f49::t_e1af07a228b41b 1261-1262,1282,1336-1340,1458-1461,1469-1475
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_d2d0d9e8f27c9a 687
+docs/family-sharing-design.md
+  s_8bd9913459f3b0::t_933000854a05ad 152
+packages/crypto/scripts/family-sharing-fixtures.ts
+  s_8bd9913459f3b0::t_7de97fc4a84da8 572-612,672-710
+packages/crypto/src/__fixtures__/core-family-sharing.json
+  s_4677cab5ae2f49::t_6b9708562af54d 9,11,17,19,25,27,33,35,41,43,49,51,63,82,86,94,98,106,110,118,122,149,168,172,180,184,200,212,216,232,251,255,263,267,275,279,305,317,321,347,359,363,371,375,402,425,429,437,441,455,469,473,487,506,510,524,543,547,561,580,584,598,612,616,625-766,772,795,799,807,811,838,857,861,891,895,909,928,932,946,965,969,994,996,1002,1004,1010,1012,1024,1026,1032,1034,1040,1042,1058,1071,1093,1109,1126,1142,1152,1167,1187,1207
+packages/crypto/src/asked.test.ts
+  s_4677cab5ae2f49::t_0686900a395cb6 1-3,530,534,545,558,562,581,620-656,658-660,662,664-665
+packages/crypto/src/drive/link-writer.test.ts
+  s_4677cab5ae2f49::t_292ebf6d90b976 1,363-402
+packages/crypto/src/drive/link-writer.ts
+  s_4677cab5ae2f49::t_e28a6d257105cc 96-104,106-107,114,426,440-445,482
+packages/crypto/src/groups/family-shares.ts
+  s_4677cab5ae2f49::t_725b049d754e46 1088,1114-1118,1246-1250,1255,1259-1261
+packages/crypto/src/groups/family-sharing-fixtures.test.ts
+  s_8bd9913459f3b0::t_a3064a7c3c5926 192
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e0b3b8c25e5f51839fd0901fd663304bcc9130e7",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_8bd9913459f3b0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bbc1-d6f3-7c50-a035-e8d53a21a062",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
