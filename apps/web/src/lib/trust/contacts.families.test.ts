@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { noDrafts } from '@/lib/groups/test-harness';
 import type { CreateGroupBody, SettingsEnvelope } from '@hushos/crypto';
 import { digest } from '@hushos/crypto/signatures';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
@@ -143,6 +144,7 @@ describe('families on an account whose settings did not open here', () => {
             openIdentity: async () => alice.served,
             forgetFolders: async () => {},
             forgetCopies: async () => {},
+            drafts: noDrafts,
             rotations: null,
         };
         await expect(createFamily(ctx, 'Lindqvist family')).rejects.toThrow(FAMILY_SETTINGS_NEEDED);

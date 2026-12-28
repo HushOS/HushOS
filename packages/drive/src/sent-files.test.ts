@@ -354,6 +354,28 @@ describe('beginning', () => {
         expect(await authRepository.rateLimitEndsAt(visit)).toBeNull();
     });
 
+    test('a refusal whose answer from the database was lost: closed at the store, and nobody’s hour used up', async () => {
+        const on = await link({ spaceLimit: BigInt(SIZE) });
+        const ticket = await on.visit();
+        await used(`add:sends:visit:${openAddTicket(ticket)!.visitId}`, 298);
+        const begin = () => sending.beginSentFile(on.token, ADDRESS, input(ticket));
+        const { id } = await begin();
+        const real = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>;
+        const lost = vi.spyOn(db, 'transaction').mockImplementation((async (...args: unknown[]) => {
+            const result = await real(...args);
+            if ((result as { status?: string } | undefined)?.status === 'full')
+                throw new Error('Connection terminated');
+            return result;
+        }) as never);
+        await expect(begin()).rejects.toThrow('Connection terminated');
+        lost.mockRestore();
+        expect(store.dropped).toEqual([store.opened[1]]);
+        // The last one of the visit's hour is there still.
+        await sending.cancelSentFile(on.token, ADDRESS, { ticket, id });
+        await begin();
+        await expect(begin()).rejects.toMatchObject(refused);
+    });
+
     test('an address whose tries keep failing is stopped for a minute, before the store hears of more', async () => {
         const [full, open] = [await link({ spaceLimit: 16n }), await link()];
         const begin = (on: typeof full, ticket: string, address = ADDRESS) =>

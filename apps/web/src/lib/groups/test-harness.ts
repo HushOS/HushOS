@@ -397,6 +397,7 @@ export function harness(
         openIdentity: async () => ({ kemPublicKey: '' }),
         forgetFolders: async (ids) => void mirrorsDeleted.push([...ids]),
         forgetCopies: async (ids) => void copiesDeleted.push([...ids]),
+        drafts: noDrafts,
         rotations: options.rotations === false ? null : rotations,
     };
 
@@ -424,6 +425,15 @@ export function harness(
         guard,
     };
 }
+
+/* For a context whose test keeps no drafts. */
+export const noDrafts: GroupContext['drafts'] = {
+    read: async () => ({ ends: new Map(), stays: new Set() }),
+    hold: async () => {},
+    holds: () => [],
+    letGo: () => {},
+    end: async () => {},
+};
 
 /*
  * Gives `contexts` (one tab, or several of one account) the app's own turns at a family's lock.

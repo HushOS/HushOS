@@ -15,7 +15,7 @@ import { familyGuardOf, type FamilyGuard, type GroupContext } from './context';
 import { joinStatus } from './join';
 import { createMemoryGroupStore, type GroupStore } from './store';
 import { fetchServed, syncGroup, wipeGroup } from './sync';
-import { takingTurns } from './test-harness';
+import { noDrafts, takingTurns } from './test-harness';
 import { account, bytes, pinOf } from './worker-testkit';
 
 /*
@@ -206,6 +206,7 @@ async function invitedFamily() {
             openIdentity: async () => bob.served,
             forgetFolders: async () => {},
             forgetCopies: async () => {},
+            drafts: noDrafts,
             rotations: null,
         };
         return {

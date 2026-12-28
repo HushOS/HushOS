@@ -397,5 +397,30 @@ describe('an app that signs with the keys from before the upgrade', () => {
         } finally {
             await ask('alter table file_versions drop constraint fails');
         }
+
+        // The database made them, and only its answer to the first was lost: both are told as restored.
+        pen = writing.penV2(sam.userId);
+        const both = [await toRestore(pen), await toRestore(pen)] as const;
+        const real = edge.db.transaction.bind(edge.db) as (...args: unknown[]) => Promise<unknown>;
+        let losses = 0;
+        const lost = vi.spyOn(edge.db, 'transaction').mockImplementation((async (
+            ...args: unknown[]
+        ) => {
+            const result = await real(...args);
+            const { currentVersionId } = await rowOf(both[0].nodeId);
+            if (currentVersionId === both[0].versionId && !losses++)
+                throw new Error('Connection terminated');
+            return result;
+        }) as never);
+        const told = await restore(pen, [...both]);
+        lost.mockRestore();
+        expect(losses).toBeGreaterThan(0);
+        expect(told.body.results).toMatchObject(
+            both.map(({ nodeId, versionId }) => ({
+                id: nodeId,
+                status: 'restored',
+                node: { id: nodeId, currentVersion: { id: versionId } },
+            })),
+        );
     });
 });

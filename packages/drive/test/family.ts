@@ -118,7 +118,7 @@ export async function family() {
     /* The member lists the server has, the newest last. */
     const rosters = [body.roster];
     /* The family's sync on a device: its member list accepted, and the folder's key opened. */
-    async function synced(call: Call, creating: { stagedEnvelope: string } | null) {
+    async function synced(call: Call, creating: { stagedEnvelope: string } | null, opens = true) {
         const accepted = await call('groupAccept', {
             userId,
             groupId,
@@ -133,6 +133,7 @@ export async function family() {
             ...(creating ? { creating } : {}),
         });
         if (accepted.status !== 'accepted') throw new Error(accepted.status);
+        if (!opens) return accepted;
         await call('groupOpenArea', {
             groupId,
             workspaceId: ws,
@@ -147,12 +148,12 @@ export async function family() {
     const first = await synced(mine, { stagedEnvelope });
     record = first.record!;
     account = await settings({ [groupId]: first.pin! });
-    /* A device of the manager's that never saw any of it. */
-    async function device() {
+    /* A device of the manager's that never saw any of it. `opens`: false while it has only the member list. */
+    async function device({ opens = true } = {}) {
         const call = await unlocked();
         await call('settingsKeyOpen', { userId, settingsKey });
         await call('settingsOpen', { userId, envelope: account });
-        await synced(call, null);
+        await synced(call, null, opens);
         return call;
     }
 

@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import type { GroupContext } from '@/lib/groups/context';
 import { beforeEach, expect, test, vi } from 'vitest';
 
 /*
@@ -38,6 +39,7 @@ vi.mock('@/lib/groups/outbox', () => ({
     stageChange: async () => ({}),
 }));
 vi.mock('@/lib/groups/sync', () => ({
+    listFamilies: async (ctx: GroupContext) => (await ctx.api.listGroups()).groups,
     syncGroup: async () => world.sync(),
     syncLocked: async () => world.sync(),
     // As the real one: one family's failure is its own result.

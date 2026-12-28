@@ -1,4 +1,5 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import {
     overclaims,
     envelopeLengthFor,
@@ -10,6 +11,7 @@ import {
     underUnrotatedParent,
     versionSigned,
     walk,
+    type Tx,
 } from './drive';
 import { inFrozen } from './kept';
 import { isPastKey } from './history';
@@ -43,9 +45,41 @@ export type RestoreInput = {
     halves?: RequestHalves;
 };
 
+/*
+ * Whether this restore was made already and its answer was lost: the version it asks for is there, by the same
+ * person, of the bytes of the version it names, and it took the place of the one it was to take the place of.
+ */
+async function madeAlready(tx: Tx, input: RestoreInput) {
+    const [from, over] = [alias(fileVersions, 'from_version'), alias(fileVersions, 'over_version')];
+    const [made] = await tx
+        .select({ id: fileVersions.id })
+        .from(fileVersions)
+        .innerJoin(from, eq(from.objectId, fileVersions.objectId))
+        .innerJoin(over, eq(over.supersededAt, fileVersions.readyAt))
+        .where(
+            and(
+                eq(fileVersions.id, input.version.id),
+                eq(fileVersions.nodeId, input.nodeId),
+                eq(fileVersions.status, 'ready'),
+                // Whoever made it, also after a key change signed it again.
+                eq(
+                    sql`coalesce(${fileVersions.originSignerId}, ${fileVersions.signerId})`,
+                    input.userId,
+                ),
+                eq(from.id, input.fromVersionId),
+                eq(from.nodeId, input.nodeId),
+                eq(over.id, input.expectedVersionId),
+                eq(over.nodeId, input.nodeId),
+            ),
+        );
+    return !!made;
+}
+
+/* Asked again it answers as the first time, with the file as it is by now, and makes nothing. */
 export async function restoreAsNew(input: RestoreInput) {
     const { workspaceId, userId, nodeId, version } = input;
-    return transactionKeeping(['ok'], async (tx) => {
+    // `again` is no outcome to commit: nothing changed, so the drive's change number doesn't either.
+    const done = await transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, workspaceId);
         const chain = await walk(tx, nodeId);
         if (
@@ -57,6 +91,8 @@ export async function restoreAsNew(input: RestoreInput) {
             return { status: 'not-found' as const };
         const { refused } = await standing(tx, userId, chain);
         if (refused) return { status: refused };
+        if (await madeAlready(tx, input))
+            return { status: 'again' as const, node: (await selectNodes(tx, [nodeId]))[0]! };
         if (chain.trashed) return { status: 'trashed' as const };
         // A new record goes under the file's own key, which a key change that hasn't reached it is about to end.
         if (await underUnrotatedParent(tx, workspaceId, chain))
@@ -152,6 +188,7 @@ export async function restoreAsNew(input: RestoreInput) {
             .set({ currentVersionId: version.id, changeSeq, updatedAt: now })
             .where(eq(driveNodes.id, nodeId));
         const [restored] = await selectNodes(tx, [nodeId]);
-        return { status: 'ok' as const, node: restored!, displacedVersionId: presentId };
+        return { status: 'ok' as const, node: restored! };
     });
+    return done.status === 'again' ? { ...done, status: 'ok' as const } : done;
 }
