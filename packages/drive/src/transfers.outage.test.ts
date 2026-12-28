@@ -686,6 +686,42 @@ describe('a fault, HushOS being there', () => {
         expect(b.item(id).status).toBe('done');
     });
 
+    test.each([
+        ['paused by then, it keeps its room', false, []],
+        ['failed by then, it gives its room back and keeps its reason', true, ['up-1']],
+    ])(
+        'refused addresses because the folder is no longer theirs: %s',
+        async (_name, fails, aborted) => {
+            const events: string[] = [];
+            let refuse!: () => void;
+            const b = bench({
+                firstUrls: 2,
+                send: async (_objectId, index) => {
+                    await settleIn(100);
+                    if (fails && index === 1)
+                        return { ok: false, status: 400, retryable: false, message: 'Refused.' };
+                    return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
+                },
+                onEvent: (event) => events.push(event.type),
+            });
+            (b.api as unknown as DriveApi).uploadPartUrls = async () => {
+                await new Promise<void>((resolve) => (refuse = resolve));
+                throw new DriveApiError('No.', 'forbidden', 403);
+            };
+            const id = b.add(3);
+            await settle(50);
+            if (!fails) await b.manager.pause(id);
+            await settle(1_000);
+            const before = b.item(id);
+            expect(before.status).toBe(fails ? 'failed' : 'paused');
+            refuse();
+            await settle(MINUTE);
+            expect(b.server.aborted).toEqual(aborted);
+            expect(b.item(id)).toMatchObject({ status: before.status, error: before.error });
+            expect(events.filter((type) => type === 'failed')).toHaveLength(fails ? 1 : 0);
+        },
+    );
+
     test('an upload that failed is told so once, and a changed file found later doesn’t start it over', async () => {
         const holds: (() => void)[] = [];
         const events: string[] = [];

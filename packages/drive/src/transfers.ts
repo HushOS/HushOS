@@ -3314,10 +3314,20 @@ export function createTransferManager(options: TransferManagerOptions) {
                         if (u.generation !== generation) return;
                         u.inFlight.delete(part);
                         if (isLockError(error)) return locked();
-                        // A refusal that comes once it is paused or over says nothing more of it.
-                        if (!sending(u, generation)) return void schedule();
+                        /*
+                         * A refusal that comes once it is paused or over says nothing more of it. One
+                         * that failed meanwhile has its reason, and still lets go of what it reserved.
+                         */
+                        const late = () => {
+                            if (sending(u, generation)) return false;
+                            if (u.generation === generation && u.item.status === 'failed')
+                                letGo(u, error);
+                            void schedule();
+                            return true;
+                        };
+                        if (late()) return;
                         if (await endedMeanwhile(u, error)) return;
-                        if (!sending(u, generation)) return void schedule();
+                        if (late()) return;
                         letGo(u, error);
                         fail(u, wordsOf(u, error, 'The upload failed.'));
                     });
