@@ -146,6 +146,16 @@ export const SIZES = {
         makerRecord: sealed(4 * KEY),
         dropKey: hybridSealLength(ML_KEM_1024, KEY + DIGEST, 0),
     },
+    /*
+     * A link that lets people edit (drive/link-writer.ts): the maker's word for its keys, what shows the server that a
+     * visitor has them, and what is sealed of it and with what it wrote.
+     */
+    linkWriter: {
+        word: hybridSignature(ML_DSA_87),
+        ticket: hybridSignature(ML_DSA_87),
+        record: sealed(3 * KEY),
+        name: sealed(2 + 400),
+    },
     /* A node's or a link's key under another key, and an origin's opening key. */
     keyEnvelope: sealed(KEY),
     /* A past key of a file under its present one, with the digests of two signed lists (drive/history.ts). */

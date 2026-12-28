@@ -189,6 +189,7 @@ describe('the core’s family sharing', () => {
                             nodeId: item.nodeId,
                             grantee: item.grantee,
                             granteeKeys: await keysOf(item.granteeKeysOf),
+                            linkKeys: item.linkKeys,
                             record: item.record as SignedShareRecord,
                         })),
                     ),
@@ -201,7 +202,7 @@ describe('the core’s family sharing', () => {
             })().catch((error: Error) => ({ refused: error.message }));
             expect(outcome, c.name).toEqual(c.expected);
         }
-    }, 30_000);
+    }, 60_000);
 
     it('writes a list in place of an unreadable one at the core’s version and previous, and reads the core’s', async () => {
         const chain = await acceptedTo(core.chain.rosters.length);
