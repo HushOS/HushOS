@@ -110,7 +110,8 @@ export function createObjectStore(config: StoreConfig) {
 
     // R2 and Garage answer 501 (not implemented): they keep no versions, and aren't asked again.
     let listsVersions = true;
-    // Seen to hide what it is told to delete, by a store that lists no versions.
+    // Seen to hide what it is told to delete. That is how the bucket is, whatever these credentials may
+    // list and under which prefix, so only a restart forgets it.
     let hides = false;
 
     /*
@@ -392,7 +393,8 @@ export function createObjectStore(config: StoreConfig) {
 
         /*
          * One page of keys under `prefix` after `startAfter`, in key order, with
-         * when the store last wrote each; used by the orphan sweep and nothing else.
+         * when the store last wrote each and its size; used by the orphan sweep and the count of what
+         * is left at the replica, and nothing else.
          */
         async list(prefix: string, startAfter: string | null, max = 1000) {
             const page = await client.send(
@@ -405,7 +407,15 @@ export function createObjectStore(config: StoreConfig) {
             );
             return {
                 objects: (page.Contents ?? []).flatMap((entry) =>
-                    entry.Key ? [{ key: entry.Key, modifiedAt: entry.LastModified ?? null }] : [],
+                    entry.Key
+                        ? [
+                              {
+                                  key: entry.Key,
+                                  modifiedAt: entry.LastModified ?? null,
+                                  size: entry.Size ?? 0,
+                              },
+                          ]
+                        : [],
                 ),
                 truncated: Boolean(page.IsTruncated),
             };

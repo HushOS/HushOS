@@ -25,6 +25,7 @@ import { PARTS_AT_ONCE, PART_SIZE, nameOfParts, planParts, within } from './copy
 import {
     GIVE_UP_AFTER,
     auditObjects,
+    countLeftAtReplica,
     deleteObjects,
     replicateObjects,
     sweepCopies,
@@ -1496,6 +1497,98 @@ describe('an unfinished copy', () => {
         expect(await sweep(2)).toEqual({ listed: 1, ended: 0 });
         expect(await uploadsOpen(object.key)).toHaveLength(1);
         expect(await sweep(7.1)).toEqual({ listed: 1, ended: 1 });
+    });
+});
+
+describe('what is left at the replica', () => {
+    // Every other test leaves something in the shared one.
+    let own: Awaited<ReturnType<typeof makeBucket>>;
+    let sent: string[];
+    beforeAll(() => {
+        own = makeBucket();
+        own.store.client.middlewareStack.add(
+            (next, context) => (args) => {
+                sent.push(context.commandName!);
+                return next(args);
+            },
+            { step: 'initialize' },
+        );
+    });
+    afterAll(() => own?.remove());
+    beforeEach(() => {
+        sent = [];
+    });
+    afterEach(async () => {
+        for (const { key } of (await own.store.list('ws/', null)).objects)
+            await own.store.delete(key);
+    });
+    const count = (days: number, pausedUntil?: Date) =>
+        countLeftAtReplica({ replica: own.store }, { now: at(days), pausedUntil });
+    /* A page of one, so that a few objects are many pages. */
+    const oneByOne = (days: number) =>
+        countLeftAtReplica(
+            { replica: { list: (prefix, after) => own.store.list(prefix, after, 1) } },
+            { now: at(days), pages: 2 },
+        );
+
+    test('is counted where nothing names it, a week on, and none of it is deleted', async () => {
+        const [live, waits] = [await stored(1), await stored(1)];
+        const [closed, account] = [await stored(2), await stored(3)];
+        await copy('small', { to: own.store });
+        await copy('large', { to: own.store });
+        for (const object of [waits, closed, account]) await purge(object);
+        await rows(CLOSE, closed.objectId);
+        // As an account's deletion left it before its copies were deleted too.
+        await rows('delete from drive_object_deletions where object_id = $1', account.objectId);
+
+        sent = [];
+        expect(await count(8, at(9))).toEqual({ skipped: 'paused' });
+        expect(sent).toEqual([]);
+        expect(await count(6.9)).toEqual({ objects: 0, bytes: 0, completed: true });
+        // Numbers, and nothing else: this is what the log gets.
+        expect(await count(7.1)).toEqual({
+            objects: 2,
+            bytes: closed.bytes.length + account.bytes.length,
+            completed: true,
+        });
+        // Not a deletion among what the store was asked, by name or in any other way.
+        expect(new Set(sent)).toEqual(new Set(['ListObjectsV2Command']));
+        for (const { key, bytes } of [live, waits, closed, account])
+            expect(await own.store.head(key)).toMatchObject({ size: bytes.length });
+    });
+
+    test('is counted once in a pass of several runs, apart from the primary’s sweep', async () => {
+        const keys = [1, 2, 3, 4, 5].map((n) => `ws/${owner.workspaceId}/${n}`);
+        for (const [index, key] of keys.entries())
+            await store(own.store, key, Buffer.alloc(10 ** index));
+        await driveRepository.setSweepCursor('orphans', keys[3]!);
+        for (let pass = 0; pass < 2; pass++) {
+            expect(await oneByOne(8)).toEqual({ objects: 2, bytes: 11, completed: false });
+            expect(await oneByOne(8)).toEqual({ objects: 2, bytes: 1100, completed: false });
+            expect(await oneByOne(8)).toEqual({ objects: 1, bytes: 10_000, completed: true });
+        }
+        expect(await driveRepository.getSweepCursor('orphans')).toBe(keys[3]);
+    });
+
+    test('says no key and no account when it fails, and goes on where it was', async () => {
+        await driveRepository.setSweepCursor('left-at-replica', 'ws/before');
+        // Postgres takes no such text, and the error of a query names what it was asked.
+        const key = `ws/${owner.workspaceId}/\0`;
+        const list = async () => ({
+            objects: [{ key, modifiedAt: new Date(0), size: 1 }],
+            truncated: false,
+        });
+        const said = await countLeftAtReplica({ replica: { list } });
+        expect(said).toMatchObject({ failed: { cause: { code: '22021' } } });
+        expect(JSON.stringify(said)).not.toContain(owner.workspaceId);
+        expect(await driveRepository.getSweepCursor('left-at-replica')).toBe('ws/before');
+        // Nor is the night's other work undone by a store that refuses.
+        const refused = async () => {
+            throw answer(403, 'AccessDenied');
+        };
+        expect(await countLeftAtReplica({ replica: { list: refused } })).toEqual({
+            failed: { kind: 'AccessDenied' },
+        });
     });
 });
 

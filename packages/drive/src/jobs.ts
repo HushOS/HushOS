@@ -6,6 +6,7 @@ import {
     sentFilesRepository,
     withReplicaLock,
 } from '@hushos/db';
+import { sanitizeFailure } from '@hushos/logging';
 import {
     ANSWER_WITHIN_MS,
     copyObject,
@@ -533,7 +534,12 @@ type Listed = { key: string; modifiedAt: Date | null };
  * anything younger than the age bound waits for the next pass, and a key with
  * no timestamp is never touched.
  */
-export function selectOrphans(listed: Listed[], known: Set<string>, now: Date, minAgeDays: number) {
+export function selectOrphans<T extends Listed>(
+    listed: T[],
+    known: Set<string>,
+    now: Date,
+    minAgeDays: number,
+) {
     const cutoff = now.getTime() - minAgeDays * 24 * 3600 * 1000;
     return listed.filter(
         (entry) =>
@@ -590,6 +596,45 @@ export async function sweepOrphans(
         }
     }
     await driveRepository.setSweepCursor('orphans', cursor);
+    return counts;
+}
+
+/*
+ * What the replica holds that nothing names: the copies of accounts deleted before their deletion
+ * covered the replica too. Only counted, never deleted: `list` is all this can do there. The orphan
+ * sweep's rules and its bounded pages, from a cursor of its own; a pass that took several runs is the
+ * sum of theirs, up to the one that says `completed`.
+ *
+ * Numbers alone, as this goes into the log. Nor is an error passed on, as a query's message holds the
+ * keys it was asked for: its kind is said, and the next run counts those pages again.
+ */
+export async function countLeftAtReplica(
+    { replica }: { replica: Pick<ObjectStore, 'list'> | null },
+    options: { pausedUntil?: Date | null; pages?: number; now?: Date } = {},
+) {
+    if (!replica) return { skipped: 'no replica' as const };
+    const now = options.now ?? new Date();
+    if (options.pausedUntil && options.pausedUntil > now) return { skipped: 'paused' as const };
+    const counts = { objects: 0, bytes: 0, completed: false };
+    try {
+        let cursor = await driveRepository.getSweepCursor('left-at-replica');
+        for (let page = 0; page < (options.pages ?? 20); page++) {
+            const { objects, truncated } = await replica.list(ORPHAN_PREFIX, cursor, 1000);
+            const known = await driveRepository.knownObjectKeys(objects.map(({ key }) => key));
+            for (const { size } of selectOrphans(objects, known, now, ORPHAN_MIN_AGE_DAYS)) {
+                counts.objects++;
+                counts.bytes += size;
+            }
+            cursor = truncated ? (objects.at(-1)?.key ?? cursor) : null;
+            if (!truncated) {
+                counts.completed = true;
+                break;
+            }
+        }
+        await driveRepository.setSweepCursor('left-at-replica', cursor);
+    } catch (error) {
+        return { failed: sanitizeFailure(error) };
+    }
     return counts;
 }
 
