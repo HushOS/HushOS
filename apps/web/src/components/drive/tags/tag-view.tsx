@@ -12,7 +12,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { PaletteIcon, PencilIcon, RotateCcwIcon, TagIcon, Trash2Icon } from 'lucide-react';
 import { useId, useState, useSyncExternalStore } from 'react';
-import { EmptyState, LIST_COLUMN, SkeletonRows } from '@/components/drive/file-list';
+import { EmptyState, LIST_COLUMN, SkeletonRows, useSince } from '@/components/drive/file-list';
 import { FileMark } from '@/components/drive/file-mark';
 import { Swatch, TagColourPicker } from '@/components/drive/tags/tag-colour';
 import { TagDialog } from '@/components/drive/tags/tag-dialog';
@@ -71,11 +71,21 @@ import { invalidateTags, placeTagsQueryOptions, saveTags } from '@/lib/drive/tag
  * open here, opened as its own page opens it.
  */
 export function TagView({ tagId, workspaceId }: { tagId: string; workspaceId: string | null }) {
-    if (workspaceId === null) return <PlaceTagView tagId={tagId} place={MY_FILES_PLACE} />;
-    return <FamilyTagView tagId={tagId} workspaceId={workspaceId} />;
+    const since = useSince(`${workspaceId} ${tagId}`);
+    if (workspaceId === null)
+        return <PlaceTagView tagId={tagId} place={MY_FILES_PLACE} since={since} />;
+    return <FamilyTagView tagId={tagId} workspaceId={workspaceId} since={since} />;
 }
 
-function FamilyTagView({ tagId, workspaceId }: { tagId: string; workspaceId: string }) {
+function FamilyTagView({
+    tagId,
+    workspaceId,
+    since,
+}: {
+    tagId: string;
+    workspaceId: string;
+    since: number;
+}) {
     const { userId } = useDrive();
     const { places, checking, error, retry } = useTagPlaces(userId, workspaceId);
     // Let go of here, the page goes at once, with what is open over it: its client goes first, and what
@@ -98,8 +108,14 @@ function FamilyTagView({ tagId, workspaceId }: { tagId: string; workspaceId: str
                 </Button>
             </EmptyState>
         );
-    if (place?.ready) return <PlaceTagView tagId={tagId} place={place} />;
-    if (place || checking) return <SkeletonRows rows={4} />;
+    if (place?.ready) return <PlaceTagView tagId={tagId} place={place} since={since} />;
+    if (place || checking)
+        return (
+            <div className="@container/list flex flex-1 flex-col">
+                <PageHeader title={UNNAMED} />
+                <TagWaiting since={since} />
+            </div>
+        );
     return (
         <EmptyState
             icon={TagIcon}
@@ -109,13 +125,47 @@ function FamilyTagView({ tagId, workspaceId }: { tagId: string; workspaceId: str
     );
 }
 
+/* The column heads, there before the rows are. */
+function TagHeads() {
+    return (
+        <thead>
+            <tr className="h-10 border-b border-rule text-xs font-semibold text-muted-foreground">
+                <th scope="col" className="pl-5 text-left sm:pl-8">
+                    Name
+                </th>
+                <th scope="col" className={cn(LIST_COLUMN.changedAlone, 'w-40 text-left')}>
+                    Changed
+                </th>
+                <th
+                    scope="col"
+                    className={cn(LIST_COLUMN.sizeAlone, 'w-28 pr-5 text-right sm:pr-8')}
+                >
+                    Size
+                </th>
+            </tr>
+        </thead>
+    );
+}
+/* The page's heading before the tag's name is known: said, not shown. */
+const UNNAMED = <span className="sr-only">Tag</span>;
+function TagWaiting({ since }: { since: number }) {
+    return (
+        <>
+            <table className="w-full table-fixed border-collapse">
+                <TagHeads />
+            </table>
+            <SkeletonRows rows={4} since={since} />
+        </>
+    );
+}
+
 /*
  * Everything carrying one tag, across every folder of its place, from the
  * catalogue on this device; each item opens where it is. The tag itself is
  * edited here where this device may write in its place: its name, its colour,
  * and its removal, which takes it off every item with it.
  */
-function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
+function PlaceTagView({ tagId, place, since }: { tagId: string; place: TagPlace; since: number }) {
     const workspaceId = place.workspaceId;
     const family = workspaceId !== null;
     const client = family ? clientFor(workspaceId) : driveClient;
@@ -220,7 +270,7 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                             {tag.name}
                         </span>
                     ) : registry.isPending ? (
-                        '…'
+                        UNNAMED
                     ) : (
                         'No such tag'
                     )
@@ -233,7 +283,9 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                           ]
                               .filter(Boolean)
                               .join(' ')
-                        : 'This tag is gone.'
+                        : registry.isPending
+                          ? undefined
+                          : 'This tag is gone.'
                 }
             >
                 {tag && place.writable && (
@@ -297,34 +349,13 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                     />
                 </div>
             )}
-            {registry.isPending && <SkeletonRows rows={4} />}
+            {registry.isPending && <TagWaiting since={since} />}
             {tag && items.length > 0 && (
                 <table
                     aria-label={`Items tagged ${tag.name}`}
                     className="w-full table-fixed border-collapse"
                 >
-                    <thead>
-                        <tr className="h-10 border-b border-rule text-xs font-semibold text-muted-foreground">
-                            <th scope="col" className="pl-5 text-left sm:pl-8">
-                                Name
-                            </th>
-                            <th
-                                scope="col"
-                                className={cn(LIST_COLUMN.changedAlone, 'w-40 text-left')}
-                            >
-                                Changed
-                            </th>
-                            <th
-                                scope="col"
-                                className={cn(
-                                    LIST_COLUMN.sizeAlone,
-                                    'w-28 pr-5 text-right sm:pr-8',
-                                )}
-                            >
-                                Size
-                            </th>
-                        </tr>
-                    </thead>
+                    <TagHeads />
                     <tbody>
                         {items.map((node) => {
                             const size = nodeSize(node);

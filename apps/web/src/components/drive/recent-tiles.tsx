@@ -3,9 +3,9 @@ import { cn } from 'cn';
 import type { MouseEvent, ReactNode } from 'react';
 import {
     CornerCheck,
-    reveal,
     TILE_FOCUS,
     TILE_FOCUS_WITHIN,
+    useQuiet,
     type Modifiers,
 } from '@/components/drive/file-list';
 import { useHoldFirstPaint } from '@/components/drive/first-paint';
@@ -55,7 +55,7 @@ export function RecentTiles({
     focusShown,
     revealed,
     unsettled,
-    calm,
+    isEntering,
     entriesFor,
     name,
     onSelect,
@@ -72,8 +72,8 @@ export function RecentTiles({
     revealed: boolean;
     /* Drawn, not yet the server's: nothing acts on them. */
     unsettled: ReadonlySet<string>;
-    /* Taking the place of a pending one: no entrance. */
-    calm: ReadonlySet<string>;
+    /* Arriving in the row now (lib/drive/entrance.ts). */
+    isEntering: (id: string) => boolean;
     entriesFor: (node: DriveNode) => MenuEntry[][];
     name: (node: DriveNode) => ReactNode;
     onSelect: (id: string, event?: Modifiers) => void;
@@ -84,7 +84,7 @@ export function RecentTiles({
 }) {
     return (
         <ul aria-label="Recent" className={GRID} style={columnsOf(columns)}>
-            {rows.map((node, index) => {
+            {rows.map((node) => {
                 const pending = isPendingRow(node.id);
                 const inert = unsettled.has(node.id);
                 const isSelected = selected.has(node.id);
@@ -100,7 +100,7 @@ export function RecentTiles({
                                     data-node-id={pending ? undefined : node.id}
                                     data-pending-row={pending ? node.id : undefined}
                                     data-selected={isSelected || undefined}
-                                    {...(calm.has(node.id) ? {} : reveal(index))}
+                                    data-reveal={isEntering(node.id) ? '' : undefined}
                                 />
                             }
                             onContextMenu={(event) => {
@@ -203,8 +203,9 @@ function Tile({
 /* Placeholder tiles, shaped like the ones that replace them; they hold the first paint as SkeletonRows does. */
 export function SkeletonTiles({ columns, shown }: { columns: number; shown: number }) {
     useHoldFirstPaint();
+    const quiet = useQuiet();
     return (
-        <output aria-label="Loading" className={GRID} style={columnsOf(columns)}>
+        <output aria-label="Loading" className={GRID} style={{ ...columnsOf(columns), ...quiet }}>
             {Array.from({ length: shown }, (_, index) => (
                 <span key={index} className="flex flex-col gap-2 p-2">
                     <span className="aspect-[1.55] w-full animate-pulse rounded-lg bg-muted" />

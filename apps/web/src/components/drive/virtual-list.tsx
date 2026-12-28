@@ -162,7 +162,7 @@ export type Placed = { index: number; before: number };
  * The virtualizer for a list drawn at `list`: `count` items of `size` pixels (a grid's
  * row with its gap). `keep` holds indexes drawn wherever the screen is. `placed` lists
  * the items to draw in order with the room before each; `after` is the room after the
- * last; `first` is the first index actually on screen, for the entrance's stagger.
+ * last.
  */
 export function useVirtualRows({
     count,
@@ -240,7 +240,6 @@ export function useVirtualRows({
             virtualizer,
             placed,
             after: total - end,
-            first: virtualizer.range?.startIndex ?? 0,
         };
     }, [items, total, virtualizer]);
     // Rendered inside the list on every render of it, so it sees every commit that may move it.
@@ -709,8 +708,8 @@ export function linesIn(box: Box, top: number, size: number, height = size): [nu
 
 /*
  * A table's body drawn by `useVirtualRows`: spacer rows hold the place of the rows not
- * drawn, so the columns, borders and row semantics are a plain table's. `row(index,
- * stagger)` draws one row (with its key); `estimate` is a row's height until one is
+ * drawn, so the columns, borders and row semantics are a plain table's. `row(index)`
+ * draws one row (with its key); `estimate` is a row's height until one is
  * drawn. A spacer is one cell in the first column: spanning more columns than are shown
  * (a phone hides three) would add columns of its own and squeeze the name.
  */
@@ -726,7 +725,7 @@ export function VirtualTableBody({
     ids: readonly string[];
     estimate: number;
     keep: number[];
-    row: (index: number, stagger: number) => ReactNode;
+    row: (index: number) => ReactNode;
     beside?: Beside;
     /* Given to useListSelection, whose box then takes rows not drawn too. */
     itemsIn?: RefObject<ItemsIn | null>;
@@ -736,7 +735,7 @@ export function VirtualTableBody({
     // fall, and a size that changed with the reading would move every row below the screen
     // (and the browser's scroll with them) on every scroll.
     const size = useDrawnSize(body, rowHeight, estimate, (a, b) => Math.abs(a - b) < 1);
-    const { placed, after, first, keeper } = useVirtualRows({
+    const { placed, after, keeper } = useVirtualRows({
         count: ids.length,
         size,
         list: body,
@@ -763,7 +762,7 @@ export function VirtualTableBody({
     const children: ReactNode[] = [];
     for (const { index, before } of placed) {
         if (before > 0) children.push(spacer(`gap-${index}`, before));
-        children.push(row(index, Math.max(0, index - first)));
+        children.push(row(index));
     }
     if (after > 0) children.push(spacer('gap-end', after));
     return (
@@ -788,7 +787,7 @@ export function gridShape(grid: HTMLElement): GridShape | null {
 /*
  * A CSS grid of tiles, a `ul`, drawn a row of tiles at a time. Spacers span the row; the
  * grid's gap follows each one, so a spacer is that much shorter than the rows it stands
- * for. `tile(index, stagger)` draws one tile, an `li` with its key.
+ * for. `tile(index)` draws one tile, an `li` with its key.
  */
 export function VirtualGrid({
     ids,
@@ -802,7 +801,7 @@ export function VirtualGrid({
     /* The tiles' ids, in order. */
     ids: readonly string[];
     keep: number[];
-    tile: (index: number, stagger: number) => ReactNode;
+    tile: (index: number) => ReactNode;
     className?: string;
     beside?: Beside;
     /* As VirtualTableBody's. */
@@ -819,7 +818,7 @@ export function VirtualGrid({
     );
     const count = ids.length;
     const lines = Math.ceil(count / columns);
-    const { placed, after, first, keeper } = useVirtualRows({
+    const { placed, after, keeper } = useVirtualRows({
         count: lines,
         size: height + gap,
         list: grid,
@@ -863,7 +862,7 @@ export function VirtualGrid({
         if (before > gap) children.push(spacer(`gap-${line}`, before));
         const start = line * columns;
         for (let index = start; index < Math.min(count, start + columns); index++)
-            children.push(tile(index, Math.max(0, index - first * columns)));
+            children.push(tile(index));
     }
     if (after > gap) children.push(spacer('gap-end', after));
     return (
