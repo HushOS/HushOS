@@ -122,7 +122,10 @@ import UniformTypeIdentifiers
         defer { try? FileManager.default.removeItem(at: folder) }
         let two = MadePictures.two, four = MadePictures.four
         func box(_ name: String, _ data: Data) -> Data { four(data.count + 8) + Data(name.utf8) + data }
-        func times(_ count: Int, _ data: Data) -> Data { (0 ..< count).reduce(into: Data()) { out, _ in out += data } }
+        func times(_ count: Int, _ data: Data) -> Data {
+            guard count > 1000 else { return (0 ..< count).reduce(into: Data()) { out, _ in out += data } }
+            return times(count / 1000, times(1000, data)) + times(count % 1000, data)
+        }
         // The picture's own description, taken from a small one, and one that says it is 4 billion wide and high.
         let whole = try MadePictures.fixture("little.heic"), from = try #require(whole.range(of: Data("hvcC".utf8))).lowerBound - 4
         let own = Data(whole[from ..< from + Array(whole[from ..< from + 4]).number(0, 4)])
@@ -224,8 +227,86 @@ import UniformTypeIdentifiers
                 #expect(made == nil && most < 1 << 20, "\(most >> 10) KB at the most")
             }
         }
-        // One this device has no decoder for is decoded in the process itself, whole.
-        #expect(PreviewPlan.video(width: 3840, height: 2160, codec: kCMVideoCodecType_MPEG4Video) > PreviewPlan.inFiles)
+    }
+
+    /*
+     * H.264 of 7680 x 4320, a size no decoder in an Apple device takes though each has one for H.264: it is decoded in the process
+     * itself, whole. Fails if the kind alone is asked for, or if a session made without the hardware passes for one with it.
+     */
+    @Test func aVideoTooLargeForTheHardwareIsCountedWhole() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = Checkout.file("apps/ios/Packages/HushOSKit/Tests/Fixtures/pictures/8k.mov")
+        #expect(await Thumbnails.make(for: file, name: "a.mov", mime: nil) != nil)
+        for room in [PreviewPlan.inFiles, PreviewPlan.inShareSheet] { #expect(await Thumbnails.make(for: file, name: "a.mov", mime: nil, room: room) == nil) }
+        var jpegs: CMFormatDescription?
+        CMVideoFormatDescriptionCreate(allocator: nil, codecType: kCMVideoCodecType_JPEG, width: 1920, height: 1080, extensions: nil, formatDescriptionOut: &jpegs)
+        #expect(PreviewPlan.video(try #require(jpegs)) > PreviewPlan.inFiles)
+    }
+
+    /*
+     * A HEIC of two pictures, a red one of 400 x 304 and a blue one of 4032 x 3024, is of the one its index says. Fails if the first
+     * is drawn whichever that is, in the app or in an extension, or if one ImageIO and the reader don't agree on is drawn there.
+     */
+    @Test func aHEICOfSeveralIsOfTheOneItSays() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let small = try MadePictures.fixture("small-then-large.heic"), large = try MadePictures.fixture("large-then-small.heic")
+        for (name, bytes, red, room) in try [("first", small, true, true), ("second", MadePictures.heic(large, primary: 2), true, true), ("large", large, false, false),
+                                             ("large second", MadePictures.heic(small, primary: 2), false, false), ("hidden", MadePictures.heic(large, primary: 2, hidden: true), false, false),
+                                             ("hidden first", MadePictures.heic(small, primary: 1, hidden: true), false, false), ("beside another kind", MadePictures.heic(MadePictures.heic(large, primary: 2), other: 1), true, false)] {
+            let file = folder.appendingPathComponent("\(name).heic")
+            try bytes.write(to: file)
+            let app = try #require(await Thumbnails.make(for: file, name: "a.heic", mime: nil)), files = await Thumbnails.make(for: file, name: "a.heic", mime: nil, room: PreviewPlan.inFiles)
+            #expect(try Self.isRed(app) == red && (files != nil) == room, "\(name)")
+            if let files { #expect(try Self.isRed(files) == red, "\(name) in Files") }
+        }
+    }
+
+    /*
+     * How encoders write one picture in many parts: with a brightness map, and with tiles that aren't hidden, which ImageIO counts as
+     * pictures before it. Fails if an extension has none of it, or if it is of one tile.
+     */
+    @Test func aHEICsPartsAreNoPictures() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let photo = try SamplePicture.photo(1600, 1200), plain = CIImage(cgImage: photo), space = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let bright = folder.appendingPathComponent("bright.heic"), shown = folder.appendingPathComponent("shown.heic")
+        try CIContext().writeHEIFRepresentation(of: plain, to: bright, format: .RGBA8, colorSpace: space, options: [.hdrImage: plain.applyingFilter("CIExposureAdjust", parameters: ["inputEV": 1.5])])
+        try MadePictures.shown(Data(contentsOf: SamplePicture.write(photo, folder, "tiles", .heic))).write(to: shown)
+        for file in [bright, shown] {
+            for room in [nil, PreviewPlan.inShareSheet] {
+                let made = await Thumbnails.make(for: file, name: "a.heic", mime: nil, room: room)
+                let source = made.flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }, picture = source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+                // A tile is as wide as it is high.
+                #expect(picture?.width == 512 && picture?.height == 384, "\(file.lastPathComponent)")
+            }
+        }
+    }
+
+    private static func isRed(_ picture: Data) throws -> Bool {
+        let source = try #require(CGImageSourceCreateWithData(picture as CFData, nil)), image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        var one = [UInt8](repeating: 0, count: 4)
+        let context = try #require(CGContext(data: &one, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return one[0] > one[2]
+    }
+
+    /*
+     * A picture that outlives its caller, and the next file. Fails if whoever has a room draws the next one beside it, as the share
+     * sheet did, if a save waits behind it for what won't come, or if nobody gets a picture once it is through. In a process of its own: the turn is all of a process's.
+     */
+    @Test(.timeLimit(.minutes(1))) func whoeverHasARoomDrawsOneAtATime() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = try SamplePicture.write(try SamplePicture.photo(64, 48), folder, "a", .jpeg)
+        await #expect(processExitsWith: .success) { [path = file.path as String] in
+            let file = URL(fileURLWithPath: path), (end, ending) = AsyncStream.makeStream(of: Void.self)
+            #expect(await PictureTurn.shared.make(until: .now + .milliseconds(50)) { await Task.detached { for await _ in end { break } }.value; return nil } == nil)
+            let took = await ContinuousClock().measure { #expect(await Thumbnails.make(for: file, name: "a.jpeg", mime: nil, room: PreviewPlan.inShareSheet) == nil) }
+            #expect(took < .seconds(10), "\(took)")
+            // The app has no limit, and waits for nobody.
+            #expect(await Thumbnails.make(for: file, name: "a.jpeg", mime: nil) != nil)
+            ending.yield()
+            var next: Data?
+            while next == nil, !Task.isCancelled { next = await Thumbnails.make(for: file, name: "a.jpeg", mime: nil, room: PreviewPlan.inShareSheet) }
+        }
     }
 
     /*

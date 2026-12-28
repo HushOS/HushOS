@@ -29,12 +29,15 @@ struct PictureHeader {
     }
     /* The most a tile has, or the whole picture where it has none. */
     var tile = Part()
+    var tiles = 1
     /* The small picture beside it. */
     var small: Part?
     /* A JPEG's extras: where each says what it is (`PlainFile`). */
     var extras: [Int] = []
     /* A GIF's first picture ends here. */
     var end: Int?
+    /* Which one it is of a HEIF's pictures, counted as ImageIO does. */
+    var place = 0
 
     /* No picture has this much beside it, and nothing is read past it. */
     static let most = 1 << 20
@@ -217,8 +220,8 @@ extension PictureHeader {
         let coded = tiles.count <= 500 ? tiles.compactMap(items.coded) : []
         guard !coded.isEmpty, coded.count == tiles.count, let size = inTiles ? items.size(main) : (coded[0].width, coded[0].height) else { return nil }
         (width, height) = size
-        guard let tile = items.most(tiles, coded) else { return nil }
-        self.tile = tile
+        guard let tile = items.most(tiles, coded), let place = items.place(of: main) else { return nil }
+        (self.tile, self.tiles, self.place) = (tile, tiles.count, place)
         pixels = max(width * height, tile.pixels * tiles.count)
         reading = inTiles && tile.pixels <= 1 << 20 && coded.allSatisfy(\.isPlain) && !items.pointing(to: Set(tiles + [main]), "auxl").contains(where: items.isAlpha) ? .pieces : .whole
         pixelBytes = coded.allSatisfy { !$0.deep && $0.colour > 0 } ? 12 : 16
@@ -237,6 +240,7 @@ private struct HEIFItems {
     private(set) var main: Int?
     private(set) var types: [Int: String] = [:]
     private(set) var lengths: [Int: Int] = [:]
+    private var hidden: Set<Int> = []
     private var links: [(type: String, from: Int, to: [Int])] = []
     private var facts: [(type: String, at: Range<Int>)] = []
     private var says: [Int: [Int]] = [:]
@@ -289,6 +293,7 @@ private struct HEIFItems {
             let wide = bytes[at.lowerBound] == 3 ? 4 : 2, name = at.lowerBound + 4 + wide + 2
             guard let item = number(at.lowerBound + 4, wide), name + 4 <= at.upperBound, types[item] == nil else { return false }
             types[item] = String(decoding: bytes[name ..< name + 4], as: UTF8.self)
+            if bytes[at.lowerBound + 3] & 1 == 1 { hidden.insert(item) }
         }
         return true
     }
@@ -350,6 +355,15 @@ private struct HEIFItems {
 
     func points(from item: Int, _ type: String) -> [Int] { links.filter { $0.type == type && $0.from == item }.flatMap(\.to) }
     func pointing(to items: Set<Int>, _ type: String) -> [Int] { links.filter { $0.type == type && !items.isDisjoint(with: $0.to) }.map(\.from) }
+
+    /*
+     * Which picture of the file `item` is, as ImageIO counts them: by their numbers, without the hidden ones, as tiles mostly are, and
+     * what only goes with another. Nil for one that isn't counted.
+     */
+    func place(of item: Int) -> Int? {
+        let others = Set(links.filter { ["thmb", "auxl", "prem"].contains($0.type) }.map(\.from)).union(hidden)
+        return types.filter { ["hvc1", "grid", "iden"].contains($0.value) && !others.contains($0.key) }.keys.sorted().firstIndex(of: item)
+    }
 
     /* Nil also where it says two different things. */
     private func fact(_ item: Int, _ type: String) -> Range<Int>? {

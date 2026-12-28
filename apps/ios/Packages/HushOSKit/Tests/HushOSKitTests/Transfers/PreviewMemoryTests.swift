@@ -18,7 +18,10 @@ import UniformTypeIdentifiers
     @Test(.timeLimit(.minutes(10))) func everyPictureKeepsToItsPlan() async throws {
         let folder = try Self.folder()
         defer { try? FileManager.default.removeItem(at: folder) }
-        for (name, bytes) in try SamplePicture.hostile() { try bytes.write(to: folder.appendingPathComponent(name)) }
+        for (name, bytes) in try SamplePicture.hostile() {
+            #expect(!name.hasSuffix("png") || MadePictures.isWhole(bytes), "\(name)")
+            try bytes.write(to: folder.appendingPathComponent(name))
+        }
         var inFiles = SamplePicture.hostileInFiles
         for sample in SamplePicture.allCases {
             let file = try sample.write(in: folder)
@@ -76,7 +79,10 @@ import UniformTypeIdentifiers
             // 17 GB once drawn.
             ("huge.gif", MadePictures.gif(size: (65_535, 65_535))),
         ]
-        for (name, bytes) in files { try bytes.write(to: folder.appendingPathComponent(name)) }
+        for (name, bytes) in files {
+            #expect(!name.hasSuffix("png") || MadePictures.isWhole(bytes), "\(name)")
+            try bytes.write(to: folder.appendingPathComponent(name))
+        }
         LargeDownloadTests.plainMalloc()
         await #expect(processExitsWith: .success) { [path = folder.path as String, names = files.map(\.0) as [String]] in
             // What the first picture leaves behind is not theirs.
@@ -178,6 +184,9 @@ enum SamplePicture: String, CaseIterable, Sendable {
         all += try [
             // Its index says 400 x 300, and it is 4032 x 3024.
             ("saysLittle.heic", MadePictures.heic(MadePictures.fixture("untiled.heic"), saying: (400, 300), for: (4032, 3024))), ("longer.heic", MadePictures.heic(MadePictures.fixture("little.heic"), with: 4 << 20)),
+            // Two pictures, of 0.1 and 12 MP: the one it is of is second, or first.
+            ("second.heic", MadePictures.heic(MadePictures.fixture("large-then-small.heic"), primary: 2)), ("first.heic", MadePictures.fixture("small-then-large.heic")),
+            ("largeFirst.heic", MadePictures.fixture("large-then-small.heic")),
             ("one.png", MadePictures.png(1, 1)), ("wide.png", MadePictures.png(60_000, 400)), ("tall.png", MadePictures.png(400, 60_000)),
             ("narrowWide.png", MadePictures.png(2100, 400, colours: 6)), ("deepWide.png", MadePictures.png(800, 400, colours: 6, bits: 16)),
             ("grey1.png", MadePictures.png(4032, 3024, colours: 0, bits: 1)), ("grey2.png", MadePictures.png(4032, 3024, colours: 0, bits: 2)), ("grey4.png", MadePictures.png(4032, 3024, colours: 0, bits: 4)),
@@ -187,6 +196,7 @@ enum SamplePicture: String, CaseIterable, Sendable {
             ("palette1.png", MadePictures.png(4032, 3024, colours: 3, bits: 1)), ("palette8.png", MadePictures.png(4032, 3024, colours: 3)), ("smallPalette.png", MadePictures.png(500, 500, colours: 3)),
             ("passes.png", MadePictures.png(4032, 3024, colours: 6, passes: true)), ("deepPasses.png", MadePictures.png(2016, 1512, colours: 6, bits: 16, passes: true)), ("smallPasses.png", MadePictures.png(500, 500, passes: true)),
             ("words.png", MadePictures.png(300, 300, before: MadePictures.words("zTXt", unpackedTo: bit))), ("spoken.png", MadePictures.png(300, 300, before: MadePictures.words("iTXt", unpackedTo: bit))),
+            ("profile.png", MadePictures.png(300, 300, before: MadePictures.words("iCCP", unpackedTo: bit))),
             ("camera.png", MadePictures.png(300, 300, before: MadePictures.chunk("eXIf", Data("MM\0*\0\0\0\u{8}\0\0".utf8) + Data(count: bit)))),
             ("words.jpg", MadePictures.jpeg(small, with: MadePictures.part(0xFE, "", bit))), ("camera.jpg", MadePictures.jpeg(small, with: MadePictures.part(0xE1, "Exif\0\0", bit))),
             ("colours.jpg", MadePictures.jpeg(small, with: MadePictures.part(0xE2, "ICC_PROFILE\0\u{1}\u{1}", bit))), ("extras.jpg", MadePictures.jpeg(small, with: MadePictures.part(0xE7, "", 4_000_000))),
@@ -197,8 +207,8 @@ enum SamplePicture: String, CaseIterable, Sendable {
 
     /* Of those, what Files shows a picture of. */
     static let hostileInFiles = [
-        "one.png", "tall.png", "narrowWide.png", "deepWide.png", "oneThrough.png", "smallPalette.png", "smallPasses.png", "words.png", "spoken.png", "camera.png",
-        "extras.jpg", "one.gif", "thousands.gif", "untiled.heic", "saysLittle.heic", "tiny-tiles.heic", "little.heic",
+        "one.png", "tall.png", "narrowWide.png", "deepWide.png", "oneThrough.png", "smallPalette.png", "smallPasses.png", "words.png", "spoken.png", "profile.png", "camera.png",
+        "extras.jpg", "one.gif", "thousands.gif", "untiled.heic", "saysLittle.heic", "little.heic", "second.heic", "first.heic",
     ]
 
     private var size: (width: Int, height: Int) {

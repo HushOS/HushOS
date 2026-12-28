@@ -1,15 +1,15 @@
 import CryptoKit
 import Foundation
-import Synchronization
 
 /*
  * The small picture of a file saved from Files. iOS ends an extension at 20 MB, and a picture is never worth the save: one at a
- * time, however many Files saves at once, only what there is room for (`PreviewPlan`), none that a save would wait for longer than
- * `wait`, its turn and its mark included, and none for a file this process was ended over before. The system asks for that save again, and it would go the same way each time.
+ * time, however many Files saves at once, and none that a save would wait for longer than `wait` (`PictureTurn`); only what there is
+ * room for (`PreviewPlan`); and none for a file this process was ended over before. The system asks for that save again, and it
+ * would go the same way each time.
  */
 public final class PreviewsAtSave: Sendable {
     static let path = "local/previews-begun"
-    public static let shared = PreviewsAtSave()
+    public static let shared = PreviewsAtSave(turn: .shared)
 
     /* A Mac has no limit. */
     #if os(iOS)
@@ -23,14 +23,13 @@ public final class PreviewsAtSave: Sendable {
     private let folder: URL
     private let wait: Duration
     private let make: @Sendable (_ file: URL, _ name: String, _ mime: String?) async -> Data?
-    private let turns = Turns(1)
-    /* A picture is still being made, whether or not anybody waits for it. */
-    private let busy = Atomic(false)
+    private let turn: PictureTurn
 
-    init(folder: URL = Unbacked.local.appendingPathComponent("previews-begun", isDirectory: true), wait: Duration = Thumbnails.wait,
+    init(folder: URL = Unbacked.local.appendingPathComponent("previews-begun", isDirectory: true), wait: Duration = Thumbnails.wait, turn: PictureTurn = PictureTurn(),
          make: @escaping @Sendable (URL, String, String?) async -> Data? = { await Thumbnails.drawn($0, name: $1, mime: $2, room: PreviewsAtSave.room) }) {
         self.folder = folder
         self.wait = wait
+        self.turn = turn
         self.make = make
     }
 
@@ -43,30 +42,13 @@ public final class PreviewsAtSave: Sendable {
     func make(for file: URL, name: String, mime: String?, item: String, writes: @escaping DiskWrites) async -> Data? {
         // Nothing else waits for its turn behind a picture.
         guard Thumbnails.has(name: name, mime: mime) else { return nil }
-        let until = ContinuousClock.now + wait
-        return try? await turns.run { [self] in
-            // One that wasn't waited for any longer still has its memory: no other beside it.
-            guard until > .now, !busy.load(ordering: .acquiring), begin(item, writes) else { return nil }
-            // The mark took what was left of the time.
-            guard until > .now else {
-                saved(item)
-                return nil
-            }
-            busy.store(true, ordering: .releasing)
-            let work = Task { [self] in
-                let picture = await make(file, name, mime)
-                // However it ends, unless the process does.
-                saved(item)
-                busy.store(false, ordering: .releasing)
-                return picture
-            }
-            // A save called off waits for the end of what it began, so the next one has the room and its turn, and takes no picture.
-            let picture = await withTaskCancellationHandler {
-                await Task { await Thumbnails.inTime(until) { await work.value } late: { work.cancel() } }.value
-            } onCancel: {
-                work.cancel()
-            }
-            return Task.isCancelled ? nil : picture
+        return await turn.make(until: .now + wait) { [self] in
+            guard begin(item, writes) else { return nil }
+            // However it ends, unless the process does.
+            defer { saved(item) }
+            // The mark took what was left of the time, or the save was called off.
+            guard !Task.isCancelled else { return nil }
+            return await make(file, name, mime)
         }
     }
 

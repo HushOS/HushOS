@@ -13,10 +13,15 @@ public enum Thumbnails {
 
     /*
      * `name`: the file's own, since a copy on its way has none. It tells a picture or a video whose type says nothing, as in the
-     * lists. `room`: how much memory it may take, in a process iOS ends for taking too much; a file that needs more gets none.
+     * lists. `room`: how much memory it may take, in a process iOS ends for taking too much; a file that needs more gets none, and
+     * pictures are made one at a time (`PictureTurn`).
      */
     public static func make(for fileURL: URL, name: String, mime: String?, room: Int? = nil) async -> Data? {
-        await inTime(.now + wait) { await drawn(fileURL, name: name, mime: mime, room: room) }
+        let end = ContinuousClock.now + wait
+        guard room != nil else { return await inTime(end) { await drawn(fileURL, name: name, mime: mime, room: nil) } }
+        // Nothing else waits for its turn behind a picture.
+        guard has(name: name, mime: mime) else { return nil }
+        return await PictureTurn.shared.make(until: end) { await drawn(fileURL, name: name, mime: mime, room: room) }
     }
 
     /* A picture or a video, by its type or its name: nothing else has a small picture. */
@@ -42,13 +47,15 @@ public enum Thumbnails {
     }
 
     private static func picture(of fileURL: URL, room: Int?) -> Data? {
-        var whole = true
-        let source: CGImageSource?
+        let source: CGImageSource, at: Int, whole: Bool
         if let room {
-            guard let plan = PreviewPlan(fileURL, room: room) else { return nil }
-            (source, whole) = (plan.source, plan.whole)
-        } else { source = CGImageSourceCreateWithURL(fileURL as CFURL, nil) }
-        guard let source else { return nil }
+            guard let plan = PreviewPlan(fileURL, room: room), let picture = plan.source else { return nil }
+            ((source, at), whole) = (picture, plan.whole)
+        } else {
+            guard let all = CGImageSourceCreateWithURL(fileURL as CFURL, nil) else { return nil }
+            // A HEIC of several says which one it is: not always the first.
+            (source, at, whole) = (all, CGImageSourceGetPrimaryImageIndex(all), true)
+        }
         return encoded { edge in
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: whole,
@@ -56,7 +63,7 @@ public enum Thumbnails {
                 kCGImageSourceCreateThumbnailWithTransform: true,
             ]
             // JPEG has no alpha: transparent images sit on the sheet colour, not on black.
-            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).flatMap { flattened($0) }
+            return CGImageSourceCreateThumbnailAtIndex(source, at, options as CFDictionary).flatMap { flattened($0) }
         }
     }
 
@@ -97,8 +104,7 @@ public enum Thumbnails {
         return await withTaskCancellationHandler {
             if let room {
                 guard let track = try? await asset.loadTracks(withMediaType: .video).first,
-                      let (size, kinds) = try? await track.load(.naturalSize, .formatDescriptions), let kind = kinds.first,
-                      PreviewPlan.video(width: size.width, height: size.height, codec: kind.mediaSubType.rawValue) <= room else { return nil }
+                      let kinds = try? await track.load(.formatDescriptions), !kinds.isEmpty, kinds.allSatisfy({ PreviewPlan.video($0) <= room }) else { return nil }
             }
             guard let seconds = try? await asset.load(.duration).seconds, !Task.isCancelled else { return nil }
             let at = seconds.isFinite ? min(1, max(0, seconds / 2)) : 0

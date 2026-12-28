@@ -57,6 +57,7 @@ import Testing
         for await _ in began { break }
         save.cancel()
         #expect(await save.value == nil)
+        while !marks().isEmpty, !Task.isCancelled { await Task.yield() }
         #expect(marks().isEmpty)
         #expect(seen.all.count == 3 && !seen.all.contains { $0.contains("node-1234") || $0.contains("a.jpg") })
     }
@@ -101,29 +102,52 @@ import Testing
         #expect(next == Data("next.jpg".utf8))
     }
 
-    /* Three saves at once, each picture taking longer than half the wait. Fails if a save waits for its turn and then for its own. */
+    #if os(macOS)
+    /*
+     * Three saves at once, each picture taking longer than half the wait. Fails if a save waits for its turn and then for its own. In a
+     * process of its own, as the next one: beside the other tests a second can be ten.
+     */
     @Test(.timeLimit(.minutes(1))) func theWaitForATurnCounts() async {
         defer { try? FileManager.default.removeItem(at: folder) }
-        let maker = PreviewsAtSave(folder: folder, wait: .seconds(3)) { _, name, _ in
-            try? await Task.sleep(for: .milliseconds(1_800))
-            return Data(name.utf8)
+        await #expect(processExitsWith: .success) { [path = folder.path as String] in
+            let maker = PreviewsAtSave(folder: URL(fileURLWithPath: path), wait: .seconds(3)) { _, name, _ in
+                try? await Task.sleep(for: .milliseconds(1_800))
+                return Data(name.utf8)
+            }
+            let made = await withTaskGroup(of: Data?.self) { saves in
+                for n in 0 ..< 3 { saves.addTask { await maker.make(for: URL(fileURLWithPath: "/nowhere"), name: "\(n).jpg", mime: nil, item: "\(n)", writes: { $0(); return true }) } }
+                return await saves.reduce(into: 0) { $0 += $1 == nil ? 0 : 1 }
+            }
+            #expect(made == 1)
         }
-        let file = file
-        let made = await withTaskGroup(of: Data?.self) { saves in
-            for n in 0 ..< 3 { saves.addTask { await maker.make(for: file, name: "\(n).jpg", mime: nil, item: "\(n)", writes: { $0(); return true }) } }
-            return await saves.reduce(into: 0) { $0 += $1 == nil ? 0 : 1 }
-        }
-        #expect(made == 1)
     }
 
-    /* A disk so slow that the mark takes all the time there was. Fails if a picture is made all the same, or the mark stays: no later try would get one. */
+    /*
+     * A disk so slow that the mark takes all the time there was. Fails if the save, or one behind it, waits for the mark, if a picture
+     * is made all the same, or if the mark stays: no later try would get one.
+     */
     @Test(.timeLimit(.minutes(1))) func theMarkCounts() async {
         defer { try? FileManager.default.removeItem(at: folder) }
-        let asked = LockedSteps(), picture = picture
-        let maker = PreviewsAtSave(folder: folder, wait: .milliseconds(100)) { _, _, _ in asked.add(1); return picture }
-        #expect(await maker.make(for: file, name: "a.jpg", mime: nil, item: "a", writes: { $0(); Thread.sleep(forTimeInterval: 0.2); return true }) == nil)
-        #expect(asked.all.isEmpty && marks().isEmpty)
+        await #expect(processExitsWith: .success) { [path = folder.path as String] in
+            let asked = LockedSteps(), picture = Data("picture".utf8), maker = PreviewsAtSave(folder: URL(fileURLWithPath: path), wait: .milliseconds(100)) { _, _, _ in asked.add(1); return picture }
+            let make = { @Sendable (slow: Double) in
+                await maker.make(for: URL(fileURLWithPath: "/nowhere"), name: "a.jpg", mime: nil, item: "a", writes: { $0(); Thread.sleep(forTimeInterval: slow); return true })
+            }
+            let took = await ContinuousClock().measure {
+                await withTaskGroup(of: Data?.self) { saves in
+                    for _ in 0 ..< 3 { saves.addTask { await make(8) } }
+                    for await made in saves { #expect(made == nil) }
+                }
+            }
+            #expect(took < .seconds(5), "\(took)")
+            let marks = { (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? [] }
+            while !marks().isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
+            #expect(asked.all.isEmpty)
+            var next: Data?
+            while next == nil { next = await make(0) }
+        }
     }
+    #endif
 
     /* Fails if a document waits behind a picture that takes its time, or is marked. */
     @Test(.timeLimit(.minutes(1))) func whatHasNoPictureWaitsForNone() async {
@@ -152,11 +176,12 @@ import Testing
         let first = Task { await make("first.jpg") }
         for await _ in began { break }
         first.cancel()
+        // Its save is over at once: nobody waits for a picture it won't have.
+        #expect(await first.value == nil)
         let second = Task { await make("second.jpg") }
         try? await Task.sleep(for: .milliseconds(50))
         ending.yield()
         #expect(await second.value == Data("second.jpg".utf8))
-        #expect(await first.value == nil)
     }
 
     /* Signed out, or no room for the mark: nothing is written, and nothing is made that couldn't be marked. */

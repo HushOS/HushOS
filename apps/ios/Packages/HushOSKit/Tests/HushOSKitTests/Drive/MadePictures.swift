@@ -2,6 +2,7 @@ import Foundation
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
+import zlib
 @testable import HushOSKit
 
 #if os(macOS)
@@ -26,7 +27,7 @@ enum MadePictures {
 
     /* zlib's form of so many zeros. */
     static func packed(zeros count: Int) throws -> Data {
-        let sum = count % 65521 << 16 | 1
+        let sum = (count % 65521) << 16 | 1
         return try Data([0x78, 0x01]) + (Data(count: count) as NSData).compressed(using: .zlib) + four(sum)
     }
 
@@ -42,6 +43,35 @@ enum MadePictures {
         let palette = colours == 3 ? chunk("PLTE", Data((0 ..< 3 << bits).map { UInt8($0 & 0xFF) })) : Data()
         return try start + chunk("IHDR", four(width) + four(height) + Data([UInt8(bits), UInt8(colours), 0, 0, passes ? 1 : 0]))
             + before + palette + chunk("IDAT", packed(zeros: all)) + after + chunk("IEND", Data())
+    }
+
+    /* Every sum in a PNG is right, by zlib itself: what a decoder refuses halfway costs less than what it draws. */
+    static func isWhole(_ png: Data) -> Bool {
+        let bytes = [UInt8](png)
+        var at = 8, pixels: [UInt8] = []
+        func unpacks(_ data: ArraySlice<UInt8>) -> Bool {
+            var into = z_stream(), out = [UInt8](repeating: 0, count: 1 << 16), state = inflateInit_(&into, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+            defer { inflateEnd(&into) }
+            var data = Array(data)
+            return data.withUnsafeMutableBufferPointer { data in
+                (into.next_in, into.avail_in) = (data.baseAddress, UInt32(data.count))
+                while state == Z_OK { state = out.withUnsafeMutableBufferPointer { (into.next_out, into.avail_out) = ($0.baseAddress, UInt32($0.count)); return inflate(&into, Z_NO_FLUSH) } }
+                return state == Z_STREAM_END && into.avail_in == 0
+            }
+        }
+        while at + 12 <= bytes.count {
+            let length = bytes.number(at, 4), name = String(decoding: bytes[at + 4 ..< at + 8], as: UTF8.self), data = bytes[at + 8 ..< at + 8 + length]
+            guard Array(bytes[at + 4 ..< at + 8 + length]).withUnsafeBufferPointer({ crc32(0, $0.baseAddress, UInt32($0.count)) }) == bytes.number(at + 8 + length, 4) else { return false }
+            switch name {
+            case "IDAT": pixels += data
+            case "iCCP": if !unpacks(data.dropFirst(3)) { return false }
+            case "zTXt": if !unpacks(data.dropFirst(9)) { return false }
+            case "iTXt": if !unpacks(data.dropFirst(12)) { return false }
+            default: break
+            }
+            at += 12 + length
+        }
+        return at == bytes.count && unpacks(pixels[...])
     }
 
     /* Words that unpack to a thousand times what they take. */
@@ -93,6 +123,33 @@ enum MadePictures {
             out.replaceSubrange(at, with: Data("ispe".utf8) + four(0) + four(size.0) + four(size.1))
             from = at.upperBound
         }
+        return out
+    }
+
+    /* A HEIC whose index calls another of its pictures the first one, or hides that one. */
+    static func heic(_ whole: Data, primary item: Int, hidden: Bool = false) throws -> Data {
+        var out = whole
+        let main = try #require(out.range(of: Data("pitm".utf8))).upperBound + 4
+        out.replaceSubrange(main ..< main + 2, with: two(item))
+        if hidden { out[try #require(out.range(of: Data("infe".utf8) + Data([2, 0, 0, 0]) + two(item))).lowerBound + 7] = 1 }
+        return out
+    }
+
+    /* A HEIC that hides none of its parts, as some encoders write one. */
+    static func shown(_ whole: Data) -> Data {
+        var out = whole, from = out.startIndex
+        while let at = out.range(of: Data("infe".utf8) + Data([2, 0, 0, 1]), in: from ..< out.endIndex) {
+            out[at.upperBound - 1] = 0
+            from = at.upperBound
+        }
+        return out
+    }
+
+    /* A HEIC whose picture `item` is of another kind than HEVC. */
+    static func heic(_ whole: Data, other item: Int) throws -> Data {
+        var out = whole
+        let kind = try #require(out.range(of: Data("infe".utf8) + Data([2, 0, 0, 0]) + two(item))).upperBound + 2
+        out.replaceSubrange(kind ..< kind + 4, with: Data("av01".utf8))
         return out
     }
 
