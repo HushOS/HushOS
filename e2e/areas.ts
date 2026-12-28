@@ -114,6 +114,7 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
             'e2e/fixtures/photos/',
             'e2e/photo-files.ts',
             'packages/crypto/src/drive/photo-index',
+            'packages/drive/src/album',
             'packages/drive/src/photos',
             `${APP}/_drive/photos`,
             `${DRIVE}/virtual-list`,

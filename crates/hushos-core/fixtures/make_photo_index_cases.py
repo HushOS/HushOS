@@ -151,12 +151,12 @@ DATED = {"state": "local-no-offset", "at": JUNE}
 UNDATED = {"state": "none", "at": 1734000000000}
 
 
-# name, type, taken, kind, pair, folder, below a backup folder, whether it is in the timeline
+# name, type, taken, kind, pair, folder, below a backup folder, right in an album, whether it is in the timeline
 # `later`: byte 38 as a later app would write it, a state nobody here knows
-def stands(name, mime, shown, taken=UNDATED, kind="picture", pair=None, folder="c", backed=False, later=None):
+def stands(name, mime, shown, taken=UNDATED, kind="picture", pair=None, folder="c", backed=False, later=None, album=False):
     return {
         **({"laterTime": later} if later else {}),
-        "standing": {"name": name, "mime": mime, "folderId": f"c0000000-0000-4000-8000-{ord(folder):012d}", "backedUp": backed},
+        "standing": {"name": name, "mime": mime, "folderId": f"c0000000-0000-4000-8000-{ord(folder):012d}", "backedUp": backed, "album": album},
         "entry": {"kind": kind, "taken": taken, "pair": pair or {"state": "none"}},
         "shown": shown,
     }
@@ -165,7 +165,7 @@ def stands(name, mime, shown, taken=UNDATED, kind="picture", pair=None, folder="
 half = lambda state, pair_id=PAIR: {"state": state, "id": pair_id}
 shown = [
     {
-        "name": "JPEG, HEIC, RAW and videos are always in; drawings only with a date, or in a backup",
+        "name": "JPEG, HEIC, RAW and videos are always in; drawings only with a date, in a backup or in an album",
         "photos": [
             stands("IMG_1.JPG", "image/jpeg", True),
             stands("IMG_2.HEIC", None, True),
@@ -181,6 +181,7 @@ shown = [
             stands("screenshot.png", "image/png", True, taken=DATED),
             stands("in utc.webp", None, True, taken={"state": "utc", "at": JUNE}),
             stands("backed up.png", "image/png", True, backed=True),
+            stands("put into an album.png", "image/png", True, album=True),
         ],
     },
     {
@@ -230,6 +231,21 @@ shown = [
 ]
 
 
+# A family's photo: whether this account sealed it, whether its folder is an album, whether a phone of this
+# person's backs up to there, and whether it is in Yours too.
+def in_yours(name, yours, own=True, album=False, backed=False):
+    return {"name": name, "own": own, "album": album, "backedUp": backed, "yours": yours}
+
+
+yours = [
+    in_yours("one's own", True),
+    in_yours("somebody else's", False, own=False),
+    in_yours("one's own in an album, a copy of what Yours has", False, album=True),
+    in_yours("one's own in an album a phone backs up to: there is no other", True, album=True, backed=True),
+    in_yours("somebody else's, in the same place", False, own=False, album=True, backed=True),
+]
+
+
 # id, what it says of its time, marks
 def at(n, taken, marks=1):
     return {"id": photo_id(n), "taken": taken, "marks": marks}
@@ -273,7 +289,9 @@ timeline = [
         "zone": [[None, 0]],
         "indexes": [
             {"wanted": 1, "photos": [at(1, local(JUNE), 1), at(2, local(JUNE + 1), 2)]},
-            {"wanted": 9, "photos": [at(3, local(JUNE + 2), 9), at(4, local(JUNE + 3), 1), at(5, local(JUNE + 4), 8)]},
+            {"wanted": 17, "photos": [
+                at(3, local(JUNE + 2), 25), at(4, local(JUNE + 3), 1), at(5, local(JUNE + 4), 24), at(6, local(JUNE + 5), 9),
+            ]},
         ],
         "order": [3, 1],
         "months": [{"year": 2024, "month": 6, "first": 0, "count": 2}],
@@ -413,6 +431,7 @@ out = {
     "refused": refused,
     "files": files,
     "shown": shown,
+    "yours": yours,
     "timeline": timeline,
     "halves": halves,
     "rereads": rereads,

@@ -8,6 +8,8 @@ import {
     photosShown,
     photoMarksAt,
     PHOTO_SHOWN,
+    PHOTO_YOURS,
+    photoInYours,
     putPhoto,
     setPhotoMarks,
     unpackPhotoIndex,
@@ -15,6 +17,7 @@ import {
     type PhotoTable,
 } from '@hushos/crypto/photo-index';
 import { PHOTO_ATTRIBUTE } from '@hushos/crypto/drive';
+import { isAlbum } from './album';
 import type { DriveClient, DriveNode, Rpc } from './client';
 
 /*
@@ -264,12 +267,19 @@ function createRun(
         unkept++;
     }
 
-    /* Which photos are in the timeline, as the tree now has them (`photosShown`). */
+    const inAlbum = (folderId: string) => {
+        const folder = client.catalogued(folderId);
+        return folder !== null && isAlbum(folder);
+    };
+    /* Which photos are in the timeline, and which of a family's in Yours, as the tree now has them. */
     function judge() {
         const shown = photosShown(table, standing);
         for (let slot = 0; slot < table.count; slot++) {
             const marks = photoMarksAt(table, slot);
-            const now = shown[slot] ? marks | PHOTO_SHOWN : marks & ~PHOTO_SHOWN;
+            const now =
+                (marks & ~(PHOTO_SHOWN | PHOTO_YOURS)) |
+                (shown[slot] ? PHOTO_SHOWN : 0) |
+                (photoInYours(marks, standing[slot]!) ? PHOTO_YOURS : 0);
             if (now === marks) continue;
             setPhotoMarks(table, slot, now);
             unkept++;
@@ -323,6 +333,7 @@ function createRun(
                 mime: node.metadata?.mime ?? null,
                 folderId: node.parentId!,
                 backedUp: isBacked(node),
+                album: inAlbum(node.parentId!),
             };
         }
         const gone: string[] = [];
@@ -378,6 +389,8 @@ function createRun(
                 mime: node.metadata?.mime ?? null,
                 folderId: node.parentId!,
                 backedUp: above.some((id) => folders.has(id)),
+                // The folder isn't open yet; the tree says so as it opens.
+                album: false,
             };
             early.set(node.id, photo);
         }
@@ -410,6 +423,7 @@ function createRun(
                 mime: now.metadata?.mime ?? null,
                 folderId: now.parentId!,
                 backedUp: above.some(({ id }) => folders.has(id)),
+                album: inAlbum(now.parentId!),
             };
         }
     }

@@ -478,6 +478,14 @@ The 17 seconds are the whole list, before anything else can be done with it: 5 s
     - Copying the album, or moving it to a family, gives every photo a new id. Our apps rewrite the cover with them; an older app doesn't, and the newest photo stands in.
     - **Older apps** keep the value through a rename, a move or a new colour, since every client carries details it doesn't know, and show the plain folder as today.
 
+_As built on the web, 2026-12-28 (`packages/drive/src/album.ts`, its twin `crates/hushos-core/src/drive/album.rs`, and `fixtures/album-cases.json`):_
+
+- The mark is `album` = "1" and the cover `cover` = the photo's id, two of the folder's sealed attributes.
+- Only a family's albums, from Photos of that family. Albums of one's own wait until a stored file counts once: until then each would cost its photos a second time.
+- A photo goes in as a copy, with its details: the choice of section 7.3 comes with PR 5c. Before anything goes, the last step says who can see the album and how much of the family's space it uses, for files from the device too. If that audience changes before the button is pressed, it is said again first. Into an album somebody outside the family can open, every photo is encrypted again.
+- One's own photo in an album isn't in Yours a second time (mark 16 of the photo index, `photo-index-cases.md`, rule 8). So one uploaded straight into an album is only among the family's.
+- Two people choosing a cover at once: the last one has it, and whatever else was changed about the album meanwhile stays.
+
 ### 4.4 Selecting
 
 Select shows as in Files: the iPhone's bar at the bottom, Android's at the top. New here is selecting many at once:

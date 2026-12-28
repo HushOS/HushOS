@@ -25,8 +25,10 @@ const PAIRS = ['unknown', 'none', 'live-still', 'live-video', 'raw', 'raw-jpeg']
 export const PHOTO_SHOWN = 1;
 export const PHOTO_THUMBNAIL = 2;
 export const PHOTO_EDITED = 4;
-/* This account sealed what the entry says: in a family's index, a photo that is in Yours too. */
+/* This account sealed what the entry says. */
 export const PHOTO_OWN = 8;
+/* In a family's index: one's own, and in Yours too (`photoInYours`). Worked out from the tree, as `PHOTO_SHOWN`. */
+export const PHOTO_YOURS = 16;
 
 export type PhotoEntry = {
     id: string;
@@ -272,7 +274,17 @@ export type PhotoStanding = {
     folderId: string;
     /* Below a folder a phone of this person's backs up to, at any depth. */
     backedUp: boolean;
+    /* Right in an album (packages/drive/src/album.ts). */
+    album: boolean;
 };
+/*
+ * Whether a family's photo is in Yours too, by its marks: one's own is, unless it was put into an album,
+ * where it is a copy of what Yours has. Null for one whose row isn't open yet: as it was kept.
+ */
+export function photoInYours(marks: number, stands: PhotoStanding | null) {
+    if (!stands) return (marks & PHOTO_YOURS) !== 0;
+    return (marks & PHOTO_OWN) !== 0 && (!stands.album || stands.backedUp);
+}
 /*
  * Which of a table's photos are in the timeline, in the order of its entries. Of a Live Photo's two
  * files, and of a RAW and its JPEG, the picture every app can show stands for both, where both are in
@@ -291,14 +303,18 @@ export function photosShown(table: PhotoTable, standing: readonly (PhotoStanding
     }
     return standing.map((stands, slot) => {
         if (!stands) return (photoMarksAt(table, slot) & PHOTO_SHOWN) !== 0;
-        const { name, mime, backedUp } = stands;
+        const { name, mime, backedUp, album } = stands;
         const pair = pairOf(slot);
         if (pair === 'live-video' && halves.has(key(slot, 'live-still'))) return false;
         if (pair === 'raw' && halves.has(key(slot, 'raw-jpeg'))) return false;
         const at = slot * PHOTO_ENTRY_BYTES;
         const dated = DATED.has(TIMES[bytes[at + 38]!]);
         return (
-            bytes[at + 36] === KINDS.indexOf('video') || dated || backedUp || !needsDate(name, mime)
+            bytes[at + 36] === KINDS.indexOf('video') ||
+            dated ||
+            backedUp ||
+            album ||
+            !needsDate(name, mime)
         );
     });
 }
