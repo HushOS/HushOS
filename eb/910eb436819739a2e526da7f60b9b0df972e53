@@ -1,0 +1,47 @@
+apps/web/src/components/account/storage-card.tsx
+  s_4677cab5ae2f49::t_9bf2ab0930a32c 119-120,243-246
+apps/web/src/components/drive/dialogs/storage-full-dialog.tsx
+  s_4677cab5ae2f49::t_3b00a6c033662c 120,187,260,262,264
+apps/web/src/components/drive/dialogs/versions-dialog.test.tsx
+  s_4677cab5ae2f49::t_49a74757b7ffdf 15,168-179
+apps/web/src/components/drive/dialogs/versions-dialog.tsx
+  s_4677cab5ae2f49::t_8123e165ef2955 59,186-190,317
+apps/web/src/content/legal/privacy.mdx
+  s_4677cab5ae2f49::t_4de12632b59228 135
+apps/web/src/content/security.mdx
+  s_4677cab5ae2f49::t_84005de1bb02f4 4,712
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_6b4381e41ea48d 1269
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_6df3263c1b523c 1745
+apps/web/src/lib/site/security.ts
+  s_4677cab5ae2f49::t_7001c15247d4bd 2
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_15bee747cbafc7 1606
+e2e/drive.spec.ts
+  s_4677cab5ae2f49::t_165b27db43ece2 381,388
+packages/db/src/drive.purge.test.ts
+  s_4677cab5ae2f49::t_249ec53c5788a3 112-143,540,574-599
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_4d437910cc6daf 5768-5769,5779-5780,5804-5805,5818-5820,5825,5827-5829,5838-5839
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_4ad0692c8cef16 1290,1293-1294
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_2addd7cfd8bbc2 1821,1910
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "eb910eb436819739a2e526da7f60b9b0df972e53",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
