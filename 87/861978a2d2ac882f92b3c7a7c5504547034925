@@ -1,0 +1,21 @@
+apps/web/src/lib/groups/family-end.test.ts
+  s_4677cab5ae2f49::t_a3ce1fa7de8fa8 464-471,608-610
+apps/web/src/lib/groups/sync.ts
+  s_4677cab5ae2f49::t_4a295380c6e869 735-736,1045-1048
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "87861978a2d2ac882f92b3c7a7c5504547034925",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
