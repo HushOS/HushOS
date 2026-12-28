@@ -31,6 +31,8 @@ const fileNode = (name: string, parentId = 'A') =>
 vi.mock('@/lib/drive/drive', () => ({
     inShare: () => true,
     refuseWrite: () => null,
+    refusedNow: async () => ({ refused: null }),
+    spaceEntries: () => [],
     waitsForKeyChange: () => false,
     invalidateFolders: async () => {},
     nextName: (name: string, taken: Set<string>) => {
@@ -53,7 +55,11 @@ vi.mock('@/lib/drive/drive', () => ({
     }),
 }));
 vi.mock('@/lib/drive/queued-writes', () => ({ placeTakesWrites: () => world.admitted }));
-vi.mock('@/lib/account/device-session', () => ({ deviceSession: { generation: () => 1 } }));
+vi.mock('@/lib/account/device-session', () => ({
+    deviceSession: { generation: () => 1 },
+    sessionNow: () => () => true,
+}));
+vi.mock('@/lib/auth/auth-client', () => ({ authClient: { store: { subscribe: () => () => {} } } }));
 vi.mock('@/lib/drive/transfers/collisions', () => ({
     askCollision: async (prompt: Asked) => {
         world.asked.push(prompt);
@@ -69,11 +75,12 @@ vi.mock('@/lib/drive/transfers/transfers', () => ({
     },
     sharedFolderNow: async ({ folderId }: { folderId: string }) => ({
         parent: folderNode(folderId),
+        listing: { folder: folderNode(folderId), ancestors: [], children: world.now[folderId] },
         roles: sharedRoles(world.grants as Grant[], [{ id: folderId, workspaceId: MAYAS }]),
     }),
 }));
 
-const { enqueueDropped } = await import('./uploads');
+const { enqueueDropped, enqueueOnceReady } = await import('./uploads');
 const grant = (id: string, role: 'viewer' | 'editor'): Grant => ({
     workspaceId: MAYAS,
     node: { id },
@@ -151,6 +158,15 @@ describe('a folder dropped into someone else’s', () => {
         );
         expect(went()).toEqual(['receipts/report.pdf', 'made-Photos/one.jpg']);
     });
+});
+
+test('files given to a folder still being checked go into it by its names as they are then', async () => {
+    // Added by someone since this device drew the folder: asked about, not doubled.
+    world.now.A = [fileNode('report.pdf')];
+    world.answers = [{ action: 'replace', all: false }];
+    const place = { folderId: 'A', family: false, workspaceId: null };
+    await enqueueOnceReady(new QueryClient(), place, Promise.resolve(dropped('report.pdf')));
+    expect(went()).toEqual(['A/report.pdf over file-report.pdf']);
 });
 
 describe('a name already taken by a file this person may only view', () => {

@@ -252,6 +252,9 @@ function register(area: Area) {
         waitsForKeyChange: (folder) => waitsForKeyChange(areas.get(workspaceId)?.state, folder),
         refuseChange: () => changeRefusal(areas.get(workspaceId)?.state),
         refreshKeyChange: () => refreshFamily(area.userId, area.groupId),
+        checkNow: async () => {
+            await checkFamily(area.userId, area.groupId);
+        },
         mayShareNow: async () => {
             const now = await syncGroup(familyContext(area.userId), area.groupId);
             return now.status === 'accepted' && maySharePer(now.view, area.userId);
@@ -635,10 +638,7 @@ function walkFolder(
 const walks = familyWalks({
     walkFolder,
     sync: async (userId, groupId) => {
-        const result = await checkingFamily(groupId, () =>
-            syncGroup(familyContext(userId), groupId),
-        );
-        familySynced(groupId, result);
+        const result = await checkFamily(userId, groupId);
         return result.status === 'accepted' ? result.areas : null;
     },
     unlockedUser: () => authClient.store.getState().unlockedUserId,
@@ -653,6 +653,12 @@ const walks = familyWalks({
         publishWalks();
     },
 });
+/* One check of a family made now, and everyone here told what it came to. */
+async function checkFamily(userId: string, groupId: string) {
+    const result = await checkingFamily(groupId, () => syncGroup(familyContext(userId), groupId));
+    familySynced(groupId, result);
+    return result;
+}
 export function walkArea(userId: string, groupId: string, rotation: WalkTarget): Promise<void> {
     return walks.walk(userId, groupId, rotation);
 }

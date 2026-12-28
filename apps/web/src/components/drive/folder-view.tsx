@@ -76,6 +76,7 @@ import { inLayer, isTyping, keyLabel } from '@/components/drive/shortcuts';
 import { AddFirst, AddMenu, DROP_HINT } from '@/components/drive/add-menu';
 import {
     UploadInputs,
+    DropNotice,
     useDropZone,
     usePasteUpload,
     type UploadPicker,
@@ -611,10 +612,14 @@ export function FolderView({
     // and been taken in are for showing: nothing acts on them (no selection, menu, key, drag,
     // drop or upload into the folder) until then, or until the server's listing replaces them, a
     // moment after the page opens. The rest of the tree may still be opening by then.
-    // Nor on a family folder's while the page's own check of the family is out, nor on a folder
-    // another is about to take the place of.
+    // Nor on a family folder's while the page's own check of the family is out, whoever listed it
+    // meanwhile, nor on a folder another is about to take the place of. Files given to it by a drop
+    // or a paste are kept until it is ready (`waitingHere`).
     const fromDevice =
-        leaving || (listing.isPlaceholderData && !caughtUp) || area?.unchecked === true;
+        leaving ||
+        (listing.isPlaceholderData && !caughtUp) ||
+        (area?.device === true && listing.data !== undefined) ||
+        area?.unchecked === true;
     const [order, setOrder] = useSortOrder();
     const [sortMenuOpen, setSortMenuOpen] = useState(false);
     // The list's table, to tell when the column it is sorted by is hidden for room.
@@ -674,7 +679,9 @@ export function FolderView({
     );
     const drawnIds = useMemo(() => drawn.map((row) => row.id), [drawn]);
     const empty = listing.data !== undefined && drawn.length === 0 && !lost;
+    /* The page, which takes dropped files even while the list in it is inert, and that list. */
     const dropRef = useRef<HTMLDivElement>(null);
+    const listRef = useRef<HTMLDivElement>(null);
     const itemsIn = useRef<ItemsIn | null>(null);
     const mobile = useIsMobile();
     const {
@@ -691,7 +698,7 @@ export function FolderView({
         selectAll,
         moveFocus,
         focusShown,
-    } = useListSelection(ids, dropRef, itemsIn, drawnIds);
+    } = useListSelection(ids, listRef, itemsIn, drawnIds);
     const [creating, setCreating] = useState(false);
     const [renaming, setRenaming] = useState<DriveNode | null>(null);
     const [moving, setMoving] = useState<DriveNode[] | null>(null);
@@ -1014,9 +1021,17 @@ export function FolderView({
     const sharedBy = shared
         ? (mounts?.find((mount) => mount.node.id === crumbs[0]?.id) ?? null)
         : null;
+    // Whether it may be added to isn't known yet: what is dropped or pasted meanwhile waits for the
+    // answer, and goes into this folder (lib/drive/transfers/held-files.ts).
+    const undecided =
+        !lost && (fromDevice || area?.device === true || listing.isPending || (shared && !mounts));
+    const waitingHere = undecided
+        ? { folderId, family: area !== null, workspaceId: area?.workspaceId || null }
+        : undefined;
     // The whole view takes drops, not only the list: an empty folder has no list.
-    const over = useDropZone(dropRef, canAdd ? folder : undefined, rows);
-    usePasteUpload(dropRef, canAdd ? folder : undefined, rows, enabled);
+    const into = canAdd && !undecided ? folder : undefined;
+    const over = useDropZone(dropRef, into, rows, waitingHere);
+    usePasteUpload(dropRef, into, rows, !dialogOpen, waitingHere);
     const paletteHandlers = useRef({ download, trash });
     useEffect(() => {
         paletteHandlers.current = { download, trash };
@@ -1597,9 +1612,9 @@ export function FolderView({
         });
     }
 
-    return (
+    const contents = (
         <div
-            ref={dropRef}
+            ref={listRef}
             inert={fromDevice}
             aria-busy={fromDevice || undefined}
             className={cn('relative flex flex-[1_0_auto] flex-col', marquee && 'select-none')}
@@ -1614,17 +1629,6 @@ export function FolderView({
                     target={ghostTarget ? crumbName(ghostTarget) : null}
                     landing={ghost.landing}
                 />
-            )}
-            {over && folder && (
-                <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-3 top-0 bottom-3 z-20 flex flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-primary bg-[color-mix(in_oklab,var(--accent)_88%,transparent)] sm:inset-x-6 sm:bottom-6"
-                >
-                    <FileUpIcon className="size-8 text-primary" strokeWidth={1.8} />
-                    <p className="px-6 text-center text-xl font-bold text-accent-foreground">
-                        Drop to add to “{title}”
-                    </p>
-                </div>
             )}
             <div className="flex shrink-0 items-center justify-between gap-3 px-5 pt-1 pb-3 sm:gap-6 sm:px-8 sm:pb-4">
                 <div className="flex min-w-0 items-center gap-3">
@@ -2232,6 +2236,12 @@ export function FolderView({
                           )
                 }
             />
+        </div>
+    );
+    return (
+        <div ref={dropRef} className="relative flex flex-[1_0_auto] flex-col">
+            {contents}
+            {over && <DropNotice title={title} />}
         </div>
     );
 }

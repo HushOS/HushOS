@@ -1,8 +1,8 @@
 import type { DriveNode } from '@hushos/drive/client';
 import { dropTargetForExternal } from '@atlaskit/pragmatic-drag-and-drop/external/adapter';
 import { containsFiles } from '@atlaskit/pragmatic-drag-and-drop/external/file';
-import { preventUnhandled } from '@atlaskit/pragmatic-drag-and-drop/prevent-unhandled';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { FileUpIcon } from 'lucide-react';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref, type RefObject } from 'react';
 import { isTyping } from '@/components/drive/shortcuts';
 import { toast } from '@/components/ui/toast';
@@ -12,7 +12,9 @@ import {
     namePastedImages,
 } from '@/lib/drive/transfers/dropped-files';
 import { driveError } from '@/lib/drive/drive';
-import { enqueueDropped, type QueuedFile } from '@/lib/drive/transfers/uploads';
+import { enqueueDropped, enqueueOnceReady, type QueuedFile } from '@/lib/drive/transfers/uploads';
+import { isEmpty, NothingUploaded, type HeldPlace } from '@/lib/drive/transfers/held-files';
+import type { Dropped } from '@/lib/drive/transfers/dropped-files';
 
 export type UploadPicker = { pickFiles: () => void; pickFolder: () => void };
 
@@ -80,59 +82,84 @@ export function UploadInputs({
 }
 
 /*
+ * Where files dropped or pasted on a page go: the folder it lists, or, while the page still waits
+ * for that folder, the place alone (`waiting`), and they go in once it is ready (held-files.ts).
+ */
+type Into = {
+    folder: DriveNode | undefined;
+    known: DriveNode[];
+    waiting?: HeldPlace;
+};
+async function take(queryClient: QueryClient, into: Into, gathered: Promise<Dropped>) {
+    try {
+        if (into.folder) {
+            const dropped = await gathered;
+            if (isEmpty(dropped)) return;
+            await enqueueDropped(queryClient, into.folder, dropped, into.known);
+        } else if (into.waiting) await enqueueOnceReady(queryClient, into.waiting, gathered);
+    } catch (error) {
+        toast.add({
+            type: 'error',
+            title:
+                error instanceof NothingUploaded
+                    ? 'Nothing was uploaded'
+                    : 'Couldn’t start the upload',
+            description: driveError(error),
+        });
+    }
+}
+
+/*
  * Makes an element accept files from the desktop. Folders arrive as entries and
  * are walked; the browser only exposes them during the drop, so items are read
- * synchronously before anything awaits.
+ * synchronously before anything awaits. Files dropped beside it stay out of the
+ * browser too (lib/platform/stray-drops.ts).
  */
 export function useDropZone(
     ref: RefObject<HTMLElement | null>,
     folder: DriveNode | undefined,
     known: DriveNode[],
+    waiting?: HeldPlace,
 ) {
     const queryClient = useQueryClient();
     const [over, setOver] = useState(false);
-    const latest = useRef({ folder, known });
+    const latest = useRef<Into>({ folder, known, waiting });
     useEffect(() => {
-        latest.current = { folder, known };
-    }, [folder, known]);
+        latest.current = { folder, known, waiting };
+    });
     useEffect(() => {
         const element = ref.current;
         if (!element) return;
         return dropTargetForExternal({
             element,
             canDrop: ({ source }) =>
-                containsFiles({ source }) && latest.current.folder !== undefined,
-            onDragEnter: () => {
-                setOver(true);
-                // Without this the browser would open a file dropped outside a target.
-                preventUnhandled.start();
-            },
-            onDragLeave: () => {
-                setOver(false);
-                preventUnhandled.stop();
-            },
+                containsFiles({ source }) &&
+                Boolean(latest.current.folder ?? latest.current.waiting),
+            onDragEnter: () => setOver(true),
+            onDragLeave: () => setOver(false),
             onDrop: ({ source }) => {
                 setOver(false);
-                preventUnhandled.stop();
-                const target = latest.current.folder;
-                if (!target) return;
-                const items = [...source.items];
-                void collectDroppedFiles(items)
-                    .then((dropped) => {
-                        if (!dropped.files.length && !dropped.folders.length) return;
-                        return enqueueDropped(queryClient, target, dropped, latest.current.known);
-                    })
-                    .catch((error: unknown) =>
-                        toast.add({
-                            type: 'error',
-                            title: 'Couldn’t start the upload',
-                            description: driveError(error),
-                        }),
-                    );
+                void take(queryClient, latest.current, collectDroppedFiles([...source.items]));
             },
         });
     }, [ref, queryClient]);
     return over;
+}
+
+/* Over the page while files are dragged across it: where they would go. */
+export function DropNotice({ title }: { title: string }) {
+    return (
+        <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-3 top-0 bottom-3 z-20 flex flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-primary bg-[color-mix(in_oklab,var(--accent)_88%,transparent)] sm:inset-x-6 sm:bottom-6"
+        >
+            <FileUpIcon className="size-8 text-primary" strokeWidth={1.8} />
+            <p className="px-6 text-center text-xl font-bold text-accent-foreground">
+                {/* A folder still being opened may have no name to show yet. */}
+                {title ? `Drop to add to “${title}”` : 'Drop to add here'}
+            </p>
+        </div>
+    );
 }
 
 /*
@@ -146,16 +173,17 @@ export function usePasteUpload(
     folder: DriveNode | undefined,
     known: DriveNode[],
     enabled: boolean,
+    waiting?: HeldPlace,
 ) {
     const queryClient = useQueryClient();
-    const latest = useRef({ folder, known, enabled });
+    const latest = useRef<Into & { enabled: boolean }>({ folder, known, waiting, enabled });
     useEffect(() => {
-        latest.current = { folder, known, enabled };
-    }, [folder, known, enabled]);
+        latest.current = { folder, known, waiting, enabled };
+    });
     useEffect(() => {
         const onPaste = (event: ClipboardEvent) => {
-            const { folder: target, known: children, enabled: on } = latest.current;
-            if (!target || !on || event.defaultPrevented) return;
+            const into = latest.current;
+            if (!(into.folder ?? into.waiting) || !into.enabled || event.defaultPrevented) return;
             if (isTyping(event.target)) return;
             if (
                 event.target instanceof Element &&
@@ -170,23 +198,12 @@ export function usePasteUpload(
             if (!items.length) return;
             event.preventDefault();
             const at = new Date();
-            void collectDroppedFiles(items)
-                .then((pasted) => {
-                    if (!pasted.files.length && !pasted.folders.length) return;
-                    return enqueueDropped(
-                        queryClient,
-                        target,
-                        namePastedImages(pasted, at),
-                        children,
-                    );
-                })
-                .catch((error: unknown) =>
-                    toast.add({
-                        type: 'error',
-                        title: 'Couldn’t start the upload',
-                        description: driveError(error),
-                    }),
-                );
+            const gathered = collectDroppedFiles(items);
+            void take(
+                queryClient,
+                into,
+                gathered.then((pasted) => namePastedImages(pasted, at)),
+            );
         };
         document.addEventListener('paste', onPaste);
         return () => document.removeEventListener('paste', onPaste);

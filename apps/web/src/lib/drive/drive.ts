@@ -149,6 +149,8 @@ export const refuseChange = spaces.refuseChange;
  */
 export const refusedIn = (workspaceId: string, own = driveClient.workspace?.workspaceId) =>
     workspaceId === own ? null : spaces.refuseUnlessTold(workspaceId);
+/* The same by a check of its family made now (lib/drive/transfers/held-files.ts). */
+export const refusedNow = spaces.refusedNow;
 /* Whether this person may share `node`, by its family's member list asked for now (always, outside a family). */
 export const mayShareNow = (node: Pick<DriveNode, 'workspaceId'>) =>
     spaces.mayShareNow(node.workspaceId);
