@@ -1,0 +1,53 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/Drafts.kt
+  s_4677cab5ae2f49::t_f999a73c0e622f 100-105,116,118,158,287-294,305-306,314,452-454
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyEnds.kt
+  s_4677cab5ae2f49::t_ba53429238143e 1-24
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilySync.kt
+  s_4677cab5ae2f49::t_eff72eb2940b7b 15,540-543,549,605,695-715,989-991,1007,1009,1016,1019
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_98d5c3c0256cd4 714,5410-5412,5414,5416,5426-5429
+apps/android/app/src/main/kotlin/com/hushos/app/ui/families/FamiliesModel.kt
+  s_4677cab5ae2f49::t_421211616900c9 168-169,1473,2183,2316,2330,2337,2364
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/TextEditor.kt
+  s_4677cab5ae2f49::t_27ce5d4cf4c024 19,433-434
+apps/ios/App/Drive/BrowseView.swift
+  s_4677cab5ae2f49::t_0d6baca6517f14 194,223,229-230
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_5d5694874068be 282,284,345,359,363,365-385
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_569b97ec72ca67 367,399,430,432,442,448,451,463-465,569,571,575,809,814,849,854,856-859
+apps/ios/App/Families/FamilyCheck.swift
+  s_4677cab5ae2f49::t_dcda97ee85174b 164,200
+apps/ios/App/MainView.swift
+  s_4677cab5ae2f49::t_4109bcfe449768 354
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_bf8dc3c51e0ebe 64-65,148,283-284,362,364-366,505-516,546,638-639
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/Drafts.swift
+  s_4677cab5ae2f49::t_b78578574a9613 277,540-552
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/EditorParking.swift
+  s_4677cab5ae2f49::t_973e4027d86d3d 121,123-125,128-130
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyCheck.swift
+  s_4677cab5ae2f49::t_c19347cf6a2373 125,143
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyEnds.swift
+  s_4677cab5ae2f49::t_8fd8e0aebf7a65 1-27
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_2266bd6b9abb81 367,369,404-405,914,973-974,982,987-998,1444
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_cc0104a4994a40 202
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3cb60cd356c1bdc10cfa5533af09af33336172a4",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
