@@ -1136,6 +1136,8 @@ export type EditLinkInput = LinkGenerationInput & {
 };
 /* The next generation: with `token` at a new address, which only a family's manager gives. */
 export type EditLinkChange = LinkGenerationInput & {
+    /* What the link was when this was made for it: `viewer` lets people edit from now on. Another by now: `stale`. */
+    from: 'viewer' | 'editor';
     /* The one it was changed from, 0 for a link that never let anybody edit. */
     generation: number;
     keyEpoch: number;

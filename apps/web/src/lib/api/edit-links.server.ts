@@ -124,6 +124,7 @@ const routes = new Elysia()
                     body: t.Object({
                         ...generationFields,
                         workspaceId: uuidSchema,
+                        from: t.Union([t.Literal('viewer'), t.Literal('editor')]),
                         generation: fromSchema,
                         keyEpoch: epochSchema,
                         token: t.Optional(linkTokenSchema),

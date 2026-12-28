@@ -3,7 +3,7 @@
 -- one while DRIVE_EDIT_LINKS_ENABLED is off, so every link there is has the new columns empty.
 -- Hand-edited: this header, the locks and their timeout, the order, the function and NOT VALID.
 -- A link that ends loses the new columns too, and the generation it was at ends with it, whichever
--- statement ends the link: drive_links_end is written again with both.
+-- statement ends the link: drive_links_end is written again with both. It keeps who made the link.
 -- A server from before this neither reads nor writes the columns, makes view links alone, and ends a
 -- link as it did.
 -- Locks: ACCESS EXCLUSIVE on "drive_links" and writes of "workspaces" and "users", which the two foreign
@@ -72,6 +72,8 @@ BEGIN
         UPDATE public."drive_link_generations"
         SET ended_at = NEW.revoked_at, last_key_epoch = OLD.key_epoch
         WHERE link_id = OLD.id AND generation = OLD.generation AND ended_at IS NULL;
+        -- Who made it, which without a generation is read from here (linkMaker in src/family-shares.ts).
+        NEW.shared_by := OLD.granter_user_id;
     END IF;
     NEW.role := 'viewer';
     NEW.token_hash := NULL;

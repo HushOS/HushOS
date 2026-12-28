@@ -11,7 +11,7 @@ import { afterAll, beforeAll, expect, test } from 'vitest';
  * Postgres ends one of two that wait for each other, and either would be missed (as versions_index).
  */
 
-const EDIT_LINKS = '20261228181124_edit_links';
+const EDIT_LINKS = '20261228230000_edit_links';
 const migrationsFolder = fileURLToPath(new URL('../drizzle', import.meta.url));
 const all = readMigrationFiles({ migrationsFolder });
 

@@ -97,6 +97,7 @@ async function link(over: object = {}) {
     const again = async (of: HybridKeys, from = 1) =>
         links.changeEditLink(owner.userId, owner.workspaceId, id, {
             ...(await generation(id, from + 1, of)),
+            from: 'editor' as const,
             generation: from,
             keyEpoch: place.keyEpoch,
         });

@@ -1,9 +1,10 @@
-import { and, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lte, notInArray, or, sql } from 'drizzle-orm';
 import { parseShareRecord } from '@hushos/crypto/family-shares';
 import { linkKeysDigest, linkWordStatement, type LinkGeneration } from '@hushos/crypto/link-writer';
 import { verifyHybridV3 } from '@hushos/crypto/signatures-v3';
 import { db } from './client';
 import {
+    BatchBusyError,
     asSeen,
     changeable,
     LINK_KDF_VERSION,
@@ -12,6 +13,7 @@ import {
     MAX_LINKS_PER_NODE,
     nextChangeSeq,
     putDocumentIn,
+    inBatch,
     lockForRevocation,
     lockWorkspace,
     sealedOnNode,
@@ -39,6 +41,7 @@ import {
     driveNodes,
     users,
     workspaces,
+    type LinkRole,
 } from './schema';
 
 /*
@@ -182,6 +185,20 @@ const editorsOn = (tx: Tx, nodeId: string) =>
         ),
     );
 
+/*
+ * Whether a family's folder is owed new keys, because somebody left or was removed: no generation starts
+ * until it has them. What opens the link again, its signing keys with it, is sealed under the folder's
+ * key, and whoever went has the one it has now. Those keys go on after the folder's change, and nobody
+ * would be asked about the link, since it was made after they went.
+ */
+async function owedKeys(tx: Tx, workspaceId: string) {
+    const [folder] = await tx
+        .select({ due: workspaces.rotationDueAt })
+        .from(workspaces)
+        .where(and(eq(workspaces.id, workspaceId), eq(workspaces.ownerKind, 'group')));
+    return Boolean(folder?.due);
+}
+
 export type CreateEditLink = GenerationInput & {
     /* Made on the maker's device: every seal and every key is bound to it. */
     id: string;
@@ -213,6 +230,7 @@ export async function createEditLink(input: CreateEditLink) {
         const changeSeq = await nextChangeSeq(tx, workspaceId, granterUserId);
         const chain = await walk(tx, nodeId);
         if (!changeable(chain, workspaceId)) return { status: 'not-found' as const };
+        if (await owedKeys(tx, workspaceId)) return { status: 'folder-owed-keys' as const };
         // Its keys change only with the family's own, which is too much to need for ending a link.
         if (sharing.kind === 'family' && chain.node.parent_id === null)
             return { status: 'top-folder' as const };
@@ -274,7 +292,8 @@ async function managed(tx: Tx, linkId: string) {
 
 /*
  * A link and what a change of it goes by, its row locked under the workspace's lock, or why `userId`
- * can't change it: the family's setting, whose link it is, the generation and the key they saw it at.
+ * can't change it: the family's setting, whose link it is, what they saw it let people do, and the
+ * generation and the key they saw it at.
  * One past its end date is over for an edit link, whether or not the worker has been by yet.
  */
 async function toChange(
@@ -284,6 +303,7 @@ async function toChange(
         workspaceId: string;
         linkId: string;
         userId: string;
+        from: LinkRole;
         generation: number;
         keyEpoch: number;
     },
@@ -318,6 +338,8 @@ async function toChange(
     if (!chain || chain.purged) return { status: 'not-found' as const };
     if (await inFrozen(tx, link.nodeId)) return { status: 'frozen' as const };
     if (
+        // Said of its own: one that only shows again keeps the generation it was at.
+        link.role !== input.from ||
         link.generation !== input.generation ||
         link.keyEpoch !== input.keyEpoch ||
         link.keyEpoch !== chain.node.key_epoch
@@ -348,6 +370,8 @@ export type ChangeEditLink = GenerationInput & {
     workspaceId: string;
     linkId: string;
     userId: string;
+    /* What it was when it was changed: another password for one that edits never lets people edit again. */
+    from: LinkRole;
     /* The generation it was changed from; of a view link that never let anybody edit, 0. */
     generation: number;
     keyEpoch: number;
@@ -363,8 +387,7 @@ export type ChangeEditLink = GenerationInput & {
  * more once the item has its new keys, which it is owed from here; a view link's visitors keep theirs.
  *
  * A new address is a family's alone, and its managers' to give: in My files a new link does the same.
- * It and a new password wait while the folder is owed new keys itself: what opens the link again is
- * sealed under the folder's, and whoever left has the ones it has now.
+ * None of it goes through while the family's folder is owed new keys (owedKeys).
  */
 export async function changeEditLink(input: ChangeEditLink) {
     const { workspaceId, linkId, userId, voucher } = input;
@@ -382,13 +405,7 @@ export async function changeEditLink(input: ChangeEditLink) {
             if (!(await isManager(tx, family.groupId, userId)))
                 return { status: 'forbidden' as const };
         }
-        if (family && (input.tokenHash || !wasView)) {
-            const [folder] = await tx
-                .select({ due: workspaces.rotationDueAt })
-                .from(workspaces)
-                .where(eq(workspaces.id, workspaceId));
-            if (folder!.due) return { status: 'folder-owed-keys' as const };
-        }
+        if (await owedKeys(tx, workspaceId)) return { status: 'folder-owed-keys' as const };
         const expiresAt = input.expiresAt ?? link.expiresAt;
         if (!expiresAt || expiresAt <= new Date()) return { status: 'no-end' as const };
         if (wasView && (await editorsOn(tx, link.nodeId)) >= MAX_EDIT_LINKS_PER_NODE)
@@ -462,10 +479,9 @@ export async function makeViewLink(input: {
     return transactionKeeping(['ok'], async (tx) => {
         const sharing = await familySharing(tx, workspaceId, userId);
         if (sharing.kind === 'refused') return { status: 'family-sharing' as const };
-        const found = await toChange(tx, sharing, input);
+        const found = await toChange(tx, sharing, { ...input, from: 'editor' });
         if (found.status !== 'ok') return found;
         const { link } = found;
-        if (link.role !== 'editor') return { status: 'stale' as const };
         if ((sharing.kind === 'family') !== (family !== null))
             return { status: 'invalid' as const };
         if (
@@ -519,36 +535,53 @@ export async function makeViewLink(input: {
  * Ends the edit links whose end date has passed, as of that date, and marks their items as owed new
  * keys, for the next device that can change them. Nobody waits for this: one past its date is refused
  * by its date from that moment (linkOpens). A view link past its own stays, as it always has.
+ *
+ * All there are, `batch` at a time. A workspace that is busy, or fails, is left for the next run, and
+ * the others don't wait for it; what failed is thrown once they are done.
  */
-export async function endExpiredEditLinks(batch = 500) {
-    const due = await db
-        .select({ id: driveLinks.id, workspaceId: driveLinks.workspaceId })
-        .from(driveLinks)
-        .where(past())
-        .orderBy(driveLinks.expiresAt)
-        .limit(batch);
+export async function endExpiredEditLinks({
+    batch = 500,
+    signal,
+}: { batch?: number; signal?: AbortSignal } = {}) {
     let ended = 0;
-    for (const workspaceId of new Set(due.map((link) => link.workspaceId)))
-        ended += await db.transaction(async (tx) => {
-            // The workspace before its links, as whoever turns one off takes them.
-            if (!(await lockForRevocation(tx, workspaceId))) return 0;
+    const left = new Map<string, unknown>();
+    for (let full = true; full && !signal?.aborted;) {
+        const due = await db
+            .select({ id: driveLinks.id, workspaceId: driveLinks.workspaceId })
+            .from(driveLinks)
+            .where(and(past(), notInArray(driveLinks.workspaceId, [...left.keys()])))
+            .orderBy(driveLinks.expiresAt)
+            .limit(batch);
+        full = due.length === batch;
+        for (const workspaceId of new Set(due.map((link) => link.workspaceId))) {
+            if (signal?.aborted) break;
             const ids = due.filter((l) => l.workspaceId === workspaceId).map((l) => l.id);
-            const rows = await tx
-                .update(driveLinks)
-                .set({ revokedAt: sql`${driveLinks.expiresAt}` })
-                .where(and(inArray(driveLinks.id, ids), past()))
-                .returning({ nodeId: driveLinks.nodeId });
-            await rekeyDue(
-                tx,
-                [...new Set(rows.map((row) => row.nodeId))].map((nodeId) => ({
-                    workspaceId,
-                    nodeId,
-                })),
-            );
-            return rows.length;
-        });
-    return ended;
+            try {
+                ended += await endExpiredIn(workspaceId, ids);
+            } catch (error) {
+                left.set(workspaceId, error);
+            }
+        }
+    }
+    const failed = [...left.values()].find((error) => !(error instanceof BatchBusyError));
+    if (failed) throw failed;
+    return { ended, busy: left.size };
 }
+const endExpiredIn = (workspaceId: string, ids: string[]) =>
+    inBatch(async (tx) => {
+        // The workspace before its links, as whoever turns one off takes them.
+        if (!(await lockForRevocation(tx, workspaceId))) return 0;
+        const rows = await tx
+            .update(driveLinks)
+            .set({ revokedAt: sql`${driveLinks.expiresAt}` })
+            .where(and(inArray(driveLinks.id, ids), past()))
+            .returning({ nodeId: driveLinks.nodeId });
+        await rekeyDue(
+            tx,
+            [...new Set(rows.map((row) => row.nodeId))].map((nodeId) => ({ workspaceId, nodeId })),
+        );
+        return rows.length;
+    });
 const past = () =>
     and(
         eq(driveLinks.role, 'editor'),

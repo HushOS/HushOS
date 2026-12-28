@@ -101,8 +101,8 @@ export const driveCleanHalves = (job: Job<unknown>) =>
     run(job, () => halvesRepository.cleanupHalves());
 export const driveEndAddLinks = (job: Job<unknown>) => run(job, () => endAddLinks(stores()));
 /* Past their end date: ended for good, and what they were on is owed new keys. */
-export const driveEndEditLinks = (job: Job<unknown>) =>
-    run(job, async () => ({ ended: await endExpiredEditLinks() }));
+export const driveEndEditLinks = (job: Job<unknown>, stop: AbortSignal) =>
+    run(job, () => endExpiredEditLinks({ signal: AbortSignal.any([job.signal, stop]) }));
 export const reportsEvidence = (job: Job<unknown>) =>
     run(job, () => copyEvidence({ primary: primaryStore(), evidence: evidenceStore() }));
 export const reportsRequests = (job: Job<unknown>) =>

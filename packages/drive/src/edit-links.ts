@@ -192,6 +192,7 @@ export async function changeEditLink(
         workspaceId,
         linkId,
         userId,
+        from: input.from,
         generation: input.generation,
         keyEpoch: input.keyEpoch,
         tokenHash: input.token === undefined ? null : token(input.token),

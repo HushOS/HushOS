@@ -244,7 +244,8 @@ export const makerOf = (table: typeof driveShares | typeof driveLinks) =>
 /*
  * Who made a link: whose it is to change, to stop and to note something about. One that lets people edit
  * goes on at another member's new address, whose record it then carries, so `shared_by` says who signed
- * for it last and its granter who made it; so too once it is a view link again.
+ * for it last and its granter who made it; so too once it is a view link again. Its end puts who made it
+ * back in `shared_by` (drive_links_end), since it leaves neither generation nor record.
  */
 export const linkMaker = sql<
     string | null

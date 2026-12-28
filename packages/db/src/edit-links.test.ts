@@ -156,6 +156,7 @@ async function mine() {
             workspaceId,
             linkId,
             userId,
+            from: from ? 'editor' : 'viewer',
             generation: from,
             keyEpoch: folder.keyEpoch,
             tokenHash: null,
@@ -355,6 +356,7 @@ describe('in My files', () => {
             workspaceId: f.owner.workspaceId,
             linkId: link.id,
             userId: f.owner.userId,
+            from: 'editor' as const,
             generation: 1,
             keyEpoch: f.folder.keyEpoch,
             tokenHash: null,
@@ -419,7 +421,23 @@ describe('in My files', () => {
         expect(await owed(f.owner.workspaceId)).toEqual([f.folder.id]);
         expect(await f.show(link.id, 1)).toEqual({ status: 'stale' });
         expect(await f.change(link.id, 0)).toEqual({ status: 'stale' });
-        expect(ok(await f.change(link.id, 1)).link.generation).toBe(2);
+        expect(ok(await f.change(link.id, 1, { from: 'viewer' })).link.generation).toBe(2);
+    });
+
+    test('a new password made for one that edits is none for one that only shows by now, nor the other way round', async () => {
+        const f = await mine();
+        const { link } = await f.make();
+        // Seen as a view link, which it isn't.
+        expect(await f.change(link.id, 1, { from: 'viewer' })).toEqual({ status: 'stale' });
+        ok(await f.show(link.id, 1));
+        const shows = await linkRow(link.id);
+        expect(await f.change(link.id, 1)).toEqual({ status: 'stale' });
+        expect(await linkRow(link.id)).toEqual(shows);
+        // The password first: what was to only show is another generation by now.
+        const other = await f.make();
+        ok(await f.change(other.link.id, 1));
+        expect(await f.show(other.link.id, 1)).toEqual({ status: 'stale' });
+        expect(await linkRow(other.link.id)).toMatchObject({ role: 'editor', generation: 2 });
     });
 
     test('its end date ends it at once, and the worker for good, as of that date', async () => {
@@ -446,7 +464,7 @@ describe('in My files', () => {
         };
         expect(await drive.updateLink(later)).toEqual({ status: 'not-found' });
 
-        expect(await links.endExpiredEditLinks()).toBe(1);
+        expect(await links.endExpiredEditLinks()).toEqual({ ended: 1, busy: 0 });
         expect((await linkRow(link.id)).revokedAt).toEqual(expiresAt);
         expect((await generationsOf(link.id))[0]).toMatchObject({
             endedAt: expiresAt,
@@ -456,7 +474,30 @@ describe('in My files', () => {
         // One with time left goes on, and a view link past its date can be given another as ever.
         expect((await linkRow(other.link.id)).revokedAt).toBeNull();
         expect((await drive.updateLink({ ...later, linkId: view.id })).status).toBe('ok');
-        expect(await links.endExpiredEditLinks()).toBe(0);
+        expect(await links.endExpiredEditLinks()).toEqual({ ended: 0, busy: 0 });
+    });
+
+    test('the worker ends all that are past their date, whatever drive is busy, until it is told to stop', async () => {
+        const [busy, f] = [await mine(), await mine()];
+        // The busy drive's are the first in line, and fill the first batch.
+        const held = [await busy.make(), await busy.make()].map((made) => made.link.id);
+        const others = [await f.make(), await f.make(), await f.make()].map((made) => made.link.id);
+        for (const id of [...held, ...others]) await pastItsDate(id);
+        const live = async (ids: string[]) =>
+            (await Promise.all(ids.map(linkRow))).filter((row) => !row.revokedAt).length;
+
+        const stopped = AbortSignal.abort();
+        expect(await links.endExpiredEditLinks({ signal: stopped })).toEqual({ ended: 0, busy: 0 });
+        await db.transaction(async (tx) => {
+            await tx
+                .select()
+                .from(workspaces)
+                .where(eq(workspaces.id, busy.owner.workspaceId))
+                .for('update');
+            expect(await links.endExpiredEditLinks({ batch: 2 })).toEqual({ ended: 3, busy: 1 });
+        });
+        expect([await live(held), await live(others)]).toEqual([2, 0]);
+        expect(await links.endExpiredEditLinks({ batch: 1 })).toEqual({ ended: 2, busy: 0 });
     });
 
     test('turned off, it owes its item new keys', async () => {
@@ -630,6 +671,7 @@ describe('in a family folder', () => {
                 workspaceId: f.areaId,
                 linkId,
                 userId: who.userId,
+                from: from ? 'editor' : 'viewer',
                 generation: from,
                 keyEpoch: folder.keyEpoch,
                 tokenHash: null,
@@ -855,22 +897,51 @@ describe('in a family folder', () => {
         expect((await links.resolveEditLink({ tokenHash }))?.id).toBe(link.id);
     });
 
-    test('while the folder waits for new keys, one can be made, started and turned off, not sealed anew', async () => {
+    test('a new address made for one that edits is none for one that only shows by now', async () => {
         const f = await ours();
+        const tokenHash = randomBytes(32);
         const { link } = await f.make(f.plain);
+        ok(await f.show(f.plain, link.id, 1));
+        const shows = await linkRow(link.id);
+        expect(await f.change(f.manager, link.id, 1, { tokenHash })).toEqual({ status: 'stale' });
+        expect(await linkRow(link.id)).toEqual(shows);
+        const other = await f.make(f.plain);
+        ok(await f.change(f.manager, other.link.id, 1, { tokenHash }));
+        expect(await f.show(f.plain, other.link.id, 1)).toEqual({ status: 'stale' });
+        expect((await links.resolveEditLink({ tokenHash }))?.id).toBe(other.link.id);
+    });
+
+    test('whoever made one is told that it has ended when they turn it off twice, a manager’s address or not', async () => {
+        const f = await ours();
+        const [moved, shown] = [await f.make(f.plain), await f.make(f.plain)];
+        ok(await f.change(f.manager, moved.link.id, 1, { tokenHash: randomBytes(32) }));
+        ok(await f.show(f.manager, shown.link.id, 1));
+        const off = (linkId: string, who: Person) => drive.revokeLink(f.areaId, linkId, who.userId);
+        for (const { link } of [moved, shown]) {
+            expect(await off(link.id, f.plain)).toMatchObject({ id: link.id });
+            // The answer was lost, and their device asks again.
+            expect(await off(link.id, f.plain)).toBe('ended');
+        }
+        // One the manager made is still theirs.
+        const { link } = await f.make(f.manager);
+        await off(link.id, f.manager);
+        expect(await off(link.id, f.plain)).toBe('forbidden');
+    });
+
+    test('while the folder waits for new keys no generation starts, and one can be turned off or only show', async () => {
+        const f = await ours();
+        const [{ link }, other] = [await f.make(f.plain), await f.make(f.plain)];
         const view = await f.viewLink(f.plain);
         await waits(f);
-        for (const tokenHash of [null, randomBytes(32)])
-            expect(await f.change(f.manager, link.id, 1, { tokenHash })).toEqual({
-                status: 'folder-owed-keys',
-            });
-        expect((await links.createEditLink(await f.input(f.plain))).status).toBe('ok');
-        // A view link that starts to edit at another address is sealed anew too.
-        const starts = { expiresAt: inDays(1) };
-        expect(
-            await f.change(f.manager, view.id, 0, { ...starts, tokenHash: randomBytes(32) }),
-        ).toEqual({ status: 'folder-owed-keys' });
-        expect((await f.change(f.plain, view.id, 0, starts)).status).toBe('ok');
+        const owed = { status: 'folder-owed-keys' };
+        for (const tokenHash of [null, randomBytes(32)]) {
+            expect(await f.change(f.manager, link.id, 1, { tokenHash })).toEqual(owed);
+            expect(
+                await f.change(f.manager, view.id, 0, { expiresAt: inDays(1), tokenHash }),
+            ).toEqual(owed);
+        }
+        expect(await links.createEditLink(await f.input(f.manager))).toEqual(owed);
+        expect((await f.show(f.plain, other.link.id, 1)).status).toBe('ok');
         expect(await drive.revokeLink(f.areaId, link.id, f.member.userId)).toMatchObject({
             id: link.id,
         });

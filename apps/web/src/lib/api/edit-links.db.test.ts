@@ -121,6 +121,7 @@ test('its maker makes one, sees and changes it, and has it only show again', asy
 
     const { link: again } = await f.ok('POST', `/edit-links/${f.linkId}/generation`, {
         ...(await f.generation(2)),
+        from: 'editor',
         generation: 1,
     });
     expect(again).toMatchObject({ hasPassword: true, expiresAt, generation: 2 });
@@ -166,6 +167,7 @@ test('a page with its address learns that it edits, and gets a ticket for the pr
     });
     await f.ok('POST', `/edit-links/${f.linkId}/generation`, {
         ...(await f.generation(2)),
+        from: 'editor',
         generation: 1,
     });
     expect((await f.visit(2)).status).toBe(200);
