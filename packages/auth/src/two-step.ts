@@ -30,7 +30,7 @@ import { hash, noticeWhen, randomToken, serverSetup } from './internal';
 import { envelopeFromStore } from './account-key-seal';
 import { requestLocation } from './location';
 import { afterReply } from './after-reply';
-import { notify } from './notifications';
+import { notificationsEnabled, notify, pingStored } from './notifications';
 import {
     consumeBoundAttempt,
     normalizeDeviceName,
@@ -215,16 +215,35 @@ type StepNotice = Exclude<
  * device fetches the event over its own session and writes the words itself. Like every
  * security notice it cannot be turned off. A device the action signed out (a reset signs out
  * all of them) has no registration left, so it hears by email alone.
+ *
+ * A used backup code's event was stored with its use (`eventId`, null where this server keeps no
+ * notices), so it is only pinged here.
  */
-function notice(userId: string, kind: StepNotice, extra: { count?: number; method?: string } = {}) {
+function notice(
+    userId: string,
+    kind: Exclude<StepNotice, 'backup-code-used'>,
+    extra?: { method?: string },
+): void;
+function notice(
+    userId: string,
+    kind: 'backup-code-used',
+    extra: { count: number; eventId: string | null },
+): void;
+function notice(
+    userId: string,
+    kind: StepNotice,
+    { eventId, ...extra }: { count?: number; method?: string; eventId?: string | null } = {},
+) {
     const sent = (async () => {
         const user = await authRepository.getUserById(userId);
         if (!user) return;
         // A push problem is never the mail's, and the mail does not wait for it.
         const pushed =
-            kind === 'backup-code-used'
-                ? notify(userId, kind, { left: extra.count ?? 0 })
-                : notify(userId, kind, {});
+            kind !== 'backup-code-used'
+                ? notify(userId, kind, {})
+                : eventId
+                  ? pingStored(userId, eventId, kind)
+                  : Promise.resolve();
         afterReply(pushed, (error: unknown) =>
             serverLog.error({
                 message: 'Two-step notice push failed.',
@@ -639,7 +658,12 @@ async function checkAnswer(input: {
     const { freshPhrase = false, ...spend } = right;
     const checked: Checked = {
         attempt,
-        proof: { tokenHash, spend, spent: (left) => (checked.spent = left) },
+        proof: {
+            tokenHash,
+            spend,
+            spent: (left) => (checked.spent = left),
+            notify: notificationsEnabled(),
+        },
         method: proof.kind,
         flow,
         bucket,
@@ -724,7 +748,10 @@ async function settle(
                 throw new Error(
                     'A backup code passed the step and its count did not come with it.',
                 );
-            notice(userId, 'backup-code-used', { count: left });
+            notice(userId, 'backup-code-used', {
+                count: left,
+                eventId: checked.spent?.eventId ?? null,
+            });
         }
         if (method === 'phrase') {
             if (!passed.signIn) await record({ userId, kind: 'phrase-used', method, deviceId });

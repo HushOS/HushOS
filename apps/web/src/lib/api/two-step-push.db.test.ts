@@ -391,6 +391,51 @@ describe('two-step notices on the account’s devices', () => {
         expect(used!.data).toEqual({ left: 9 });
     }, 90_000);
 
+    test('a used backup code’s event is stored with the use: whatever fails once the change is done, the devices find it', async () => {
+        const who = await edge.account();
+        const laptop = await device(who);
+        const { codes } = await turnOn(laptop.cookie);
+        await pinged(1);
+        await edge.quiet();
+        pings.length = 0;
+        edge.outbox.length = 0;
+
+        const step = await edge.call(
+            'POST',
+            '/two-step/challenge',
+            { purpose: 'two-step' },
+            { cookie: laptop.cookie },
+        );
+        const { proof } = await edge.passwordProof('/two-step/reauth', {}, laptop);
+        // The notice starts by reading the account. That fails here, as when the server is stopped
+        // or its database goes away between the change and the notice.
+        const stopped = vi
+            .spyOn(edge.authRepository, 'getUserById')
+            .mockRejectedValue(new Error('stopped'));
+        try {
+            const started = await edge.call(
+                'POST',
+                '/two-step/totp',
+                {
+                    ...proof,
+                    twoStep: { token: step.body.token, proof: { kind: 'backup', code: codes[0] } },
+                },
+                { cookie: laptop.cookie },
+            );
+            expect(started.status).toBe(200);
+            await edge.quiet();
+            expect(stopped).toHaveBeenCalled();
+        } finally {
+            stopped.mockRestore();
+        }
+        expect(edge.outbox).toEqual([]);
+        expect(pings).toEqual([]);
+        expect((await listed(laptop.cookie)).map(({ kind, data }) => ({ kind, data }))).toEqual([
+            { kind: 'two-step-on', data: {} },
+            { kind: 'backup-code-used', data: { left: 9 } },
+        ]);
+    }, 90_000);
+
     test('an event no app can read is left out by itself: the rest of the page still reaches the device', async () => {
         const { notificationsRepository } = await import('@hushos/db');
         const who = await edge.account();

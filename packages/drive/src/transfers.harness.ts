@@ -182,6 +182,8 @@ export function harness(
         session?: TransferManagerOptions['session'];
         /* How many part addresses a begin hands back (all by default), and a lookup of more held until it resolves. */
         firstUrls?: number;
+        /* When the upload ends, as each answer with more part addresses says it. */
+        endsAt?: () => string;
         urlsHold?: () => Promise<void>;
         /* A streamed source's trim, held until it resolves (a worker busy behind a send), or refused when it rejects. */
         trimAnswer?: (before: number) => Promise<void>;
@@ -553,11 +555,12 @@ export function harness(
                     url: `https://store/${id}/${from + i}`,
                 })),
                 urlExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+                ...(options.endsAt && { uploadExpiresAt: options.endsAt() }),
             };
         },
         uploadState: async (_ws: string, id: string) => {
             const upload = server.uploads.get(id);
-            if (!upload) throw new Error('not found');
+            if (!upload) throw new DriveApiError('This upload no longer exists.', 'not-found', 404);
             return {
                 upload: { id, status: upload.status, expiresAt: upload.expiresAt } as never,
                 parts: [...upload.parts].map(([partNumber, etag]) => ({

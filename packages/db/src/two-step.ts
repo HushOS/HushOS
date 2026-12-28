@@ -540,18 +540,16 @@ export async function removeFactor(input: {
             )
             .for('update');
         if (!factor) return { status: 'missing' };
-        if (
-            input.stepStays &&
-            factor.confirmedAt &&
-            (await confirmedFactors(tx, input.userId)).length === 1
-        )
-            return { status: 'last' };
+        const last =
+            factor.confirmedAt !== null && (await confirmedFactors(tx, input.userId)).length === 1;
+        if (input.stepStays && last) return { status: 'last' };
         if (factor.confirmedAt)
             await passStepIfOn(tx, {
                 userId: input.userId,
                 purpose: 'two-step',
                 sessionTokenHash: input.step?.sessionTokenHash ?? null,
                 proof: input.step,
+                codesGone: last,
             });
         await tx.delete(twoStepFactors).where(eq(twoStepFactors.id, input.factorId));
         // No request outlives the method it was for, nor the token that would have confirmed it.
@@ -973,6 +971,7 @@ export async function replaceBackupCodes(
             purpose: 'two-step',
             sessionTokenHash: input.step?.sessionTokenHash ?? null,
             proof: input.step,
+            codesGone: true,
         });
         await writeBackupCodes(tx, input.userId, codes);
         return { status: 'ok' };
@@ -1165,6 +1164,7 @@ export async function openSteppedSession(input: {
     tokenHash: Buffer;
     spend: StepSpend;
     spent?: StepProof['spent'];
+    notify?: StepProof['notify'];
     session: { tokenHash: Buffer; expiresAt: Date };
 }): Promise<SteppedSession> {
     try {
@@ -1184,7 +1184,12 @@ export async function openSteppedSession(input: {
                 userId: seen.userId,
                 purpose: 'login',
                 sessionTokenHash: null,
-                proof: { tokenHash: input.tokenHash, spend: input.spend, spent: input.spent },
+                proof: {
+                    tokenHash: input.tokenHash,
+                    spend: input.spend,
+                    spent: input.spent,
+                    notify: input.notify,
+                },
             });
             const { attempt } = passed;
             const device = await writeSession(tx, {

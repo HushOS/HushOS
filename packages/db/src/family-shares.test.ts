@@ -1151,6 +1151,144 @@ describe('a key change walked by someone other than the share’s granter', () =
     });
 });
 
+/* Links that let people edit (docs/editable-links-design.md 6): only their maker can seal one again. */
+describe('an edit link in a family’s key change', () => {
+    async function withLinks() {
+        const f = await familyOf('everyone');
+        const inner = await f.folder();
+        const make = async (role: 'viewer' | 'editor') => {
+            const id = randomUUID();
+            const made = await f.link(
+                f.plain,
+                id,
+                await f.record(f.plain, 2, { grantee: `link:${id}`, nodeId: inner.id }),
+                { node: inner },
+            );
+            if (made.status !== 'ok') throw new Error(made.status);
+            // Nothing makes an edit link yet.
+            await db.update(driveLinks).set({ role }).where(eq(driveLinks.id, id));
+            return id;
+        };
+        const view = await make('viewer');
+        const edit = await make('editor');
+        const row = async (id: string) => {
+            const [link] = await db.select().from(driveLinks).where(eq(driveLinks.id, id));
+            return link!;
+        };
+        /* A whole key change by `who`: what they were handed, and what the server made of what they sent. */
+        const change = async (
+            who: Person,
+            sent: Partial<NonNullable<rotations.RotatedNodeInput['rotated']>>,
+        ) => {
+            const started = await rotations.startRotation({
+                workspaceId: f.areaId,
+                nodeId: inner.id,
+                startedBy: null,
+            });
+            if (started.status !== 'ok') throw new Error(started.status);
+            const run = {
+                workspaceId: f.areaId,
+                rootId: inner.id,
+                targetEpoch: started.rotation.targetEpoch,
+                userId: who.userId,
+            };
+            const [work] = (await rotations.listRotationWork({ ...run, linkRoles: sent.linkRoles }))
+                .nodes;
+            expect(
+                await signed.rotateNodes({
+                    ...run,
+                    nodes: [
+                        {
+                            id: inner.id,
+                            changeSeq: work!.changeSeq!,
+                            parentKeyEpoch: f.root.keyEpoch,
+                            keyEnvelope: randomBytes(72),
+                            rotated: {
+                                metadataEnvelope: randomBytes(100),
+                                versions: [],
+                                shares: [],
+                                links: [
+                                    {
+                                        id: view,
+                                        linkEnvelope: randomBytes(72),
+                                        secretEnvelope: randomBytes(136),
+                                    },
+                                ],
+                                unsealableLinks: [],
+                                ...sent,
+                            },
+                        },
+                    ],
+                }),
+            ).toEqual([{ id: inner.id, status: 'ok' }]);
+            expect(await rotations.finishRotation(run)).toBe(true);
+            return {
+                target: run.targetEpoch,
+                handed: {
+                    links: work!.links.map((link) => link.id),
+                    editLinks: work!.editLinks?.map((link) => link.id),
+                },
+            };
+        };
+        return { f, inner, view, edit, row, change };
+    }
+    const BOTH = { linkRoles: ['viewer', 'editor'] };
+    const sealed = (id: string) => ({ id, linkEnvelope: randomBytes(72) });
+
+    test('is work for its maker’s device alone: another member’s new app neither seals nor ends it', async () => {
+        const { f, inner, view, edit, row, change } = await withLinks();
+        const before = await row(edit);
+        for (const said of [
+            {},
+            { editLinks: [sealed(edit)] },
+            { unsealableLinks: [edit] },
+            {
+                links: [
+                    { id: view, linkEnvelope: randomBytes(72), secretEnvelope: randomBytes(136) },
+                    { id: edit, linkEnvelope: randomBytes(72), secretEnvelope: randomBytes(136) },
+                ],
+            },
+        ]) {
+            const { target, handed } = await change(f.manager, { ...BOTH, ...said });
+            expect(handed).toEqual({ links: [view], editLinks: [] });
+            expect(await row(edit)).toEqual(before);
+            expect(await row(view)).toMatchObject({ keyEpoch: target, revokedAt: null });
+        }
+        // Its maker's takes it up again, however many changes later.
+        const seal = sealed(edit);
+        const { target, handed } = await change(f.plain, { ...BOTH, editLinks: [seal] });
+        expect(handed).toEqual({ links: [view], editLinks: [edit] });
+        expect(target).toBeGreaterThan(inner.keyEpoch);
+        expect(await row(edit)).toEqual({
+            ...before,
+            keyEpoch: target,
+            linkEnvelope: seal.linkEnvelope,
+            // Whatever was there under the folder's key is gone with the old one.
+            secretEnvelope: null,
+        });
+    });
+
+    test('its maker’s device that doesn’t name the kind leaves it as it is', async () => {
+        const { f, view, edit, row, change } = await withLinks();
+        const before = await row(edit);
+        const { handed } = await change(f.plain, {
+            editLinks: [sealed(edit)],
+            unsealableLinks: [edit],
+        });
+        expect(handed).toEqual({ links: [view], editLinks: undefined });
+        expect(await row(edit)).toEqual(before);
+    });
+
+    test('ends at the next key change, whoever makes it, once its maker has left the family', async () => {
+        const { f, view, edit, row, change } = await withLinks();
+        expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
+        const { target } = await change(f.manager, {});
+        expect((await row(edit)).revokedAt).not.toBeNull();
+        // The family's view link outlives who made it (docs/family-sharing-design.md, decision 3).
+        expect(await row(view)).toMatchObject({ keyEpoch: target, revokedAt: null });
+    });
+});
+
 describe('a key change of a due item that the server refuses', () => {
     test('leaves the item due; one it takes clears it', async () => {
         const f = await familyOf('everyone');
@@ -1484,6 +1622,23 @@ describe('a link that lets people add files to a family folder', () => {
                 { userId: f.creator.userId, kind: 'link-half' },
             ]),
         );
+    });
+
+    test('is told of beside another change that holds the same people, and neither stops the other', async () => {
+        // Its maker is told first, and comes after the manager in the order people are held in.
+        let f = await familyOf('everyone');
+        while (f.member.userId < f.creator.userId) f = await familyOf('everyone');
+        const link = await made(f, f.member, { spaceLimit: null });
+        await send(f, link);
+        await send(f, link, 600n << 20n);
+        const told: string[] = [];
+        const person = 'select 1 from users where id = $1 for no key update';
+        await behindRow(
+            { text: person, values: [f.creator.userId] },
+            () => recordLinkNotices(async (some) => told.push(...some.map(({ kind }) => kind))),
+            (other) => other.query(person, [f.member.userId]),
+        );
+        expect(told).toEqual(['link-files', 'link-half', 'link-half']);
     });
 
     test('a manager who stops being one at that moment hears nothing of it any more', async () => {

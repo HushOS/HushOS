@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { metadataStatement } from '@hushos/crypto/signatures';
 import type { driveRepository } from '@hushos/db';
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import type * as dbHelpers from '../../../../../packages/db/test/helpers';
 import type * as signedWrites from '../../../../../packages/db/test/signed';
 import { loadEdge, type Edge } from '@/test/auth-edge.server';
@@ -28,6 +28,7 @@ type ServedNode = {
     changeSeq: number;
     parentKeyEpoch: number;
     links: { id: string; hasPassword: boolean; secretEnvelope: string | null }[];
+    editLinks?: { id: string }[];
 };
 type Sealed = { id: string; linkEnvelope: string; secretEnvelope: string };
 type Records = {
@@ -72,13 +73,14 @@ let drive: typeof driveRepository;
 let helpers: typeof dbHelpers;
 let signed: typeof signedWrites;
 
-beforeAll(async () => {
-    edge = await loadEdge();
+async function load(env?: Record<string, string>) {
+    edge = await loadEdge(env);
     // After loadEdge: these open the database it chose.
     ({ driveRepository: drive } = await import('@hushos/db'));
     helpers = await import('../../../../../packages/db/test/helpers');
     signed = await import('../../../../../packages/db/test/signed');
-});
+}
+beforeAll(() => load({ DRIVE_EDIT_LINKS_ENABLED: 'true' }));
 beforeEach(() => edge.resetDatabase());
 afterAll(() => edge.closeDatabase());
 
@@ -182,7 +184,12 @@ async function folderWithLinks() {
                     as,
                 );
             },
-            async send(node: ServedNode, links: string[], unsealableLinks: string[] = []) {
+            async send(
+                node: ServedNode,
+                links: string[],
+                unsealableLinks: string[] = [],
+                editLinks: string[] = [],
+            ) {
                 const metadataEnvelope = randomBytes(296);
                 const rotated = RELEASED[app]({
                     metadataEnvelope: b64(metadataEnvelope),
@@ -208,6 +215,13 @@ async function folderWithLinks() {
                     })),
                     unsealableLinks,
                 });
+                const named = {
+                    linkRoles,
+                    editLinks: editLinks.map((id) => ({
+                        id,
+                        linkEnvelope: b64(randomBytes(72)),
+                    })),
+                };
                 const { status, body } = await edge.call(
                     'POST',
                     `${path}/nodes`,
@@ -219,7 +233,7 @@ async function folderWithLinks() {
                                 changeSeq: node.changeSeq,
                                 parentKeyEpoch: node.parentKeyEpoch,
                                 keyEnvelope: b64(randomBytes(72)),
-                                rotated: linkRoles ? { ...rotated, linkRoles } : rotated,
+                                rotated: linkRoles ? { ...rotated, ...named } : rotated,
                             },
                         ],
                     },
@@ -357,34 +371,65 @@ test.each(APPS)(
     },
 );
 
+const BOTH = ['viewer', 'editor'];
 describe('an app that says which kinds of link it knows', () => {
-    test('it is handed both, and one it seals again opens again after an older app left it behind', async () => {
+    test('it is handed its own edit link apart, and one it seals again opens again after an older app left it behind', async () => {
         const f = await folderWithLinks();
         const older = f.device('ios');
         await older.start();
         const [before] = (await older.work()).nodes;
+        expect(before).not.toHaveProperty('editLinks');
         await older.send(before!, ids(before!));
         expect(await older.work()).toMatchObject({ done: true });
         expect(await f.visit(f.edit.token)).toEqual([404, 404]);
 
-        const newer = f.device('web', ['viewer', 'editor']);
+        const newer = f.device('web', BOTH);
         const target = await newer.start();
         const [node] = (await newer.work()).nodes;
-        expect(ids(node!)).toEqual([f.view.id, f.edit.id].sort());
-        await newer.send(node!, ids(node!));
+        expect(ids(node!)).toEqual([f.view.id]);
+        // What opens it is in its maker's record alone: nothing sealed under the item's key is served.
+        expect(node!.editLinks).toEqual([{ id: f.edit.id, kdfVersion: 2, record: null }]);
+        await newer.send(node!, ids(node!), [], [f.edit.id]);
         expect(await f.row(f.edit.id)).toEqual(live(target));
         expect(await f.visit(f.edit.token)).toEqual([200, 200]);
     });
 
-    test('one it knows and can’t seal ends, and so does one it leaves out', async () => {
-        for (const unsealable of [true, false]) {
-            const f = await folderWithLinks();
-            const device = f.device('web', ['viewer', 'editor']);
-            await device.start();
-            const [node] = (await device.work()).nodes;
-            await device.send(node!, [f.view.id], unsealable ? [f.edit.id] : []);
-            expect((await f.row(f.edit.id)).revokedAt).not.toBeNull();
-        }
+    test('an edit link it leaves out waits under the old key, and doesn’t keep the change open', async () => {
+        const f = await folderWithLinks();
+        const device = f.device('web', BOTH);
+        await device.start();
+        const [node] = (await device.work()).nodes;
+        await device.send(node!, [f.view.id]);
+        expect(await f.row(f.edit.id)).toEqual(live(f.folder.keyEpoch));
+        expect(await f.visit(f.edit.token)).toEqual([404, 404]);
+        expect(await device.work()).toMatchObject({ nodes: [], done: true });
+        expect(await f.row(f.edit.id)).toEqual(live(f.folder.keyEpoch));
+        // The view link ends when left out, as ever.
+        await device.start();
+        const [again] = (await device.work()).nodes;
+        await device.send(again!, []);
+        expect((await f.row(f.view.id)).revokedAt).not.toBeNull();
+        expect(await f.row(f.edit.id)).toEqual(live(f.folder.keyEpoch));
+    });
+
+    test('its own edit link ends when it says it can’t seal it', async () => {
+        const f = await folderWithLinks();
+        const device = f.device('web', BOTH);
+        await device.start();
+        const [node] = (await device.work()).nodes;
+        await device.send(node!, [f.view.id], [f.edit.id]);
+        expect((await f.row(f.edit.id)).revokedAt).not.toBeNull();
+    });
+
+    test('neither kind is taken for the other', async () => {
+        const f = await folderWithLinks();
+        const device = f.device('web', BOTH);
+        await device.start();
+        const [node] = (await device.work()).nodes;
+        // The edit link with a secret under the folder's key, and the view link without one.
+        await device.send(node!, [f.edit.id], [], [f.view.id]);
+        expect(await f.row(f.edit.id)).toEqual(live(f.folder.keyEpoch));
+        expect((await f.row(f.view.id)).revokedAt).not.toBeNull();
     });
 
     test('a kind this server doesn’t know is no error, and vouches for none it does', async () => {
@@ -393,8 +438,37 @@ describe('an app that says which kinds of link it knows', () => {
         const target = await device.start();
         const [node] = (await device.work()).nodes;
         expect(ids(node!)).toEqual([f.view.id]);
-        await device.send(node!, [f.view.id]);
+        await device.send(node!, [f.view.id], [f.edit.id], [f.edit.id]);
         expect(await f.row(f.view.id)).toEqual(live(target));
         expect(await f.row(f.edit.id)).toEqual(live(f.folder.keyEpoch));
+    });
+});
+
+/* DRIVE_EDIT_LINKS_ENABLED unset, as an instance has it. Last: it loads the server again. */
+describe('a server that doesn’t offer links that edit', () => {
+    beforeAll(async () => {
+        await edge.closeDatabase();
+        vi.resetModules();
+        await load({ DRIVE_EDIT_LINKS_ENABLED: '' });
+    });
+
+    test('an app that names them is handed none, and neither seals nor ends one', async () => {
+        const f = await folderWithLinks();
+        const device = f.device('web', BOTH);
+        await device.start();
+        for (const say of ['seals', 'can’t seal'] as const) {
+            await device.start();
+            const [node] = (await device.work()).nodes;
+            expect(ids(node!)).toEqual([f.view.id]);
+            expect(node).not.toHaveProperty('editLinks');
+            await device.send(
+                node!,
+                [f.view.id],
+                say === 'seals' ? [] : [f.edit.id],
+                say === 'seals' ? [f.edit.id] : [],
+            );
+            expect(await f.row(f.edit.id)).toEqual(live(f.folder.keyEpoch));
+            expect(await device.work()).toMatchObject({ done: true });
+        }
     });
 });

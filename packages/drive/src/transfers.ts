@@ -1173,13 +1173,21 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (u.fetchingUrls) return u.fetchingUrls;
         u.fetchingUrls = (async () => {
             if (!u.uploadId) return;
-            const { parts, urlExpiresAt } = await api.uploadPartUrls(
+            const id = u.uploadId;
+            const { parts, urlExpiresAt, uploadExpiresAt } = await api.uploadPartUrls(
                 workspaceOf(u),
-                u.uploadId,
+                id,
                 from,
                 64,
             );
             rememberUrls(u, parts, urlExpiresAt);
+            // Asking gave it more time: a reload past the first end must not take it for over.
+            if (uploadExpiresAt && u.entry?.uploadId === id)
+                await journalOf(u)
+                    ?.update(u.entry.id, (entry) =>
+                        entry.uploadId === id ? { ...entry, expiresAt: uploadExpiresAt } : entry,
+                    )
+                    .catch(() => {});
         })().finally(() => {
             u.fetchingUrls = null;
         });
@@ -3801,6 +3809,31 @@ export function createTransferManager(options: TransferManagerOptions) {
     }
 
     /*
+     * The row of an upload that may go on, null once it is over. Past the end written down here the
+     * server says: it may have given more time and its answer, or the row's change, been lost. No
+     * answer ends nothing: the upload is listed, and asked about again as it resumes (reconcile).
+     */
+    async function stillThere(entry: JournalEntry): Promise<JournalEntry | null> {
+        if (new Date(entry.expiresAt).getTime() > now()) return entry;
+        try {
+            const { upload } = await api.uploadState(entry.workspaceId, entry.uploadId);
+            // Its bytes are all there, and the server is making the file of them.
+            if (upload.status === 'completing') return entry;
+            const { expiresAt } = upload;
+            if (!['open', 'conflicted'].includes(upload.status)) return null;
+            if (new Date(expiresAt).getTime() <= now()) return null;
+            await journal
+                ?.update(entry.id, (row) =>
+                    row.uploadId === entry.uploadId ? { ...row, expiresAt } : row,
+                )
+                .catch(() => {});
+            return { ...entry, expiresAt };
+        } catch (error) {
+            return abortSettled(error) ? null : entry;
+        }
+    }
+
+    /*
      * Puts the uploads this tab holds (`held`) in the list, from their rows as `read` finds them
      * now, each taking its hold from there; stops when the epoch moved on from `at`.
      */
@@ -3828,22 +3861,21 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (u.stash) stashed.push(u.item.id);
             options.onEvent?.({ type: 'restored', item: u.item });
         };
-        for (const entry of entries) {
-            queuedById.delete(entry.id);
+        for (const kept of entries) {
+            queuedById.delete(kept.id);
             if (epoch !== at) return [];
-            if (uploads.has(entry.id) || forgottenSince(entry, began)) continue;
-            const queued = waiting.find((row) => row.id === entry.id) ?? null;
-            // Expired, or begun under the previous suite, which nothing here can
+            const entry = kept.contentSuite === CONTENT_SUITE ? await stillThere(kept) : null;
+            if (epoch !== at) return [];
+            if (uploads.has(kept.id) || forgottenSince(kept, began)) continue;
+            const queued = waiting.find((row) => row.id === kept.id) ?? null;
+            // Over, or begun under the previous suite, which nothing here can
             // resume: the server's side is aborted and the file goes back to the person.
-            if (
-                new Date(entry.expiresAt).getTime() <= now() ||
-                entry.contentSuite !== CONTENT_SUITE
-            ) {
-                await api.abortUpload(entry.workspaceId, entry.uploadId).catch(() => {});
-                await journal.remove(entry.id).catch(() => {});
-                if (queued) await journal.removeQueued(entry.id).catch(() => {});
-                if (entry.stash && options.stash)
-                    await options.stash.remove(entry.stash).catch(() => {});
+            if (!entry) {
+                await api.abortUpload(kept.workspaceId, kept.uploadId).catch(() => {});
+                await journal.remove(kept.id).catch(() => {});
+                if (queued) await journal.removeQueued(kept.id).catch(() => {});
+                if (kept.stash && options.stash)
+                    await options.stash.remove(kept.stash).catch(() => {});
                 continue;
             }
             const done = Object.values(entry.parts).filter((part) => part.etag);
