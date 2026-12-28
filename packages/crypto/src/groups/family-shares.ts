@@ -8,15 +8,20 @@ import {
     requireCanonical,
     uuid,
 } from '../primitives/canonical';
-import { decode, encode } from '../primitives/keys';
+import { copyOf, decode, encode } from '../primitives/keys';
 import {
     decodeMlDsaPublicKey,
     isKemPublicKey,
     signIdentity,
     verifyIdentitySignature,
 } from '../primitives/identity-signatures';
-import { digest, type HybridSigningKey } from '../primitives/signatures';
-import { requireAccepted } from '../trust/accepted';
+import {
+    digest,
+    hybridKeysCopy,
+    withSigningKeys,
+    type HybridSigningKey,
+} from '../primitives/signatures';
+import { deepFreeze, requireAccepted } from '../trust/accepted';
 import type { AcceptedRosters } from './group-trust';
 import { parseRoster, rosterDigest, rosterEntry, type Roster } from './groups';
 import { maySharePolicy } from './policies';
@@ -120,11 +125,15 @@ export function parseShareRecord(statement: Uint8Array): ShareRecord {
     return record;
 }
 
+/* The two keys a share is sealed to. */
+export type GranteeKeys = { encryptionPublicKey: Uint8Array; kemPublicKey: Uint8Array };
+const granteeKeysCopy = (keys: GranteeKeys): GranteeKeys => ({
+    encryptionPublicKey: copyOf(keys.encryptionPublicKey),
+    kemPublicKey: copyOf(keys.kemPublicKey),
+});
+
 /* SHA-256(X25519 key (32) || ML-KEM key), base64url: the keys a share is sealed to, of either identity version. */
-export async function granteeKeysDigest(keys: {
-    encryptionPublicKey: Uint8Array;
-    kemPublicKey: Uint8Array;
-}) {
+export async function granteeKeysDigest(keys: GranteeKeys) {
     if (keys.encryptionPublicKey.length !== 32 || !isKemPublicKey(keys.kemPublicKey))
         throw new CryptoError('Invalid grantee keys.');
     const bytes = new Uint8Array(32 + keys.kemPublicKey.length);
@@ -161,11 +170,11 @@ export async function signShareRecord(
         rosterVersion: chain.roster.rosterVersion,
     };
     const statement = shareRecordStatement(full);
-    const signature = await signIdentity(statement, signer);
+    const granterMlDsaPublicKey = encode(signerMlDsaPublicKey);
     const signed = {
         statement: encode(statement),
-        signature: encode(signature),
-        granterMlDsaPublicKey: encode(signerMlDsaPublicKey),
+        signature: encode(await signIdentity(statement, signer)),
+        granterMlDsaPublicKey,
     };
     // Under the very keys the entry names, or nothing is sent.
     if (!(await signedUnder(chain.roster, full.granterUserId, statement, signed)))
@@ -204,12 +213,14 @@ async function signedUnder(
 /*
  * The rosters a check needs, by version, from statements the server served:
  * each kept only if its digest is the chain's at its version, so the server
- * can serve no member list the family did not sign.
+ * can serve no member list the family did not sign. Each is frozen, as the
+ * chain's own is: what a check reads of one is the same before and after an
+ * await.
  */
 export async function rostersOnChain(chain: AcceptedRosters, served: readonly string[]) {
     requireAccepted(chain);
     const out = new Map<number, Roster>();
-    for (const bytes of served) {
+    for (const bytes of [...served]) {
         let statement: Uint8Array;
         let roster: Roster;
         try {
@@ -222,7 +233,7 @@ export async function rostersOnChain(chain: AcceptedRosters, served: readonly st
             roster.groupId === chain.groupId &&
             chain.rosterDigests[roster.rosterVersion - 1] === (await rosterDigest(statement))
         )
-            out.set(roster.rosterVersion, roster);
+            out.set(roster.rosterVersion, deepFreeze(roster));
     }
     // The head is always the chain's own.
     out.set(chain.roster.rosterVersion, chain.roster);
@@ -252,7 +263,7 @@ export async function verifyShareRecord(input: {
         workspaceId: string;
         nodeId: string;
         grantee: string;
-        granteeKeys: { encryptionPublicKey: Uint8Array; kemPublicKey: Uint8Array } | null;
+        granteeKeys: GranteeKeys | null;
         linkKeys?: string | null;
     };
 }): Promise<RecordVerdict> {
@@ -265,7 +276,11 @@ export async function verifyShareRecord(input: {
     } catch {
         return { ok: false, reason: 'invalid' };
     }
-    const { expect } = input;
+    // The keys are looked at after an await: as they are now.
+    const expect = {
+        ...input.expect,
+        granteeKeys: input.expect.granteeKeys && granteeKeysCopy(input.expect.granteeKeys),
+    };
     if (
         record.groupId !== input.chain.groupId ||
         record.workspaceId !== expect.workspaceId ||
@@ -315,7 +330,7 @@ export async function checkRecordAsGrantee(input: {
     nodeId: string;
     granteeUserId: string;
     /* Every identity of the recipient's that a share may be sealed to. */
-    granteeKeys: readonly { encryptionPublicKey: Uint8Array; kemPublicKey: Uint8Array }[];
+    granteeKeys: readonly GranteeKeys[];
 }) {
     let statement: Uint8Array;
     let record: ShareRecord;
@@ -334,8 +349,9 @@ export async function checkRecordAsGrantee(input: {
         record.granterUserId !== input.sharer.userId
     )
         return false;
+    const sharer = hybridKeysCopy(input.sharer);
     let named = false;
-    for (const keys of input.granteeKeys) {
+    for (const keys of input.granteeKeys.map(granteeKeysCopy)) {
         try {
             if ((await granteeKeysDigest(keys)) === record.granteeKeyDigest) named = true;
         } catch {
@@ -344,10 +360,7 @@ export async function checkRecordAsGrantee(input: {
     }
     if (!named) return false;
     try {
-        return await verifyIdentitySignature(statement, signature, {
-            signingPublicKey: input.sharer.signingPublicKey,
-            mlDsaPublicKey: input.sharer.mlDsaPublicKey,
-        });
+        return await verifyIdentitySignature(statement, signature, sharer);
     } catch {
         return false;
     }
@@ -500,6 +513,7 @@ export async function verifyFamilyShares(input: {
         throw bad();
     }
     if (list.groupId !== input.chain.groupId || list.workspaceId !== input.workspaceId) throw bad();
+    const { documentVersion } = input;
     const roster = input.rosters.get(list.rosterVersion);
     const entry = roster ? rosterEntry(roster, list.writerUserId) : undefined;
     if (
@@ -512,9 +526,9 @@ export async function verifyFamilyShares(input: {
     return {
         list,
         digest: await digest(statement),
-        ...(input.documentVersion === undefined
+        ...(documentVersion === undefined
             ? {}
-            : { documentVersion: integer(input.documentVersion, 'document version') }),
+            : { documentVersion: integer(documentVersion, 'document version') }),
     };
 }
 
@@ -555,17 +569,19 @@ export async function writeFamilyShares(input: {
             grantee: at.grantee,
         })),
     };
+    // Stored over the document `current` was opened as, or as the folder's first.
+    const over = input.current ? input.current.documentVersion : 0;
     const statement = familySharesStatement(list);
+    const mlDsaPublicKey = encode(input.signerMlDsaPublicKey);
+    const { roster } = input.chain;
     const document: FamilySharesDocument = {
         format: 1,
         statement: encode(statement),
         signature: encode(await signIdentity(statement, input.signer)),
-        mlDsaPublicKey: encode(input.signerMlDsaPublicKey),
+        mlDsaPublicKey,
     };
-    if (!(await signedUnder(input.chain.roster, input.writerUserId, statement, document)))
+    if (!(await signedUnder(roster, list.writerUserId, statement, document)))
         throw new CryptoError('These are not your keys on the family’s member list.');
-    // Stored over the document `current` was opened as, or as the folder's first.
-    const over = input.current ? input.current.documentVersion : 0;
     return {
         document,
         verified: {
@@ -671,43 +687,47 @@ export async function replaceFamilyShares(input: {
     signer: HybridSigningKey;
     signerMlDsaPublicKey: Uint8Array;
 }) {
-    const newest = newestSeen(input.mark, input.served?.version);
-    const version = Math.max(input.served?.version ?? 0, newest?.[1] ?? 0) + 1;
-    const previousDigest =
-        version === 1
-            ? ''
-            : newest && version === newest[1] + 1
-              ? newest[2]
-              : await digest(input.served?.envelope ?? new Uint8Array());
-    // The version before, as writeFamilyShares follows it: nothing of it is kept.
-    const before: VerifiedFamilyShares | null =
-        version === 1
-            ? null
-            : {
-                  list: {
-                      groupId: input.chain.groupId,
-                      workspaceId: input.workspaceId,
-                      listVersion: version - 1,
-                      previousDigest: '',
-                      writerUserId: input.writerUserId,
-                      writerKeyVersion: 1,
-                      rosterVersion: input.chain.roster.rosterVersion,
-                      entries: [],
-                  },
-                  digest: previousDigest,
-                  documentVersion: input.served?.version ?? 0,
-              };
-    const written = await writeFamilyShares({
-        chain: input.chain,
-        workspaceId: input.workspaceId,
-        current: before,
-        entries: [],
-        writerUserId: input.writerUserId,
-        signer: input.signer,
-        signerMlDsaPublicKey: input.signerMlDsaPublicKey,
+    const { chain, workspaceId, writerUserId } = input;
+    const [mark, over] = [markCopy(input.mark), input.served?.version];
+    const signerMlDsaPublicKey = copyOf(input.signerMlDsaPublicKey);
+    const newest = newestSeen(mark, over);
+    const version = Math.max(over ?? 0, newest?.[1] ?? 0) + 1;
+    const follows = version === 1 ? '' : newest && version === newest[1] + 1 ? newest[2] : null;
+    const envelope = copyOf(input.served?.envelope ?? new Uint8Array());
+    const written = await withSigningKeys(input.signer, async (signer) => {
+        const previousDigest = follows ?? (await digest(envelope));
+        // The version before, as writeFamilyShares follows it: nothing of it is kept.
+        const before: VerifiedFamilyShares | null =
+            version === 1
+                ? null
+                : {
+                      list: {
+                          groupId: chain.groupId,
+                          workspaceId,
+                          listVersion: version - 1,
+                          previousDigest: '',
+                          writerUserId,
+                          writerKeyVersion: 1,
+                          rosterVersion: chain.roster.rosterVersion,
+                          entries: [],
+                      },
+                      digest: previousDigest,
+                      documentVersion: over ?? 0,
+                  };
+        return writeFamilyShares({
+            chain,
+            workspaceId,
+            current: before,
+            entries: [],
+            writerUserId,
+            signer,
+            signerMlDsaPublicKey,
+        });
     });
-    const reached = markInReach(input.mark, input.served?.version);
-    return { ...written, mark: markAfterRead(reached, input.chain.roster, written.verified) };
+    return {
+        ...written,
+        mark: markAfterRead(markInReach(mark, over), chain.roster, written.verified),
+    };
 }
 
 /* The device's mark (design 3) ---------------------------------------------- */
@@ -808,6 +828,12 @@ export function checkMark(mark: unknown): FamilySharesMark {
         ? { seen: out }
         : { seen: out, documentVersion: integer(documentVersion, 'document version') };
 }
+
+const markCopy = (mark: FamilySharesMark | null): FamilySharesMark | null =>
+    mark && {
+        ...mark,
+        seen: mark.seen.map(([r, l, d, records]): SeenRow => [r, l, d, records && [...records]]),
+    };
 
 /* Whether a list version is one no list at this document number has (LIST_VERSIONS_AHEAD). */
 export function outOfReach(listVersion: number, documentVersion: number | undefined) {
@@ -986,7 +1012,7 @@ export async function repairFamilyShares(input: {
     mark: FamilySharesMark;
 } | null> {
     requireAccepted(input.chain);
-    const { served, mark } = input;
+    const [served, mark] = [input.served, markCopy(input.mark)];
     const head = input.chain.roster;
     const me = rosterEntry(head, input.writerUserId);
     if (me?.status !== 'active' || !me.roles.includes('members'))
@@ -1042,11 +1068,16 @@ export type CarryItem = {
     /* A user id, or linkGrantee(linkId). */
     grantee: string;
     /* A share's grantee keys, as this device trusts them (null for a link, or none trusted). */
-    granteeKeys: { encryptionPublicKey: Uint8Array; kemPublicKey: Uint8Array } | null;
+    granteeKeys: GranteeKeys | null;
     /* The digest of the keys a link that edits writes with (linkKeysDigest); none for a view link. */
     linkKeys?: string | null;
     record: SignedShareRecord | null;
 };
+const itemCopy = (item: CarryItem): CarryItem => ({
+    ...item,
+    granteeKeys: item.granteeKeys && granteeKeysCopy(item.granteeKeys),
+    record: item.record && { ...item.record },
+});
 export type CarryReason =
     | 'no-record'
     | 'grantee-member'
@@ -1099,32 +1130,36 @@ export async function carryShares(input: {
     items: readonly CarryItem[];
 }): Promise<CarryReport> {
     requireAccepted(input.chain);
-    const head = input.chain.roster;
-    const ids = new Set(input.items.map((item) => item.id));
+    const { chain, workspaceId } = input;
+    const head = chain.roster;
+    // Every item is judged after an await: all of them by what was handed over, as it was then.
+    const [items, rosters] = [input.items.map(itemCopy), new Map(input.rosters)];
+    const mark = markCopy(input.mark);
+    const ids = new Set(items.map((item) => item.id));
     if (input.list === 'unreadable') {
-        if (ids.size !== input.items.length) throw new CryptoError(DUPLICATE_GRANT);
+        if (ids.size !== items.length) throw new CryptoError(DUPLICATE_GRANT);
         return {
             carried: new Set(),
-            ended: input.items.map((item) => ({ id: item.id, reason: 'list-unreadable' })),
+            ended: items.map((item) => ({ id: item.id, reason: 'list-unreadable' })),
             fromRemoved: 0,
         };
     }
-    const fresh = freshness(input.mark, head, input.list);
-    if (ids.size !== input.items.length) throw new CryptoError(DUPLICATE_GRANT);
-    const listed = new Map(input.list?.list.entries.map((entry) => [entry.digest, entry]));
+    const fresh = freshness(mark, head, input.list);
+    if (ids.size !== items.length) throw new CryptoError(DUPLICATE_GRANT);
+    const listed = new Map(input.list?.list.entries.map((entry) => [entry.digest, { ...entry }]));
     const report: CarryReport = { carried: new Set(), ended: [], fromRemoved: 0 };
-    for (const item of input.items) {
+    for (const item of items) {
         const end = (reason: CarryReason) => report.ended.push({ id: item.id, reason });
         if (!item.record) {
             end('no-record');
             continue;
         }
         const verdict = await verifyShareRecord({
-            chain: input.chain,
-            rosters: input.rosters,
+            chain,
+            rosters,
             signed: item.record,
             expect: {
-                workspaceId: input.workspaceId,
+                workspaceId,
                 nodeId: item.nodeId,
                 grantee: item.grantee,
                 granteeKeys: item.granteeKeys,
@@ -1135,7 +1170,7 @@ export async function carryShares(input: {
             end('record');
             continue;
         }
-        const member = granteeWasMember(input.rosters, verdict.record, head.rosterVersion);
+        const member = granteeWasMember(rosters, verdict.record, head.rosterVersion);
         if (member) {
             end(member);
             continue;
@@ -1151,7 +1186,7 @@ export async function carryShares(input: {
             end('list-mismatch');
             continue;
         }
-        const allowed = allowedThroughout(input.rosters, verdict.record, head.rosterVersion);
+        const allowed = allowedThroughout(rosters, verdict.record, head.rosterVersion);
         if (allowed !== true) {
             end(allowed);
             continue;
@@ -1163,7 +1198,7 @@ export async function carryShares(input: {
                 continue;
             }
             // The newest list this device saw before the roster that marked them left.
-            const before = (input.mark?.seen ?? [])
+            const before = (mark?.seen ?? [])
                 .filter(([rosterVersion]) => rosterVersion < entry.sinceVersion)
                 .reduce<FamilySharesMark['seen'][number] | null>(
                     (best, row) => (!best || row[0] > best[0] ? row : best),

@@ -2,6 +2,7 @@ import { CryptoError } from '../primitives/errors';
 import { copyOf } from '../primitives/keys';
 import {
     digestText,
+    proofCopy,
     sameWriter,
     verifyBatch,
     writerParts,
@@ -101,8 +102,6 @@ const signedAsCopy = (as: SignedAs): SignedAs =>
     as.form === 'rekeyed'
         ? { ...as, writer: { ...as.writer }, origin: originCopy(as.origin) }
         : { ...as, writer: { ...as.writer } };
-const proofCopy = (proof: BatchProof | null): BatchProof | null =>
-    proof && { ...proof, signature: copyOf(proof.signature), path: copyOf(proof.path) };
 
 /* Suite 4 always names its root, and no older suite has one. */
 function bytesParts(suite: number, bytes: StoredBytes) {
@@ -240,7 +239,7 @@ async function signerVerdict(
     if (isNewer(signed)) return 'newer-app';
     if (!given) return 'unsigned';
     const [as, signature, trusted] = [signedAsCopy(by), copyOf(given), trustedCopy(known)];
-    const proof = asked === 'not asked' ? asked : proofCopy(asked.proof);
+    const proof = asked === 'not asked' ? asked : asked.proof && proofCopy(asked.proof);
     const pair = keysOf(as.writer, trusted);
     if (!pair) return 'unknown-signer';
     try {
@@ -351,7 +350,10 @@ export async function keptIntegrity(
     const proofs =
         row.proofs === 'not asked'
             ? row.proofs
-            : { rekeyer: proofCopy(row.proofs.rekeyer), origin: proofCopy(row.proofs.origin) };
+            : {
+                  rekeyer: row.proofs.rekeyer && proofCopy(row.proofs.rekeyer),
+                  origin: row.proofs.origin && proofCopy(row.proofs.origin),
+              };
     if (isNewer(signed)) return { origin: 'newer-app', rekeyer: 'newer-app', bound: null };
     if (!key || !known) return { origin: 'unchecked', rekeyer: 'unchecked', bound: null };
     const nodeKey = copyOf(key);
