@@ -50,6 +50,8 @@ import {
     type ServedKeys,
     type SuccessionLink,
 } from '../src/account/identity';
+import { readDetails } from '../src/drive/add-files';
+import { readAddLinks, writeAddLinks } from '../src/drive/add-links-document';
 import { decryptKey, encryptKey } from '../src/primitives/aead';
 import { decode, encode } from '../src/primitives/keys';
 import { openRecovery } from '../src/account/recovery';
@@ -212,6 +214,8 @@ export const TARGETS = [
     'recovery_phrase',
     'photo',
     'photo_index',
+    'add_links_document',
+    'drop_details',
     'chunk',
     'look',
     'replaced',
@@ -2252,6 +2256,10 @@ export async function verdict(target: Target, data: Uint8Array): Promise<Verdict
             return photo(data);
         case 'photo_index':
             return photoIndex(data);
+        case 'add_links_document':
+            return addLinksDocument(data);
+        case 'drop_details':
+            return dropDetails(data);
         case 'chunk':
             return chunk(data);
         case 'look':
@@ -2365,6 +2373,34 @@ async function chunk(data: Uint8Array): Promise<Verdict> {
         throw error;
     }
     return ok({ bytes: Buffer.from(opened.subarray(0, size)).toString('hex'), stored });
+}
+
+/*
+ * What a family folder keeps of its links (src/drive/add-links-document.ts), as any member could have
+ * written it. Nothing is skipped. Invariant: what was read, written again, reads the same.
+ */
+function addLinksDocument(data: Uint8Array): Verdict {
+    let text: string;
+    try {
+        text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
+    } catch {
+        return refused;
+    }
+    const links = readAddLinks(text);
+    if (links === null) return refused;
+    if (links === 'later') return ok('later');
+    const written = JSON.stringify(writeAddLinks(links));
+    invariant(isDeepStrictEqual(readAddLinks(written), links), 'written, it reads the same');
+    return ok(written);
+}
+
+/* What a stranger's device says of a file it sends (src/drive/add-files.ts), whatever it says. Nothing is skipped. */
+function dropDetails(data: Uint8Array): Verdict {
+    try {
+        return ok(readDetails(data));
+    } catch {
+        return refused;
+    }
 }
 
 /*

@@ -40,6 +40,8 @@ pub const TARGETS: &[&str] = &[
     "recovery_phrase",
     "photo",
     "photo_index",
+    "add_links_document",
+    "drop_details",
     "chunk",
     "look",
     "replaced",
@@ -70,6 +72,8 @@ pub fn verdict(target: &str, data: &[u8]) -> Option<Value> {
         "recovery_phrase" => recovery_phrase(data),
         "photo" => photo(data),
         "photo_index" => photo_index(data),
+        "add_links_document" => add_links_document(data),
+        "drop_details" => drop_details(data),
         "chunk" => chunk(data),
         "look" => with_json(data, look),
         "replaced" => with_json(data, replaced),
@@ -1726,6 +1730,20 @@ pub fn photo_index(data: &[u8]) -> Value {
         body.resize(body.len().next_multiple_of(STEP), 0);
     }
     fuzzing::photo_index(&body).map_or_else(refused, ok)
+}
+
+/// What a family folder keeps of its links (add_links_document.rs), as any member could have written it.
+/// Nothing is skipped. Invariant: what was read, written again, reads the same.
+pub fn add_links_document(data: &[u8]) -> Value {
+    std::str::from_utf8(data).ok().and_then(fuzzing::add_links_document).map_or_else(refused, ok)
+}
+
+/// What a stranger's device says of a file it sends (add_files.rs), whatever it says.
+/// Nothing is skipped.
+pub fn drop_details(data: &[u8]) -> Value {
+    fuzzing::drop_details(data).map_or_else(refused, |DropDetails { name, mime, modified, from }| {
+        ok(json!({ "name": name, "mime": mime, "modified": modified, "from": from }))
+    })
 }
 
 /// A stored chunk sealed and opened in pieces (chunk_sealing.rs, chunk_opening.rs), held to `chunk_encrypt` and
