@@ -410,10 +410,10 @@ test('a check without the lock that met a fork takes nothing kept since another 
     f.results.groupAccept = () => FORK;
     let through = Promise.resolve();
     // Another tab holds the family's lock: it finishes the end, and is let in again.
-    const lock = f.ctx.lock;
+    const own = { ...f.ctx };
     Object.assign(f.ctx, {
         lock: <T>(id: string, work: () => Promise<T>) => {
-            const run = busy.then(() => lock(id, work));
+            const run = busy.then(() => own.lock(id, work));
             through = run.then(
                 () => {},
                 () => {},

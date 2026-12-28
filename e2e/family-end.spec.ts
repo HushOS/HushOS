@@ -153,14 +153,15 @@ async function letIn(maya: Person, sam: Person, link: URL) {
     ).toBeVisible({ timeout: 120_000 });
 }
 
-test.describe('unsaved text at the end of a family', () => {
+test.describe.serial('unsaved text at the end of a family', () => {
     test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
+    let maya: Person;
+    let sam: Person;
+    let invitation: URL;
 
-    test('goes from the browser with the family, whichever tab holds it, and is kept again after a return', async ({
-        browser,
-    }) => {
-        test.setTimeout(480_000);
-        const [maya, sam] = await Promise.all([
+    test.beforeAll(async ({ browser }) => {
+        test.setTimeout(360_000);
+        [maya, sam] = await Promise.all([
             person(browser, 'Maya Lind'),
             person(browser, 'Sam Lind'),
         ]);
@@ -176,7 +177,7 @@ test.describe('unsaved text at the end of a family', () => {
             maya.page.getByRole('heading', { level: 1, name: family, exact: true }),
         ).toBeVisible({ timeout: 90_000 });
         await invite(maya, sam);
-        const invitation = new URL(await verificationLink(sam.email, '/join'));
+        invitation = new URL(await verificationLink(sam.email, '/join'));
         await letIn(maya, sam, invitation);
 
         await openFamilyFolder(sam.page);
@@ -185,7 +186,13 @@ test.describe('unsaved text at the end of a family', () => {
             .first()
             .setInputFiles([{ name: FILE, mimeType: 'text/plain', buffer: Buffer.from('plan') }]);
         await expect(fileRow(sam.page, FILE)).toBeVisible({ timeout: 60_000 });
+    });
+    test.afterAll(async () => {
+        for (const who of [maya, sam]) await who?.page.context().close();
+    });
 
+    test('stays when a folder is only not listed, and when a check gets no answer', async () => {
+        test.setTimeout(480_000);
         // Neither is an end: a folder the server only stops listing, and a check of the family that
         // gets no answer. What he typed a moment before is kept, and offered when he opens the file.
         for (const [text, pattern, respond] of [
@@ -221,7 +228,10 @@ test.describe('unsaved text at the end of a family', () => {
                 .click();
             await expect.poll(() => drafts(sam.page), { timeout: 15_000 }).toEqual([]);
         }
+    });
 
+    test('goes from the browser with the family, whichever tab holds it, and is kept again after a return', async () => {
+        test.setTimeout(480_000);
         // Both tabs' editors open before either types, so neither is offered the other's text.
         const other = await sam.page.context().newPage();
         await openEditor(other);
@@ -290,7 +300,5 @@ test.describe('unsaved text at the end of a family', () => {
             .click({ timeout: 30_000 });
         await expect(editor(reopened)).toContainText('typed since the return');
         await reopened.screenshot({ path: test.info().outputPath('02-kept-again.png') });
-        await other.context().close();
-        await maya.page.context().close();
     });
 });
