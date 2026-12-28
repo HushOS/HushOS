@@ -8,6 +8,9 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.File
 import java.net.InetSocketAddress
 
@@ -15,8 +18,10 @@ import java.net.InetSocketAddress
  * What the server sends a link's visitor (crates/hushos-core/fixtures/visited-links.json, which packages/drive's
  * server.visited-link.test.ts makes and holds to the server's answers), read as this app reads it: opened, walked and
  * downloaded. Of the linked item it says neither where it lies nor how its key is sealed there. Fails if this app needs
- * any of that to open a link.
+ * any of that to open a link. Rows are sorted with the system's own rules for names, hence Robolectric.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class VisitedLinkTest {
     private val store = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
     private val storeOrigin get() = "http://127.0.0.1:${store.address.port}/"

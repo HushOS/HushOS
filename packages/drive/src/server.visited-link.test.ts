@@ -14,16 +14,15 @@ import {
     sealMetadata,
     sealVersion,
     wrapNodeKey,
-} from '../../crypto/src/drive/drive';
+} from '@hushos/crypto/drive';
 import {
     generateLinkSalt,
     generateLinkSecret,
     LINK_KDF_VERSION,
     sealLinkKey,
-} from '../../crypto/src/drive/links';
-import { driveRepository } from '@hushos/db';
+} from '@hushos/crypto/links';
+import { db, driveRepository } from '@hushos/db';
 import { driveLinks } from '@hushos/db/schema';
-import { db } from '../../db/src/client';
 import { closeDatabase, resetDatabase } from '../../db/test/helpers';
 import { rowOf } from '../../db/test/kept-device';
 import * as signed from '../../db/test/signed';
@@ -387,8 +386,12 @@ test('opens in the web’s client as before: a folder, a file, one with a passwo
         const { node } = answers['/links/open'] as { node: NodeView };
         const live = (links[at]!.answers['/links/open'] as { node: NodeView }).node;
         expect(Object.keys(node)).toEqual(Object.keys(live));
-        for (const row of rowsOf(answers))
-            if (row.id === node.id) expect(row).toMatchObject(TOLD_NOTHING);
+        for (const [said, linked] of [
+            [answers, node.id],
+            [links[at]!.answers, live.id],
+        ] as const)
+            for (const row of rowsOf(said))
+                if (row.id === linked) expect(row).toMatchObject(TOLD_NOTHING);
     }
 });
 
@@ -403,36 +406,52 @@ test('opens for somebody of the family whose browser has its member list and not
 });
 
 describe('of the linked item', () => {
-    test('no answer says which folder it lies in, nor how its key was sealed there, now or before', async () => {
+    const inTheirOwn = async () => {
         const { userId, workspaceId } = await member();
-        const { above, trip, inner, note, toFolder, toFile } = await drive(workspaceId, userId);
-        // As they are while a key change is under way.
-        for (const { id } of [trip, note, inner])
-            await db.$client.query(
-                `update drive_nodes set prev_key_envelope = $1, prev_key_epoch = 1, prev_parent_key_epoch = 1
+        return drive(workspaceId, userId);
+    };
+    const inAFamilys = async () => {
+        const f = await family();
+        return drive(f.ws, f.member.userId, { ...f.top, key: await f.keyOf(f.top.id) });
+    };
+    test.each([
+        // Somebody's own drive has one epoch until its first key change; a family's counts from the start.
+        ['their own drive', inTheirOwn, 1],
+        ['a family’s folder', inAFamilys, 2],
+    ])(
+        'no answer says where it lies in %s, nor how its key was sealed there, now or before',
+        async (_where, made, atLeast) => {
+            const { above, trip, inner, note, toFolder, toFile, locked } = await made();
+            // As they are while a key change is under way.
+            for (const { id } of [trip, note, inner])
+                await db.$client.query(
+                    `update drive_nodes set prev_key_envelope = $1, prev_key_epoch = 1, prev_parent_key_epoch = 1
                  where id = $2`,
-                [randomBytes(72), id],
-            );
-        const secrets = new Set<string>([above.id]);
-        for (const { id } of [trip, note]) {
-            const row = await rowOf(id);
-            secrets.add(b64(row.keyEnvelope!));
-            secrets.add(b64(row.prevKeyEnvelope!));
-        }
-        for (const [link, linked] of [
-            [toFolder, trip],
-            [toFile, note],
-        ] as const) {
-            const { answers } = await visit(link);
-            const rows = rowsOf(answers);
-            const told = rows.filter((row) => row.id === linked.id);
-            // Opened, and then listed as the folder, as one above it, or with its address.
-            expect(told.length).toBeGreaterThan(1);
-            for (const row of told) expect(row).toMatchObject(TOLD_NOTHING);
-            const sent = JSON.stringify(answers);
-            for (const secret of secrets) expect(sent).not.toContain(secret);
-        }
-    });
+                    [randomBytes(72), id],
+                );
+            const secrets = new Set<string>([above.id]);
+            for (const { id } of [trip, note]) {
+                const row = await rowOf(id);
+                expect(row.parentKeyEpoch).toBeGreaterThanOrEqual(atLeast);
+                secrets.add(b64(row.keyEnvelope!));
+                secrets.add(b64(row.prevKeyEnvelope!));
+            }
+            for (const [link, linked] of [
+                [toFolder, trip],
+                [toFile, note],
+                [locked, trip],
+            ] as const) {
+                const { answers } = await visit(link);
+                const rows = rowsOf(answers);
+                const told = rows.filter((row) => row.id === linked.id);
+                // Opened, and then listed as the folder, as one above it, or with its address.
+                expect(told.length).toBeGreaterThan(1);
+                for (const row of told) expect(row).toMatchObject(TOLD_NOTHING);
+                const sent = JSON.stringify(answers);
+                for (const secret of secrets) expect(sent).not.toContain(secret);
+            }
+        },
+    );
 
     test('what lies in it is told whole, since a visitor opens it by its folder', async () => {
         const { userId, workspaceId } = await member();
