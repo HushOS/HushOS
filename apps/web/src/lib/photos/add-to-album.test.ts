@@ -47,6 +47,7 @@ const world = vi.hoisted(() => ({
     saved: {} as Record<string, unknown>,
     /* Items in the Trash with a folder above them, which their own rows don't say. */
     trashed: new Set<string>(),
+    opened: [] as string[],
     /* What this account sealed of a photo's bytes; one here is another's word. */
     prints: {} as Record<string, { fingerprint: string; own: boolean }>,
     /* What happens while a file is read. */
@@ -56,8 +57,9 @@ const world = vi.hoisted(() => ({
 vi.mock('@/lib/drive/drive', () => ({
     clientFor: () => ({
         openPhotos: async (nodes: DriveNode[]) =>
-            nodes.map(({ id }) => {
-                const print = world.prints[id];
+            nodes.map(({ id, currentVersion }) => {
+                world.opened.push(id);
+                const print = world.prints[currentVersion!.id] ?? world.prints[id];
                 if (!print) return null;
                 const { own, fingerprint } = print;
                 return { state: 'open', own, details: { fingerprint } };
@@ -119,8 +121,9 @@ const stands = async () => {};
 beforeEach(() => {
     photos.clear();
     Object.assign(world, { inside: [], copied: [], queued: [], fails: null, feed: {}, saved: {} });
-    Object.assign(world, { trashed: new Set(), prints: {}, reading: null });
+    Object.assign(world, { trashed: new Set(), prints: {}, opened: [], reading: null });
 });
+const went = (...nodes: DriveNode[]) => new Map(nodes.map((node) => [node.id, node]));
 /* The same file with another version. */
 const again = (node: DriveNode, made: Made = {}) => {
     const { currentVersion, ...others } = photo(node.id, node.workspaceId, made);
@@ -226,7 +229,7 @@ describe('looked at again before they go', () => {
         // One that is gone was picked too, but what went in already isn't missed.
         world.feed = { one: null };
         expect((await first()).changed).toBe(true);
-        const gone = new Set(['one', 'video']);
+        const gone = went(one!, video);
         expect((await whatToAdd(client, [one!], whole, into, picked, gone)).changed).toBe(false);
     });
 
@@ -246,13 +249,13 @@ describe('looked at again before they go', () => {
     });
 
     test('what went in before an error is not said again, or counted', async () => {
-        const left = await whatToAdd(client, [one!, two!], alone, into, none, new Set(['one']));
+        const left = await whatToAdd(client, [one!, two!], alone, into, none, went(one!));
         expect(left).toMatchObject({ nodes: [two], count: 1, bytes: 9000, there: 0 });
     });
 });
 
 describe('the same photo picked twice', () => {
-    const plan = (picked: DriveNode[], gone?: Set<string>) =>
+    const plan = (picked: DriveNode[], gone?: Map<string, DriveNode>) =>
         whatToAdd(client, picked, alone, into, none, gone);
 
     test('an original and its copy in another album go in once, and are charged once', async () => {
@@ -260,7 +263,7 @@ describe('the same photo picked twice', () => {
         const said = await plan([one, copy]);
         expect(said).toMatchObject({ nodes: [one], count: 1, bytes: 9000, twice: 1, there: 0 });
         // Nor at the next try, once the first is in and the album doesn't list it yet.
-        const next = await plan([one, copy], new Set(['one']));
+        const next = await plan([one, copy], went(one));
         expect(next).toMatchObject({ nodes: [], count: 0, twice: 1 });
         // In the album, both are.
         world.inside = [photo('in', FAMILY, { object: 'object-one' })];
@@ -276,6 +279,44 @@ describe('the same photo picked twice', () => {
         expect(await plan([mine, theirs])).toMatchObject({ nodes: [mine], twice: 1 });
         world.prints.theirs!.own = false;
         expect(await plan([mine, theirs])).toMatchObject({ nodes: [mine, theirs], twice: 0 });
+    });
+
+    /* What went in is a version, not whatever its photo holds by the next try. */
+    test.each(['the stored bytes', 'the fingerprint'])(
+        'after a try that failed, one replaced since doesn’t stand for its new contents (%s)',
+        async (by) => {
+            const [first, other, old] = [
+                photo('first', FAMILY, { object: 'object-a' }),
+                photo('other', FAMILY, { object: by === 'the stored bytes' ? 'object-b' : 'b2' }),
+                photo('old', FAMILY, { object: by === 'the stored bytes' ? 'object-a' : 'a2' }),
+            ];
+            const gone = new Map<string, DriveNode>();
+            await addToAlbum(client, [first], album, gone, stands, () => {});
+            world.feed = { first: again(first, { object: 'object-b' }) };
+            if (by === 'the fingerprint')
+                world.prints = Object.fromEntries(
+                    Object.entries({
+                        'version-first': 'a',
+                        'edited-first': 'b',
+                        other: 'b',
+                        old: 'a',
+                    }).map(([id, fingerprint]) => [id, { fingerprint, own: true }]),
+                );
+            expect(await plan([first, other, old], gone)).toMatchObject({
+                nodes: [other],
+                count: 1,
+                twice: 1,
+            });
+        },
+    );
+
+    test('only what could be one of those picked is opened, of an album of thousands', async () => {
+        world.inside = [
+            ...['a', 'b', 'c'].map((id) => photo(id, FAMILY, { size: 500 })),
+            photo('alike', FAMILY, { size: 700 }),
+        ];
+        await plan([photo('one', FAMILY, { size: 700 }), photo('two', FAMILY, { size: 900 })]);
+        expect(world.opened.sort()).toEqual(['alike', 'one']);
     });
 
     test('of two Live Photos with one picture, the second still brings its video', async () => {
@@ -306,7 +347,7 @@ describe('putting them in', () => {
     );
 
     test('a second try after an error puts nothing in twice', async () => {
-        const gone = new Set<string>();
+        const gone = new Map<string, DriveNode>();
         const nodes = [near!, far!, last!];
         world.fails = 'last.jpg';
         await expect(addToAlbum(client, nodes, album, gone, stands, () => {})).rejects.toThrow(
@@ -323,7 +364,7 @@ describe('putting them in', () => {
     test.each(['near', 'last'])(
         'one saved again while the others go (%s) stops there',
         async (id) => {
-            const gone = new Set<string>();
+            const gone = new Map<string, DriveNode>();
             const node = photos.get(id)!;
             world.saved = { [id]: again(node) };
             const adding = addToAlbum(client, [far!, near!, last!], album, gone, stands, () => {});
@@ -340,7 +381,7 @@ describe('putting them in', () => {
             world.queued = [];
             world.trashed = new Set();
             world.reading = () => world.trashed.add(trashed);
-            const adding = addToAlbum(client, [last!], album, new Set(), stands, () => {});
+            const adding = addToAlbum(client, [last!], album, new Map(), stands, () => {});
             await expect(adding).rejects.toThrow(
                 trashed === 'last' ? 'changed' : 'no longer there',
             );
@@ -350,7 +391,7 @@ describe('putting them in', () => {
 
     /* Those before it may take minutes to go up, and it may take minutes to read. */
     test('each is asked about before it goes, and once the answer is no nothing more does', async () => {
-        const gone = new Set<string>();
+        const gone = new Map<string, DriveNode>();
         for (const [allowed, went] of [
             [1, ['near']],
             [1, ['near']],
@@ -367,7 +408,7 @@ describe('putting them in', () => {
             const adding = addToAlbum(client, [near!, far!, last!], album, gone, stands, () => {});
             if (went.length < 3) await expect(adding).rejects.toThrow('Somebody new.');
             else await adding;
-            expect([...gone]).toEqual(went);
+            expect([...gone.keys()]).toEqual(went);
             expect([...world.copied, ...world.queued]).toEqual(went.map((id) => `version-${id}`));
         }
     });
@@ -388,7 +429,7 @@ describe('putting them in', () => {
 
     test('a new name or new details of the same version go along as they are now', async () => {
         world.feed = { near: { ...near!, name: 'Lake.jpg' } };
-        await addToAlbum(client, [near!], album, new Set(), stands, () => {});
+        await addToAlbum(client, [near!], album, new Map(), stands, () => {});
         expect(world.copied).toEqual(['version-near']);
     });
 });

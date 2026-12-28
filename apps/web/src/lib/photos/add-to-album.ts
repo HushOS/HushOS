@@ -50,6 +50,8 @@ export const versionsOf = (files: readonly DriveNode[]): Versions =>
 /* Whether the server can copy it, stored bytes and all; anything else is encrypted again here. */
 const isNear = (node: DriveNode, into: Into) => node.workspaceId === into.workspaceId;
 type Into = Pick<DriveNode, 'workspaceId'>;
+/* What went into the album already, by its id: in the version that went, whatever it holds by now. */
+export type Gone = ReadonlyMap<string, DriveNode>;
 
 /*
  * The file as it is now: a row picked a while ago may be of a version that somebody has replaced since, in
@@ -105,7 +107,7 @@ export async function whatToAdd(
     whole: (photos: readonly DriveNode[]) => DriveNode[],
     into: Into & { album: DriveNode | null },
     known: Versions,
-    gone: ReadonlySet<string> = new Set(),
+    gone: Gone = new Map(),
 ): Promise<Adding> {
     // Each half by itself: an album may have a Live Photo's picture without its video.
     const halves = await Promise.all(
@@ -120,17 +122,17 @@ export async function whatToAdd(
     const changed = [...looked].some((id) => !gone.has(id) && known.get(id) !== versions.get(id));
     const none = { count: 0, bytes: 0, there: 0, twice: 0, large: 0, closed: 0 };
     const adding: Adding = { nodes: [], ...none, versions, changed };
-    const all = halves.flat();
     const inside = into.album ? await inIt(queryClient, into.album) : [];
-    const those = await sameFiles([...inside, ...all]);
+    const went = [...gone.values()];
+    const those = await sameFiles(
+        halves.flat().filter(({ id }) => !gone.has(id)),
+        [...inside, ...went],
+    );
     const isThere = (file: DriveNode) =>
         (into.album !== null && file.parentId === into.album.id) || those.has('there', file);
     those.add('there', inside);
     // What went in at an earlier try may not be listed there yet.
-    those.add(
-        'picked',
-        all.filter(({ id }) => gone.has(id)),
-    );
+    those.add('picked', went);
     for (const all of halves) {
         const left = all.filter(({ id }) => !gone.has(id));
         const missing = left.filter((file) => !isThere(file));
@@ -173,18 +175,20 @@ const chargedFor = (node: DriveNode, into: Into) =>
         : plannedSize(contentSize(node)!, node.content?.thumbnailBytes ?? 0);
 
 /*
- * Tells which of these files are the same one: by the stored bytes, or by the fingerprint. A fingerprint
- * counts only where this account sealed it: anyone who may write to the album could have put another photo's
- * on theirs. `add` notes some under a word, and `has` says whether one of those is the same as `file`.
+ * Tells which of `asked` are the same file as another of them or as one of `others`: by the stored bytes, or
+ * by the fingerprint. A fingerprint counts only where this account sealed it: anyone who may write to the
+ * album could have put another photo's on theirs. `add` notes some under a word, and `has` says whether one
+ * of those is the same as `file`.
  */
-async function sameFiles(nodes: readonly DriveNode[]) {
-    const files = nodes.filter(({ kind }) => kind === 'file');
+async function sameFiles(asked: readonly DriveNode[], others: readonly DriveNode[]) {
+    const files = [...asked, ...others].filter(({ kind }) => kind === 'file');
     const sizes = new Map<number | null, number>();
     for (const size of files.map(contentSize)) sizes.set(size, (sizes.get(size) ?? 0) + 1);
-    // Only those of one size can be.
-    const known = await fingerprints(files.filter((file) => sizes.get(contentSize(file))! > 1));
-    const marks = ({ id, currentVersion }: DriveNode) =>
-        [currentVersion?.objectId, known.get(id)].filter((mark) => mark !== undefined);
+    // Only those of one size can be, and an album may have thousands that are of none that is asked about.
+    const wanted = new Set(asked.map(contentSize).filter((size) => sizes.get(size)! > 1));
+    const known = await fingerprints(files.filter((file) => wanted.has(contentSize(file))));
+    const marks = (file: DriveNode) =>
+        [file.currentVersion?.objectId, known.get(file.id)].filter((mark) => mark !== undefined);
     const noted = { there: new Set<string>(), picked: new Set<string>() };
     return {
         add(where: keyof typeof noted, some: readonly DriveNode[]) {
@@ -199,6 +203,7 @@ async function inIt(queryClient: QueryClient, album: DriveNode) {
     const options = folderQueryOptions(album.id, album.workspaceId);
     return (await queryClient.fetchQuery({ ...options, staleTime: 0 })).children;
 }
+/* No id twice in `files`: what went in and what its photo holds by now are two versions of one. */
 async function fingerprints(files: readonly DriveNode[]) {
     const found = new Map<string, string>();
     for (const workspaceId of new Set(files.map((file) => file.workspaceId))) {
@@ -234,7 +239,7 @@ export async function addToAlbum(
     queryClient: QueryClient,
     nodes: readonly DriveNode[],
     album: DriveNode,
-    gone: Set<string>,
+    gone: Map<string, DriveNode>,
     stands: () => Promise<void>,
     onProgress: (done: number) => void,
 ) {
@@ -246,7 +251,7 @@ export async function addToAlbum(
     const near = left.filter((node) => isNear(node, album));
     const far = left.filter((node) => !isNear(node, album));
     const went = (node: DriveNode) => {
-        gone.add(node.id);
+        gone.set(node.id, node);
         onProgress(gone.size);
     };
     const rowOf = async (said: DriveNode) => {

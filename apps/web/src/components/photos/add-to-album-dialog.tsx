@@ -335,7 +335,7 @@ function Confirm({
     const [opening] = useState(() => crypto.randomUUID());
     const [progress, setProgress] = useState<number | null>(null);
     const [error, setError] = useState('');
-    const gone = useRef(new Set<string>());
+    const gone = useRef(new Map<string, DriveNode>());
     /* What the person has seen of each: as picked, then as it was said when they pressed the button. */
     const known = useRef(seenAs);
     /* Closed while they still go in: what became of it is then said in a toast. */
