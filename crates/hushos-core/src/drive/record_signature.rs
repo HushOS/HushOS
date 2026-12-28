@@ -13,7 +13,7 @@
 //! the length tells them apart.
 
 use crate::primitives::canonical::uuid;
-use crate::primitives::error::{CoreResult, input};
+use crate::primitives::error::{input, CoreResult};
 use crate::primitives::signatures::SIGNATURE_BYTES;
 use crate::primitives::sizes::{LINK_RECORD_SIGNATURE_2, RECORD_SIGNATURE_2};
 

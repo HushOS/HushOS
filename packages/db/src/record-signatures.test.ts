@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { SignedAs, SignedRecord } from '@hushos/crypto/signed-records';
 import * as batches from '@hushos/crypto/signature-batch';
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
@@ -7,7 +8,7 @@ import {
     createTestIdentity,
     resetDatabase,
 } from '../test/helpers';
-import { halvesOver, keysOf, onSigningVersion3, signRecord } from '../test/writing';
+import { halvesOver, keysOf, onSigningVersion3, penV2, signRecord } from '../test/writing';
 import { RequestHalves, wholeSignature, type RowOrigin } from './record-signatures';
 
 /*
@@ -62,7 +63,7 @@ async function sent(record: SignedRecord, signedAs: SignedAs, head: Head = {}) {
 }
 const formOf = async (
     record: SignedRecord,
-    { signature, halves }: Awaited<ReturnType<typeof sent>>,
+    { signature, halves }: { signature: Buffer; halves: RequestHalves },
     by = keysOf(maya),
     origin: RowOrigin | null = null,
 ) => (await wholeSignature(record, signature, by, halves, origin))?.form ?? null;
@@ -143,6 +144,19 @@ test('one request’s batch is checked once, and covers nothing that isn’t in 
     expect(checked).toHaveBeenCalledTimes(1);
     const outside = await signRecord(maya, named(4), as('written'));
     expect(await formOf(named(4), { signature: outside.signature, halves })).toBeNull();
+    // Nor one the request says has a place in it, once the batch was found good for the others.
+    const { statement, envelope } = named(1) as Extract<SignedRecord, { record: 'metadata' }>;
+    const pen = penV2(maya);
+    const [inside, claimed] = [Buffer.from(envelope), Buffer.alloc(100, 5)];
+    const first = await pen.name(statement, inside);
+    await pen.name(statement, Buffer.alloc(100, 6));
+    const all = await pen.sent();
+    const second = await pen.name(statement, claimed);
+    const id = createHash('sha256').update(pen.signed[2]!.ed25519).digest();
+    all.records.push({ ...all.records[1]!, id });
+    const withClaim = new RequestHalves(all);
+    expect(await formOf(named(1), { signature: first, halves: withClaim })).toBe('written');
+    expect(await formOf(named(5), { signature: second, halves: withClaim })).toBeNull();
     // Found good under Maya's keys, it is still not good under another one.
     const other = { ...keysOf(maya), mlDsaPublicKey: keysOf(sam).mlDsaPublicKey };
     expect(await formOf(named(1), { signature: signed[0]!.signature, halves }, other)).toBeNull();
