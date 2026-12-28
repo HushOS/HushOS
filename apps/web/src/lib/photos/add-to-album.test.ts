@@ -87,11 +87,13 @@ vi.mock('@/lib/drive/save-copy', () => ({
     },
 }));
 
-const { aboutStored, AddingChanged, addToAlbum, sameAdding, whatToAdd } =
+const { aboutStored, AddingChanged, addToAlbum, lately, sameAdding, versionsOf, whatToAdd } =
     await import('./add-to-album');
 const client = new QueryClient();
 const alone = (photos: readonly DriveNode[]) => [...photos];
 const into = { workspaceId: FAMILY, album };
+const none = versionsOf([]);
+const stands = async () => {};
 beforeEach(() => {
     photos.clear();
     Object.assign(world, { inside: [], copied: [], queued: [], fails: null, feed: {}, saved: {} });
@@ -109,7 +111,7 @@ describe('what goes in, and what it takes', () => {
     test('a copy takes what is stored; one encrypted again what its upload will, preview and all', async () => {
         const those = [photo('near', FAMILY), photo('far', 'own')];
         const again = plannedSize(5000, 700);
-        expect((await whatToAdd(client, those, alone, into)).bytes).toBe(9000 + again);
+        expect((await whatToAdd(client, those, alone, into, none)).bytes).toBe(9000 + again);
         // Its padding and preview count: the file's own size would say too little.
         expect(again).toBeGreaterThan(5700);
     });
@@ -121,9 +123,9 @@ describe('what goes in, and what it takes', () => {
             photo('mine', 'own', { size: 256 * MB }),
             photo('big', 'own', { size: 256 * MB + 1 }),
         ];
-        const sent = await whatToAdd(client, theirs, alone, into);
+        const sent = await whatToAdd(client, theirs, alone, into, none);
         expect(sent).toMatchObject({ nodes: [theirs[0]], count: 1, large: 1 });
-        const kept = await whatToAdd(client, [most, over], alone, into);
+        const kept = await whatToAdd(client, [most, over], alone, into, none);
         expect(kept).toMatchObject({ nodes: [most, over], large: 0 });
     });
 
@@ -131,14 +133,14 @@ describe('what goes in, and what it takes', () => {
         const [still, video] = [photo('still', FAMILY), photo('video', FAMILY)];
         const whole = () => [still, video];
         world.inside = [photo('copy', FAMILY, { object: 'object-still' })];
-        expect(await whatToAdd(client, [still], whole, into)).toMatchObject({
+        expect(await whatToAdd(client, [still], whole, into, none)).toMatchObject({
             nodes: [video],
             count: 1,
             bytes: 9000,
             there: 0,
         });
         world.inside.push(photo('copied', FAMILY, { object: 'object-video' }));
-        expect(await whatToAdd(client, [still], whole, into)).toMatchObject({
+        expect(await whatToAdd(client, [still], whole, into, none)).toMatchObject({
             nodes: [],
             count: 0,
             there: 1,
@@ -157,7 +159,7 @@ test('files from this device are never said to take less than they do, whatever 
 describe('looked at again before they go', () => {
     let [one, two]: DriveNode[] = [];
     beforeEach(() => void ([one, two] = [photo('one', FAMILY), photo('two', FAMILY)]));
-    const said = () => whatToAdd(client, [one!, two!], alone, into);
+    const said = () => whatToAdd(client, [one!, two!], alone, into, none);
 
     test('one somebody else added meanwhile stays out, and what goes in is no longer what was said', async () => {
         const before = await said();
@@ -184,17 +186,38 @@ describe('looked at again before they go', () => {
         },
     );
 
+    /* Nothing was said yet that it could differ from, so it is held against what was picked. */
+    test('the first thing said tells one replaced since it was picked, and its video too', async () => {
+        const video = photo('video', FAMILY);
+        const whole = () => [one!, video];
+        const picked = versionsOf(whole());
+        const first = (known = picked) => whatToAdd(client, [one!], whole, into, known);
+        expect((await first()).changed).toBe(false);
+        for (const which of [one!, video]) {
+            world.feed = { [which.id]: again(which) };
+            const said = await first();
+            expect(said.changed).toBe(true);
+            // Once that was said, it is what goes in.
+            expect((await first(said.versions)).changed).toBe(false);
+        }
+        // One that is gone was picked too, but what went in already isn't missed.
+        world.feed = { one: null };
+        expect((await first()).changed).toBe(true);
+        const gone = new Set(['one', 'video']);
+        expect((await whatToAdd(client, [one!], whole, into, picked, gone)).changed).toBe(false);
+    });
+
     test('one that is gone since isn’t counted, nor asked for', async () => {
         world.feed = { one: null, two: { ...two!, trashedAt: '2026-12-28T00:00:00.000Z' } };
         expect(await said()).toMatchObject({ nodes: [], count: 0, bytes: 0 });
         // Nor does its video go in without it.
         const video = photo('video', FAMILY);
-        const live = await whatToAdd(client, [one!], () => [one!, video], into);
+        const live = await whatToAdd(client, [one!], () => [one!, video], into, none);
         expect(live).toMatchObject({ nodes: [], count: 0, bytes: 0 });
     });
 
     test('what went in before an error is not said again, or counted', async () => {
-        const left = await whatToAdd(client, [one!, two!], alone, into, new Set(['one']));
+        const left = await whatToAdd(client, [one!, two!], alone, into, none, new Set(['one']));
         expect(left).toMatchObject({ nodes: [two], count: 1, bytes: 9000, there: 0 });
     });
 });
@@ -214,8 +237,10 @@ describe('putting them in', () => {
         const gone = new Set<string>();
         const nodes = [near!, far!, last!];
         world.fails = 'last.jpg';
-        await expect(addToAlbum(client, nodes, album, gone, () => {})).rejects.toThrow('refused');
-        await addToAlbum(client, nodes, album, gone, () => {});
+        await expect(addToAlbum(client, nodes, album, gone, stands, () => {})).rejects.toThrow(
+            'refused',
+        );
+        await addToAlbum(client, nodes, album, gone, stands, () => {});
         expect(world).toMatchObject({
             copied: ['version-near'],
             queued: ['version-far', 'version-last'],
@@ -229,7 +254,7 @@ describe('putting them in', () => {
             const gone = new Set<string>();
             const node = photos.get(id)!;
             world.saved = { [id]: again(node) };
-            const adding = addToAlbum(client, [far!, near!, last!], album, gone, () => {});
+            const adding = addToAlbum(client, [far!, near!, last!], album, gone, stands, () => {});
             await expect(adding).rejects.toBeInstanceOf(AddingChanged);
             expect(
                 [...world.copied, ...world.queued].filter((version) => version.endsWith(id)),
@@ -238,9 +263,44 @@ describe('putting them in', () => {
         },
     );
 
+    /* Those before it may take minutes to go up. */
+    test('each is asked about before it goes, and once the answer is no nothing more does', async () => {
+        const gone = new Set<string>();
+        for (const [allowed, went] of [
+            [1, ['near']],
+            [1, ['near', 'far']],
+            [0, ['near', 'far']],
+            [1, ['near', 'far', 'last']],
+        ] as const) {
+            let left = allowed;
+            const stands = async () => {
+                if (!left--) throw new Error('Somebody new.');
+            };
+            const adding = addToAlbum(client, [near!, far!, last!], album, gone, stands, () => {});
+            if (went.length < 3) await expect(adding).rejects.toThrow('Somebody new.');
+            else await adding;
+            expect([...gone]).toEqual(went);
+            expect([...world.copied, ...world.queued]).toEqual(went.map((id) => `version-${id}`));
+        }
+    });
+
+    test('hundreds in a row are one question, one after a wait another, and a no is asked again', async () => {
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+        const ask = vi.fn(async () => {});
+        const stands = lately(ask);
+        for (let photo = 0; photo < 300; photo++) await stands();
+        expect(ask).toHaveBeenCalledTimes(1);
+        clock.mockReturnValue(5_000);
+        ask.mockRejectedValueOnce(new Error('Somebody new.'));
+        await expect(stands()).rejects.toThrow('Somebody new.');
+        await stands();
+        expect(ask).toHaveBeenCalledTimes(3);
+        clock.mockRestore();
+    });
+
     test('a new name or new details of the same version go along as they are now', async () => {
         world.feed = { near: { ...near!, name: 'Lake.jpg' } };
-        await addToAlbum(client, [near!], album, new Set(), () => {});
+        await addToAlbum(client, [near!], album, new Set(), stands, () => {});
         expect(world.copied).toEqual(['version-near']);
     });
 });

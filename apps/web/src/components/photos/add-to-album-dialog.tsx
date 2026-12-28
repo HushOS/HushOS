@@ -35,10 +35,13 @@ import {
     ADDING_CHANGED,
     aboutStored,
     addToAlbum,
+    lately,
     makeAlbum,
     sameAdding,
+    versionsOf,
     whatToAdd,
     type Adding,
+    type Versions,
 } from '@/lib/photos/add-to-album';
 import { photosWord, type Album } from '@/lib/photos/albums';
 import type { AlbumHome } from '@/lib/photos/album-homes';
@@ -90,6 +93,10 @@ function Steps({ photos, albums, ...what }: What & { photos: Photos; albums: rea
     const [into, setInto] = useState<DriveNode | 'new' | null>(what.picked ? null : 'new');
     const { picked, homes, family } = what;
     const files = picked && 'files' in picked ? picked : null;
+    /* As they were when they were picked, which the first thing said is held against. */
+    const [seenAs] = useState(() =>
+        versionsOf(picked && 'nodes' in picked ? what.whole(picked.nodes) : []),
+    );
     const those = useMemo(
         () =>
             albums.filter(
@@ -98,47 +105,67 @@ function Steps({ photos, albums, ...what }: What & { photos: Photos; albums: rea
             ),
         [albums, homes],
     );
-    useCovers(photos, those);
     const back = picked ? () => setInto(null) : null;
     // Deleted, or its folder went from this device: another is chosen.
     const chosen = into && into !== 'new' ? into : null;
     if (chosen && !albums.some(({ folder }) => folder.id === chosen.id)) setInto(null);
     useClosesWithFolder(chosen ? [chosen] : [], () => setInto(null));
-    if (files) return <Into {...what} album={files.album} onBack={null} />;
-    if (into === 'new') return <NewAlbum {...what} onBack={back} />;
-    if (into) return <Into {...what} album={into} onBack={() => setInto(null)} />;
+    if (files) return <Into {...what} seenAs={seenAs} album={files.album} onBack={null} />;
+    if (into === 'new') return <NewAlbum {...what} seenAs={seenAs} onBack={back} />;
+    if (into) return <Into {...what} seenAs={seenAs} album={into} onBack={() => setInto(null)} />;
     return (
         <>
             <DialogHeader>
                 <DialogTitle>Add {picked && wordOf(picked)}</DialogTitle>
                 <DialogDescription className="sr-only">Choose an album.</DialogDescription>
             </DialogHeader>
-            <div className="-mx-2 flex max-h-[min(26rem,60dvh)] flex-col overflow-y-auto">
-                <Row onPress={() => setInto('new')} name="New album">
-                    <span className="flex size-9 items-center justify-center rounded-md bg-highlight text-primary">
-                        <PlusIcon aria-hidden="true" className="size-4" />
-                    </span>
-                </Row>
-                {those.length > 0 && (
-                    <h3 className="px-2 pt-3 pb-1 text-[13px] font-semibold wrap-anywhere text-muted-foreground">
-                        {family.name}
-                    </h3>
-                )}
-                {those.map((album) => (
-                    <Row
-                        key={album.folder.id}
-                        onPress={() => setInto(album.folder)}
-                        name={album.folder.name}
-                        detail={photosWord(album.count)}
-                    >
-                        <PhotoSquare
-                            versionId={coverOn(photos, album)}
-                            className="size-9 rounded-md"
-                        />
-                    </Row>
-                ))}
-            </div>
+            <Choices photos={photos} albums={those} family={family} onPick={setInto} />
         </>
+    );
+}
+
+function Choices({
+    photos,
+    albums,
+    family,
+    onPick,
+}: {
+    photos: Photos;
+    albums: readonly Album[];
+    family: FamilyName;
+    onPick: (into: DriveNode | 'new') => void;
+}) {
+    const list = useCovers<HTMLUListElement>(photos, albums);
+    return (
+        <div className="-mx-2 flex max-h-[min(26rem,60dvh)] flex-col overflow-y-auto">
+            <Row onPress={() => onPick('new')} name="New album">
+                <span className="flex size-9 items-center justify-center rounded-md bg-highlight text-primary">
+                    <PlusIcon aria-hidden="true" className="size-4" />
+                </span>
+            </Row>
+            {albums.length > 0 && (
+                <h3 className="px-2 pt-3 pb-1 text-[13px] font-semibold wrap-anywhere text-muted-foreground">
+                    {family.name}
+                </h3>
+            )}
+            <ul ref={list}>
+                {albums.map((album) => (
+                    <li key={album.folder.id}>
+                        <Row
+                            onPress={() => onPick(album.folder)}
+                            name={album.folder.name}
+                            detail={photosWord(album.count)}
+                        >
+                            <PhotoSquare
+                                versionId={coverOn(photos, album)}
+                                front={album.folder.id}
+                                className="size-9 rounded-md"
+                            />
+                        </Row>
+                    </li>
+                ))}
+            </ul>
+        </div>
     );
 }
 
@@ -174,7 +201,8 @@ function Row({
     );
 }
 
-function Into({ album, ...what }: What & { album: DriveNode; onBack: (() => void) | null }) {
+type Said = What & { seenAs: Versions; onBack: (() => void) | null };
+function Into({ album, ...what }: Said & { album: DriveNode }) {
     return (
         <Confirm
             {...what}
@@ -185,7 +213,7 @@ function Into({ album, ...what }: What & { album: DriveNode; onBack: (() => void
     );
 }
 
-function NewAlbum({ onBack, ...what }: What & { onBack: (() => void) | null }) {
+function NewAlbum({ onBack, ...what }: Said) {
     const id = useId();
     const queryClient = useQueryClient();
     const { homes } = what;
@@ -280,12 +308,13 @@ function Confirm({
     album,
     picked,
     whole,
+    seenAs,
     family,
     onBack,
     onOpenChange,
     onAdded,
     children,
-}: What & {
+}: Said & {
     title: string;
     /* The album, or the folder a new one is made in: whoever can open it will see them. Null while it opens. */
     folder: DriveNode | null;
@@ -297,7 +326,6 @@ function Confirm({
     ready?: boolean;
     /* The album they go into, made now where it is new. */
     album: () => Promise<DriveNode>;
-    onBack: (() => void) | null;
     children?: ReactNode;
 }) {
     const queryClient = useQueryClient();
@@ -307,6 +335,8 @@ function Confirm({
     const [progress, setProgress] = useState<number | null>(null);
     const [error, setError] = useState('');
     const gone = useRef(new Set<string>());
+    /* What the person has seen of each: as picked, then as it was said when they pressed the button. */
+    const known = useRef(seenAs);
     /* Closed while they still go in: what became of it is then said in a toast. */
     const shown = useRef(true);
     useEffect(() => {
@@ -314,10 +344,14 @@ function Confirm({
         return () => void (shown.current = false);
     }, []);
     const fresh = { staleTime: Infinity, gcTime: 0, retry: false, enabled: folder !== null };
-    const seersKey = ['photos', 'album-seers', opening, folder?.id];
-    const seersNow = () =>
-        seersOf(queryClient, userId, folder!, { groupId: family.id, name: family.name });
-    const seers = useQuery({ ...fresh, queryKey: seersKey, queryFn: seersNow });
+    const seersKey = (of?: DriveNode) => ['photos', 'album-seers', opening, of?.id];
+    const seersNow = (of: DriveNode) =>
+        seersOf(queryClient, userId, of, { groupId: family.id, name: family.name });
+    const seers = useQuery({
+        ...fresh,
+        queryKey: seersKey(folder ?? undefined),
+        queryFn: () => seersNow(folder!),
+    });
     const nodes = picked && 'nodes' in picked ? picked.nodes : null;
     const files = picked && 'files' in picked ? picked : null;
     const addingKey = ['photos', 'album-adding', opening, folder?.id, exists];
@@ -327,6 +361,7 @@ function Confirm({
             nodes!,
             whole,
             { workspaceId: folder!.workspaceId, album: exists ? folder : null },
+            known.current,
             gone.current,
         );
     const adding = useQuery({
@@ -355,23 +390,38 @@ function Confirm({
     async function submit() {
         setProgress(0);
         setError('');
+        if (what) {
+            known.current = what.versions;
+            queryClient.setQueryData(addingKey, { ...what, changed: false });
+        }
+        // Somebody may have shared the album since it was opened here, or while the photos go in.
+        const said = everyoneIn(seers.data!);
+        let into = folder!;
+        const stands = lately(async () => {
+            const now = await seersNow(into);
+            if (everyoneIn(now) === said) return;
+            queryClient.setQueryData(seersKey(into), now);
+            throw new Error('Who can see them has changed.');
+        });
         try {
-            // Somebody may have shared the album since it was opened here: that is said first.
-            const now = await seersNow();
-            if (everyoneIn(now) !== everyoneIn(seers.data!)) {
-                queryClient.setQueryData(seersKey, now);
-                return stopped('Who can see them has changed.');
-            }
+            await stands();
             // And somebody may have put one of the photos in, or changed one.
             const plan = what && (await addingNow());
             if (what && plan && !sameAdding(what, plan)) {
                 queryClient.setQueryData(addingKey, plan);
                 return stopped(ADDING_CHANGED);
             }
-            const into = await album();
+            into = await album();
             const uploading =
                 plan !== undefined &&
-                (await addToAlbum(queryClient, plan.nodes, into, gone.current, setProgress));
+                (await addToAlbum(
+                    queryClient,
+                    plan.nodes,
+                    into,
+                    gone.current,
+                    stands,
+                    setProgress,
+                ));
             if (files) await enqueueDropped(queryClient, into, filesFromInput(files.files), []);
             cue('success');
             if (shown.current) {
@@ -397,6 +447,8 @@ function Confirm({
     }
 
     const label = !picked ? 'Create' : files || what ? `Add ${wordOf(picked, what?.count)}` : 'Add';
+    const changed = !pending && what?.changed && error !== ADDING_CHANGED;
+    const said = [error, changed && ADDING_CHANGED].filter(Boolean).join(' ');
     const everyone = seers.data?.every(({ kind }) => kind === 'family');
     return (
         <form
@@ -459,9 +511,9 @@ function Confirm({
                 </dl>
             )}
             {what && <LeftOut {...what} />}
-            {error && (
+            {said && (
                 <p role="alert" className="text-[13px] text-destructive wrap-anywhere">
-                    {error}
+                    {said}
                 </p>
             )}
             <DialogFooter>

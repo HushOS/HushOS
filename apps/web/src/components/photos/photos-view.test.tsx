@@ -38,6 +38,8 @@ const world = vi.hoisted(() => ({
     again: [] as string[],
     share: true,
     preview: {} as Record<string, unknown>,
+    albums: [] as { count: number }[],
+    writable: true,
 }));
 function photosOf(groupId: string | null) {
     const mine = groupId === null ? ['own'] : groupId === 'lee' ? ['house'] : [];
@@ -76,6 +78,10 @@ vi.mock('@/components/photos/photo-grid', () => ({
     PhotoSkeleton: () => <output aria-label="Loading" />,
 }));
 vi.mock('@/components/photos/add-to-album-dialog', () => ({ AddToAlbumDialog: () => null }));
+vi.mock('@/lib/photos/albums', async (original) => ({
+    ...(await original<object>()),
+    albumsOf: () => world.albums,
+}));
 vi.mock('@/lib/photos/album-homes', () => ({ albumHomes: () => [] }));
 vi.mock('@/components/drive/viewers/preview', () => ({
     Preview: (props: Record<string, unknown>) => {
@@ -114,7 +120,13 @@ vi.mock('@/lib/drive/drive', () => ({
     driveKeys: { all: ['drive'] },
     clientFor: () => {},
     familySpaceOf: () => null,
-    folderQueryOptions: () => ({ queryKey: ['top'], enabled: false }),
+    familyAccessOf: () => ({ writable: world.writable }),
+    mayShareNow: async () => false,
+    folderQueryOptions: (id: string) => ({
+        queryKey: ['folder', id],
+        queryFn: async () => ({ folder: { id }, children: [] }),
+        enabled: false,
+    }),
     // As the registry has it: a folder that closed is in no family.
     groupOfSpace: (space: Space) => (space === 'house' && world.spaces.house ? 'lee' : null),
     mySharingQueryOptions: { queryKey: ['sharing'], enabled: false },
@@ -179,6 +191,7 @@ beforeEach(() => {
     world.share = true;
     Object.assign(world, { drive: 'whole', backup: 'read', familyIndex: 'whole' });
     world.again = [];
+    Object.assign(world, { albums: [], writable: true });
     server.capabilities = async () => ({ photos: true, groups: true });
     server.families = async () => [LEE];
 });
@@ -232,6 +245,22 @@ test('the viewer is told the place of each photo it has, also past one that canâ
         files: [{ id: 'first' }, { id: 'third' }],
         place: { at: 0, of: 3, all: [0, 2] },
     });
+});
+
+/* What was read of the album stays on the device: it says nothing of whether more may go in. */
+test.each([
+    ['in its header', 'house'],
+    ['in the middle of an empty one', 'nowhere'],
+])('photos are offered to an album (%s) only while it may be changed', async (_, space) => {
+    const lake = { id: 'lake', name: 'Lake', workspaceId: 'house' };
+    if (space === 'nowhere') world.spaces.house = [];
+    world.albums = [{ folder: lake, settled: true, count: 1, cover: null } as never];
+    const { client } = await open('?of=family&album=lake');
+    expect(await screen.findByRole('button', { name: 'Add photos' })).toBeInTheDocument();
+    world.writable = false;
+    act(() => void client.setQueryData(['families'], [{ ...LEE, drawn: 1 }]));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Add photos' })).toBeNull());
+    expect(screen.getByRole('heading', { name: 'Lake' })).toBeInTheDocument();
 });
 
 test('the folder of the photo that is open closes: the viewer is told to let go of it, and the address does', async () => {

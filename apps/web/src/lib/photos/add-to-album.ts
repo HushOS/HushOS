@@ -35,7 +35,14 @@ export type Adding = {
     there: number;
     large: number;
     closed: number;
+    /* Every file that was looked at, by its version now; those that are gone are not in it. */
+    versions: Versions;
+    /* Whether any has another version than the person has seen, or is gone. */
+    changed: boolean;
 };
+export type Versions = ReadonlyMap<string, string | undefined>;
+export const versionsOf = (files: readonly DriveNode[]): Versions =>
+    new Map(files.map(({ id, currentVersion }) => [id, currentVersion?.id]));
 
 /* Whether the server can copy it, stored bytes and all; anything else is encrypted again here. */
 const isNear = (node: DriveNode, into: Into) => node.workspaceId === into.workspaceId;
@@ -51,6 +58,22 @@ async function rowNow(node: DriveNode): Promise<DriveNode | null> {
 }
 const rowsNow = async (nodes: readonly DriveNode[]) =>
     (await Promise.all(nodes.map(rowNow))).filter((node) => node !== null);
+
+/*
+ * A question about each file, asked of the server at most every few seconds: files the server copies go
+ * within moments of each other, and one that waited its turn for longer is asked about anew. `ask` throws
+ * where the answer stops everything.
+ */
+const LATELY_MS = 2_000;
+export function lately(ask: () => Promise<void>) {
+    let asked = -Infinity;
+    return async () => {
+        const now = performance.now();
+        if (now - asked < LATELY_MS) return;
+        await ask();
+        asked = now;
+    };
+}
 
 export const ADDING_CHANGED = 'What goes in has changed.';
 /* What was said of a photo no longer holds: it has another version now, or is gone. It didn't go in. */
@@ -69,16 +92,17 @@ async function asSaid(said: DriveNode) {
 
 /*
  * `into`: the album's space, and the album, null for one still to be made. `gone`: what went in already,
- * which is said no more (`addToAlbum`).
+ * which is said no more (`addToAlbum`). `known`: the files in the versions the person has seen, as picked or
+ * as last said, so that another one is never said as if it were theirs.
  */
 export async function whatToAdd(
     queryClient: QueryClient,
     picked: readonly DriveNode[],
     whole: (photos: readonly DriveNode[]) => DriveNode[],
     into: Into & { album: DriveNode | null },
+    known: Versions,
     gone: ReadonlySet<string> = new Set(),
 ): Promise<Adding> {
-    const adding: Adding = { nodes: [], count: 0, bytes: 0, there: 0, large: 0, closed: 0 };
     // Each half by itself: an album may have a Live Photo's picture without its video.
     const halves = await Promise.all(
         picked.map(async (photo) => {
@@ -87,6 +111,11 @@ export async function whatToAdd(
             return files.some(({ id }) => id === photo.id) ? files : [];
         }),
     );
+    const versions = versionsOf(halves.flat());
+    const looked = new Set([...known.keys(), ...versions.keys()]);
+    const changed = [...looked].some((id) => !gone.has(id) && known.get(id) !== versions.get(id));
+    const none = { count: 0, bytes: 0, there: 0, large: 0, closed: 0 };
+    const adding: Adding = { nodes: [], ...none, versions, changed };
     const isThere = into.album
         ? await thereAlready(queryClient, halves.flat(), into.album)
         : () => false;
@@ -190,13 +219,15 @@ export async function makeAlbum(queryClient: QueryClient, folder: DriveNode, nam
 /*
  * Puts in `nodes`, as `whatToAdd` said them: each in the version that was said, or AddingChanged. `gone`:
  * what already went into it, which a second try after an error leaves out: nothing goes in twice, or is
- * counted twice. Returns whether anything of it still has to go up.
+ * counted twice. `stands` throws where it may not go on (who can see the album, `lately`): asked before each,
+ * since the ones before it may take minutes. Returns whether anything of it still has to go up.
  */
 export async function addToAlbum(
     queryClient: QueryClient,
     nodes: readonly DriveNode[],
     album: DriveNode,
     gone: Set<string>,
+    stands: () => Promise<void>,
     onProgress: (done: number) => void,
 ) {
     // A sign-out while this reads and encrypts means none of it is kept afterwards.
@@ -210,8 +241,12 @@ export async function addToAlbum(
         gone.add(node.id);
         onProgress(gone.size);
     };
+    const rowOf = async (said: DriveNode) => {
+        await stands();
+        return asSaid(said);
+    };
     if (near.length)
-        await copyInto(queryClient, near, album, (done) => went(near[done - 1]!), asSaid);
+        await copyInto(queryClient, near, album, (done) => went(near[done - 1]!), rowOf);
     if (!far.length) return nodes.some((node) => !isNear(node, album));
     const children = await inIt(queryClient, album);
     const names = copyNames(
@@ -220,9 +255,9 @@ export async function addToAlbum(
     );
     for (const [at, said] of far.entries()) {
         await queueFileCopy(start, said, async () => {
+            const node = await rowOf(said);
             const refused = refuseWrite(album);
             if (refused) throw new Error(refused);
-            const node = await asSaid(said);
             return { node, parent: album, name: names[at]!, signAs: await signedAs(node) };
         });
         went(said);

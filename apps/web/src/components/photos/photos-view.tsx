@@ -235,8 +235,9 @@ function Timeline() {
         ...folderQueryOptions(album?.folder.id ?? '', album?.folder.workspaceId),
         enabled: mayChange,
     }).data;
-    // What is added from here goes to the album that is open, or among one's own files.
-    const target = album ? inside : whose === 'yours' ? top : undefined;
+    // What is added from here goes to the album that is open, or among one's own files. What was read of an
+    // album stays, also once it may no longer be changed.
+    const target = album ? (mayChange ? inside : undefined) : whose === 'yours' ? top : undefined;
     const pick = () => picker.current?.pickFiles();
     const upload = target && (
         <Button onClick={pick}>
@@ -257,7 +258,7 @@ function Timeline() {
                     album={album}
                     mayChange={mayChange}
                     // An empty one offers it in the middle.
-                    onAdd={inside && photos.count > 0 ? pick : undefined}
+                    onAdd={target && photos.count > 0 ? pick : undefined}
                     onCover={() => album && setCovering(album.folder.id)}
                     onRename={list.rename}
                     onShare={mayChange && list.capsOf([album.folder]).share ? list.share : null}

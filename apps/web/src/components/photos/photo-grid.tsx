@@ -469,7 +469,7 @@ export function PhotoGrid({
         };
     }, [photos, layout, view, flying, viewing]);
     // The page left, nothing more is fetched for it.
-    useEffect(() => () => pictures.want([]), []);
+    useEffect(() => () => void pictures.want([]), []);
 
     const shown = useMemo(
         () =>

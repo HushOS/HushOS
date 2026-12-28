@@ -19,6 +19,8 @@ const planOf = (...ids: string[]): Adding => ({
     there: 0,
     large: 0,
     closed: 0,
+    versions: new Map(ids.map((id) => [id, undefined])),
+    changed: false,
 });
 const world = vi.hoisted(() => ({
     seers: [] as { who: string; kind: string }[],
@@ -31,9 +33,13 @@ const world = vi.hoisted(() => ({
     /* How the adding fails, having put in what the next plan leaves out. */
     fails: null as { error: Error; left: unknown } | null,
     said: [] as { title: string; description?: string }[],
+    /* What happens once the first is in. */
+    between: null as (() => void) | null,
 }));
 vi.mock('@/lib/photos/add-to-album', async (original) => ({
     ...(await original<object>()),
+    // Asked each time: how often is `lately`'s own to say.
+    lately: (ask: () => Promise<void>) => ask,
     makeAlbum: async (_client: unknown, _folder: unknown, name: string) => ({
         ...node('made', 'folder'),
         name,
@@ -48,8 +54,17 @@ vi.mock('@/lib/photos/add-to-album', async (original) => ({
         await world.hold;
         return world.plan;
     },
-    addToAlbum: async (_client: unknown, nodes: DriveNode[]) => {
+    addToAlbum: async (
+        _client: unknown,
+        nodes: DriveNode[],
+        _album: unknown,
+        _gone: unknown,
+        stands: () => Promise<void>,
+    ) => {
         world.added.push(nodes.map(({ id }) => id));
+        world.between?.();
+        world.between = null;
+        await stands();
         if (!world.fails) return false;
         const { error, left } = world.fails;
         Object.assign(world, { fails: null, plan: left, against: [] });
@@ -61,7 +76,7 @@ vi.mock('@/lib/drive/backup-here', () => ({
         await world.hold;
         return world.seers;
     },
-    seen: () => 'Somebody new',
+    seen: (seers: { who: string }[]) => `Seen by ${seers.map(({ who }) => who).join()}`,
 }));
 vi.mock('@/lib/drive/drive', () => ({
     driveError: (error: Error) => error.message,
@@ -80,7 +95,7 @@ vi.mock('@/components/drive/sharing/add-someone', () => ({ firstName: (name: str
 vi.mock('@/components/photos/albums', () => ({
     PhotoSquare: () => null,
     coverOn: () => null,
-    useCovers: () => {},
+    useCovers: () => ({ current: null }),
 }));
 vi.mock('@/components/ui/toast', () => ({
     toast: { add: (said: { title: string; description?: string }) => void world.said.push(said) },
@@ -99,6 +114,7 @@ beforeEach(() => {
         added: [],
         fails: null,
         said: [],
+        between: null,
     });
 });
 
@@ -158,6 +174,35 @@ test('what goes in is what was said, or it is said again first', async () => {
     expect(world.added).toEqual([]);
     await pressAdd(user, '2 photos');
     await waitFor(() => expect(world.added).toEqual([['one', 'two']]));
+});
+
+/* The photos were replaced before anything was said of them, so nothing said has changed. */
+test('one that was replaced since it was picked is said at once, and goes in at the press after', async () => {
+    const { user } = show();
+    world.plan = { ...planOf('one', 'two'), changed: true };
+    await user.click(await screen.findByRole('button', { name: /lake/ }));
+    expect(await screen.findByText('What goes in has changed.')).toBeInTheDocument();
+    expect(world.added).toEqual([]);
+    world.plan = planOf('one', 'two');
+    await pressAdd(user, '2 photos');
+    await waitFor(() => expect(world.added).toEqual([['one', 'two']]));
+    expect(screen.queryByText('What goes in has changed.')).toBeNull();
+});
+
+/* Photos encrypted again here wait for room: minutes may pass between the first and the last. */
+test('shared while they still go in, it stops, says who sees them now, and goes on when asked', async () => {
+    const { user } = show();
+    await user.click(await screen.findByRole('button', { name: /lake/ }));
+    world.between = () => {
+        world.seers = [FAMILY, { who: 'link:1', kind: 'link' }];
+        world.plan = planOf('two');
+    };
+    await pressAdd(user, '2 photos');
+    expect(await screen.findByText('Who can see them has changed.')).toBeInTheDocument();
+    expect(screen.getByText('Seen by family:lee,link:1')).toBeInTheDocument();
+    await pressAdd(user, '1 photo');
+    await waitFor(() => expect(world.added).toEqual([['one', 'two'], ['two']]));
+    expect(screen.queryByText('Who can see them has changed.')).toBeNull();
 });
 
 test.each([

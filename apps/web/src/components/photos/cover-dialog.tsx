@@ -83,7 +83,7 @@ function Choices({
     const drawn = Array.from({ length: to - from }, (_, at) => from + at);
     useEffect(() => {
         const those = Array.from({ length: to - from }, (_, at) => from + at);
-        pictures.want(those.flatMap((photo) => photos.row(photo) ?? []));
+        return pictures.want(those.flatMap((photo) => photos.row(photo) ?? []));
     }, [photos, from, to]);
     return (
         <div
