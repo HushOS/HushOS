@@ -1,0 +1,137 @@
+apps/web/src/test/drive-edge.server.ts
+  s_4677cab5ae2f49::t_63db3ee0b398e6 1-66
+packages/groups/src/server.ts
+  s_4677cab5ae2f49::t_741aa43d9ebbb0 57,327-334
+packages/drive/src/add-links.ts
+  s_4677cab5ae2f49::t_bdd5652fdc9ed0 29,31,111-112,189-190
+apps/web/src/lib/api/edit-links-off.db.test.ts
+  s_4677cab5ae2f49::t_5a51a8c47e5ad7 1-4,6-23,30-51,53-55,57,59-62,67-74,76-103,105-112,114-117,128,130-131,134,136-148,160
+  s_4677cab5ae2f49::t_36baaa0fd46c8b 5,24-29,52,56,58,63-66,75,104,113,118-127,129,132-133,135,149-159
+packages/db/src/visit-ticket.ts
+  s_4677cab5ae2f49::t_046222a86e8acd 1-67
+packages/drive/src/edit-links.ts
+  s_4677cab5ae2f49::t_fd469f2e7446fe 1-316
+apps/web/src/lib/platform/server/body-caps.test.ts
+  s_4677cab5ae2f49::t_c7a22ccbb4dbc8 252
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_e56d01ad78b401 14
+apps/web/src/lib/api/add-links.server.ts
+  s_4677cab5ae2f49::t_1842c614a89ffc 37,50,98,117,143,163,184,203,234,267
+apps/web/src/lib/api/groups-responses.server.ts
+  s_4677cab5ae2f49::t_3621c800a251c3 213-216
+packages/db/drizzle/20261228181124_edit_links/snapshot.json
+  s_4677cab5ae2f49::t_703510fd02f545 2-4,7-697
+  s_4677cab5ae2f49::t_2d0bc987778e74 1
+packages/db/src/auth.delete-account.test.ts
+  s_4677cab5ae2f49::t_a916d743e261ce 15,30,566-579,682-685
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_2b0b1c7b55da18 176-177,239-246
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_cbaafa6781d2c0 242-250,743-752
+apps/web/src/lib/api/edit-links.server.ts
+  s_4677cab5ae2f49::t_68c3d7cf835c42 1-178
+packages/db/src/sizes.test.ts
+  s_4677cab5ae2f49::t_e3b7ff58bbc4db 83-86
+packages/db/drizzle/20261228181124_edit_links/migration.sql
+  s_4677cab5ae2f49::t_f2d495a163006a 1-77
+packages/db/test/sharing-family.ts
+  s_4677cab5ae2f49::t_6b486589b849ee 1-406
+packages/groups/src/server.test.ts
+  s_4677cab5ae2f49::t_ec5703265a541e 69,3418,3437
+packages/db/test/edit-link.ts
+  s_4677cab5ae2f49::t_ba15e23d1d85ee 1-98
+packages/jobs/src/jobs/drive.ts
+  s_4677cab5ae2f49::t_c6dc0e9ab457e3 19,103-105
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_2e242dc6e5f1cf 132,469,490,528,530,626-627,629,1695,1965,2010,2012-2022,2024,2031-2039,3160-3164,3186-3205,3297-3313,3332,3356-3359,3362-3364,3488-3491
+packages/db/src/family-shares.test.ts
+  s_4677cab5ae2f49::t_5bdcae4c7582dc 3,7,23-24,1079
+packages/db/src/index.ts
+  s_4677cab5ae2f49::t_a7af20f2bc7ec2 4-15
+apps/web/src/components/drive/sharing/add-link.tsx
+  s_4677cab5ae2f49::t_2d14d3f424f1ee 112
+packages/db/src/edit-ticket.test.ts
+  s_4677cab5ae2f49::t_c9a041831d2654 1-63
+packages/db/src/edit-ticket.ts
+  s_4677cab5ae2f49::t_ccd4e827f92eed 1-58
+apps/web/src/lib/api/edit-links.db.test.ts
+  s_4677cab5ae2f49::t_c96ac3aa36b547 1-172
+packages/jobs/src/worker.ts
+  s_4677cab5ae2f49::t_96f118640e1952 31,236
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_32178731ac4ce6 1091-1171
+apps/web/src/lib/api.server.ts
+  s_4677cab5ae2f49::t_cd0fc7f5929387 19,35,53
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_8ebb2ad0a95b82 827-841,844-845,885-890,894-897,919-980
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_5e651abcf69260 16,564-570
+packages/drive/test/fixtures.ts
+  s_4677cab5ae2f49::t_0f9df9f38006a4 245-246,255
+packages/drive/src/edit-links.test.ts
+  s_4677cab5ae2f49::t_899d3996bc362a 1-192,197-210,213-239,241-271
+  s_4677cab5ae2f49::t_28b51c38c2fa03 193-196,240
+  s_4677cab5ae2f49::t_85e0db9c2dded0 211-212
+packages/db/src/add-ticket.ts
+  s_4677cab5ae2f49::t_b06a2bfd426a64 1-6,8-16
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_9fe33210a7258c 184-191,394-399,401,781,816,1107-1142,1262
+packages/db/src/server-seal.ts
+  s_4677cab5ae2f49::t_61ecd8438c19ba 6
+apps/web/src/lib/groups/parsed-brands.test.ts
+  s_c56e31c87cddde::t_3d69022d91508b 10
+  s_4677cab5ae2f49::t_2039cf1624a790 23,61,63
+packages/db/src/family-shares.ts
+  s_4677cab5ae2f49::t_c3b6279283d501 244-251,414,470-473
+apps/web/src/lib/api/guards.test.ts
+  s_4677cab5ae2f49::t_ac531c3396d2a7 71-73
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_316c32633897d4 33,6834,6847,6860,7001,7496-7497,7517,7519,7521-7523,7548,7582-7583,7604,7607-7608,7620-7622,7631-7634,7638-7639,7666,7674-7677,7684,7686,7707-7708,8098,8119-8155,8158-8191,8197,8199-8212
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_0e10ef9e9072bd 37,1026-1027
+packages/db/src/ended-grants.test.ts
+  s_4677cab5ae2f49::t_688c39fecd0bed 398
+  s_4677cab5ae2f49::t_b3b4eb91b3742a 3,5,17,53-56,84-101,105,107-109,115-116,120,146-182,186,190-192,212,216-217,221,237,265,277,282,311,322,360,366-369,397,399-406,420,424
+packages/drive/package.json
+  s_4677cab5ae2f49::t_866c901d1833b0 11
+apps/web/src/lib/platform/server/body-caps.ts
+  s_4677cab5ae2f49::t_cd16721dcda89f 45-46,125-132
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_ac4a3e1d27a110 2701-2707
+packages/db/src/edit-links.ts
+  s_4677cab5ae2f49::t_c40c955a0d95fc 1-671
+packages/jobs/src/client.ts
+  s_4677cab5ae2f49::t_26e3d1e7b5de32 30,66,234
+apps/web/src/lib/api/link-roles.db.test.ts
+  s_4677cab5ae2f49::t_7d6392eca958d1 5,76,84,148,368-369
+packages/db/src/edit-links.test.ts
+  s_4677cab5ae2f49::t_f9862b2ad16e9b 650-651,677,761
+  s_4677cab5ae2f49::t_aab6aade337b4b 1-81,156,158,166,178,183,185,190,204,206-649,652-676,678-760,762-909
+  s_4677cab5ae2f49::t_5524a1aa67f5d1 82-155,157,159-165,167-177,179-182,184,186-189,191-203,205
+packages/db/src/halves.test.ts
+  s_4677cab5ae2f49::t_77240bc0756c4d 35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "17a75a3defeadd8ea26bf7aec00e647e6cfa804f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_c56e31c87cddde": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3254715f-8393-40fe-bbc6-4e1b86d2829d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
