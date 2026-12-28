@@ -860,7 +860,7 @@ export const rotatedNodeSchema = t.Object({
                 }),
                 { maxItems: driveRepository.MAX_LINKS_PER_NODE },
             ),
-            // Its maker's own edit links, whose secret is not under the item's key.
+            // The edit links, whose secret is not under the item's key.
             editLinks: t.Optional(
                 t.Array(t.Object({ id: uuidSchema, linkEnvelope: keyEnvelopeSchema }), {
                     maxItems: driveRepository.MAX_LINKS_PER_NODE,
