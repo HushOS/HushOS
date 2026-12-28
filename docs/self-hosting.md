@@ -134,6 +134,7 @@ More on some jobs:
 - **Replication** copies objects over 64 MiB in a job of their own, beside the small ones. It copies four parts at once and holds about 32 MiB of them in memory. Stopping or updating the worker loses nothing: the next one goes on from the parts the replica has. For that, the replica's credentials must be allowed to list multipart uploads and their parts. Without it, or at a store that doesn't name parts by their MD5, copies still work, but one that is cut off starts again.
 - **Replication** asks the replica to delete every deleted file, 30 days after the primary, also when a worker was stopped before it could write the copy down.
 - **Orphan sweep** also deletes what a store that keeps versions only hid. See [Buckets that keep versions](#buckets-that-keep-versions).
+- **Orphan sweep** also counts what the replica holds that no row names, older than a week, and deletes none of it. Its event says how many objects and bytes under `leftAtReplica`. A large replica takes several nights: add them up to the one that says `completed`.
 - **Replication** and the **Deletion outbox** end a run after five failures in a row, each on another object: the store is away or refuses everything. The queue tries again within minutes, and comes first to what hasn't failed yet, so a few bad objects never hold up the rest.
 - **Object audit** marks a lost object `missing`, so the app says the file is unavailable rather than failing to decrypt. With a replica, a primary copy the replica still holds is copied back instead.
 
