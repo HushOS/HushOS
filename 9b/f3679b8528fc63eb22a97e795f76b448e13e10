@@ -1,0 +1,21 @@
+.github/workflows/cases.yml
+  s_032b8f6d376613::t_fa045a8fce8bee 1-43
+cases.py
+  s_032b8f6d376613::t_6255d5bdd8a2e7 1-33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9bf3679b8528fc63eb22a97e795f76b448e13e10",
+  "prompts": {},
+  "sessions": {
+    "s_032b8f6d376613": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2be21-419a-7fa2-a0f2-2c37f0588481",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
