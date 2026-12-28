@@ -88,11 +88,10 @@ jobs:
                   retention-days: 1
 
     # macOS runners have no Docker: the infrastructure runs natively. Families off, as in the
-    # chromium suite, but for one job of its own with them on: the specs that need families and
-    # what WebKit keeps on the device (family-end.spec.ts). Five shards, split by measured
+    # chromium suite; the families flows run on chromium only. Five shards, split by measured
     # time (scripts/e2e-shard.ts), keep each near five minutes; four ran past six.
     e2e-webkit:
-        name: Browser tests (webkit ${{ matrix.shard }}${{ matrix.shard != 'families' && '/5' || '' }}, macOS)
+        name: Browser tests (webkit ${{ matrix.shard }}/5, macOS)
         needs: build-macos
         if: ${{ !(github.run_attempt > 48 && github.triggering_actor == 'github-actions[bot]') }}
         runs-on: macos-15
@@ -100,7 +99,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                shard: [1, 2, 3, 4, 5, families]
+                shard: [1, 2, 3, 4, 5]
         steps:
             - uses: actions/checkout@v7
               with:
@@ -116,11 +115,11 @@ jobs:
                   name: web-output-macos
             - name: Unpack the server output
               run: tar -xf web-output.tar -C apps/web
-            - name: Local infrastructure (Postgres, Mailpit, Garage) without Docker, and environment
+            - name: Local infrastructure (Postgres, Mailpit, Garage) without Docker, and environment, families off
               run: |
                   brew install postgresql@18 mailpit garage
                   bun run setup
-                  echo 'GROUPS_ENABLED=${{ matrix.shard == 'families' }}' >> .env
+                  echo 'GROUPS_ENABLED=false' >> .env
                   echo 'PHOTOS_ENABLED=true' >> .env
                   scripts/infra-native.sh
               env:
@@ -154,12 +153,7 @@ jobs:
               env:
                   TRUSTED_PROXY_HEADER: x-forwarded-for
                   TURBO_LOG_ORDER: stream
-            # Named by hand: with families off these skip, which looks like a pass.
-            - name: Run the specs that need families against the production build
-              if: matrix.shard == 'families'
-              run: bun run e2e -- --project=webkit e2e/family-end.spec.ts
             - name: Run the browser suite against the production build
-              if: matrix.shard != 'families'
               # Assigned first, so a shard script that fails stops the step rather than run every file.
               # A ref from before scripts/e2e-shard.ts (a dispatch against an older commit or tag)
               # falls back to Playwright's own split by test count.

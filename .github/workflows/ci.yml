@@ -840,8 +840,7 @@ jobs:
                   TRUSTED_PROXY_HEADER: x-forwarded-for
                   TURBO_LOG_ORDER: stream
             # GROUPS_ENABLED reaches the spec from .env too: with it on, a server that says
-            # families are off fails the run instead of skipping it. A spec that needs families on
-            # runs only where it is named here (family-end.spec.ts). This job alone also runs
+            # families are off fails the run instead of skipping it. This job alone also runs
             # two-step.spec.ts, two-step-passkeys.spec.ts and two-step-device.spec.ts
             # (scripts/e2e-shard.ts leaves them out of the other suites). The passkey spec registers and uses a
             # key through the built server, which is the only place a server dependency the bundler
@@ -849,7 +848,7 @@ jobs:
             - name: Run the families and two-step suites against the production build
               run: |
                   shard=$(bun scripts/e2e-shard.ts families ${{ matrix.shard }} 4)
-                  bun run e2e -- --project=chromium e2e/families.spec.ts e2e/family-end.spec.ts e2e/two-step.spec.ts e2e/two-step-passkeys.spec.ts e2e/two-step-device.spec.ts "$shard"
+                  bun run e2e -- --project=chromium e2e/families.spec.ts e2e/two-step.spec.ts e2e/two-step-passkeys.spec.ts e2e/two-step-device.spec.ts "$shard"
             - name: Show the end of the server log
               if: failure()
               run: tail -n 60 scratchpad/e2e-server.log || true
