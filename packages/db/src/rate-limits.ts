@@ -15,15 +15,16 @@ import type { Executor } from './sessions';
  * `on` a transaction, the use counts only if that commits, and the bucket is held until then. So it
  * is taken after the account's row, for a bucket of that account's: two such transactions never
  * wait on each other's buckets, and the sweep passes a held one by (`cleanupExpired`).
+ * `now` is when the use began, for a caller that keeps that moment: a window it opens begins then.
  */
 export async function consumeRateLimit(
     bucket: Buffer,
     limit: number,
     windowMs: number,
     on: Executor = db,
+    now = new Date(),
 ) {
     const keyHash = keyedHash(bucket);
-    const now = new Date();
     const expiresAt = new Date(now.getTime() + windowMs);
     const [row] = await on
         .insert(authRateLimits)

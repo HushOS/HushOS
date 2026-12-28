@@ -56,29 +56,54 @@ test('an owner who looks often is not warned about themselves, and guesses still
     expect(edge.outbox.filter((notice) => notice.kind === 'password-attempts')).toEqual([]);
 
     const guessing = (await edge.signIn(who)).session!;
-    for (let guess = 0; guess < 6; guess++) await prove(guessing, 'a guess');
+    for (let guess = 0; guess < 5; guess++) await prove(guessing, 'a guess');
+    // None of the owner's looks is left on the count, the one that opened the hour included.
+    await edge.quiet();
+    expect(edge.outbox.filter((notice) => notice.kind === 'password-attempts')).toEqual([]);
+    await prove(guessing, 'a sixth guess');
     expect(await edge.notices('password-attempts')).toHaveLength(1);
 });
 
-test('a proof begun in the hour before takes no guess off this one’s count', async () => {
-    const MINUTE = 60_000;
-    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
-    try {
-        const who = await edge.account();
-        const cookie = (await edge.signIn(who)).session!;
-        const guessing = (await edge.signIn(who)).session!;
-        await prove(cookie, 'a slip');
-        vi.setSystemTime(Date.now() + 58 * MINUTE);
-        const proof = await prove(cookie);
-        // The hour the slip began is over, and the guesses open another.
-        vi.setSystemTime(Date.now() + 3 * MINUTE);
-        for (let guess = 0; guess < 5; guess++) await prove(guessing, 'a guess');
-        expect((await edge.call('POST', '/recovery-key', proof, { cookie })).status).toBe(200);
-        await edge.quiet();
-        expect(edge.outbox.filter(({ kind }) => kind === 'password-attempts')).toEqual([]);
-        await prove(guessing, 'a sixth guess');
-        expect(await edge.notices('password-attempts')).toHaveLength(1);
-    } finally {
-        vi.useRealTimers();
-    }
-}, 60_000);
+test.each([
+    { turns: 'before the proof is finished', whileStarting: false },
+    { turns: 'between its count and the attempt', whileStarting: true },
+])(
+    'a proof begun in the hour before takes no guess off this one’s count: the hour turns $turns',
+    async ({ whileStarting }) => {
+        const MINUTE = 60_000;
+        vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+        try {
+            const who = await edge.account();
+            const cookie = (await edge.signIn(who)).session!;
+            const guessing = (await edge.signIn(who)).session!;
+            await prove(cookie, 'a slip');
+            vi.setSystemTime(Date.now() + 58 * MINUTE);
+            // The hour the slip began is over, and the guesses open another.
+            let guesses = 0;
+            const turn = async () => {
+                vi.setSystemTime(Date.now() + 3 * MINUTE);
+                for (; guesses < 5; guesses++) await prove(guessing, 'a guess');
+            };
+            const { findCredential } = edge.authRepository;
+            // What a start reads once it is counted, and before its attempt is made.
+            const read = vi.spyOn(edge.authRepository, 'findCredential');
+            if (whileStarting)
+                read.mockImplementationOnce(async (email) => {
+                    await turn();
+                    return findCredential(email);
+                });
+            const proof = await prove(cookie);
+            read.mockRestore();
+            if (!whileStarting) await turn();
+            expect(guesses).toBe(5);
+            expect((await edge.call('POST', '/recovery-key', proof, { cookie })).status).toBe(200);
+            await edge.quiet();
+            expect(edge.outbox.filter(({ kind }) => kind === 'password-attempts')).toEqual([]);
+            await prove(guessing, 'a sixth guess');
+            expect(await edge.notices('password-attempts')).toHaveLength(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    },
+    60_000,
+);

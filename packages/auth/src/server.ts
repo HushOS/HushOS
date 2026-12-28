@@ -162,6 +162,13 @@ const PASSWORD_ATTEMPT_MS = 5 * 60_000;
 /*
  * Takes a start that finished off the count, in the hour it was counted in. One that began before
  * the present hour did is on no count any more: the present one holds others' tries.
+ *
+ * `startedAt` is one moment, taken before the start is counted: the count goes by it, and the
+ * attempt keeps it (`startLogin`). So an hour the start opened begins at it exactly, and one that
+ * somebody opens after the start was counted begins later, whichever server's clock it goes by:
+ * the hour the start is in has to end first. One case is left: somebody opens an hour between that
+ * moment and the count. The start is in it and is not taken off, so the notice comes a try early,
+ * never late.
  */
 async function finishedStart(userId: string, startedAt: number) {
     const bucket = unfinishedBucket(userId);
@@ -170,7 +177,10 @@ async function finishedStart(userId: string, startedAt: number) {
         await authRepository.releaseRateLimit(bucket, window);
 }
 
-async function limitBoundAttempts(binding: { userId: string; sessionTokenHash: Buffer }) {
+async function limitBoundAttempts(
+    binding: { userId: string; sessionTokenHash: Buffer },
+    startedAt: Date,
+) {
     const tooMany = () => new AuthError('Too many attempts. Please try again in 15 minutes.', 429);
     if (
         !(await authRepository.consumeRateLimit(
@@ -192,6 +202,8 @@ async function limitBoundAttempts(binding: { userId: string; sessionTokenHash: B
         unfinishedBucket(binding.userId),
         UNFINISHED_LIMIT,
         UNFINISHED_MS,
+        undefined,
+        startedAt,
     );
     // Once per hour at most, however long the guessing goes on.
     if (
@@ -592,7 +604,9 @@ export async function startLogin(
     address = 'unknown',
 ) {
     const normalizedEmail = normalizeEmail(email);
-    if (binding) await limitBoundAttempts(binding);
+    // Before anything is counted: `finishedStart` goes by it.
+    const startedAt = new Date();
+    if (binding) await limitBoundAttempts(binding, startedAt);
     else await limitPasswordAttempts(`auth:login:${normalizedEmail}:${address}`);
     await assertCredentialsMatchSetup();
     const credential = await authRepository.findCredential(normalizedEmail);
@@ -625,7 +639,7 @@ export async function startLogin(
         sealKeyId: await sealKeyId(),
         purpose: binding?.purpose ?? 'login',
         sessionTokenHash: binding?.sessionTokenHash ?? null,
-        expiresAt: new Date(Date.now() + PASSWORD_ATTEMPT_MS),
+        expiresAt: new Date(startedAt.getTime() + PASSWORD_ATTEMPT_MS),
     });
     return {
         attemptToken,
