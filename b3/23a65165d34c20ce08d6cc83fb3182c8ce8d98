@@ -1,0 +1,25 @@
+.github/workflows/cases.yml
+  s_4677cab5ae2f49::t_7070ad1b1f3ae4 1-159
+cases-run.sh
+  s_4677cab5ae2f49::t_dad9a662af6bb7 1-10
+e2e/areas.ts
+  s_4677cab5ae2f49::t_6b8d9ffc38deaa 37-43
+e2e/drop-while-checking.spec.ts
+  s_4677cab5ae2f49::t_cc1a4419e66e8c 1-370
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b323a65165d34c20ce08d6cc83fb3182c8ce8d98",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
