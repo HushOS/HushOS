@@ -56,14 +56,17 @@ const world = vi.hoisted(() => ({
 
 vi.mock('@/lib/drive/drive', () => ({
     clientFor: () => ({
-        openPhotos: async (nodes: DriveNode[]) =>
-            nodes.map(({ id, currentVersion }) => {
+        // As the client's: one answer for each file, so the last of two versions has it for both.
+        openPhotos: async (nodes: DriveNode[]) => {
+            const said = new Map<string, object | null>();
+            for (const { id, currentVersion } of nodes) {
                 world.opened.push(id);
                 const print = world.prints[currentVersion!.id] ?? world.prints[id];
-                if (!print) return null;
-                const { own, fingerprint } = print;
-                return { state: 'open', own, details: { fingerprint } };
-            }),
+                const open = print && { state: 'open', own: print.own, details: print };
+                said.set(id, open ?? null);
+            }
+            return nodes.map(({ id }) => said.get(id)!);
+        },
         catalogued: (id: string) => (id in world.feed ? world.feed[id] : photos.get(id)),
     }),
     copyInto: async (
@@ -309,6 +312,25 @@ describe('the same photo picked twice', () => {
             });
         },
     );
+
+    test('one that went in, was replaced and then moved there counts in both its versions', async () => {
+        const [first, other, old] = [
+            photo('first', 'own'),
+            photo('other', 'own'),
+            photo('old', 'own'),
+        ];
+        world.prints = Object.fromEntries(
+            Object.entries({ 'version-first': 'a', 'edited-first': 'b', other: 'b', old: 'a' }).map(
+                ([id, fingerprint]) => [id, { fingerprint, own: true }],
+            ),
+        );
+        world.inside = [again(first, { object: 'object-b' })];
+        expect(await plan([other, old], went(first))).toMatchObject({
+            nodes: [],
+            there: 1,
+            twice: 1,
+        });
+    });
 
     test('only what could be one of those picked is opened, of an album of thousands', async () => {
         world.inside = [

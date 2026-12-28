@@ -126,7 +126,8 @@ export async function whatToAdd(
     const went = [...gone.values()];
     const those = await sameFiles(
         halves.flat().filter(({ id }) => !gone.has(id)),
-        [...inside, ...went],
+        inside,
+        went,
     );
     const isThere = (file: DriveNode) =>
         (into.album !== null && file.parentId === into.album.id) || those.has('there', file);
@@ -180,15 +181,22 @@ const chargedFor = (node: DriveNode, into: Into) =>
  * album could have put another photo's on theirs. `add` notes some under a word, and `has` says whether one
  * of those is the same as `file`.
  */
-async function sameFiles(asked: readonly DriveNode[], others: readonly DriveNode[]) {
-    const files = [...asked, ...others].filter(({ kind }) => kind === 'file');
+async function sameFiles(asked: readonly DriveNode[], ...others: (readonly DriveNode[])[]) {
+    const lists = [asked, ...others].map((some) => some.filter(({ kind }) => kind === 'file'));
+    const files = lists.flat();
     const sizes = new Map<number | null, number>();
     for (const size of files.map(contentSize)) sizes.set(size, (sizes.get(size) ?? 0) + 1);
     // Only those of one size can be, and an album may have thousands that are of none that is asked about.
     const wanted = new Set(asked.map(contentSize).filter((size) => sizes.get(size)! > 1));
-    const known = await fingerprints(files.filter((file) => wanted.has(contentSize(file))));
-    const marks = (file: DriveNode) =>
-        [file.currentVersion?.objectId, known.get(file.id)].filter((mark) => mark !== undefined);
+    const alike = lists.map((some) => some.filter((file) => wanted.has(contentSize(file))));
+    // Each list by itself: one that went in and was moved there since is in two, in two versions.
+    const known = new Map(
+        (await Promise.all(alike.map(fingerprints))).flatMap((some) => [...some]),
+    );
+    const marks = ({ currentVersion }: DriveNode) =>
+        [currentVersion?.objectId, known.get(currentVersion?.id)].filter(
+            (mark) => mark !== undefined,
+        );
     const noted = { there: new Set<string>(), picked: new Set<string>() };
     return {
         add(where: keyof typeof noted, some: readonly DriveNode[]) {
@@ -203,15 +211,15 @@ async function inIt(queryClient: QueryClient, album: DriveNode) {
     const options = folderQueryOptions(album.id, album.workspaceId);
     return (await queryClient.fetchQuery({ ...options, staleTime: 0 })).children;
 }
-/* No id twice in `files`: what went in and what its photo holds by now are two versions of one. */
+/* By version. No two of one file in `files`: a client's answer (`openPhotos`) goes by the file. */
 async function fingerprints(files: readonly DriveNode[]) {
-    const found = new Map<string, string>();
+    const found = new Map<string | undefined, string>();
     for (const workspaceId of new Set(files.map((file) => file.workspaceId))) {
         const those = files.filter((file) => file.workspaceId === workspaceId);
         const said = await clientFor(workspaceId).openPhotos(those);
         for (const [at, photo] of said.entries())
             if (photo?.state === 'open' && photo.own && photo.details.fingerprint)
-                found.set(those[at]!.id, photo.details.fingerprint);
+                found.set(those[at]!.currentVersion?.id, photo.details.fingerprint);
     }
     return found;
 }
