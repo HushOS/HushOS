@@ -145,22 +145,73 @@ const authActions = new Set([
     'security-events',
 ]);
 const FAILURE_TOKEN = /^[A-Za-z0-9_.:-]{1,64}$/;
-export type Failure = { kind: string; code?: string; cause?: Failure };
-// Only an error's class name and machine code survive, and the same for what caused
-// it (a query wrapper's Postgres error, say): enough to tell an SMTP refusal from a
-// database outage or a missing grant, never a message or stack that could carry an
-// address.
+export type Failure = { kind: string; code?: string; at?: string[]; cause?: Failure };
+
+/* A line of a stack that names a file and a line of it: `load (/app/worker.js:120:7)`, with or without `at`. */
+const FRAME =
+    /^(?:[\w$.<>#[\] ]{1,120} \()?(?:file:\/\/|\/|[A-Za-z]:[\\/])[\w@+.,~%$()[\]\\/ -]{1,300}:\d+(?::\d+)?\)?$/;
+const FRAMES = 6;
+const asFrame = (line: string) => line.trim().replace(/^at /, '');
+
+/*
+ * Where an error was thrown: the frames of its stack, and none where the stack isn't written as expected.
+ * The stack begins with the message, which may hold anything, lines like a frame's too. So it is cut by
+ * the message's own length, and never searched.
+ */
+function framesOf({ name, message, stack, constructor }: Partial<Error>) {
+    if (typeof stack !== 'string' || typeof message !== 'string') return [];
+    // Node keeps the name an error had when it was made, which a class of its own may set only then.
+    for (const called of [name, 'Error', constructor?.name]) {
+        const head = message ? `${called}: ${message}` : `${called}`;
+        if (stack.startsWith(`${head}\n`))
+            return stack
+                .slice(head.length + 1)
+                .split('\n')
+                .map(asFrame)
+                .filter((line) => FRAME.test(line))
+                .slice(0, FRAMES);
+    }
+    return [];
+}
+
+// Only an error's class name, its machine code and where it was thrown survive, and the same for
+// what caused it (a query wrapper's Postgres error, say): enough to tell an SMTP refusal from a
+// database outage or a missing grant, and to find the line, never a message that could carry an
+// address. What it made itself comes through it unchanged, as the redaction runs it once more.
 export function sanitizeFailure(value: unknown, depth = 3): Failure | undefined {
     if (!value || typeof value !== 'object') return undefined;
     const input = value as Record<string, unknown>;
     // `kind`, not `name`: bare `name` is a redacted leaf everywhere else in the event.
-    const kind =
-        typeof input.name === 'string' && FAILURE_TOKEN.test(input.name) ? input.name : 'unknown';
+    const called = input.name ?? input.kind;
+    const kind = typeof called === 'string' && FAILURE_TOKEN.test(called) ? called : 'unknown';
     const code =
         typeof input.code === 'string' && FAILURE_TOKEN.test(input.code) ? input.code : undefined;
+    const at = Array.isArray(input.at)
+        ? input.at.filter((line) => typeof line === 'string' && FRAME.test(line)).slice(0, FRAMES)
+        : framesOf(input);
     const cause =
         depth > 1 && input.cause !== value ? sanitizeFailure(input.cause, depth - 1) : undefined;
-    return { kind, ...(code ? { code } : {}), ...(cause ? { cause } : {}) };
+    return {
+        kind,
+        ...(code ? { code } : {}),
+        ...(at.length ? { at } : {}),
+        ...(cause ? { cause } : {}),
+    };
+}
+
+/*
+ * What to log or throw in place of an error: `said`, with the error's class, its code and where it was
+ * thrown, and nothing else of it. A failed query's message holds its parameters.
+ */
+export function withoutMessage(error: unknown, said: string) {
+    const failure = sanitizeFailure(error);
+    const name = failure?.kind ?? 'unknown';
+    const code = failure?.code ?? failure?.cause?.code;
+    return Object.assign(new Error(said), {
+        name,
+        ...(code ? { code } : {}),
+        stack: [`${name}: ${said}`, ...(failure?.at ?? []).map((at) => `    at ${at}`)].join('\n'),
+    });
 }
 // Pages behind the private prefixes, by their exact path. One that carries an
 // identifier is logged as its pattern, so the identifier never reaches the log.

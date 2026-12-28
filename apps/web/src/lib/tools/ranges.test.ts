@@ -5,6 +5,7 @@ import type { CryptoRequests, CryptoResults } from '@hushos/crypto';
 import type { DriveApi } from '@hushos/drive/api';
 import type { DriveNode, Rpc } from '@hushos/drive/client';
 import { createDownloadManager } from '@hushos/drive/downloads';
+import { createReach } from '@hushos/drive/reach';
 import type { ToPage, ToWorker } from './protocol';
 import { memoryReader, readAllowance, serveRanges, type RangeReader } from './ranges';
 import { serveTool, ToolError, type ToolContext } from './worker';
@@ -97,6 +98,7 @@ function driveReader(size: number, fetched: number[]) {
         }),
     } as unknown as DriveApi;
     const manager = createDownloadManager({
+        reach: createReach({ ask: async () => true }),
         rpc,
         api,
         openSink: async () => {

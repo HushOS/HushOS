@@ -1266,13 +1266,21 @@ export const storageResponse = t.Object({
     trashItems: t.Integer(),
     supersededBytes: t.String(),
     supersededVersions: t.Integer(),
+    removableBytes: t.String(),
 });
 
 /*
- * POST /drive/workspaces/:id/trash/empty and /versions/discard-superseded: how many went in this
- * step, and how many remain (bounded for the trash: the client needs only zero or not).
+ * POST /drive/workspaces/:id/trash/empty: how many went in this step, and how many remain
+ * (bounded: the client needs only zero or not).
  */
 export const drainResponse = t.Object({ purged: t.Integer(), remaining: t.Integer() });
+
+/* POST /drive/workspaces/:id/versions/discard-superseded: the same, `removable` with those of files in the Trash. */
+export const versionsDiscardedResponse = t.Object({
+    purged: t.Integer(),
+    remaining: t.Integer(),
+    removable: t.Integer(),
+});
 
 /* GET /drive/workspaces/:id/trash: each trash root with the folders above it. */
 export const trashResponse = t.Object({

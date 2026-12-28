@@ -12,8 +12,11 @@ import {
     photoAt,
     photoEntryOf,
     photoIdAt,
+    photoInYours,
     photoPairings,
+    PHOTO_OWN,
     PHOTO_SHOWN,
+    PHOTO_YOURS,
     photosShown,
     photoStillAt,
     putPhoto,
@@ -226,6 +229,15 @@ describe('which photos are in the timeline', () => {
         expect(photos.map(({ standing }, index) => [standing.name, shown[index]])).toEqual(
             photos.map((photo) => [photo.standing.name, photo.shown]),
         );
+    });
+});
+
+describe('which of a family’s photos are in Yours too', () => {
+    test.each(cases.yours)('$name', ({ own, album, backedUp, yours }) => {
+        const stands = { name: 'a.jpg', mime: null, folderId: 'folder', album, backedUp };
+        expect(photoInYours(PHOTO_SHOWN | (own ? PHOTO_OWN : 0), stands)).toBe(yours);
+        // Before its row is open, as it was kept.
+        expect(photoInYours(yours ? PHOTO_YOURS : PHOTO_OWN, null)).toBe(yours);
     });
 });
 

@@ -1,3 +1,4 @@
+import { isAlbum } from '@hushos/drive/album';
 import type { DriveClient, DriveNode } from '@hushos/drive/client';
 import type { NodeView } from '@hushos/drive/api';
 import { createIndexedDbJournal, type JournalEntry, type QueuedEntry } from '@hushos/drive/journal';
@@ -40,6 +41,7 @@ import { markUpload } from '@/lib/drive/transfers/upload-marks';
 import { stashAvailable, uploadStash } from '@/lib/drive/transfers/stash';
 import { backoffDelay } from '@/lib/groups/walks';
 import { holdPageWhile } from '@/lib/platform/leave-guard';
+import { reach } from '@/lib/platform/reach';
 
 /*
  * One transfer manager for the whole app, created once and never tied to a route,
@@ -187,6 +189,8 @@ async function askReplace({
     children: DriveNode[];
 }): Promise<'replace' | { keep: string } | null> {
     const taken = new Set(children.map((child) => child.name));
+    // Nothing in an album is replaced by what is added to it (enqueueDropped).
+    if (isAlbum(parent)) return { keep: nextName(name, taken) };
     const at = { workspaceId: parent.workspaceId, folderId: parent.id };
     const decision = await askCollision({
         fileName: name,
@@ -265,6 +269,7 @@ export const transfers = createTransferManager({
     },
     keysSettled: async (workspaceId) => clientFor(workspaceId).keysSettled(workspaceId),
     api: driveApi,
+    reach,
     // A run's record, and the cancel and lock checks, made where the request leaves the write gate.
     dispatch: writeGate.dispatch,
     journal: typeof indexedDB === 'undefined' ? undefined : createIndexedDbJournal(),
@@ -420,6 +425,7 @@ export async function restoreSharedTransfers() {
 authClient.store.subscribe((state, previous) => {
     if (state.unlockedUserId === previous.unlockedUserId || !previous.unlockedUserId) return;
     transfers.stopRestoring();
+    transfers.deviceLocked();
     restored.clear();
     sharedRestored = false;
 });

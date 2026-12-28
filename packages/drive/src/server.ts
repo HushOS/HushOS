@@ -1818,6 +1818,7 @@ export async function storageBreakdown(userId: string, workspaceId: string) {
         trashItems: breakdown.trashItems,
         supersededBytes: breakdown.supersededBytes.toString(),
         supersededVersions: breakdown.supersededVersions,
+        removableBytes: breakdown.removableBytes.toString(),
     };
 }
 
@@ -1901,13 +1902,22 @@ export async function putWorkspaceDocument(
 /*
  * Removes every file's earlier version now, a batch at a time; current versions are never touched.
  * Refused part of the way too, once the person no longer manages the family: the rest stay.
+ * What `remaining` and `removable` count: DriveApi.
  */
-export async function discardSupersededVersions(userId: string, workspaceId: string) {
+export async function discardSupersededVersions(
+    userId: string,
+    workspaceId: string,
+    batch?: number,
+) {
     await requireHolder(userId, workspaceId, notEveryVersion);
-    const { status, purged } = await driveRepository.discardSupersededVersions(workspaceId, userId);
+    const { status, purged } = await driveRepository.discardSupersededVersions(
+        workspaceId,
+        userId,
+        batch,
+    );
     if (status === 'forbidden') throw notEveryVersion();
-    const remaining = (await driveRepository.getStorageBreakdown(workspaceId)).supersededVersions;
-    return { purged, remaining };
+    const left = await driveRepository.getStorageBreakdown(workspaceId);
+    return { purged, remaining: left.supersededVersions, removable: left.removableVersions };
 }
 
 /*
@@ -2180,10 +2190,12 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
 async function reserveUpload(input: driveRepository.UploadBegin) {
     const { userId, workspaceId } = input;
     const result = await driveRepository.beginUpload(input);
-    if (result.status !== 'ok') {
+    // Refused, or begun before and its answer lost: what was opened at the store just now is not needed.
+    if (result.status !== 'ok' || result.again)
         await primaryStore()
             .abortMultipart(input.object.objectKey, input.multipartId)
             .catch(() => {});
+    if (result.status !== 'ok') {
         switch (result.status) {
             case 'over-quota':
                 throw await overQuota(

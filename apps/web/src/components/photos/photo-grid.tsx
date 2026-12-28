@@ -105,6 +105,7 @@ export type FamilyMark = { id: string; name: string };
 export function PhotoGrid({
     photos,
     marks,
+    heading,
     family,
     selection,
     menu,
@@ -116,6 +117,8 @@ export function PhotoGrid({
     selection: PhotoSelection;
     /* Whether a family's photos stand among others here, and so wear its mark. */
     marks: boolean;
+    /* What stands over them all, where they aren't under their months: an album's. */
+    heading?: string;
     /* The family as the server names it, once it has. */
     family: FamilyMark | null;
     /* What a photo's right-click menu offers, or null for none. */
@@ -400,7 +403,7 @@ export function PhotoGrid({
 
     // The date's handle stands in for the scroll bar (date-handle.tsx), while there is one.
     const [handled, setHandled] = useState(false);
-    const handles = layout !== null && hasHandle(layout, view.height, handled);
+    const handles = layout !== null && !heading && hasHandle(layout, view.height, handled);
     if (handles !== handled) setHandled(handles);
     useLayoutEffect(() => {
         if (!handles) return;
@@ -466,7 +469,7 @@ export function PhotoGrid({
         };
     }, [photos, layout, view, flying, viewing]);
     // The page left, nothing more is fetched for it.
-    useEffect(() => () => pictures.want([]), []);
+    useEffect(() => () => void pictures.want([]), []);
 
     const shown = useMemo(
         () =>
@@ -635,7 +638,7 @@ export function PhotoGrid({
                                     first,
                                     count,
                                 } = layout.months[month]!;
-                                const name = monthName({ year, month: number });
+                                const name = heading ?? monthName({ year, month: number });
                                 return (
                                     <div
                                         key={`${year}-${number}`}

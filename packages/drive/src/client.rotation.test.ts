@@ -23,6 +23,7 @@ import {
 } from './write-gate';
 import { createMemoryMirror } from './mirror';
 import { createTransferManager } from './transfers';
+import { createReach } from './reach';
 
 /*
  * Two devices of one account walk the same rotation, and the server judges
@@ -462,6 +463,7 @@ async function setup(
     const finished = new Map<string, (outcome: string) => void>();
     const transfers = createTransferManager({
         rpc: tab,
+        reach: createReach({ ask: async () => true }),
         api,
         onEvent: ({ type, item }) => {
             if (type === 'done' || type === 'failed')

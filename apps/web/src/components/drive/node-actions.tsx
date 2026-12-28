@@ -13,6 +13,7 @@ import {
     FolderInputIcon,
     FolderPlusIcon,
     HistoryIcon,
+    ImagePlusIcon,
     InfoIcon,
     ListChecksIcon,
     type LucideIcon,
@@ -124,6 +125,8 @@ export type NodeActions = {
     /* Present only for someone else's node: the operators get its key, sealed here. */
     onReport: ((node: DriveNode) => void) | null;
     onTrash: ((nodes: DriveNode[]) => void) | null;
+    /* What that is called here, where it isn't "Move to Trash". */
+    trashLabel?: string;
     /* Convert, then One PDF: where results may be saved into the folder these items are in. */
     onImagesPdf?: ((nodes: DriveNode[]) => void) | null;
     /* Convert, then Format or size: where results may be saved into the folder these items are in. */
@@ -286,7 +289,7 @@ export function nodeEntries(
     if (onTrash)
         groups.push([
             {
-                label: 'Move to Trash',
+                label: actions.trashLabel ?? 'Move to Trash',
                 icon: Trash2Icon,
                 onSelect: () => onTrash(targets),
                 shortcut: keyLabel('Backspace'),
@@ -502,6 +505,8 @@ export function NodeSelectionBar({
     onRename,
     onTags,
     onTrash,
+    trashLabel,
+    onAddToAlbum,
     onVersions,
     onInfo,
     onSelectAll,
@@ -528,6 +533,9 @@ export function NodeSelectionBar({
     onRename: ((node: DriveNode) => void) | null;
     onTags: (() => void) | null;
     onTrash: (() => void) | null;
+    trashLabel?: string;
+    /* Only in Photos, for somebody whose family has a folder they may add to. */
+    onAddToAlbum?: (() => void) | null;
     /* Absent where its place offers none (a viewer's share). */
     onVersions: ((node: DriveNode) => void) | null;
     onInfo: (() => void) | null;
@@ -576,6 +584,14 @@ export function NodeSelectionBar({
         !allSelected;
     return (
         <SelectionBar label={`${items.length} selected`} onClear={onClear}>
+            {onAddToAlbum && (
+                <SelectionAction
+                    icon={ImagePlusIcon}
+                    label="Add to album"
+                    disabled={trashing}
+                    onClick={onAddToAlbum}
+                />
+            )}
             {single && onShare && (
                 <SelectionAction
                     disabled={trashing}
@@ -632,9 +648,9 @@ export function NodeSelectionBar({
             {onTrash && (
                 <SelectionAction
                     icon={Trash2Icon}
-                    label="Move to Trash"
+                    label={trashLabel ?? 'Move to Trash'}
                     pending={trashing}
-                    pendingLabel="Moving to Trash"
+                    pendingLabel={trashLabel ? 'Removing' : 'Moving to Trash'}
                     onClick={onTrash}
                 />
             )}

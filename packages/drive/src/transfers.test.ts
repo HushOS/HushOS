@@ -14,7 +14,6 @@ import type { DriveNode } from './client';
 import { scopedId } from '../../db/src/ids';
 import { createMemoryJournal } from './journal';
 import {
-    backoffDelay,
     DESTINATION_CHANGED,
     KEY_CHANGE_GAVE_UP,
     VERSION_MOVED,
@@ -44,16 +43,6 @@ import {
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
-
-describe('backoff', () => {
-    test('grows exponentially with full jitter and never exceeds a minute', () => {
-        expect(backoffDelay(1, () => 1)).toBe(1_000);
-        expect(backoffDelay(3, () => 1)).toBe(4_000);
-        expect(backoffDelay(10, () => 1)).toBe(60_000);
-        expect(backoffDelay(3, () => 0)).toBe(0);
-        expect(backoffDelay(3, () => 0.5)).toBe(2_000);
-    });
-});
 
 describe('transfer manager', () => {
     test('an upload into a drive the server didn’t confirm allocates, holds and seals nothing', async () => {
@@ -587,28 +576,6 @@ describe('transfer manager', () => {
         expect(h.item(id!).partsDone).toBe(2);
         await settle(70_000);
         expect(failures).toBe(2);
-        expect(h.item(id!).status).toBe('done');
-        expect(h.server.completed[0]!.parts).toEqual([1, 2, 3]);
-    });
-
-    test('while offline a failing part waits for the network and the tries are not counted', async () => {
-        let failures = 0;
-        const h = harness({
-            random: () => 0.5,
-            offline: () => failures < 5,
-            send: async (_objectId, index) => {
-                await new Promise((resolve) => setTimeout(resolve, 20));
-                // Five failures, more than the harness's three tries, all while offline.
-                if (index === 1 && failures < 5) {
-                    failures++;
-                    return { ok: false, status: 0, retryable: true, message: 'offline' };
-                }
-                return { ok: true, etag: `etag-${index}`, bytes: CHUNK + 16 };
-            },
-        });
-        const [id] = h.manager.enqueue([{ file: fakeFile(3 * CHUNK), parent: node('root', null) }]);
-        await settle(200_000);
-        expect(failures).toBe(5);
         expect(h.item(id!).status).toBe('done');
         expect(h.server.completed[0]!.parts).toEqual([1, 2, 3]);
     });
@@ -2472,6 +2439,33 @@ describe('queued rows and stashed copies', () => {
         expect(second.calls).toContain('driveUploadPrepare');
         expect(second.journal.queued.has(ids[2]!)).toBe(false);
         expect(second.journal.entries.has(ids[2]!)).toBe(false);
+    });
+
+    test('one cancelled while its folder is looked up in an outage stays cancelled', async () => {
+        const first = harness();
+        const ids = first.manager.enqueue(
+            ['a.bin', 'b.bin', 'c.bin'].map((name) => ({
+                file: fakeFile(CHUNK, name),
+                parent: node('root', null),
+            })),
+        );
+        await settle(10);
+        const second = harness({
+            journal: first.journal,
+            answers: () => false,
+            openNodes: async () => {
+                throw Object.assign(new Error('Failed to fetch'), { unanswered: true });
+            },
+        });
+        await second.manager.restore('ws');
+        const checked = second.manager.attachFile(ids[2]!, fakeFile(CHUNK, 'c.bin'));
+        await settle(60_000);
+        expect(second.reach.lost()).toBe(true);
+        await second.manager.cancel(ids[2]!);
+        await settle(60_000);
+        expect(await checked).toEqual({ ok: false, reason: 'unknown' });
+        expect(second.item(ids[2]!).status).toBe('cancelled');
+        expect(second.reach.lost()).toBe(false);
     });
 
     test('a move waiting when the page went away is still a move: its begin names the source', async () => {
