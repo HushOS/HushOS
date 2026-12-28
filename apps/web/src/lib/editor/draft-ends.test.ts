@@ -90,6 +90,27 @@ test('the same end told of twice deletes nothing kept since, and closes no edito
     expect(await since.read(PLACE)).toBeNull();
 });
 
+test('a number still on its way as the tab lets go of the family isn’t put back', async () => {
+    const elsewhere = createDraftEnds(sealer.workspace);
+    await elsewhere.end('me', ['ws'], 'first');
+    let answer = () => {};
+    const waited = new Promise<void>((resolve) => (answer = resolve));
+    const ends = createDraftEnds(async () => (await waited, 'tag'));
+    const holding = ends.hold('me', 'family', ['ws'], await ends.read('me'));
+    await elsewhere.end('me', ['ws'], 'second');
+    ends.letGo('me', 'family');
+    answer();
+    await holding;
+    expect(ends.holds('me')).toEqual([]);
+    const shared = createDraftStore(sealer, undefined, undefined, undefined, ends);
+    expect(await shared.write(PLACE, saved, OWNER)).toBe(true);
+    // A check since holds its own.
+    await ends.hold('me', 'family', ['ws'], await ends.read('me'));
+    await elsewhere.end('me', ['ws'], 'third');
+    const since = createDraftStore(sealer, undefined, undefined, undefined, ends);
+    expect(await since.write(PLACE, saved, OWNER)).toBe(false);
+});
+
 test('an editor from before an end isn’t shown a draft kept since', async () => {
     const ends = createDraftEnds(sealer.workspace);
     const editor = () => createDraftStore(sealer, undefined, undefined, undefined, ends);

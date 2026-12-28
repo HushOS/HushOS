@@ -106,11 +106,10 @@ export function createDraftEnds(
             read: EndsRead,
         ) {
             if (!workspaceIds.length) return;
-            const folders = families.get(at(userId, groupId))?.folders ?? [];
-            families.set(at(userId, groupId), {
-                groupId,
-                folders: new Set([...folders, ...workspaceIds]),
-            });
+            const family = at(userId, groupId);
+            const mine = families.get(family) ?? { groupId, folders: new Set<string>() };
+            families.set(family, mine);
+            for (const id of workspaceIds) mine.folders.add(id);
             for (const id of workspaceIds)
                 if (!held.has(at(userId, id))) held.set(at(userId, id), null);
             for (const id of workspaceIds) {
@@ -118,6 +117,8 @@ export function createDraftEnds(
                 const ends = read?.ends.size
                     ? read.ends.get(endKey(userId, await tagOf(userId, id)))
                     : 0;
+                // Let go of while this waited: the number is from before that end.
+                if (families.get(family) !== mine) return;
                 held.set(at(userId, id), read && (ends ?? 0));
             }
         },
