@@ -1,0 +1,21 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/VisitedLinkTest.kt
+  s_4468f8e1356e67::t_6cca1ef74bc649 11-13,21,23-24
+packages/drive/src/server.visited-link.test.ts
+  s_4468f8e1356e67::t_3bae92323aef1e 17,23-24,389-394,409,411-428,430-454
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7d3e00e3dcefda15b1686f410c8f93d5c6d12155",
+  "prompts": {},
+  "sessions": {
+    "s_4468f8e1356e67": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2be4c-f8c0-7f80-8bbf-0627a3fb3c70",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
