@@ -1,25 +1,23 @@
-import type { UploadItem } from '@hushos/drive/transfers';
-import { SignedOutError } from '@hushos/drive/transfers';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { COPIES_FAILED, COPY_ROOM_BYTES, createCopyRoom } from './copy-room';
+import { SignedOutError, type UploadItem } from './transfers';
 
 /*
  * How much of the files being encrypted again the tab holds at once. `hold` stands for one that is read and
  * queued: it goes on once there is room, and its bytes are held until its upload is through.
  */
 
-const queue = vi.hoisted(() => ({
+const queue = {
     uploads: [] as Partial<UploadItem>[],
     hear: () => {},
-}));
-vi.mock('@/lib/drive/transfers/transfers', () => ({
-    transfers: {
-        getState: () => ({ uploads: queue.uploads }),
-        subscribe: (listener: () => void) => {
-            queue.hear = listener;
-        },
+};
+const { roomForCopy } = createCopyRoom({
+    getState: () => ({ uploads: queue.uploads as UploadItem[], active: 0, bytesPerSecond: 0 }),
+    subscribe: (listener) => {
+        queue.hear = listener;
+        return () => true;
     },
-}));
-const { COPIES_FAILED, COPY_ROOM_BYTES, roomForCopy } = await import('./copy-room');
+});
 const MB = 1024 * 1024;
 const tick = () => new Promise((resolve) => setTimeout(resolve));
 const say = (id: string, change: Partial<UploadItem>) => {
