@@ -850,12 +850,16 @@ export async function reopenReport(reportId: string, actorUserId: string) {
 /* Holds and evidence                                                         */
 /* ------------------------------------------------------------------------- */
 
-/* Objects an open or held report names: the deletion outbox leaves these where they are. */
-export function heldObjectCondition(objectIdColumn: { getSQL(): unknown }) {
+/*
+ * Objects an open or held report names: the deletion outbox leaves these where they are. By key, as an
+ * outbox row may have an id of its own (the migration copy_marks). An item with a version always has
+ * the key; the table doesn't ask that of one with an object alone, so there it is spelled out.
+ */
+export function heldObjectCondition(objectKeyColumn: { getSQL(): unknown }) {
     return sql`not exists (
         select 1 from ${driveReportItems} i
         join ${driveReports} r on r.id = i.report_id
-        where i.object_id = ${objectIdColumn}
+        where coalesce(i.object_key, 'ws/' || r.workspace_id || '/' || i.object_id) = ${objectKeyColumn}
           and (r.status = 'open' or r.held_at is not null)
     )`;
 }

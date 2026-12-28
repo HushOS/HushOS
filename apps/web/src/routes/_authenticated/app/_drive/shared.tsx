@@ -235,7 +235,13 @@ function WithMe() {
         dialogWasOpen.current = list.open;
     }, [list.open, queryClient]);
 
-    if (shares.isPending) return <SkeletonRows />;
+    if (shares.isPending)
+        return (
+            <>
+                <WithMeHeads />
+                <SkeletonRows />
+            </>
+        );
     // Asked again and not answered: the list stays, with whatever is open from it.
     if (!shares.data) return <Failed error={shares.error} onRetry={() => void shares.refetch()} />;
     if (shares.data.length === 0)
@@ -251,19 +257,7 @@ function WithMe() {
     );
     return (
         <>
-            <div
-                aria-hidden="true"
-                className={cn(
-                    WITH_ME,
-                    'h-10 border-b border-rule text-xs font-semibold text-muted-foreground',
-                )}
-            >
-                <span className="col-span-2">Name</span>
-                <span className="max-md:hidden">From</span>
-                <span className="max-sm:hidden">Shared</span>
-                <span className="text-right max-lg:hidden">Size</span>
-                <span />
-            </div>
+            <WithMeHeads />
             <ul aria-label="Shared with me" className="flex flex-col">
                 {shares.data.map((share) => (
                     <WithMeRow
@@ -294,6 +288,25 @@ const INLINE_LINK =
 
 const WITH_ME =
     'grid grid-cols-[2.5rem_minmax(0,1fr)_3.5rem] items-center gap-x-4 pr-3 pl-5 sm:grid-cols-[2.5rem_minmax(0,1fr)_8rem_4rem] sm:pr-5 sm:pl-8 md:grid-cols-[2.5rem_minmax(0,1fr)_minmax(0,16rem)_8rem_4rem] lg:grid-cols-[2.5rem_minmax(0,1fr)_minmax(0,16rem)_8rem_6rem_4rem]';
+
+/* The column heads, there before the rows are. */
+function WithMeHeads() {
+    return (
+        <div
+            aria-hidden="true"
+            className={cn(
+                WITH_ME,
+                'h-10 border-b border-rule text-xs font-semibold text-muted-foreground',
+            )}
+        >
+            <span className="col-span-2">Name</span>
+            <span className="max-md:hidden">From</span>
+            <span className="max-sm:hidden">Shared</span>
+            <span className="text-right max-lg:hidden">Size</span>
+            <span />
+        </div>
+    );
+}
 
 function WithMeRow({
     share,
@@ -632,7 +645,13 @@ function ByMe() {
         }
     }
 
-    if (mine.isPending || capabilities.isPending || adding.isLoading) return <SkeletonRows />;
+    if (mine.isPending || capabilities.isPending || adding.isLoading)
+        return (
+            <>
+                <ByMeHeads />
+                <SkeletonRows />
+            </>
+        );
     // Without either list, or whether there is a second, the page would leave somebody out.
     const failed =
         [mine, adding].find((list) => list.isError) ??
@@ -651,18 +670,7 @@ function ByMe() {
     const files = items.flatMap(({ node }) => (node.kind === 'file' ? [node] : []));
     return (
         <>
-            <div
-                aria-hidden="true"
-                className={cn(
-                    BY_ME,
-                    'h-10 border-b border-rule text-xs font-semibold text-muted-foreground',
-                )}
-            >
-                <span className="col-span-2">Name</span>
-                <span className="max-md:hidden">Shared with</span>
-                <span className="max-sm:hidden">Since</span>
-                <span />
-            </div>
+            <ByMeHeads />
             <ul aria-label="Shared by me" className="flex flex-col pb-8">
                 {items.map((item) => (
                     <OutgoingRow
@@ -738,6 +746,22 @@ function ByMe() {
 /* Mark, name, whom it is shared with, since when, menu: under the name on a narrow screen. */
 const BY_ME =
     'grid grid-cols-[2.5rem_minmax(0,1fr)_3.5rem] items-center gap-x-4 pr-3 pl-5 sm:grid-cols-[2.5rem_minmax(0,1fr)_8rem_4rem] sm:pr-5 sm:pl-8 md:grid-cols-[2.5rem_minmax(0,1fr)_minmax(0,1fr)_8rem_4rem]';
+function ByMeHeads() {
+    return (
+        <div
+            aria-hidden="true"
+            className={cn(
+                BY_ME,
+                'h-10 border-b border-rule text-xs font-semibold text-muted-foreground',
+            )}
+        >
+            <span className="col-span-2">Name</span>
+            <span className="max-md:hidden">Shared with</span>
+            <span className="max-sm:hidden">Since</span>
+            <span />
+        </div>
+    );
+}
 /* A menu names this many people and this many links; Who can open has the rest. */
 const NAMED = 5;
 

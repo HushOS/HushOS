@@ -5,6 +5,7 @@ import type { AddTicket } from './add-ticket';
 import { db } from './client';
 import { adjustStorage, freeBytes, lockForRevocation, type Tx } from './drive';
 import { noteFull, noteReceived } from './link-notices';
+import { insertObject } from './object-ids';
 import { GIB, settlingPool } from './pool';
 import { driveAddLinks, driveObjects, driveSentFiles, fileVersions } from './schema';
 
@@ -174,11 +175,11 @@ export async function beginSentFile(input: BeginSentFile) {
             if (link.spaceLimit !== null && has.bytes + size > link.spaceLimit) return full();
             const storage = await freeBytes(tx, link.workspaceId);
             if (!storage || storage.free - size < reserveOf(storage.allowance)) return full();
-            const [made] = await tx
-                .insert(driveObjects)
-                .values({ ...object, workspaceId: link.workspaceId, status: 'pending' })
-                .onConflictDoNothing()
-                .returning({ id: driveObjects.id });
+            const made = await insertObject(tx, {
+                ...object,
+                workspaceId: link.workspaceId,
+                status: 'pending',
+            });
             // Before the bytes are reserved: nothing here is to be undone when an id is taken.
             if (!made) return { status: 'conflict' as const };
             const [row] = await tx

@@ -17,6 +17,7 @@ import {
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { dropSentFiles, endAddLinks } from './add-links-end';
+import { retireWorkspaceObjects } from './retire-objects';
 import { db } from './client';
 import {
     activeRotation,
@@ -49,8 +50,6 @@ import {
     driveAddLinks,
     driveLinks,
     driveNodes,
-    driveObjectDeletions,
-    driveObjects,
     driveRotations,
     driveShares,
     groupAreaCommitments,
@@ -3642,14 +3641,7 @@ export async function purgeDeletedAreas(days: number, limit = 20) {
                 )
                 .for('update');
             if (!area) return false;
-            await tx.execute(sql`
-                insert into ${driveObjectDeletions}
-                    (object_id, workspace_id, object_key, published, replicated)
-                select o.id, o.workspace_id, o.object_key, o.status = 'ready', o.replicated_at is not null
-                from ${driveObjects} o
-                where o.workspace_id = ${id}
-                on conflict do nothing
-            `);
+            await retireWorkspaceObjects(tx, id);
             await tx.delete(workspaces).where(eq(workspaces.id, id));
             return true;
         });

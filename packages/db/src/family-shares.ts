@@ -11,7 +11,7 @@ import { verifyIdentitySignature } from '@hushos/crypto/identity-signatures';
 import { endAddLinks } from './add-links-end';
 import { db } from './client';
 import type { Tx } from './drive';
-import { isFrozen } from './kept';
+import { isFrozen, uuids } from './kept';
 import { upgradedFrom } from './upgraded';
 import {
     driveAddLinks,
@@ -234,6 +234,28 @@ function namesKeys(statement: Buffer, grantee: string, granteeKeyDigest: string)
     }
 }
 /*
+ * Who made a share or link, or null once they have no account: with a record only `shared_by` says so,
+ * since whoever sealed a share last is its granter; one from before records has nothing but that.
+ */
+export const makerOf = (table: typeof driveShares | typeof driveLinks) =>
+    sql<
+        string | null
+    >`case when ${table.record} is null then coalesce(${table.sharedBy}, ${table.granterUserId}) else ${table.sharedBy} end`;
+/* The record, only where nothing else says any more who made it. */
+const goneRecord = (table: typeof driveShares | typeof driveLinks) =>
+    sql<Buffer | null>`case when ${table.sharedBy} is null then ${table.record} end`.mapWith(
+        table.record,
+    );
+/* The account a stored record names as its maker, checked when it came (checkShareRecord). */
+function recordMaker(statement: Buffer) {
+    try {
+        return parseShareRecord(new Uint8Array(statement)).granterUserId;
+    } catch {
+        return null;
+    }
+}
+
+/*
  * Ends, in the transaction that stores a roster, every live share and link in
  * the family's folders whose maker the roster's sharing policy no longer
  * allows, judged by the roles their entry keeps (a former member's included:
@@ -250,30 +272,38 @@ export async function endDisallowedShares(tx: Tx, groupId: string, statement: Bu
         .select({ id: workspaces.id })
         .from(workspaces)
         .where(and(eq(workspaces.groupId, groupId), eq(workspaces.ownerKind, 'group')));
-    const makers = new Set<string>();
+    const allowed = (userId: string | null) =>
+        userId !== null && maySharePolicy(roster, rosterEntry(roster, userId), { active: false });
+    /*
+     * Each is judged by itself and ended by its id: a maker deleting their account between the two
+     * steps leaves the row naming nobody. Of one gone before this only the record says who it was.
+     */
+    const disallowed: string[] = [];
+    const judged = (row: { id: string; maker: string | null; record: Buffer | null }) => {
+        if (!allowed(row.maker ?? (row.record && recordMaker(row.record)))) disallowed.push(row.id);
+    };
     for (const row of await tx
         .select({
-            sharedBy: sql<string>`coalesce(${driveShares.sharedBy}, ${driveShares.granterUserId})`,
+            id: driveShares.id,
+            maker: makerOf(driveShares),
+            record: goneRecord(driveShares),
         })
         .from(driveShares)
         .where(and(inArray(driveShares.workspaceId, areas), isNull(driveShares.revokedAt))))
-        makers.add(row.sharedBy);
+        judged(row);
     for (const row of await tx
-        .select({
-            sharedBy: sql<string>`coalesce(${driveLinks.sharedBy}, ${driveLinks.granterUserId})`,
-        })
+        .select({ id: driveLinks.id, maker: makerOf(driveLinks), record: goneRecord(driveLinks) })
         .from(driveLinks)
         .where(and(inArray(driveLinks.workspaceId, areas), isNull(driveLinks.revokedAt))))
-        makers.add(row.sharedBy);
+        judged(row);
+    const makers = new Set<string>();
     for (const row of await tx
         .select({ maker: driveAddLinks.makerUserId })
         .from(driveAddLinks)
         .where(and(inArray(driveAddLinks.workspaceId, areas), isNull(driveAddLinks.revokedAt))))
         makers.add(row.maker);
-    const ended = [...makers].filter(
-        (userId) => !maySharePolicy(roster, rosterEntry(roster, userId), { active: false }),
-    );
-    if (ended.length === 0) return 0;
+    const ended = [...makers].filter((userId) => !allowed(userId));
+    if (ended.length + disallowed.length === 0) return 0;
     const now = new Date();
     const shares = await tx
         .update(driveShares)
@@ -282,10 +312,7 @@ export async function endDisallowedShares(tx: Tx, groupId: string, statement: Bu
             and(
                 inArray(driveShares.workspaceId, areas),
                 isNull(driveShares.revokedAt),
-                inArray(
-                    sql`coalesce(${driveShares.sharedBy}, ${driveShares.granterUserId})`,
-                    ended,
-                ),
+                sql`${driveShares.id} = any(${uuids(disallowed)})`,
             ),
         )
         .returning({ workspaceId: driveShares.workspaceId, nodeId: driveShares.nodeId });
@@ -296,7 +323,7 @@ export async function endDisallowedShares(tx: Tx, groupId: string, statement: Bu
             and(
                 inArray(driveLinks.workspaceId, areas),
                 isNull(driveLinks.revokedAt),
-                inArray(sql`coalesce(${driveLinks.sharedBy}, ${driveLinks.granterUserId})`, ended),
+                sql`${driveLinks.id} = any(${uuids(disallowed)})`,
             ),
         )
         .returning({ workspaceId: driveLinks.workspaceId, nodeId: driveLinks.nodeId });
@@ -355,21 +382,15 @@ export async function isRekeyDue(workspaceId: string, nodeId: string) {
 /*
  * Who may end a share or link in `workspaceId`: in a personal workspace any
  * member (its owner); in a family folder the person who made it, or anyone
- * who manages the family (decision 3, design 4).
+ * who manages the family (decision 3, design 4). `maker` as makerOf has it.
  */
-export async function mayEnd(
-    tx: Tx,
-    workspaceId: string,
-    userId: string,
-    sharedBy: string | null,
-    granterUserId: string,
-) {
+export async function mayEnd(tx: Tx, workspaceId: string, userId: string, maker: string | null) {
     const [row] = await tx
         .select({ ownerKind: workspaces.ownerKind, groupId: workspaces.groupId })
         .from(workspaces)
         .where(eq(workspaces.id, workspaceId));
     if (!row || row.ownerKind !== 'group') return true;
-    if ((sharedBy ?? granterUserId) === userId) return true;
+    if (maker === userId) return true;
     return isManager(tx, row.groupId!, userId);
 }
 
@@ -408,7 +429,6 @@ export async function listFamilyShares(groupId: string, userId: string) {
                     isNull(workspaces.deletedAt),
                 ),
             );
-        const sharer = sql<string>`coalesce(${driveShares.sharedBy}, ${driveShares.granterUserId})`;
         const shares = await tx
             .select({
                 id: driveShares.id,
@@ -416,7 +436,7 @@ export async function listFamilyShares(groupId: string, userId: string) {
                 nodeId: driveShares.nodeId,
                 role: driveShares.role,
                 createdAt: driveShares.createdAt,
-                sharedBy: sharer,
+                sharedBy: makerOf(driveShares),
                 granteeUserId: driveShares.granteeUserId,
                 record: driveShares.record,
                 recordSignature: driveShares.recordSignature,
@@ -431,7 +451,6 @@ export async function listFamilyShares(groupId: string, userId: string) {
                     isNull(driveNodes.purgedAt),
                 ),
             );
-        const linkSharer = sql<string>`coalesce(${driveLinks.sharedBy}, ${driveLinks.granterUserId})`;
         const links = await tx
             .select({
                 id: driveLinks.id,
@@ -440,7 +459,7 @@ export async function listFamilyShares(groupId: string, userId: string) {
                 createdAt: driveLinks.createdAt,
                 expiresAt: driveLinks.expiresAt,
                 hasPassword: driveLinks.hasPassword,
-                sharedBy: linkSharer,
+                sharedBy: makerOf(driveLinks),
                 record: driveLinks.record,
                 recordSignature: driveLinks.recordSignature,
                 recordMlDsaKey: driveLinks.recordMlDsaKey,
@@ -460,14 +479,14 @@ export async function listFamilyShares(groupId: string, userId: string) {
                 ...shares.flatMap((s) => [s.sharedBy, s.granteeUserId]),
                 ...links.map((l) => l.sharedBy),
             ]),
-        ];
+        ].filter((id) => id !== null);
         const named = people.length
             ? await tx
                   .select({ id: users.id, name: users.name, email: users.email })
                   .from(users)
                   .where(inArray(users.id, people))
             : [];
-        const person = (id: string) => named.find((user) => user.id === id) ?? null;
+        const person = (id: string | null) => named.find((user) => user.id === id) ?? null;
         return {
             shares: shares.map((share) => ({
                 ...share,

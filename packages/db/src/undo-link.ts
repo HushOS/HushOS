@@ -107,7 +107,7 @@ export async function listUndo(workspaceId: string, nodeId: string, userId: stri
             const { files, changed } = counts.get(link.linkId) ?? { files: 0, changed: 0 };
             const waits = waitingOf.get(link.linkId) ?? { waiting: 0, waitingUntil: null };
             if (!files && !waits.waiting) continue;
-            if (await mayEnd(tx, workspaceId, userId, null, link.makerUserId))
+            if (await mayEnd(tx, workspaceId, userId, link.makerUserId))
                 found.push({ ...link, files, changed, ...waits });
         }
         return found;
@@ -134,7 +134,7 @@ export async function undoLink(
             .where(and(eq(driveAddLinks.id, linkId), eq(driveAddLinks.workspaceId, workspaceId)))
             .for('update');
         if (!link) return { status: 'not-found' as const };
-        if (!(await mayEnd(tx, workspaceId, userId, null, link.makerUserId)))
+        if (!(await mayEnd(tx, workspaceId, userId, link.makerUserId)))
             return { status: 'forbidden' as const };
         await endAddLinks(tx, eq(driveAddLinks.id, linkId));
         // One still on its way is the worker's to close, as for every link that ends.

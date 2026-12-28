@@ -1,3 +1,4 @@
+import type { ServedLink } from '@hushos/crypto/identity-v3';
 import { SIZES } from '@hushos/crypto/sizes';
 import { sql } from 'drizzle-orm';
 import {
@@ -231,6 +232,11 @@ export const driveObjects = pgTable(
             .$type<'standard' | 'cold'>()
             .default('standard'),
         replicatedAt: timestamp('replicated_at', { withTimezone: true }),
+        // Set before the first byte goes to the replica and never cleared: a copy may be there, whatever
+        // became of the worker that made it.
+        copyBegun: boolean('copy_begun').notNull().default(false),
+        // When the last try at the copy failed: those that never did go first. Null once there is one.
+        copyFailedAt: timestamp('copy_failed_at', { withTimezone: true }),
         lastReadAt: timestamp('last_read_at', { withTimezone: true }),
         // When the audit last confirmed the object at the store; least recent goes first.
         auditedAt: timestamp('audited_at', { withTimezone: true }),
@@ -621,15 +627,36 @@ export const driveObjectDeletions = pgTable(
         objectKey: text('object_key').notNull(),
         published: boolean().notNull(),
         replicated: boolean().notNull().default(false),
+        // Whether a copy may be at the replica: false for an upload that never became a file, true once a
+        // copy was begun, null where it isn't known, as on a row that an older version wrote.
+        copyBegun: boolean('copy_begun'),
+        // Null on a row from before the column.
+        ciphertextSize: bigint('ciphertext_size', { mode: 'bigint' }),
         primaryDeletedAt: timestamp('primary_deleted_at', { withTimezone: true }),
         deleteReplicaAfter: timestamp('delete_replica_after', { withTimezone: true }),
         doneAt: timestamp('done_at', { withTimezone: true }),
+        // When a store last refused the deletion, or the copy it waits for: those that never failed go
+        // first. Null again once a step went through.
+        failedAt: timestamp('failed_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     },
     (table) => [
         index('drive_object_deletions_pending_idx')
             .on(table.createdAt)
             .where(sql`done_at is null`),
+        // What each step of the outbox can do now, past any number of rows that wait.
+        index('drive_object_deletions_primary_idx')
+            .on(table.failedAt.asc().nullsFirst(), table.createdAt)
+            .where(sql`done_at is null and primary_deleted_at is null`),
+        index('drive_object_deletions_replica_idx')
+            .on(table.failedAt.asc().nullsFirst(), table.deleteReplicaAfter)
+            .where(sql`done_at is null and primary_deleted_at is not null`),
+        // Empty but after a version that closed them, or a replica that was away (reopenDeletions).
+        index('drive_object_deletions_unasked_idx')
+            .on(table.objectId)
+            .where(
+                sql`done_at is not null and delete_replica_after is null and (replicated or copy_begun is distinct from false)`,
+            ),
     ],
 );
 
@@ -679,9 +706,9 @@ export const driveShares = pgTable(
         nodeId: uuid('node_id')
             .notNull()
             .references(() => driveNodes.id, { onDelete: 'cascade' }),
-        granterUserId: uuid('granter_user_id')
-            .notNull()
-            .references(() => users.id, { onDelete: 'cascade' }),
+        // Null once their account is gone: the share is the family's (what they shared from My
+        // files goes with that workspace). `former_sealer_id` then says whose keys open it.
+        granterUserId: uuid('granter_user_id').references(() => users.id, { onDelete: 'set null' }),
         granteeUserId: uuid('grantee_user_id')
             .notNull()
             .references(() => users.id, { onDelete: 'cascade' }),
@@ -701,6 +728,12 @@ export const driveShares = pgTable(
         record: bytea(),
         recordSignature: bytea('record_signature'),
         recordMlDsaKey: bytea('record_ml_dsa_key'),
+        /*
+         * Who sealed it last, while they have no account (drive_former_sealers), until a key change
+         * seals it anew. Read only where `granter_user_id` is null: a server from before this column
+         * seals without clearing it, which the cleanup job then does.
+         */
+        formerSealerId: uuid('former_sealer_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
         updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
         revokedAt: timestamp('revoked_at', { withTimezone: true }),
@@ -713,6 +746,9 @@ export const driveShares = pgTable(
             .on(table.granteeUserId)
             .where(sql`revoked_at is null`),
         index('drive_shares_node_idx').on(table.workspaceId, table.nodeId),
+        index('drive_shares_former_sealer_idx')
+            .on(table.formerSealerId)
+            .where(sql`former_sealer_id is not null`),
         check('drive_shares_role_valid', sql`${table.role} in ('viewer', 'editor')`),
         check('drive_shares_not_self', sql`${table.granterUserId} <> ${table.granteeUserId}`),
         check(
@@ -725,7 +761,35 @@ export const driveShares = pgTable(
         ),
         check(
             'drive_shares_ended_empty',
-            sql`${table.revokedAt} is null or (${table.shareEnvelope} = ''::bytea and ${table.prevShareEnvelope} is null and ${table.prevKeyEpoch} is null and ${table.record} is null)`,
+            sql`${table.revokedAt} is null or (${table.shareEnvelope} = ''::bytea and ${table.prevShareEnvelope} is null and ${table.prevKeyEpoch} is null and ${table.record} is null and ${table.formerSealerId} is null)`,
+        ),
+    ],
+);
+
+/*
+ * The public keys of somebody who deleted their account having sealed a family's share last: who it is
+ * shared with opens it with these (listSharesForGrantee), and `links`, as they are served, lead there
+ * from the keys an app may know them by. No name, no address, nothing private. A row goes once no live
+ * share needs it: ended, or sealed anew by the key change a departure owes (cleanupExpired).
+ */
+export const driveFormerSealers = pgTable(
+    'drive_former_sealers',
+    {
+        userId: uuid('user_id').primaryKey(),
+        version: smallint().notNull(),
+        keyVersion: integer('key_version').notNull(),
+        encryptionPublicKey: bytea('encryption_public_key').notNull(),
+        signingPublicKey: bytea('signing_public_key').notNull(),
+        mlDsaPublicKey: bytea('ml_dsa_public_key').notNull(),
+        kemPublicKey: bytea('kem_public_key').notNull(),
+        keysSignature: bytea('keys_signature').notNull(),
+        links: jsonb().notNull().$type<ServedLink[]>(),
+        createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    },
+    (table) => [
+        check(
+            'drive_former_sealers_keys_valid',
+            sql`${table.version} in (2, 3) and ${table.keyVersion} > 0 and octet_length(${table.encryptionPublicKey}) = 32 and octet_length(${table.signingPublicKey}) = 32`,
         ),
     ],
 );
@@ -751,9 +815,8 @@ export const driveLinks = pgTable(
         nodeId: uuid('node_id')
             .notNull()
             .references(() => driveNodes.id, { onDelete: 'cascade' }),
-        granterUserId: uuid('granter_user_id')
-            .notNull()
-            .references(() => users.id, { onDelete: 'cascade' }),
+        // Null once their account is gone, as a share's: nothing about a link needs them.
+        granterUserId: uuid('granter_user_id').references(() => users.id, { onDelete: 'set null' }),
         role: text().notNull().default('viewer').$type<LinkRole>(),
         // Null once it has ended (above), and never on one that is live.
         tokenHash: bytea('token_hash').unique(),
@@ -784,6 +847,10 @@ export const driveLinks = pgTable(
     },
     (table) => [
         index('drive_links_node_idx').on(table.workspaceId, table.nodeId),
+        // Next to none: a server from before the granter could be null leaves them (cleanupExpired).
+        index('drive_links_orphaned_note_idx')
+            .on(table.id)
+            .where(sql`granter_user_id is null and note_envelope is not null`),
         check('drive_links_role_valid', sql`${table.role} in ('viewer', 'editor')`),
         check(
             'drive_links_note_valid',

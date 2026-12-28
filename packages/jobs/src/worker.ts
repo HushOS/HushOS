@@ -24,6 +24,7 @@ import {
     driveOrphanSweep,
     drivePurge,
     driveReplicate,
+    driveReplicateLarge,
     driveTier,
     driveEndAddLinks,
     reportsEvidence,
@@ -205,7 +206,7 @@ if (billingEnabled()) {
 
 /*
  * Drive: uploads past their expiry hourly, the deletion outbox and replication
- * every five minutes, the purge sweep every fifteen, the accounting and object
+ * every five minutes (large objects beside the small, every minute), the purge sweep every fifteen, the accounting and object
  * audits and tiering nightly, the replica audit weekly, and the orphan sweep a
  * bounded page of the bucket every night. Each also runs once at start so a
  * backlog after downtime clears.
@@ -217,7 +218,9 @@ log.info({
         : 'No replica configured: deletions are immediate',
     schema: 'drive',
 });
-const driveJobs: [string, string, (job: Job<unknown>) => Promise<unknown>][] = [
+/* Told to stop, a job that can go on later (the copies to the replica) ends at once. */
+const stop = new AbortController();
+const driveJobs: [string, string, (job: Job<unknown>, stop: AbortSignal) => Promise<unknown>][] = [
     [queues.driveExpireUploads, '7 * * * *', driveExpireUploads],
     [queues.driveDeleteObjects, '*/5 * * * *', driveDeleteObjects],
     [queues.drivePurge, '*/15 * * * *', drivePurge],
@@ -240,16 +243,18 @@ log.info({
 });
 if (replica) {
     driveJobs.push([queues.driveReplicate, '*/5 * * * *', driveReplicate]);
+    driveJobs.push([queues.driveReplicateLarge, '* * * * *', driveReplicateLarge]);
     driveJobs.push([queues.driveAuditReplica, '40 4 * * 0', driveAuditReplica]);
 } else {
     await boss.unschedule(queues.driveReplicate);
+    await boss.unschedule(queues.driveReplicateLarge);
     await boss.unschedule(queues.driveAuditReplica);
 }
 for (const [queue, cron, handler] of driveJobs) {
     await boss.schedule(queue, cron, {}, { tz: 'UTC' });
     await boss.send(queue, {});
     await boss.work(queue, { batchSize: 1, pollingIntervalSeconds: 10 }, async ([job]) => {
-        if (job) await handler(job);
+        if (job) await handler(job, stop.signal);
     });
 }
 
@@ -287,6 +292,7 @@ if (folderPingsOn()) void pingFolders();
 async function shutdown(signal: string) {
     if (stopping) return;
     stopping = true;
+    stop.abort();
     log.info({ message: 'Worker stopping', signal });
     try {
         await boss.stop({ graceful: true, timeout: 30_000, close: true });
