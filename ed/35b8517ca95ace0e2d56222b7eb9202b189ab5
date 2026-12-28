@@ -1,0 +1,53 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/Drafts.kt
+  s_7923a190f3445e::t_6fecc2e9f5f9c9 276-278,433-437
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_7923a190f3445e::t_14584b3c66b180 4,1953,1955-1956,5416-5420,5423,5436-5440
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/SharedTextEditTest.kt
+  s_7d5af5cc75473d::t_f2bbe0c6ee0c5e 16,19,715,718,745-786
+apps/ios/AGENTS.md
+  s_7923a190f3445e::t_ac13536d80404f 373
+apps/ios/App/Drive/BrowseView.swift
+  s_7923a190f3445e::t_1ab2a487040701 193-195,226
+apps/ios/App/Viewers/Viewer.swift
+  s_7923a190f3445e::t_62998d2ad25a83 39,326,328,484,491,493-495,499-503,974-977,981,989
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/Drafts.swift
+  s_7923a190f3445e::t_0fb51ddc6e4be4 185-189
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/PictureDrafts.swift
+  s_7923a190f3445e::t_52b9239c7cfd0d 204-212,236,238-242
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/PictureDraftsTests.swift
+  s_7923a190f3445e::t_f9b57c081b551b 152-154,160-167,174
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_c881ee6a402afa 427-428,432,435-436,440-441,443-444
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ed35b8517ca95ace0e2d56222b7eb9202b189ab5",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_7923a190f3445e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bad4-2203-7903-ae74-5262ff6e1ca5",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_7d5af5cc75473d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bad3-e7bf-7070-8673-e1ffedfbe72e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
