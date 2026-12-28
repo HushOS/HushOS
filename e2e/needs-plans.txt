@@ -1,0 +1,8 @@
+# The blocks of families.spec.ts that need a server selling family plans. CI's `plans` job runs
+# them, with e2e/polar-stand-in.ts in place of Polar; every other job skips them.
+families.spec.ts › creating a family from Plans: where it stops
+families.spec.ts › creating a family from Plans: while the checkout opens, and back
+families.spec.ts › moving between My files and a family folder
+families.spec.ts › one view for a family member, with one pool
+families.spec.ts › Pricing for someone waiting to join a family
+families.spec.ts › signing up for a family plan from the pricing page

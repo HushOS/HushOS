@@ -676,10 +676,11 @@ jobs:
     # Families on, as on hushos.com, with the phone-sized project for mobile.spec.ts. Specs are
     # split by measured time (scripts/e2e-shard.ts), the blocks of families.spec.ts one by one.
     # The small `off` job has a server without families (GROUPS_ENABLED=false), where
-    # families.spec.ts checks they stay hidden.
+    # families.spec.ts checks they stay hidden, and the small `plans` job a server that sells
+    # plans, with e2e/polar-stand-in.ts in place of Polar.
     # A public repository's standard runners cost nothing, and the plan offers no larger ones.
     e2e:
-        name: Browser tests (${{ matrix.shard == 'off' && 'families off' || format('chromium {0}/10', matrix.shard) }})
+        name: Browser tests (${{ matrix.shard == 'off' && 'families off' || matrix.shard == 'plans' && 'plans' || format('chromium {0}/10', matrix.shard) }})
         needs: [changes, build]
         if: needs.changes.outputs.browser == 'true' && needs.changes.outputs.reused_browser != 'true'
         runs-on: ubuntu-latest
@@ -687,7 +688,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 'off']
+                shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 'off', 'plans']
         steps:
             - uses: actions/checkout@v7
             - uses: oven-sh/setup-bun@v2
@@ -736,9 +737,20 @@ jobs:
             # Streamed, not grouped: Turborepo holds a task's output until it ends, and a
             # server never ends. Playwright reuses whatever answers on 5173.
             - name: Start the production server and the jobs worker
+              # `plans` starts what `bun run start` does, by hand: the stand-in for Polar goes in on
+              # the web server's command line, and the worker, which sells nothing, never asks Polar.
               run: |
                   mkdir -p scratchpad
-                  setsid bash -c 'exec bun run start >> scratchpad/e2e-server.log 2>&1' &
+                  if [ '${{ matrix.shard }}' = plans ]; then
+                      (cd apps/web && NODE_ENV=production PORT=5173 BILLING_PROVIDER=polar \
+                          POLAR_ENVIRONMENT=sandbox POLAR_ACCESS_TOKEN=made-up POLAR_WEBHOOK_SECRET=made-up \
+                          exec setsid bun --env-file=../../.env --preload ../../e2e/polar-stand-in.ts \
+                          .output/server/index.mjs >> ../../scratchpad/e2e-server.log 2>&1) &
+                      (cd packages/jobs && exec setsid bun --env-file=../../.env src/worker.ts \
+                          >> ../../scratchpad/e2e-server.log 2>&1) &
+                  else
+                      setsid bash -c 'exec bun run start >> scratchpad/e2e-server.log 2>&1' &
+                  fi
                   for i in $(seq 1 30); do
                       if curl -sf -o /dev/null http://localhost:5173/api/ready; then echo "ready after $((i * 2)) s"; exit 0; fi
                       sleep 2
@@ -752,7 +764,7 @@ jobs:
             # GROUPS_ENABLED reaches the specs from .env too: a server that says otherwise fails the
             # run instead of skipping what needs families.
             - name: Run the browser suite against the production build
-              if: matrix.shard != 'off'
+              if: matrix.shard != 'off' && matrix.shard != 'plans'
               # Assigned first, so a shard script that fails stops the step rather than run every file.
               run: |
                   shard=$(bun scripts/e2e-shard.ts chromium ${{ matrix.shard }} 10)
@@ -760,6 +772,16 @@ jobs:
             - name: Run the tests of a server with families off
               if: matrix.shard == 'off'
               run: bun run e2e -- --project=chromium e2e/families.spec.ts --grep 'families off'
+            - name: Run the tests of a server that sells plans
+              if: matrix.shard == 'plans'
+              run: bun run e2e -- --project=chromium --test-list=e2e/needs-plans.txt
+            - name: Nothing else was asked of Polar
+              if: ${{ !cancelled() && matrix.shard == 'plans' }}
+              run: |
+                  if [ -f scratchpad/polar-unanswered.txt ]; then
+                      echo "::error::The server asked Polar for what e2e/polar-stand-in.ts doesn't answer: $(sort -u scratchpad/polar-unanswered.txt | paste -sd ',' -)"
+                      exit 1
+                  fi
             # What it ran and what it skipped, for `e2e-ran`.
             - uses: actions/upload-artifact@v7
               with:
