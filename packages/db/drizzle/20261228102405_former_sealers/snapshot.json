@@ -1,0 +1,401 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "da65c358-9644-4ce9-a70d-e4108895b69c",
+    "prevIds": ["be2ad215-1d42-41c2-97d3-0da9f7bbe521"],
+    "footprints": [
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "drive_former_sealers"],
+            "writes": [
+                "s|tbl|public.drive_former_sealers",
+                "n|tbl|public.drive_former_sealers",
+                "e|tbl|public.drive_former_sealers",
+                "n|rel|public.drive_former_sealers",
+                "n|type|public.drive_former_sealers",
+                "n|rel|public.drive_former_sealers_pkey"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_shares", "former_sealer_id"],
+            "writes": [
+                "s|col|public.drive_shares.former_sealer_id",
+                "n|col|public.drive_shares.former_sealer_id",
+                "e|col|public.drive_shares.former_sealer_id"
+            ],
+            "reads": ["n|tbl|public.drive_shares", "n|sch|public"]
+        },
+        {
+            "statementType": "alter_column",
+            "statementTarget": ["column", "public", "drive_shares", "granter_user_id"],
+            "writes": ["s|colprop|public.drive_shares.granter_user_id.notNull"],
+            "reads": [
+                "n|tbl|public.drive_shares",
+                "n|sch|public",
+                "n|col|public.drive_shares.granter_user_id"
+            ],
+            "sqlHash": "c9a458d1d3959ea7"
+        },
+        {
+            "statementType": "alter_column",
+            "statementTarget": ["column", "public", "drive_links", "granter_user_id"],
+            "writes": ["s|colprop|public.drive_links.granter_user_id.notNull"],
+            "reads": [
+                "n|tbl|public.drive_links",
+                "n|sch|public",
+                "n|col|public.drive_links.granter_user_id"
+            ],
+            "sqlHash": "3c38b3bc867c899f"
+        },
+        {
+            "statementType": "recreate_fk",
+            "statementTarget": ["table", "public", "drive_shares"],
+            "writes": [
+                "s|fk|public.drive_shares.drive_shares_granter_user_id_users_id_fkey",
+                "n|fk|public.drive_shares.drive_shares_granter_user_id_users_id_fkey",
+                "e|fk|public.drive_shares.drive_shares_granter_user_id_users_id_fkey",
+                "n|con|public.drive_shares.drive_shares_granter_user_id_users_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_shares",
+                "n|sch|public",
+                "n|tbl|public.users",
+                "n|sch|public",
+                "n|col|public.drive_shares.granter_user_id",
+                "n|col|public.users.id",
+                "e|uniqueness|public.users.id"
+            ],
+            "sqlHash": "92440c0fa5357402"
+        },
+        {
+            "statementType": "recreate_fk",
+            "statementTarget": ["table", "public", "drive_links"],
+            "writes": [
+                "s|fk|public.drive_links.drive_links_granter_user_id_users_id_fkey",
+                "n|fk|public.drive_links.drive_links_granter_user_id_users_id_fkey",
+                "e|fk|public.drive_links.drive_links_granter_user_id_users_id_fkey",
+                "n|con|public.drive_links.drive_links_granter_user_id_users_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_links",
+                "n|sch|public",
+                "n|tbl|public.users",
+                "n|sch|public",
+                "n|col|public.drive_links.granter_user_id",
+                "n|col|public.users.id",
+                "e|uniqueness|public.users.id"
+            ],
+            "sqlHash": "b07fa5c43d16d6ad"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_shares"],
+            "writes": ["s|ck|public.drive_shares.drive_shares_ended_empty"],
+            "reads": [
+                "n|tbl|public.drive_shares",
+                "n|sch|public",
+                "n|col|public.drive_shares.revoked_at",
+                "n|col|public.drive_shares.share_envelope",
+                "n|col|public.drive_shares.prev_share_envelope",
+                "n|col|public.drive_shares.prev_key_epoch",
+                "n|col|public.drive_shares.record",
+                "n|col|public.drive_shares.former_sealer_id",
+                "e|col|public.drive_shares.revoked_at",
+                "e|col|public.drive_shares.share_envelope",
+                "e|col|public.drive_shares.prev_share_envelope",
+                "e|col|public.drive_shares.prev_key_epoch",
+                "e|col|public.drive_shares.record"
+            ],
+            "sqlHash": "96b11b570a35feb2"
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_shares",
+                "drive_shares_former_sealer_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_shares_former_sealer_idx",
+                "n|idx|public.drive_shares_former_sealer_idx",
+                "e|idx|public.drive_shares_former_sealer_idx",
+                "n|rel|public.drive_shares_former_sealer_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_shares",
+                "n|sch|public",
+                "n|col|public.drive_shares.former_sealer_id"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "drive_former_sealers",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_former_sealers",
+                "name": "user_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_former_sealers",
+                "name": "version",
+                "type": "smallint",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_former_sealers",
+                "name": "key_version",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_former_sealers",
+                "name": "encryption_public_key",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_former_sealers",
+                "name": "signing_public_key",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_former_sealers",
+                "name": "ml_dsa_public_key",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_former_sealers",
+                "name": "kem_public_key",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_former_sealers",
+                "name": "keys_signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_former_sealers",
+                "name": "links",
+                "type": "jsonb",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_former_sealers",
+                "name": "created_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "now()",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_shares",
+                "name": "former_sealer_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_former_sealers",
+                "name": "drive_former_sealers_pkey",
+                "columns": ["user_id"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_former_sealers",
+                "name": "drive_former_sealers_keys_valid",
+                "value": "\"version\" in (2, 3) and \"key_version\" > 0 and octet_length(\"encryption_public_key\") = 32 and octet_length(\"signing_public_key\") = 32",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "columns\u0000[\"public\",\"drive_shares\",\"granter_user_id\"]",
+            "set": {
+                "notNull": false
+            }
+        },
+        {
+            "op": "alter",
+            "key": "columns\u0000[\"public\",\"drive_links\",\"granter_user_id\"]",
+            "set": {
+                "notNull": false
+            }
+        },
+        {
+            "op": "alter",
+            "key": "fks\u0000[\"public\",\"drive_shares\",\"drive_shares_granter_user_id_users_id_fkey\"]",
+            "set": {
+                "onDelete": "SET NULL"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "fks\u0000[\"public\",\"drive_links\",\"drive_links_granter_user_id_users_id_fkey\"]",
+            "set": {
+                "onDelete": "SET NULL"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_shares\",\"drive_shares_ended_empty\"]",
+            "set": {
+                "value": "\"revoked_at\" is null or (\"share_envelope\" = ''::bytea and \"prev_share_envelope\" is null and \"prev_key_epoch\" is null and \"record\" is null and \"former_sealer_id\" is null)"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_shares",
+                "name": "drive_shares_former_sealer_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "former_sealer_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "former_sealer_id is not null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        }
+    ]
+}

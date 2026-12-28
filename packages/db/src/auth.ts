@@ -15,6 +15,7 @@ import {
     type SQL,
 } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
+import { encodeLink, type ServedLink, type UpgradeLink } from '@hushos/crypto/identity-v3';
 import {
     keysStatementV3,
     replacementStatement,
@@ -29,6 +30,9 @@ import { departAllForDeletion } from './groups';
 import { ownStorage, poolName, storageFigures } from './pool';
 import { pgCode } from './readiness';
 import {
+    driveFormerSealers,
+    driveLinks,
+    driveShares,
     driveUploads,
     folderRegistrations,
     notificationRegistrations,
@@ -990,6 +994,12 @@ export async function cleanupExpired(options: { batchSize?: number; signal?: Abo
                 sql`update ${accountDevices} set revoked_at = ${now} where ${accountDevices.id} in (select ${accountDevices.id} from ${accountDevices} where ${accountDevices.revokedAt} is null and ${accountDevices.signingPublicKey} is not null and ${accountDevices.lastSeenAt} < ${idleCutoff} and ${noSession} limit ${batch})`,
             ),
         ),
+        // Kept keys no live share opens under any more: it ended, or was sealed anew.
+        formerSealers: await repeat(() =>
+            db.execute(
+                sql`delete from ${driveFormerSealers} where ${driveFormerSealers.userId} in (select ${driveFormerSealers.userId} from ${driveFormerSealers} where not exists (select 1 from ${driveShares} where ${openedByFormer}) limit ${batch})`,
+            ),
+        ),
         // Revoked rows, with the names they carried, go 90 days after.
         revokedDevices: await repeat(() =>
             db.execute(
@@ -1267,6 +1277,7 @@ async function deleteAccountRow(tx: Tx, user: { id: string; normalizedEmail: str
         .where(eq(accountEnrollments.normalizedEmail, user.normalizedEmail));
     await forgetInviter(tx, user.id);
     await forgetUploader(tx, user.id);
+    await keepSealer(tx, user.id);
     await tx.delete(users).where(eq(users.id, user.id));
 }
 
@@ -1312,6 +1323,55 @@ async function forgetUploader(tx: Tx, userId: string) {
         // The session named too: the index on saves from an editor holds only those.
         .where(and(isNotNull(driveUploads.editSessionId), eq(driveUploads.editedBy, userId)));
 }
+
+/*
+ * What this account shared from a family's folders is the family's, and goes on for whoever has it.
+ * A share opens under the keys of whoever sealed it last: where that is this account, its public keys
+ * stay beside it (driveFormerSealers) until the key change this departure owes seals it anew. Of a link
+ * only its maker's private note goes, which nobody else can open. My files went with their workspace.
+ */
+async function keepSealer(tx: Tx, userId: string) {
+    await tx
+        .update(driveLinks)
+        .set({ noteEnvelope: null })
+        .where(and(eq(driveLinks.granterUserId, userId), isNotNull(driveLinks.noteEnvelope)));
+    const sealed = await tx
+        .update(driveShares)
+        .set({ formerSealerId: userId })
+        .where(and(eq(driveShares.granterUserId, userId), isNull(driveShares.revokedAt)))
+        .returning({ id: driveShares.id });
+    if (!sealed.length) return;
+    const [identity] = await tx
+        .select()
+        .from(accountIdentities)
+        .where(eq(accountIdentities.userId, userId));
+    const { mlDsaPublicKey, kemPublicKey, keysSignature } = identity ?? {};
+    // Keys of version 1 seal no share that opens now.
+    if (!identity || !mlDsaPublicKey || !kemPublicKey || !keysSignature) return;
+    const links = await tx
+        .select(linkFields)
+        .from(accountIdentityHistory)
+        .where(eq(accountIdentityHistory.userId, userId))
+        .orderBy(asc(accountIdentityHistory.keyVersion));
+    await tx.insert(driveFormerSealers).values({
+        userId,
+        version: identity.version,
+        keyVersion: identity.keyVersion,
+        encryptionPublicKey: identity.encryptionPublicKey,
+        signingPublicKey: identity.signingPublicKey,
+        mlDsaPublicKey,
+        kemPublicKey,
+        keysSignature,
+        links: links.flatMap(encodeLink),
+    });
+}
+
+/* A live share that opens under the kept keys of somebody who deleted their account. */
+const openedByFormer = and(
+    eq(driveShares.formerSealerId, driveFormerSealers.userId),
+    isNull(driveShares.granterUserId),
+    isNull(driveShares.revokedAt),
+);
 
 export async function getAccountSetup(userId: string) {
     const [row] = await db
@@ -1847,14 +1907,28 @@ export async function upgradeLinkOf(userId: string, keyVersion: number) {
     return link ?? null;
 }
 
-/* The upgrade's link of everybody among these who has one, by their id, also where those keys were replaced since. */
+/*
+ * The upgrade's link of everybody among these who has one, by their id and as it is served, also where
+ * those keys were replaced since; and of those whose kept keys still open a share (driveFormerSealers).
+ */
 export async function upgradeLinksOf(userIds: string[]) {
-    if (!userIds.length) return new Map<string, never>();
+    const out = new Map<string, { kind: 'upgrade' } & UpgradeLink>();
+    if (!userIds.length) return out;
+    const add = (userId: string, links: ServedLink[]) => {
+        for (const link of links)
+            if ('kind' in link && link.kind === 'upgrade') out.set(userId, link);
+    };
     const rows = await db
         .select({ userId: accountIdentityHistory.userId, ...linkFields })
         .from(accountIdentityHistory)
         .where(and(inArray(accountIdentityHistory.userId, userIds), isUpgradeLink));
-    return new Map(rows.map(({ userId, ...link }) => [userId, link]));
+    for (const { userId, ...link } of rows) add(userId, encodeLink(link));
+    for (const { userId, links } of await db
+        .select({ userId: driveFormerSealers.userId, links: driveFormerSealers.links })
+        .from(driveFormerSealers)
+        .where(inArray(driveFormerSealers.userId, userIds)))
+        add(userId, links);
+    return out;
 }
 
 /* Another person's public identity, by email: what a share is sealed to. */
@@ -2376,6 +2450,28 @@ export async function successionChain(userId: string, from: number) {
             ),
         )
         .orderBy(asc(accountIdentityHistory.keyVersion));
+}
+
+/*
+ * The same of somebody who deleted their account, as they are served, for whoever still has a share
+ * that opens under their kept keys; null for anybody else.
+ */
+export async function formerSealerLinks(
+    userId: string,
+    { granteeUserId, from }: { granteeUserId: string; from: number },
+) {
+    const [kept] = await db
+        .select({ links: driveFormerSealers.links })
+        .from(driveFormerSealers)
+        .innerJoin(driveShares, openedByFormer)
+        .where(
+            and(
+                eq(driveFormerSealers.userId, userId),
+                eq(driveShares.granteeUserId, granteeUserId),
+            ),
+        )
+        .limit(1);
+    return kept?.links.filter((link) => link.oldKeyVersion >= from) ?? null;
 }
 
 /*

@@ -2645,6 +2645,14 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### A family’s shares and a deleted account (`20261228102405_former_sealers`)
+
+- A share or link of a family's folder stays when whoever made it, or whose device sealed it last, deletes their account. Before, it went with the account. The table `drive_former_sealers` keeps the public keys such a share opens with, without a name or an address, until the family ends the share or gives the folder new keys.
+- Adds that table and the column `former_sealer_id` to `drive_shares`, and lets `granter_user_id` be empty in `drive_shares` and `drive_links`. No row is rewritten. Both tables are locked, reads included, and writes of `users` wait, from when the migration reaches them until it commits: 0.4 s with a million shares and a million links, measured on a laptop. It waits at most five seconds for each lock (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- Containers of the previous release can run beside the new ones. A share whose sealer deletes their account through one isn't listed for its recipient until the folder's next key change.
+- Only with families on: a container of the previous release that narrows a family's sharing setting, or turns it off, leaves what somebody without an account had shared. It ends with the family's next member list stored by a new container, and somebody who manages the family can end it by hand at any time. So roll quickly.
+- Rolling back can leave the schema. The previous release lists no share without a granter, and the point above holds for as long as it runs: take back this release only with sharing settings left as they are.
+
 #### Uploads of a deleted account (`20261224051329_upload_begun_by_index`)
 
 - Adds an index to `drive_uploads`. Writes of that table wait while it is made, which reads the table once. It waits at most five seconds for its lock (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
