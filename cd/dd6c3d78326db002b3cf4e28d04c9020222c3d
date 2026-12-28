@@ -1,0 +1,43 @@
+.github/workflows/ci.yml
+  s_4677cab5ae2f49::t_502e5ec7436ce4 404,676-679,682,690,703,706,708,752-753,755,758,760-770,788-792,801-803,995,1005,1287
+.github/workflows/webkit.yml
+  s_4677cab5ae2f49::t_0a25a74e7c7a6a 90-91,93,101,117,121,161,163
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_1a114e86aeb322 683-684,691,715
+e2e/README.md
+  s_4677cab5ae2f49::t_79582322d14952 29,40-41
+e2e/durations.json
+  s_4677cab5ae2f49::t_a3b3547e0b1ab1 3-9,11-32,35-43,45,47-56,58-61,63-73,76-87,90-119,122-130,132,134-148,150-160,165-169,171-174
+e2e/families.spec.ts
+  s_4677cab5ae2f49::t_039cf489aa0a58 797-802,804-811,2144-2161,2361,2459
+e2e/timing-reporter.ts
+  s_4677cab5ae2f49::t_a427174775419c 1,14-16,18-25,27-28,35-51
+e2e/two-step.spec.ts
+  s_4677cab5ae2f49::t_2d839b1fa50609 22-24
+scripts/ci-images.ts
+  s_4677cab5ae2f49::t_a94e9a923c6a19 1-28
+scripts/e2e-durations.ts
+  s_4677cab5ae2f49::t_fcb4a8ab962008 26
+scripts/e2e-ran.ts
+  s_4677cab5ae2f49::t_76ab149a20ebc6 1-74
+scripts/e2e-shard.ts
+  s_4677cab5ae2f49::t_89364aee5c9753 8,19,27,34,41,51-52,73
+scripts/verify-server.ts
+  s_4677cab5ae2f49::t_fa79f9a286d2dd 210
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cddd6c3d78326db002b3cf4e28d04c9020222c3d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
