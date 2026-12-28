@@ -154,6 +154,22 @@ async function limitPasswordAttempts(key: string) {
  * sees only those, and past five in an hour the account's email hears of it.
  */
 const UNFINISHED_LIMIT = 5;
+const UNFINISHED_MS = 60 * 60_000;
+const unfinishedBucket = (userId: string) => hash(`auth:security:unfinished:${userId}`);
+/* How long a started password proof can be finished. */
+const PASSWORD_ATTEMPT_MS = 5 * 60_000;
+
+/*
+ * Takes a start that finished off the count, in the hour it was counted in. One that began before
+ * the present hour did is on no count any more: the present one holds others' tries.
+ */
+async function finishedStart(userId: string, startedAt: number) {
+    const bucket = unfinishedBucket(userId);
+    const window = await authRepository.rateLimitEndsAt(bucket);
+    if (window && window.getTime() - UNFINISHED_MS <= startedAt)
+        await authRepository.releaseRateLimit(bucket, window);
+}
+
 async function limitBoundAttempts(binding: { userId: string; sessionTokenHash: Buffer }) {
     const tooMany = () => new AuthError('Too many attempts. Please try again in 15 minutes.', 429);
     if (
@@ -173,9 +189,9 @@ async function limitBoundAttempts(binding: { userId: string; sessionTokenHash: B
     )
         throw tooMany();
     const withinUnfinished = await authRepository.consumeRateLimit(
-        hash(`auth:security:unfinished:${binding.userId}`),
+        unfinishedBucket(binding.userId),
         UNFINISHED_LIMIT,
-        60 * 60_000,
+        UNFINISHED_MS,
     );
     // Once per hour at most, however long the guessing goes on.
     if (
@@ -215,7 +231,7 @@ export async function consumeBoundAttempt(
         proof.finishLoginRequest,
     );
     if (!attempt || !holds) throw failure();
-    await authRepository.releaseRateLimit(hash(`auth:security:unfinished:${user.id}`));
+    await finishedStart(user.id, attempt.expiresAt.getTime() - PASSWORD_ATTEMPT_MS);
     return attempt.sealKeyId;
 }
 
@@ -609,7 +625,7 @@ export async function startLogin(
         sealKeyId: await sealKeyId(),
         purpose: binding?.purpose ?? 'login',
         sessionTokenHash: binding?.sessionTokenHash ?? null,
-        expiresAt: new Date(Date.now() + 5 * 60_000),
+        expiresAt: new Date(Date.now() + PASSWORD_ATTEMPT_MS),
     });
     return {
         attemptToken,

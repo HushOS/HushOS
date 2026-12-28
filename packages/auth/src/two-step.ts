@@ -480,7 +480,7 @@ async function withAnswer<T>(
         throw taken.status === 'frozen' ? refusals.frozen() : refusals.expired(flow);
     const { attempt } = taken;
     const { telling, send } = owing();
-    let charged: Buffer | null = null;
+    let charged: { bucket: Buffer; window: Date } | null = null;
     let answer: 'unspent' | 'passed' | 'wrong' = 'unspent';
     const wrong = (failure: twoStepRepository.StepFailure) => {
         send();
@@ -494,11 +494,15 @@ async function withAnswer<T>(
         // refused for a spent one.
         if (kind === 'totp' || kind === 'backup') {
             const bucket = codeBucket(attempt);
+            const window = await authRepository.reserveRateLimit(
+                bucket,
+                CODE_BUDGET,
+                CODE_BUDGET_MS,
+            );
             // Refused unchecked, so the slot goes back: the refusal says the phrase still works,
             // and on a token's last slot it would not if this one stayed taken.
-            if (!(await authRepository.consumeRateLimit(bucket, CODE_BUDGET, CODE_BUDGET_MS)))
-                throw refusals.limited();
-            charged = bucket;
+            if (!window) throw refusals.limited();
+            charged = { bucket, window };
         }
         const right = await rightAnswer(attempt, proof).catch((error: unknown) => {
             throw error instanceof KeyUnavailable ? unavailable(error) : error;
@@ -536,9 +540,11 @@ async function withAnswer<T>(
         if (error instanceof twoStepRepository.SpentNotCounted) answer = 'wrong';
         throw error;
     } finally {
-        const bucket = charged;
-        if (bucket && answer !== 'wrong')
-            await quietly('release', () => authRepository.releaseRateLimit(bucket));
+        const charge = charged;
+        if (charge && answer !== 'wrong')
+            await quietly('release', () =>
+                authRepository.releaseRateLimit(charge.bucket, charge.window),
+            );
         if (answer === 'unspent')
             await quietly('return', () => twoStepRepository.returnStepAnswer(attempt));
     }

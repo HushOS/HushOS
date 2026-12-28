@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { loadEdge, type Edge } from '@/test/auth-edge.server';
 
 /*
@@ -59,3 +59,26 @@ test('an owner who looks often is not warned about themselves, and guesses still
     for (let guess = 0; guess < 6; guess++) await prove(guessing, 'a guess');
     expect(await edge.notices('password-attempts')).toHaveLength(1);
 });
+
+test('a proof begun in the hour before takes no guess off this one’s count', async () => {
+    const MINUTE = 60_000;
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+    try {
+        const who = await edge.account();
+        const cookie = (await edge.signIn(who)).session!;
+        const guessing = (await edge.signIn(who)).session!;
+        await prove(cookie, 'a slip');
+        vi.setSystemTime(Date.now() + 58 * MINUTE);
+        const proof = await prove(cookie);
+        // The hour the slip began is over, and the guesses open another.
+        vi.setSystemTime(Date.now() + 3 * MINUTE);
+        for (let guess = 0; guess < 5; guess++) await prove(guessing, 'a guess');
+        expect((await edge.call('POST', '/recovery-key', proof, { cookie })).status).toBe(200);
+        await edge.quiet();
+        expect(edge.outbox.filter(({ kind }) => kind === 'password-attempts')).toEqual([]);
+        await prove(guessing, 'a sixth guess');
+        expect(await edge.notices('password-attempts')).toHaveLength(1);
+    } finally {
+        vi.useRealTimers();
+    }
+}, 60_000);

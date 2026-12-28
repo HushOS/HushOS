@@ -977,10 +977,10 @@ describe('waiting', () => {
 
     test('failures, changes and events of one account at the same moment all end, and events commit in order', async () => {
         const who = await stepped();
-        await failures(who.userId, 10);
-        const wrong = await Promise.all(
-            Array.from({ length: 6 }, () => proof(who, PHRASE, 'login')),
-        );
+        // Past the fifth already, and at changes: the sign-ins below that pass start over the
+        // account's count and not this device's, whichever comes first.
+        await db.update(accountDevices).set({ twoStepFailures: 10 });
+        const wrong = await Promise.all(Array.from({ length: 6 }, () => proof(who, PHRASE)));
         const codes = CODES.hashes
             .slice(0, 6)
             .map((codeHash): twoStep.StepSpend => ({ method: 'backup', codeHash }));
@@ -998,7 +998,7 @@ describe('waiting', () => {
         ]);
         const kinds = (await events()).map(({ kind }) => kind);
         expect(kinds.filter((kind) => kind === 'backup-code-used')).toHaveLength(6);
-        expect(kinds.filter((kind) => kind === 'step-failed')).toHaveLength(1);
+        expect(kinds.filter((kind) => kind === 'change-step-failed')).toHaveLength(1);
         expect(kinds.filter((kind) => kind === 'approval-request')).toHaveLength(6);
         // Each code's event counts what was left when it was used: nine, then eight, in that order.
         expect(

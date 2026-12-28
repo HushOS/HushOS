@@ -1597,6 +1597,69 @@ describe('an answer whose action the database refuses', () => {
     );
 });
 
+describe('a right answer whose action fails while others are checked', () => {
+    /*
+     * Answers `token` while `meanwhile` happens between the check and the action, which then
+     * fails. Hands back what `meanwhile` made, to be looked at out here: a check that threw in
+     * there would pass for the action's failure.
+     */
+    async function failing<T>(token: string, code: string, meanwhile: () => Promise<T>) {
+        const made: T[] = [];
+        const opened = vi
+            .spyOn(edge.twoStepRepository, 'openSteppedSession')
+            .mockImplementationOnce(async () => {
+                made.push(await meanwhile());
+                throw new Error('stopped');
+            });
+        try {
+            expect((await answer(token, { kind: 'totp', code })).status).toBe(503);
+        } finally {
+            opened.mockRestore();
+        }
+        expect(made).toHaveLength(1);
+        return made[0]!;
+    }
+    /* Sends `count` wrong codes, five to a token. */
+    async function wrongOnes({ who, secret }: Awaited<ReturnType<typeof stepped>>, count: number) {
+        const code = await wrongCode(secret);
+        const replies = [];
+        for (let sent = 0; sent < count;) {
+            const { token } = await toStep(who);
+            for (let slot = 0; slot < 5 && sent < count; slot++, sent++)
+                replies.push((await answer(token, { kind: 'totp', code })).status);
+        }
+        return replies;
+    }
+    const LIMITED = { status: 429, body: { code: 'step-limited' } };
+
+    test('nine wrong codes, and one refused beside it: its place in the budget is there again', async () => {
+        const account = await stepped();
+        expect(await wrongOnes(account, 9)).toEqual(Array(9).fill(401));
+        const [first, beside] = [await toStep(account.who), await toStep(account.who)];
+        const code = await appCode(account.secret);
+        const right = { kind: 'totp', code };
+        expect(await failing(first.token, code, () => answer(beside.token, right))).toMatchObject(
+            LIMITED,
+        );
+        expect((await answer(first.token, right)).status).toBe(200);
+    }, 90_000);
+
+    test('the budget’s fifteen minutes end while it runs: it takes nothing off the next ones', async () => {
+        const account = await stepped();
+        expect(await wrongOnes(account, 1)).toEqual([401]);
+        vi.setSystemTime(Date.now() + 14 * 60_000);
+        const { token } = await toStep(account.who);
+        const replies = await failing(token, await appCode(account.secret), () => {
+            vi.setSystemTime(Date.now() + 2 * 60_000);
+            return wrongOnes(account, 10);
+        });
+        expect(replies).toEqual(Array(10).fill(401));
+        const next = await toStep(account.who);
+        const code = await appCode(account.secret);
+        expect(await answer(next.token, { kind: 'totp', code })).toMatchObject(LIMITED);
+    }, 90_000);
+});
+
 describe('what the account hears and keeps of wrong answers', () => {
     test('a failed sign-in and a failed change are told apart: only the first can say nobody got in', async () => {
         const { who, cookie } = await stepped();

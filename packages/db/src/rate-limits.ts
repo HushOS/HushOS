@@ -95,10 +95,10 @@ export async function rateLimitEndsAt(bucket: Buffer) {
 /*
  * Takes one use back off a bucket, for a count of things that should have finished and
  * did (a password proof started, then completed). The row goes at zero. It is locked first:
- * two uses given back at the same moment are both taken off. With `window` (what
- * `reserveRateLimit` returned), only in that window: a later one counts other uses.
+ * two uses given back at the same moment are both taken off. Only in the `window` it was
+ * taken in (what `reserveRateLimit` returned): a later one counts other uses.
  */
-export async function releaseRateLimit(bucket: Buffer, window?: Date) {
+export async function releaseRateLimit(bucket: Buffer, window: Date) {
     const bucketRow = eq(authRateLimits.keyHash, keyedHash(bucket));
     await db.transaction(async (tx) => {
         const [row] = await tx
@@ -106,7 +106,7 @@ export async function releaseRateLimit(bucket: Buffer, window?: Date) {
             .from(authRateLimits)
             .where(bucketRow)
             .for('update');
-        if (!row || (window && row.expiresAt.getTime() !== window.getTime())) return;
+        if (row?.expiresAt.getTime() !== window.getTime()) return;
         if (row.count <= 1) await tx.delete(authRateLimits).where(bucketRow);
         else
             await tx
