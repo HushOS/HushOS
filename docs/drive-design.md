@@ -2134,7 +2134,12 @@ Because content is opaque, moving an object between classes changes nothing for 
 Database backups are already an operator duty; Drive adds the bucket.
 
 - Replication is the application's, driven by the database.
-- Bucket versioning at the store stays off everywhere.
+- Bucket versioning at the store stays off wherever it can be turned off. Backblaze B2 always keeps versions.
+    - A store that keeps them only hides what is deleted by name. So the worker lists the versions of the object's exact key and deletes each by its id, markers included, at the primary and at the replica. The outbox row is closed only then.
+    - R2 and Garage answer that they don't know the listing; there the object is deleted by name. When a store that lists no versions says that it put a marker over the object, the deletion counts as failed: the bytes are still there.
+    - A deletion that a store refuses (a missing right, Object Lock) stays open, comes after all the others in the next run, and is counted for the operator.
+    - What earlier versions of the worker only hid is found by the nightly sweep, which lists the markers under `ws/` and deletes what has been hidden for a week and no row names.
+    - Evidence copies are still deleted by name, as Object Lock is advised there and refuses anything else until it ends.
 
 The two are different things: file versions are rows in `file_versions`, and the store's versioning would only make deletes undoable, which the replica does instead.
 
@@ -2171,6 +2176,9 @@ The two are different things: file versions are rows in `file_versions`, and the
 - The replica copy is deleted 30 days after the primary.
     - That is the window for undoing a bad purge or a compromised token.
     - It is kept as a row rather than a lifecycle rule someone has to have configured.
+- No key that an object has is ever deleted, whatever an outbox row says. The deletion lists leave such rows out, and each key is looked up again right before the store is asked. Ids could be used twice before `insertObject`; the migration removed the rows this left.
+- Five failures in a row, each on another object, end a run of copies or deletions, so that the queue's own waiting applies. What failed goes to the end of the next run's list (`copy_failed_at`, `failed_at`).
+- A request that is given up, because the store took too long or the worker is told to stop, is cut off as well. A store that got it all the same may still put an upload together after the lock is free: the parts were checked before, so that can only be the right copy, and a deleted file's deletion covers it.
 - Without a configured replica the primary is deleted at once, and the worker has said so at start.
 - `drive.audit-objects` samples the primary nightly and the replica weekly, and re-enqueues the copy for any miss on the replica.
     - A lost primary copy is brought back in the same way as a copy is made, and goes on after a restart too. When its file is deleted meanwhile, it is deleted again.

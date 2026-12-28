@@ -42,16 +42,19 @@ export function makeBucket() {
     const accessKeyId = setting('STORAGE_ACCESS_KEY_ID') || 'hushos-drive';
     garage('create', bucket);
     garage('allow', '--read', '--write', '--owner', bucket, '--key', accessKeyId);
-    const store = createObjectStore({
-        endpoint,
+    const config = {
         region: setting('STORAGE_REGION') || 'us-east-1',
         bucket,
         accessKeyId,
         secretAccessKey: setting('STORAGE_SECRET_ACCESS_KEY') ?? '',
         forcePathStyle: true,
-    });
+    };
+    const store = createObjectStore({ ...config, endpoint });
     return {
         store,
+        endpoint,
+        /* The same bucket through another address, such as a proxy of the test's. */
+        through: (address: string) => createObjectStore({ ...config, endpoint: address }),
         /* Garage refuses to delete a bucket that holds objects or unfinished uploads. */
         async remove() {
             garage('cleanup-incomplete-uploads', '--older-than', '0s', bucket);

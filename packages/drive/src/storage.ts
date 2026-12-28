@@ -7,6 +7,7 @@ import {
     GetObjectCommand,
     HeadObjectCommand,
     ListMultipartUploadsCommand,
+    ListObjectVersionsCommand,
     ListObjectsV2Command,
     ListPartsCommand,
     NoSuchUpload,
@@ -59,6 +60,17 @@ export function objectKey(workspaceId: string, objectId: string) {
     return `ws/${workspaceId}/${objectId}`;
 }
 
+/*
+ * The object's bytes are still at the store, though it was told to delete them. Whoever asked must not
+ * write down that they are gone. It names the store's answer, and what an operator can do about it.
+ */
+export class NotDeleted extends Error {
+    override name = 'NotDeleted';
+}
+const LISTS_NO_VERSIONS =
+    'The store only hid the object, and does not let these credentials list its versions, so its bytes are still there. They need the right to: listFiles on Backblaze, s3:ListBucketVersions on AWS.';
+const said = (error: S3ServiceException) => `${error.name}, ${error.$metadata.httpStatusCode}`;
+
 export function createObjectStore(config: StoreConfig) {
     const clientFor = (endpoint: string) =>
         new S3Client({
@@ -80,9 +92,11 @@ export function createObjectStore(config: StoreConfig) {
     const signer = config.internalEndpoint ? clientFor(config.endpoint) : client;
     const Bucket = config.bucket;
 
-    async function head(key: string) {
+    async function head(key: string, abortSignal?: AbortSignal) {
         try {
-            const result = await client.send(new HeadObjectCommand({ Bucket, Key: key }));
+            const result = await client.send(new HeadObjectCommand({ Bucket, Key: key }), {
+                abortSignal,
+            });
             return { size: result.ContentLength ?? 0, etag: result.ETag };
         } catch (error) {
             if (error instanceof NotFound || statusOf(error) === 404) return null;
@@ -90,13 +104,75 @@ export function createObjectStore(config: StoreConfig) {
         }
     }
 
+    // R2 and Garage answer 501 (not implemented): they keep no versions, and aren't asked again.
+    let listsVersions = true;
+    // Seen to hide what it is told to delete, by a store that lists no versions.
+    let hides = false;
+
+    /* A page of the versions of what is under `prefix`, markers included, or null where they can't be listed. */
+    async function versions(prefix: string, after?: string, abortSignal?: AbortSignal) {
+        if (!listsVersions) return null;
+        try {
+            const page = await client.send(
+                new ListObjectVersionsCommand({
+                    Bucket,
+                    Prefix: prefix,
+                    KeyMarker: after,
+                    MaxKeys: 1000,
+                }),
+                { abortSignal },
+            );
+            const entries = (marker: boolean, list: typeof page.DeleteMarkers) =>
+                (list ?? []).flatMap(({ Key, VersionId, IsLatest, LastModified }) =>
+                    Key && VersionId
+                        ? [
+                              {
+                                  key: Key,
+                                  id: VersionId,
+                                  marker,
+                                  latest: IsLatest === true,
+                                  modifiedAt: LastModified ?? null,
+                              },
+                          ]
+                        : [],
+                );
+            return {
+                entries: [...entries(false, page.Versions), ...entries(true, page.DeleteMarkers)],
+                next: page.IsTruncated ? page.NextKeyMarker : undefined,
+            };
+        } catch (error) {
+            const status = statusOf(error);
+            if (status === 501) listsVersions = false;
+            // Not known here, or not allowed. Anything else is a fault, and thrown.
+            if (status === 501 || status === 400 || status === 403 || status === 405) return null;
+            throw error;
+        }
+    }
+
+    /*
+     * Deletes by name alone, for a store whose versions can't be listed. One that keeps them says so in
+     * its answer: it put a marker over the object. That is remembered, or every try would add another.
+     */
+    async function deleteByName(key: string, abortSignal?: AbortSignal) {
+        if (!hides) {
+            const { DeleteMarker } = await client.send(
+                new DeleteObjectCommand({ Bucket, Key: key }),
+                { abortSignal },
+            );
+            if (!DeleteMarker) return;
+            hides = true;
+        }
+        throw new NotDeleted(LISTS_NO_VERSIONS);
+    }
+
     return {
         bucket: Bucket,
         client,
 
-        async createMultipart(key: string) {
+        async createMultipart(key: string, abortSignal?: AbortSignal) {
             const result = await client.send(
                 new CreateMultipartUploadCommand({ Bucket, Key: key }),
+                { abortSignal },
             );
             if (!result.UploadId) throw new Error('The store returned no upload id.');
             return result.UploadId;
@@ -123,7 +199,7 @@ export function createObjectStore(config: StoreConfig) {
             );
         },
 
-        async listParts(key: string, uploadId: string) {
+        async listParts(key: string, uploadId: string, abortSignal?: AbortSignal) {
             const parts: { partNumber: number; etag: string; size: number }[] = [];
             let marker: string | undefined;
             try {
@@ -136,6 +212,7 @@ export function createObjectStore(config: StoreConfig) {
                             PartNumberMarker: marker,
                             MaxParts: 1000,
                         }),
+                        { abortSignal },
                     );
                     for (const part of page.Parts ?? [])
                         if (part.PartNumber && part.ETag)
@@ -183,10 +260,11 @@ export function createObjectStore(config: StoreConfig) {
             return head(key);
         },
 
-        async abortMultipart(key: string, uploadId: string) {
+        async abortMultipart(key: string, uploadId: string, abortSignal?: AbortSignal) {
             try {
                 await client.send(
                     new AbortMultipartUploadCommand({ Bucket, Key: key, UploadId: uploadId }),
+                    { abortSignal },
                 );
             } catch (error) {
                 if (!(error instanceof NoSuchUpload)) throw error;
@@ -197,7 +275,11 @@ export function createObjectStore(config: StoreConfig) {
          * One page of the uploads begun under `prefix` and neither completed nor aborted, after
          * `marker`, with when each began.
          */
-        async listUploads(prefix: string, marker?: { key?: string; uploadId?: string }) {
+        async listUploads(
+            prefix: string,
+            marker?: { key?: string; uploadId?: string },
+            abortSignal?: AbortSignal,
+        ) {
             const page = await client.send(
                 new ListMultipartUploadsCommand({
                     Bucket,
@@ -206,6 +288,7 @@ export function createObjectStore(config: StoreConfig) {
                     UploadIdMarker: marker?.uploadId,
                     MaxUploads: 1000,
                 }),
+                { abortSignal },
             );
             return {
                 uploads: (page.Uploads ?? []).flatMap(({ Key, UploadId, Initiated }) =>
@@ -228,8 +311,71 @@ export function createObjectStore(config: StoreConfig) {
             });
         },
 
-        async delete(key: string) {
+        /*
+         * Deletes the object for good. A store that keeps versions (Backblaze always, AWS where it is
+         * turned on) only hides what is deleted by name, so every version and marker of this very key
+         * is deleted by its id. Deleting what isn't there does nothing. NotDeleted when bytes stay.
+         */
+        async delete(key: string, abortSignal?: AbortSignal) {
+            for (let look = 0; look < 10; look++) {
+                const page = await versions(key, undefined, abortSignal);
+                if (!page) return deleteByName(key, abortSignal);
+                const kept = page.entries.filter((entry) => entry.key === key);
+                if (!kept.length) {
+                    // A store may not know the question and answer it all the same.
+                    const there = await head(key, abortSignal).catch((error: unknown) => {
+                        if (statusOf(error) === 403) return null;
+                        throw error;
+                    });
+                    return there || hides ? deleteByName(key, abortSignal) : undefined;
+                }
+                for (const { id } of kept) {
+                    // All there is in a bucket that keeps no versions: deleting it by name takes no
+                    // further right. If that left a marker, the next look finds it.
+                    const only = kept.length === 1 && id === 'null' && look === 0;
+                    try {
+                        await client.send(
+                            new DeleteObjectCommand({
+                                Bucket,
+                                Key: key,
+                                VersionId: only ? undefined : id,
+                            }),
+                            { abortSignal },
+                        );
+                    } catch (error) {
+                        if (!(error instanceof S3ServiceException)) throw error;
+                        if (![400, 401, 403, 409].includes(statusOf(error) ?? 0)) throw error;
+                        throw new NotDeleted(
+                            `The store refused to delete the object for good (${said(error)}). Its credentials need the right to (deleteFiles on Backblaze, s3:DeleteObjectVersion on AWS), and Object Lock must not hold it.`,
+                            { cause: error },
+                        );
+                    }
+                }
+            }
+            throw new NotDeleted('The store still lists the object after it was deleted.');
+        },
+
+        /*
+         * Deletes by name, and leaves a store that keeps versions what it makes of that. Only for the
+         * evidence store, where Object Lock is advised and refuses more than that until it ends.
+         */
+        async deleteLatest(key: string) {
             await client.send(new DeleteObjectCommand({ Bucket, Key: key }));
+        },
+
+        /*
+         * A page of the keys under `prefix` after `after` that were deleted by name in a store that
+         * keeps versions, so that their bytes are still there, and since when. Null where versions
+         * can't be listed.
+         */
+        async listHidden(prefix: string, after: string | null) {
+            const page = await versions(prefix, after ?? undefined);
+            return (
+                page && {
+                    hidden: page.entries.filter((entry) => entry.marker && entry.latest),
+                    next: page.next,
+                }
+            );
         },
 
         /*

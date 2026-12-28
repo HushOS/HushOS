@@ -234,6 +234,8 @@ export const driveObjects = pgTable(
         // Set before the first byte goes to the replica and never cleared: a copy may be there, whatever
         // became of the worker that made it.
         copyBegun: boolean('copy_begun').notNull().default(false),
+        // When the last try at the copy failed: those that never did go first. Null once there is one.
+        copyFailedAt: timestamp('copy_failed_at', { withTimezone: true }),
         lastReadAt: timestamp('last_read_at', { withTimezone: true }),
         // When the audit last confirmed the object at the store; least recent goes first.
         auditedAt: timestamp('audited_at', { withTimezone: true }),
@@ -632,6 +634,9 @@ export const driveObjectDeletions = pgTable(
         primaryDeletedAt: timestamp('primary_deleted_at', { withTimezone: true }),
         deleteReplicaAfter: timestamp('delete_replica_after', { withTimezone: true }),
         doneAt: timestamp('done_at', { withTimezone: true }),
+        // When a store last refused the deletion, or the copy it waits for: those that never failed go
+        // first. Null again once a step went through.
+        failedAt: timestamp('failed_at', { withTimezone: true }),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     },
     (table) => [
@@ -640,10 +645,10 @@ export const driveObjectDeletions = pgTable(
             .where(sql`done_at is null`),
         // What each step of the outbox can do now, past any number of rows that wait.
         index('drive_object_deletions_primary_idx')
-            .on(table.createdAt)
+            .on(table.failedAt.asc().nullsFirst(), table.createdAt)
             .where(sql`done_at is null and primary_deleted_at is null`),
         index('drive_object_deletions_replica_idx')
-            .on(table.deleteReplicaAfter)
+            .on(table.failedAt.asc().nullsFirst(), table.deleteReplicaAfter)
             .where(sql`done_at is null and primary_deleted_at is not null`),
         // Empty but after a version that closed them, or a replica that was away (reopenDeletions).
         index('drive_object_deletions_unasked_idx')

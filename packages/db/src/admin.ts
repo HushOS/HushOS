@@ -56,7 +56,13 @@ export async function getOverview() {
         })
         .from(driveObjects);
     const [outbox] = await db
-        .select({ pending: count() })
+        .select({
+            pending: count(),
+            // Of those: the ones whose last try failed, as a store refused it or was away.
+            failed: sql<number>`count(*) filter (where ${driveObjectDeletions.failedAt} is not null)`.mapWith(
+                Number,
+            ),
+        })
         .from(driveObjectDeletions)
         // Not those that only wait out the replica's undo window; once it is over they count again.
         .where(
@@ -103,7 +109,7 @@ export async function getOverview() {
             bytes: objects?.bytes ?? '0',
             lastAuditedAt: objects?.lastAuditedAt ?? null,
         },
-        outbox: { pending: outbox?.pending ?? 0 },
+        outbox: { pending: outbox?.pending ?? 0, failed: outbox?.failed ?? 0 },
         reports: { open: reports?.open ?? 0, held: reports?.held ?? 0 },
         missing,
     };

@@ -5839,6 +5839,25 @@ const primaryStillThere = and(
     isNull(driveObjectDeletions.primaryDeletedAt),
 );
 
+/* Those a store refused last time come after all the others, however many they are. */
+const failedLast = (failedAt: AnyPgColumn) => sql`${failedAt} asc nulls first`;
+
+/*
+ * No object there is has the row's key. An id is used once (object-ids.ts), but wasn't always, and
+ * what a row left from then would delete are the bytes of a file.
+ */
+const keyOfNoObject = sql`not exists (
+    select 1 from ${driveObjects} where ${driveObjects.objectKey} = ${driveObjectDeletions.objectKey})`;
+
+/* Asked again right before a store is told to delete, as a page of rows takes a while. */
+export async function isKeyOfAnObject(objectKey: string) {
+    const rows = await db
+        .select({ id: driveObjects.id })
+        .from(driveObjects)
+        .where(eq(driveObjects.objectKey, objectKey));
+    return rows.length > 0;
+}
+
 /*
  * Outbox rows whose primary copy can go now, oldest first. With a replica those that wait for their
  * copy are left out, however many they are: they would fill the page and hold up all the others.
@@ -5853,9 +5872,10 @@ export async function listPendingObjectDeletions(limit = 200, replica = false) {
                 replica ? sql`not ${waitsForCopy}` : undefined,
                 // An open or held report names the object: it stays until the report lets go.
                 heldObjectCondition(driveObjectDeletions.objectId),
+                keyOfNoObject,
             ),
         )
-        .orderBy(asc(driveObjectDeletions.createdAt))
+        .orderBy(failedLast(driveObjectDeletions.failedAt), asc(driveObjectDeletions.createdAt))
         .limit(limit);
 }
 
@@ -5884,6 +5904,7 @@ export async function reopenDeletions(undoDays: number, limit = 1000) {
             select object_id from drive_object_deletions
             where done_at is not null and delete_replica_after is null
               and (replicated or copy_begun is distinct from false)
+              and ${keyOfNoObject}
             limit ${limit}
             for update skip locked)
         returning object_id
@@ -5907,6 +5928,7 @@ export async function markPrimaryDeleted(objectId: string, undoUntil: Date | nul
         .update(driveObjectDeletions)
         .set({
             primaryDeletedAt: now,
+            failedAt: null,
             deleteReplicaAfter:
                 undoUntil && sql`case when ${copied} then ${undoUntil}::timestamptz end`,
             doneAt: undoUntil
@@ -5926,9 +5948,13 @@ export async function listReplicaDeletionsDue(limit = 200) {
                 isNull(driveObjectDeletions.doneAt),
                 sql`${driveObjectDeletions.primaryDeletedAt} is not null`,
                 sql`${driveObjectDeletions.deleteReplicaAfter} <= now()`,
+                keyOfNoObject,
             ),
         )
-        .orderBy(asc(driveObjectDeletions.deleteReplicaAfter))
+        .orderBy(
+            failedLast(driveObjectDeletions.failedAt),
+            asc(driveObjectDeletions.deleteReplicaAfter),
+        )
         .limit(limit);
 }
 
@@ -5936,6 +5962,14 @@ export async function markObjectDeletionDone(objectId: string) {
     await db
         .update(driveObjectDeletions)
         .set({ doneAt: new Date() })
+        .where(eq(driveObjectDeletions.objectId, objectId));
+}
+
+/* A store refused to delete the object, or didn't answer. The row stays open. */
+export async function noteDeletionFailed(objectId: string) {
+    await db
+        .update(driveObjectDeletions)
+        .set({ failedAt: sql`now()` })
         .where(eq(driveObjectDeletions.objectId, objectId));
 }
 
@@ -5948,7 +5982,8 @@ const liveCopyOwed = and(eq(driveObjects.status, 'ready'), isNull(driveObjects.r
 const retiredCopyOwed = and(primaryStillThere, waitsForCopy);
 
 /*
- * The oldest of them, without those in `except`. `sizes` keeps to objects over a size, or up to one.
+ * The oldest of them, those that failed before after all the others, and without those in `except`.
+ * `sizes` keeps to objects over a size, or up to one.
  * An outbox row from before it said the size (null) is in both, until `noteDeletionSize`.
  */
 export async function listUnreplicatedObjects(
@@ -5968,16 +6003,20 @@ export async function listUnreplicatedObjects(
             objectId: driveObjects.id,
             objectKey: driveObjects.objectKey,
             size: driveObjects.ciphertextSize,
+            failedAt: driveObjects.copyFailedAt,
+            createdAt: driveObjects.createdAt,
         })
         .from(driveObjects)
         .where(and(liveCopyOwed, fits(driveObjects.ciphertextSize), wanted(driveObjects.id)))
-        .orderBy(asc(driveObjects.createdAt))
+        .orderBy(failedLast(driveObjects.copyFailedAt), asc(driveObjects.createdAt))
         .limit(limit);
     const retired = await db
         .select({
             objectId: driveObjectDeletions.objectId,
             objectKey: driveObjectDeletions.objectKey,
             size: driveObjectDeletions.ciphertextSize,
+            failedAt: driveObjectDeletions.failedAt,
+            createdAt: driveObjectDeletions.createdAt,
         })
         .from(driveObjectDeletions)
         .where(
@@ -5991,9 +6030,23 @@ export async function listUnreplicatedObjects(
                 wanted(driveObjectDeletions.objectId),
             ),
         )
-        .orderBy(asc(driveObjectDeletions.createdAt))
-        .limit(Math.max(0, limit - live.length));
-    return [...live, ...retired];
+        .orderBy(failedLast(driveObjectDeletions.failedAt), asc(driveObjectDeletions.createdAt))
+        .limit(limit);
+    const at = (time: Date | null) => time?.getTime() ?? 0;
+    return [...live, ...retired]
+        .sort((a, b) => at(a.failedAt) - at(b.failedAt) || at(a.createdAt) - at(b.createdAt))
+        .slice(0, limit)
+        .map(({ objectId, objectKey, size }) => ({ objectId, objectKey, size }));
+}
+
+/* A copy failed: the next run comes to this object after those that never did. */
+export async function noteCopyFailed(objectId: string) {
+    const live = await db
+        .update(driveObjects)
+        .set({ copyFailedAt: sql`now()` })
+        .where(eq(driveObjects.id, objectId))
+        .returning({ id: driveObjects.id });
+    if (!live.length) await noteDeletionFailed(objectId);
 }
 
 /* The size of an object whose outbox row doesn't say it, as the store gave it. */
@@ -6090,12 +6143,12 @@ export async function markObjectReplicated(row: { objectId: string; objectKey: s
     return db.transaction(async (tx) => {
         const live = await tx
             .update(driveObjects)
-            .set({ replicatedAt: now })
+            .set({ replicatedAt: now, copyFailedAt: null })
             .where(eq(driveObjects.id, objectId))
             .returning({ id: driveObjects.id });
         const retired = await tx
             .update(driveObjectDeletions)
-            .set({ replicated: true })
+            .set({ replicated: true, failedAt: null })
             .where(
                 and(
                     eq(driveObjectDeletions.objectId, objectId),

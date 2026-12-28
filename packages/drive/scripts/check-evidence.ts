@@ -56,7 +56,7 @@ await step('presign and fetch', async () => {
     return `${response.status}, ranges ${response.headers.get('accept-ranges') ?? 'unknown'}`;
 });
 await step('delete', async () => {
-    await store.delete(key);
+    await store.deleteLatest(key);
     if (await store.head(key)) throw new Error('still present after delete (object lock?)');
 });
 console.log(failed ? '\nSome steps failed.' : '\nThe evidence store works with these credentials.');

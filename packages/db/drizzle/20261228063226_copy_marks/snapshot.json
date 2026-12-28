@@ -27,11 +27,31 @@
         },
         {
             "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_object_deletions", "failed_at"],
+            "writes": [
+                "s|col|public.drive_object_deletions.failed_at",
+                "n|col|public.drive_object_deletions.failed_at",
+                "e|col|public.drive_object_deletions.failed_at"
+            ],
+            "reads": ["n|tbl|public.drive_object_deletions", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
             "statementTarget": ["column", "public", "drive_objects", "copy_begun"],
             "writes": [
                 "s|col|public.drive_objects.copy_begun",
                 "n|col|public.drive_objects.copy_begun",
                 "e|col|public.drive_objects.copy_begun"
+            ],
+            "reads": ["n|tbl|public.drive_objects", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_objects", "copy_failed_at"],
+            "writes": [
+                "s|col|public.drive_objects.copy_failed_at",
+                "n|col|public.drive_objects.copy_failed_at",
+                "e|col|public.drive_objects.copy_failed_at"
             ],
             "reads": ["n|tbl|public.drive_objects", "n|sch|public"]
         },
@@ -52,6 +72,7 @@
             "reads": [
                 "n|tbl|public.drive_object_deletions",
                 "n|sch|public",
+                "n|col|public.drive_object_deletions.failed_at",
                 "n|col|public.drive_object_deletions.created_at"
             ]
         },
@@ -72,6 +93,7 @@
             "reads": [
                 "n|tbl|public.drive_object_deletions",
                 "n|sch|public",
+                "n|col|public.drive_object_deletions.failed_at",
                 "n|col|public.drive_object_deletions.delete_replica_after"
             ]
         },
@@ -133,6 +155,22 @@
             "op": "create",
             "row": {
                 "schema": "public",
+                "table": "drive_object_deletions",
+                "name": "failed_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
                 "table": "drive_objects",
                 "name": "copy_begun",
                 "type": "boolean",
@@ -149,10 +187,33 @@
             "op": "create",
             "row": {
                 "schema": "public",
+                "table": "drive_objects",
+                "name": "copy_failed_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
                 "table": "drive_object_deletions",
                 "name": "drive_object_deletions_primary_idx",
                 "nameExplicit": true,
                 "columns": [
+                    {
+                        "value": "failed_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": true,
+                        "opclass": null
+                    },
                     {
                         "value": "created_at",
                         "isExpression": false,
@@ -176,6 +237,13 @@
                 "name": "drive_object_deletions_replica_idx",
                 "nameExplicit": true,
                 "columns": [
+                    {
+                        "value": "failed_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": true,
+                        "opclass": null
+                    },
                     {
                         "value": "delete_replica_after",
                         "isExpression": false,

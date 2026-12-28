@@ -4,20 +4,34 @@ import {
     CreateMultipartUploadCommand,
     GetObjectCommand,
     HeadObjectCommand,
+    PutObjectCommand,
     ListMultipartUploadsCommand,
     ListPartsCommand,
     S3ServiceException,
     UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createServer, request as ask, type IncomingMessage } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { driveRepository } from '@hushos/db';
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import { getOverview } from '../../db/src/admin';
 import { db } from '../../db/src/client';
 import { closeDatabase, resetDatabase } from '../../db/test/helpers';
 import { file, member, root, type Account } from '../test/fixtures';
 import { makeBucket } from '../test/garage';
+import { versionedStore } from '../test/versioned-store';
 import { PART_SIZE, nameOfParts, planParts, within } from './copy-object';
-import { auditObjects, deleteObjects, replicateObjects, sweepCopies, sweepOrphans } from './jobs';
+import {
+    GIVE_UP_AFTER,
+    auditObjects,
+    deleteObjects,
+    replicateObjects,
+    sweepCopies,
+    sweepHidden,
+    sweepOrphans,
+} from './jobs';
 import type { ObjectStore } from './storage';
 
 /*
@@ -531,6 +545,69 @@ describe('a store that no longer answers', () => {
         });
         expect(await copy('large')).toMatchObject({ copied: 1 });
     });
+
+    /*
+     * Between the worker and the replica, so that a request can be held there as a store that went
+     * away holds it, and be seen to end.
+     */
+    async function holding(held: (request: IncomingMessage, query: URLSearchParams) => boolean) {
+        const { hostname, port } = new URL(replica.endpoint);
+        let open = 0;
+        let seen = 0;
+        const proxy = createServer((from, to) => {
+            if (held(from, new URL(from.url!, 'http://store').searchParams)) {
+                open++;
+                seen++;
+                from.resume();
+                to.on('close', () => open--);
+                return;
+            }
+            const { method, url: path, headers } = from;
+            const on = ask({ hostname, port, method, path, headers }, (answered) => {
+                to.writeHead(answered.statusCode!, answered.headers);
+                answered.pipe(to);
+            });
+            on.on('error', () => to.destroy());
+            from.pipe(on);
+        });
+        await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+        const store = replica.through(`http://127.0.0.1:${(proxy.address() as AddressInfo).port}`);
+        return {
+            store,
+            seen: () => seen,
+            open: () => open,
+            close() {
+                store.client.destroy();
+                proxy.closeAllConnections();
+                return new Promise((resolve) => proxy.close(resolve));
+            },
+        };
+    }
+
+    test.each([
+        ['HEAD', ({ method }: IncomingMessage) => method === 'HEAD'],
+        ['listing uploads', ({ method }, query) => method === 'GET' && query.has('uploads')],
+        ['listing parts', ({ method }, query) => method === 'GET' && query.has('uploadId')],
+        ['beginning an upload', ({ method }, query) => method === 'POST' && query.has('uploads')],
+        ['putting it together', ({ method }, query) => method === 'POST' && query.has('uploadId')],
+    ] as [string, Parameters<typeof holding>[0]][])(
+        'is not still being asked when the lock is free again: %s',
+        async (what, held) => {
+            const object = await stored(4);
+            if (what === 'listing parts') await replica.store.createMultipart(object.key);
+            const to = await holding(held);
+            try {
+                const run = await copy('large', { to: to.store, answerWithinMs: 1500 });
+                expect(run).toMatchObject({ copied: 0, failed: 1 });
+                expect(to.seen()).toBeGreaterThan(0);
+                await expect.poll(to.open, { timeout: 5000 }).toBe(0);
+            } finally {
+                await to.close();
+            }
+            expect(await copy('large')).toMatchObject({ copied: 1 });
+            await expectWhole(object);
+        },
+    );
 });
 
 describe('a copy that is there', () => {
@@ -859,6 +936,282 @@ describe('nothing of a deleted file stays', () => {
         expect(await deleteObjects(both())).toMatchObject({ replicas: 2, reopened: 0 });
         for (const object of [closed, written]) await expectNoCopy(object);
     });
+});
+
+/*
+ * An object's id is used once, but could be used again before, and today's rows say nothing of it: the
+ * id's first object deleted, and its row done, with another object under the same key.
+ */
+describe('a file whose id was used before', () => {
+    const DONE = `insert into drive_object_deletions
+        (object_id, workspace_id, object_key, published, replicated, primary_deleted_at, done_at, created_at)
+        values ($1, $2, $3, true, $4, now() - interval '40 days', now() - interval '40 days', now() - interval '41 days')`;
+
+    test.each([
+        ['done', async () => {}],
+        [
+            'due at the primary',
+            () =>
+                rows('update drive_object_deletions set done_at = null, primary_deleted_at = null'),
+        ],
+        [
+            'due at the replica',
+            () =>
+                rows(
+                    'update drive_object_deletions set done_at = null, delete_replica_after = now()',
+                ),
+        ],
+    ])('keeps both copies, with a row that is %s', async (_, left) => {
+        const object = await stored(1);
+        await copy('small');
+        // Known to be at the replica, or not known: both are what a version of today leaves.
+        for (const known of [true, false]) {
+            await rows('delete from drive_object_deletions');
+            await rows(DONE, object.objectId, owner.workspaceId, object.key, known);
+            await left();
+            // Not on a list to begin with, and not opened again.
+            expect(await driveRepository.listPendingObjectDeletions(10, true)).toEqual([]);
+            expect(await driveRepository.listReplicaDeletionsDue(10)).toEqual([]);
+            expect(await driveRepository.reopenDeletions(30)).toBe(0);
+            for (let run = 0; run < 2; run++)
+                expect(await deleteObjects(both())).toMatchObject({ primaries: 0, replicas: 0 });
+            await deleteObjects({ ...both(), replica: null });
+        }
+        expect((await bytesAt(primary.store, object.key)).equals(object.bytes)).toBe(true);
+        await expectWhole(object);
+    });
+
+    test('keeps them also when it came after the page of rows was read', async () => {
+        const [first, second] = [await stored(1), await stored(1)];
+        await copy('small');
+        await purge(first);
+        await purge(second);
+        const file = await stored(1);
+        /* The other row's key is the file's by the time the store is asked for the first. */
+        const meanwhile = (real: ObjectStore): ObjectStore => ({
+            ...real,
+            async delete(key: string) {
+                await rows(
+                    'update drive_objects set object_key = $1 where id = $2',
+                    key === first.key ? second.key : first.key,
+                    file.objectId,
+                );
+                await real.delete(key);
+            },
+        });
+        const run = { primary: meanwhile(primary.store), replica: replica.store };
+        expect(await deleteObjects(run)).toMatchObject({ primaries: 1, failed: 0 });
+        await rows(
+            'update drive_objects set object_key = $1 where id = $2',
+            file.key,
+            file.objectId,
+        );
+        const left = [first, second].map(async ({ key }) => await primary.store.head(key));
+        expect((await Promise.all(left)).filter(Boolean)).toHaveLength(1);
+        await deleteObjects(both());
+        await later();
+        const last = { primary: primary.store, replica: meanwhile(replica.store) };
+        expect(await deleteObjects(last)).toMatchObject({ replicas: 1, failed: 0 });
+    });
+});
+
+/* The replica of hushos.com is one: what is deleted by name there is only hidden. */
+describe('a replica that keeps versions', () => {
+    let kept: Awaited<ReturnType<typeof versionedStore>>;
+    beforeEach(async () => {
+        kept = await versionedStore();
+    });
+    afterEach(() => kept.close());
+    const stores = () => ({ primary: primary.store, replica: kept.store });
+    async function overThere(...objects: Stored[]) {
+        await copy('small', { to: kept.store });
+        for (const object of objects) await purge(object);
+        await deleteObjects(stores());
+        await later();
+    }
+
+    test('holds nothing of a file once its deletion is over', async () => {
+        const object = await stored(1);
+        // A copy that was not written down is made again, over the first.
+        await copy('small', { to: kept.store });
+        await rows('update drive_objects set replicated_at = null');
+        await overThere(object);
+        expect(kept.kept.get(object.key)).toHaveLength(2);
+        expect(await deleteObjects(stores())).toMatchObject({ replicas: 1, failed: 0 });
+        expect(kept.kept.size).toBe(0);
+    });
+
+    test('that refuses keeps the deletion open, says so, and holds up no other', async () => {
+        const locked: Stored[] = [];
+        for (let count = 0; count <= GIVE_UP_AFTER; count++) locked.push(await stored(1));
+        const other = await stored(1);
+        await overThere(...locked, other);
+        // Behind all of them.
+        await rows(
+            'update drive_object_deletions set delete_replica_after = now() where object_id = $1',
+            other.objectId,
+        );
+        kept.rules.locked = (key) => key !== other.key;
+        const first = await deleteObjects(stores());
+        expect(first).toMatchObject({ replicas: 0, failed: GIVE_UP_AFTER, gaveUp: true });
+        expect(first.failures[0]!.error).toContain('AccessDenied, 403');
+        // Those it refused come last now.
+        expect(await deleteObjects(stores())).toMatchObject({ replicas: 1 });
+        expect([...kept.kept.keys()].sort()).toEqual(locked.map(({ key }) => key).sort());
+        expect((await getOverview()).outbox).toEqual({
+            pending: locked.length,
+            failed: locked.length,
+        });
+        kept.rules.locked = () => false;
+        expect(await deleteObjects(stores())).toMatchObject({ replicas: locked.length, failed: 0 });
+        expect(kept.kept.size).toBe(0);
+        expect((await getOverview()).outbox).toEqual({ pending: 0, failed: 0 });
+    });
+
+    test('loses what was only hidden there before, a week on, but nothing a file has', async () => {
+        const three = [await stored(1), await stored(1), await stored(1)];
+        // The one that goes is on the last page.
+        const [live, recent, gone] = three.sort((a, b) => (a.key < b.key ? -1 : 1)) as [
+            Stored,
+            Stored,
+            Stored,
+        ];
+        await copy('small', { to: kept.store });
+        for (const object of [gone, recent]) {
+            await purge(object);
+            await rows(CLOSE, object.objectId);
+        }
+        for (const { key } of [gone, live, recent]) await kept.store.deleteLatest(key);
+        for (const { key } of [gone, live])
+            for (const entry of kept.kept.get(key)!)
+                entry.at = new Date(Date.now() - 8 * 24 * 3600 * 1000);
+        const pausedUntil = new Date(Date.now() + 1000);
+        expect(await sweepHidden(stores(), { pausedUntil })).toEqual({ skipped: 'paused' });
+        // From page to page, and on from where the last run stopped.
+        let deleted = 0;
+        for (let run = 0; run < 3; run++) {
+            const swept = await sweepHidden(stores(), { pages: 1 });
+            deleted += 'deleted' in swept ? swept.deleted : 0;
+        }
+        expect(deleted).toBe(1);
+        expect([...kept.kept.keys()].sort()).toEqual([live.key, recent.key].sort());
+    });
+});
+
+describe('a store that refuses everything', () => {
+    const denying = (keys?: string[]) => {
+        let asked = 0;
+        const to = watched(replica.store, {
+            before(command) {
+                if (!(command instanceof PutObjectCommand)) return;
+                if (keys && !keys.includes(command.input.Key!)) return;
+                asked++;
+                throw answer(403, 'AccessDenied');
+            },
+        });
+        return { to, asked: () => asked };
+    };
+
+    test('is not asked for every object there is, and the next run comes to the others first', async () => {
+        const bad: Stored[] = [];
+        for (let count = 0; count < GIVE_UP_AFTER; count++) bad.push(await stored(1));
+        const [good, deleted] = [await stored(1), await stored(1)];
+        await purge(deleted);
+        const all = denying();
+        expect(await copy('small', { to: all.to })).toMatchObject({
+            copied: 0,
+            failed: GIVE_UP_AFTER,
+            gaveUp: true,
+        });
+        expect(all.asked()).toBe(GIVE_UP_AFTER);
+        // Some it goes on refusing, whatever becomes of the rest.
+        const { to } = denying(bad.map(({ key }) => key));
+        expect(await copy('small', { to, limit: 1 })).toMatchObject({ copied: 2 });
+        await expectWhole(good);
+        expect(await replica.store.head(deleted.key)).not.toBeNull();
+        expect(await copy('small')).toMatchObject({ copied: GIVE_UP_AFTER, failed: 0 });
+    });
+
+    test('counts a deletion as failing only until its next step went through', async () => {
+        const [live, deleted] = [await stored(1), await stored(1)];
+        await purge(deleted);
+        const { to } = denying();
+        expect(await copy('small', { to })).toMatchObject({ failed: 2 });
+        const failing = async () => (await getOverview()).outbox.failed;
+        const marked = async () =>
+            await rows('select 1 from drive_objects where copy_failed_at is not null');
+        expect([await failing(), await marked()]).toEqual([1, [{ '?column?': 1 }]]);
+        expect(await copy('small')).toMatchObject({ copied: 2 });
+        expect([await failing(), await marked()]).toEqual([0, []]);
+        await expectWhole(live);
+
+        const away = {
+            ...primary.store,
+            delete: () => Promise.reject(new Error('The connection was cut.')),
+        };
+        const stores = { primary: away, replica: replica.store };
+        expect(await deleteObjects(stores)).toMatchObject({ primaries: 0, failed: 1 });
+        expect(await failing()).toBe(1);
+        expect(await deleteObjects(both())).toMatchObject({ primaries: 1, failed: 0 });
+        await later();
+        expect((await getOverview()).outbox).toEqual({ pending: 1, failed: 0 });
+    });
+
+    test('one that fails now and then ends no run', async () => {
+        const bad: Stored[] = [];
+        for (let count = 0; count <= GIVE_UP_AFTER; count++) {
+            bad.push(await stored(1));
+            await stored(1);
+        }
+        const { to } = denying(bad.map(({ key }) => key));
+        expect(await copy('small', { to })).toMatchObject({
+            copied: GIVE_UP_AFTER + 1,
+            failed: GIVE_UP_AFTER + 1,
+            gaveUp: false,
+        });
+    });
+
+    test('keeps the orphan sweep from none behind those it refuses', async () => {
+        const orphans = [await stored(1), await stored(1)].sort((a, b) => (a.key < b.key ? -1 : 1));
+        for (const object of orphans) {
+            await purge(object);
+            await rows(CLOSE, object.objectId);
+        }
+        const from = {
+            ...primary.store,
+            async delete(key: string) {
+                if (key === orphans[0]!.key) throw answer(403, 'AccessDenied');
+                await primary.store.delete(key);
+            },
+        };
+        const now = new Date(Date.now() + 8 * 24 * 3600 * 1000);
+        expect(await sweepOrphans({ primary: from, replica: null }, { now })).toMatchObject({
+            failed: 1,
+            completed: true,
+        });
+        expect(await primary.store.head(orphans[1]!.key)).toBeNull();
+        await primary.store.delete(orphans[0]!.key);
+    });
+});
+
+/* The statements an operator is told to run (docs/self-hosting.md), as they are printed there. */
+test('a new, empty replica gets the only copy of what is deleted too before the primary lets go', async () => {
+    const docs = readFileSync(new URL('../../../docs/self-hosting.md', import.meta.url), 'utf8');
+    const [, statements] = /fill an empty bucket instead.*?```sql\n(.*?)```/s.exec(docs)!;
+    const [live, deleted] = [await stored(1), await stored(1)];
+    await copy('small');
+    await purge(deleted);
+    const empty = await versionedStore();
+    try {
+        await rows(statements!);
+        const stores = { primary: primary.store, replica: empty.store };
+        expect(await deleteObjects(stores)).toMatchObject({ primaries: 0, waiting: 1 });
+        expect(await copy('small', { to: empty.store })).toMatchObject({ copied: 2 });
+        expect([...empty.kept.keys()].sort()).toEqual([live.key, deleted.key].sort());
+        expect(await deleteObjects(stores)).toMatchObject({ primaries: 1, waiting: 0 });
+    } finally {
+        await empty.close();
+    }
 });
 
 describe('the outbox', () => {

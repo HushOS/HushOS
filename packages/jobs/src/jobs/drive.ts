@@ -9,6 +9,7 @@ import {
     purgeDue,
     replicateObjects,
     sweepCopies,
+    sweepHidden,
     sweepOrphans,
     tierObjects,
 } from '@hushos/drive/jobs';
@@ -45,7 +46,11 @@ async function run<T extends Record<string, unknown>>(job: Job<unknown>, work: (
 }
 
 export const driveExpireUploads = (job: Job<unknown>) => run(job, () => expireUploads(stores()));
-export const driveDeleteObjects = (job: Job<unknown>) => run(job, () => deleteObjects(stores()));
+export const driveDeleteObjects = async (job: Job<unknown>) => {
+    const { failed } = await run(job, () => deleteObjects(stores()));
+    // The event says which and why. They stay queued, and the admin page counts them.
+    if (failed) throw new Error(`${failed} objects could not be deleted at the store.`);
+};
 
 /* Ends at once when the worker is told to stop. What it was copying goes on in the next run. */
 const replicate = (which: 'small' | 'large') => async (job: Job<unknown>, stop: AbortSignal) => {
@@ -85,6 +90,7 @@ export const driveOrphanSweep = (job: Job<unknown>) =>
         return {
             ...(await sweepOrphans(stores(), { pausedUntil })),
             copies: await sweepCopies(stores(), { pausedUntil }),
+            hidden: await sweepHidden(stores(), { pausedUntil }),
         };
     });
 export const driveTier = (job: Job<unknown>) =>

@@ -133,6 +133,8 @@ More on some jobs:
 - **Dissolved family mail** tells the last member the day the family's folders are deleted. It tells whoever was still joining (accepted or invited) that the family no longer exists.
 - **Replication** copies objects over 64 MiB in a job of their own, beside the small ones. It copies four parts at once and holds about 32 MiB of them in memory. Stopping or updating the worker loses nothing: the next one goes on from the parts the replica has. For that, the replica's credentials must be allowed to list multipart uploads and their parts. Without it, or at a store that doesn't name parts by their MD5, copies still work, but one that is cut off starts again.
 - **Replication** asks the replica to delete every deleted file, 30 days after the primary, also when a worker was stopped before it could write the copy down.
+- **Orphan sweep** also deletes what a store that keeps versions only hid. See [Buckets that keep versions](#buckets-that-keep-versions).
+- **Replication** and the **Deletion outbox** end a run after five failures in a row, each on another object: the store is away or refuses everything. The queue tries again within minutes, and comes first to what hasn't failed yet, so a few bad objects never hold up the rest.
 - **Object audit** marks a lost object `missing`, so the app says the file is unavailable rather than failing to decrypt. With a replica, a primary copy the replica still holds is copied back instead.
 
 ### Settings
@@ -647,7 +649,7 @@ bun run admin:grant someone@example.com
 Operators see a Management entry in the sidebar and `/app/admin`, which shows:
 
 - counts of accounts, workspaces, stored bytes and objects;
-- the deletion and replication backlogs, without deletions that only wait out the replica's 30 days, and with those the replica is late with;
+- the deletion and replication backlogs, without deletions that only wait out the replica's 30 days, and with those the replica is late with. Deletions that a store refused, or didn't answer, are counted on their own as well;
 - when the store audit last ran, and every object the audit could not find at the store;
 - how many reports are open.
 
@@ -1745,13 +1747,15 @@ To move to another bucket:
 3. Change the `STORAGE_REPLICA_*` settings and start the worker.
 4. Check the new bucket, then delete the old one with everything in it.
 
-To have the worker fill an empty bucket instead, change the settings and then run this in the database. It copies every file again:
+To have the worker fill an empty bucket instead, stop the worker, change the settings and run this in the database before you start it. It copies every file again, and also those that were deleted but are still in the primary bucket, such as the files of an open report:
 
 ```sql
 update drive_objects set replicated_at = null;
+update drive_object_deletions set replicated = false
+where replicated and done_at is null and primary_deleted_at is null;
 ```
 
-Files deleted in the last 30 days are then only in the old bucket. Delete it when those 30 days are over.
+Files deleted in the last 30 days are then only in the old bucket. Delete it when those 30 days are over, when the admin page shows nothing under **Awaiting replica**, and when the event of `drive.delete-objects` says `waiting: 0`.
 
 Without the settings nothing is copied any more, and new deletions only reach the primary bucket:
 
@@ -1864,8 +1868,25 @@ Objects the restored database no longer knows about must not be deleted before t
 Cleanup is the application's job. Nothing at the bucket should expire objects on its own.
 
 - The worker aborts abandoned multipart uploads and deletes objects through an outbox.
+- It deletes for good, at the primary and the replica: in a bucket that keeps versions it deletes every version of the object, and the markers over them. See [Buckets that keep versions](#buckets-that-keep-versions).
 - With a replica configured, a published object's primary copy is deleted only once the replica holds it. The replica copy goes 30 days later, which is the window for undoing a bad purge.
 - A lifecycle rule that aborts incomplete multipart uploads after 8 days is the second layer. `garage-init` sets it on the bundled Garage. On R2, B2 and S3, add it in the provider's console. Not sooner than 8 days: a phone may take up to 7 to send a large video.
+
+#### Buckets that keep versions
+
+A store that keeps versions only hides an object that is deleted by name. Its bytes stay, and are paid for. A Backblaze B2 bucket always keeps versions, an AWS one where you turned versioning on. Cloudflare R2 and Garage keep none.
+
+The worker lists the versions of each object it deletes and deletes them one by one. Its key needs the right to:
+
+| Store        | Rights of the worker's key on the bucket                                                                                                                                                                         |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Backblaze B2 | `listFiles`, `readFiles`, `writeFiles`, `deleteFiles`                                                                                                                                                            |
+| AWS S3       | `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:DeleteObjectVersion`, `s3:AbortMultipartUpload`, `s3:ListMultipartUploadParts`, `s3:ListBucket`, `s3:ListBucketVersions`, `s3:ListBucketMultipartUploads` |
+
+- **Don't turn on Object Lock or a bucket lock for the primary bucket.** On the replica a retention of up to 30 days from the upload does no harm, as nothing is deleted there sooner. A longer one, or a legal hold, keeps deleted files for as long as it lasts.
+- When the store refuses, the deletion stays open and the worker tries again. The event of `drive.delete-objects` says what the store answered, and the admin page counts it under **Deletions failing**.
+- No lifecycle rule is needed for this. B2's "Keep only the last version of the file" does no harm and is a second layer: it deletes what is hidden after a day.
+- Versions before this one only hid the files they deleted at such a store. The nightly orphan sweep finds those and deletes them, a week after they were hidden. A large backlog takes several nights.
 
 ## Groups
 
@@ -2675,6 +2696,14 @@ To roll back to the previous release:
 
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
+
+#### The second copy goes on, and deletions reach it (`20261228063226_copy_marks`)
+
+- **Nothing can list, open, save or delete a file while the migration runs.** It takes both object tables, adds five columns without rewriting a row, removes outbox rows whose id a file uses again, and builds three indexes. That took 0.8 to 1.7 seconds with a million objects and a million outbox rows on a busy laptop.
+- When it can't have a table within seconds it fails and changes nothing. Start the deployment again.
+- **Check the worker's key at a store that keeps versions** (Backblaze B2, AWS with versioning) before you upgrade: it now deletes for good, and says so when it may not. The rights are under [Buckets that keep versions](#buckets-that-keep-versions). If you count on the store's own versions to undo a deletion, that no longer works: configure a replica.
+- With a replica, deletions that earlier versions closed without asking it are opened again once. The admin page may count more **Deletions queued** for a few hours.
+- Containers of the previous release can run beside the new ones, and you can go back to it.
 
 #### Uploads of a deleted account (`20261224051329_upload_begun_by_index`)
 
