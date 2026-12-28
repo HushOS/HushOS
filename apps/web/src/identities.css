@@ -505,7 +505,7 @@
 }
 
 /* A heading's own link, shown beside it on hover or focus. */
-[data-identity='blog'] article h2 {
+[data-identity='blog'] h2:has(> .heading-anchor) {
     position: relative;
 }
 .heading-anchor {

@@ -1,7 +1,5 @@
-import type { Catalogue } from '@hushos/billing/api';
 import { createFileRoute, Link, notFound } from '@tanstack/react-router';
 import { cn } from 'cn';
-import { yearFor } from '@/components/site/family/seats';
 import { Shot } from '@/components/site/screenshot';
 import {
     container,
@@ -18,10 +16,9 @@ import {
 import { SiteFooter, SiteHeader } from '@/components/site/site-header';
 import { Versus, type VersusRow } from '@/components/site/versus';
 import { quoteStartingPrice } from '@/lib/billing/billing';
-import { familyTierName, priceOf, tiersOf, yearlyFamilies } from '@/lib/billing/plans';
-import { formatMoney, formatQuota } from '@/lib/platform/format';
-import type { Comparison, Pick, PriceRow } from '@/lib/site/compare';
+import type { Comparison, Pick } from '@/lib/site/compare';
 import { comparisonNames, FAMILY_TOPIC, OPEN_TOPIC } from '@/lib/site/compare-names';
+import { priceRows } from '@/lib/site/compare-prices';
 import { formatDate } from '@/lib/site/dates';
 import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
 import { breadcrumbs, jsonLd, organization } from '@/lib/site/structured-data';
@@ -31,45 +28,6 @@ import { breadcrumbs, jsonLd, organization } from '@/lib/site/structured-data';
  * reasons on each side; the questions a person choosing a drive has, answered for both; what a
  * year costs; a picture of ours; and how to move. No ticks or crosses: the reader decides.
  */
-
-const dollars = (cents: number) => formatMoney(cents, 'usd');
-
-/*
- * The price rows with HushOS's side from the live catalogue, so it never drifts from what checkout
- * charges. A row whose plan this server doesn't sell in dollars is left out, and without one that
- * it does sell there's nothing to compare.
- */
-function priceRows(rows: PriceRow[], catalogue: Catalogue): VersusRow[] {
-    const families = yearlyFamilies(catalogue.families);
-    const tiers = tiersOf(catalogue.plans);
-    const ours = ({ ours: size, people }: PriceRow) => {
-        if (!size) return { short: 'No plan this size.' };
-        if (people > 1) {
-            const family = families.find(({ plan }) => formatQuota(plan.quotaBytes) === size);
-            return (
-                family && {
-                    short: `${dollars(yearFor(family, people))} a year.`,
-                    detail: `${familyTierName(family.plan)}, ${size}`,
-                }
-            );
-        }
-        const tier = tiers.find(({ quotaBytes }) => formatQuota(quotaBytes) === size);
-        const price = tier?.year && priceOf(tier.year, 'usd');
-        return price?.currency === 'usd'
-            ? { short: `${dollars(price.amount)} a year.`, detail: `${tier!.name}, ${size}` }
-            : undefined;
-    };
-    if (!rows.some((row) => row.ours && ours(row))) return [];
-    return rows.flatMap((row) => {
-        const hushos = ours(row);
-        if (!hushos) return [];
-        const other =
-            'none' in row.other
-                ? { short: row.other.none, detail: row.other.detail }
-                : { short: `${row.other.year} a year.`, detail: row.other.plan };
-        return [{ topic: row.who, hushos, other }];
-    });
-}
 
 /*
  * The comparison as data, naming both products, and the page's questions as it shows them. No
@@ -180,7 +138,7 @@ function ComparePage() {
         },
         {
             title: 'Let it run',
-            text: 'Keep the page open. Everything is locked on your computer as it goes, and a dropped connection only pauses it.',
+            text: 'Keep the page open. Everything is locked on your computer before it’s sent, and the list shows what has arrived and what hasn’t.',
         },
     ];
     // Sections take turns on the quiet ground, with or without the prices between them.
@@ -189,7 +147,8 @@ function ComparePage() {
     return (
         <SitePage identity="compare">
             <SiteHeader />
-            <main className="flex-1 text-[17px] leading-[1.6]">
+            {/* Keyed: the page outlives a link to another comparison, and an opened question must not. */}
+            <main key={comparison.slug} className="flex-1 text-[17px] leading-[1.6]">
                 <div className="id-band pt-9 pb-10 sm:pt-16 sm:pb-18">
                     <div className={container}>
                         <H1 className="text-[43px] leading-[1.02] lg:text-[72px] lg:leading-[1.02]">

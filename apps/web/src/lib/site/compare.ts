@@ -35,8 +35,8 @@ export type Pick = { want: string; does: string };
 export type PriceRow = {
     who: string;
     people: number;
-    /* HushOS's plan by its size as shown ("500 GB"), or null where it sells none that large. */
-    ours: string | null;
+    /* The size to look for in HushOS's catalogue, as shown there: "500 GB". */
+    ours: string;
     other: { year: string; plan: string } | { none: string; detail?: string };
 };
 
@@ -559,11 +559,11 @@ const contents: Record<ComparisonSlug, Contents> = {
             },
             [FAMILY_TOPIC]: {
                 short: 'Up to 6 people.',
-                detail: 'Microsoft 365 Family shares 2 TB between them.',
+                detail: 'A new Microsoft 365 Family plan shares 2 TB. Older ones have 1 TB each until they renew.',
             },
             'Free space': {
                 short: '5 GB.',
-                detail: 'Outlook attachments and Microsoft 365 files count towards it.',
+                detail: 'Email attachments count towards it.',
             },
             Apps: {
                 short: 'Web, Windows, Mac, Android and iPhone.',
@@ -654,7 +654,6 @@ const contents: Record<ComparisonSlug, Contents> = {
                 short: 'Web, Windows, Mac, Linux, Android and iPhone.',
                 detail: 'With folder sync and a command line.',
             },
-            Editing: { short: 'Text files.' },
             'Is the code open?': {
                 short: 'You can read the apps’ code.',
                 detail: 'Under MEGA’s own licence, not an open-source one.',
@@ -701,12 +700,12 @@ const contents: Record<ComparisonSlug, Contents> = {
         ],
         rows: rows({
             [OPEN_TOPIC]: {
-                short: 'Not by default.',
-                detail: 'Files are encrypted on your device. Some extras you can turn on, such as Office editing, handle them on Sync’s servers.',
+                short: 'Not with the extras off.',
+                detail: 'Files are encrypted on your device. Some extras you can choose, such as Office editing, handle them on Sync’s servers.',
             },
             Sharing: {
                 short: 'With people, or by link.',
-                detail: 'Links can have a password. They’re end-to-end encrypted when you turn on Enhanced privacy.',
+                detail: 'Links can have a password. With Enhanced privacy on, they’re end-to-end encrypted.',
             },
             [FAMILY_TOPIC]: {
                 short: 'No family plan.',
@@ -718,7 +717,7 @@ const contents: Record<ComparisonSlug, Contents> = {
                 detail: 'Folders sync on Windows and Mac, and the phone apps can upload your photos.',
             },
             Editing: {
-                short: 'Office files.',
+                short: 'Office files, if you turn it on.',
                 detail: 'In Microsoft’s editor, which gets the document while you work on it.',
             },
             'Where files are kept': {
@@ -783,11 +782,11 @@ const contents: Record<ComparisonSlug, Contents> = {
             { label: 'Security', url: 'https://tresorit.com/security' },
             {
                 label: 'Resetting an account',
-                url: 'https://support.tresorit.com/hc/en-us/articles/216114507-Reset-your-account',
+                url: 'https://support.tresorit.com/hc/en-us/articles/216114507-Reset-account',
             },
             {
                 label: 'Where data is kept',
-                url: 'https://support.tresorit.com/hc/en-us/articles/360017472540-Data-storage',
+                url: 'https://support.tresorit.com/hc/en-us/articles/360017472540-Service-and-data-storage-locations',
             },
             {
                 label: 'Office editing',
@@ -842,7 +841,7 @@ const contents: Record<ComparisonSlug, Contents> = {
                 {
                     who: 'One person, 4 TB',
                     people: 1,
-                    ours: null,
+                    ours: '4 TB',
                     other: { year: '$383.88', plan: 'Personal Pro, 4 TB' },
                 },
                 {
@@ -897,9 +896,10 @@ const contents: Record<ComparisonSlug, Contents> = {
         sources: [
             { label: 'Plans', url: 'https://filen.io/pricing' },
             {
-                label: 'Yearly prices',
-                url: 'https://filen.io/hub/the-black-friday-sale-2026-is-live/',
+                label: 'Editing',
+                url: 'https://filen.io/hub/filen-web-app-4-0-whats-changed/',
             },
+            { label: 'Phone apps', url: 'https://filen.io/products/mobile' },
             { label: 'Roadmap', url: 'https://filen.io/hub/roadmap/' },
             {
                 label: 'Links',
@@ -921,20 +921,20 @@ const contents: Record<ComparisonSlug, Contents> = {
             },
             Sharing: {
                 short: 'With Filen users, or by link.',
-                detail: 'Links need a paid plan.',
+                detail: 'Links need a paid plan; the free one shares only with other Filen users.',
             },
             [FAMILY_TOPIC]: { short: 'Not yet.', detail: 'It’s on Filen’s roadmap.' },
             'Free space': {
                 short: '10 GB.',
-                detail: 'If your connection passes a check when you sign up.',
+                detail: 'Signing up through a VPN may leave you without it.',
             },
             Apps: {
                 short: 'Web, computer and phone.',
                 detail: 'With folder sync and a network drive on the computer.',
             },
             Editing: {
-                short: 'Notes.',
-                detail: 'In rich text, Markdown and code, and encrypted.',
+                short: 'Office files, PDFs and photos.',
+                detail: 'In the browser, on your own device. Notes too.',
             },
             'Is the code open?': {
                 short: 'The apps, yes.',
@@ -956,8 +956,8 @@ const contents: Record<ComparisonSlug, Contents> = {
                 does: 'Or your whole drive as a disk on it.',
             },
             {
-                want: 'You want photos uploaded by themselves.',
-                does: 'Its phone apps can do that.',
+                want: 'You want photos uploaded by themselves, or Word files edited.',
+                does: 'Its phone apps do the one, its web app the other.',
             },
         ],
         getOut: 'Copy your folders out of a synced folder on your computer, or download them.',
