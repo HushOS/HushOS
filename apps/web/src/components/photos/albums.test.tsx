@@ -4,7 +4,20 @@ import type { ReactNode } from 'react';
 
 /* Which albums' fronts are fetched: a family may have hundreds, and what is wanted is never let go of. */
 
-const world = vi.hoisted(() => ({ wanted: [] as string[] }));
+const world = vi.hoisted(() => ({
+    wanted: [] as string[],
+    here: true,
+    said: [] as string[],
+    chooseCover: async () => {},
+}));
+vi.mock('@/lib/account/device-session', async (original) => ({
+    ...(await original<object>()),
+    sessionNow: () => () => world.here,
+}));
+vi.mock('@/components/ui/toast', () => ({
+    toast: { add: ({ title }: { title: string }) => world.said.push(title) },
+}));
+vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
 vi.mock('@/lib/photos/photos', () => ({
     pictures: {
         want: (rows: { id: string }[]) => {
@@ -18,7 +31,11 @@ vi.mock('@/lib/photos/photos', () => ({
         get: () => null,
     },
 }));
-vi.mock('@/lib/drive/drive', () => ({}));
+vi.mock('@/lib/drive/drive', () => ({
+    driveError: String,
+    invalidateFolders: async () => {},
+    writableClientFor: () => world,
+}));
 vi.mock('@tanstack/react-router', () => ({
     Link: ({ children }: { children: ReactNode }) => <a href="/">{children}</a>,
 }));
@@ -50,7 +67,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const { AlbumsGrid } = await import('./albums');
+const { AlbumsGrid, changeCover } = await import('./albums');
 
 test('only the fronts in sight are fetched, the ones scrolled past are let go of, and all as the page goes', () => {
     const albums = Array.from({ length: 200 }, (_, at) => ({
@@ -73,4 +90,17 @@ test('only the fronts in sight are fetched, the ones scrolled past are let go of
     expect(world.wanted).toEqual(['photo-2', 'photo-3']);
     unmount();
     expect(world.wanted).toEqual([]);
+});
+
+test('how a cover’s change went is said only in the session it began in', async () => {
+    const change = () => changeCover(null as never, { id: 'lake' } as never, 'photo');
+    await change();
+    expect(world.said).toEqual(['Cover changed']);
+    for (const chooseCover of [async () => {}, async () => Promise.reject(new Error('Offline.'))]) {
+        Object.assign(world, { here: true, chooseCover, said: [] });
+        const changing = change();
+        world.here = false;
+        await changing;
+        expect(world.said).toEqual([]);
+    }
 });

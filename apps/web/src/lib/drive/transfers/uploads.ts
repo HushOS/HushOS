@@ -31,13 +31,15 @@ export type QueuedFile = { file: File; name: string };
  * only a missing one is made (empty ones too, when the drop says so). A file whose
  * name already exists in its destination, at any depth, waits for the person to
  * choose: replace (that file's next version), keep both under another name, or
- * skip. Files with free names start at once.
+ * skip. Files with free names start at once. `still` is asked right before they do, and throws where they may
+ * not after all.
  */
 export async function enqueueDropped(
     queryClient: QueryClient,
     folder: DriveNode,
     dropped: Dropped,
     knownChildren: DriveNode[],
+    still?: () => Promise<void>,
 ) {
     markUpload('upload:picked');
     // Names as the platform gives them may hold a lone surrogate (a Windows file's): each one
@@ -165,6 +167,7 @@ export async function enqueueDropped(
         transfers.enqueue(inputs, from);
         for (const { file, name } of inputs) queued.push({ file, name });
     };
+    await still?.();
     enqueue(free);
     // A file in someone else's drive may be this person's only to view, in a folder they may add to.
     const viewOnly = new Set<DriveNode>();

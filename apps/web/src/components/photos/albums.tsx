@@ -6,6 +6,7 @@ import { ImageIcon } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { scrollerOf } from '@/components/drive/virtual-list';
 import { toast } from '@/components/ui/toast';
+import { sessionNow } from '@/lib/account/device-session';
 import { driveError, invalidateFolders, writableClientFor } from '@/lib/drive/drive';
 import { photosWord, type Album } from '@/lib/photos/albums';
 import { pictures } from '@/lib/photos/photos';
@@ -127,11 +128,14 @@ export function AlbumsGrid({ photos, albums }: { photos: Photos; albums: readonl
 
 /* Puts a photo on an album's front, for everyone who sees the album. */
 export async function changeCover(queryClient: QueryClient, album: DriveNode, photo: string) {
+    const here = sessionNow();
     try {
         await writableClientFor(album.workspaceId).chooseCover(album, photo);
+        if (!here()) return;
         cue('success');
         toast.add({ type: 'success', title: 'Cover changed' });
     } catch (error) {
+        if (!here()) return;
         cue('error');
         toast.add({
             type: 'error',

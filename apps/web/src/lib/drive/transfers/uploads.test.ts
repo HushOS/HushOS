@@ -250,4 +250,12 @@ describe('into an album, whichever page it is dropped on', () => {
         expect(world.asked).toEqual([]);
         expect(went()).toEqual(['trip/map (2).png']);
     });
+
+    /* Its last question before they go, once everything else has been waited for. */
+    test('files that may not go after all are not queued', async () => {
+        const still = async () => Promise.reject(new Error('Somebody new.'));
+        const adding = enqueueDropped(new QueryClient(), album('A'), dropped('map.png'), [], still);
+        await expect(adding).rejects.toThrow('Somebody new.');
+        expect(went()).toEqual([]);
+    });
 });

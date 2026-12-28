@@ -30,7 +30,12 @@ const photo = (id: string, workspaceId: string, made: Made = {}) => {
     if (!photos.has(id)) photos.set(id, node);
     return node;
 };
-const album = { id: 'album', workspaceId: FAMILY, kind: 'folder' } as unknown as DriveNode;
+const album = {
+    id: 'album',
+    name: 'Lake',
+    workspaceId: FAMILY,
+    kind: 'folder',
+} as unknown as DriveNode;
 const world = vi.hoisted(() => ({
     inside: [] as unknown[],
     copied: [] as string[],
@@ -40,11 +45,23 @@ const world = vi.hoisted(() => ({
     /* What the feed has of a file by now, and what a save in this tab made of it; null once it is gone. */
     feed: {} as Record<string, unknown>,
     saved: {} as Record<string, unknown>,
+    /* Items in the Trash with a folder above them, which their own rows don't say. */
+    trashed: new Set<string>(),
+    /* What this account sealed of a photo's bytes; one here is another's word. */
+    prints: {} as Record<string, { fingerprint: string; own: boolean }>,
+    /* What happens while a file is read. */
+    reading: null as ((id: string) => void) | null,
 }));
 
 vi.mock('@/lib/drive/drive', () => ({
     clientFor: () => ({
-        openPhotos: async () => [],
+        openPhotos: async (nodes: DriveNode[]) =>
+            nodes.map(({ id }) => {
+                const print = world.prints[id];
+                if (!print) return null;
+                const { own, fingerprint } = print;
+                return { state: 'open', own, details: { fingerprint } };
+            }),
         catalogued: (id: string) => (id in world.feed ? world.feed[id] : photos.get(id)),
     }),
     copyInto: async (
@@ -68,6 +85,9 @@ vi.mock('@/lib/drive/drive', () => ({
     }),
     invalidateFolders: async () => {},
     refuseWrite: () => null,
+    trashedNow: ({ id }: DriveNode) =>
+        world.trashed.has(id) ||
+        Boolean((world.feed as Record<string, DriveNode | null>)[id]?.trashedAt),
 }));
 vi.mock('@/lib/drive/checked', () => ({ signedAs: async () => ({}) }));
 vi.mock('@/lib/drive/save-copy', () => ({
@@ -76,9 +96,11 @@ vi.mock('@/lib/drive/save-copy', () => ({
     queueFileCopy: async (
         _start: unknown,
         _listed: DriveNode,
-        resolve: () => Promise<{ node: DriveNode; name: string }>,
+        resolve: () => Promise<{ node: DriveNode; name: string; still: () => Promise<unknown> }>,
     ) => {
-        const { node, name } = await resolve();
+        const { node, name, still } = await resolve();
+        world.reading?.(node.id);
+        await still();
         if (world.fails === name) {
             world.fails = null;
             throw new Error('Storage refused.');
@@ -97,6 +119,7 @@ const stands = async () => {};
 beforeEach(() => {
     photos.clear();
     Object.assign(world, { inside: [], copied: [], queued: [], fails: null, feed: {}, saved: {} });
+    Object.assign(world, { trashed: new Set(), prints: {}, reading: null });
 });
 /* The same file with another version. */
 const again = (node: DriveNode, made: Made = {}) => {
@@ -216,9 +239,58 @@ describe('looked at again before they go', () => {
         expect(live).toMatchObject({ nodes: [], count: 0, bytes: 0 });
     });
 
+    /* Its own row says nothing of that, and its bytes can still be read. */
+    test('one whose folder went to the Trash is gone too', async () => {
+        world.trashed = new Set(['one']);
+        expect(await said()).toMatchObject({ nodes: [two], count: 1, bytes: 9000 });
+    });
+
     test('what went in before an error is not said again, or counted', async () => {
         const left = await whatToAdd(client, [one!, two!], alone, into, none, new Set(['one']));
         expect(left).toMatchObject({ nodes: [two], count: 1, bytes: 9000, there: 0 });
+    });
+});
+
+describe('the same photo picked twice', () => {
+    const plan = (picked: DriveNode[], gone?: Set<string>) =>
+        whatToAdd(client, picked, alone, into, none, gone);
+
+    test('an original and its copy in another album go in once, and are charged once', async () => {
+        const [one, copy] = [photo('one', FAMILY), photo('copy', FAMILY, { object: 'object-one' })];
+        const said = await plan([one, copy]);
+        expect(said).toMatchObject({ nodes: [one], count: 1, bytes: 9000, twice: 1, there: 0 });
+        // Nor at the next try, once the first is in and the album doesn't list it yet.
+        const next = await plan([one, copy], new Set(['one']));
+        expect(next).toMatchObject({ nodes: [], count: 0, twice: 1 });
+        // In the album, both are.
+        world.inside = [photo('in', FAMILY, { object: 'object-one' })];
+        expect(await plan([one, copy])).toMatchObject({ count: 0, twice: 0, there: 2 });
+    });
+
+    test('so does one from each space by its fingerprint, but not on somebody else’s word', async () => {
+        const [mine, theirs] = [photo('mine', 'own'), photo('theirs', FAMILY)];
+        world.prints = {
+            mine: { fingerprint: 'same', own: true },
+            theirs: { fingerprint: 'same', own: true },
+        };
+        expect(await plan([mine, theirs])).toMatchObject({ nodes: [mine], twice: 1 });
+        world.prints.theirs!.own = false;
+        expect(await plan([mine, theirs])).toMatchObject({ nodes: [mine, theirs], twice: 0 });
+    });
+
+    test('of two Live Photos with one picture, the second still brings its video', async () => {
+        const [still, other] = [
+            photo('still', FAMILY),
+            photo('other', FAMILY, { object: 'object-still' }),
+        ];
+        const video = photo('video', FAMILY);
+        const whole = ([first]: readonly DriveNode[]) =>
+            first === other ? [other, video] : [still];
+        expect(await whatToAdd(client, [still, other], whole, into, none)).toMatchObject({
+            nodes: [still, video],
+            count: 2,
+            twice: 0,
+        });
     });
 });
 
@@ -263,14 +335,30 @@ describe('putting them in', () => {
         },
     );
 
-    /* Those before it may take minutes to go up. */
+    test('one that goes to the Trash with its folder, or whose album does, is not sent', async () => {
+        for (const trashed of ['last', 'album']) {
+            world.queued = [];
+            world.trashed = new Set();
+            world.reading = () => world.trashed.add(trashed);
+            const adding = addToAlbum(client, [last!], album, new Set(), stands, () => {});
+            await expect(adding).rejects.toThrow(
+                trashed === 'last' ? 'changed' : 'no longer there',
+            );
+            expect(world.queued).toEqual([]);
+        }
+    });
+
+    /* Those before it may take minutes to go up, and it may take minutes to read. */
     test('each is asked about before it goes, and once the answer is no nothing more does', async () => {
         const gone = new Set<string>();
         for (const [allowed, went] of [
             [1, ['near']],
-            [1, ['near', 'far']],
+            [1, ['near']],
+            [2, ['near', 'far']],
             [0, ['near', 'far']],
-            [1, ['near', 'far', 'last']],
+            // Read, but not sent: the last file has nobody after it to ask.
+            [1, ['near', 'far']],
+            [2, ['near', 'far', 'last']],
         ] as const) {
             let left = allowed;
             const stands = async () => {

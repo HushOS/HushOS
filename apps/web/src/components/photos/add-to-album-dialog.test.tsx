@@ -2,6 +2,7 @@ import type { DriveNode } from '@hushos/drive/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ComponentProps } from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import type { Adding } from '@/lib/photos/add-to-album';
 
@@ -17,6 +18,7 @@ const planOf = (...ids: string[]): Adding => ({
     count: ids.length,
     bytes: ids.length * 1000,
     there: 0,
+    twice: 0,
     large: 0,
     closed: 0,
     versions: new Map(ids.map((id) => [id, undefined])),
@@ -32,9 +34,21 @@ const world = vi.hoisted(() => ({
     added: [] as string[][],
     /* How the adding fails, having put in what the next plan leaves out. */
     fails: null as { error: Error; left: unknown } | null,
-    said: [] as { title: string; description?: string }[],
+    said: [] as {
+        title: string;
+        description?: string;
+        actionProps?: { onClick: () => void };
+    }[],
     /* What happens once the first is in. */
     between: null as (() => void) | null,
+    /* Whether the session it began in is still the one here. */
+    here: true,
+    went: 0,
+    sent: 0,
+}));
+vi.mock('@/lib/account/device-session', async (original) => ({
+    ...(await original<object>()),
+    sessionNow: () => () => world.here,
 }));
 vi.mock('@/lib/photos/add-to-album', async (original) => ({
     ...(await original<object>()),
@@ -88,7 +102,16 @@ vi.mock('@/lib/drive/drive', () => ({
     folderStands: () => true,
     onSpacesChanged: () => () => {},
 }));
-vi.mock('@/lib/drive/transfers/uploads', () => ({}));
+vi.mock('@/lib/drive/transfers/uploads', () => ({
+    enqueueDropped: async (...[, , , , still]: [0, 0, 0, 0, () => Promise<void>]) => {
+        world.between?.();
+        await still();
+        world.sent++;
+    },
+}));
+vi.mock('@/lib/drive/transfers/dropped-files', () => ({
+    filesFromInput: (files: File[]) => files,
+}));
 vi.mock('@/lib/drive/transfers/transfers', () => ({ transfers: { subscribe: () => {} } }));
 vi.mock('@/components/drive/drive-shell', () => ({ useDrive: () => ({ userId: 'me' }) }));
 vi.mock('@/components/drive/sharing/add-someone', () => ({ firstName: (name: string) => name }));
@@ -98,12 +121,13 @@ vi.mock('@/components/photos/albums', () => ({
     useCovers: () => ({ current: null }),
 }));
 vi.mock('@/components/ui/toast', () => ({
-    toast: { add: (said: { title: string; description?: string }) => void world.said.push(said) },
+    toast: { add: (said: (typeof world.said)[number]) => void world.said.push(said) },
 }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
-vi.mock('@tanstack/react-router', () => ({ useNavigate: () => () => {} }));
+vi.mock('@tanstack/react-router', () => ({ useNavigate: () => () => (world.went += 1) }));
 
 const { AddToAlbumDialog } = await import('./add-to-album-dialog');
+type ToAdd = NonNullable<ComponentProps<typeof AddToAlbumDialog>['picked']>;
 const FAMILY = { who: 'family:lee', kind: 'family' };
 beforeEach(() => {
     Object.assign(world, {
@@ -115,16 +139,19 @@ beforeEach(() => {
         fails: null,
         said: [],
         between: null,
+        here: true,
+        went: 0,
+        sent: 0,
     });
 });
 
-function show() {
+function show(picked: ToAdd = { nodes: [node('one'), node('two')] }) {
     const client = new QueryClient();
     const dialog = (open: boolean) => (
         <QueryClientProvider client={client}>
             <AddToAlbumDialog
                 open={open}
-                picked={{ nodes: [node('one'), node('two')] }}
+                picked={picked}
                 whole={(nodes) => [...nodes]}
                 family={{ id: 'lee', name: 'The Lees' }}
                 homes={[{ workspaceId: 'house', rootId: 'root', name: 'Family' }]}
@@ -204,6 +231,40 @@ test('shared while they still go in, it stops, says who sees them now, and goes 
     await waitFor(() => expect(world.added).toEqual([['one', 'two'], ['two']]));
     expect(screen.queryByText('Who can see them has changed.')).toBeNull();
 });
+
+test('files from this device are asked about once more right before they are queued', async () => {
+    const files = [new File(['x'], 'lake.jpg', { type: 'image/jpeg' })];
+    const { user } = show({ files, album: node('lake', 'folder') });
+    world.between = () => void (world.seers = [FAMILY, { who: 'link:1', kind: 'link' }]);
+    await pressAdd(user, '1 photo');
+    expect(await screen.findByText('Who can see them has changed.')).toBeInTheDocument();
+    expect(world.sent).toBe(0);
+    world.between = null;
+    await pressAdd(user, '1 photo');
+    await waitFor(() => expect(world.sent).toBe(1));
+});
+
+/* A lock or a sign-out: somebody else may be here by then, and the toast names the album. */
+test.each(['done', 'failed', 'told'])(
+    'after the session it began in, nothing is said or opened (%s)',
+    async (how) => {
+        const { user, close } = show();
+        await user.click(await screen.findByRole('button', { name: /lake/ }));
+        world.between = () => {
+            close();
+            if (how !== 'told') world.here = false;
+        };
+        if (how === 'failed') world.fails = { error: new Error('lake'), left: planOf('two') };
+        await pressAdd(user, '2 photos');
+        await waitFor(() => expect(world.added).toHaveLength(1));
+        await act(async () => {});
+        expect(world.said).toHaveLength(how === 'told' ? 1 : 0);
+        // One that was told before stays on the screen for a moment.
+        world.here = false;
+        world.said[0]?.actionProps!.onClick();
+        expect(world.went).toBe(0);
+    },
+);
 
 test.each([
     ['who can see them', () => void world.seers.push({ who: 'link:1', kind: 'link' })],

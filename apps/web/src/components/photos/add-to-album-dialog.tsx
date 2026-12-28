@@ -26,6 +26,7 @@ import {
     SelectValue,
 } from '@/components/ui/select';
 import { toast } from '@/components/ui/toast';
+import { sessionNow } from '@/lib/account/device-session';
 import { seen, seersOf, type Seer } from '@/lib/drive/backup-here';
 import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import { driveError, folderQueryOptions, formatBytes } from '@/lib/drive/drive';
@@ -390,6 +391,8 @@ function Confirm({
     async function submit() {
         setProgress(0);
         setError('');
+        // Whoever comes after this session is told nothing of it.
+        const here = sessionNow();
         if (what) {
             known.current = what.versions;
             queryClient.setQueryData(addingKey, { ...what, changed: false });
@@ -408,6 +411,7 @@ function Confirm({
             // And somebody may have put one of the photos in, or changed one.
             const plan = what && (await addingNow());
             if (what && plan && !sameAdding(what, plan)) {
+                if (!here()) return;
                 queryClient.setQueryData(addingKey, plan);
                 return stopped(ADDING_CHANGED);
             }
@@ -422,7 +426,9 @@ function Confirm({
                     stands,
                     setProgress,
                 ));
-            if (files) await enqueueDropped(queryClient, into, filesFromInput(files.files), []);
+            if (files)
+                await enqueueDropped(queryClient, into, filesFromInput(files.files), [], stands);
+            if (!here()) return;
             cue('success');
             if (shown.current) {
                 onOpenChange(false);
@@ -430,8 +436,10 @@ function Confirm({
             }
             // The uploads say the rest themselves.
             if (files) return;
-            const show = () =>
-                void navigate({ to: '/app/photos', search: { of: 'family', album: into.id } });
+            const show = () => {
+                if (here())
+                    void navigate({ to: '/app/photos', search: { of: 'family', album: into.id } });
+            };
             if (!what && shown.current) return show();
             toast.add({
                 type: 'success',
@@ -439,6 +447,7 @@ function Confirm({
                 actionProps: { children: 'Open', onClick: show },
             });
         } catch (error) {
+            if (!here()) return;
             cue('error');
             stopped(driveError(error));
             // What went in already is no part of the next try, nor is what was said of a photo that changed.
@@ -552,9 +561,10 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
 }
 
 /* What of the choice doesn't go in, and why. */
-function LeftOut({ there, large, closed }: Adding) {
+function LeftOut({ there, twice, large, closed }: Adding) {
     const said = [
         there > 0 && `${there} ${there === 1 ? 'is' : 'are'} already there.`,
+        twice > 0 && `${twice} ${twice === 1 ? 'was' : 'were'} picked twice.`,
         large > 0 && `${large} ${large === 1 ? 'is' : 'are'} too large to add here.`,
         closed > 0 && `${closed} can’t be opened here.`,
     ].filter(Boolean);
