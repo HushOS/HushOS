@@ -2113,7 +2113,7 @@ Why both tables and the age bound:
 - The age bound protects an upload whose completion is in flight.
 - It also protects a database restored from a backup: after a restore, the sweep is paused for the length of the backup window. So objects the restored database no longer knows about are not destroyed before someone decides whether they matter.
 
-The replica is listed too, by the same rules and from a cursor of its own, but only counted. Versions of the worker before the deletion covered every copy could leave some there, of accounts deleted since. The event says how many objects and bytes under `leftAtReplica`, without a key or an account, and nothing is deleted. A pass that takes several runs is the sum of theirs, up to the one that says `completed`.
+The replica is listed too, by the same rules and from a cursor of its own, but only counted. Versions of the worker before the deletion covered every copy could leave some there, of accounts deleted since. The event says how many objects and bytes under `leftAtReplica`, without a key or an account, and nothing is deleted. Beside them it says how many objects were `listed`, and how many of those that no row names were `tooYoung`, so that none left can be told from none seen. An object whose deletion is still owed counts as named: it goes with the outbox. A pass that takes several runs is the sum of theirs, up to the one that says `completed`.
 
 The inverse check runs too. `drive.audit-objects` takes the `ready` and `missing` objects least recently confirmed (`audited_at`) nightly, and:
 
