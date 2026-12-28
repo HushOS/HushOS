@@ -801,18 +801,22 @@ describe('password proofs a signed-in session makes', () => {
         expect(await auth.consumeLoginAttempt(attempt)).toBeNull();
     });
 
+    /* Gives one use back in the window the bucket has now. */
+    const giveBack = async (bucket: Buffer) =>
+        auth.releaseRateLimit(bucket, (await auth.rateLimitEndsAt(bucket)) ?? new Date());
+
     test('a finished proof gives its start back, so only starts that never finish add up', async () => {
         const bucket = hash(`unfinished:${randomUUID()}`);
         expect(await auth.consumeRateLimit(bucket, 2, HOUR)).toBe(true);
         expect(await auth.consumeRateLimit(bucket, 2, HOUR)).toBe(true);
-        await auth.releaseRateLimit(bucket);
+        await giveBack(bucket);
         expect(await auth.consumeRateLimit(bucket, 2, HOUR)).toBe(true);
         expect(await auth.consumeRateLimit(bucket, 2, HOUR)).toBe(false);
         // Released down to nothing, the bucket starts again.
         const other = hash(`unfinished:${randomUUID()}`);
         await auth.consumeRateLimit(other, 1, HOUR);
-        await auth.releaseRateLimit(other);
-        await auth.releaseRateLimit(other);
+        await giveBack(other);
+        await giveBack(other);
         expect(await auth.consumeRateLimit(other, 1, HOUR)).toBe(true);
         expect(await auth.consumeRateLimit(other, 1, HOUR)).toBe(false);
     });
@@ -820,7 +824,7 @@ describe('password proofs a signed-in session makes', () => {
     test('uses given back at the same moment are all taken off', async () => {
         const bucket = hash(`shared:${randomUUID()}`);
         for (let n = 0; n < 8; n++) await auth.consumeRateLimit(bucket, 8, HOUR);
-        await Promise.all(Array.from({ length: 8 }, () => auth.releaseRateLimit(bucket)));
+        await Promise.all(Array.from({ length: 8 }, () => giveBack(bucket)));
         // All eight are free again: one left behind would refuse the last of these.
         const again = [];
         for (let n = 0; n < 8; n++) again.push(await auth.consumeRateLimit(bucket, 8, HOUR));
@@ -837,13 +841,13 @@ describe('password proofs a signed-in session makes', () => {
         );
         const windows = taken.filter((window) => window !== null);
         expect(windows).toHaveLength(2);
-        await auth.releaseRateLimit(bucket, windows[0]);
+        await auth.releaseRateLimit(bucket, windows[0]!);
         expect(await auth.reserveRateLimit(bucket, 2, HOUR)).toEqual(windows[0]);
         // The window ends, and somebody else's use starts the next one: theirs is not given back.
         vi.setSystemTime(Date.now() + HOUR);
         const next = await auth.reserveRateLimit(bucket, 1, HOUR);
         expect(next!.getTime()).toBeGreaterThan(windows[0]!.getTime());
-        await auth.releaseRateLimit(bucket, windows[1]);
+        await auth.releaseRateLimit(bucket, windows[1]!);
         expect(await auth.reserveRateLimit(bucket, 1, HOUR)).toBeNull();
         await auth.releaseRateLimit(bucket, next!);
         expect(await auth.reserveRateLimit(bucket, 1, HOUR)).not.toBeNull();
