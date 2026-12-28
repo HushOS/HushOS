@@ -565,13 +565,23 @@ export async function sealDocument(
     workspaceKey: Uint8Array,
     ctx: DocumentContext,
 ) {
-    let plaintext: Uint8Array;
+    let text: string;
     try {
-        plaintext = new TextEncoder().encode(JSON.stringify(document));
+        text = JSON.stringify(document);
     } catch {
         throw new CryptoError('This document cannot be saved.');
     }
-    if (document === undefined || plaintext.length > DOCUMENT_MAX_BYTES)
+    if (document === undefined) throw new CryptoError('This document is too large to save.');
+    return sealDocumentText(text, workspaceKey, ctx);
+}
+/* The same for one that is text already: a key change carries it on as its writer left it. */
+export async function sealDocumentText(
+    text: string,
+    workspaceKey: Uint8Array,
+    ctx: DocumentContext,
+) {
+    const plaintext = new TextEncoder().encode(text);
+    if (plaintext.length > DOCUMENT_MAX_BYTES)
         throw new CryptoError('This document is too large to save.');
     return seal(
         padded(plaintext, documentPadStep(plaintext.length), DOCUMENT_MAX_BYTES),
@@ -591,7 +601,7 @@ export async function openDocument(
         throw new CryptoError('This document could not be opened. It may be damaged.');
     }
 }
-/* The same as its text, for a reader that holds it to one verdict in both languages (ambiguousJson). */
+/* The same as its text, without the padding, for a reader that holds it to one verdict in both languages (ambiguousJson). */
 export async function openDocumentText(
     envelope: Uint8Array,
     workspaceKey: Uint8Array,
@@ -610,8 +620,10 @@ export async function openDocumentText(
     } catch {
         throw new CryptoError('This document could not be opened. It may be damaged.');
     }
+    let end = plaintext.length;
+    while (end > 0 && plaintext[end - 1] === 0x20) end--;
     try {
-        return strictText(plaintext);
+        return strictText(plaintext.subarray(0, end));
     } catch {
         throw new CryptoError('This document could not be opened. It may be damaged.');
     }

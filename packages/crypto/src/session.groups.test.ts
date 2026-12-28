@@ -45,7 +45,8 @@ import {
     generateContentNonce,
     generateKey,
     openNodeKey,
-    sealDocument,
+    openDocumentText,
+    sealDocumentText,
     sealMetadata,
     sealVersion,
     wrapNodeKey,
@@ -7128,16 +7129,23 @@ describe('a link that lets people add files, on a family folder', () => {
         record: makerRecord,
     });
     /* A list anybody with the folder's key could have stored, whatever is in it. */
-    async function planted(
+    const planted = (
         f: Family,
         document: unknown,
         version = 1,
         kind = 'add-links',
         workspaceId = f.ws,
+    ) => plantedText(f, JSON.stringify(document), version, kind, workspaceId);
+    async function plantedText(
+        f: Family,
+        text: string,
+        version: number,
+        kind = 'add-links',
+        workspaceId = f.ws,
     ): Promise<At> {
         const { alice, area, groupId } = f;
         const key = await openAreaSelfGrant(alice.root, ALICE, groupId, area.selfGrant);
-        const envelope = encode(await sealDocument(document, key, { workspaceId, kind, version }));
+        const envelope = encode(await sealDocumentText(text, key, { workspaceId, kind, version }));
         return { workspaceId: f.ws, row: { version, workspaceKeyVersion: 1, envelope }, seen: 0 };
     }
 
@@ -7301,7 +7309,7 @@ describe('a link that lets people add files, on a family folder', () => {
         const first = await make(f, at(f));
         const second = await make(f, at(f, first.links), SECOND);
         // Kept by the device from before this session.
-        await expect(call('driveAddLinksRead', at(f, first.links, 2))).rejects.toThrow(
+        await expect(f.bob.call('driveAddLinksRead', at(f, first.links, 2))).rejects.toThrow(
             /older list of links/,
         );
         // A version nobody sealed says nothing of how new the list is.
@@ -7474,6 +7482,50 @@ describe('a link that lets people add files, on a family folder', () => {
         await expect(make(f, late, SECOND)).rejects.toThrow(/current key/);
         // Nor does a device behind on the change take the new one for junk.
         await expect(bob.call('driveAddLinksRead', now)).rejects.toThrow(/current key/);
+    });
+
+    test('a key change carries the list’s text untouched, and none older than was read here', async () => {
+        const f = await family();
+        const { alice, bob, groupId, ws, area } = f;
+        const carried = async (row: At['row']) => {
+            const { version, envelope } = row!;
+            const staged = await alice.call('groupStage', {
+                groupId,
+                expectedRevision: 2,
+                op: {
+                    kind: 'rotate',
+                    rotation: {
+                        workspaceId: ws,
+                        targetEpoch: 5,
+                        root: f.rootInput(),
+                        documents: [{ kind: 'add-links', version, envelope }],
+                    },
+                },
+                kems: { [BOB]: bob.served.kemPublicKey },
+                writers: [],
+            });
+            if (staged.outboxId === null) throw new Error('nothing staged');
+            await alice.call('groupDrop', { outboxId: staged.outboxId });
+            const { documents, selfGrant } = staged.body.rotation!;
+            const key = await openAreaSelfGrant(alice.root, ALICE, groupId, selfGrant);
+            const text = await openDocumentText(decode(documents[0]!.envelope), key, {
+                workspaceId: ws,
+                kind: 'add-links',
+                version: version + 1,
+            });
+            return { text, replaced: staged.replaced.length };
+        };
+        // A key twice, which no device reads: parsed and written again, it would read as the last one.
+        const twice = `{"format": 1, "links":{"${LINK}":["${area.root.id}"], "${LINK}":[]}}`;
+        const odd = await plantedText(f, twice, 3);
+        expect(await carried(odd.row)).toEqual({ text: twice, replaced: 0 });
+        // Sealed again as the next version, an older one would pass for the newest.
+        const older = await planted(f, { format: 1, links: {}, of: 'before' }, 3);
+        await expect(alice.call('driveAddLinksRead', { ...older, seen: 4 })).rejects.toThrow(
+            /older list of links/,
+        );
+        const empty = '{"format":1,"links":{}}';
+        expect(await carried(older.row)).toEqual({ text: empty, replaced: 1 });
     });
 
     test('no page is handed it, and a list goes with its own folder’s link', async () => {

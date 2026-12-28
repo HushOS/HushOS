@@ -328,6 +328,11 @@
         "later": true
     },
     {
+        "why": "a newer app's: a hair past 2, which rounds to it",
+        "text": "{\"format\":2.00000000000000022,\"links\":\"as it likes\"}",
+        "later": true
+    },
+    {
         "why": "a newer app's: 20e0",
         "text": "{\"format\":20e0,\"links\":\"as it likes\"}",
         "later": true

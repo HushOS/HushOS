@@ -2832,6 +2832,7 @@ export function createCryptoSession() {
         writers: (...input) => groups.writersOf(...input),
     });
     const groups = createGroupSession({
+        linksSeen: (workspaceId) => addLinks.linksSeen(workspaceId),
         unlocked() {
             if (!accountKey || !unlockedUserId) throw new CryptoError('Unlock your account first.');
             return {

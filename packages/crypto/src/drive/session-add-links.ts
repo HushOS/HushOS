@@ -279,6 +279,7 @@ export function createAddLinksSession(session: {
     const held = new Map<string, HeldFile>();
     /* The highest version of a folder's list read here. */
     const seenHere = new Map<string, number>();
+    const linksSeen = (workspaceId: string) => seenHere.get(workspaceId) ?? 0;
     const forgetPage = (linkId: string) => {
         pages.get(linkId)?.linkKey.fill(0);
         pages.delete(linkId);
@@ -296,12 +297,13 @@ export function createAddLinksSession(session: {
         if (!session.familyOf(workspaceId))
             throw new CryptoError('Only a family’s folder keeps its links’ keys.');
         const version = row?.version ?? 0;
-        const floor = () => Math.max(seen, seenHere.get(workspaceId) ?? 0);
-        if (version < floor()) throw new CryptoError(OLDER_LINKS);
+        // What the app kept from before this session counts here too, for a key change as well.
+        if (seen > linksSeen(workspaceId)) seenHere.set(workspaceId, seen);
+        if (version < linksSeen(workspaceId)) throw new CryptoError(OLDER_LINKS);
         if (!row) return { state: 'none' as const, version, links: new Map() as AddLinks };
         const text = await session.openLinks(workspaceId, { ...row });
         // Another call may have read a newer one meanwhile.
-        if (version < floor()) throw new CryptoError(OLDER_LINKS);
+        if (version < linksSeen(workspaceId)) throw new CryptoError(OLDER_LINKS);
         const read = text === null ? null : readAddLinks(text);
         // Only what a member sealed for that version says that there is one.
         if (text !== null) seenHere.set(workspaceId, version);
@@ -343,10 +345,9 @@ export function createAddLinksSession(session: {
 
     async function listLinks(at: AddLinksAt) {
         const { state, links } = await readLinks(at);
-        const seen = Math.max(at.seen, seenHere.get(at.workspaceId) ?? 0);
         return {
             state,
-            seen,
+            seen: linksSeen(at.workspaceId),
             links: [...links].map(([linkId, { nodeId }]) => ({ linkId, nodeId })),
         };
     }
@@ -748,6 +749,7 @@ export function createAddLinksSession(session: {
         sealSent,
         report,
         openSent,
+        linksSeen,
         heldFile,
         proved,
         forgetSent: ({ objectIds }: AddLinkRequests['driveSentForget']) => ({

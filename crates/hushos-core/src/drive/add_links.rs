@@ -304,7 +304,7 @@ impl AreaLedger {
     /// What a family folder's list says, without any of its keys.
     pub fn add_links_read(&self, at: AddLinksAt) -> CoreResult<AddLinksListed> {
         let (state, links) = self.links_read(&at)?;
-        let seen = at.seen.max(self.links_seen(&at.workspace_id, 0));
+        let seen = self.links_seen(&at.workspace_id, 0);
         let links =
             links.into_iter().map(|(link_id, entry)| LinkPlace { link_id, node_id: entry.node_id }).collect();
         Ok(AddLinksListed { state, seen, links })
@@ -379,8 +379,8 @@ impl AreaLedger {
             return Err(input("Only a family’s folder keeps its links’ keys."));
         }
         let version = row.as_ref().map_or(0, |row| row.version);
-        let floor = |read| (*seen).max(self.links_seen(workspace_id, read));
-        if version < floor(0) {
+        // What the app kept from before this session counts here too, for a key change as well.
+        if version < self.links_seen(workspace_id, *seen) {
             return Err(input(OLDER_LINKS));
         }
         let Some(row) = row else { return Ok((AddLinksState::Absent, AddLinks::new())) };
@@ -389,7 +389,7 @@ impl AreaLedger {
         let Some(text) = text else { return Ok((AddLinksState::Unreadable, AddLinks::new())) };
         // Only what a member sealed for that version says that there is one; another call may have read a
         // newer one meanwhile.
-        if version < floor(version) {
+        if version < self.links_seen(workspace_id, version) {
             return Err(input(OLDER_LINKS));
         }
         Ok(match read_add_links(&text) {
@@ -902,7 +902,10 @@ mod tests {
             let gone = vec![LINK.to_string()];
             // Before anything was read here, what this device kept decides.
             let kept = AddLinksAt { seen: 2, ..at(first.links.as_ref()) };
-            assert_eq!(refusal(ledger.add_links_read(kept)), OLDER_LINKS);
+            let since = writable_at(1);
+            assert_eq!(refusal(since.add_links_read(kept)), OLDER_LINKS);
+            // And for a key change, which is given nothing else to judge a list by.
+            assert_eq!(since.links_seen(AREA, 0), 2);
             // A version nobody sealed says nothing of how new the list is.
             let AddLinksRow { envelope, .. } = at(first.links.as_ref()).row.unwrap();
             let raised = AddLinksRow { version: 90, workspace_key_version: 1, envelope };
