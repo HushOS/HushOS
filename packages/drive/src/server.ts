@@ -3526,7 +3526,12 @@ export async function openLink(token: string, address: string) {
                 ? {
                       edit: {
                           generation: resolved.link.generation,
-                          ...((await editLinksRepository.editsNow({ id: resolved.link.id }))
+                          ...((
+                              await editLinksRepository.resolveEditLink({
+                                  linkId: resolved.link.id,
+                                  generation: resolved.link.generation,
+                              })
+                          )?.edits
                               ? {}
                               : { paused: true as const }),
                       },

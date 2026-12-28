@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, lte, not, notInArray, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lte, notInArray, or, sql } from 'drizzle-orm';
 import { parseShareRecord } from '@hushos/crypto/family-shares';
 import { linkKeysDigest, linkWordStatement, type LinkGeneration } from '@hushos/crypto/link-writer';
 import { verifyHybridV3 } from '@hushos/crypto/signatures-v3';
@@ -571,6 +571,7 @@ export async function keepLink(input: {
             .where(eq(workspaces.id, workspaceId));
         const [link] = await tx
             .select({
+                nodeId: driveLinks.nodeId,
                 choice: driveLinks.choice,
                 since: driveLinks.choiceSince,
                 ended: past(),
@@ -587,6 +588,8 @@ export async function keepLink(input: {
         if (!workspace!.groupId || !link || link.ended) return { status: 'not-found' as const };
         if (!(await isManager(tx, workspace!.groupId, userId)))
             return { status: 'forbidden' as const };
+        // It kept the key that whoever went has: nobody is to write under that.
+        if (await inFrozen(tx, link.nodeId)) return { status: 'frozen' as const };
         if (link.since?.getTime() !== since.getTime()) return { status: 'stale' as const };
         // Nobody knows who has the address, so there is nothing for a manager to go by.
         if (link.choice === 'old')
@@ -666,25 +669,27 @@ export async function resealIn(
         if (!said) return false;
         await tx.update(driveLinkGenerations).set(said).where(generation);
     }
-    await tx
-        .update(driveLinks)
-        .set({
-            ...(linkEnvelope
-                ? {
-                      linkEnvelope,
-                      secretEnvelope: null,
-                      keyEpoch: link.keyEpoch,
-                      kdfVersion: LINK_KDF_VERSION,
-                  }
-                : {}),
-            ...(writerRecord
-                ? {
-                      writerRecord: writerRecord.envelope,
-                      writerRecordKeyVersion: writerRecord.keyVersion,
-                  }
-                : {}),
-        })
-        .where(eq(driveLinks.id, link.id));
+    // The word alone is all on the generation's row.
+    if (linkEnvelope || writerRecord)
+        await tx
+            .update(driveLinks)
+            .set({
+                ...(linkEnvelope
+                    ? {
+                          linkEnvelope,
+                          secretEnvelope: null,
+                          keyEpoch: link.keyEpoch,
+                          kdfVersion: LINK_KDF_VERSION,
+                      }
+                    : {}),
+                ...(writerRecord
+                    ? {
+                          writerRecord: writerRecord.envelope,
+                          writerRecordKeyVersion: writerRecord.keyVersion,
+                      }
+                    : {}),
+            })
+            .where(eq(driveLinks.id, link.id));
     return true;
 }
 
@@ -811,15 +816,15 @@ const past = () =>
 /* ------------------------------------------------------------------------- */
 
 /*
- * The edit link a token or a ticket names, while it lets anybody edit: it is live and open (linkOpens),
- * its item is there and outside the Trash, and in My files the owner's account isn't suspended. In a
- * family, nobody is paused, and no manager still has to choose for it after a removal. Null for anything
- * else, and nothing says which.
+ * The edit link a token or a ticket names, and whether it lets anybody edit now. Null where a view link
+ * would open nothing either: it has ended or is under an old key (linkOpens), its item is in the Trash or
+ * gone, or in My files the owner's account is suspended.
  *
- * A write asks this again inside its own transaction, with the ticket's generation, after the
- * workspace's lock: a ticket is proof of what was so when it was made.
+ * One that only shows for now: in a family, while somebody is paused, or until a manager has chosen for it
+ * after a removal. In My files, until its maker's word is for the item's present key and by their own
+ * present keys, since what it wrote would read as nobody's: their device says it again (sealEditLink).
  */
-export async function editLinkOpen(
+export async function findEditLink(
     tx: Tx,
     which: { tokenHash: Buffer } | { linkId: string; generation: number },
 ) {
@@ -833,6 +838,10 @@ export async function editLinkOpen(
             spaceLimit: driveLinks.spaceLimit,
             signingPublicKey: driveLinkGenerations.signingPublicKey,
             mlDsaPublicKey: driveLinkGenerations.mlDsaPublicKey,
+            edits: sql<boolean>`case when ${workspaces.ownerKind} = 'group'
+                then ${driveLinks.choice} is distinct from 'removed' and not ${someonePaused(driveLinks.workspaceId)}
+                else ${driveLinkGenerations.wordKeyEpoch} is not distinct from ${driveLinks.keyEpoch}
+                    and ${driveLinkGenerations.wordKeyVersion} is not distinct from ${accountIdentities.keyVersion} end`,
         })
         .from(driveLinks)
         .innerJoin(driveNodes, eq(driveNodes.id, driveLinks.nodeId))
@@ -845,6 +854,7 @@ export async function editLinkOpen(
             ),
         )
         .leftJoin(users, eq(users.id, driveLinks.granterUserId))
+        .leftJoin(accountIdentities, eq(accountIdentities.userId, driveLinks.granterUserId))
         .where(
             and(
                 'tokenHash' in which
@@ -856,7 +866,6 @@ export async function editLinkOpen(
                 eq(driveLinks.role, 'editor'),
                 isNull(driveLinkGenerations.endedAt),
                 linkOpens(),
-                not(onlyShows()),
                 // A family's goes on without its maker.
                 or(
                     eq(workspaces.ownerKind, 'group'),
@@ -868,31 +877,16 @@ export async function editLinkOpen(
     const chain = await walk(tx, link.nodeId);
     return !chain || chain.purged || chain.trashed ? null : link;
 }
-/* An edit link that opens for reading alone, for now: see editLinkOpen. */
-const onlyShows = () =>
-    sql<boolean>`(${driveLinks.choice} is not distinct from 'removed' or ${someonePaused(driveLinks.workspaceId)})`;
 /*
- * Whether one that is live lets people edit now, to say so to somebody who has it. Null for a link that
- * isn't, or only ever shows.
+ * The link, while it lets people edit. A write asks this again inside its own transaction, with the
+ * ticket's generation, after the workspace's lock: a ticket is proof of what was so when it was made.
  */
-export async function editsNow(which: { id: string } | { tokenHash: Buffer }) {
-    const [link] = await db
-        .select({ shows: onlyShows() })
-        .from(driveLinks)
-        .innerJoin(driveNodes, eq(driveNodes.id, driveLinks.nodeId))
-        .where(
-            and(
-                'id' in which
-                    ? eq(driveLinks.id, which.id)
-                    : eq(driveLinks.tokenHash, which.tokenHash),
-                eq(driveLinks.role, 'editor'),
-                linkOpens(),
-            ),
-        );
-    return link ? !link.shows : null;
+export async function editLinkOpen(tx: Tx, which: Parameters<typeof findEditLink>[1]) {
+    const link = await findEditLink(tx, which);
+    return link?.edits ? link : null;
 }
-export const resolveEditLink = (which: Parameters<typeof editLinkOpen>[1]) =>
-    db.transaction((tx) => editLinkOpen(tx, which));
+export const resolveEditLink = (which: Parameters<typeof findEditLink>[1]) =>
+    db.transaction((tx) => findEditLink(tx, which));
 
 /*
  * The public keys of some generations of a workspace's links, and who vouches for them, for whoever

@@ -2700,7 +2700,7 @@ To roll back to the previous release:
 
 #### Family links from before this version (`20261228230100_link_choices`)
 
-- Marks every live link in a family’s folder. If such a link is ever turned into one that lets people edit, it needs a new address first. It goes on showing what it shows, and nothing marks it on any screen. Links in people’s own files aren’t marked.
+- Marks every live link in a family’s folder. If such a link is ever turned into one that lets people edit, it needs a new address first. It goes on showing what it shows, and nothing marks it on any screen. Links in people’s own files aren’t marked. A link made by a container of the previous release after this ran isn’t either: finish the rollout before setting `DRIVE_EDIT_LINKS_ENABLED=true`.
 - It locks `drive_links` until the marks are written, and waits at most five seconds for the lock (`lock_timeout`). Not had in time, it fails with nothing applied. Run it again.
 - Rolling back can leave the marks: the previous release doesn’t read them.
 

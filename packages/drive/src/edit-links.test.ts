@@ -189,13 +189,18 @@ describe('a page that has the link', () => {
         const l = await link();
         await l.make();
         const answered = await l.answer(await l.ask());
-        await db.$client.query(
-            `update drive_links set choice = 'removed', choice_since = now() where id = $1`,
-            [l.id],
-        );
+        // Its maker has new keys of their own, and hasn't said the word for it again.
+        const turn = (by: number) =>
+            db.$client.query(
+                `update account_identities set key_version = key_version + $2 where user_id = $1`,
+                [owner.userId, by],
+            );
+        await turn(1);
         const held = { code: 'held', status: 403 };
         await expect(l.ask()).rejects.toMatchObject(held);
         await expect(links.startEditVisit(l.token, ADDRESS, answered)).rejects.toMatchObject(held);
+        await turn(-1);
+        expect(await l.visit()).toHaveProperty('ticket');
         await driveRepository.revokeLink(owner.workspaceId, l.id, owner.userId);
         await expect(l.ask()).rejects.toMatchObject({ status: 404 });
     });
@@ -256,6 +261,7 @@ test('a view link somebody took with them says what is to be chosen before it ed
     await expect(
         links.changeEditLink(owner.userId, owner.workspaceId, view!.id, {
             ...(await generation(view!.id, 1, hybridKeys('first'))),
+            from: 'viewer',
             generation: 0,
             keyEpoch: place.keyEpoch,
             expiresAt: new Date(Date.now() + 86_400_000).toISOString(),

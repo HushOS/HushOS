@@ -248,6 +248,7 @@ export async function keepLink(userId: string, workspaceId: string, linkId: stri
     });
     if (result.status === 'not-found') throw notFound();
     if (result.status === 'forbidden') throw notYours();
+    if (result.status === 'frozen') throw frozen();
     if (result.status === 'stale') throw stale();
     if (result.status === 'choice-owed') throw choiceOwed(result);
     // Nothing of the item, or of what is sealed for it, changed.
@@ -317,10 +318,9 @@ export async function linkWriters(
 async function opened(link: string) {
     const tokenHash = hashToken(link);
     const open = await editLinksRepository.resolveEditLink({ tokenHash });
-    if (open) return open;
-    if ((await editLinksRepository.editsNow({ tokenHash })) === false)
-        throw new DriveError('held', 'You can’t change anything here right now.', 403);
-    throw linkGone();
+    if (!open) throw linkGone();
+    if (!open.edits) throw new DriveError('held', 'You can’t change anything here right now.', 403);
+    return open;
 }
 
 /*
