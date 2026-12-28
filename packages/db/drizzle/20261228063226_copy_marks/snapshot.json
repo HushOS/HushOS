@@ -1,0 +1,286 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "7918e404-b287-46dd-be95-81dd195af855",
+    "prevIds": ["be2ad215-1d42-41c2-97d3-0da9f7bbe521"],
+    "footprints": [
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_object_deletions", "copy_begun"],
+            "writes": [
+                "s|col|public.drive_object_deletions.copy_begun",
+                "n|col|public.drive_object_deletions.copy_begun",
+                "e|col|public.drive_object_deletions.copy_begun"
+            ],
+            "reads": ["n|tbl|public.drive_object_deletions", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_object_deletions", "ciphertext_size"],
+            "writes": [
+                "s|col|public.drive_object_deletions.ciphertext_size",
+                "n|col|public.drive_object_deletions.ciphertext_size",
+                "e|col|public.drive_object_deletions.ciphertext_size"
+            ],
+            "reads": ["n|tbl|public.drive_object_deletions", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_object_deletions", "failed_at"],
+            "writes": [
+                "s|col|public.drive_object_deletions.failed_at",
+                "n|col|public.drive_object_deletions.failed_at",
+                "e|col|public.drive_object_deletions.failed_at"
+            ],
+            "reads": ["n|tbl|public.drive_object_deletions", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_objects", "copy_begun"],
+            "writes": [
+                "s|col|public.drive_objects.copy_begun",
+                "n|col|public.drive_objects.copy_begun",
+                "e|col|public.drive_objects.copy_begun"
+            ],
+            "reads": ["n|tbl|public.drive_objects", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_objects", "copy_failed_at"],
+            "writes": [
+                "s|col|public.drive_objects.copy_failed_at",
+                "n|col|public.drive_objects.copy_failed_at",
+                "e|col|public.drive_objects.copy_failed_at"
+            ],
+            "reads": ["n|tbl|public.drive_objects", "n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_object_deletions",
+                "drive_object_deletions_primary_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_object_deletions_primary_idx",
+                "n|idx|public.drive_object_deletions_primary_idx",
+                "e|idx|public.drive_object_deletions_primary_idx",
+                "n|rel|public.drive_object_deletions_primary_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_object_deletions",
+                "n|sch|public",
+                "n|col|public.drive_object_deletions.failed_at",
+                "n|col|public.drive_object_deletions.created_at"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_object_deletions",
+                "drive_object_deletions_replica_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_object_deletions_replica_idx",
+                "n|idx|public.drive_object_deletions_replica_idx",
+                "e|idx|public.drive_object_deletions_replica_idx",
+                "n|rel|public.drive_object_deletions_replica_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_object_deletions",
+                "n|sch|public",
+                "n|col|public.drive_object_deletions.failed_at",
+                "n|col|public.drive_object_deletions.delete_replica_after"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_object_deletions",
+                "drive_object_deletions_unasked_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_object_deletions_unasked_idx",
+                "n|idx|public.drive_object_deletions_unasked_idx",
+                "e|idx|public.drive_object_deletions_unasked_idx",
+                "n|rel|public.drive_object_deletions_unasked_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_object_deletions",
+                "n|sch|public",
+                "n|col|public.drive_object_deletions.object_id"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_object_deletions",
+                "name": "copy_begun",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_object_deletions",
+                "name": "ciphertext_size",
+                "type": "bigint",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_object_deletions",
+                "name": "failed_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_objects",
+                "name": "copy_begun",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_objects",
+                "name": "copy_failed_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_object_deletions",
+                "name": "drive_object_deletions_primary_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "failed_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": true,
+                        "opclass": null
+                    },
+                    {
+                        "value": "created_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "done_at is null and primary_deleted_at is null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_object_deletions",
+                "name": "drive_object_deletions_replica_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "failed_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": true,
+                        "opclass": null
+                    },
+                    {
+                        "value": "delete_replica_after",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "done_at is null and primary_deleted_at is not null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_object_deletions",
+                "name": "drive_object_deletions_unasked_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "object_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "done_at is not null and delete_replica_after is null and (replicated or copy_begun is distinct from false)",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        }
+    ]
+}
