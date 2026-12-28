@@ -1,7 +1,6 @@
 import { expect, test } from 'vitest';
 import { decode } from '../primitives/keys';
 import { changedWhileAsked } from '../primitives/reused-buffer-testkit';
-import { readWriter } from '../primitives/signature-batch';
 import { checkedHashes } from './content-root';
 import { decryptSignedChunk } from './content-v4';
 import { asOf, bytes, cases, keptOf, named, proofOf, recordOf, trusted } from './files-v4-testkit';
@@ -30,14 +29,6 @@ test.each(named(cases.kept))('locked again: %s', async (_, at) => {
     expect(await keptIntegrity(served, key, by)).toEqual(at.expected);
     expect(await changedWhileAsked([served, key, by], keptIntegrity)).toEqual(at.expected);
 });
-
-test.each(cases.writers.map((one) => [one.served, one.is] as const))(
-    'a writer served as %s',
-    (served, is) => {
-        if (is === 'refused') expect(() => readWriter(served)).toThrow('Invalid');
-        else expect(readWriter(served)).toEqual(is);
-    },
-);
 
 test.each(named(cases.chunk.parts))('a chunk: %s', async (_, { part, hashes, opens }) => {
     const { contentKey, plaintext, workspaceId, root } = cases.chunk;

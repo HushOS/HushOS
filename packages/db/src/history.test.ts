@@ -2,12 +2,13 @@ import { createHash } from 'node:crypto';
 import { generateKey, openVersion, sealVersion } from '@hushos/crypto/drive';
 import { historyKeyId, openHistoryEntry, sealHistoryEntry } from '@hushos/crypto/history';
 import { judgePast } from '@hushos/crypto/replaced-history';
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
     closeDatabase,
     createTestFamily,
     holdOwnWorkspace,
+    reading,
     resetDatabase,
     signerFor,
 } from '../test/helpers';
@@ -26,7 +27,13 @@ import * as drive from './drive';
 import { pastPage, type RingInput } from './history';
 import * as keptRepair from './kept-repair';
 import * as rotations from './rotations';
-import { driveReplacedHistory, driveReplacedKeys, fileVersions, driveNodes } from './schema';
+import {
+    driveNodes,
+    driveReplacedHistory,
+    driveReplacedKeys,
+    driveReplacedParts,
+    fileVersions,
+} from './schema';
 import { historyListStatement, listedVersion } from './signatures';
 
 import {
@@ -70,6 +77,15 @@ async function through(
     expect(await run.finish()).toBe(true);
     folder = above.now;
     return sent.now;
+}
+
+/* The rows of versions that the database hands over while `work` runs, by their records. */
+async function recordsRead(work: () => Promise<unknown>) {
+    const seen = new Set<string>();
+    await reading(({ rows }) => {
+        for (const row of rows) if (row.content_key_envelope) seen.add(row.id);
+    }, work);
+    return seen;
 }
 
 describe('a key change of a file with earlier versions', () => {
@@ -218,6 +234,127 @@ describe('a key change of a file with earlier versions', () => {
         const now = await through(file);
         const read = await readsPast(own, now, second);
         expect(buffer(read.contentKey).equals(buffer(second.contentKey))).toBe(true);
+    });
+
+    /* Ten versions under a key that ended before, and one saved since. */
+    async function longClosed() {
+        const start = await own.file(folder);
+        const past = [];
+        for (let i = 0; i < 10; i++) past.push(await older(own, start, owner.userId));
+        const file = await through(start);
+        return { file, past, since: await older(own, file, owner.userId) };
+    }
+    test('reads the records only of what is still to be closed, and every version opens after it', async () => {
+        const { file, past, since } = await longClosed();
+        const run = await change(own, folder);
+        const above = await run.send(folder, root);
+        const read = await recordsRead(() => run.work(file.id));
+        expect(past.some(({ id }) => read.has(id))).toBe(false);
+        expect(read.has(since.id)).toBe(true);
+        const taken = await recordsRead(async () => {
+            const sent = await run.send(file, above.now);
+            expect(sent.status).toBe('ok');
+            Object.assign(file, sent.now);
+        });
+        expect(past.some(({ id }) => taken.has(id))).toBe(false);
+        expect(await run.finish()).toBe(true);
+        for (const each of [...past, since]) {
+            const opened = await readsPast(own, file, each);
+            expect(opened.listed).toBe(true);
+            expect(buffer(opened.contentKey).equals(buffer(each.contentKey))).toBe(true);
+        }
+    });
+
+    test('hands out a page of files up to a number of versions, a file never split and none left out', async () => {
+        const [a, b, c] = [
+            await own.file(folder),
+            await own.file(folder),
+            await own.file(folder),
+        ].sort((x, y) => (x.id < y.id ? -1 : 1));
+        for (const [file, many] of [
+            [a!, 2],
+            [b!, 4],
+            [c!, 1],
+        ] as const)
+            for (let i = 0; i < many; i++) await older(own, file, owner.userId);
+        const run = await change(own, folder);
+        const pages = async (how: { pastKeys?: 'every'; versions: number }) => {
+            const all: string[][] = [];
+            for (let after: Page['nextCursor'] = null; ;) {
+                const page: Page = await rotations.listRotationWork({ ...run, ...how, after });
+                all.push(page.nodes.map((node) => node.id));
+                if (!page.nextCursor) return all;
+                after = page.nextCursor;
+            }
+        };
+        type Page = Awaited<ReturnType<typeof rotations.listRotationWork>>;
+        const whole = [[folder.id, a!.id, b!.id, c!.id]];
+        for (const pastKeys of ['every', undefined] as const) {
+            expect(await pages({ pastKeys, versions: 7 })).toEqual(whole);
+            // The second goes past it with the first, and is more than it by itself.
+            expect(await pages({ pastKeys, versions: 3 })).toEqual([
+                [folder.id, a!.id],
+                [b!.id],
+                [c!.id],
+            ]);
+        }
+        // What a list closes already is not read, and doesn't count; a device without past keys gets it all.
+        const above = await run.send(folder, root);
+        for (const file of [a!, b!, c!]) await run.send(file, above.now);
+        await run.finish();
+        folder = above.now;
+        Object.assign(run, await change(own, folder));
+        expect(await pages({ pastKeys: 'every', versions: 0 })).toEqual(whole);
+        expect(await pages({ versions: 3 })).toHaveLength(3);
+
+        // But for those that wait to be compared, or have a record kept: they are read all the same.
+        const all = [folder.id, a!.id, b!.id, c!.id];
+        const every = { pastKeys: 'every', versions: 1 } as const;
+        await db
+            .update(fileVersions)
+            .set({ keyIdWaits: true })
+            .where(and(eq(fileVersions.nodeId, a!.id), isNotNull(fileVersions.supersededAt)));
+        expect(await pages(every)).toEqual([[folder.id], [a!.id], [b!.id, c!.id]]);
+        const kept = (await versionsOf(b!.id)).filter((version) => version.supersededAt);
+        await db.insert(driveReplacedParts).values(
+            kept.map(({ id }) => ({
+                workspaceId: own.workspaceId,
+                nodeId: b!.id,
+                kind: 'version' as const,
+                versionId: id,
+                keyEpoch: b!.epoch,
+                envelope: garbage(84),
+                replacedBy: [owner.userId],
+            })),
+        );
+        expect(await pages(every)).toEqual(all.map((id) => [id]));
+        await db.delete(driveReplacedParts);
+        await db.update(fileVersions).set({ keyIdWaits: false });
+        expect(await pages(every)).toEqual([all]);
+    });
+
+    test('counts what is under a key this change ended itself, for a file that comes up again', async () => {
+        const file = await own.file(folder);
+        const other = await own.file(folder);
+        for (let i = 0; i < 3; i++) await older(own, file, owner.userId);
+        const run = await change(own, folder);
+        const above = await run.send(folder, root);
+        for (const each of [file, other]) await run.send(each, above.now);
+        // Their folder got a key again since, as after one that opened for nobody.
+        await db
+            .update(driveNodes)
+            .set({ parentKeyEpoch: folder.epoch })
+            .where(inArray(driveNodes.id, [file.id, other.id]));
+        const both = [file.id, other.id].sort();
+        const page = async (versions: number) => {
+            const work = await rotations.listRotationWork({ ...run, pastKeys: 'every', versions });
+            return work.nodes.map((node) => node.id);
+        };
+        expect(await page(3)).toEqual(both);
+        expect(await page(2)).toEqual(both[0] === file.id ? [file.id] : [other.id]);
+        const read = await recordsRead(() => page(3));
+        const past = (await versionsOf(file.id)).filter((version) => version.supersededAt);
+        expect(past.every(({ id }) => read.has(id))).toBe(true);
     });
 
     test('a save can’t name a key that ended as the file’s', async () => {
@@ -406,6 +543,25 @@ test('a release from before past keys can’t give the file another key, or swap
     await swap(plain, other.id);
 });
 
+test('a key that a list closed before can neither be left out of a batch nor be the file’s again', async () => {
+    const start = await own.file(folder);
+    const past = await older(own, start, owner.userId);
+    const file = await through(start);
+    const run = await change(own, folder);
+    const above = await run.send(folder, root);
+    const ended = buffer(await historyKeyId(start.key));
+    const before = [await versionsOf(file.id), await entriesOf(file.id)];
+    for (const ring of [
+        (sent: RingInput) => ({ ...sent, entries: [] }),
+        (sent: RingInput) => ({ ...sent, keyId: ended }),
+    ])
+        expect((await run.send(file, above.now, { ring })).status).toBe('stale');
+    expect([await versionsOf(file.id), await entriesOf(file.id)]).toEqual(before);
+    const sent = await run.send(file, above.now);
+    expect([sent.status, await run.finish()]).toEqual(['ok', true]);
+    expect((await readsPast(own, sent.now, past)).listed).toBe(true);
+});
+
 describe('in a family, a member’s batch', () => {
     let manager: Account;
     let carol: Account;
@@ -512,6 +668,24 @@ describe('in a family, a member’s batch', () => {
         expect(await confirm(start.id)).toBe('confirmed');
         expect(await keptOf(start.id)).toEqual({ entries: [], keys: [] });
         for (const row of await entriesOf(start.id)) expect(row.waits).toBe(false);
+    });
+
+    test('is compared by the versions it closed a key over, without those of the lists before it', async () => {
+        const start = await family.file(top);
+        const first = await older(family, start, carol.userId);
+        const second = await walked(start, manager.userId);
+        const hers = await older(family, second, carol.userId);
+        await walked(second, carol.userId);
+        const page = () => db.transaction((tx) => pastPage(tx, [start.id]));
+        const past = (await page()).get(start.id)!;
+        const entries = new Map(past.entries.map((entry) => [entry.ofEpoch, entry]));
+        expect(entries.get(start.epoch)).toMatchObject({ waits: false, rest: null });
+        const closed = entries.get(second.epoch)!;
+        expect(closed.waits).toBe(true);
+        expect(closed.rest).toHaveLength(32);
+        expect(closed.rest).toEqual(closed.listed);
+        const read = await recordsRead(page);
+        expect([read.has(first.id), read.has(hers.id)]).toEqual([false, true]);
     });
 
     test('keeps what opens the first entry when a second batch replaces it too, before anybody looked', async () => {
@@ -1041,6 +1215,22 @@ describe('in a family, a member’s batch', () => {
         // Compared by a manager's device, the name stands, and nothing needs the key any more.
         expect(await confirm(file.id)).toBe('confirmed');
         expect(await look()).toBe(false);
+    });
+
+    test('that named a version has every list handed out whole until that is confirmed: another key may open it', async () => {
+        const start = await family.file(top);
+        const past = await older(family, start, carol.userId, { unnamed: true });
+        const { now } = await misnamed(start, past.id);
+        await older(family, now, carol.userId);
+        const run = await change(family, top, manager.userId);
+        const lists = async () =>
+            (await run.work(start.id)).history!.open.map(({ count, listed }) => [
+                count,
+                listed?.length ?? null,
+            ]);
+        expect(await lists()).toEqual([[1, 32]]);
+        expect(await confirm(start.id)).toBe('confirmed');
+        expect(await lists()).toEqual([[1, null]]);
     });
 
     test('leaves behind only what a manager’s device already did', async () => {

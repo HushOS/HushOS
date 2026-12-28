@@ -233,7 +233,7 @@ pub enum SignedVerdict {
     /// [`kept_integrity`] does.
     Rekeyed,
     /// It is in a form that came after this app. Nobody is blamed, and HushOS has to be updated. The word for a writer
-    /// of an unknown kind too ([`crate::record_writer_read`]'s `None`).
+    /// of an unknown kind too ([`crate::ServedSignature::Newer`]).
     NewerApp,
 }
 

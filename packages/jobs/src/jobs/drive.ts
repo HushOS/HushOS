@@ -14,6 +14,7 @@ import {
     sweepOrphans,
     tierObjects,
 } from '@hushos/drive/jobs';
+import { halvesRepository } from '@hushos/db';
 import { evidenceStore, primaryStore, replicaStore } from '@hushos/drive/storage';
 import { storageEnv } from '@hushos/env/storage';
 import { createLogger } from '@hushos/logging';
@@ -95,6 +96,8 @@ export const driveOrphanSweep = (job: Job<unknown>) =>
     });
 export const driveTier = (job: Job<unknown>) =>
     run(job, () => tierObjects(stores(), { coldClass: storageEnv.STORAGE_COLD_CLASS ?? null }));
+export const driveCleanHalves = (job: Job<unknown>) =>
+    run(job, () => halvesRepository.cleanupHalves());
 export const driveEndAddLinks = (job: Job<unknown>) => run(job, () => endAddLinks(stores()));
 export const reportsEvidence = (job: Job<unknown>) =>
     run(job, () => copyEvidence({ primary: primaryStore(), evidence: evidenceStore() }));

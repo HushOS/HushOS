@@ -1,7 +1,7 @@
 import sodium from 'libsodium-wrappers';
 import { decode, encode } from '../primitives/keys';
 import { mlDsa87Keypair } from '../primitives/pq-v3';
-import { readWriter, signBatch, type BatchProof, type Writer } from '../primitives/signature-batch';
+import { signBatch, type BatchProof, type Writer } from '../primitives/signature-batch';
 import { signStatement, type NodeKind } from '../primitives/signatures';
 import { chunkHash, contentRoot } from './content-root';
 import {
@@ -34,6 +34,10 @@ const WRITERS = {
     link: { seed: 23, writer: ['link', id(7), 2] },
 } as const;
 export type WriterName = keyof typeof WRITERS;
+const asWriter = ([kind, by, version]: readonly ['account' | 'link', string, number]): Writer =>
+    kind === 'account'
+        ? { kind, userId: by, keyVersion: version }
+        : { kind, linkId: by, generation: version };
 
 type CaseInput = {
     by: WriterName;
@@ -134,7 +138,7 @@ export async function writerKeys(name: WriterName) {
     const ed25519 = sodium.crypto_sign_seed_keypair(bytes);
     const mlDsa = mlDsa87Keypair(bytes);
     return {
-        writer: readWriter(JSON.stringify(writer))!,
+        writer: asWriter(writer),
         signingKey: ed25519.privateKey,
         mlDsaSecretKey: mlDsa.secretKey,
         signingPublicKey: ed25519.publicKey,
@@ -145,8 +149,7 @@ export async function writerKeys(name: WriterName) {
 /* A case as the two functions of signed-records.ts take it. */
 export function caseRecord(at: CaseInput): { signed: SignedRecord; as: SignedAs } {
     const envelope = decode(at.envelope);
-    const writerOf = (name: WriterName): Writer =>
-        readWriter(JSON.stringify(WRITERS[name].writer))!;
+    const writerOf = (name: WriterName): Writer => asWriter(WRITERS[name].writer);
     const bytes: StoredBytes = at.version?.root ? { root: at.version.root } : 'unread';
     const signed: SignedRecord = at.metadata
         ? {

@@ -21,6 +21,7 @@ import {
 } from './drive/link-writer';
 import { familyCase, filled } from './drive/link-writer-testkit';
 import { asOf, bytes, cases, keptOf, proofOf, recordOf, trusted } from './drive/files-v4-testkit';
+import { halfId } from './drive/record-signature';
 import {
     keptIntegrity,
     recordIntegrity,
@@ -276,6 +277,9 @@ const TABLE: Record<string, Record<string, Asked>> = {
             const proof = { ...places[0]!, signature };
             await ask(verifyBatch, [message, proof, signedBy, keys.mlDsaPublicKey]);
         },
+    },
+    'drive/record-signature': {
+        halfId: () => ask(halfId, [new Uint8Array(64).fill(7)], encode),
     },
     'drive/signed-records': {
         recordStatement: async () => {

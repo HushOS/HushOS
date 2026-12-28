@@ -5087,7 +5087,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         if (!result) throw new DriveApiError(FILE_CHANGED, 'stale', 409);
         // Read again and sent once more, as one a key change came between (keyMoved).
         const code = result.reason === 'rotating' ? 'stale' : result.code;
-        throw new DriveApiError(result.message, code, 409);
+        throw new DriveApiError(result.message, code, 409, result.data);
     }
     /*
      * A copy this device made and didn't share, gone only while `versionId`, the version it saved, is

@@ -4,7 +4,7 @@ import { historyKeyId, historyListBy, openHistoryEntry } from '@hushos/crypto/hi
 import type { PastRepair } from '@hushos/crypto/replaced-history';
 import { rekeyRing } from '@hushos/crypto/ring';
 import { and, eq, isNull } from 'drizzle-orm';
-import { signerFor } from './helpers';
+import { signerFor, unchecked } from './helpers';
 import { garbage, rowOf, type driveOf, type Item } from './kept-device';
 import * as signed from './signed';
 import { db } from '../src/client';
@@ -76,12 +76,14 @@ export async function older(
             ? {}
             : {
                   signerId: how.left ? null : by,
-                  signature: signerFor(by).sign(
-                      versionStatement({
-                          ...context,
-                          contentSuite: 2,
-                          contentKeyEnvelope: envelope,
-                      }),
+                  signature: unchecked(
+                      signerFor(by).sign(
+                          versionStatement({
+                              ...context,
+                              contentSuite: 2,
+                              contentKeyEnvelope: envelope,
+                          }),
+                      ),
                   ),
               }),
         ...(how.unnamed
@@ -115,7 +117,7 @@ export async function sealedUnder(
     });
     await db
         .update(fileVersions)
-        .set({ contentKeyEnvelope, signature: signerFor(by).sign(statement) })
+        .set({ contentKeyEnvelope, signature: unchecked(signerFor(by).sign(statement)) })
         .where(eq(fileVersions.id, id));
 }
 

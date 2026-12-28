@@ -22,6 +22,7 @@ import {
     resetDatabase,
     signerFor,
     signingKeyFromSeed,
+    unchecked,
 } from '../test/helpers';
 import * as signed from '../test/signed';
 import { db } from './client';
@@ -135,14 +136,16 @@ async function writtenBy(account: { userId: string }, node: { id: string }) {
         .update(driveNodes)
         .set({
             metadataSignerId: account.userId,
-            metadataSignature: sign.sign(
-                metadataStatement({
-                    workspaceId: ws,
-                    nodeId: node.id,
-                    kind: row.kind,
-                    metadataVersion: row.metadataVersion,
-                    metadataEnvelope: row.metadataEnvelope!,
-                }),
+            metadataSignature: unchecked(
+                sign.sign(
+                    metadataStatement({
+                        workspaceId: ws,
+                        nodeId: node.id,
+                        kind: row.kind,
+                        metadataVersion: row.metadataVersion,
+                        metadataEnvelope: row.metadataEnvelope!,
+                    }),
+                ),
             ),
         })
         .where(eq(driveNodes.id, node.id));
@@ -151,15 +154,17 @@ async function writtenBy(account: { userId: string }, node: { id: string }) {
         .update(fileVersions)
         .set({
             signerId: account.userId,
-            signature: sign.sign(
-                versionStatement({
-                    workspaceId: ws,
-                    nodeId: node.id,
-                    versionId: version.id,
-                    objectId: version.objectId!,
-                    contentSuite: 2,
-                    contentKeyEnvelope: version.contentKeyEnvelope!,
-                }),
+            signature: unchecked(
+                sign.sign(
+                    versionStatement({
+                        workspaceId: ws,
+                        nodeId: node.id,
+                        versionId: version.id,
+                        objectId: version.objectId!,
+                        contentSuite: 2,
+                        contentKeyEnvelope: version.contentKeyEnvelope!,
+                    }),
+                ),
             ),
         })
         .where(eq(fileVersions.id, version.id));
@@ -888,7 +893,7 @@ describe('a drop’s evidence', () => {
               });
         const origin = {
             envelope: row.originEnvelope,
-            signerId: row.originSignerId,
+            signerId: row.originSignerId!,
             signature: row.originSignature,
             keyEnvelope: row.originKeyEnvelope,
         };
@@ -952,7 +957,7 @@ describe('a drop’s evidence', () => {
                 row.previousRekeySignature,
             ),
             writerSigned: verifySignature(
-                signerFor(row.originSignerId).publicKey,
+                signerFor(row.originSignerId!).publicKey,
                 writerStatement,
                 row.originSignature,
             ),
@@ -1304,8 +1309,8 @@ describe('the origin columns', () => {
         await refused(set({ metadataOriginKeyEnvelope: randomBytes(71) }));
         await refused(set({ metadataOriginKeyEnvelope: randomBytes(73) }));
         await refused(set({ metadataOriginEnvelope: randomBytes(4137) }));
-        await refused(set({ metadataOriginSignature: randomBytes(63) }));
-        await refused(set({ metadataRekeySignature: randomBytes(65) }));
+        await refused(set({ metadataOriginSignature: unchecked(randomBytes(63)) }));
+        await refused(set({ metadataRekeySignature: unchecked(randomBytes(65)) }));
         // An origin always names its writer (no foreign key nulls it), and may be 4136 bytes.
         await refused(set({ metadataOriginSignerId: null }));
         await set({ metadataOriginEnvelope: randomBytes(4136) });
@@ -1488,7 +1493,7 @@ describe('a legacy signature beside a re-key over one’s own origin', () => {
             stored: {
                 envelope: origin,
                 signerId: ROTATOR,
-                signature: originSignature,
+                signature: unchecked(originSignature),
                 originEnvelope: null,
                 originSignerId: null,
                 originSignature: null,

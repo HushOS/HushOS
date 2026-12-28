@@ -3,7 +3,7 @@ import * as auth from '@hushos/auth/server';
 import { SIZES } from '@hushos/crypto/sizes';
 import { ADD_TICKET_LENGTH } from '@hushos/db';
 import * as addLinks from '@hushos/drive/add-links';
-import { LINK_TOKEN_HEADER } from '@hushos/drive/protocol';
+import { LINK_TOKEN_HEADER, MAX_UPLOAD_BATCH } from '@hushos/drive/protocol';
 import * as sentFiles from '@hushos/drive/sent-files';
 import * as takingIn from '@hushos/drive/take-in';
 import { storageEnv } from '@hushos/env/storage';
@@ -42,7 +42,8 @@ import {
     requestAddress,
     requestIp,
     requireClient,
-    signatureSchema,
+    recordSignatureSchema,
+    halvesSchema,
     uploadBatchSize,
     uuidSchema,
     versionEnvelopeSchema,
@@ -328,14 +329,16 @@ const routes = new Elysia()
                                 versionId: uuidSchema,
                                 versionIdSeed: idSeedSchema,
                                 contentKeyEnvelope: versionEnvelopeSchema,
-                                versionSignature: signatureSchema,
+                                versionSignature: recordSignatureSchema,
                             }),
                             uploadBatchSize,
                         ),
+                        halves: halvesSchema(2 * MAX_UPLOAD_BATCH),
                     }),
                     response: { 200: takenInResponse },
                 },
-                async ({ user, body }) => takingIn.takeIn(user.id, body.workspaceId, body.files),
+                async ({ user, body }) =>
+                    takingIn.takeIn(user.id, body.workspaceId, body.files, body.halves),
             )
             .delete(
                 '/drive/add-links/:id/waiting/:fileId',

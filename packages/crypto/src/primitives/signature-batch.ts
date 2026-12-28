@@ -40,34 +40,6 @@ export function writerParts(writer: Writer) {
     throw new CryptoError('Invalid writer.');
 }
 
-/*
- * A writer as it is served: the text its statement holds, to the byte, so that
- * no two languages read one differently (`3.0` is a number to some and no
- * version to others). A kind this app doesn't know is null, and is never tried
- * as a person: HushOS has to be updated to say who it is. Anything else that
- * isn't a writer is refused.
- */
-export function readWriter(served: string): Writer | null {
-    let value: unknown;
-    try {
-        value = JSON.parse(served);
-    } catch {
-        throw new CryptoError('Invalid writer.');
-    }
-    if (!Array.isArray(value) || typeof value[0] !== 'string')
-        throw new CryptoError('Invalid writer.');
-    const [kind, id, version] = value as [string, unknown, unknown];
-    if (!Object.hasOwn(CONTEXTS, kind)) return null;
-    if (typeof id !== 'string' || typeof version !== 'number')
-        throw new CryptoError('Invalid writer.');
-    const writer: Writer =
-        kind === 'account'
-            ? { kind, userId: id, keyVersion: version }
-            : { kind: 'link', linkId: id, generation: version };
-    if (JSON.stringify(writerParts(writer)) !== served) throw new CryptoError('Invalid writer.');
-    return writer;
-}
-
 /* Whether both name the same one. A writer that can't be named at all, a version of 0 say, is nobody's. */
 export function sameWriter(one: Writer, other: Writer) {
     try {
@@ -189,12 +161,23 @@ export async function verifyBatch(
 ) {
     const [given, by, key] = [proofCopy(proof), { ...writer }, copyOf(mlDsaPublicKey)];
     const root = await batchRoot(message, given);
-    if (!root) return false;
+    return root !== null && verifyBatchRoot(root, given, by, key);
+}
+/*
+ * The signature over a whole batch, whose root whoever checks has worked out. All records of a batch lead to
+ * one root, so for many of them this has to be asked only once.
+ */
+export function verifyBatchRoot(
+    root: Uint8Array,
+    batch: { count: number; signature: Uint8Array },
+    writer: Writer,
+    mlDsaPublicKey: Uint8Array,
+) {
     return mlDsa87Verify(
-        given.signature,
-        batchStatement(by, given.count, root),
-        key,
-        CONTEXTS[by.kind],
+        batch.signature,
+        batchStatement(writer, batch.count, root),
+        mlDsaPublicKey,
+        CONTEXTS[writer.kind],
     );
 }
 

@@ -11,7 +11,7 @@ import {
     placeForFile,
     publishNewFile,
     selectNodes,
-    signedAsSaved,
+    signedNewFile,
     transactionKeeping,
     walkAll,
     type NewFile,
@@ -145,9 +145,10 @@ export async function takeInSentFile(
         if (input.version.contentKeyEnvelope.length !== envelopeLengthFor(file.contentSuite))
             return { status: 'invalid' as const };
         // Never as the maker's own writing: a stranger wrote it, and everyone in the folder reads who did.
-        if (!(await signedAsSaved(tx, input, file.objectId, file.contentSuite)))
+        const signed = await signedNewFile(tx, input, file.objectId, file.contentSuite);
+        if (signed?.name.form !== 'saved' || signed.version.form !== 'saved')
             return { status: 'bad-signature' as const };
-        const node = await publishNewFile(tx, input, {
+        const node = await publishNewFile(tx, input, signed, {
             objectId: file.objectId,
             parent: place.parent,
             changeSeq,

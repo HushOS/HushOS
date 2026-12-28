@@ -100,11 +100,11 @@ export const BODY_CAPS: readonly Cap[] = [
         bytes: 512 * KiB,
         signedInFirst: true,
     },
-    // 200 files to restore a version of, about 0.7 KB each.
+    // 200 files to restore a version of, about 0.7 KB each, and the halves of their signatures (halvesSchema).
     {
         method: 'POST',
         path: /^\/drive\/workspaces\/[^/]+\/versions\/restore$/,
-        bytes: 256 * KiB,
+        bytes: 384 * KiB,
         signedInFirst: true,
         only: 'pastKeys',
     },

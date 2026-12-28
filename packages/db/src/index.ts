@@ -18,6 +18,8 @@ export * as authRepository from './auth';
 export * as billingRepository from './billing';
 export * as driveRepository from './drive';
 export { withReplicaLock } from './replica-lock';
+export * as halvesRepository from './halves';
+export { RequestHalves } from './record-signatures';
 export * as growthRepository from './growth';
 export { keyedHash, serverHashKey } from './hash-key';
 export { madeFor, scopedId, type GroupIdKind, type IdKind } from './ids';

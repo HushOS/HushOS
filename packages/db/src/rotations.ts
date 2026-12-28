@@ -39,6 +39,7 @@ import {
     carriesPastKeys,
     dropPreviousEntries,
     hasPastKeys,
+    countRead,
     historyWork,
     keepReplacedHistory,
     planRing,
@@ -64,6 +65,7 @@ import {
     uuids,
 } from './kept';
 import { recordedKeys } from './family-shares';
+import { keptV1, type KeptSignature } from './record-signatures';
 import { grantedByMember } from './membership';
 import {
     metadataRekeyedStatement,
@@ -102,6 +104,12 @@ import {
  */
 
 export const ROTATION_BATCH = 200;
+/*
+ * And as many earlier versions as a page of work reads whole, hashed one by one for the lists that close their keys
+ * or handed out to be sealed again (countRead in history.ts): a file that would go past it waits for the next page.
+ * A file is never split, so one with more than this is a page by itself.
+ */
+export const ROTATION_VERSIONS = 5_000;
 
 /*
  * The kinds of link a device knows, by what it names in its request for work and in each node of a
@@ -316,6 +324,15 @@ function recordOf(row: {
         ? { statement: row.record, signature: row.recordSignature, mlDsaKey: row.recordMlDsaKey }
         : null;
 }
+/* The items the running change gave a key already, with the epoch the one before it had. */
+const changedAlready = (
+    nodes: readonly { id: string; prevKeyEnvelope: Buffer | null; prevKeyEpoch: number | null }[],
+) =>
+    new Map(
+        nodes.flatMap(({ id, prevKeyEnvelope, prevKeyEpoch }) =>
+            prevKeyEnvelope && prevKeyEpoch !== null ? [[id, prevKeyEpoch]] : [],
+        ),
+    );
 async function workNodes(
     tx: Tx,
     page: SubtreeRow[],
@@ -367,15 +384,7 @@ async function workNodes(
                   ),
               )
         : [];
-    const history = await historyWork(
-        tx,
-        [...carries],
-        new Map(
-            nodes.flatMap(({ id, prevKeyEnvelope, prevKeyEpoch }) =>
-                prevKeyEnvelope && prevKeyEpoch !== null ? [[id, prevKeyEpoch]] : [],
-            ),
-        ),
-    );
+    const history = await historyWork(tx, [...carries], changedAlready(nodes));
     const shares = ids.length
         ? await tx
               .select({
@@ -557,6 +566,8 @@ type RotationWorkInput = {
     targetEpoch: number;
     after?: { depth: number; id: string } | null;
     limit?: number;
+    /* The most earlier versions the page may read whole (ROTATION_VERSIONS). */
+    versions?: number;
     /* The kinds of link the asking device names (knownLinkRoles). Without them, view links alone. */
     linkRoles?: readonly string[];
     pastKeys?: PastKeys;
@@ -631,15 +642,41 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
         order by t.depth, n.id
         limit ${limit + 1}
     `);
-    const page = result.rows.slice(0, limit);
+    const page = await withinVersions(
+        tx,
+        result.rows.slice(0, limit),
+        input.versions ?? ROTATION_VERSIONS,
+        input.pastKeys,
+    );
     const last = page.at(-1);
     const nodes = await workNodes(tx, page, input.linkRoles, input.pastKeys);
     // Asked for before every batch: the change is being walked (underUnrotatedParent).
     await rotationAsked(tx, input.workspaceId, input.rootId);
     return {
         nodes,
-        nextCursor: result.rows.length > limit && last ? { depth: last.depth, id: last.id } : null,
+        nextCursor:
+            result.rows.length > page.length && last ? { depth: last.depth, id: last.id } : null,
     };
+}
+
+/* The files of a page up to the one whose earlier versions go past `most`; the first one always. */
+async function withinVersions(tx: Tx, rows: SubtreeRow[], most: number, pastKeys?: PastKeys) {
+    if (!rows.length) return rows;
+    const ids = rows.map((row) => row.id);
+    const nodes = pastKeys
+        ? await tx
+              .select({
+                  id: driveNodes.id,
+                  prevKeyEnvelope: driveNodes.prevKeyEnvelope,
+                  prevKeyEpoch: driveNodes.prevKeyEpoch,
+              })
+              .from(driveNodes)
+              .where(inArray(driveNodes.id, ids))
+        : null;
+    const read = await countRead(tx, ids, nodes && changedAlready(nodes));
+    let sum = 0;
+    const past = rows.findIndex((row) => (sum += read.get(row.id) ?? 0) > most);
+    return past === -1 ? rows : rows.slice(0, Math.max(past, 1));
 }
 
 /* A node's name record as it stands, as the one from before a member's batch (prevMetadataEnvelope). */
@@ -806,19 +843,19 @@ export type RotateOutcome =
 type StoredRecord = StoredSignature & {
     /* The kept origin's wrap and the binding its re-keyer (`signerId`) signed: a drop's evidence. */
     originKeyEnvelope?: Buffer | null;
-    rekeySignature?: Buffer | null;
+    rekeySignature?: KeptSignature | null;
 };
 /* What one checked record writes: its signer and legacy signature, and its origin columns. */
 export type SignedRecord = {
-    signature: Buffer | null;
+    signature: KeptSignature | null;
     /* Signed as this account's own writing, by the legacy signature alone. */
     own?: true;
     origin: {
         envelope: Buffer;
         signerId: string;
-        signature: Buffer;
+        signature: KeptSignature;
         keyEnvelope: Buffer;
-        rekeySignature: Buffer;
+        rekeySignature: KeptSignature;
     } | null;
     /*
      * The kept origin a legacy re-seal dropped (dropOrigin), recorded whole as evidence, with
@@ -827,9 +864,9 @@ export type SignedRecord = {
     dropped: {
         envelope: Buffer;
         signerId: string;
-        signature: Buffer;
+        signature: KeptSignature;
         keyEnvelope: Buffer;
-        rekeySignature: Buffer;
+        rekeySignature: KeptSignature;
         previousRekeyerId: string | null;
         previousEnvelope: Buffer;
     } | null;
@@ -879,13 +916,14 @@ export function checkRotatedRecord(input: {
         ? signedForm(key, input.legacy(input.envelope, sent.signature))
         : null;
     if (sent.signature && legacyForm === null) return 'bad-signature';
+    const legacy = sent.signature && keptV1(sent.signature);
     if (legacyForm === 'ordinary' && input.fromLink) return 'unsupported';
     // Personal workspaces, for now: what shipped clients write, and nothing that leaves an origin.
     if (!input.inScope) {
         if (sent.rekey) return 'unsupported';
         if (!sent.signature || legacyForm === null) return 'bad-signature';
         const own = legacyForm === 'ordinary' ? { own: true as const } : {};
-        return { signature: sent.signature, origin: null, dropped: null, ...own };
+        return { signature: legacy, origin: null, dropped: null, ...own };
     }
     const kept =
         stored.originEnvelope && stored.originSignature
@@ -923,8 +961,8 @@ export function checkRotatedRecord(input: {
                 return 'unsupported';
         }
         return {
-            signature: sent.signature,
-            origin: { ...full, rekeySignature: sent.rekey.signature },
+            signature: legacy,
+            origin: { ...full, rekeySignature: keptV1(sent.rekey.signature) },
             dropped: null,
         };
     }
@@ -936,7 +974,7 @@ export function checkRotatedRecord(input: {
         if (!kept && stored.signature && stored.signerId) return 'unsupported';
     }
     return {
-        signature: sent.signature,
+        signature: legacy,
         origin: null,
         // The server cannot check binding, so a drop leaves a trace of whose signature went.
         dropped:
@@ -1312,7 +1350,7 @@ export async function rotateNodeIn(
         if (form === 'ordinary' && fromLink) return 'unsupported';
         if (form === 'ordinary')
             claims.push({ stored: from, signed: nameAt(from.metadataVersion!) });
-        metadata = { signature, origin: null, dropped: null };
+        metadata = { signature: keptV1(signature), origin: null, dropped: null };
     } else {
         const check = (stored: Parameters<typeof checkRotatedRecord>[0]['stored']) =>
             checkRotatedRecord({

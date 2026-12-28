@@ -890,40 +890,6 @@ keptRow(
 );
 
 /* ------------------------------------------------------------------------- */
-/* Writers as they are served                                                 */
-/* ------------------------------------------------------------------------- */
-
-const SAM = uuid(5);
-/* The writer it is, null for a kind this app doesn't know, or refused. */
-const writers = [
-    { served: `["account","${SAM}",3]`, is: keys.sam.writer },
-    { served: `["link","${SAM}",3]`, is: keys.link.writer },
-    { served: `["device","${SAM}",3]`, is: null },
-    { served: `["device","${SAM}",3.0,"more"]`, is: null },
-    ...[
-        `["account","${SAM}",3.0]`,
-        `["account","${SAM}",3e0]`,
-        `["account", "${SAM}",3]`,
-        `["account","${SAM.replaceAll('5', '\\u0035')}",3]`,
-        `["account","${uuid(5).replace('4555', '4ABC')}",3]`,
-        `["account","${SAM}",0]`,
-        `["account","${SAM}",-1]`,
-        `["account","${SAM}",1.5]`,
-        `["account","${SAM}","3"]`,
-        `["account","${SAM}",9007199254740992]`,
-        `["account","",3]`,
-        `["account","${SAM}"]`,
-        `["account","${SAM}",3,"more"]`,
-        `{"kind":"account"}`,
-        `[3]`,
-        `[]`,
-        `null`,
-        `account`,
-        ``,
-    ].map((served) => ({ served, is: 'refused' })),
-];
-
-/* ------------------------------------------------------------------------- */
 /* A stored chunk                                                             */
 /* ------------------------------------------------------------------------- */
 
@@ -968,7 +934,6 @@ const fixture = json({
             { writer, signingPublicKey, mlDsaPublicKey },
         ]),
     ),
-    writers,
     records,
     kept: keptRows,
     chunk: {

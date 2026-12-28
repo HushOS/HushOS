@@ -33,6 +33,7 @@ pub(crate) mod past_cases;
 pub(crate) mod photo;
 pub(crate) mod photo_index;
 pub(crate) mod photo_timeline;
+pub(crate) mod record_signature;
 pub(crate) mod replaced;
 pub(crate) mod reports;
 pub(crate) mod reports_v3;

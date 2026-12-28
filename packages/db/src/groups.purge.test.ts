@@ -9,8 +9,14 @@ import type { GroupRole } from './schema';
 // A plan still running keeps a family: that rule reads billing, which is off with `none`.
 process.env.BILLING_PROVIDER = 'polar';
 
-const { closeDatabase, createTestAccount, createTestIdentity, holdOwnWorkspace, resetDatabase } =
-    await import('../test/helpers');
+const {
+    closeDatabase,
+    createTestAccount,
+    createTestIdentity,
+    holdOwnWorkspace,
+    resetDatabase,
+    unchecked,
+} = await import('../test/helpers');
 const signed = await import('../test/signed');
 const billing = await import('./billing');
 const { db } = await import('./client');
@@ -293,9 +299,9 @@ async function dissolvedFamily(options: { commitments?: boolean } = {}) {
         metadataVersion: 1,
         originSignerId: member.userId,
         originEnvelope: randomBytes(100),
-        originSignature: randomBytes(64),
+        originSignature: unchecked(randomBytes(64)),
         originKeyEnvelope: randomBytes(72),
-        previousRekeySignature: randomBytes(64),
+        previousRekeySignature: unchecked(randomBytes(64)),
         previousRekeyerId: member.userId,
         droppedBy: creator.userId,
         targetEpoch: 9,
