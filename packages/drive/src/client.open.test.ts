@@ -332,11 +332,6 @@ describe('a reload with the workspace kept on the device', () => {
     });
 });
 
-/*
- * A second step falls due while the drive is open: every Drive request answers 403 `forbidden`, which is about the session.
- * What is drawn stays, and so does the copy the next load draws from. The server's 404 for the drive, and a session that
- * ended, still take both. Fails if a second step that is due empties the app, or if a refusal no longer does.
- */
 /* The answer given without waiting (openedHere): a page draws a folder by it in its first frame. */
 describe('what stands open here', () => {
     const refusal = new DriveApiError('Not found.', 'not-found', 404);
@@ -399,6 +394,11 @@ describe('what stands open here', () => {
     });
 });
 
+/*
+ * A second step falls due while the drive is open: every Drive request answers 403 `forbidden`, which is about the session.
+ * What is drawn stays, and so does the copy the next load draws from. The server's 404 for the drive, and a session that
+ * ended, still take both. Fails if a second step that is due empties the app, or if a refusal no longer does.
+ */
 describe('a second step that falls due while the drive is open', () => {
     const child: NodeView = { ...root, id: 'notes', parentId: 'root', kind: 'file', changeSeq: 2 };
     const due = new DriveApiError('This needs your second step.', 'forbidden', 403);
