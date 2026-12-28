@@ -1,12 +1,12 @@
 # Links that let people edit or add files
 
-Status: **decided, 22 December 2026** (section 16). Of section 15, steps 1 (#705), 2 (#820) and 3 are built, behind a switch that is off. Nobody can make such a link yet. The formats of "Can add files" are in section 17. **Section 18 (28 December 2026) says how a family's folder takes files in.** It isn't built yet, and is before the switch goes on. Where sections 11, 15 and 16 say that only the maker's devices do it, that holds for My files. Read against main at `0e23a1387`. Where versions are concerned it follows `docs/version-history-design.md`. It builds on `docs/drive-design.md` ("A link is a share without a grantee"), `docs/integrity-design.md`, `docs/editing-design.md` and `docs/family-sharing-design.md`.
+Status: **decided, 22 December 2026** (section 16). Of section 15, steps 1 (#705), 2 (#820) and 3 are built, behind a switch that is off. Nobody can make such a link yet. The formats of "Can add files" are in section 17. **Section 19 (28 December 2026) says how a family's folder takes files in, section 20 what the maker of a link can choose.** Neither is built. All of 19 and the first two choices of 20 come before the switch goes on. Where sections 11, 15 and 16 say that only the maker's devices do it, that holds for My files. Read against main at `0e23a1387`. Where versions are concerned it follows `docs/version-history-design.md`. It builds on `docs/drive-design.md` ("A link is a share without a grantee"), `docs/integrity-design.md`, `docs/editing-design.md` and `docs/family-sharing-design.md`.
 
 The weakest parts, first:
 
 - **View and edit are not separated by keys.** Whoever opens a folder to edit it holds the same reading key as someone who may only view it. What separates them is a signing key and the server's check.
 - **Everyone on an edit link is one writer.** Nobody, the owner included, can tell two visitors on the same link apart, and there is no proof of who they are.
-- **A file sent to an "add files" link is not in the folder until a device that holds the link's key is opened**: in My files one of the owner's, in a family's folder any member's (section 18). That is the price of making "can't see what's here" true without trusting the server.
+- **A file sent to an "add files" link is not in the folder until a device that holds the link's key is opened**: in My files one of the owner's, in a family's folder any member's (section 19). That is the price of making "can't see what's here" true without trusting the server.
 
 Edit links also can't ship yet: they need three pieces of work that are designed or in progress (section 15). "Add files" needs none of them and can go first.
 
@@ -14,11 +14,11 @@ The rule everything here is held to: **nothing a link does may take something of
 
 ## 1. Three kinds of link
 
-| Kind              | What the visitor can do                                          | What the visitor sees                              |
-| ----------------- | ---------------------------------------------------------------- | -------------------------------------------------- |
-| **Can view**      | Browse, preview, download, keep a copy. Today's link, unchanged. | Everything in the item                             |
-| **Can edit**      | All of that, and add files, make folders and change files        | Everything in the item                             |
-| **Can add files** | Send files into a folder                                         | The link's title, and what they sent in this visit |
+| Kind              | What the visitor can do                                          | What the visitor sees                        |
+| ----------------- | ---------------------------------------------------------------- | -------------------------------------------- |
+| **Can view**      | Browse, preview, download, keep a copy. Today's link, unchanged. | Everything in the item                       |
+| **Can edit**      | All of that, and add files, make folders and change files        | Everything in the item                       |
+| **Can add files** | Send files into a folder                                         | The link's title, and what this browser sent |
 
 - "Can view" and "Can edit" exist for a folder or a file. An edit link to one file edits that file only.
 - "Can add files" exists only for a folder.
@@ -71,7 +71,7 @@ The maker's device:
     secret = SHA-256(encode(["hushos/drive/request/secret", 1, linkId, workspaceId, blind, sha256(publicKeys), pin]))
     ```
 
-    `pin` is 32 zeros in My files. In a family's folder it is a digest that names the family's signing key (section 18).
+    `pin` is 32 zeros in My files. In a family's folder it is a digest that names the family's signing key (section 19).
 
 3. Seals `blind || publicKeys || pin` under a key derived from `linkKey`, and the title under a second key derived from it.
 4. Seals the seed, with what it needs to show the address again and to change the password, under a key derived from its settings key, the way the rollback marks are.
@@ -97,7 +97,7 @@ A folder holds nothing deeper than level 64, so a link needs a folder with room 
 When a device that may take in is unlocked with HushOS open (the maker's in My files, any member's in a family's folder), it takes each file in:
 
 1. Opens the drop, and checks the name with the ordinary name rules. The size and thumbnail length must give the stored object's size and chunk count (`ciphertextSize`). That isn't enough: sizes are padded, so 8,500 bytes and 8,000 bytes with a 300-byte thumbnail are stored alike. So it also fetches the last chunk, at most 8 MB, and opens it. Every chunk is bound to the content key, the exact size and the chunk count, so one that opens proves the record is right. It doesn't prove the chunks before it. A file broken further in says it is damaged when opened, like any damaged file, and since its name opens it can be deleted and holds up no key change. Unknown attributes are dropped: a visitor doesn't get to set a colour or a tag.
-2. Makes a **fresh node key**, wraps the content key under it, and publishes it as attach does for an upload that lost a race: a new file in the folder, no bytes moved. The sender keeps only the content key of the bytes they sent, which tells them nothing new. They can't rename the file or follow what happens to it. The file's id and its version's come from the drop (section 18).
+2. Makes a **fresh node key**, wraps the content key under it, and publishes it as attach does for an upload that lost a race: a new file in the folder, no bytes moved. The sender keeps only the content key of the bytes they sent, which tells them nothing new. They can't rename the file or follow what happens to it. The file's id and its version's come from the drop (section 19).
 3. Signs both records with the existing saved form, so shipped apps already read it (they say it was saved from a link). Info in new ones says it came through a link. Neither says that whoever took it in wrote it.
 
 A drop that doesn't open is kept aside: "1 file couldn’t be added", with Delete. One whose name breaks the rules is added as "Unnamed file". If the file is fine and the folder can't take it, whatever the reason, the choice is **Choose another folder** or Delete. It never enters the folder, so it can't hold up a key change. Names that clash get the ordinary number.
@@ -106,11 +106,11 @@ Taking in is idempotent: two devices at once publish one file (the drop's row is
 
 If the folder is in the Trash, the link opens for nobody and what waits stays waiting. Deleting the folder forever deletes what waits too, and the confirm counts it.
 
-**What this costs.** In My files, others in the folder see the file only once a device of the owner's has been opened. The owner sees "Adding 3 files" as soon as it is, and a notice says files have arrived (section 10). In a family's folder every member sees and opens the file at once, taken in or not. Only people outside the family wait, until any member's device has been opened (section 18).
+**What this costs.** In My files, others in the folder see the file only once a device of the owner's has been opened. The owner sees "Adding 3 files" as soon as it is, and a notice says files have arrived (section 10). In a family's folder every member sees and opens the file at once, taken in or not. Only people outside the family wait, until any member's device has been opened (section 19).
 
 **Key changes don't touch it.** Nothing the visitor holds opens the folder, so stopping the link needs no key change: the server refuses, a device takes in what waits, and the seed is deleted.
 
-**What the sender sees.** The title, "Add files", a field for their name, and progress for what they sent in this visit. Nothing on the page says whose link it is, unless the maker wrote it in the title. After a reload, nothing. They can't withdraw a file: the server couldn't tell its sender from anyone else with the link.
+**What the sender sees.** The title, "Add files", a field for their name, and progress for what they send. Below it stands what was sent from this browser before (section 20). Nothing on the page says whose link it is, unless the maker wrote it in the title. They can't withdraw a file: the server couldn't tell its sender from anyone else with the link.
 
 Somebody who reaches a limit for an hour reads when they can go on, "You can send more in 40 minutes.", and the files they chose stay chosen.
 
@@ -431,10 +431,7 @@ Password, ended, full and paused: "Enter the password", "This link has ended", "
 
 ### Making and managing, the same in all apps
 
-The share sheet's link section starts with one choice: **Can view**, **Can edit**, **Can add files**. "Can view" is chosen. Under the choice, one line for the chosen kind:
-
-- Can edit: "Anyone with the link can change these files."
-- Can add files: "Anyone with the link can add files. They can’t see what’s here."
+The share sheet's link section starts with one choice, "People with the link can", whose options and words are in section 20.
 
 Then the note, "Who is it for?", with "Only you can see this" under it; the end date; the password; and for the two that write, the space they may use: the amounts, **Custom** and **No limit**, with its line (section 7). For "Can add files", a title, with "Shown to whoever opens the link" under it. The two fields sit apart, since one is private and the other isn't.
 
@@ -444,7 +441,7 @@ Downloading a file that came through a link and can run asks: "This came through
 
 All of these follow the rules for text in the apps: one idea, and nothing about keys.
 
-While files are taken in, the folder shows "Adding 3 files". In a family's folder the files themselves show instead (section 18). The maker gets a notice, at most one a day per link: "New files came through a link.", or for an edit link that changed a person's file, "Files were changed through a link". It can't say which folder, since the server doesn't know the name, and never says who sent or what: a stranger typed those. The app shows them once open. It is one more kind of notification, under the setting that covers shares. The notices about space (section 7) are always on: "A link has used half of the storage.", "A link had no room for a file."
+While files are taken in, the folder shows "Adding 3 files". In a family's folder the files themselves show instead (section 19). The maker gets a notice, at most one a day per link: "New files came through a link.", or for an edit link that changed a person's file, "Files were changed through a link". It can't say which folder, since the server doesn't know the name, and never says who sent or what: a stranger typed those. The app shows them once open. It is one more kind of notification, under the setting that covers shares. The notices about space (section 7) are always on: "A link has used half of the storage.", "A link had no room for a file."
 
 The iPhone, Android and Mac apps make, change, stop and undo links, take files in, and show "By link". They get it on the same day as the web (section 15, A4 and A5).
 
@@ -455,7 +452,7 @@ The iPhone, Android and Mac apps make, change, stop and undo links, take files i
 - **Who may.** The family's setting for sharing outside (Off, Managers, Everyone) covers all three kinds. It isn't split per kind: "may share with strangers" is the question it asks. When it is switched off or narrowed, links end as they do today.
 - **Where.** An edit link can't be on a family folder's top, only on something inside it: the top changes keys only when the family's keys are replaced, which is too much to need for turning off a link. "Can add files" can be on the top, since it never needs a key change.
 - **Who sees it.** Every member sees the links on the item, their kind and who made them. Managers can end any. The maker's note is the maker's alone (section 4).
-- **When the maker leaves or is removed.** For "Can add files", section 18: leaving changes nothing for the link, a removal shuts the links that person made until a manager has said which go on, and what was sent stays and is taken in by any other member's device.
+- **When the maker leaves or is removed.** For "Can add files", section 19: leaving changes nothing for the link, a removal shuts the links that person made until a manager has said which go on, and what was sent stays and is taken in by any other member's device.
 - **Whose space.** The family's. The link's allowance is what keeps one link from filling it for everyone.
 - **Children.** Child accounts are designed and not built (`docs/groups-design.md` 3.6). Their default, no public links until a guardian allows it, covers all three kinds. One addition: in a family with a child, only managers may make a link that writes, whatever the setting, because what strangers add appears in front of the child. The server enforces both.
 
@@ -505,7 +502,7 @@ To change in the PR that ships each kind, not before:
 | --------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Links, first paragraph      | "Anyone with the link opens it in their own browser, without an account."                              | Adds the three kinds, and that anyone with an edit link can change the files                                                                                                                                                                                                                                                         |
 | Links, exact terms, Visitor | "Browses, previews and downloads"                                                                      | What each kind can do. Edit is held back by the server and a signing key, not a reading key.                                                                                                                                                                                                                                         |
-| Links, exact terms          | Nothing                                                                                                | "Add files": sealed to keys the address names; opens on the owner's devices, or in a family's folder on any member's. What somebody removed from the family could still open (section 18)                                                                                                                                            |
+| Links, exact terms          | Nothing                                                                                                | "Add files": sealed to keys the address names; opens on the owner's devices, or in a family's folder on any member's. What somebody removed from the family could still open (section 19)                                                                                                                                            |
 | Signatures                  | "Every name and every version is also signed by the account that wrote it."                            | Three cases, kept apart. Written by an account: signed by it. Changed through an edit link: signed with the link's key, which says it came through the link and not who. Sent to an "add files" link: signed by the device that added it, which says it came through a link. The sender signed nothing, and nobody vouches for them. |
 | Signatures                  | "A key that only opens a folder, such as a link’s, can no longer plant a file or rename one unnoticed" | Stays true of a view link; an edit link can add and change, marked                                                                                                                                                                                                                                                                   |
 | Stopping                    | One account of turning off a link                                                                      | That "add files" needs no key change, and edit to view does one                                                                                                                                                                                                                                                                      |
@@ -533,7 +530,7 @@ Each fails on something a person, an operator or an attacker would notice.
 - **Key changes**: another share on the folder is stopped, and the surviving edit link still works and still verifies for a person the folder is shared with. A link's earlier version still reads "by link" after its generation ended and two key changes; one planted later under the past key doesn't. A present record of the old password doesn't count once its item has new keys.
 - **Reports**: a request page removed, and the folder, its files and the waiting ones are there; a stranger's file reported through its folder, removed, and the owner's files are there; a link's version removed from a person's file, and the earlier one restores.
 - **Taking in**: a file taken in opens byte for byte, with its thumbnail, at sizes around the padding steps; a drop whose size doesn't fit its object is kept aside, and so is one that is wrong within the same padding step (8,500 against 8,000 and a 300-byte thumbnail); a folder that can't take the file, and another chosen; two devices at once; a drop handed over again after it was taken in, also when the file was moved or is in the Trash; killed after publishing and before the drop is closed; a drop that doesn't open; a folder in the Trash; a key change running.
-- **Families**: those of section 18; maker removed during an upload; sharing narrowed; an old client meeting an `editor` link record; a link on a folder's top refused.
+- **Families**: those of section 19; maker removed during an upload; sharing narrowed; an old client meeting an `editor` link record; a link on a folder's top refused.
 - **Browser specs**: both visitor pages at phone size in WebKit, with a password, ended, and full; two visitors saving one file, on a link to its folder and on a link to the file alone.
 
 ## 15. Order of PRs
@@ -577,7 +574,7 @@ Each fails on something a person, an operator or an attacker would notice.
     **3b, what is sent**, as built, behind the same switch.
     - The table is `drive_sent_files`: which link and visit, the object, the drop's two sealed parts, and `open`, `completing` or `waiting`. One that is refused, called off or let go leaves no row. Its bytes are an object of the drive like any other: reserved while they come, used once they wait.
     - **A link that ended keeps the maker's record and its generation while files wait**, since nothing else opens them, and gives everything else up at once. A trigger counts what waits. When the last one goes, the record goes in the same statement. An upload that never became whole keeps nothing.
-    - **What waits stays** when a link is stopped, passes its date, or a family's setting stops allowing it: its maker is still there to take it in. **It goes, its space with it,** when the maker leaves the family or is removed (section 18 changes that: it stays), and when the folder is deleted for good, by itself or with the one above it, or removed by an operator. In the Trash it stays.
+    - **What waits stays** when a link is stopped, passes its date, or a family's setting stops allowing it: its maker is still there to take it in. **It goes, its space with it,** when the maker leaves the family or is removed (section 19 changes that: it stays), and when the folder is deleted for good, by itself or with the one above it, or removed by an operator. In the Trash it stays.
     - The ticket names a link and the request a token, and both must be the same link. Then the link is asked again, in the transaction that acts: live, on the ticket's generation, its maker not suspended and still allowed to add to the folder, the folder there and outside the Trash. All of it once more when an upload ends, after the store has put it together.
     - **A visit longer than half an hour** shows the pass again, with its last ticket, and gets a new one for the same visit. So its uploads go on.
     - An upload has 24 hours, as any. Once a minute the worker lets go of those past that and of those of a link that ended, and finishes one whose request was cut off at the store, after an hour.
@@ -588,7 +585,7 @@ Each fails on something a person, an operator or an attacker would notice.
     - Deleting an account leaves its families first, as leaving does, and that lets go of what its links brought there. In its own drive everything goes.
 
     **3c, taking in**, as built, behind the same switch.
-    - The maker's device asks what waits in every drive at once, 50 files at a time: each link that has something, with the record that opens it, and the files. It goes by **who made the link**, not by whether it is live, so what outlived a link stopped by hand, by its date or by a family's setting is there too. Nobody else is shown any of it, a family's manager included. Section 18 changes that for a family's folder.
+    - The maker's device asks what waits in every drive at once, 50 files at a time: each link that has something, with the record that opens it, and the files. It goes by **who made the link**, not by whether it is live, so what outlived a link stopped by hand, by its date or by a family's setting is there too. Nobody else is shown any of it, a family's manager included. Section 19 changes that for a family's folder.
     - Pages go by the object's id, not by date: a file that can't be taken in stays, and must not keep those after it out of reach.
     - Up to 50 files a request, each in its own transaction, so one that is refused holds up none beside it. The server asks again, as the file goes in: that the link is this maker's, that they may still write there, that the folder is there, outside the Trash, not frozen or in a key change, and has the key the device sealed under. Whatever the refusal, the file goes on waiting. The device names a folder, so it can name another one in the same drive.
     - Both records are signed as saved from a link, and the server takes no other form, so nobody in the folder reads the file as the maker's own writing. Nor can a copy of it, a move to another drive, a new name or a key change be signed as somebody's own, nor a copy of that copy (docs/integrity-design.md, "What the server enforces").
@@ -597,7 +594,7 @@ Each fails on something a person, an operator or an attacker would notice.
     - No byte moves and none is charged: they have counted since the file was sent. So a full drive can still take in what waits.
     - `file_versions.writer_link` says which link a version came through. The account beside it is the maker's, whose device signed. A copy of the file, and what a person saves on top, is a person's and has none.
     - **The link's space and its 1,000 files count everything it brought that is stored**: on its way, waiting, taken in, an earlier version, in the Trash. Only deleting it for good gives room again.
-    - Deleting one that waits is the maker's alone too, for good, without the Trash. In a family's folder also a manager's (section 18).
+    - Deleting one that waits is the maker's alone too, for good, without the Trash. In a family's folder also a manager's (section 19).
     - The device gets an address for each object with the list, to read the last piece and check the sizes the sender gave (section 17). The server can't.
 
     **Undo**, as built, behind the same switch.
@@ -684,7 +681,7 @@ Each fails on something a person, an operator or an attacker would notice.
     - **E5, writing**, on the web: the visitor's page, changing a link, Turn off and undo. The security page and the roadmap with it.
     - **E6, iPhone and Android:** E4 and E5.
 
-6. **After:** a screen for sending in the phone apps, images, replacing with a file.
+6. **After "Can edit":** a link with a folder of its own (section 20). Then: a screen for sending in the phone apps, images, replacing with a file.
 
 "Can add files" is useful alone. Any comparison with other services in the release's copy is checked on their own pages first.
 
@@ -694,7 +691,7 @@ Each fails on something a person, an operator or an attacker would notice.
 
 1. **Ship "Can add files" first, and "Can edit" after the three pieces it needs, version history among them?** Recommended: yes. The first is safer, useful by itself, and blocked by nothing.
 2. **The names "Can view", "Can edit", "Can add files"?** Recommended: yes, the same in every app.
-3. **Files sent through "Can add files" appear when a device of the person who made the link is next opened. Accept?** Recommended: yes. Otherwise the promise that senders can't see the folder rests on our word, or the server needs a key. **Decided differently for a family's folder, 28 December 2026:** any member who may add to it takes them in, and every member sees them at once (section 18).
+3. **Files sent through "Can add files" appear when a device of the person who made the link is next opened. Accept?** Recommended: yes. Otherwise the promise that senders can't see the folder rests on our word, or the server needs a key. **Decided differently for a family's folder, 28 December 2026:** any member who may add to it takes them in, and every member sees them at once (section 19).
 4. **Changes show "Someone with the link", with no names, not even for people signed in?** Recommended: yes. **Decided differently:** whoever opens the link may type a name. It is shown as typed and not proven, "Erik, by link" (section 4). Without one, "Someone with the link". Being signed in still changes nothing.
 5. **What an editor can do at first: add, make folders, edit text and tables, and rename or trash only what came through the link and nobody else has touched?** Recommended: yes. Images next. No renaming, moving or trashing other people's things.
 6. **Links that write always end: 30 days unless changed, a year at most?** Recommended: yes. View links keep "Never".
@@ -702,7 +699,7 @@ Each fails on something a person, an operator or an attacker would notice.
 8. **Keep every version a person wrote for 30 days when a link's save replaces it?** Recommended: yes, and it isn't optional: without it two saves by a stranger destroy a file. The same decision as number 5 in the version history note.
 9. **"Turn off and undo" beside "Turn off", able to put a file back for 30 days from the day the link changed it?** Recommended: yes. It leaves alone what someone has changed since, and says before you confirm how many files can't be put back. Longer would mean keeping old versions for as long as the link lives, up to a year.
 10. **No access log, no visitor addresses and no limit on opens, though others offer them?** Recommended: yes. Show counts and the last use. We say we don't log addresses, and that is worth more.
-11. **In a family, end a member's writing links when they leave or are removed?** Recommended: yes, unlike view links. Files not yet added are lost, and leaving says so first. **Decided differently for "Can add files", 28 December 2026:** the link goes on when its maker leaves, and waits for a manager's choice when they are removed; what was sent stays (section 18).
+11. **In a family, end a member's writing links when they leave or are removed?** Recommended: yes, unlike view links. Files not yet added are lost, and leaving says so first. **Decided differently for "Can add files", 28 December 2026:** the link goes on when its maker leaves, and waits for a manager's choice when they are removed; what was sent stays (section 19).
 12. **In a family with a child account, only managers make links that write?** Recommended: yes, when child accounts are built.
 13. **Turning an edit link back to view, or changing its password, changes the folder's keys, as turning it off does?** Recommended: yes. The person sees it take effect at once; the rest happens in the background.
 14. **Ask before downloading a file that came through a link and can run on a computer?** Recommended: yes, once per file, and nothing for ordinary files.
@@ -717,9 +714,9 @@ Each fails on something a person, an operator or an attacker would notice.
 
 | What                            | Format                                                                                                                                                                                                                                                                                                                                                                                                                                         | Bytes                  | Kept by                                                       |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------- |
-| **Seed**                        | 32 random bytes. X25519 private key = `KDF(seed, "x25519", 32)`. ML-KEM-1024 seed = `KDF(seed, "ml-kem-1024", 64)`                                                                                                                                                                                                                                                                                                                             | 32                     | The maker's record, and a family's folder's list (section 18) |
+| **Seed**                        | 32 random bytes. X25519 private key = `KDF(seed, "x25519", 32)`. ML-KEM-1024 seed = `KDF(seed, "ml-kem-1024", 64)`                                                                                                                                                                                                                                                                                                                             | 32                     | The maker's record, and a family's folder's list (section 19) |
 | **Public keys**                 | X25519 (32) and ML-KEM-1024 (1,568)                                                                                                                                                                                                                                                                                                                                                                                                            | 1,600                  | The box                                                       |
-| **Secret**                      | `SHA-256(encode(["hushos/drive/request/secret", 1, linkId, workspaceId, blind, SHA-256(public keys), pin]))`, with 32 random bytes as `blind`, and `pin` as in section 18, 32 zeros in My files                                                                                                                                                                                                                                                | 32                     | The address, after #                                          |
+| **Secret**                      | `SHA-256(encode(["hushos/drive/request/secret", 1, linkId, workspaceId, blind, SHA-256(public keys), pin]))`, with 32 random bytes as `blind`, and `pin` as in section 19, 32 zeros in My files                                                                                                                                                                                                                                                | 32                     | The address, after #                                          |
 | **Box**                         | `Seal(KDF(linkKey, "box", 32), ["hushos/drive/request/box", 1, workspaceId, linkId], blind, public keys, pin)`                                                                                                                                                                                                                                                                                                                                 | 1,704                  | The server, given to whoever has the token                    |
 | **Title**                       | `Seal(KDF(linkKey, "title", 32), ["hushos/drive/request/title", 1, workspaceId, linkId], text)`. The text is its length (2 bytes), at most 400 bytes of UTF-8, then zeros. Always there, also when empty                                                                                                                                                                                                                                       | 442                    | The same                                                      |
 | **Maker's record**              | `Seal(KDF(settings key, "maker", 32), ["hushos/drive/request/maker", 1, userId, workspaceId, nodeId, linkId, generation], seed, blind, token, stretched password, pin)`                                                                                                                                                                                                                                                                        | 200                    | The server, given only to the maker                           |
@@ -734,11 +731,11 @@ Each fails on something a person, an operator or an attacker would notice.
 
 **Text.** A name from a sender has 1 to 60 characters, a title and a note at most 100, in Unicode NFC, with the ends trimmed. No control characters, line breaks, characters that set the direction of text, or half of a surrogate pair. Checked when sealing and when opening, but for a note: opening one checks the length and the characters, not the normal form or the ends, since versions of Unicode differ between devices. A sender's name also needs one character that can be seen: spaces, joiners, fillers and tags alone are refused, inside a name they are fine. A sender's name that fails is left out; a title or a note that fails reads as none. A file's type is `type/subtype` without parameters, and its time is UTC as ISO 8601 writes it, `2026-12-01T09:00:00.000Z`; anything else is left out when sealing and when opening, and the file stays.
 
-**Opening a link.** The page derives `linkKey`, opens the box, computes the secret again from what is inside, and goes on only if it is the one in its address. Until then it has sent nothing but the token. **Changing the password** makes a new salt, so a new `linkKey`: box, title and record are sealed again, the pass's hash is replaced, and the generation goes up, which ends every ticket. The address stays. In a family's folder a manager can do it too, without the maker's record: section 18 says what becomes of that. Without another title it seals the one this device last saw, and names that one: if another device has changed it since, the server refuses, and the device reads the new title first.
+**Opening a link.** The page derives `linkKey`, opens the box, computes the secret again from what is inside, and goes on only if it is the one in its address. Until then it has sent nothing but the token. **Changing the password** makes a new salt, so a new `linkKey`: box, title and record are sealed again, the pass's hash is replaced, and the generation goes up, which ends every ticket. The address stays. In a family's folder a manager can do it too, without the maker's record: section 19 says what becomes of that. Without another title it seals the one this device last saw, and names that one: if another device has changed it since, the server refuses, and the device reads the new title first.
 
 **The generation in the maker's record** keeps a record from before a password change from being taken for the present one. With it the maker's device would seal a new title under the old key, and visitors couldn't open it. The device learns the number from the server, so one that hands back the old record with the old number isn't caught. All it gains is a title nobody can read, and it can withhold the title anyway.
 
-**A drop is taken in once.** Its file has the ids the drop gives (section 18), so nobody can take it in a second time as another file. Besides, a device doesn't take in a drop whose object is already a file's in that drive, moved files and the Trash included. The object's id is in both, so this needs no field. The device goes by its own copy of the drive, and takes nothing in before that is whole; it knows the version each file has now, not those before it. So a server that hands a drop over again makes no second file. Once the file is deleted forever, only the server still knows its id, for 90 days, and refuses it. After that nothing says it was there.
+**A drop is taken in once.** Its file has the ids the drop gives (section 19), so nobody can take it in a second time as another file. Besides, a device doesn't take in a drop whose object is already a file's in that drive, moved files and the Trash included. The object's id is in both, so this needs no field. The device goes by its own copy of the drive, and takes nothing in before that is whole; it knows the version each file has now, not those before it. So a server that hands a drop over again makes no second file. Once the file is deleted forever, only the server still knows its id, for 90 days, and refuses it. After that nothing says it was there.
 
 **The pass is not a signature.** The first version of this note had the visitor sign a challenge with the writing key. For an edit link that is right: its signatures are stored and others check them. Here nothing signed is kept, and only the server ever checks, which could let itself in anyway. A shared value does the same, is not weakened by a quantum computer, and spares the page a second lattice library and a signature of 4.6 KB. It is never in a path, so it isn't in the logs a token ends up in.
 
@@ -754,8 +751,8 @@ Each fails on something a person, an operator or an attacker would notice.
 | The server                                                 | Number, padded size and time of files, that a link has a note, the pass while a visit is opened. Can lose or hold back what was sent, show an earlier title, and hand over again a file since deleted forever, under its old id | Any file, name, title or note. Can't make up a file: it never sees the public keys. Can't swap them: the address names them |
 | The server with somebody who has or had the link           | All that person has. Can put in files past every limit, also after the maker stopped the link, and change the title                                                                                                             | What others sent. Can't make senders seal to other keys                                                                     |
 | The server, changing the page it serves                    | Everything a visitor types or picks in a browser. Nothing in this design stops it, as for the whole web app                                                                                                                     | What was sent before, or the folder                                                                                         |
-| Somebody the folder is shared with                         | The files once taken in, the sender's name, and that they came through one and the same link, with a note or without                                                                                                            | The note, the link's address, what waits. In a family's folder a member does get what waits (section 18)                    |
-| A manager of the family                                    | That the link exists, where, whose, its use. Can end it                                                                                                                                                                         | The note. The address and what waits they do get, as any member (section 18)                                                |
+| Somebody the folder is shared with                         | The files once taken in, the sender's name, and that they came through one and the same link, with a note or without                                                                                                            | The note, the link's address, what waits. In a family's folder a member does get what waits (section 19)                    |
+| A manager of the family                                    | That the link exists, where, whose, its use. Can end it                                                                                                                                                                         | The note. The address and what waits they do get, as any member (section 19)                                                |
 | Somebody who opened the maker's account                    | Everything, also what a server kept of files sent earlier: the seed is one for the life of the link, and deleting it at the end is the server's word                                                                            |                                                                                                                             |
 | An operator, after a report of the page                    | The title, by its own key, which opens nothing else                                                                                                                                                                             | Files, names, the address                                                                                                   |
 | A quantum computer, later, with all the server kept        | Nothing: ML-KEM-1024 stands beside X25519, and the rest are symmetric keys of 256 bits, but for a weak password somebody with the address could guess                                                                           |                                                                                                                             |
@@ -764,7 +761,7 @@ Each fails on something a person, an operator or an attacker would notice.
 
 **The weakest part** is that one seed opens everything sent through a link, for as long as the link lives and a copy of the maker's record exists. A key for each day would limit that, and the maker's device would have to be there to publish it. For a link that lives 30 days I'd accept it.
 
-## 18. A family's folder: any member takes the files in
+## 19. A family's folder: any member takes the files in
 
 **Decided, 28 December 2026, not built.** What opens the files sent through a link belongs to the family's folder, not to the person who made the link. Any member who may add to the folder takes them in, whoever made the link. When the maker leaves, the link goes on. When the maker is removed, a manager says which of their links go on. What was sent stays either way. My files doesn't change.
 
@@ -957,7 +954,9 @@ The sender's page needs no other words: "People with access to the folder can op
 5. **Shown at once**, all clients.
 6. **A link whose maker has gone**, all clients: the choices in the removal, New address, a manager's changes.
 
-All six come before the switch: once 2 is in, a removal shuts links, and without 6 nobody could open them again. 3 and 4 can go side by side, and so can 5 and 6. **The first version of an app that has these links** must know the document and its empty form, carry it in a key change, take in what others' links brought, make the ids from the drop, and put the pin into the address.
+7. **What this browser sent, and the choice** (section 20), web and phones.
+
+All seven come before the switch: once 2 is in, a removal shuts links, and without 6 nobody could open them again. 3 and 4 can go side by side, and so can 5 and 6. **The first version of an app that has these links** must know the document and its empty form, carry it in a key change, take in what others' links brought, make the ids from the drop, and put the pin into the address.
 
 ### Decided, 28 December 2026
 
@@ -966,3 +965,86 @@ All six come before the switch: once 2 is in, a removal shuts links, and without
 3. Notices never depend on one person.
 
 Open: whether to renew links at a removal. Recommended: not now, with the pin in every address from the first version.
+
+## 20. What the maker lets people do
+
+**Decided, 28 December 2026: the maker of the link chooses.** Not built.
+
+| Choice                                | What it is                                                       | What people with the link see                              |
+| ------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------- |
+| **View**                              | Today's view link                                                | Everything in the item                                     |
+| **Add files**                         | Section 3, called "Can add files" elsewhere in this document     | The title, and what this browser sent                      |
+| **Add files, and edit what was sent** | A new folder inside the chosen one, with a "Can edit" link to it | Everything in that folder. Nothing of the folder around it |
+| **Edit everything**                   | A "Can edit" link to the chosen item                             | Everything in the item                                     |
+
+### How the choice looks
+
+The same on the web and the phones: a group of radio buttons named **People with the link can**, with these options and no other text.
+
+- View
+- Add files
+- Add files, and edit what was sent
+- Edit everything
+
+Under the group stands one line, and only for the two where somebody could be harmed by not knowing:
+
+- Add files, and edit what was sent: "Everyone with the link sees what others send."
+- Edit everything: "This includes what’s already here."
+
+View is chosen to start with. A file has View and Edit. An option that can't be had isn't shown: Edit everything on a family folder's top (section 11), the last two while links that edit are off. The title's field follows for both that add files, with "Shown to whoever opens the link".
+
+### Add files: what this browser sent
+
+Somebody who comes back in the same browser sees what they sent from it: name, size and when, newest first, under "Sent from this browser", with **Clear list**. Nobody else with the link does, and neither does the same person on another device.
+
+- **Kept in that browser alone.** We get nothing. Each entry is sealed under `KDF(blind, "kept", 32)`, and what the browser finds the list by is `KDF(blind, "kept-id", 16)`, both as in section 17. The blind comes out of the box, so it takes the address, and the password if there is one. It stays the same when the password is changed. So what is stored says nothing by itself, not which link it belongs to either. A browser's history has the address, though, so on a shared computer the next person can see the names. Hence Clear list.
+- **An entry is written when the server says that the file is whole.** It says "sent" and is never changed: not when the file is taken in, renamed or deleted. It opens nothing.
+- **Limits:** the newest 1,000 for a link. Lists not touched for a year are deleted when any such page is opened: a link ends within that time unless it is put off.
+- **It can be gone.** Safari deletes what a page kept after seven days of use without a visit to the site, and a private window keeps nothing. The page promises nothing. A link that has ended shows "This link has ended" and no list; a new address starts with an empty one.
+
+### Add files, and edit what was sent
+
+**No new cryptography and no new kind of link.** One request makes the folder and a link that edits, to that folder. From then on they are what any folder and any such link are, with all of sections 4 to 9. The server doesn't remember that they were made together. Files need no taking in: they are in the folder as soon as they are sent, for everybody, whether a member's device is on or not.
+
+**The folder's name** is the title that was typed, or "Sent files". Visitors read it at the top of the page. After making the link, the app opens that folder's sharing, since the link is there and not on the folder around it.
+
+**What visitors learn of the folder around it: nothing, but for three marks to be removed.** They get the new folder's key, and it opens nothing above. The page gets the linked folder and what is in it. It doesn't get a path, the names or colours above, tags (they are in a sealed document of the drive) or who has access. But the server's answer about a linked item names the id of the folder above it, the number of that folder's key, and the item's key sealed under it. None opens anything. Two links into one folder would show that they belong together, and somebody could tell when the folder above got new keys. **The server leaves these out for the linked item itself**, for every kind of link. The drive's id stays: every seal names it.
+
+| What happens to the new folder                        | The link                                                                                                                         |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Somebody renames it, or gives it a colour             | Visitors see the new name and colour. Renaming says nothing of that today; the folder shows that it has a link                   |
+| It is moved within the drive                          | Goes along. Visitors notice nothing                                                                                              |
+| It is moved to another drive, a family's for instance | Ends, as every link on something that leaves. The Move dialog already counts the links that end                                  |
+| It is shared, or its folder is                        | Goes on. Visitors aren't told, and the page's standing line covers it: "People with access to the folder can open what you send" |
+| It is in the Trash                                    | Opens for nobody, until it is put back                                                                                           |
+| It is deleted for good                                | Ends                                                                                                                             |
+
+**A sent file moved out into the folder around it is gone for visitors at once**, and they can't change it any more. Moving gives a file no new key, though: the key somebody with the link had for it still fits. The server refuses them. With the server's help they could open it, and later versions too, until its keys change. That is so for everything moved out of a shared or linked folder today. A copy has a key of its own. **The other way is the one to warn about:** what somebody moves into this folder, everybody with the link can open and change. The Move dialog says nothing of that today, for any folder that a link reaches. For one that edits it gets a line: “People with a link can open and change what you move here.” It comes with links that edit (E5 and E6).
+
+**When the link ends,** the folder stays with all that is in it, as an ordinary folder. Only this folder gets new keys, not the one around it, which is a gain over editing everything. "Turn off and undo" moves what is the link's alone to the Trash, and the folder stays, since a person made it.
+
+**Deleting and renaming** are as section 9 has them: anybody with the link may do it to what came through the link and no person has touched. What a member renamed, moved or edited, visitors can still edit and no longer delete. An earlier version of a person's is kept for 30 days.
+
+**Space** counts against the drive's owner or the family. The link's own amount, 5 GB unless changed, covers what it brought, earlier versions and the Trash included.
+
+**In a family** it works on a family folder's top too, where Edit everything can't be had: the new folder is inside, and has keys of its own to change. Who may make it is what the family's setting says. What happens to the link when its maker leaves or is removed is what happens to every link that edits. Members see an ordinary folder.
+
+**In My files** it is the same. Only the owner can make links there, also in a folder shared with somebody who edits.
+
+### From one choice to another
+
+- **Add files and the others don't turn into each other.** The address of an "Add files" link names keys that only lock, and starts with `/add/`; one that edits holds a key that opens. So it is a new link with a new address, and the old one is turned off by hand. The menu has no such change, only **New link**.
+- **What was sent before stays where it is**, in the folder around. Visitors of the new link don't see it, and must not without somebody saying so: it was sent under a page that showed it to nobody. Somebody can move files into the new folder.
+- **The last choice and View do** (section 6), at the same address. So a link with a folder of its own can be turned to View when enough was sent: everybody with it can still look, and nobody can add.
+
+### Other ways, and why not
+
+- **Letting an "Add files" link open what was sent.** The sender's page would have to store a second seal of each file's key, under a key from the address. It shows files, but nobody could change or delete one, a file taken in would have two lives, and every new name and version would have to be sealed for the visitors again. That is most of a "Can edit" link, built once more.
+- **A list of names for everybody with the link.** Dropped: strangers would read each other's names, and somebody removed from the family who kept the address would go on reading them.
+- **Only two kinds, and a tip to make a folder first.** The same result, by hand. The choice is worth its place because it says what people want in one line, and costs little more than that tip.
+
+### When it can come
+
+The third choice needs links that edit to be on: their three pieces, and E1 to E6 (section 15). It comes right after, on the web and the phones together. Until then the choice has two options, View and Add files, and the words above fit from the first day.
+
+**Tests:** the answer for a linked folder names nothing above it, for a view link as well; one request makes both or neither; a file moved out is refused to a visitor who has it open; one moved in is seen; the folder renamed, moved, trashed, put back; the link turned off, and the folder around keeps its keys; the browser's list after a password change, after Clear list, on another link in the same browser, and with what is stored read without the address.
