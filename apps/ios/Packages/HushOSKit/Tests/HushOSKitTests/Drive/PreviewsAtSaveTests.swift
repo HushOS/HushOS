@@ -116,6 +116,15 @@ import Testing
         #expect(made == 1)
     }
 
+    /* A disk so slow that the mark takes all the time there was. Fails if a picture is made all the same, or the mark stays: no later try would get one. */
+    @Test(.timeLimit(.minutes(1))) func theMarkCounts() async {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let asked = LockedSteps(), picture = picture
+        let maker = PreviewsAtSave(folder: folder, wait: .milliseconds(100)) { _, _, _ in asked.add(1); return picture }
+        #expect(await maker.make(for: file, name: "a.jpg", mime: nil, item: "a", writes: { $0(); Thread.sleep(forTimeInterval: 0.2); return true }) == nil)
+        #expect(asked.all.isEmpty && marks().isEmpty)
+    }
+
     /* Fails if a document waits behind a picture that takes its time, or is marked. */
     @Test(.timeLimit(.minutes(1))) func whatHasNoPictureWaitsForNone() async {
         defer { try? FileManager.default.removeItem(at: folder) }

@@ -5,7 +5,7 @@ import Synchronization
 /*
  * The small picture of a file saved from Files. iOS ends an extension at 20 MB, and a picture is never worth the save: one at a
  * time, however many Files saves at once, only what there is room for (`PreviewPlan`), none that a save would wait for longer than
- * `wait`, its turn included, and none for a file this process was ended over before. The system asks for that save again, and it would go the same way each time.
+ * `wait`, its turn and its mark included, and none for a file this process was ended over before. The system asks for that save again, and it would go the same way each time.
  */
 public final class PreviewsAtSave: Sendable {
     static let path = "local/previews-begun"
@@ -45,9 +45,13 @@ public final class PreviewsAtSave: Sendable {
         guard Thumbnails.has(name: name, mime: mime) else { return nil }
         let until = ContinuousClock.now + wait
         return try? await turns.run { [self] in
-            let left = until - .now
             // One that wasn't waited for any longer still has its memory: no other beside it.
-            guard left > .zero, !busy.load(ordering: .acquiring), begin(item, writes) else { return nil }
+            guard until > .now, !busy.load(ordering: .acquiring), begin(item, writes) else { return nil }
+            // The mark took what was left of the time.
+            guard until > .now else {
+                saved(item)
+                return nil
+            }
             busy.store(true, ordering: .releasing)
             let work = Task { [self] in
                 let picture = await make(file, name, mime)
@@ -58,7 +62,7 @@ public final class PreviewsAtSave: Sendable {
             }
             // A save called off waits for the end of what it began, so the next one has the room and its turn, and takes no picture.
             let picture = await withTaskCancellationHandler {
-                await Task { await Thumbnails.inTime(left) { await work.value } late: { work.cancel() } }.value
+                await Task { await Thumbnails.inTime(until) { await work.value } late: { work.cancel() } }.value
             } onCancel: {
                 work.cancel()
             }

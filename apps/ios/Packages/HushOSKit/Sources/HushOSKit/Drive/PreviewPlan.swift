@@ -1,25 +1,26 @@
+import CoreMedia
 import Foundation
 import ImageIO
-import UniformTypeIdentifiers
 import VideoToolbox
 #if os(iOS)
 import os
 #endif
 
 /*
- * What making a file's small picture takes, told from its header, for an extension that iOS ends when it takes too much. ImageIO
- * decodes some kinds piece by piece, in a few MB whatever their size, and others whole first. The figures are the kernel's, on a
- * Mac and in the simulator, and the higher of the two; PreviewMemoryTests holds them.
+ * What making a file's small picture takes, for a process that iOS ends when it takes too much. ImageIO decodes some kinds piece by
+ * piece, in a few MB whatever their size, and others whole first. Only what was measured to go piece by piece is counted as that
+ * (`PictureHeader.Reading`); everything else is counted whole. The figures are the kernel's, on a Mac and in the simulator, and
+ * the higher of the two; PreviewMemoryTests holds them.
  */
 public struct PreviewPlan {
     private static let mb = 1 << 20
 
     /* The most memory it takes at a time, over what the process has already. */
     let bytes: Int
-    /* What to read the picture from. */
-    let source: CGImageSource
     /* False: only the small picture its camera put in the file. */
     let whole: Bool
+    let header: PictureHeader
+    private let file: URL
 
     /*
      * What this process may take now for one: what iOS says is left, less what a save beside it needs. Zero left is none, not no
@@ -38,118 +39,70 @@ public struct PreviewPlan {
     /* The share sheet has about 120 MB in all. */
     public static var inShareSheet: Int { room(otherwise: 60 * mb) }
 
-    /* Nil for a file that takes more than `room`, or whose header doesn't say how large it is. */
-    init?(_ given: CGImageSource, at file: URL, room: Int = .max) {
-        guard let type = CGImageSourceGetType(given) as String? else { return nil }
-        // Before its header is read: that alone loads the whole raw decoder.
-        if UTType(type)?.conforms(to: .rawImage) == true {
-            guard 40 * Self.mb <= room else { return nil }
-            (bytes, source, whole) = (40 * Self.mb, given, false)
-            return
-        }
-        guard let about = CGImageSourceCopyPropertiesAtIndex(given, 0, [kCGImageSourceShouldCache: false] as CFDictionary) as? [CFString: Any],
-              let width = about[kCGImagePropertyPixelWidth] as? Int, let height = about[kCGImagePropertyPixelHeight] as? Int, width > 0, height > 0 else { return nil }
-        let (pixels, over) = width.multipliedReportingOverflow(by: height)
-        guard !over, pixels < 1 << 40 else { return nil }
-        let depth = max(1, ((about[kCGImagePropertyDepth] as? Int ?? 8) + 7) / 8)
-        let tiff = about[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
-        let tile = (tiff?[kCGImagePropertyTIFFTileWidth] as? Int).flatMap { wide in (tiff?[kCGImagePropertyTIFFTileLength] as? Int).map { $0.multipliedReportingOverflow(by: wide) } }
-        var (from, own) = (given, false)
-        let bytes: Int
-        switch UTType(type) {
-        case .jpeg?:
-            if (about[kCGImagePropertyJFIFDictionary] as? [CFString: Any])?[kCGImagePropertyJFIFIsProgressive] as? Bool == true {
-                bytes = 6 * Self.mb + pixels * 2 / 5 + width * 120
-            } else if pixels > 64_000_000 {
-                bytes = 9 * Self.mb + pixels
-            } else {
-                let plain = PlainJPEG.source(file), inks = about[kCGImagePropertyColorModel] as? String == kCGImagePropertyColorModelCMYK as String
-                from = plain ?? given
-                bytes = plain == nil ? 20 * Self.mb : inks ? 9 * Self.mb : min(9 * Self.mb, 6 * Self.mb + width * 260)
-            }
-        case .png?:
-            let read = (about[kCGImagePropertyPNGDictionary] as? [CFString: Any])?[kCGImagePropertyPNGInterlaceType] as? Int ?? 0
-            let indexed = about[kCGImagePropertyIsIndexed] as? Bool == true
-            bytes = read != 0 || indexed ? 4 * Self.mb + pixels * 4 * depth : 5 * Self.mb + width * 4 * depth * 370
-        case .heic?, .heif?, UTType("public.avif")?:
-            let inTiles = tile.map { !$0.overflow && $0.partialValue <= 4 << 20 } ?? false
-            // More than 8 bits: 82 MB at 12 MP and 89 at 48, on a Mac.
-            let all = !inTiles ? 6 * Self.mb + pixels * 6 : depth > 1 ? 83 * Self.mb + pixels / 4 : min(15 * Self.mb, 11 * Self.mb / 2 + pixels * 3 / 10)
-            // Phones put a small picture of it in the file, which is decoded alone.
-            own = all > room
-            bytes = own ? 8 * Self.mb : all
-        case .tiff?:
-            bytes = tile == nil ? 6 * Self.mb + width * 4 * depth * (depth > 1 ? 180 : 100) : 3 * Self.mb + pixels * 9 / 2 * depth
-        case .bmp?:
-            bytes = 6 * Self.mb + width * 4 * 100
-        case UTType("public.jpeg-2000")?:
-            bytes = 10 * Self.mb
-        case .webP? where Self.isLossy(file):
-            bytes = 3 * Self.mb + pixels * 4
-        default:
-            bytes = 4 * Self.mb + pixels * 8 * depth
-        }
+    /* Nil for a file that takes more than `room`, and for one `PictureHeader` doesn't know. With no room it isn't opened. */
+    init?(_ file: URL, room: Int = .max) {
+        guard room >= 4 * Self.mb, let header = PictureHeader(file) else { return nil }
+        let beside = 3 * header.beside
+        var (bytes, whole) = (Self.all(header) + 3 * header.tile.length + beside, true)
+        if bytes > room, let small = header.small { (bytes, whole) = (6 * Self.mb + small.pixels * 10 + 3 * small.length + beside, false) }
         guard bytes <= room else { return nil }
-        (self.bytes, source, whole) = (bytes, from, !own)
+        (self.bytes, self.whole, self.header, self.file) = (bytes, whole, header, file)
     }
+
+    /* What to read the picture from. */
+    var source: CGImageSource? {
+        guard header.kind == .jpeg || header.kind == .gif else { return CGImageSourceCreateWithURL(file as CFURL, nil) }
+        return PlainFile.source(file, hiding: header.extras, upTo: header.end)
+    }
+
+    private static func all(_ header: PictureHeader) -> Int {
+        let width = header.width, pixels = header.pixels
+        switch (header.kind, header.reading) {
+        case (.jpeg, .pieces): return (pixels > 64_000_000 ? 9 * mb + pixels : pixels > 50_000_000 ? 8 * mb : 7 * mb) + width * 110
+        case (.jpeg, .shrunk): return 7 * mb + pixels * 3 / 5 + width * 120
+        case (.png, .pieces): return 5 * mb + width * (header.pixelBytes > 8 ? 3800 : 1480)
+        case (.heif, .pieces): return 7 * mb + header.tile.pixels * 6 + pixels * 3 / 20
+        case (.heif, .whole) where header.pixelBytes > 12: return 83 * mb + pixels * header.pixelBytes
+        default: return 6 * mb + pixels * header.pixelBytes
+        }
+    }
+
+    /* The least a video takes. With less room it isn't opened. */
+    static let leastForVideo = 8 * mb
 
     /* A video's frame. What the device has a decoder for is decoded outside this process. */
     static func video(width: CGFloat, height: CGFloat, codec: CMVideoCodecType) -> Int {
         let pixels = abs(width * height)
         guard pixels.isFinite, pixels < 1e12 else { return .max }
-        return VTIsHardwareDecodeSupported(codec) ? 8 * mb : 4 * mb + Int(pixels) * 7 / 2
-    }
-
-    private static func isLossy(_ file: URL) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return false }
-        defer { try? handle.close() }
-        return (try? handle.read(upToCount: 16))?.dropFirst(12) == Data("VP8 ".utf8)
+        return VTIsHardwareDecodeSupported(codec) ? leastForVideo : max(leastForVideo, 4 * mb + Int(pixels) * 7 / 2)
     }
 }
 
 /*
- * A JPEG whose extras aren't seen: a phone writes a brightness map and how to use it beside its picture, and drawing with them
- * takes twice the memory for the same small picture. What says how it looks and which way up it is stays. The file is read where
- * it lies: a page is copied only where a mark is changed, and nothing reaches the disk.
+ * A file without what its picture can do without. A phone writes a brightness map and how to use it beside a JPEG, and drawing with
+ * them takes twice the memory for the same small picture: each extra becomes a comment, and what says how it looks and which way up
+ * it is stays. Of a GIF only the first picture is left. The file is read where it lies: a page is copied only where a mark is
+ * changed, and nothing reaches the disk.
  */
-enum PlainJPEG {
-    /* No header is this long. Every page of one that says so would be copied. */
-    private static let most = 4 << 20
-
-    /* Nil when it isn't put together as a JPEG is. */
-    static func source(_ file: URL) -> CGImageSource? {
+enum PlainFile {
+    /* As `PictureHeader` found them: where each extra begins, and where the first picture ends. */
+    static func source(_ file: URL, hiding extras: [Int], upTo end: Int?) -> CGImageSource? {
         let handle = open(file.path, O_RDONLY)
         guard handle >= 0 else { return nil }
         defer { close(handle) }
         var about = stat()
-        guard fstat(handle, &about) == 0, about.st_size > 4, let bytes = mmap(nil, Int(about.st_size), PROT_READ | PROT_WRITE, MAP_PRIVATE, handle, 0), bytes != MAP_FAILED else { return nil }
-        let mapped = UnsafeMutableRawBufferPointer(start: bytes, count: Int(about.st_size))
-        guard hideExtras(mapped), let provider = CGDataProvider(dataInfo: nil, data: bytes, size: mapped.count, releaseData: { _, data, size in munmap(UnsafeMutableRawPointer(mutating: data), size) }) else {
-            munmap(bytes, mapped.count)
+        guard fstat(handle, &about) == 0, about.st_size > 4 else { return nil }
+        let count = min(Int(about.st_size), end.map { $0 + 1 } ?? .max)
+        guard let bytes = mmap(nil, count, PROT_READ | PROT_WRITE, MAP_PRIVATE, handle, 0), bytes != MAP_FAILED else { return nil }
+        let mapped = UnsafeMutableRawBufferPointer(start: bytes, count: count)
+        // The file is the one that was looked at, unless somebody wrote to it since.
+        for at in extras where at + 1 < count { mapped[at + 1] = 0xFE }
+        // How a GIF says it is over.
+        if let end, end < count { mapped[end] = 0x3B }
+        guard let provider = CGDataProvider(dataInfo: nil, data: bytes, size: count, releaseData: { _, data, size in munmap(UnsafeMutableRawPointer(mutating: data), size) }) else {
+            munmap(bytes, count)
             return nil
         }
         return CGImageSourceCreateWithDataProvider(provider, nil)
-    }
-
-    /* Each extra before the picture becomes a comment. */
-    static func hideExtras(_ file: UnsafeMutableRawBufferPointer) -> Bool {
-        guard file.count > 4, file[0] == 0xFF, file[1] == 0xD8 else { return false }
-        var at = 2
-        while at + 4 <= min(file.count, most), file[at] == 0xFF {
-            let mark = file[at + 1], next = at + 2 + (Int(file[at + 2]) << 8 | Int(file[at + 3]))
-            if mark == 0xDA { return true }
-            guard next >= at + 4, next <= file.count else { return false }
-            let says = { (name: String) in file[(at + 4) ..< next].starts(with: name.utf8) }
-            let extra = switch mark {
-            case 0xE1: !says("Exif\0")
-            case 0xE2: !says("ICC_PROFILE\0")
-            // 0xEE says how its colours are to be read. JFIF (0xE0) says what goes without saying, and is taken with the extras.
-            case 0xE0, 0xE3 ... 0xED, 0xEF: true
-            default: false
-            }
-            if extra { file[at + 1] = 0xFE }
-            at = next
-        }
-        return false
     }
 }

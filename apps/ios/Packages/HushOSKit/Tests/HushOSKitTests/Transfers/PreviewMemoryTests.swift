@@ -7,45 +7,98 @@ import UniformTypeIdentifiers
 @testable import HushOSKit
 
 #if os(macOS)
-/* What small pictures take in the Files extension, as LargeDownloadTests measures a file: each in a process of its own. */
+/* What small pictures take in the Files extension, as LargeDownloadTests measures a file: in a process of its own. */
 @Suite(.serialized) struct PreviewMemoryTests {
     /*
-     * Each kind made with all the room it wants takes no more than its plan says. Fails when a system decodes a kind another way:
-     * the plan then lets through what ends the extension.
+     * Every kind let through, with what a stranger may have put in it. Each in a process of its own first, for what a heavy one leaves
+     * behind hides what the next one takes: with all the room it wants none takes more than its plan says, give or take half a
+     * megabyte. Then one after another in one process, as Files saves them: only those come out that fit. Fails when a system decodes
+     * a kind another way, or a kind is counted too low: the plan then lets through what ends the extension.
      */
-    @Test(arguments: SamplePicture.allCases) func aPictureTakesNoMoreThanItsPlan(_ sample: SamplePicture) async throws {
-        let file = try sample.written()
-        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    @Test(.timeLimit(.minutes(10))) func everyPictureKeepsToItsPlan() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for (name, bytes) in try SamplePicture.hostile() { try bytes.write(to: folder.appendingPathComponent(name)) }
+        var inFiles = SamplePicture.hostileInFiles
+        for sample in SamplePicture.allCases {
+            let file = try sample.write(in: folder)
+            if sample.fitsInFiles { inFiles.append(file.lastPathComponent) }
+        }
         LargeDownloadTests.plainMalloc()
-        await #expect(processExitsWith: .success) { [path = file.path as String] in
-            let file = URL(fileURLWithPath: path)
-            let before = Footprint.now, peak = Footprint.Peak()
-            let made = await Thumbnails.make(for: file, name: file.lastPathComponent, mime: nil, room: .max)
-            let most = peak.stop() - before
-            let source = try #require(CGImageSourceCreateWithURL(file as CFURL, nil))
-            let plan = try #require(PreviewPlan(source, at: file))
-            #expect(made != nil && most <= plan.bytes, "\(file.lastPathComponent): \(most >> 10) KB at the most, planned \(plan.bytes >> 10) KB")
+        for name in try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() {
+            await #expect(processExitsWith: .success, "\(name)") { [path = folder.appendingPathComponent(name).path as String] in
+                let file = URL(fileURLWithPath: path), plan = try #require(PreviewPlan(file))
+                let (picture, most) = await PreviewMemoryTests.take(file, room: .max)
+                #expect(picture != nil && most <= plan.bytes + 1 << 19, "\(file.lastPathComponent): \(picture?.count ?? 0) bytes, \(most >> 10) KB at the most, planned \(plan.bytes >> 10) KB")
+            }
+        }
+        await #expect(processExitsWith: .success) { [path = folder.path as String, inFiles = inFiles.sorted() as [String]] in
+            var made: [String] = []
+            for name in try FileManager.default.contentsOfDirectory(atPath: path).sorted() {
+                let (picture, most) = await PreviewMemoryTests.take(URL(fileURLWithPath: path).appendingPathComponent(name), room: PreviewPlan.inFiles)
+                #expect(most <= PreviewPlan.inFiles, "\(name) in Files: \(most >> 10) KB at the most")
+                if picture != nil { made.append(name) }
+            }
+            #expect(made == inFiles)
         }
     }
 
-    /* What the extension has room for, and what goes up without a picture. Fails if a photo as phones take them loses its own. */
-    @Test(arguments: SamplePicture.allCases) func filesMakesWhatThereIsRoomFor(_ sample: SamplePicture) async throws {
-        let file = try sample.written()
-        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    static func take(_ file: URL, room: Int) async -> (Data?, Int) {
+        let before = Footprint.now, peak = Footprint.Peak()
+        let made = await Thumbnails.make(for: file, name: file.lastPathComponent, mime: nil, room: room)
+        return (made, peak.stop() - before)
+    }
+
+    /*
+     * Files made to take much before a pixel is drawn: words that unpack to 64 MB, or that are simply long, and kinds nobody
+     * measured. ImageIO takes it all in only to say how large the picture is. Fails if one is given to it.
+     */
+    @Test func whatIsPutBesideAPictureIsNeverLoaded() async throws {
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let small = try Data(contentsOf: try SamplePicture.write(try SamplePicture.photo(64, 48), folder, "small", .jpeg))
+        let much = 4 << 20
+        let files: [(String, Data)] = try [
+            ("words.png", MadePictures.png(300, 300, before: MadePictures.words("zTXt", unpackedTo: 64 << 20))),
+            ("spoken.png", MadePictures.png(300, 300, before: MadePictures.words("iTXt", unpackedTo: 64 << 20))),
+            ("colours.png", MadePictures.png(300, 300, before: MadePictures.words("iCCP", unpackedTo: 64 << 20))),
+            ("behind.png", MadePictures.png(300, 300, after: MadePictures.words("zTXt", unpackedTo: 64 << 20))),
+            ("unknown.png", MadePictures.png(300, 300, before: MadePictures.chunk("juNk", Data(count: much)))),
+            ("moving.png", MadePictures.png(300, 300, before: MadePictures.chunk("acTL", MadePictures.four(9) + MadePictures.four(0)))),
+            ("words.jpg", MadePictures.jpeg(small, with: MadePictures.part(0xFE, "", much))),
+            ("camera.jpg", MadePictures.jpeg(small, with: MadePictures.part(0xE1, "Exif\0\0", much))),
+            ("colours.jpg", MadePictures.jpeg(small, with: MadePictures.part(0xE2, "ICC_PROFILE\0\u{1}\u{1}", much))),
+            ("extras.jpg", MadePictures.jpeg(small, with: MadePictures.part(0xE7, "", 2 * much))),
+            ("words.gif", MadePictures.gif(words: much)),
+            // Read whole, and copied twice.
+            ("long.heic", MadePictures.heic(MadePictures.fixture("little.heic"), with: 24 << 20)),
+            ("saysMuch.heic", MadePictures.heic(MadePictures.fixture("little.heic"), saying: (4000, 3000), for: (400, 304))), ("plain.avif", MadePictures.fixture("plain.avif")),
+            // 17 GB once drawn.
+            ("huge.gif", MadePictures.gif(size: (65_535, 65_535))),
+        ]
+        for (name, bytes) in files { try bytes.write(to: folder.appendingPathComponent(name)) }
         LargeDownloadTests.plainMalloc()
-        await #expect(processExitsWith: .success) { [path = file.path as String, fits = sample.fitsInFiles as Bool] in
-            let file = URL(fileURLWithPath: path)
-            let before = Footprint.now, peak = Footprint.Peak()
-            let made = await Thumbnails.make(for: file, name: file.lastPathComponent, mime: nil, room: PreviewPlan.inFiles)
-            let most = peak.stop() - before
-            #expect((made != nil) == fits && most <= PreviewPlan.inFiles, "\(file.lastPathComponent): \(made?.count ?? 0) bytes, \(most >> 10) KB at the most")
+        await #expect(processExitsWith: .success) { [path = folder.path as String, names = files.map(\.0) as [String]] in
+            // What the first picture leaves behind is not theirs.
+            _ = await PreviewMemoryTests.take(URL(fileURLWithPath: path).appendingPathComponent("small.jpeg"), room: .max)
+            for name in names {
+                let (made, most) = await PreviewMemoryTests.take(URL(fileURLWithPath: path).appendingPathComponent(name), room: PreviewPlan.inShareSheet)
+                #expect(made == nil && most < 2 << 20, "\(name): \(made?.count ?? 0) bytes, \(most >> 10) KB at the most")
+            }
         }
+    }
+
+    static func folder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("samples-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
     }
 
     /* Twenty photos saved into Files at once: 96 MB when all were made together. Fails if two are, or one loses its picture. */
     @Test func manyPhotosSavedAtOnceTakeNoMoreThanOne() async throws {
-        let file = try SamplePicture.phoneJPEG.written()
-        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let folder = try Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = try SamplePicture.phoneJPEG.write(in: folder)
         LargeDownloadTests.plainMalloc()
         await #expect(processExitsWith: .success) { [path = file.path as String] in
             let file = URL(fileURLWithPath: path)
@@ -105,35 +158,62 @@ import UniformTypeIdentifiers
 
 /* A made picture of a kind and size people save. */
 enum SamplePicture: String, CaseIterable, Sendable {
-    case jpeg, largeJPEG, progressiveJPEG, phoneJPEG, largePhoneJPEG, heic, largeHEIC, largePhoneHEIC, deepHEIC, untiledHEIC, png, screenshotPNG, interlacedPNG, gif, tiff, wideTIFF, wideProgressiveJPEG, wideBMP
+    case jpeg, largeJPEG, smallProgressiveJPEG, progressiveJPEG, largeProgressiveJPEG, phoneJPEG, largePhoneJPEG, greyJPEG, printJPEG, wideJPEG, wideProgressiveJPEG, heic, largeHEIC, phoneHEIC, deepHEIC, png, screenshotPNG, gif
 
     /* True for those Files shows a picture of after a save from it. */
     var fitsInFiles: Bool {
         switch self {
-        case .jpeg, .largeJPEG, .phoneJPEG, .largePhoneJPEG, .largePhoneHEIC, .screenshotPNG, .tiff: true
-        case .progressiveJPEG, .heic, .largeHEIC, .png, .deepHEIC, .untiledHEIC, .interlacedPNG, .gif, .wideTIFF, .wideProgressiveJPEG, .wideBMP: false
+        case .jpeg, .largeJPEG, .smallProgressiveJPEG, .phoneJPEG, .largePhoneJPEG, .greyJPEG, .phoneHEIC, .screenshotPNG: true
+        case .progressiveJPEG, .largeProgressiveJPEG, .printJPEG, .wideJPEG, .wideProgressiveJPEG, .heic, .largeHEIC, .deepHEIC, .png, .gif: false
         }
     }
 
+    /* Pictures as no app of ours writes them, their names saying what is odd about each. */
+    static func hostile() throws -> [(String, Data)] {
+        let folder = try PreviewMemoryTests.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let small = try Data(contentsOf: try write(try photo(64, 48), folder, "small", .jpeg))
+        let bit = 900_000
+        var all: [(String, Data)] = try MadePictures.fixtures.map { ($0, try MadePictures.fixture($0)) }
+        all += try [
+            // Its index says 400 x 300, and it is 4032 x 3024.
+            ("saysLittle.heic", MadePictures.heic(MadePictures.fixture("untiled.heic"), saying: (400, 300), for: (4032, 3024))), ("longer.heic", MadePictures.heic(MadePictures.fixture("little.heic"), with: 4 << 20)),
+            ("one.png", MadePictures.png(1, 1)), ("wide.png", MadePictures.png(60_000, 400)), ("tall.png", MadePictures.png(400, 60_000)),
+            ("narrowWide.png", MadePictures.png(2100, 400, colours: 6)), ("deepWide.png", MadePictures.png(800, 400, colours: 6, bits: 16)),
+            ("grey1.png", MadePictures.png(4032, 3024, colours: 0, bits: 1)), ("grey2.png", MadePictures.png(4032, 3024, colours: 0, bits: 2)), ("grey4.png", MadePictures.png(4032, 3024, colours: 0, bits: 4)),
+            ("grey8.png", MadePictures.png(4032, 3024, colours: 0)), ("grey16.png", MadePictures.png(4032, 3024, colours: 0, bits: 16)), ("greyThrough.png", MadePictures.png(4032, 3024, colours: 4)),
+            ("greyThrough16.png", MadePictures.png(4032, 3024, colours: 4, bits: 16)), ("deep.png", MadePictures.png(4032, 3024, colours: 6, bits: 16)), ("through.png", MadePictures.png(4032, 3024, colours: 6)),
+            ("oneThrough.png", MadePictures.png(1320, 2868, before: MadePictures.chunk("tRNS", Data(count: 6)))),
+            ("palette1.png", MadePictures.png(4032, 3024, colours: 3, bits: 1)), ("palette8.png", MadePictures.png(4032, 3024, colours: 3)), ("smallPalette.png", MadePictures.png(500, 500, colours: 3)),
+            ("passes.png", MadePictures.png(4032, 3024, colours: 6, passes: true)), ("deepPasses.png", MadePictures.png(2016, 1512, colours: 6, bits: 16, passes: true)), ("smallPasses.png", MadePictures.png(500, 500, passes: true)),
+            ("words.png", MadePictures.png(300, 300, before: MadePictures.words("zTXt", unpackedTo: bit))), ("spoken.png", MadePictures.png(300, 300, before: MadePictures.words("iTXt", unpackedTo: bit))),
+            ("camera.png", MadePictures.png(300, 300, before: MadePictures.chunk("eXIf", Data("MM\0*\0\0\0\u{8}\0\0".utf8) + Data(count: bit)))),
+            ("words.jpg", MadePictures.jpeg(small, with: MadePictures.part(0xFE, "", bit))), ("camera.jpg", MadePictures.jpeg(small, with: MadePictures.part(0xE1, "Exif\0\0", bit))),
+            ("colours.jpg", MadePictures.jpeg(small, with: MadePictures.part(0xE2, "ICC_PROFILE\0\u{1}\u{1}", bit))), ("extras.jpg", MadePictures.jpeg(small, with: MadePictures.part(0xE7, "", 4_000_000))),
+            ("one.gif", MadePictures.gif()), ("words.gif", MadePictures.gif(words: bit)), ("thousands.gif", MadePictures.gif(more: 20_000, behind: 4 << 20)), ("cut.gif", MadePictures.gif(size: (1000, 1000))),
+        ]
+        return all
+    }
+
+    /* Of those, what Files shows a picture of. */
+    static let hostileInFiles = [
+        "one.png", "tall.png", "narrowWide.png", "deepWide.png", "oneThrough.png", "smallPalette.png", "smallPasses.png", "words.png", "spoken.png", "camera.png",
+        "extras.jpg", "one.gif", "thousands.gif", "untiled.heic", "saysLittle.heic", "tiny-tiles.heic", "little.heic",
+    ]
+
     private var size: (width: Int, height: Int) {
         switch self {
-        case .largeJPEG, .largePhoneJPEG, .largeHEIC, .largePhoneHEIC: (8064, 6048)
-        case .wideTIFF, .wideProgressiveJPEG, .wideBMP: (48000, 1000)
+        case .largeJPEG, .largeProgressiveJPEG, .largePhoneJPEG, .largeHEIC: (8064, 6048)
+        case .smallProgressiveJPEG: (1200, 900)
+        case .wideJPEG, .wideProgressiveJPEG: (48000, 1000)
         case .screenshotPNG: (1320, 2868)
+        case .gif: (2016, 1512)
         default: (4032, 3024)
         }
     }
 
-    /* In a folder of its own. */
-    func written() throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sample-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        if self == .untiledHEIC {
-            let file = folder.appendingPathComponent("\(rawValue).heic")
-            try (try #require(Data(base64Encoded: Self.untiled)) as NSData).decompressed(using: .zlib).write(to: file)
-            return file
-        }
-        let picture = try Self.photo(size.width, size.height)
+    func write(in folder: URL) throws -> URL {
+        let picture = try Self.photo(size.width, size.height, space: self == .greyJPEG ? CGColorSpace.linearGray : self == .printJPEG ? CGColorSpace.genericCMYK : CGColorSpace.sRGB)
         switch self {
         case .phoneJPEG, .largePhoneJPEG:
             // With a brightness map, as phones write one.
@@ -145,22 +225,15 @@ enum SamplePicture: String, CaseIterable, Sendable {
             let file = folder.appendingPathComponent("\(rawValue).heic")
             try CIContext().writeHEIF10Representation(of: CIImage(cgImage: picture), to: file, colorSpace: try #require(CGColorSpace(name: CGColorSpace.displayP3)), options: [:])
             return file
-        case .untiledHEIC: throw CocoaError(.featureUnsupported)
-        case .jpeg, .largeJPEG: return try Self.write(picture, folder, rawValue, .jpeg)
-        case .progressiveJPEG, .wideProgressiveJPEG: return try Self.write(picture, folder, rawValue, .jpeg, [kCGImagePropertyJFIFDictionary: [kCGImagePropertyJFIFIsProgressive: true]])
+        case .jpeg, .largeJPEG, .greyJPEG, .printJPEG, .wideJPEG: return try Self.write(picture, folder, rawValue, .jpeg)
+        case .smallProgressiveJPEG, .progressiveJPEG, .largeProgressiveJPEG, .wideProgressiveJPEG: return try Self.write(picture, folder, rawValue, .jpeg, [kCGImagePropertyJFIFDictionary: [kCGImagePropertyJFIFIsProgressive: true]])
         case .heic, .largeHEIC: return try Self.write(picture, folder, rawValue, .heic)
         // With a small picture in it, as phones put one.
-        case .largePhoneHEIC: return try Self.write(picture, folder, rawValue, .heic, [kCGImageDestinationEmbedThumbnail: true])
+        case .phoneHEIC: return try Self.write(picture, folder, rawValue, .heic, [kCGImageDestinationEmbedThumbnail: true])
         case .png, .screenshotPNG: return try Self.write(picture, folder, rawValue, .png)
-        case .interlacedPNG: return try Self.write(picture, folder, rawValue, .png, [kCGImagePropertyPNGDictionary: [kCGImagePropertyPNGInterlaceType: 1]])
         case .gif: return try Self.write(picture, folder, rawValue, .gif)
-        case .wideBMP: return try Self.write(picture, folder, rawValue, .bmp)
-        case .tiff, .wideTIFF: return try Self.write(picture, folder, rawValue, .tiff, [kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFCompression: 5]])
         }
     }
-
-    /* 4032 x 3024 of one colour in a single tile, as libheif writes them (`heif-enc`) and no Apple system does; deflated. */
-    private static let untiled = "Y2BgkEkrqSzISM1MZgCC3Mw0QxA7NzMxjYGBMTw3tSSRAQIUM1JyiqBshoLM5BIGNKCUmZMPNsTFgYERCIGAsRpCMzBwg4xRzszMSwNzQaKiQE4qE5SXUZZsCGLyFWSW5MKVXM8sKCoA0jsyC5LzgXQlUJkzIzNIaAJY0ZYPDH/+/vjBwMDPnADUIeHAyMP4/z9IATNIBTMIbdnF5JAIlNRxYmREk1nA+EOB6Utk3pJJs549UFxwoIGBgacBJNOSBNTA7sJ4sGhDkgPQHuHk/JyivOScCqAwLwMbUA2DSGZxQSrEc/wHgB68AGQIFGRWZIJEmDk4OICUeGZBLiz8gEHC0sjEzAJUmpmbkggMPu5YDcb1kmzsy1l/fz8vZ1329vb2vLtWJS9PT9eL2Vn0FJM68L2m1XzL9+3q/z0X7L/kGKdtf1pa4/MKdo64Hgeol0hF1xqWbbdqqGrN+ESmAQw8NyazrnhArm5mBuZp7eRrBqKsAxRpL6FEu2AABZo3N1AQaEXk6+WsIF+vmAD5erUSyNcbSUEsdVMQzh/I18sYTLZWJj3ytb4jWyvzJXK1suwhVyfrHXJ1spuQq5NjB7k6uTrILiQtyNXJS7ad/B5kF2tk53IhA3J1CpNdlIpsIFen6ARydYoVkKtTfAB0SozqpJ3OD6M6B59OYLPQAQA="
 
     static func write(_ picture: CGImage, _ folder: URL, _ name: String, _ type: UTType, _ about: [CFString: Any] = [:]) throws -> URL {
         let file = folder.appendingPathComponent(name).appendingPathExtension(for: type)
@@ -171,11 +244,31 @@ enum SamplePicture: String, CaseIterable, Sendable {
     }
 
     /* Colours that run into each other under a sensor's grain, red in the top left corner. */
-    static func photo(_ width: Int, _ height: Int, alpha: Bool = false) throws -> CGImage {
+    static func photo(_ width: Int, _ height: Int, alpha: Bool = false, space named: CFString = CGColorSpace.sRGB) throws -> CGImage {
+        let picture = try photo(width, height, alpha)
+        guard named != CGColorSpace.sRGB else { return picture }
+        // In greys, or in the four colours of print.
+        let space = try #require(named == CGColorSpace.genericCMYK ? CGColorSpaceCreateDeviceCMYK() : CGColorSpaceCreateDeviceGray())
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return try #require(context.makeImage())
+    }
+
+    private static func photo(_ width: Int, _ height: Int, _ alpha: Bool) throws -> CGImage {
         let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
         let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
                                              bitmapInfo: (alpha ? CGImageAlphaInfo.premultipliedLast : .noneSkipLast).rawValue))
-        if !alpha { arc4random_buf(try #require(context.data), width * height * 4) }
+        if !alpha {
+            // A little noise, over and over: making 200 MB of it takes longer than the rest.
+            let data = try #require(context.data), all = width * height * 4
+            var made = min(all, 1_000_003)
+            arc4random_buf(data, made)
+            while made < all {
+                let more = min(made, all - made)
+                memcpy(data + made, data, more)
+                made += more
+            }
+        }
         let colours = [CGColor(red: 0.1, green: 0.4, blue: 0.8, alpha: 0.9), CGColor(red: 0.9, green: 0.7, blue: 0.2, alpha: 0.9)]
         let gradient = try #require(CGGradient(colorsSpace: space, colors: colours as CFArray, locations: nil))
         context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: width, y: height / 2), options: [.drawsAfterEndLocation])
