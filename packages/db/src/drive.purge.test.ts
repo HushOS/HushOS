@@ -406,7 +406,7 @@ describe('the sweeps', () => {
         expect((await drive.listUnreplicatedObjects()).map((r) => r.objectId)).toEqual([
             published.objectId,
         ]);
-        await drive.markObjectReplicated(published.objectId);
+        await drive.markObjectReplicated((await drive.listUnreplicatedObjects())[0]!);
         expect((await drive.listPendingObjectDeletions())[0]?.replicated).toBe(true);
         const undoUntil = new Date(Date.now() + 1000);
         await drive.markPrimaryDeleted(published.objectId, undoUntil);

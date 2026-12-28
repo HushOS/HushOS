@@ -136,16 +136,16 @@ The code lives in `packages/drive`, `packages/db/src/drive.ts` and `packages/cry
 
 ### Worker jobs as they run
 
-| Job                    | Schedule and behaviour                                                                                                                                                         |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `drive.expire-uploads` | As designed                                                                                                                                                                    |
-| `drive.delete-objects` | As designed                                                                                                                                                                    |
-| `drive.replicate`      | As designed                                                                                                                                                                    |
-| `drive.purge`          | Trash and superseded versions past 30 days, tombstones past 90                                                                                                                 |
-| `drive.audit-usage`    | As designed                                                                                                                                                                    |
-| `drive.audit-objects`  | Nightly, least recently confirmed first; `drive.audit-replica` weekly when a replica is configured. A primary copy the replica still holds is copied back rather than reported |
-| `drive.orphan-sweep`   | A bounded page of the bucket nightly, continuing from a stored cursor; paused by `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL` after a restore                                             |
-| `drive.tier`           | A no-op unless `STORAGE_COLD_CLASS` names the provider's class; a read warms an object back on the next nightly pass, not on the request                                       |
+| Job                    | Schedule and behaviour                                                                                                                                                                                                                                          |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `drive.expire-uploads` | As designed                                                                                                                                                                                                                                                     |
+| `drive.delete-objects` | As designed                                                                                                                                                                                                                                                     |
+| `drive.replicate`      | Every five minutes, and `drive.replicate-large` every minute beside it for objects over 64 MiB. A copy that was cut off goes on where it stopped; see [Backups](#backups)                                                                                       |
+| `drive.purge`          | Trash and superseded versions past 30 days, tombstones past 90                                                                                                                                                                                                  |
+| `drive.audit-usage`    | As designed                                                                                                                                                                                                                                                     |
+| `drive.audit-objects`  | Nightly, least recently confirmed first; `drive.audit-replica` weekly when a replica is configured. A primary copy the replica still holds is copied back rather than reported                                                                                  |
+| `drive.orphan-sweep`   | A bounded page of the bucket nightly, continuing from a stored cursor; paused by `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL` after a restore. Then the copies begun at the replica and never finished: ended after a day once nothing owes them, after a week in any case |
+| `drive.tier`           | A no-op unless `STORAGE_COLD_CLASS` names the provider's class; a read warms an object back on the next nightly pass, not on the request                                                                                                                        |
 
 ### Goals for the first release
 
@@ -2014,18 +2014,18 @@ A native client cannot be redeployed. A File Provider extension or a CLI that so
 
 ### Worker jobs
 
-| Job                    | Runs                                                                                                                                                                                              |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `drive.expire-uploads` | Hourly                                                                                                                                                                                            |
-| `drive.purge`          | Daily, for trash and superseded versions past 30 days and for tombstones past 90                                                                                                                  |
-| `drive.purge-subtree`  | The fan-out queue a purge request pushes its node onto                                                                                                                                            |
-| `drive.empty-trash`    | A workspace's trash roots in batches                                                                                                                                                              |
-| `drive.replicate`      | Queued for every completed object; copies it to the replica and sets `replicated_at` on the object row, and `replicated` on its outbox row if purge got there first                               |
-| `drive.delete-objects` | Drains `drive_object_deletions`, deleting the primary copy only for rows whose object is on the replica, or at once when no replica is configured, and the replica copy 30 days after the primary |
-| `drive.audit-usage`    | Nightly                                                                                                                                                                                           |
-| `drive.audit-objects`  | Nightly, sampling the replica weekly                                                                                                                                                              |
-| `drive.tier`           | Nightly                                                                                                                                                                                           |
-| `drive.orphan-sweep`   | Weekly                                                                                                                                                                                            |
+| Job                                        | Runs                                                                                                                                                                                                  |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `drive.expire-uploads`                     | Hourly                                                                                                                                                                                                |
+| `drive.purge`                              | Daily, for trash and superseded versions past 30 days and for tombstones past 90                                                                                                                      |
+| `drive.purge-subtree`                      | The fan-out queue a purge request pushes its node onto                                                                                                                                                |
+| `drive.empty-trash`                        | A workspace's trash roots in batches                                                                                                                                                                  |
+| `drive.replicate`, `drive.replicate-large` | Copy every completed object the replica does not hold, small and large ones beside each other, and set `replicated_at` on the object row, and `replicated` on its outbox row if purge got there first |
+| `drive.delete-objects`                     | Drains `drive_object_deletions`, deleting the primary copy only for rows whose object is on the replica, or at once when no replica is configured, and the replica copy 30 days after the primary     |
+| `drive.audit-usage`                        | Nightly                                                                                                                                                                                               |
+| `drive.audit-objects`                      | Nightly, sampling the replica weekly                                                                                                                                                                  |
+| `drive.tier`                               | Nightly                                                                                                                                                                                               |
+| `drive.orphan-sweep`                       | Weekly                                                                                                                                                                                                |
 
 Account deletion writes every object of the workspace to `drive_object_deletions` inside the transaction that removes the rows.
 
@@ -2135,7 +2135,21 @@ Database backups are already an operator duty; Drive adds the bucket.
 The two are different things: file versions are rows in `file_versions`, and the store's versioning would only make deletes undoable, which the replica does instead.
 
 - When an upload completes, `drive.replicate` copies the new object to the replica and sets `replicated_at`.
-    - Objects are immutable, so a copy is never stale and a retry is harmless.
+    - Objects are immutable, so a copy is never stale and a retry is harmless. The upload that made an object wrote it, and nothing writes it again. The tiering job rewrites an object in place, with the same bytes.
+- Objects over 64 MiB have a job of their own, `drive.replicate-large`, so no small file waits for a large one.
+- An object is copied in the parts it was uploaded in (8 MiB), four at once, so a copy holds about 32 MiB in memory.
+- A copy that a deploy, a crash or an error cut off goes on from the parts the replica has.
+    - The unfinished upload at the replica is the only record of it. The worker lists it and its parts, and takes over those with the right number and size.
+    - A run lasts until nothing is left to copy, up to 23 hours, and ends at once when the worker is told to stop. After a crash another begins within about two minutes, once pg-boss misses the job's heartbeats.
+    - The 30 minutes that Drive's jobs otherwise have never ended a copy: pg-boss only calls such a job failed, and the code in it runs on until it heeds the job's signal, as copies now do.
+    - A replica whose credentials may not list uploads gets each object in one go, as before.
+- `replicated_at` is set only once the whole object is known to be there:
+    - the store checks each part against its MD5 as it arrives (`Content-MD5`);
+    - R2, Garage and S3 name a multipart object by the MD5 of its parts' MD5s. So the parts the replica lists, those taken over included, are compared with the primary's own name for the object, without reading it again;
+    - where the primary's name can't be made from those parts, the worker reads the object a second time and compares each part. A restart in the middle of that begins it again;
+    - the object at the replica then has to have the primary's size.
+- One worker at a time runs each of the two jobs, under a lock in the database.
+- An object whose deletion is over before its copy is loses the copy too, through the outbox, and the unfinished upload with it.
 - Deletion goes through `drive_object_deletions`: the primary copy is deleted only once the row says the object is on the replica.
     - So an upload that is purged before replication caught up keeps its only copy until the replica has it.
     - The promised recovery copy always exists.

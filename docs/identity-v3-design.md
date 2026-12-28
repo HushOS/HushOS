@@ -549,15 +549,15 @@ Objects of 64 GiB are well inside all of these.
 
 ### What has to change besides the format
 
-| What                          | Today                                                                                     | Then                                                                                              |
-| ----------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| The upload window             | 24 hours from the start, whatever arrives                                                 | 24 hours from the last part                                                                       |
-| The server's size check       | At most 10,000 chunks, and the padded size                                                | The padded size, thumbnail included                                                               |
-| `DRIVE_MAX_FILE_BYTES`        | 32 GiB by default, 80 at most                                                             | No limit by default. The person's space is the limit                                              |
-| Padding                       | A large file is rounded up by 1.6% at most, which counts as space                         | The same: a terabyte by up to 16 GiB                                                              |
-| The replica and evidence jobs | One object at a time, 30 minutes for the whole job, and a file starts over if it runs out | One object of 64 GiB at a time, each marked when it is done, and the bytes compared with the list |
-| iPhone                        | Seals the whole file to disk before sending, and hands iOS every part at once             | A few parts at a time                                                                             |
-| Android                       | One chunk at a time in memory; starts over if the app is stopped                          | Goes on where it stopped, before it may send files over 32 GiB                                    |
+| What                          | Today                                                                                                                                                                       | Then                                                                                              |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| The upload window             | 24 hours from the start, whatever arrives                                                                                                                                   | 24 hours from the last part                                                                       |
+| The server's size check       | At most 10,000 chunks, and the padded size                                                                                                                                  | The padded size, thumbnail included                                                               |
+| `DRIVE_MAX_FILE_BYTES`        | 32 GiB by default, 80 at most                                                                                                                                               | No limit by default. The person's space is the limit                                              |
+| Padding                       | A large file is rounded up by 1.6% at most, which counts as space                                                                                                           | The same: a terabyte by up to 16 GiB                                                              |
+| The replica and evidence jobs | The replica: several parts at once, going on where it stopped (`docs/drive-design.md`, Backups). Evidence: one part at a time, and a file starts over when the worker stops | One object of 64 GiB at a time, each marked when it is done, and the bytes compared with the list |
+| iPhone                        | Seals the whole file to disk before sending, and hands iOS every part at once                                                                                               | A few parts at a time                                                                             |
+| Android                       | One chunk at a time in memory; starts over if the app is stopped                                                                                                            | Goes on where it stopped, before it may send files over 32 GiB                                    |
 
 A terabyte in 24 hours needs 102 Mbit/s without a pause, so the window is the first real limit most people would meet.
 
@@ -572,7 +572,7 @@ The real limits in a browser are the disk, and that **the tab has to stay open: 
 **No.** Nothing in the format stops it: the same suite, the same chunks, under 10,000 parts. What is around it does:
 
 1. **24 hours, fixed.** 78 GiB needs 7.8 Mbit/s all day. Someone with 5 Mbit/s up loses the whole upload at the end of it. (32 GiB needs 3.2.)
-2. **The replica job.** 78 GiB in 30 minutes needs about 47 MB/s, each way, on its own. If it can't, the job is given up and the file starts over. It copies the oldest first, so newer files then have no second copy while it tries. (Read in the code, not run.) Whether hosted runs a replica I haven't looked at.
+2. **The replica job.** _Fixed since:_ a copy goes on where it stopped, four parts at once, and small files have a job of their own. As it was, every restart of the worker made a large copy start over, and newer files waited behind it. This section also said that the job's 30 minutes end a copy. They don't: the job is called failed, and the copy runs on.
 3. **iPhones** need as much free space again as the file, and hand iOS 9,984 uploads at once.
 4. **The wording.** A file between 78 and 80 GiB passes the size check and fails as "Invalid chunk count". If the limit is ever raised on this format, 77 GiB is the number that never says that.
 

@@ -1,0 +1,383 @@
+import {
+    CompleteMultipartUploadCommand,
+    GetObjectCommand,
+    NoSuchUpload,
+    PutObjectCommand,
+    S3ServiceException,
+    UploadPartCommand,
+} from '@aws-sdk/client-s3';
+import { createHash } from 'node:crypto';
+import { CHUNK_SIZE, CHUNK_TAG_BYTES } from './protocol';
+import type { ObjectStore } from './storage';
+
+/*
+ * One object copied to another store in parts, several at once, going on from the parts a copy that
+ * was cut off left there. The unfinished upload at the target is the only record of how far it got;
+ * nothing about it is kept in the database.
+ *
+ * The parts are cut where the object's own were (the chunks it was uploaded in), and a store names a
+ * part by the MD5 of its bytes and the whole by the MD5 of those. So what the target says it holds,
+ * the parts taken over included, is compared with the source's own name for the object before the
+ * copy is put together, without reading anything again. Where the source's name can't be made from
+ * the parts (it was written another way, or its store names objects otherwise), the source is read a
+ * second time and compared part by part instead.
+ */
+
+/* How an object is uploaded, and so the size of every part but the last (partLength in packages/crypto). */
+export const PART_SIZE = CHUNK_SIZE + CHUNK_TAG_BYTES;
+/* Parts under way at once, each held in memory whole: about 32 MiB a copy. */
+export const PARTS_AT_ONCE = 4;
+/* S3's most, and R2's and Garage's. */
+const MOST_PARTS = 10_000;
+/* How often a copy asks whether it is still wanted. */
+const ASK_EVERY_MS = 30_000;
+/* A store that takes longer over one request is taken for gone; the copy then goes on in a later run. */
+export const ANSWER_WITHIN_MS = 10 * 60_000;
+
+type Part = { partNumber: number; from: number; length: number };
+/* `md5` in hex; `tag` is the store's own name for the part, given back to it as it came. */
+type Held = { md5: string; tag: string };
+
+export type CopyOutcome = {
+    /* `stopped`: the signal came first. What was sent stays there for the next run. */
+    status: 'copied' | 'stopped' | 'unwanted';
+    size: number;
+    /* The bytes sent, and those an earlier run had sent already. */
+    sent: number;
+    takenOver: number;
+};
+
+export type CopyOptions = {
+    /* What the object's size must be, where it is known. */
+    size?: bigint | null;
+    signal?: AbortSignal;
+    /* False once the object was deleted: the copy ends, and its upload with it. */
+    wanted?: () => Promise<boolean>;
+    partSize?: number;
+    askEveryMs?: number;
+    answerWithinMs?: number;
+};
+
+const md5 = (bytes: Uint8Array | string) => createHash('md5').update(bytes);
+const bare = (tag: string | undefined) => (tag ?? '').replaceAll('"', '').toLowerCase();
+const isMd5 = (tag: string) => /^[0-9a-f]{32}$/.test(tag);
+
+/* What S3 and those that follow it (R2, Garage) call an object put together from these parts. */
+export function nameOfParts(md5s: string[]) {
+    return `${md5(Buffer.from(md5s.join(''), 'hex')).digest('hex')}-${md5s.length}`;
+}
+
+/*
+ * The parts to copy `size` bytes in. The source's name ends in how many it was uploaded in: the last
+ * holds the thumbnail as well, so it may be longer than the others, and the size alone would give one
+ * more. An object that wasn't uploaded in parts of `partSize` is cut by its size.
+ */
+export function planParts(size: number, name: string, partSize = PART_SIZE): Part[] {
+    const uploadedIn = Number(/-(\d{1,5})$/.exec(name)?.[1] ?? 0);
+    const last = size - (uploadedIn - 1) * partSize;
+    const asUploaded = uploadedIn > 0 && last > 0 && last <= 2 * partSize;
+    const each = asUploaded ? partSize : Math.max(partSize, Math.ceil(size / MOST_PARTS));
+    const count = asUploaded ? uploadedIn : Math.max(1, Math.ceil(size / each));
+    return Array.from({ length: count }, (_, index) => ({
+        partNumber: index + 1,
+        from: index * each,
+        length: index === count - 1 ? size - index * each : each,
+    }));
+}
+
+/*
+ * The parts at the target that can be gone on from: in the plan, of the plan's size, and named by
+ * their MD5. Null when the upload has a part the plan doesn't, so is no copy of this object. Whether
+ * the bytes are right is asked once all are there (`proven`).
+ */
+export function partsToTakeOver(
+    plan: Part[],
+    listed: { partNumber: number; etag: string; size: number }[],
+) {
+    const held = new Map<number, Held>();
+    for (const { partNumber, etag, size } of listed) {
+        const part = plan[partNumber - 1];
+        if (!part) return null;
+        if (part.length === size && isMd5(bare(etag)))
+            held.set(partNumber, { md5: bare(etag), tag: etag });
+    }
+    return held;
+}
+
+/* `work` over `items`, a few at a time. The first failure starts no more, and is thrown once those under way ended. */
+async function together<T>(items: T[], work: (item: T) => Promise<void>) {
+    const queue = items.values();
+    let failed: { error: unknown } | undefined;
+    const lane = async () => {
+        for (const item of queue) {
+            if (failed) return;
+            try {
+                await work(item);
+            } catch (error) {
+                failed ??= { error };
+            }
+        }
+    };
+    await Promise.all(Array.from({ length: PARTS_AT_ONCE }, lane));
+    if (failed) throw failed.error;
+}
+
+/* The credentials or the store don't allow it: listing unfinished uploads needs a right that copying doesn't. */
+export function isNotAllowed(error: unknown) {
+    const status = error instanceof S3ServiceException && error.$metadata.httpStatusCode;
+    return status === 403 || status === 405 || status === 501;
+}
+
+class Unwanted extends Error {}
+
+/*
+ * One request, given up when `signal` comes or after `ms`, also where the request itself can't be
+ * told: a copy that waited on a silent store would hold the lock that keeps every other worker out.
+ */
+export async function within<T>(
+    ms: number,
+    signal: AbortSignal | undefined,
+    request: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+    const over = new AbortController();
+    const late = setTimeout(() => over.abort(new Error('The store took too long.')), ms);
+    const stop = () => over.abort(signal!.reason);
+    signal?.addEventListener('abort', stop, { once: true });
+    if (signal?.aborted) stop();
+    try {
+        over.signal.throwIfAborted();
+        return await Promise.race([
+            request(over.signal),
+            new Promise<never>((_, reject) =>
+                over.signal.addEventListener('abort', () => reject(over.signal.reason as Error)),
+            ),
+        ]);
+    } finally {
+        // What still held on to this would hold on to the part it carried.
+        clearTimeout(late);
+        signal?.removeEventListener('abort', stop);
+    }
+}
+
+export async function copyObject(
+    source: ObjectStore,
+    target: ObjectStore,
+    key: string,
+    options: CopyOptions = {},
+): Promise<CopyOutcome> {
+    const { signal, wanted = async () => true, askEveryMs = ASK_EVERY_MS } = options;
+    const ask = <T>(request: (signal: AbortSignal) => Promise<T>) =>
+        within(options.answerWithinMs ?? ANSWER_WITHIN_MS, signal, request);
+    const outcome = { size: 0, sent: 0, takenOver: 0 };
+    if (signal?.aborted) return { status: 'stopped', ...outcome };
+    const from = await ask(() => source.head(key));
+    if (!from) {
+        await endUploads(target, key);
+        throw new Error('The source holds no such object.');
+    }
+    const { size } = from;
+    outcome.size = size;
+    // A cut-off or replaced object must not become the copy that is kept.
+    if (options.size != null && BigInt(size) !== options.size)
+        throw new Error(`The source holds ${size} bytes of ${options.size}.`);
+    const name = bare(from.etag);
+    const plan = planParts(size, name, options.partSize);
+
+    /* An object doesn't change under its key; `IfMatch` makes the source hold to that for every part. */
+    async function read(part: Part) {
+        const bytes = await ask(async (abortSignal) => {
+            const { Body } = await source.client.send(
+                new GetObjectCommand({
+                    Bucket: source.bucket,
+                    Key: key,
+                    IfMatch: from!.etag,
+                    ...(plan.length > 1
+                        ? { Range: `bytes=${part.from}-${part.from + part.length - 1}` }
+                        : {}),
+                }),
+                { abortSignal },
+            );
+            if (!Body) throw new Error('The source object has no body.');
+            return Body.transformToByteArray();
+        });
+        if (bytes.byteLength !== part.length)
+            throw new Error(`The source gave ${bytes.byteLength} bytes of ${part.length}.`);
+        return bytes;
+    }
+    const proven = (md5s: string[]) =>
+        name === nameOfParts(md5s) || (md5s.length === 1 && name === md5s[0]);
+
+    try {
+        signal?.throwIfAborted();
+        if (plan.length === 1) {
+            const bytes = await read(plan[0]!);
+            const digest = md5(bytes).digest('hex');
+            if (!proven([digest]) && md5(await read(plan[0]!)).digest('hex') !== digest)
+                throw new Error('The source gave other bytes the second time.');
+            const put = new PutObjectCommand({
+                Bucket: target.bucket,
+                Key: key,
+                Body: bytes,
+                ContentLength: bytes.byteLength,
+                ContentMD5: Buffer.from(digest, 'hex').toString('base64'),
+            });
+            await ask((abortSignal) => target.client.send(put, { abortSignal }));
+            outcome.sent = size;
+            await endUploads(target, key);
+            return { status: 'copied', ...outcome };
+        }
+
+        // Put together by a run that ended before it could say so.
+        const there = await ask(() => target.head(key)).catch((error: unknown) => {
+            // What AWS says of an object that isn't there, to credentials that may not list.
+            if (isNotAllowed(error)) return null;
+            throw error;
+        });
+        if (there?.size === size && there.etag && bare(there.etag) === name) {
+            await endUploads(target, key);
+            return { status: 'copied', ...outcome };
+        }
+
+        const found = await findUpload(target, key, plan, ask);
+        const uploadId = found?.uploadId ?? (await ask(() => target.createMultipart(key)));
+        const held = found?.held ?? new Map<number, Held>();
+        for (const partNumber of held.keys()) outcome.takenOver += plan[partNumber - 1]!.length;
+
+        let asked = performance.now();
+        /* Sends the parts whose bytes the target doesn't hold already, and gives back which. */
+        const send = async (parts: Part[], compare: boolean) => {
+            const changed: Part[] = [];
+            await together(parts, async (part) => {
+                signal?.throwIfAborted();
+                if (performance.now() - asked >= askEveryMs) {
+                    asked = performance.now();
+                    if (!(await wanted())) throw new Unwanted();
+                }
+                const bytes = await read(part);
+                const digest = md5(bytes).digest('hex');
+                if (compare && held.get(part.partNumber)?.md5 === digest) return;
+                const put = new UploadPartCommand({
+                    Bucket: target.bucket,
+                    Key: key,
+                    UploadId: uploadId,
+                    PartNumber: part.partNumber,
+                    Body: bytes,
+                    ContentLength: bytes.byteLength,
+                    // The store refuses a part that didn't arrive as it was sent.
+                    ContentMD5: Buffer.from(digest, 'hex').toString('base64'),
+                });
+                const { ETag } = await ask((abortSignal) =>
+                    target.client.send(put, { abortSignal }),
+                );
+                if (!ETag) throw new Error('The store returned no part tag.');
+                held.set(part.partNumber, { md5: digest, tag: ETag });
+                outcome.sent += bytes.byteLength;
+                changed.push(part);
+            });
+            return changed;
+        };
+
+        try {
+            await send(
+                plan.filter((part) => !held.has(part.partNumber)),
+                false,
+            );
+            const md5s = () => plan.map((part) => held.get(part.partNumber)!.md5);
+            let doubtful = plan;
+            for (let pass = 0; !proven(md5s()) && doubtful.length; pass++) {
+                if (pass === 3) throw new Error('The source gave other bytes each time.');
+                doubtful = await send(doubtful, true);
+            }
+            if (!(await wanted())) throw new Unwanted();
+            signal?.throwIfAborted();
+            const tags = plan.map((part) => ({
+                PartNumber: part.partNumber,
+                ETag: held.get(part.partNumber)!.tag,
+            }));
+            const ended = await ask(() => putTogether(target, key, uploadId, tags));
+            const made = await ask(() => target.head(key));
+            if (made?.size !== size)
+                throw new Error(`The copy holds ${made?.size ?? 'no'} bytes of ${size}.`);
+            // Somebody else ended the upload: then only the name says that this is the object.
+            if (!ended && bare(made.etag) !== nameOfParts(md5s()))
+                throw new Error('The upload ended before the copy was put together.');
+        } catch (error) {
+            // Kept for the next run, unless there is nothing to go on to or no way to find it again.
+            if (error instanceof Unwanted || found === null)
+                await quietly(() => target.abortMultipart(key, uploadId));
+            throw error;
+        }
+        await endUploads(target, key);
+        return { status: 'copied', ...outcome };
+    } catch (error) {
+        if (error instanceof Unwanted) return { status: 'unwanted', ...outcome };
+        if (signal?.aborted) return { status: 'stopped', ...outcome };
+        throw error;
+    }
+}
+
+/* False when the store no longer knows the upload: it was put together, or ended, by somebody else. */
+async function putTogether(
+    target: ObjectStore,
+    key: string,
+    uploadId: string,
+    Parts: { PartNumber: number; ETag: string }[],
+) {
+    try {
+        await target.client.send(
+            new CompleteMultipartUploadCommand({
+                Bucket: target.bucket,
+                Key: key,
+                UploadId: uploadId,
+                MultipartUpload: { Parts },
+            }),
+        );
+        return true;
+    } catch (error) {
+        if (error instanceof NoSuchUpload) return false;
+        throw error;
+    }
+}
+
+/*
+ * The unfinished upload of this object with the most to go on from. The others are ended once the
+ * copy is there: an older worker may be sending to one of them.
+ * Undefined when there is none, null when the store doesn't say.
+ */
+async function findUpload(
+    target: ObjectStore,
+    key: string,
+    plan: Part[],
+    ask: <T>(request: () => Promise<T>) => Promise<T>,
+) {
+    try {
+        let best: { uploadId: string; held: Map<number, Held> } | undefined;
+        for (const { uploadId } of await ask(() => uploadsOf(target, key))) {
+            const listed = await ask(() => target.listParts(key, uploadId));
+            const held = partsToTakeOver(plan, listed ?? []);
+            if (held && held.size > (best?.held.size ?? 0)) best = { uploadId, held };
+        }
+        return best;
+    } catch (error) {
+        if (isNotAllowed(error)) return null;
+        throw error;
+    }
+}
+
+async function uploadsOf(target: ObjectStore, key: string) {
+    // By prefix: keys all have one length, so nothing but this object's own comes first.
+    const { uploads } = await target.listUploads(key);
+    return uploads.filter((upload) => upload.key === key);
+}
+
+/* Ends what is left unfinished of an object that needs it no more. What this misses, sweepCopies ends. */
+const endUploads = (target: ObjectStore, key: string) =>
+    quietly(async () => {
+        for (const { uploadId } of await uploadsOf(target, key))
+            await target.abortMultipart(key, uploadId);
+    });
+
+/* Tidying up, which nothing waits long for or fails by. */
+async function quietly(tidy: () => Promise<void>) {
+    await within(60_000, undefined, tidy).catch(() => undefined);
+}

@@ -8,6 +8,7 @@ import {
     expireUploads,
     purgeDue,
     replicateObjects,
+    sweepCopies,
     sweepOrphans,
     tierObjects,
 } from '@hushos/drive/jobs';
@@ -45,7 +46,16 @@ async function run<T extends Record<string, unknown>>(job: Job<unknown>, work: (
 
 export const driveExpireUploads = (job: Job<unknown>) => run(job, () => expireUploads(stores()));
 export const driveDeleteObjects = (job: Job<unknown>) => run(job, () => deleteObjects(stores()));
-export const driveReplicate = (job: Job<unknown>) => run(job, () => replicateObjects(stores()));
+
+/* Ends at once when the worker is told to stop. What it was copying goes on in the next run. */
+const replicate = (which: 'small' | 'large') => async (job: Job<unknown>, stop: AbortSignal) => {
+    const signal = AbortSignal.any([job.signal, stop]);
+    const { failed } = await run(job, () => replicateObjects(stores(), which, { signal }));
+    // The event says which and why; the job counts as failed, and is tried again in a minute.
+    if (failed) throw new Error(`${failed} objects could not be copied to the replica.`);
+};
+export const driveReplicate = replicate('small');
+export const driveReplicateLarge = replicate('large');
 export const drivePurge = (job: Job<unknown>) => run(job, () => purgeDue());
 export const driveAuditUsage = (job: Job<unknown>) =>
     run(job, async () => {
@@ -64,13 +74,14 @@ export const driveAuditObjects = (job: Job<unknown>) =>
 export const driveAuditReplica = (job: Job<unknown>) =>
     run(job, () => auditObjects(stores(), 'replica'));
 export const driveOrphanSweep = (job: Job<unknown>) =>
-    run(job, () =>
-        sweepOrphans(stores(), {
+    run(job, async () => ({
+        ...(await sweepOrphans(stores(), {
             pausedUntil: storageEnv.DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL
                 ? new Date(storageEnv.DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL)
                 : null,
-        }),
-    );
+        })),
+        copies: await sweepCopies(stores()),
+    }));
 export const driveTier = (job: Job<unknown>) =>
     run(job, () => tierObjects(stores(), { coldClass: storageEnv.STORAGE_COLD_CLASS ?? null }));
 export const driveEndAddLinks = (job: Job<unknown>) => run(job, () => endAddLinks(stores()));

@@ -6,6 +6,7 @@ import {
     DeleteObjectCommand,
     GetObjectCommand,
     HeadObjectCommand,
+    ListMultipartUploadsCommand,
     ListObjectsV2Command,
     ListPartsCommand,
     NoSuchUpload,
@@ -82,7 +83,7 @@ export function createObjectStore(config: StoreConfig) {
     async function head(key: string) {
         try {
             const result = await client.send(new HeadObjectCommand({ Bucket, Key: key }));
-            return { size: result.ContentLength ?? 0 };
+            return { size: result.ContentLength ?? 0, etag: result.ETag };
         } catch (error) {
             if (error instanceof NotFound || statusOf(error) === 404) return null;
             throw error;
@@ -192,6 +193,33 @@ export function createObjectStore(config: StoreConfig) {
             }
         },
 
+        /*
+         * One page of the uploads begun under `prefix` and neither completed nor aborted, after
+         * `marker`, with when each began.
+         */
+        async listUploads(prefix: string, marker?: { key?: string; uploadId?: string }) {
+            const page = await client.send(
+                new ListMultipartUploadsCommand({
+                    Bucket,
+                    Prefix: prefix,
+                    KeyMarker: marker?.key,
+                    UploadIdMarker: marker?.uploadId,
+                    MaxUploads: 1000,
+                }),
+            );
+            return {
+                uploads: (page.Uploads ?? []).flatMap(({ Key, UploadId, Initiated }) =>
+                    Key && UploadId
+                        ? [{ key: Key, uploadId: UploadId, begunAt: Initiated ?? null }]
+                        : [],
+                ),
+                // Garage names the key alone.
+                next: page.IsTruncated
+                    ? { key: page.NextKeyMarker, uploadId: page.NextUploadIdMarker }
+                    : undefined,
+            };
+        },
+
         head,
 
         presignGet(key: string, ttl: number) {
@@ -239,8 +267,9 @@ export function createObjectStore(config: StoreConfig) {
         },
 
         /*
-         * Copies an object from another store into this one; used by replication
-         * and by the evidence copy. Up to one part's worth is read whole, so a
+         * Copies an object from another store into this one; used by the evidence copy
+         * and to bring a lost primary copy back (the replica's copies are copy-object.ts's).
+         * Up to one part's worth is read whole, so a
          * digest can go with it; anything larger goes over as a multipart upload,
          * one range of the source per part, each with its own digest. A verified
          * copy sends those SHA-256 digests as headers, which every store accepts

@@ -4,7 +4,15 @@ import {
     groupsRepository,
     reportsRepository,
     sentFilesRepository,
+    withReplicaLock,
 } from '@hushos/db';
+import {
+    ANSWER_WITHIN_MS,
+    copyObject,
+    isNotAllowed,
+    within,
+    type CopyOptions,
+} from './copy-object';
 import { TOMBSTONE_DAYS, TRASH_RETENTION_DAYS } from './protocol';
 import type { ObjectStore } from './storage';
 
@@ -77,22 +85,22 @@ export async function expireUploads({ primary }: Stores, limit = 200) {
  * Drains the deletion outbox. With a replica configured, a published object's
  * primary copy waits until the replica holds it, then goes; the replica copy
  * follows after the undo window. Without a replica the primary goes at once.
- * An object that was never published waits for nothing.
+ * An object that was never published waits for nothing. Nor does one whose primary copy was lost
+ * (retired as unpublished); a copy the replica has of it all the same goes after the window too.
  */
 export async function deleteObjects({ primary, replica }: Stores, limit = 200) {
     let primaries = 0;
     let replicas = 0;
     let waiting = 0;
     for (const row of await driveRepository.listPendingObjectDeletions(limit)) {
-        const keepReplicaCopy = replica !== null && row.published;
-        if (keepReplicaCopy && !row.replicated) {
+        if (replica && row.published && !row.replicated) {
             waiting++;
             continue;
         }
         await primary.delete(row.objectKey);
         await driveRepository.markPrimaryDeleted(
             row.objectId,
-            keepReplicaCopy ? new Date(Date.now() + REPLICA_UNDO_DAYS * 24 * 3600 * 1000) : null,
+            replica && new Date(Date.now() + REPLICA_UNDO_DAYS * 24 * 3600 * 1000),
         );
         primaries++;
     }
@@ -105,16 +113,151 @@ export async function deleteObjects({ primary, replica }: Stores, limit = 200) {
     return { primaries, replicas, waiting };
 }
 
-/* Copies objects the replica does not hold yet. Objects are immutable, so a retry is harmless. */
-export async function replicateObjects({ primary, replica }: Stores, limit = 100) {
-    if (!replica) return { copied: 0 };
-    let copied = 0;
-    for (const row of await driveRepository.listUnreplicatedObjects(limit)) {
-        await replica.copyFrom(primary, row.objectKey);
-        await driveRepository.markObjectReplicated(row.objectId);
-        copied++;
+/* Over this an object is copied by the job for large ones, so that no smaller one waits for it. */
+export const LARGE_COPY_BYTES = 64n * 1024n * 1024n;
+
+/*
+ * Copies the objects the replica does not hold yet, the oldest first, until none is left or the
+ * signal comes: the small ones or the large ones, each a job of its own beside the other, and each
+ * run by one worker at a time. An object never changes while a row names it: the upload that made it
+ * wrote it once. (Its id could be used again once it was purged, though no app does; copyObject then
+ * finds other bytes at the replica and copies anew.) So a copy that was cut off goes on from the parts
+ * the replica has, and one that fails holds up none of the others.
+ */
+export async function replicateObjects(
+    { primary, replica }: Stores,
+    which: 'small' | 'large',
+    options: {
+        signal?: AbortSignal;
+        limit?: number;
+        largeOver?: bigint;
+        copy?: Pick<CopyOptions, 'partSize' | 'askEveryMs' | 'answerWithinMs'>;
+    } = {},
+) {
+    const { limit = 100, largeOver = LARGE_COPY_BYTES } = options;
+    const counts = {
+        which,
+        copied: 0,
+        bytes: 0,
+        takenOverBytes: 0,
+        dropped: 0,
+        failed: 0,
+        stopped: false,
+        failures: [] as { object: string; error: string }[],
+    };
+    if (!replica) return counts;
+    const locked = await withReplicaLock(which, async (lost) => {
+        const signal = options.signal ? AbortSignal.any([options.signal, lost]) : lost;
+        // Left to the other job, or failed: tried again by the next run, and in nobody's way in this one.
+        const passed = new Set<string>();
+        for (;;) {
+            const rows = await driveRepository.listUnreplicatedObjects(
+                limit,
+                which === 'large' ? { over: largeOver } : { upTo: largeOver },
+                [...passed],
+            );
+            if (!rows.length) return;
+            for (const row of rows) {
+                if (signal.aborted) {
+                    counts.stopped = true;
+                    return;
+                }
+                try {
+                    // An outbox row doesn't say the size: the other job may be the one for it.
+                    if (row.size === null) {
+                        const stored = await within(ANSWER_WITHIN_MS, signal, () =>
+                            primary.head(row.objectKey),
+                        );
+                        if (stored && BigInt(stored.size) > largeOver !== (which === 'large')) {
+                            passed.add(row.objectId);
+                            continue;
+                        }
+                    }
+                    const owed = async () =>
+                        (await driveRepository.copiesOwed([row.objectId])).has(row.objectId);
+                    // Listed a while ago, by now.
+                    if (!(await owed())) continue;
+                    const copy = await copyObject(primary, replica, row.objectKey, {
+                        ...options.copy,
+                        size: row.size,
+                        signal,
+                        wanted: owed,
+                    });
+                    counts.bytes += copy.sent;
+                    counts.takenOverBytes += copy.takenOver;
+                    if (copy.status === 'stopped') {
+                        counts.stopped = true;
+                        return;
+                    }
+                    // One deleted for good on the way goes again with the next run of the outbox.
+                    if (
+                        copy.status === 'copied' &&
+                        (await driveRepository.markObjectReplicated(row))
+                    )
+                        counts.copied++;
+                    else counts.dropped++;
+                } catch (error) {
+                    if (signal.aborted) {
+                        counts.stopped = true;
+                        return;
+                    }
+                    passed.add(row.objectId);
+                    counts.failed++;
+                    if (counts.failures.length < 5)
+                        counts.failures.push({ object: row.objectId, error: said(error) });
+                }
+            }
+        }
+    });
+    return locked.held ? counts : { ...counts, skipped: 'another worker is copying' as const };
+}
+
+const said = (error: unknown) =>
+    error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+
+export const COPY_LEFT_DAYS = 1;
+export const COPY_AT_MOST_DAYS = 7;
+
+/*
+ * Copies that were begun at the replica and never finished: ended a day after they began once
+ * nothing owes them any more (the object was deleted, or lost at the primary, while the worker that
+ * copied it was gone), and after a week whatever they are of. The store charges for their parts and
+ * lists them nowhere people look, and not every store has a rule that ends them.
+ */
+export async function sweepCopies(
+    { replica }: Pick<Stores, 'replica'>,
+    options: { pages?: number; now?: Date } = {},
+) {
+    if (!replica) return { skipped: 'no replica' as const };
+    const now = (options.now ?? new Date()).getTime();
+    const day = 24 * 3600 * 1000;
+    let listed = 0;
+    let ended = 0;
+    try {
+        let marker: Awaited<ReturnType<ObjectStore['listUploads']>>['next'];
+        for (let page = 0; page < (options.pages ?? 20); page++) {
+            const { uploads, next } = await replica.listUploads(ORPHAN_PREFIX, marker);
+            listed += uploads.length;
+            // Read after the listing: a copy begins only once its object is owed one.
+            const idOf = (key: string) => /[0-9a-f-]{36}$/.exec(key)?.[0] ?? '';
+            const owed = await driveRepository.copiesOwed(
+                uploads.flatMap(({ key }) => idOf(key) || []),
+            );
+            for (const { key, uploadId, begunAt } of uploads) {
+                if (!begunAt) continue;
+                const days = (now - begunAt.getTime()) / day;
+                if (days <= (owed.has(idOf(key)) ? COPY_AT_MOST_DAYS : COPY_LEFT_DAYS)) continue;
+                await replica.abortMultipart(key, uploadId);
+                ended++;
+            }
+            marker = next;
+            if (!marker) break;
+        }
+    } catch (error) {
+        if (isNotAllowed(error)) return { skipped: 'the store does not list uploads' as const };
+        throw error;
     }
-    return { copied };
+    return { listed, ended };
 }
 
 /*
@@ -382,10 +525,7 @@ export async function copyEvidence(
                     counts.failures.push({
                         report: report.id,
                         object: object.objectId!,
-                        error:
-                            error instanceof Error
-                                ? `${error.name}: ${error.message}`
-                                : String(error),
+                        error: said(error),
                     });
             }
         }

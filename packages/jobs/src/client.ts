@@ -18,6 +18,7 @@ export const queues = {
     driveExpireUploads: 'drive.expire-uploads',
     driveDeleteObjects: 'drive.delete-objects',
     driveReplicate: 'drive.replicate',
+    driveReplicateLarge: 'drive.replicate-large',
     drivePurge: 'drive.purge',
     driveAuditUsage: 'drive.audit-usage',
     driveAuditObjects: 'drive.audit-objects',
@@ -51,6 +52,7 @@ export type JobPayloads = {
     [queues.driveExpireUploads]: Record<string, never>;
     [queues.driveDeleteObjects]: Record<string, never>;
     [queues.driveReplicate]: Record<string, never>;
+    [queues.driveReplicateLarge]: Record<string, never>;
     [queues.drivePurge]: Record<string, never>;
     [queues.driveAuditUsage]: Record<string, never>;
     [queues.driveAuditObjects]: Record<string, never>;
@@ -83,7 +85,7 @@ export function createBoss(role: 'worker' | 'client') {
     });
 }
 
-/* Idempotent: pg-boss updates an existing queue's options in place. */
+/* Idempotent: a queue that is there already is left as it is; `updateQueue` changes one. */
 export async function ensureQueues(boss: PgBoss) {
     await boss.createQueue(queues.cleanupExpired, {
         // One cleanup queued or running at a time; a second send while one waits is dropped.
@@ -208,7 +210,6 @@ export async function ensureQueues(boss: PgBoss) {
     for (const queue of [
         queues.driveExpireUploads,
         queues.driveDeleteObjects,
-        queues.driveReplicate,
         queues.drivePurge,
         queues.driveAuditUsage,
         queues.driveAuditObjects,
@@ -227,6 +228,31 @@ export async function ensureQueues(boss: PgBoss) {
             expireInSeconds: 30 * 60,
             retentionSeconds: 7 * 24 * 60 * 60,
         });
+    /*
+     * The copies to the replica: the small objects, and the large ones beside them. A run goes on
+     * where the last one stopped, so what counts is how soon the next begins: a worker that was
+     * killed is given up a minute or two after its last heartbeat. Expiry is only the most pg-boss
+     * takes, for a run may last: a copy that can't go on where it stopped (a store that lists no
+     * uploads), or that has to read the whole object again to be sure, must be let finish.
+     */
+    const lasting = { expireInSeconds: 23 * 60 * 60, heartbeatSeconds: 60 };
+    for (const [queue, policy] of [
+        // As it was made: a queue's policy never changes.
+        [queues.driveReplicate, 'singleton'],
+        // Scheduled every minute: at most one waits behind the one that runs.
+        [queues.driveReplicateLarge, 'stately'],
+    ] as const) {
+        await boss.createQueue(queue, {
+            policy,
+            retryLimit: 3,
+            retryDelay: 60,
+            retryBackoff: true,
+            ...lasting,
+            retentionSeconds: 7 * 24 * 60 * 60,
+        });
+        // On a server that had this queue before.
+        await boss.updateQueue(queue, lasting);
+    }
     /*
      * Once per release (jobs/release.ts). An id derived from the release keeps each task to
      * one run however many workers start; finished jobs are kept a month so a restart within
