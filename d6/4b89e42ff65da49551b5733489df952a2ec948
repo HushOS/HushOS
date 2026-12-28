@@ -1,0 +1,31 @@
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/VisitedLinkTest.kt
+  s_4677cab5ae2f49::t_cd55e684eed2ed 1-73
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/VisitedLinkTests.swift
+  s_4677cab5ae2f49::t_a35e4762145e3b 1-86
+crates/hushos-core/fixtures/visited-links.json
+  s_4677cab5ae2f49::t_a100b214651dfc 1-1194
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_26a0807e666bb3 7694,7696-7697,7704,7710-7713,7717
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_847a02c3546fb1 3187-3188,3215-3224,3236-3245,3267,3287-3288,3290-3292,3299-3303,3307
+packages/drive/src/server.visited-link.test.ts
+  s_4677cab5ae2f49::t_6000f72c90972e 1-471
+packages/drive/test/family.ts
+  s_4677cab5ae2f49::t_d8d1ffb6077791 121,136,151-152,156
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d64b89e42ff65da49551b5733489df952a2ec948",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
