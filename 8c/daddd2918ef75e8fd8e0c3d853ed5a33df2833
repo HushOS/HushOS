@@ -1,0 +1,53 @@
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_4010ce626548b3 536-540,549,553,559
+apps/ios/App/AppModel.swift
+  s_4677cab5ae2f49::t_68d08c7f52bbd6 39
+apps/ios/App/HushOSApp.swift
+  s_4677cab5ae2f49::t_13276f5b56b173 34-35
+apps/ios/App/Photos/BackupPages.swift
+  s_4677cab5ae2f49::t_e40c4201a7d88e 22-30,32-47,51-55,172,203,208,212,214,217,230,232,237,308
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/BackupDesk.swift
+  s_4677cab5ae2f49::t_30a3f0ac1fd517 71-72,305,310,322
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/BackupPasses.swift
+  s_4677cab5ae2f49::t_63608a778e1e17 1-183
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/BackupRun.swift
+  s_4677cab5ae2f49::t_687ee17343d103 194,230-231,233-234,238,412-413,416-417,556,1130-1133
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhoneLibrary.swift
+  s_4677cab5ae2f49::t_11d3df1a7d6d3e 44-46,152-153,160
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/PhotoCarrier.swift
+  s_4677cab5ae2f49::t_67873099cd0484 40,54-59,101,104-108,131,267-268,305,340-343,404
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Photos/ThisPhone.swift
+  s_4677cab5ae2f49::t_b0fea18464bb7b 20-33,61,78
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/BackupPassesTests.swift
+  s_4677cab5ae2f49::t_7543c0610f6d1c 1-313
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/BackupRunTests.swift
+  s_754cbddd76430b::t_22111cc612ad49 47-49,2874-3017
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Photos/PhotoCarrierTests.swift
+  s_4677cab5ae2f49::t_870ddc8b342277 48-51,81,84,158-205
+docs/photos-design.md
+  s_4677cab5ae2f49::t_1af0bf0430786a 62-63,360-361
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8cdaddd2918ef75e8fd8e0c3d853ed5a33df2833",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_754cbddd76430b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2baeb-0ed4-7651-a676-07d3a558c4d8",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
