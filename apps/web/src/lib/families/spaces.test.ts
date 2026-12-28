@@ -149,9 +149,9 @@ test('a check for files waiting to go in opens the folder, which no page or inde
     check.finds = { ...state, write: 'writable' };
     const open = vi.spyOn(client, 'open');
     open.mockRejectedValueOnce(new Error('The server didn’t answer.'));
-    await expect(refusedNow(AREA)).rejects.toBeInstanceOf(NotYet);
+    await expect(refusedNow(AREA, () => true)).rejects.toBeInstanceOf(NotYet);
     open.mockResolvedValueOnce({} as never);
-    expect(await refusedNow(AREA)).toEqual({ refused: null });
+    expect(await refusedNow(AREA, () => true)).toEqual({ refused: null });
     expect(open).toHaveBeenCalledTimes(2);
     expect(open).toHaveBeenLastCalledWith(USER);
 });
@@ -159,11 +159,21 @@ test('a check for files waiting to go in opens the folder, which no page or inde
 test('keys still changing are no refusal yet; a folder that is read only here is one', async () => {
     const open = vi.spyOn(client, 'open').mockResolvedValue({} as never);
     check.finds = { ...state, write: 'keys-changed' };
-    await expect(refusedNow(AREA)).rejects.toBeInstanceOf(NotYet);
+    await expect(refusedNow(AREA, () => true)).rejects.toBeInstanceOf(NotYet);
     // One whose key this device can't open at all is refused too, and never opened for it.
     check.finds = { ...state, write: 'read-only', opened: null };
-    expect((await refusedNow(AREA))?.refused).toEqual(expect.any(String));
+    expect((await refusedNow(AREA, () => true))?.refused).toEqual(expect.any(String));
     expect(open).not.toHaveBeenCalled();
     check.finds = { ...state, write: 'read-only' };
-    expect((await refusedNow(AREA))?.refused).toBe('This folder is read only here.');
+    expect((await refusedNow(AREA, () => true))?.refused).toBe('This folder is read only here.');
+});
+
+test('a sign-out while the family is checked opens nothing after it', async () => {
+    const open = vi.spyOn(client, 'open').mockResolvedValue({} as never);
+    let signedIn = true;
+    check.finds = { ...state, write: 'writable' };
+    const checking = refusedNow(AREA, () => signedIn);
+    signedIn = false;
+    await checking;
+    expect(open).not.toHaveBeenCalled();
 });

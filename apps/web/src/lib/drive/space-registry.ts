@@ -47,9 +47,10 @@ type Entry<C> = {
     refreshKeyChange?: () => Promise<void>;
     /*
      * The family checked now, whose answer the rest of this entry then says, and the folder's client
-     * open after a yes, as its page opens it. Throws when no answer came, or none that settles it.
+     * open after a yes, as its page opens it, unless nobody waits for it any more (`wanted`). Throws
+     * when no answer came, or none that settles it.
      */
-    checkNow?: () => Promise<void>;
+    checkNow?: (wanted: () => boolean) => Promise<void>;
     /* Whether the family lets this person share from its folders, by its member list asked for now. */
     mayShareNow?: () => Promise<boolean>;
     /*
@@ -232,8 +233,11 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
          * still waiting for one: null for a folder no client is registered for yet, which is asked
          * again in a moment. A check that got no answer, or says no more than "not yet", throws.
          */
-        refusedNow: async (workspaceId: string): Promise<{ refused: string | null } | null> => {
-            await entries.get(workspaceId)?.checkNow?.();
+        refusedNow: async (
+            workspaceId: string,
+            wanted: () => boolean,
+        ): Promise<{ refused: string | null } | null> => {
+            await entries.get(workspaceId)?.checkNow?.(wanted);
             if (!entries.has(workspaceId) && !gone.has(workspaceId)) return null;
             return { refused: refuseChange(workspaceId) ?? null };
         },

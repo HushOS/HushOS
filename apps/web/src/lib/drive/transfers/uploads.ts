@@ -16,6 +16,7 @@ import {
     waitsForKeyChange,
 } from '@/lib/drive/drive';
 import { freeNames } from '@/lib/drive/free-name';
+import { readBeside } from '@/lib/drive/listing-cache';
 import { passing } from '@hushos/drive/api';
 import { nameKey } from '@hushos/drive/protocol';
 import { authClient } from '@/lib/auth/auth-client';
@@ -270,7 +271,9 @@ export function enqueueOnceReady(
                     inShare,
                     sharedNow: async ({ workspaceId, id }) => {
                         const at = { workspaceId, folderId: id };
-                        return (await sharedFolderNow(at, { fresh: true })).listing;
+                        return readBeside(id, async () => {
+                            return (await sharedFolderNow(at, { fresh: true })).listing;
+                        });
                     },
                     refuseWrite,
                     waitsForKeyChange,

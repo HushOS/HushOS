@@ -179,6 +179,35 @@ test('let go just as the next page took the last one’s place, they go into the
     expect(world.went).toHaveLength(1);
 });
 
+test('one drop goes up once, though the page that is gone still hears of it beside the next', async () => {
+    go('/app/drive/f/photos');
+    render(shown(<Page id="photos" />));
+    const left = zone();
+    // Out of the document, and not yet let go of by React.
+    Object.defineProperty(left.element, 'isConnected', { value: false });
+    go('/app/drive/f/taxes');
+    const event = letGoOver(left);
+    await act(async () => {
+        left.onDrop(event);
+        for (const monitor of world.monitors) (monitor as Zone).onDrop(event);
+    });
+    expect(world.went).toEqual(['own, once ready: taxes']);
+    // The next drop is another.
+    await act(async () => left.onDrop(letGoOver(left)));
+    expect(world.went).toHaveLength(2);
+});
+
+test('the notice goes at once where files would go nowhere', () => {
+    go('/app/drive/f/photos');
+    render(shown(<Page id="photos" />));
+    act(() => zone().onDragEnter());
+    expect(screen.queryByText(/^Drop to add/)).not.toBeNull();
+    go('/app/settings');
+    expect(screen.queryByText(/^Drop to add/)).toBeNull();
+    go('/app/drive/f/photos');
+    expect(screen.queryByText(/^Drop to add/)).not.toBeNull();
+});
+
 test('the notice names the folder they would go into, or none while its name isn’t known', () => {
     queryClient.setQueryData(['drive', 'folder', 'photos'], {
         folder: node('photos', 'Photos'),

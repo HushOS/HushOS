@@ -2,6 +2,7 @@ import type { DriveNode } from '@hushos/drive/client';
 import type { EnqueueInput } from '@hushos/drive/transfers';
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { putListed } from '@/lib/drive/listing-cache';
 import { sharedRoles, type Grant } from '@/lib/drive/shared-folder';
 
 /*
@@ -30,6 +31,8 @@ const world = vi.hoisted(() => ({
     shared: true,
     /* Told of a sign-out in another tab, which locks nothing here by itself. */
     elsewhere: () => {},
+    /* What happens while a shared folder's listing is on its way. */
+    meanwhile: async () => {},
     account: new Set<(now: object, before: object) => void>(),
 }));
 const folderNode = (id: string, name = id, parentId = 'A') =>
@@ -100,11 +103,15 @@ vi.mock('@/lib/drive/transfers/transfers', () => ({
             return inputs.map(() => 'id');
         },
     },
-    sharedFolderNow: async ({ folderId }: { folderId: string }) => ({
-        parent: folderNode(folderId),
-        listing: { folder: folderNode(folderId), ancestors: [], children: world.now[folderId] },
-        roles: sharedRoles(world.grants as Grant[], [{ id: folderId, workspaceId: MAYAS }]),
-    }),
+    sharedFolderNow: async ({ folderId }: { folderId: string }) => {
+        const children = world.now[folderId];
+        await world.meanwhile();
+        return {
+            parent: folderNode(folderId),
+            listing: { folder: folderNode(folderId), ancestors: [], children },
+            roles: sharedRoles(world.grants as Grant[], [{ id: folderId, workspaceId: MAYAS }]),
+        };
+    },
 }));
 
 const { enqueueDropped, enqueueOnceReady } = await import('./uploads');
@@ -139,6 +146,7 @@ beforeEach(() => {
         checks: 0,
         drive: true,
         shared: true,
+        meanwhile: async () => {},
     });
     // Signed in, whatever the last test left.
     for (const listener of world.account)
@@ -239,6 +247,18 @@ describe('files given to a folder still being checked', () => {
         expect(world.asked).toMatchObject([{ fileName: 'report.pdf' }]);
         expect(went()).toEqual(['trip/map.png']);
         expect(world.made).toEqual([]);
+    });
+
+    test('know what was written here while someone else’s folder was being listed', async () => {
+        const queryClient = new QueryClient();
+        world.meanwhile = async () => {
+            world.meanwhile = async () => {};
+            await putListed(queryClient, 'A', [fileNode('report.pdf')]);
+        };
+        world.answers = [{ action: 'skip', all: false }];
+        await give(queryClient);
+        expect(world.asked).toMatchObject([{ fileName: 'report.pdf' }]);
+        expect(went()).toEqual([]);
     });
 
     test('wait for a drive that isn’t open yet, rather than be refused by it', async () => {

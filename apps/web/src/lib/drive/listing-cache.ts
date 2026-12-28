@@ -21,6 +21,8 @@ type Confirmed = {
     at: number;
     stands: () => boolean;
     relist: () => void;
+    /* Whether the folder's query has a read on its way. */
+    listing: () => boolean;
 };
 const confirmed = new Map<string, Map<string, Confirmed>>();
 let asks = 0;
@@ -28,6 +30,38 @@ let asks = 0;
 /* A folder read starting: the number it is known by, to tell whether it predates a write's rows. */
 export function listingAsked() {
     return ++asks;
+}
+
+/*
+ * The reads beside the query's that are on their way (`readBeside`), by folder, each by its number.
+ * A row that one of them may not know stays held for it, whatever becomes of the query's own.
+ */
+const beside = new Map<string, Set<number>>();
+const neededBeside = (folderId: string, { at }: Confirmed) =>
+    [...(beside.get(folderId) ?? [])].some((asked) => asked <= at);
+/* Lets the rows of a folder go that no read on its way may still need. */
+function letGo(folderId: string) {
+    const held = confirmed.get(folderId);
+    if (!held) return;
+    for (const [id, entry] of held)
+        if (!entry.listing() && !neededBeside(folderId, entry)) held.delete(id);
+    if (held.size === 0) confirmed.delete(folderId);
+}
+/*
+ * A read of a folder of its own, beside the query's, as it lands: with the rows of every write that was
+ * answered since it was asked for. It lets nothing go that the query's may need.
+ */
+export async function readBeside(folderId: string, list: () => Promise<Listing>): Promise<Listing> {
+    const asked = listingAsked();
+    const reads = beside.get(folderId) ?? new Set();
+    beside.set(folderId, reads.add(asked));
+    try {
+        return withConfirmed(folderId, asked, await list(), true);
+    } finally {
+        reads.delete(asked);
+        if (reads.size === 0) beside.delete(folderId);
+        letGo(folderId);
+    }
 }
 
 /* Which of two rows of one item is the later, by the change the server gave each; null when unknown. */
@@ -40,21 +74,21 @@ function later(a: DriveNode, b: DriveNode): boolean | null {
  * A read of `folderId` as it lands, with the write's rows it can't have known: one asked for
  * after them says for itself (a row it lacks has gone since), and the rows are let go. One asked
  * before keeps them, unless its own row of the item is the later; when which is later can't be
- * told, its row stands and the folder is listed again. `beside`: a read of its own next to the
- * query's (`listFolderNow`), which lets nothing go: the query's may still need it.
+ * told, its row stands and the folder is listed again. `aside`: a read beside the query's, which
+ * lets nothing go.
  */
 export function withConfirmed(
     folderId: string,
     asked: number,
     listing: Listing,
-    beside = false,
+    aside = false,
 ): Listing {
     const held = confirmed.get(folderId);
     if (!held) return listing;
     let children = listing.children;
     for (const [id, entry] of held) {
         if (!entry.stands() || asked > entry.at) {
-            if (!beside) held.delete(id);
+            if (!aside && !neededBeside(folderId, entry)) held.delete(id);
             continue;
         }
         const listed = children.find((child) => child.id === id);
@@ -64,8 +98,8 @@ export function withConfirmed(
         }
         const ours = later(entry.node, listed);
         if (ours) children = children.map((child) => (child.id === id ? entry.node : child));
-        else if (ours === null && !beside) {
-            held.delete(id);
+        else if (ours === null && !aside) {
+            if (!neededBeside(folderId, entry)) held.delete(id);
             setTimeout(entry.relist);
         }
     }
@@ -74,7 +108,7 @@ export function withConfirmed(
 }
 
 /*
- * A query cache whose folder listings let their rows go once no read of them is on its way (the
+ * A query cache whose folder listings let their rows go once no read of them is on its way (`letGo`: the
  * reads that may predate them have all landed and taken them in) or once removed (a lock, a
  * sign-out).
  */
@@ -87,7 +121,7 @@ function watch(queryClient: QueryClient) {
         const [drive, kind, folderId] = event.query.queryKey as unknown[];
         if (drive !== 'drive' || kind !== 'folder') return;
         if (event.type === 'removed' || event.query.state.fetchStatus !== 'fetching')
-            confirmed.delete(folderId as string);
+            letGo(folderId as string);
     });
 }
 
@@ -139,13 +173,14 @@ export async function putListed(
     const key = folderKey(parentId);
     const relist = () => void queryClient.invalidateQueries({ queryKey: key });
     const query = queryClient.getQueryCache().find({ queryKey: key, exact: true });
-    if (query?.state.fetchStatus === 'fetching') {
+    const listing = () => queryClient.getQueryState(key)?.fetchStatus === 'fetching';
+    if (listing() || beside.has(parentId)) {
         let held = confirmed.get(parentId);
         if (!held) confirmed.set(parentId, (held = new Map()));
         for (const node of nodes) {
             const before = held.get(node.id);
             if (before && later(before.node, node)) continue;
-            held.set(node.id, { node, at: asks, stands, relist });
+            held.set(node.id, { node, at: asks, stands, relist, listing });
         }
     }
     const state = queryClient.getQueryState<Listing>(key);

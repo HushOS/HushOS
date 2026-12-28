@@ -147,7 +147,10 @@ function nameHere(queryClient: QueryClient, { folderId }: HeldPlace) {
     const mounts = queryClient.getQueryData(sharedQueryOptions.queryKey);
     return mounts?.find(({ node, error }) => node.id === folderId && !error)?.node.name ?? '';
 }
-/* What the notice over the page calls the folder files would go into now. */
+/*
+ * What the notice over the page calls the folder files would go into now: empty while its name isn't
+ * known, null where they would go nowhere.
+ */
 function useTitleNow(page: TakingPage) {
     const { history } = useRouter();
     const { rootId } = useDrive();
@@ -158,7 +161,8 @@ function useTitleNow(page: TakingPage) {
         () => history.location.pathname,
     );
     const at = folderAt(pathname, rootId);
-    if (!at || at.folderId === page.folderId) return page.title;
+    if (!at) return null;
+    if (at.folderId === page.folderId) return page.folder || page.waiting ? page.title : null;
     return at.folderId === rootId ? 'My files' : nameHere(queryClient, at);
 }
 
@@ -182,6 +186,12 @@ async function take(queryClient: QueryClient, into: Into, gathered: Promise<Drop
 }
 
 /*
+ * Drops already taken, by what was dropped. A page out of the document may still be heard for a moment
+ * beside the one in its place: each drop is the first's that hears of it.
+ */
+const taken = new WeakSet<object>();
+
+/*
  * Makes an element accept files from the desktop. Folders arrive as entries and
  * are walked; the browser only exposes them during the drop, so items are read
  * synchronously before anything awaits. Files dropped beside it stay out of the
@@ -198,7 +208,9 @@ export function useDropZone(ref: RefObject<HTMLElement | null>, page: TakingPage
         // Read as they are let go, not as the drag began: the page may be another's by then.
         const drop = ({ source }: { source: ExternalDragPayload }) => {
             const into = whereNow();
-            if (into) void take(queryClient, into, collectDroppedFiles([...source.items]));
+            if (!into || taken.has(source)) return;
+            taken.add(source);
+            void take(queryClient, into, collectDroppedFiles([...source.items]));
         };
         return combine(
             dropTargetForExternal({
@@ -221,7 +233,7 @@ export function useDropZone(ref: RefObject<HTMLElement | null>, page: TakingPage
             }),
         );
     }, [ref, queryClient, whereNow]);
-    return over ? { title } : null;
+    return over && title !== null ? { title } : null;
 }
 
 /* Over the page while files are dragged across it: where they would go. */

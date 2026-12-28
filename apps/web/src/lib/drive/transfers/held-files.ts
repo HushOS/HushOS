@@ -48,7 +48,10 @@ export async function folderNow(
     drive: {
         /* The family folder a client open here has listed the folder in. */
         spaceOf: (folderId: string) => string | null;
-        refusedNow: (workspaceId: string) => Promise<{ refused: string | null } | null>;
+        refusedNow: (
+            workspaceId: string,
+            wanted: () => boolean,
+        ) => Promise<{ refused: string | null } | null>;
         list: (folderId: string, workspaceId: string | null) => Promise<FolderReady>;
         inShare: (folder: DriveNode) => boolean;
         /* Someone else's folder as it may be written now: throws where this person may not. */
@@ -61,7 +64,7 @@ export async function folderNow(
     let workspaceId: string | null = null;
     if (place.family) {
         workspaceId = place.workspaceId ?? drive.spaceOf(place.folderId);
-        const answer = workspaceId && (await drive.refusedNow(workspaceId));
+        const answer = workspaceId && (await drive.refusedNow(workspaceId, wanted));
         if (!answer || !wanted()) return null;
         if (answer.refused) throw new NothingUploaded(answer.refused);
     }

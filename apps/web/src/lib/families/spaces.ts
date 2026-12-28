@@ -253,7 +253,7 @@ function register(area: Area) {
         waitsForKeyChange: (folder) => waitsForKeyChange(areas.get(workspaceId)?.state, folder),
         refuseChange: () => changeRefusal(areas.get(workspaceId)?.state),
         refreshKeyChange: () => refreshFamily(area.userId, area.groupId),
-        checkNow: async () => {
+        checkNow: async (wanted) => {
             await checkFamily(area.userId, area.groupId);
             const state = areas.get(workspaceId)?.state;
             if (refused.has(area.groupId) || !state) return;
@@ -261,7 +261,8 @@ function register(area: Area) {
             // that is for the next check to settle.
             if (state.write === 'keys-changed') throw new NotYet(changeRefusal(state)!);
             // Registered by a sync, maybe long before a page or the search index opens it.
-            if (!searchable(area.groupId, workspaceId)) return;
+            // A lock or a sign-out while it was checked: nothing opens for a session that is over.
+            if (!wanted() || !searchable(area.groupId, workspaceId)) return;
             await area.client.open(area.userId).catch((error: unknown) => {
                 throw new NotYet(errorCopy(error));
             });
