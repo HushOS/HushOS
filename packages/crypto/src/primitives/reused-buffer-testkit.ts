@@ -27,3 +27,31 @@ export async function reusedWhileHashing<T>(
         spy.mockRestore();
     }
 }
+
+/*
+ * `run` with its own copy of `inputs`, every byte, number, word and flag of which is changed as soon as it
+ * first waits. What it gives has to be what it was asked, or a caller could have one thing checked and be
+ * told about another.
+ */
+export async function changedWhileAsked<Inputs extends unknown[], T>(
+    inputs: Inputs,
+    run: (...inputs: Inputs) => Promise<T>,
+) {
+    const own = structuredClone(inputs);
+    const pending = run(...own);
+    change(own);
+    return pending;
+}
+function change(value: object) {
+    if (value instanceof Uint8Array) {
+        for (const [at, byte] of value.entries()) value[at] = byte ^ 0xff;
+        return;
+    }
+    const fields = value as Record<string, unknown>;
+    for (const [name, field] of Object.entries(fields)) {
+        if (typeof field === 'object' && field) change(field);
+        else if (typeof field === 'number') fields[name] = field + 1;
+        else if (typeof field === 'string') fields[name] = 'changed';
+        else if (typeof field === 'boolean') fields[name] = !field;
+    }
+}

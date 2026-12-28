@@ -22,7 +22,12 @@ import {
     showsSomething,
     unpackShortText,
 } from './short-text';
-import type { SignedVerdict, TrustedWriter, WriterKeys } from './signed-records';
+import {
+    writerKeysCopy,
+    type SignedVerdict,
+    type TrustedWriter,
+    type WriterKeys,
+} from './signed-records';
 
 /*
  * The keys of a link that lets people edit (docs/editable-links-design.md 18). Whoever has the whole
@@ -118,13 +123,15 @@ async function open(envelope: Uint8Array, key: Uint8Array, context: Uint8Array, 
 /* ------------------------------------------------------------------------- */
 
 /* What a link signs with, in one generation. */
-export async function linkWritingKeys(linkKey: Uint8Array, at: LinkGeneration) {
-    await sodium.ready;
-    const [first, second] = [
-        await derive(linkKey, 'ed25519', at),
-        await derive(linkKey, 'ml-dsa-87', at),
-    ];
+export async function linkWritingKeys(linkKey: Uint8Array, link: LinkGeneration) {
+    const [from, at] = [copyOf(linkKey), { ...link }];
+    const seeds: Uint8Array[] = [];
     try {
+        await sodium.ready;
+        const first = await derive(from, 'ed25519', at);
+        seeds.push(first);
+        const second = await derive(from, 'ml-dsa-87', at);
+        seeds.push(second);
         const ed25519 = sodium.crypto_sign_seed_keypair(first);
         const mlDsa = mlDsa87Keypair(second);
         return {
@@ -135,8 +142,24 @@ export async function linkWritingKeys(linkKey: Uint8Array, at: LinkGeneration) {
             mlDsaPublicKey: mlDsa.publicKey,
         };
     } finally {
-        first.fill(0);
-        second.fill(0);
+        for (const secret of [from, ...seeds]) secret.fill(0);
+    }
+}
+
+/* `sign` with a copy of the keys that nobody else can change while it runs, wiped after. */
+async function withSigningKeys<T>(
+    keys: HybridSigningKey,
+    sign: (own: HybridSigningKey) => Promise<T>,
+) {
+    const own = {
+        signingKey: copyOf(keys.signingKey),
+        mlDsaSecretKey: copyOf(keys.mlDsaSecretKey),
+    };
+    try {
+        return await sign(own);
+    } finally {
+        own.signingKey.fill(0);
+        own.mlDsaSecretKey.fill(0);
     }
 }
 
@@ -171,7 +194,8 @@ export type LinkWord = LinkGeneration & {
 };
 
 /* ["hushos/drive/link-writer", 1, workspaceId, nodeId, keyEpoch, linkId, generation, keysDigest, granterUserId, granterKeyVersion] */
-export async function linkWordStatement(word: LinkWord, keys: LinkPublicKeys) {
+export async function linkWordStatement(said: LinkWord, keys: LinkPublicKeys) {
+    const word = { ...said };
     return encodeStatement([
         WORD,
         1,
@@ -188,7 +212,9 @@ export async function linkWordStatement(word: LinkWord, keys: LinkPublicKeys) {
 /* The maker's word, signed by their version 3 identity, the only one that can. */
 export async function signLinkWord(word: LinkWord, keys: LinkPublicKeys, maker: HybridSigningKey) {
     exactly(maker.mlDsaSecretKey, SIZES.mlDsa[87].secretKey, 'identity key');
-    return signHybridV3(await linkWordStatement(word, keys), maker);
+    return withSigningKeys(maker, async (own) =>
+        signHybridV3(await linkWordStatement(word, keys), own),
+    );
 }
 
 /*
@@ -223,6 +249,7 @@ export async function vouchedByMaker(
     maker: TrustedWriter | null,
 ): Promise<VouchedLink | null> {
     if (!maker) return null;
+    const current = writerKeysCopy(maker.current);
     const [word, keys] = [{ ...served.word }, publicKeysOf(served.keys)];
     const signature = copyOf(served.signature);
     try {
@@ -231,9 +258,9 @@ export async function vouchedByMaker(
             userId: id(word.granterUserId, 'user id'),
             keyVersion: word.granterKeyVersion,
         };
-        if (!sameWriter(by, maker.current.writer)) return null;
+        if (!sameWriter(by, current.writer)) return null;
         const statement = await linkWordStatement(word, keys);
-        if (!(await verifyHybridV3(statement, signature, maker.current))) return null;
+        if (!(await verifyHybridV3(statement, signature, current))) return null;
         return { keys: writerKeysOf(word, keys), standing: { keyEpoch: word.keyEpoch } };
     } catch (error) {
         if (error instanceof CryptoError) return null;
@@ -248,8 +275,9 @@ export async function vouchedByMaker(
 export async function vouchedByFamily(
     served: { at: LinkGeneration; keys: LinkPublicKeys },
     record: RecordVerdict,
-    standing: FamilyStanding,
+    list: FamilyStanding,
 ): Promise<VouchedLink | null> {
+    const standing = { ...list };
     const [at, keys] = [{ ...served.at }, publicKeysOf(served.keys)];
     if (!record.ok || record.record.role !== 'editor') return null;
     try {
@@ -337,13 +365,15 @@ export async function signLinkTicket(
     challenge: Uint8Array,
 ) {
     const statement = ticketStatement(at, challenge);
-    const signature = new Uint8Array(SIZES.linkWriter.ticket);
-    signature.set(await signStatement(statement, keys.signingKey));
-    signature.set(
-        mlDsa87Sign(statement, keys.mlDsaSecretKey, LINK_WRITER_SIGNATURE_CONTEXT),
-        SIZES.ed25519.signature,
-    );
-    return signature;
+    return withSigningKeys(keys, async (own) => {
+        const signature = new Uint8Array(SIZES.linkWriter.ticket);
+        signature.set(await signStatement(statement, own.signingKey));
+        signature.set(
+            mlDsa87Sign(statement, own.mlDsaSecretKey, LINK_WRITER_SIGNATURE_CONTEXT),
+            SIZES.ed25519.signature,
+        );
+        return signature;
+    });
 }
 export async function verifyLinkTicket(
     keys: LinkPublicKeys,
@@ -410,8 +440,9 @@ export async function openLinkWriterRecord(
     if (envelope.length !== SIZES.linkWriter.makerRecord)
         throw new UnopenedError(RECORD_UNREADABLE);
     const context = recordContext(ctx);
+    const sealed = copyOf(envelope);
     const key = await derive(settingsKey, 'maker', ctx);
-    const body = await open(envelope, key, context, RECORD_UNREADABLE);
+    const body = await open(sealed, key, context, RECORD_UNREADABLE);
     const field = (index: number) => body.slice(index * KEY, (index + 1) * KEY) as Bytes;
     const record = { secret: field(0), token: field(1), fromPassword: field(2) };
     body.fill(0);
@@ -463,8 +494,9 @@ export async function openWriterName(
     exactly(contentKey, KEY, 'content key');
     if (envelope.length !== SIZES.linkWriter.name) throw new UnopenedError(NAME_UNREADABLE);
     const context = nameContext(ctx);
+    const sealed = copyOf(envelope);
     const key = await derive(contentKey, 'name', ctx);
-    const name = unpackShortText(await open(envelope, key, context, NAME_UNREADABLE));
+    const name = unpackShortText(await open(sealed, key, context, NAME_UNREADABLE));
     return name !== null &&
         showsSomething(name) &&
         showableShortText(name, SENDER_NAME_MAX_CHARACTERS)

@@ -7,7 +7,7 @@ import { UnopenedError } from '../primitives/errors';
 import { encode } from '../primitives/keys';
 import { mlDsaKeypair } from '../primitives/pq';
 import { mlDsa87Keypair } from '../primitives/pq-v3';
-import { reusedWhileHashing } from '../primitives/reused-buffer-testkit';
+import { changedWhileAsked, reusedWhileHashing } from '../primitives/reused-buffer-testkit';
 import { signHybrid } from '../primitives/signatures';
 import {
     formAfterLink,
@@ -276,6 +276,107 @@ describe('a family’s record', () => {
             await record({ workspaceId: other }),
         ])
             expect(await vouchedByFamily({ at, keys }, refused, LISTED)).toBeNull();
+    });
+});
+
+describe('what is asked', () => {
+    const word = { ...at, nodeId, keyEpoch: 9, granterUserId: userId, granterKeyVersion: 3 };
+    const [secret, challenge] = [random(32), random(32)];
+    const ctx = { ...at, userId, nodeId };
+    const saved = { ...at, nodeId, versionId: other, objectId: userId };
+    const record = { secret: random(32), token: random(32), fromPassword: random(32) };
+    const by = () => ({ current: maker.keys, retired: [] });
+    const publicKeys = () => ({
+        signingPublicKey: keys.signingPublicKey,
+        mlDsaPublicKey: keys.mlDsaPublicKey,
+    });
+    const signed = async () => ({
+        word,
+        keys: publicKeys(),
+        signature: await signLinkWord(word, keys, maker.signer),
+    });
+    const vouched = () => ({ ...publicKeys(), writer: keys.writer });
+
+    /* Each with everything it was handed changed as it first waits, and what has to come of it still. */
+    const asked: Record<string, () => Promise<[given: unknown, wanted: unknown]>> = {
+        linkWritingKeys: async () => [
+            await changedWhileAsked([linkKey, at], linkWritingKeys),
+            keys,
+        ],
+        linkKeysDigest: async () => [
+            await changedWhileAsked([publicKeys(), at], linkKeysDigest),
+            await linkKeysDigest(keys, at),
+        ],
+        linkWordStatement: async () => [
+            await changedWhileAsked([word, publicKeys()], linkWordStatement),
+            await linkWordStatement(word, keys),
+        ],
+        signLinkWord: async () => {
+            const signature = await changedWhileAsked(
+                [word, publicKeys(), maker.signer],
+                signLinkWord,
+            );
+            const held = await vouchedByMaker({ word, keys, signature }, by());
+            return [held?.keys, vouched()];
+        },
+        vouchedByMaker: async () => [
+            await changedWhileAsked([await signed(), by()], vouchedByMaker),
+            { keys: vouched(), standing: { keyEpoch: 9 } },
+        ],
+        vouchedByFamily: async () => {
+            const ended = { listed: false, lastKeyEpoch: 4 } as const;
+            const row: RecordVerdict = {
+                ok: true,
+                digest: '',
+                record: {
+                    groupId: other,
+                    workspaceId: at.workspaceId,
+                    nodeId,
+                    grantee: `link:${at.linkId}`,
+                    granteeKeyDigest: await linkKeysDigest(keys, at),
+                    role: 'editor',
+                    granterUserId: userId,
+                    granterKeyVersion: 3,
+                    rosterVersion: 4,
+                },
+            };
+            return [
+                await changedWhileAsked([{ at, keys: publicKeys() }, row, ended], vouchedByFamily),
+                { keys: vouched(), standing: ended },
+            ];
+        },
+        signLinkTicket: async () => {
+            const own = { signingKey: keys.signingKey, mlDsaSecretKey: keys.mlDsaSecretKey };
+            const ticket = await changedWhileAsked([own, at, challenge], signLinkTicket);
+            return [await verifyLinkTicket(keys, at, challenge, ticket), true];
+        },
+        verifyLinkTicket: async () => {
+            const ticket = await signLinkTicket(keys, at, challenge);
+            const inputs = [publicKeys(), at, challenge, ticket] as Parameters<
+                typeof verifyLinkTicket
+            >;
+            return [await changedWhileAsked(inputs, verifyLinkTicket), true];
+        },
+        sealLinkWriterRecord: async () => {
+            const sealed = await changedWhileAsked([record, secret, ctx], sealLinkWriterRecord);
+            return [await openLinkWriterRecord(sealed, secret, ctx), record];
+        },
+        openLinkWriterRecord: async () => {
+            const sealed = await sealLinkWriterRecord(record, secret, ctx);
+            return [await changedWhileAsked([sealed, secret, ctx], openLinkWriterRecord), record];
+        },
+        sealWriterName: async () => {
+            const sealed = await changedWhileAsked(['Erik', secret, saved], sealWriterName);
+            return [await openWriterName(sealed, secret, saved), 'Erik'];
+        },
+        openWriterName: async () => {
+            const sealed = await sealWriterName('Erik', secret, saved);
+            return [await changedWhileAsked([sealed, secret, saved], openWriterName), 'Erik'];
+        },
+    };
+    it.each(Object.entries(asked))('%s goes by as it was then', async (_, ask) => {
+        const [given, wanted] = await ask();
+        expect(given).toEqual(wanted);
     });
 });
 

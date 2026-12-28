@@ -79,6 +79,31 @@ export type SignedAs =
     | { form: Exclude<RecordForm, 'rekeyed'>; writer: Writer }
     | { form: 'rekeyed'; writer: Writer; origin: KeptOrigin };
 
+/*
+ * What a caller handed over, as it was then. Everything here is checked across awaits, so it is copied
+ * before the first: what was checked is what the answer is about, whatever the caller does meanwhile.
+ */
+function recordCopy(signed: SignedRecord): SignedRecord {
+    const envelope = copyOf(signed.envelope);
+    if (signed.record === 'metadata')
+        return { ...signed, statement: { ...signed.statement }, envelope };
+    const bytes = signed.bytes === 'unread' ? signed.bytes : { ...signed.bytes };
+    return { ...signed, statement: { ...signed.statement }, envelope, bytes };
+}
+const originCopy = (origin: KeptOrigin): KeptOrigin => ({
+    ...origin,
+    writer: { ...origin.writer },
+    envelope: copyOf(origin.envelope),
+    signature: copyOf(origin.signature),
+    keyEnvelope: copyOf(origin.keyEnvelope),
+});
+const signedAsCopy = (as: SignedAs): SignedAs =>
+    as.form === 'rekeyed'
+        ? { ...as, writer: { ...as.writer }, origin: originCopy(as.origin) }
+        : { ...as, writer: { ...as.writer } };
+const proofCopy = (proof: BatchProof | null): BatchProof | null =>
+    proof && { ...proof, signature: copyOf(proof.signature), path: copyOf(proof.path) };
+
 /* Suite 4 always names its root, and no older suite has one. */
 function bytesParts(suite: number, bytes: StoredBytes) {
     const signed = count(suite, 'content suite') === SIGNED_CONTENT_SUITE;
@@ -119,7 +144,8 @@ async function originParts(origin: KeptOrigin) {
 }
 
 /* What both halves are over: Ed25519 signs these bytes, and they are a leaf of the writer's batch. */
-export async function recordStatement(signed: SignedRecord, as: SignedAs) {
+export async function recordStatement(record: SignedRecord, by: SignedAs) {
+    const [signed, as] = [recordCopy(record), signedAsCopy(by)];
     if (!['written', 'saved', 'resealed', 'rekeyed'].includes(as.form))
         throw new CryptoError('Invalid signature form.');
     // Taking something in and locking it again are what a person's device does.
@@ -152,6 +178,18 @@ export type TrustedWriter = {
     retired: readonly WriterKeys[];
     seen?: boolean;
 };
+
+export const writerKeysCopy = (keys: WriterKeys): WriterKeys => ({
+    writer: { ...keys.writer },
+    signingPublicKey: copyOf(keys.signingPublicKey),
+    mlDsaPublicKey: copyOf(keys.mlDsaPublicKey),
+});
+const trustedCopy = (trusted: TrustedWriter | null): TrustedWriter | null =>
+    trusted && {
+        ...trusted,
+        current: writerKeysCopy(trusted.current),
+        retired: trusted.retired.map(writerKeysCopy),
+    };
 
 /*
  * The one pair that may have signed as `writer`, and whether it was replaced.
@@ -194,22 +232,24 @@ type Asked = { proof: BatchProof | null } | 'not asked';
 /* Whose word the statement is, and in which form, as far as it was asked. It never says `rekeyed`. */
 async function signerVerdict(
     signed: SignedRecord,
-    as: SignedAs,
-    signature: Uint8Array | null,
+    by: SignedAs,
+    given: Uint8Array | null,
     asked: Asked,
-    trusted: TrustedWriter | null,
+    known: TrustedWriter | null,
 ): Promise<Exclude<SignedVerdict, 'rekeyed'>> {
     if (isNewer(signed)) return 'newer-app';
-    if (!signature) return 'unsigned';
+    if (!given) return 'unsigned';
+    const [as, signature, trusted] = [signedAsCopy(by), copyOf(given), trustedCopy(known)];
+    const proof = asked === 'not asked' ? asked : proofCopy(asked.proof);
     const pair = keysOf(as.writer, trusted);
     if (!pair) return 'unknown-signer';
     try {
         const message = await recordStatement(signed, as);
         if (!(await verifyStatement(message, signature, pair.keys.signingPublicKey)))
             return 'bad-signature';
-        if (asked !== 'not asked') {
-            if (!asked.proof) return 'unchecked';
-            if (!(await verifyBatch(message, asked.proof, as.writer, pair.keys.mlDsaPublicKey)))
+        if (proof !== 'not asked') {
+            if (!proof) return 'unchecked';
+            if (!(await verifyBatch(message, proof, as.writer, pair.keys.mlDsaPublicKey)))
                 return 'bad-signature';
         }
     } catch (error) {
@@ -224,8 +264,8 @@ async function signerVerdict(
 
 /* A good signature on a record locked again is its signer's word for the locking alone. */
 const HOLDS: readonly SignedVerdict[] = ['verified', 'seen', 'retired-key'];
-const ofRecord = (as: SignedAs, verdict: SignedVerdict): SignedVerdict =>
-    as.form === 'rekeyed' && HOLDS.includes(verdict) ? 'rekeyed' : verdict;
+const ofRecord = (form: RecordForm, verdict: SignedVerdict): SignedVerdict =>
+    form === 'rekeyed' && HOLDS.includes(verdict) ? 'rekeyed' : verdict;
 
 /*
  * What the Ed25519 half says, which is what a row shows as it is listed. A
@@ -238,7 +278,7 @@ export async function recordIntegrity(
     signature: Uint8Array | null,
     trusted: TrustedWriter | null,
 ): Promise<SignedVerdict> {
-    return ofRecord(as, await signerVerdict(signed, as, signature, 'not asked', trusted));
+    return ofRecord(as.form, await signerVerdict(signed, as, signature, 'not asked', trusted));
 }
 
 /*
@@ -253,7 +293,7 @@ export async function wholeIntegrity(
     proof: BatchProof | null,
     trusted: TrustedWriter | null,
 ): Promise<SignedVerdict> {
-    return ofRecord(as, await signerVerdict(signed, as, signature, { proof }, trusted));
+    return ofRecord(as.form, await signerVerdict(signed, as, signature, { proof }, trusted));
 }
 
 /* How a kept record's writer signed it: null for a version 1 signature, which says no more than what primitives/signatures.ts makes of it. */
@@ -297,19 +337,25 @@ export type OriginVerdicts = {
 };
 export async function keptIntegrity(
     row: RekeyedRow,
-    nodeKey: Uint8Array | null,
-    trust: { rekeyer: TrustedWriter | null; origin: TrustedWriter | null } | null,
+    key: Uint8Array | null,
+    known: { rekeyer: TrustedWriter | null; origin: TrustedWriter | null } | null,
 ): Promise<OriginVerdicts> {
-    const { writer, signature, form, proofs } = row;
-    // It is opened first and checked after an await, so both go by the same copy of it.
-    const signed: SignedRecord = { ...row.signed, envelope: copyOf(row.signed.envelope) };
-    const origin: KeptOrigin = {
-        ...row.origin,
-        envelope: copyOf(row.origin.envelope),
-        keyEnvelope: copyOf(row.origin.keyEnvelope),
-    };
+    const { form } = row;
+    // Each part is checked after an await, and all go by the same copy of it.
+    const [signed, origin, writer] = [
+        recordCopy(row.signed),
+        originCopy(row.origin),
+        { ...row.writer },
+    ];
+    const signature = row.signature && copyOf(row.signature);
+    const proofs =
+        row.proofs === 'not asked'
+            ? row.proofs
+            : { rekeyer: proofCopy(row.proofs.rekeyer), origin: proofCopy(row.proofs.origin) };
     if (isNewer(signed)) return { origin: 'newer-app', rekeyer: 'newer-app', bound: null };
-    if (!nodeKey || !trust) return { origin: 'unchecked', rekeyer: 'unchecked', bound: null };
+    if (!key || !known) return { origin: 'unchecked', rekeyer: 'unchecked', bound: null };
+    const nodeKey = copyOf(key);
+    const trust = { rekeyer: trustedCopy(known.rekeyer), origin: trustedCopy(known.origin) };
     const asked = (whose: 'rekeyer' | 'origin'): Asked =>
         proofs === 'not asked' ? proofs : { proof: proofs[whose] };
     const as: SignedAs = { form: 'rekeyed', writer, origin };
@@ -321,6 +367,7 @@ export async function keptIntegrity(
         nodeKey,
         rekeyer === 'verified' || rekeyer === 'seen',
     );
+    nodeKey.fill(0);
     if (bound === null) return { origin: 'unchecked', rekeyer, bound };
     if (!bound) return { origin: 'bad-signature', rekeyer, bound };
     const kept: SignedRecord = { ...signed, envelope: origin.envelope };

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { decode } from '../primitives/keys';
+import { changedWhileAsked } from '../primitives/reused-buffer-testkit';
 import { readWriter, type BatchProof, type Writer } from '../primitives/signature-batch';
 import { checkedHashes } from './content-root';
 import { decryptSignedChunk } from './content-v4';
@@ -105,7 +106,13 @@ test.each(named(cases.records))('a record: %s', async (_, at) => {
     const [signed, as, signature] = [recordOf(at.signed), asOf(at.as), bytes(at.signature)];
     const by = trusted(at.trusted);
     expect(await recordIntegrity(signed, as, signature, by)).toBe(at.listed);
-    expect(await wholeIntegrity(signed, as, signature, proofOf(at.proof), by)).toBe(at.whole);
+    const proof = proofOf(at.proof);
+    expect(await wholeIntegrity(signed, as, signature, proof, by)).toBe(at.whole);
+    // Whatever becomes of what was handed over while it is checked.
+    expect(await changedWhileAsked([signed, as, signature, by], recordIntegrity)).toBe(at.listed);
+    expect(await changedWhileAsked([signed, as, signature, proof, by], wholeIntegrity)).toBe(
+        at.whole,
+    );
 });
 
 test.each(named(cases.kept))('locked again: %s', async (_, { row, nodeKey, trust, expected }) => {
@@ -123,26 +130,9 @@ test.each(named(cases.kept))('locked again: %s', async (_, { row, nodeKey, trust
                   },
     };
     const by = trust && { rekeyer: trusted(trust.rekeyer), origin: trusted(trust.origin) };
-    expect(await keptIntegrity(served, bytes(nodeKey), by)).toEqual(expected);
-});
-
-/* One read off the wire is opened first and checked after: both have to be about the same bytes. */
-test('a record locked again is judged as it was when it was asked about', async () => {
-    const { row, nodeKey, trust } = cases.kept.find((at) => at.name === 'a name, listed')!;
-    const signed = {
-        ...recordOf(row.signed),
-        envelope: Buffer.from(row.signed.envelope, 'base64url'),
-    };
-    const origin = {
-        ...originOf(row.origin),
-        envelope: Buffer.from(row.origin.envelope, 'base64url'),
-        keyEnvelope: Buffer.from(row.origin.keyEnvelope, 'base64url'),
-    };
-    const served = { ...row, signed, signature: bytes(row.signature), origin } as RekeyedRow;
-    const by = { rekeyer: trusted(trust!.rekeyer), origin: trusted(trust!.origin) };
-    const asked = keptIntegrity(served, bytes(nodeKey), by);
-    for (const buffer of [signed.envelope, origin.envelope, origin.keyEnvelope]) buffer.fill(0);
-    expect(await asked).toEqual({ origin: 'verified', rekeyer: 'verified', bound: true });
+    const key = bytes(nodeKey);
+    expect(await keptIntegrity(served, key, by)).toEqual(expected);
+    expect(await changedWhileAsked([served, key, by], keptIntegrity)).toEqual(expected);
 });
 
 test.each(cases.writers.map((one) => [one.served, one.is] as const))(
