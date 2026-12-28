@@ -1,0 +1,39 @@
+docs/drive-design.md
+  s_4677cab5ae2f49::t_3f8a7cd9070aa3 1223
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_4c6726fa49d098 3025-3027,3036-3037,3039-3041,3058
+packages/drive/src/server.large-files.test.ts
+  s_4677cab5ae2f49::t_dcd8fbc1f00745 104
+packages/drive/src/server.upload-batches.test.ts
+  s_4677cab5ae2f49::t_861f2a4d2466d9 407-439
+packages/drive/src/transfers.harness.ts
+  s_4677cab5ae2f49::t_5583c247b3d5cb 185-186,558
+packages/drive/src/transfers.test.ts
+  s_4677cab5ae2f49::t_47958ffb556424 953-964
+packages/drive/src/transfers.ts
+  s_7e35e9bc86720b::t_276686d90da498 1176-1177,1179,1184-1190
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "929ee9c63c7d965326131d91a293605654c73d18",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_7e35e9bc86720b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2baea-2376-71e1-ae11-f9c8c04c08e7",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
