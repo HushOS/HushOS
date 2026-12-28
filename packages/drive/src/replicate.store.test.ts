@@ -1547,6 +1547,8 @@ describe('what is left at the replica', () => {
         );
 
     test('is counted where nothing names it, a week on, and none of it is deleted', async () => {
+        const nothing = { listed: 0, tooYoung: 0, objects: 0, bytes: 0, completed: true };
+        expect(await count(8)).toEqual(nothing);
         const [live, waits] = [await stored(1), await stored(1)];
         const [closed, account] = [await stored(2), await stored(3)];
         await copy('small', { to: own.store });
@@ -1559,9 +1561,12 @@ describe('what is left at the replica', () => {
         sent = [];
         expect(await count(8, at(9))).toEqual({ skipped: 'paused' });
         expect(sent).toEqual([]);
-        expect(await count(6.9)).toEqual({ objects: 0, bytes: 0, completed: true });
+        // None is left of four, two of them too young to say: not the answer of an empty replica.
+        expect(await count(6.9)).toEqual({ ...nothing, listed: 4, tooYoung: 2 });
         // Numbers, and nothing else: this is what the log gets.
         expect(await count(7.1)).toEqual({
+            listed: 4,
+            tooYoung: 0,
             objects: 2,
             bytes: closed.bytes.length + account.bytes.length,
             completed: true,
@@ -1591,6 +1596,8 @@ describe('what is left at the replica', () => {
             return page;
         };
         expect(await countLeftAtReplica({ replica: { list } }, { now: at(8) })).toEqual({
+            listed: 2,
+            tooYoung: 0,
             objects: 1,
             bytes: closed.bytes.length,
             completed: true,
@@ -1604,9 +1611,16 @@ describe('what is left at the replica', () => {
             await store(own.store, key, Buffer.alloc(10 ** index));
         await driveRepository.setSweepCursor('orphans', keys[3]!);
         for (let pass = 0; pass < 2; pass++) {
-            expect(await oneByOne(8)).toEqual({ objects: 2, bytes: 11, completed: false });
-            expect(await oneByOne(8)).toEqual({ objects: 2, bytes: 1100, completed: false });
-            expect(await oneByOne(8)).toEqual({ objects: 1, bytes: 10_000, completed: true });
+            const two = { listed: 2, tooYoung: 0, objects: 2, completed: false };
+            expect(await oneByOne(8)).toEqual({ ...two, bytes: 11 });
+            expect(await oneByOne(8)).toEqual({ ...two, bytes: 1100 });
+            expect(await oneByOne(8)).toEqual({
+                listed: 1,
+                tooYoung: 0,
+                objects: 1,
+                bytes: 10_000,
+                completed: true,
+            });
         }
         expect(await driveRepository.getSweepCursor('orphans')).toBe(keys[3]);
     });
