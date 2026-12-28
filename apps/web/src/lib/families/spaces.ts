@@ -278,6 +278,22 @@ export async function openArea(userId: string, groupId: string, state: AreaState
 }
 
 /*
+ * The same without asking, for a page's first frame: only a folder whose client is open here, of a
+ * family whose latest check was accepted with this folder in it. Undefined for any other, which
+ * `openArea` has to answer for.
+ */
+export function openedArea(userId: string, groupId: string, state: AreaState) {
+    const area = heldArea(userId, groupId, state.workspaceId);
+    if (!area || !state.opened || !searchable(groupId, state.workspaceId)) return undefined;
+    const opened = area.client.openedHere();
+    return opened && { client: area.client, ...opened };
+}
+function heldArea(userId: string, groupId: string, workspaceId: string) {
+    const area = areas.get(workspaceId);
+    return area?.userId === userId && area.groupId === groupId ? area : null;
+}
+
+/*
  * A family's folders the server no longer lists for it (or a family gone from
  * this device): their clients go, and a page still holding one gets an error
  * rather than the personal client (lib/drive/space-registry.ts).
@@ -766,10 +782,30 @@ provideRotations({
 });
 
 /*
- * The family folder holding `folderId`, for a page opened at its address: a
- * folder's own top folder, one a client has listed, or else each folder of
- * the family asked in turn (a reload or a link). The listing that finds it is
- * kept, so the page does not ask again.
+ * The family folder holding `folderId` where that is known here without asking: its own top folder,
+ * or one that folder's client has listed. `states` are the family's folders as its latest check
+ * accepted them, so one no longer listed, or another family's, is never the answer.
+ */
+export function knownAreaOf(
+    userId: string,
+    groupId: string,
+    states: readonly AreaState[],
+    folderId: string,
+): string | null {
+    const direct = states.find((state) => state.view.root?.id === folderId);
+    const found =
+        direct ??
+        states.find((state) =>
+            heldArea(userId, groupId, state.workspaceId)?.client.knows(folderId),
+        );
+    return found?.workspaceId ?? null;
+}
+
+/*
+ * The family folder holding `folderId`, for a page opened at its address: one
+ * known here (`knownAreaOf`), or else each folder of the family asked in turn
+ * (a reload or a link). The listing that finds it is kept, so the page does
+ * not ask again.
  */
 export async function areaOf(
     userId: string,
@@ -778,10 +814,8 @@ export async function areaOf(
     folderId: string,
     keep: (listing: Awaited<ReturnType<DriveClient['listFolder']>>) => void,
 ): Promise<string | null> {
-    const direct = states.find((state) => state.view.root?.id === folderId);
-    if (direct) return direct.workspaceId;
-    for (const state of states)
-        if (areas.get(state.workspaceId)?.client.knows(folderId)) return state.workspaceId;
+    const known = knownAreaOf(userId, groupId, states, folderId);
+    if (known) return known;
     const open = states.filter((state) => state.view.root && state.opened);
     // This device's copies before the server: a listing takes a request for every 500 items, and
     // the page draws nothing, nor has its folder opened first, until it knows whose it is.

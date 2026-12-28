@@ -99,13 +99,51 @@ function FamilyTagView({ tagId, workspaceId }: { tagId: string; workspaceId: str
             </EmptyState>
         );
     if (place?.ready) return <PlaceTagView tagId={tagId} place={place} />;
-    if (place || checking) return <SkeletonRows rows={4} />;
+    if (place || checking)
+        return (
+            <div className="@container/list flex flex-1 flex-col">
+                <PageHeader title="" />
+                <TagWaiting />
+            </div>
+        );
     return (
         <EmptyState
             icon={TagIcon}
             title="This family folder isn’t open here"
             body="It may have been deleted, or you’re not in the family any more."
         />
+    );
+}
+
+/* The column heads, there before the rows are. */
+function TagHeads() {
+    return (
+        <thead>
+            <tr className="h-10 border-b border-rule text-xs font-semibold text-muted-foreground">
+                <th scope="col" className="pl-5 text-left sm:pl-8">
+                    Name
+                </th>
+                <th scope="col" className={cn(LIST_COLUMN.changedAlone, 'w-40 text-left')}>
+                    Changed
+                </th>
+                <th
+                    scope="col"
+                    className={cn(LIST_COLUMN.sizeAlone, 'w-28 pr-5 text-right sm:pr-8')}
+                >
+                    Size
+                </th>
+            </tr>
+        </thead>
+    );
+}
+function TagWaiting() {
+    return (
+        <>
+            <table className="w-full table-fixed border-collapse">
+                <TagHeads />
+            </table>
+            <SkeletonRows rows={4} />
+        </>
     );
 }
 
@@ -220,7 +258,7 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                             {tag.name}
                         </span>
                     ) : registry.isPending ? (
-                        '…'
+                        ''
                     ) : (
                         'No such tag'
                     )
@@ -233,7 +271,9 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                           ]
                               .filter(Boolean)
                               .join(' ')
-                        : 'This tag is gone.'
+                        : registry.isPending
+                          ? undefined
+                          : 'This tag is gone.'
                 }
             >
                 {tag && place.writable && (
@@ -297,34 +337,13 @@ function PlaceTagView({ tagId, place }: { tagId: string; place: TagPlace }) {
                     />
                 </div>
             )}
-            {registry.isPending && <SkeletonRows rows={4} />}
+            {registry.isPending && <TagWaiting />}
             {tag && items.length > 0 && (
                 <table
                     aria-label={`Items tagged ${tag.name}`}
                     className="w-full table-fixed border-collapse"
                 >
-                    <thead>
-                        <tr className="h-10 border-b border-rule text-xs font-semibold text-muted-foreground">
-                            <th scope="col" className="pl-5 text-left sm:pl-8">
-                                Name
-                            </th>
-                            <th
-                                scope="col"
-                                className={cn(LIST_COLUMN.changedAlone, 'w-40 text-left')}
-                            >
-                                Changed
-                            </th>
-                            <th
-                                scope="col"
-                                className={cn(
-                                    LIST_COLUMN.sizeAlone,
-                                    'w-28 pr-5 text-right sm:pr-8',
-                                )}
-                            >
-                                Size
-                            </th>
-                        </tr>
-                    </thead>
+                    <TagHeads />
                     <tbody>
                         {items.map((node) => {
                             const size = nodeSize(node);

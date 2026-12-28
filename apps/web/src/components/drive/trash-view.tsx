@@ -113,6 +113,54 @@ function Progress({ label, done, total }: { label: string; done: number; total: 
     );
 }
 
+/* The column heads, there before the rows are. */
+function TrashHeads() {
+    return (
+        <thead>
+            <tr className="h-10 border-b border-rule text-xs font-semibold text-muted-foreground">
+                <th scope="col" className="pl-5 text-left sm:pl-8">
+                    <span className="flex items-center gap-3 md:gap-4">
+                        <span className="w-8 shrink-0 md:w-10" />
+                        Name
+                    </span>
+                </th>
+                <th scope="col" className={cn(TRASH_COLUMN.where, 'w-[22%] text-left')}>
+                    Was in
+                </th>
+                <th scope="col" className={cn(TRASH_COLUMN.trashed, 'w-36 text-left')}>
+                    Trashed
+                </th>
+                <th scope="col" className={cn(TRASH_COLUMN.size, 'w-24 pr-2 text-right')}>
+                    Size
+                </th>
+                <th scope="col" className={cn(TRASH_COLUMN.actionsWide, 'w-32 pr-3 sm:pr-5')}>
+                    <span className="sr-only">Actions</span>
+                </th>
+            </tr>
+        </thead>
+    );
+}
+function TrashRowsWaiting() {
+    return (
+        <>
+            <table className="w-full table-fixed border-collapse">
+                <TrashHeads />
+            </table>
+            <SkeletonRows />
+        </>
+    );
+}
+/* Trash before anything of it is known: its title, and its tabs where they are. */
+export function TrashWaiting({ tabs }: { tabs?: ReactNode }) {
+    return (
+        <div className="@container/list relative flex flex-1 flex-col">
+            <PageHeader title="Trash" />
+            {tabs}
+            <TrashRowsWaiting />
+        </div>
+    );
+}
+
 /*
  * What a restore of several couldn't do, and why, with Try again. It stays above
  * the list, where the failed rows also say so, instead of a toast that goes.
@@ -557,7 +605,7 @@ export function TrashView({
                     onDismiss={() => setPartial(null)}
                 />
             )}
-            {trash.isPending && <SkeletonRows />}
+            {trash.isPending && <TrashRowsWaiting />}
             {trash.isError && (
                 <EmptyState
                     icon={Trash2Icon}
@@ -579,34 +627,7 @@ export function TrashView({
                     aria-multiselectable="true"
                     className="w-full table-fixed border-collapse"
                 >
-                    <thead>
-                        <tr className="h-10 border-b border-rule text-xs font-semibold text-muted-foreground">
-                            <th scope="col" className="pl-5 text-left sm:pl-8">
-                                <span className="flex items-center gap-3 md:gap-4">
-                                    <span className="w-8 shrink-0 md:w-10" />
-                                    Name
-                                </span>
-                            </th>
-                            <th scope="col" className={cn(TRASH_COLUMN.where, 'w-[22%] text-left')}>
-                                Was in
-                            </th>
-                            <th scope="col" className={cn(TRASH_COLUMN.trashed, 'w-36 text-left')}>
-                                Trashed
-                            </th>
-                            <th
-                                scope="col"
-                                className={cn(TRASH_COLUMN.size, 'w-24 pr-2 text-right')}
-                            >
-                                Size
-                            </th>
-                            <th
-                                scope="col"
-                                className={cn(TRASH_COLUMN.actionsWide, 'w-32 pr-3 sm:pr-5')}
-                            >
-                                <span className="sr-only">Actions</span>
-                            </th>
-                        </tr>
-                    </thead>
+                    <TrashHeads />
                     <tbody>
                         {rows.map((item) => {
                             const key = trashKey(item.node);

@@ -31,10 +31,10 @@ import {
     MarqueeBox,
     ROW_FOCUS,
     ROW_FOCUS_WITHIN,
-    reveal,
     RowName,
     SelectableMark,
     SkeletonRows,
+    useQuiet,
     SortButton,
     TILE_FOCUS,
     TILE_FOCUS_WITHIN,
@@ -44,6 +44,7 @@ import {
     type ItemsIn,
     type Modifiers,
 } from '@/components/drive/file-list';
+import { useHoldFirstPaint } from '@/components/drive/first-paint';
 import { folderTint } from '@/components/marks/folder-mark';
 import { FileMark } from '@/components/drive/file-mark';
 import { NodeFace } from '@/components/drive/node-face';
@@ -287,25 +288,18 @@ type ItemCalls = {
 };
 
 /*
- * How a row or tile looks beyond its content: its place in the entrance (styles.css
+ * How a row or tile looks beyond its content: whether it arrives now (styles.css
  * [data-reveal]), its folder's colour (for a drop on it), and whether it is being dragged
- * or dropped on. `stagger` counts only while it enters, so a scroll leaves the rest as is.
+ * or dropped on.
  */
-function itemLook(
-    node: DriveNode,
-    entering: boolean,
-    stagger: number,
-    dragging: boolean,
-    dropOver: boolean,
-) {
-    const step = reveal(stagger);
+function itemLook(node: DriveNode, entering: boolean, dragging: boolean, dropOver: boolean) {
     const tint = node.kind === 'folder' ? folderTint(folderColour(node)) : {};
     return {
-        'data-reveal': entering ? step['data-reveal'] : undefined,
+        'data-reveal': entering ? '' : undefined,
         'data-folder-colour': tint['data-folder-colour'],
         'data-dragging': dragging || undefined,
         'data-drop-over': dropOver || undefined,
-        style: { ...(entering ? step.style : {}), ...tint.style },
+        style: tint.style,
     };
 }
 
@@ -318,7 +312,6 @@ type ItemProps = {
     /* The empty check shows without a hover: a touch screen with a selection under way. */
     revealed: boolean;
     entering: boolean;
-    stagger: number;
     dragging: boolean;
     dropOver: boolean;
     rootId: string;
@@ -345,7 +338,6 @@ const ListRow = memo(function ListRow({
     focusShown,
     revealed,
     entering,
-    stagger,
     dragging,
     dropOver,
     rootId,
@@ -396,7 +388,7 @@ const ListRow = memo(function ListRow({
             data-pending-row={pending ? node.id : undefined}
             inert={pending}
             aria-busy={pending || undefined}
-            {...itemLook(node, entering, stagger, dragging, dropOver)}
+            {...itemLook(node, entering, dragging, dropOver)}
             onDoubleClick={pending ? undefined : () => calls.open(node)}
             className={cn(
                 'group/row h-14 cursor-default border-b border-rule select-none',
@@ -480,7 +472,6 @@ const GridTile = memo(function GridTile({
     focusShown,
     revealed,
     entering,
-    stagger,
     dragging,
     dropOver,
     rootId,
@@ -503,7 +494,7 @@ const GridTile = memo(function GridTile({
             inert={pending}
             aria-busy={pending || undefined}
             data-selected={selected || undefined}
-            {...itemLook(node, entering, stagger, dragging, dropOver)}
+            {...itemLook(node, entering, dragging, dropOver)}
             className={cn(
                 'group/row relative flex cursor-default flex-col gap-2 rounded-xl p-2 select-none',
                 TILE_FOCUS_WITHIN,
@@ -570,7 +561,35 @@ const GridTile = memo(function GridTile({
     );
 });
 
-export function FolderView({ folderId }: { folderId: string }) {
+/*
+ * What a folder's page draws: the folder's listing, but nothing while it isn't known which of a
+ * family's folders it is in, whatever was read of it before.
+ */
+export const pageFolderQueryOptions = (folderId: string, area: FamilyArea | null) => {
+    const options = deviceFolderQueryOptions(folderId, area?.workspaceId);
+    return area?.finding
+        ? {
+              ...options,
+              queryKey: [...driveKeys.all, 'finding'] as unknown as typeof options.queryKey,
+              placeholderData: undefined,
+          }
+        : options;
+};
+
+/*
+ * A folder's page (FolderPage says which folder, and when). `leaving`: another is on its way in, and
+ * this one only stands until it is here: nothing acts on it. `since`: when this one was asked for,
+ * which its placeholders wait from.
+ */
+export function FolderView({
+    folderId,
+    leaving = false,
+    since,
+}: {
+    folderId: string;
+    leaving?: boolean;
+    since?: number;
+}) {
     const drive = useDrive();
     // A family folder's page (the family space), or this account's own Drive.
     const area = useFamilyArea();
@@ -582,7 +601,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     // Drawn from the device as soon as it holds the folder; the server's listing follows.
     const caughtUp = useFolderFirst(folderId, area?.workspaceId);
     const listing = useQuery({
-        ...deviceFolderQueryOptions(folderId, area?.workspaceId),
+        ...pageFolderQueryOptions(folderId, area),
         // A family folder whose family isn't checked yet: only what the device drew.
         enabled: !area?.device,
     });
@@ -590,8 +609,10 @@ export function FolderView({ folderId }: { folderId: string }) {
     // and been taken in are for showing: nothing acts on them (no selection, menu, key, drag,
     // drop or upload into the folder) until then, or until the server's listing replaces them, a
     // moment after the page opens. The rest of the tree may still be opening by then.
-    // Nor on a family folder's while the page's own check of the family is out.
-    const fromDevice = (listing.isPlaceholderData && !caughtUp) || area?.unchecked === true;
+    // Nor on a family folder's while the page's own check of the family is out, nor on a folder
+    // another is about to take the place of.
+    const fromDevice =
+        leaving || (listing.isPlaceholderData && !caughtUp) || area?.unchecked === true;
     const [order, setOrder] = useSortOrder();
     const [sortMenuOpen, setSortMenuOpen] = useState(false);
     // The list's table, to tell when the column it is sorted by is hidden for room.
@@ -615,7 +636,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         () => (listing.data ? [...listing.data.ancestors, listing.data.folder] : (knownPath ?? [])),
         [listing.data, knownPath],
     );
-    const shared = crumbs.length > 0 && crumbs[0]!.workspaceId !== workspaceId;
+    const shared = !area?.finding && crumbs.length > 0 && crumbs[0]!.workspaceId !== workspaceId;
     // Who this person is in a shared folder, and whether they still are anyone there.
     const { mounts, roles, ended, lost } = useSharedFolder(shared ? crumbs : NO_PATH, listing);
     // Trashed from here, or put back by Undo: the list changes as each lands, ahead of the
@@ -968,8 +989,11 @@ export function FolderView({ folderId }: { folderId: string }) {
     // Where a move or a copy is picked from: the top of what is shared. A viewer's copy goes to their
     // own files, the one place it can.
     const topId = shared ? crumbs[0]!.id : rootId;
-    const canAdd = thisFolder.add && !fromDevice && !lost;
-    const canMakeFolder = thisFolder.makeFolder && !fromDevice && !lost;
+    // Drawn as soon as it is known what may be added here, though it acts only once the rows do:
+    // a button that came with them would push the others aside.
+    const mayAdd = thisFolder.add && !lost && folderNode !== undefined;
+    const canAdd = thisFolder.add && !fromDevice && !area?.device && !lost;
+    const canMakeFolder = thisFolder.makeFolder && !fromDevice && !area?.device && !lost;
     useHotkey('Shift+N', () => canMakeFolder && setCreating(true), { enabled });
     const title = folder ? crumbName(folder) : crumbs.length ? crumbName(crumbs.at(-1)!) : '';
     // Who can open what, from everything this person shares; a folder in the path that is
@@ -1455,12 +1479,12 @@ export function FolderView({ folderId }: { folderId: string }) {
     const ghostTarget = dropOver
         ? [...rows, ...crumbs].find((node) => node.id === dropOver)
         : undefined;
-    // Rows enter as a folder shows, as the view changes and as items arrive in it; the server's
-    // row for one drawn pending takes its place without entering (lib/drive/entrance.ts).
-    const isEntering = useEntrance(listing.data ? rows : null, pendingRows, view);
+    // Rows that arrive while the folder is on screen enter; those it opens with are there at once,
+    // as is the server's row for one drawn pending (lib/drive/entrance.ts).
+    const isEntering = useEntrance(listing.data ? rows : null, pendingRows, fromDevice);
     const held = useMemo(() => new Set(ghost?.nodes.map((node) => node.id)), [ghost?.nodes]);
     /* What a row or tile shows of the list's state; plain values, so unchanged rows skip rendering. */
-    const itemState = (node: DriveNode, index: number, entering: boolean, stagger: number) => ({
+    const itemState = (node: DriveNode, index: number) => ({
         node,
         index,
         pending: isPendingRow(node.id),
@@ -1468,8 +1492,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         selected: selected.has(node.id),
         focusShown: focusShown(node.id),
         revealed: coarse && selecting,
-        entering,
-        stagger: entering ? stagger : 0,
+        entering: isEntering(node.id),
         dragging: held.has(node.id),
         dropOver: dropOver === node.id,
         rootId,
@@ -1647,11 +1670,13 @@ export function FolderView({ folderId }: { folderId: string }) {
                         </>
                     )}
                     {/* An empty folder's own buttons add to it. */}
-                    {folder && canAdd && !empty && (
-                        <AddMenu
-                            picker={picker}
-                            onNewFolder={canMakeFolder ? () => setCreating(true) : null}
-                        />
+                    {mayAdd && !empty && (!listing.isError || folder) && (
+                        <div className="contents" inert={!canAdd || !folder}>
+                            <AddMenu
+                                picker={picker}
+                                onNewFolder={thisFolder.makeFolder ? () => setCreating(true) : null}
+                            />
+                        </div>
                     )}
                     {folder && <UploadInputs folder={folder} known={rows} handle={picker} />}
                 </div>
@@ -1675,6 +1700,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 />
             )}
             {/* Always there in the grid, the same height, so selecting never moves the tiles. */}
+            {view === 'grid' && listing.isPending && <div className="h-8 shrink-0" />}
             {view === 'grid' && rows.length > 0 && (
                 <div className="flex h-8 shrink-0 items-center gap-3 px-5 text-[13px] text-muted-foreground tabular-nums sm:px-8">
                     {selecting
@@ -1700,7 +1726,6 @@ export function FolderView({ folderId }: { folderId: string }) {
                         onContextMenuCapture={aimRowMenu}
                         onTouchStartCapture={aimMenu}
                     >
-                        {listing.isPending && <SkeletonRows />}
                         {(listing.isError || lost) && (
                             <EmptyState
                                 icon={FolderXIcon}
@@ -1718,23 +1743,26 @@ export function FolderView({ folderId }: { folderId: string }) {
                                 icon={FolderOpenIcon}
                                 title="Nothing here yet"
                                 // A finger can't drop files.
-                                body={canAdd && !coarse && DROP_HINT}
+                                body={mayAdd && !coarse && DROP_HINT}
                             >
-                                {canAdd && (
+                                {mayAdd && (
                                     <AddFirst
                                         picker={picker}
-                                        onNewFolder={canMakeFolder ? () => setCreating(true) : null}
+                                        onNewFolder={
+                                            thisFolder.makeFolder ? () => setCreating(true) : null
+                                        }
                                     />
                                 )}
                             </EmptyState>
                         )}
-                        {listing.data && drawn.length > 0 && view === 'list' && (
+                        {/* The column heads are there before the rows, which then only take their place under them. */}
+                        {(listing.isPending || drawn.length > 0) && view === 'list' && (
                             <table
                                 ref={setTable}
                                 aria-label={`Contents of ${title || 'folder'}`}
                                 aria-multiselectable="true"
                                 // Only the rows near the screen are drawn: the count says how many there are.
-                                aria-rowcount={drawn.length + 1}
+                                aria-rowcount={listing.data ? drawn.length + 1 : undefined}
                                 className="w-full table-fixed border-collapse"
                             >
                                 <thead>
@@ -1834,52 +1862,60 @@ export function FolderView({ folderId }: { folderId: string }) {
                                         </th>
                                     </tr>
                                 </thead>
-                                <VirtualTableBody
-                                    ids={drawnIds}
-                                    estimate={57}
-                                    keep={keep}
-                                    beside={beside}
-                                    itemsIn={itemsIn}
-                                    row={(index, stagger) => {
-                                        const node = drawn[index]!;
-                                        const entering = isEntering(node.id);
-                                        return (
-                                            <ListRow
-                                                key={node.id}
-                                                {...itemState(node, index, entering, stagger)}
-                                                mobile={mobile}
-                                                registry={registry}
-                                                tagsIn={tagsIn}
-                                                canTag={capsOf([node]).tags}
-                                                access={access.get(node.id)}
-                                                inherited={inheritedFrom !== null}
-                                                accessAlone={area?.family}
-                                                accessColumn={showAccess ? columns.access : null}
-                                                changedColumn={changedColumn}
-                                                sizeColumn={sizeColumn}
-                                                tagsClass={columns.tags}
-                                                menu={moreMenu}
-                                            />
-                                        );
-                                    }}
-                                />
+                                {listing.data && (
+                                    <VirtualTableBody
+                                        ids={drawnIds}
+                                        estimate={57}
+                                        keep={keep}
+                                        beside={beside}
+                                        itemsIn={itemsIn}
+                                        row={(index) => {
+                                            const node = drawn[index]!;
+                                            return (
+                                                <ListRow
+                                                    key={node.id}
+                                                    {...itemState(node, index)}
+                                                    mobile={mobile}
+                                                    registry={registry}
+                                                    tagsIn={tagsIn}
+                                                    canTag={capsOf([node]).tags}
+                                                    access={access.get(node.id)}
+                                                    inherited={inheritedFrom !== null}
+                                                    accessAlone={area?.family}
+                                                    accessColumn={
+                                                        showAccess ? columns.access : null
+                                                    }
+                                                    changedColumn={changedColumn}
+                                                    sizeColumn={sizeColumn}
+                                                    tagsClass={columns.tags}
+                                                    menu={moreMenu}
+                                                />
+                                            );
+                                        }}
+                                    />
+                                )}
                             </table>
                         )}
-                        {listing.data && drawn.length > 0 && view === 'grid' && (
+                        {listing.isPending &&
+                            (view === 'list' ? (
+                                <SkeletonRows since={since} />
+                            ) : (
+                                <SkeletonGrid since={since} />
+                            ))}
+                        {drawn.length > 0 && view === 'grid' && (
                             <VirtualGrid
                                 aria-label={`Contents of ${title || 'folder'}`}
-                                className="grid grid-cols-2 content-start gap-2 px-3 pt-1 pb-6 sm:grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))] sm:gap-3 sm:px-6"
+                                className={GRID}
                                 ids={drawnIds}
                                 keep={keep}
                                 beside={beside}
                                 itemsIn={itemsIn}
-                                tile={(index, stagger) => {
+                                tile={(index) => {
                                     const node = drawn[index]!;
-                                    const entering = isEntering(node.id);
                                     return (
                                         <GridTile
                                             key={node.id}
-                                            {...itemState(node, index, entering, stagger)}
+                                            {...itemState(node, index)}
                                             count={drawn.length}
                                         />
                                     );
@@ -2191,6 +2227,24 @@ export function FolderView({ folderId }: { folderId: string }) {
                 }
             />
         </div>
+    );
+}
+
+/* The grid of tiles, and the placeholders standing in for them. */
+const GRID =
+    'grid grid-cols-2 content-start gap-2 px-3 pt-1 pb-6 sm:grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))] sm:gap-3 sm:px-6';
+function SkeletonGrid({ since }: { since?: number }) {
+    useHoldFirstPaint();
+    const quiet = useQuiet(since);
+    return (
+        <output aria-label="Loading" className={GRID} style={quiet}>
+            {Array.from({ length: 6 }, (_, index) => (
+                <span key={index} className="flex flex-col gap-2 p-2">
+                    <span className="aspect-4/3 w-full animate-pulse rounded-md bg-muted" />
+                    <span className="mx-1 mt-1 h-3 w-3/5 animate-pulse rounded-full bg-muted" />
+                </span>
+            ))}
+        </output>
     );
 }
 

@@ -1262,6 +1262,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     let workspace: WorkspaceView | undefined;
     let kept: WorkspaceView | undefined;
     let opening: Promise<OpenedDrive> | undefined;
+    /* What it answered, while it stands (`openedHere`). */
+    let standsOpen: OpenedDrive | undefined;
     let confirming: Promise<WorkspaceView> | undefined;
     let identity: Promise<unknown> | undefined;
     /*
@@ -1771,6 +1773,12 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             throw error;
         });
         opening = attempt;
+        void attempt.then(
+            (answer) => {
+                if (opening === attempt) standsOpen = answer;
+            },
+            () => {},
+        );
         return attempt;
     }
     function opened(view: WorkspaceView, root: NodeView): OpenedDrive {
@@ -8067,6 +8075,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      */
     function close() {
         workspace = undefined;
+        standsOpen = undefined;
         kept = undefined;
         // A link opened after a lock or a sign-out is a visitor's: it waits for no account.
         currentUserId = null;
@@ -8145,6 +8154,8 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     return {
         ...makersLinks,
         open,
+        /* What `open` answered, at once, while this client is open: for a page's first frame. */
+        openedHere: () => standsOpen,
         close,
         ready,
         subscribeWorkspace,

@@ -3,8 +3,7 @@ import { createFileRoute, Link } from '@tanstack/react-router';
 import { cn } from 'cn';
 import { useEffect, type ReactNode } from 'react';
 import { useDrive } from '@/components/drive/drive-shell';
-import { SkeletonRows } from '@/components/drive/file-list';
-import { TrashView } from '@/components/drive/trash-view';
+import { TrashView, TrashWaiting } from '@/components/drive/trash-view';
 import { FamilySpaceScope } from '@/components/families/family-space';
 import { trashQueryOptions } from '@/lib/drive/drive';
 import { useMyTrash } from '@/lib/drive/trash';
@@ -47,7 +46,7 @@ function DriveTrashPage() {
     }, [queryClient, gone]);
     const mine = useMyTrash({ userId, rootId }, family !== undefined);
     // Come for the family's tab: wait for the families rather than show My files' first.
-    if (view === 'family' && groups && families.isPending) return <SkeletonRows rows={3} />;
+    if (view === 'family' && groups && families.isPending) return <TrashWaiting />;
     if (!family) return <TrashView place={mine} />;
 
     const tab = (on: boolean) =>
@@ -87,14 +86,18 @@ function DriveTrashPage() {
     );
 
     return familyTab ? (
-        <FamilySpaceScope groupId={family.id} joinScreen={false}>
+        <FamilySpaceScope
+            groupId={family.id}
+            joinScreen={false}
+            waiting={<TrashWaiting tabs={tabs} />}
+        >
             <FamilyTrash tabs={tabs} />
         </FamilySpaceScope>
     ) : (
         <>
             <TrashView place={mine} tabs={tabs} />
             <div hidden>
-                <FamilySpaceScope groupId={family.id} joinScreen={false}>
+                <FamilySpaceScope groupId={family.id} joinScreen={false} waiting={null}>
                     <PrefetchFamilyTrash />
                 </FamilySpaceScope>
             </div>
