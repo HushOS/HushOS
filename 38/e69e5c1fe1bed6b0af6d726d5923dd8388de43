@@ -1,0 +1,37 @@
+apps/web/src/lib/families/families.one-check.test.tsx
+  s_4677cab5ae2f49::t_85a6a2a4faa3ce 4,36
+apps/web/src/lib/families/families.unanswered.test.tsx
+  s_4677cab5ae2f49::t_9ba8446cc4c34a 5,42
+apps/web/src/lib/groups/family-end.test.ts
+  s_4677cab5ae2f49::t_630d89e1257d73 15-16,406-540,543-567,570-577
+apps/web/src/lib/groups/family-state.test.ts
+  s_4677cab5ae2f49::t_9a26d88b35836e 182-183
+apps/web/src/lib/groups/forget-folders.ts
+  s_4677cab5ae2f49::t_ec6dd9d51d8ff1 9
+apps/web/src/lib/groups/join.ts
+  s_4677cab5ae2f49::t_adf5e05da70bcb 15,201,253
+apps/web/src/lib/groups/kept-state.ts
+  s_4677cab5ae2f49::t_09a2aeb34b93ca 66,68-71,75-92,94-96,98-101
+apps/web/src/lib/groups/store.ts
+  s_4677cab5ae2f49::t_fea80dfc19cb4e 91-93,95-96,136-137,153-154,301,390
+apps/web/src/lib/groups/sync.ts
+  s_4677cab5ae2f49::t_bd70d669e1f422 43-52,603-605,607,628-632,636,639,678-680,683,688-691,693,698-699,701-706,708,716-717,720-721,723-725,727-738,740-741,762-763,788,796,842,854,863,971,1004-1006
+docs/editing-design.md
+  s_4677cab5ae2f49::t_cab827035331b3 187
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "38e69e5c1fe1bed6b0af6d726d5923dd8388de43",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
