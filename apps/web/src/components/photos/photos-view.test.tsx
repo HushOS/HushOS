@@ -11,7 +11,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 /*
  * What Photos shows and what it hands the viewer, with the server's answers coming one by one: a family's
@@ -40,6 +40,11 @@ const world = vi.hoisted(() => ({
     preview: {} as Record<string, unknown>,
     albums: [] as { count: number }[],
     writable: true,
+    /* What the server lists in an album; null while it can't be reached. */
+    listing: [] as { id: string; name: string; openError: string | null }[] | null,
+    hold: null as Promise<void> | null,
+    here: true,
+    trash: vi.fn(),
 }));
 function photosOf(groupId: string | null) {
     const mine = groupId === null ? ['own'] : groupId === 'lee' ? ['house'] : [];
@@ -51,6 +56,8 @@ function photosOf(groupId: string | null) {
         read: [{ family: false, read: world.drive }],
         at: (photo: number) => those[photo],
         idAt: (photo: number) => those[photo]!.id,
+        // The first one's video, which nothing shows.
+        whole: (nodes: Node[]) => nodes.flatMap((one) => [one, node(`${one.id}-video`, 'house')]),
         settled: (photo: number) => (those[photo]?.settled ? those[photo] : null),
         indexOf: (id: string) => those.findIndex((photo) => photo.id === id),
         holds: (space: Space) => mine.includes(space) && world.spaces[space] !== undefined,
@@ -82,6 +89,10 @@ vi.mock('@/lib/photos/albums', async (original) => ({
     ...(await original<object>()),
     albumsOf: () => world.albums,
 }));
+vi.mock('@/lib/account/device-session', async (original) => ({
+    ...(await original<object>()),
+    sessionNow: () => () => world.here,
+}));
 vi.mock('@/lib/photos/album-homes', () => ({ albumHomes: () => [] }));
 vi.mock('@/components/drive/viewers/preview', () => ({
     Preview: (props: Record<string, unknown>) => {
@@ -102,6 +113,7 @@ vi.mock('@/components/drive/list-actions', () => ({
         capsOf: () => ({ share: world.share, edit: true }),
         share: () => {},
         download: () => {},
+        trash: world.trash,
         barFor: () => ({}),
     }),
 }));
@@ -120,11 +132,18 @@ vi.mock('@/lib/drive/drive', () => ({
     driveKeys: { all: ['drive'] },
     clientFor: () => {},
     familySpaceOf: () => null,
+    folderStands: () => true,
+    onSpacesChanged: () => () => {},
     familyAccessOf: () => ({ writable: world.writable }),
     mayShareNow: async () => false,
     folderQueryOptions: (id: string) => ({
         queryKey: ['folder', id],
-        queryFn: async () => ({ folder: { id }, children: [] }),
+        queryFn: async () => {
+            await world.hold;
+            if (!world.listing) throw new Error('Offline.');
+            return { folder: { id }, children: [...world.listing] };
+        },
+        retry: false,
         enabled: false,
     }),
     // As the registry has it: a folder that closed is in no family.
@@ -191,7 +210,8 @@ beforeEach(() => {
     world.share = true;
     Object.assign(world, { drive: 'whole', backup: 'read', familyIndex: 'whole' });
     world.again = [];
-    Object.assign(world, { albums: [], writable: true });
+    Object.assign(world, { albums: [], writable: true, listing: [], hold: null, here: true });
+    world.trash.mockClear();
     server.capabilities = async () => ({ photos: true, groups: true });
     server.families = async () => [LEE];
 });
@@ -261,6 +281,87 @@ test.each([
     act(() => void client.setQueryData(['families'], [{ ...LEE, drawn: 1 }]));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Add photos' })).toBeNull());
     expect(screen.getByRole('heading', { name: 'Lake' })).toBeInTheDocument();
+});
+
+/* Anything may be put in an album from Files, and Photos shows none of it. */
+describe('Delete album', () => {
+    const item = (id: string, openError: string | null = null) => {
+        return { id, name: `${id}.pdf`, openError };
+    };
+    const photos = [item('theirs'), item('theirs-video')];
+    async function press() {
+        const lake = { id: 'lake', name: 'Lake', workspaceId: 'house' };
+        world.albums = [{ folder: lake, settled: true, count: 1, cover: null } as never];
+        const { router } = await open('?of=family&album=lake');
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole('button', { name: 'More for Lake' }));
+        await user.click(await screen.findByRole('menuitem', { name: 'Delete album' }));
+        return { user, router };
+    }
+    const deleted = expect.arrayContaining([expect.objectContaining({ id: 'lake' })]);
+
+    test('with nothing but its photos, one goes at once', async () => {
+        world.listing = photos;
+        const { router } = await press();
+        await waitFor(() => expect(world.trash).toHaveBeenCalledWith(deleted));
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        expect(router.state.location.search).toEqual({ of: 'family', show: 'albums' });
+    });
+
+    test('somebody who went on meanwhile stays where they are', async () => {
+        let read!: () => void;
+        Object.assign(world, { listing: photos, hold: new Promise<void>((done) => (read = done)) });
+        const { router } = await press();
+        await act(() => router.navigate({ to: '/app/photos', search: { of: 'family' } } as never));
+        await act(async () => read());
+        await waitFor(() => expect(world.trash).toHaveBeenCalledWith(deleted));
+        expect(router.state.location.search).toEqual({ of: 'family' });
+    });
+
+    /* A lock or a sign-out while the album is read. */
+    test.each([null, photos])(
+        'nothing goes, and nothing is asked, in another session',
+        async (found) => {
+            let read!: () => void;
+            Object.assign(world, {
+                listing: found,
+                hold: new Promise<void>((done) => (read = done)),
+            });
+            await press();
+            world.here = false;
+            await act(async () => read());
+            await act(() => new Promise((done) => setTimeout(done)));
+            expect(world.trash).not.toHaveBeenCalled();
+            expect(screen.queryByRole('alertdialog')).toBeNull();
+        },
+    );
+
+    test.each([
+        ['one other', [item('Tickets')], '“Tickets.pdf” in it goes to the Trash too.'],
+        [
+            'several',
+            [item('Tickets'), item('Plans'), item('Hotel')],
+            '“Tickets.pdf” and 2 other items in it go to the Trash too.',
+        ],
+        [
+            'one that doesn’t open',
+            [item('Tickets', 'damaged')],
+            'Everything in it goes to the Trash, also what Photos doesn’t show.',
+        ],
+        [
+            'nobody knows what',
+            null,
+            'Everything in it goes to the Trash, also what Photos doesn’t show.',
+        ],
+    ])('with %s in it, that is said first', async (_, others, words) => {
+        world.listing = others && [...photos, ...others];
+        const { user } = await press();
+        const question = await screen.findByRole('alertdialog', { name: 'Delete “Lake”?' });
+        expect(question).toHaveTextContent(words);
+        expect(world.trash).not.toHaveBeenCalled();
+        await user.click(screen.getByRole('button', { name: 'Delete album' }));
+        expect(world.trash).toHaveBeenCalledWith(deleted);
+    });
 });
 
 test('the folder of the photo that is open closes: the viewer is told to let go of it, and the address does', async () => {

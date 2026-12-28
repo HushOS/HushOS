@@ -40,6 +40,16 @@ import { CoverDialog } from '@/components/photos/cover-dialog';
 import { PhotoGrid, PhotoSkeleton, Squares, type FamilyMark } from '@/components/photos/photo-grid';
 import { PageHeader } from '@/components/shared/page-header';
 import { PersonAvatar } from '@/components/shared/person-avatar';
+import {
+    AlertDialog,
+    AlertDialogAction,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import {
@@ -51,6 +61,7 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { sessionNow } from '@/lib/account/device-session';
 import { useClosesWithFolder } from '@/lib/drive/closes-with-folder';
 import {
     driveClient,
@@ -62,7 +73,7 @@ import {
 } from '@/lib/drive/drive';
 import { capabilitiesQueryOptions, familiesQueryOptions } from '@/lib/families/families-shell';
 import { albumHomes } from '@/lib/photos/album-homes';
-import { albumsOf, photosWord, type Album } from '@/lib/photos/albums';
+import { albumsOf, besides, besidesWords, photosWord, type Album } from '@/lib/photos/albums';
 import { largerThan, smallerThan } from '@/lib/photos/layout';
 import { setPhotoSize, usePhotoSize } from '@/lib/photos/size';
 import { familiesSyncAllKey } from '@/lib/families/families-keys';
@@ -94,8 +105,9 @@ const NEIGHBOURS = 50;
 
 /* Someone who adds a photo here looks for it here. */
 async function sayLeftOut(files: QueuedFile[]) {
+    const here = sessionNow();
     const title = leftOutWords(await leftOutOfPhotos(files));
-    if (title) toast.add({ title });
+    if (title && here()) toast.add({ title });
 }
 
 /* Under an open photo, the timeline's own small pictures. */
@@ -134,6 +146,12 @@ function Timeline() {
     const [adding, setAdding] = useState<{ picked: ToAdd | null; from: string } | null>(null);
     /* The album whose cover is being chosen. */
     const [covering, setCovering] = useState<string | null>(null);
+    /* The album that is asked about before it goes, for what else is in it (`besides`). */
+    const [deleting, setDeleting] = useState<{
+        folder: DriveNode;
+        others: DriveNode[] | null;
+        open: boolean;
+    } | null>(null);
     const theirs = typeof whose === 'object';
     const tab = albumId ? null : showing === 'albums' ? 'albums' : 'all';
     const scope = `${groupOf(whose)} ${tab ?? albumId}`;
@@ -153,14 +171,16 @@ function Timeline() {
     // What is open over the photos goes with them: other photos are shown, or the album was deleted.
     if (adding && (adding.from !== scope || !family || (albumId && !album))) setAdding(null);
     if (covering && covering !== album?.folder.id) setCovering(null);
+    if (deleting && deleting.folder.id !== album?.folder.id) setDeleting(null);
     useClosesWithFolder(
         [
             ...(adding?.picked && 'nodes' in adding.picked ? adding.picked.nodes : []),
-            ...(album && (adding || covering) ? [album.folder] : []),
+            ...(album && (adding || covering || deleting) ? [album.folder] : []),
         ],
         () => {
             setAdding(null);
             setCovering(null);
+            setDeleting(null);
         },
     );
     const photos = albumId ? inAlbum : all;
@@ -209,7 +229,7 @@ function Timeline() {
         ...(albumId && { trashLabel: 'Remove from album', mayShare }),
     });
     const add = (nodes: DriveNode[]) => setAdding({ picked: { nodes }, from: scope });
-    const over = adding !== null || covering !== null;
+    const over = adding !== null || covering !== null || deleting?.open === true;
     /* Whether the viewer is open: an address may name a photo that isn't here, and an editor outlasts one. */
     const [viewing, setViewing] = useState(false);
     const onMenu = usePhotoKeys(selection, list, !viewing && !over && tab !== 'albums');
@@ -229,6 +249,20 @@ function Timeline() {
         spaces: () => retry('spaces'),
         backup: () => retry('backup'),
     };
+    function trashAlbum(folder: DriveNode) {
+        // Another page may be open by the time what is in it was read.
+        if (router.state.location.search.album === folder.id)
+            void navigate({ search: { of, show: 'albums' }, replace: true });
+        void list.trash([folder]);
+    }
+    async function deleteAlbum() {
+        if (!album) return;
+        const here = sessionNow();
+        const others = await besides(queryClient, album, inAlbum);
+        if (!here()) return;
+        if (others && !others.length) trashAlbum(album.folder);
+        else setDeleting({ folder: album.folder, others, open: true });
+    }
     const tryAgain = () => library.failed.forEach((source) => again[source]());
 
     const inside = useQuery({
@@ -262,10 +296,7 @@ function Timeline() {
                     onCover={() => album && setCovering(album.folder.id)}
                     onRename={list.rename}
                     onShare={mayChange && list.capsOf([album.folder]).share ? list.share : null}
-                    onDelete={(folder) => {
-                        void navigate({ search: { of, show: 'albums' }, replace: true });
-                        void list.trash([folder]);
-                    }}
+                    onDelete={() => void deleteAlbum()}
                 />
             ) : (
                 <PageHeader
@@ -414,6 +445,30 @@ function Timeline() {
                     }}
                 />
             )}
+            {deleting && (
+                <AlertDialog
+                    open={deleting.open}
+                    onOpenChange={(open) => !open && setDeleting({ ...deleting, open })}
+                >
+                    <AlertDialogContent>
+                        <AlertDialogHeader>
+                            <AlertDialogTitle>Delete “{deleting.folder.name}”?</AlertDialogTitle>
+                            <AlertDialogDescription>
+                                {besidesWords(deleting.others)}
+                            </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                            <AlertDialogCancel>Cancel</AlertDialogCancel>
+                            <AlertDialogAction
+                                variant="destructive"
+                                onClick={() => trashAlbum(deleting.folder)}
+                            >
+                                Delete album
+                            </AlertDialogAction>
+                        </AlertDialogFooter>
+                    </AlertDialogContent>
+                </AlertDialog>
+            )}
             <output className="sr-only">
                 {selection.selecting && !selection.dragging && `${selection.nodes.length} selected`}
             </output>
@@ -528,7 +583,7 @@ function AlbumHeader({
     onRename: (folder: DriveNode) => void;
     /* Null where the family keeps sharing to others, or to itself. */
     onShare: ((folder: DriveNode) => void) | null;
-    onDelete: (folder: DriveNode) => void;
+    onDelete: () => void;
 }) {
     const folder = album?.folder;
     const phone = useIsMobile();
@@ -596,7 +651,7 @@ function AlbumHeader({
                             Rename
                         </DropdownMenuItem>
                         <DropdownMenuSeparator />
-                        <DropdownMenuItem variant="destructive" onClick={() => onDelete(folder)}>
+                        <DropdownMenuItem variant="destructive" onClick={onDelete}>
                             <Trash2Icon />
                             Delete album
                         </DropdownMenuItem>

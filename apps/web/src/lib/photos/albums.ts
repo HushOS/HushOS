@@ -1,5 +1,8 @@
 import { coverOf, isAlbum } from '@hushos/drive/album';
 import type { DriveNode } from '@hushos/drive/client';
+import type { QueryClient } from '@tanstack/react-query';
+import { soon } from '@/lib/drive/backup-here';
+import { folderQueryOptions } from '@/lib/drive/drive';
 import type { Photos } from '@/lib/photos/timeline';
 
 /*
@@ -48,6 +51,32 @@ export function albumsOf(photos: Photos): Album[] {
                 cover: cover === null ? null : those[ids.indexOf(cover)]!,
             };
         });
+}
+
+/*
+ * What goes to the Trash with an album besides the photos Photos shows of it: anything may be put in one from
+ * Files. As the server has it now; null where that can't be read, or something in it doesn't open here.
+ */
+export async function besides(queryClient: QueryClient, { folder }: Album, photos: Photos) {
+    const shown = Array.from({ length: photos.count }, (_, photo) => photo);
+    const known = new Set(shown.map(photos.idAt));
+    // A Live Photo's video, and a RAW, go with their photo.
+    for (const { id } of photos.whole(shown.flatMap((photo) => photos.settled(photo) ?? [])))
+        known.add(id);
+    const options = folderQueryOptions(folder.id, folder.workspaceId);
+    const listing = await soon(queryClient.fetchQuery({ ...options, staleTime: 0 })).catch(
+        () => null,
+    );
+    const others = listing?.children.filter(({ id }) => !known.has(id));
+    return others?.every(({ openError }) => openError === null) ? others : null;
+}
+/* Said before those go too. */
+export function besidesWords(others: readonly DriveNode[] | null) {
+    if (!others?.length)
+        return 'Everything in it goes to the Trash, also what Photos doesn’t show.';
+    const more = others.length - 1;
+    if (!more) return `“${others[0]!.name}” in it goes to the Trash too.`;
+    return `“${others[0]!.name}” and ${more} other ${more === 1 ? 'item' : 'items'} in it go to the Trash too.`;
 }
 
 export const photosWord = (count: number) => (count === 1 ? '1 photo' : `${count} photos`);
