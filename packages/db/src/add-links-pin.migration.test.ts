@@ -41,12 +41,20 @@ afterAll(async () => {
     await scratchDatabase('drop');
 }, 60_000);
 
-/* A link's row and nothing it hangs on: no key is looked at, and every check is. */
+/*
+ * A link's row and nothing it hangs on: its foreign keys are away meanwhile, for a role that may not
+ * switch them off, and every check is on.
+ */
 async function link(sizes: { box: number; record: number }, waiting = 0) {
     const id = randomUUID();
     const record = randomBytes(sizes.record);
     const bytes = [32, 32, 16, sizes.box, 442].map((size) => randomBytes(size));
-    await client.query(`set session_replication_role = replica`);
+    const { rows: keys } = await client.query<{ name: string; rule: string }>(
+        `select conname as name, replace(pg_get_constraintdef(oid), ' NOT VALID', '') as rule from pg_constraint
+         where conrelid = 'drive_add_links'::regclass and contype = 'f'`,
+    );
+    for (const { name } of keys)
+        await client.query(`alter table drive_add_links drop constraint "${name}"`);
     try {
         await client.query(
             `insert into drive_add_links (id, workspace_id, node_id, maker_user_id, generation, token_hash,
@@ -55,7 +63,10 @@ async function link(sizes: { box: number; record: number }, waiting = 0) {
             [id, ...bytes, record, waiting],
         );
     } finally {
-        await client.query(`set session_replication_role = origin`);
+        for (const { name, rule } of keys)
+            await client.query(
+                `alter table drive_add_links add constraint "${name}" ${rule} not valid`,
+            );
     }
     return { id, record };
 }
