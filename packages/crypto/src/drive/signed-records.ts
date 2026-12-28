@@ -150,6 +150,9 @@ export async function recordStatement(record: SignedRecord, by: SignedAs) {
     // Taking something in and locking it again are what a person's device does.
     if (as.writer.kind === 'link' && as.form !== 'written')
         throw new CryptoError('Invalid signature form.');
+    // A link came after suite 4, so what it stores is always covered. A person's older files are not.
+    if (as.writer.kind === 'link' && signed.record === 'version' && signed.bytes === 'unread')
+        throw new CryptoError('Invalid file record.');
     return statement([
         signed.record === 'metadata' ? 'hushos/drive/sig/metadata' : 'hushos/drive/sig/version',
         2,

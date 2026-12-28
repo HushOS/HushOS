@@ -442,9 +442,9 @@ for (const [title, halves] of [
 ] as const)
     record(title, name, written('sam'), halves, sam, 'verified', 'bad-signature');
 /* A link's own signature on what only a person's device says: that it took something in, or locked it again. */
-async function byLinkAs(as: SignedAs): Promise<Halves> {
+async function byLinkAs(as: SignedAs, signed = name): Promise<Halves> {
     const message = new TextEncoder().encode(
-        text(await recordStatement(name, as)).replace('["account"', '["link"'),
+        text(await recordStatement(signed, as)).replace('["account"', '["link"'),
     );
     const batch = await signBatch([message], keys.link.writer, keys.link.mlDsaSecretKey);
     return {
@@ -466,6 +466,30 @@ for (const as of [
         'bad-signature',
         'bad-signature',
     );
+/* Nor on a file whose bytes nothing covers: a person's older ones are that, and a link has none. */
+const inSuite3 = {
+    ...version,
+    statement: { ...version.statement, contentSuite: 3 },
+    bytes: 'unread',
+} as SignedRecord;
+record(
+    'a file in suite 3, both halves good',
+    inSuite3,
+    written('sam'),
+    await sign(inSuite3, written('sam'), 'sam'),
+    sam,
+    'verified',
+    'verified',
+);
+record(
+    'a file in suite 3, by a link',
+    inSuite3,
+    written('link'),
+    await byLinkAs(written('sam'), inSuite3),
+    link,
+    'bad-signature',
+    'bad-signature',
+);
 /* The link's lattice half in the context people sign in: neither may ever stand for the other. */
 const linkMessage = await recordStatement(name, written('link'));
 record(
@@ -544,11 +568,7 @@ const kinds = {
         at: { kind: 'version', versionId } as const,
     },
     'file in suite 3': {
-        base: {
-            ...version,
-            statement: { ...version.statement, contentSuite: 3 },
-            bytes: 'unread',
-        } as SignedRecord,
+        base: inSuite3,
         aad: contentKeyContext({ ...place, suite: 3 }),
         wrote: await sealVersion(older(13), oldKey, { ...place, suite: 3 }),
         else: await sealVersion(older(14), nodeKey, { ...place, suite: 3 }),
@@ -584,7 +604,12 @@ async function row(of: keyof typeof kinds, changes: Changes = {}) {
                 : await metadataStatements(own.statement, own.envelope);
         const message = forms[changes.versionOne];
         signature = await signStatement(message, keys[by].signingKey);
-    } else ({ signature, proof } = await sign(own, { form: form!, writer: keys[by].writer }, by));
+    } else {
+        const refused = by === 'link' && own.record === 'version' && own.bytes === 'unread';
+        ({ signature, proof } = refused
+            ? await byLinkAs(written('sam'), own)
+            : await sign(own, { form: form!, writer: keys[by].writer }, by));
+    }
     const context = { workspaceId, nodeId, keyEpoch: 7, record: at, originEnvelope: wrote };
     const origin: KeptOrigin = {
         writer,
@@ -788,6 +813,12 @@ for (const of of ['name', 'file'] as const) {
         true,
     ]);
 }
+keptRow(
+    'a file in suite 3 a link wrote, whose signature covers no bytes',
+    await row('file in suite 3', { by: 'link' }),
+    ['bad-signature', 'verified', true],
+    { trust: { rekeyer: maya, origin: link } },
+);
 /* Version 1 on the kept record has no lattice half to hold back. */
 for (const of of ['name', 'file in suite 3'] as const) {
     const signedOnce = await row(of, { versionOne: 'ordinary' });

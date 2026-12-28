@@ -134,6 +134,10 @@ fn message(record: &SignedRecord, form: &RecordForm, writer: &RecordWriter) -> C
     if is_link(writer) && !matches!(form, RecordForm::Written) {
         return Err(input("Invalid signature form."));
     }
+    // A link came after suite 4, so what it stores is always covered. A person's older files are not.
+    if is_link(writer) && matches!(record, SignedRecord::Version { bytes: StoredBytes::Unread, .. }) {
+        return Err(input("Invalid file record."));
+    }
     let sealed = json!(digest(record.envelope()));
     let (domain, workspace_id, node_id, fields) = match record {
         SignedRecord::Metadata { statement, .. } => (
@@ -544,7 +548,9 @@ mod tests {
 
     #[test]
     fn a_file_in_suite_4_always_names_its_bytes_and_no_older_one_does() {
-        let builds = |content_suite, bytes| {
+        let account = RecordWriter::Account { user_id: id('5'), key_version: 3 };
+        let link = RecordWriter::Link { link_id: id('5'), generation: 3 };
+        let builds_as = |writer: &RecordWriter, content_suite, bytes| {
             let statement = VersionStatement {
                 workspace_id: id('1'),
                 node_id: id('2'),
@@ -552,14 +558,17 @@ mod tests {
                 object_id: id('6'),
                 content_suite,
             };
-            let writer = RecordWriter::Account { user_id: id('5'), key_version: 3 };
             let record = SignedRecord::Version { statement, envelope: vec![1; 100], bytes };
-            record_statement(record, RecordForm::Written, writer).is_ok()
+            record_statement(record, RecordForm::Written, writer.clone()).is_ok()
         };
+        let builds = |content_suite, bytes| builds_as(&account, content_suite, bytes);
         assert!(builds(4, root()) && builds(3, StoredBytes::Unread) && builds(1, StoredBytes::Unread));
         assert!(!builds(4, StoredBytes::Unread));
         assert!(!builds(3, root()));
         assert!(!builds(0, StoredBytes::Unread) && !builds(5, root()) && !builds(5, StoredBytes::Unread));
         assert!(!builds(4, StoredBytes::Root { root: "AAAA".into() }));
+        // A link signs none that names no bytes.
+        assert!(builds_as(&link, 4, root()));
+        assert!((1..=4).all(|suite| !builds_as(&link, suite, StoredBytes::Unread)));
     }
 }
