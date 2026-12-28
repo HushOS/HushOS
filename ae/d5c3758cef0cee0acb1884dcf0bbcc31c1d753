@@ -1,0 +1,119 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultAddLinks.kt
+  s_4677cab5ae2f49::t_5acefc78528d1d 96-97,101
+apps/android/app/src/main/kotlin/com/hushos/app/data/vault/VaultTakingIn.kt
+  s_4677cab5ae2f49::t_660143e99ad520 32,61-62,112,144,242-244,300-302,319-320,340
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/TakenInOnceTest.kt
+  s_4677cab5ae2f49::t_dce22c51ee937e 13-14,115-116
+apps/android/app/src/test/kotlin/com/hushos/app/data/drive/TakingInTest.kt
+  s_4677cab5ae2f49::t_e72a8ba98a7f4b 11,77
+apps/android/app/src/test/kotlin/com/hushos/app/data/vault/SessionEndTest.kt
+  s_4677cab5ae2f49::t_c6b6c669631f8e 197-198
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+AddLinks.swift
+  s_4677cab5ae2f49::t_0741e7a5ad5fc1 116-117,121-122
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+TakingIn.swift
+  s_4677cab5ae2f49::t_5c789bf19e2acb 15-17,93,124,249-251,309-311,326,350
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Drive/TakingInTests.swift
+  s_4677cab5ae2f49::t_a954f4f9c350f9 63-64
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/TakenInOnceTests.swift
+  s_4677cab5ae2f49::t_a1241956464808 33-34
+apps/web/src/lib/api/add-links.db.test.ts
+  s_4677cab5ae2f49::t_48677344436617 115,123,131,154
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_c914d81e5c57de 57-72,76-78,82-86,128,480-481,592,618-619
+crates/hushos-core/examples/add_files_fixtures.rs
+  s_4677cab5ae2f49::t_f09f962abf2ae4 21-28,41-43,53-54,73-79,90,95-100,112,118,124
+crates/hushos-core/fixtures/add-files-before.json
+  s_4677cab5ae2f49::t_b975a73a6adb10 1-74
+crates/hushos-core/fixtures/add-links-document-cases.json
+  s_4677cab5ae2f49::t_504233cdefcfdd 1-485
+crates/hushos-core/fixtures/sizes.json
+  s_4677cab5ae2f49::t_773bb9ff4161fd 50,52-53
+crates/hushos-core/fixtures/web-add-files.json
+  s_4677cab5ae2f49::t_3ce359d4f952ae 3-6,9-18,20-26,28-30,34-37,39,48-57,61-64,66,75-84
+crates/hushos-core/src/drive.rs
+  s_4677cab5ae2f49::t_cb687438f07eda 5
+crates/hushos-core/src/drive/add_files.rs
+  s_4677cab5ae2f49::t_fd8b200cc83851 3-5,12-14,22-23,36,39,43-44,115-125,127-129,183-207,209-216,219,221,230,240,246,248,268-270,335-336,364-367,383-433,440-451,645,700,704-710,712-714,716,718-781,786,788-791,797-802,804,809,933,951-956
+crates/hushos-core/src/drive/add_links.rs
+  s_4677cab5ae2f49::t_e6832fd3aae77b 5-8,11-18,26-27,64-135,153,158-159,177-182,210,217,228-441,451,503-505,512-513,516-532,540,550-551,588-592,594-605,700,708,714-716,718-719,779-1042
+crates/hushos-core/src/drive/add_links_document.rs
+  s_4677cab5ae2f49::t_9b18c73e899d66 1-233
+crates/hushos-core/src/groups/area_ledger.rs
+  s_4677cab5ae2f49::t_351712a71b8d1d 51,53-54,114-115,447-448,1865-1868,1885-1888,2932-3011
+crates/hushos-core/src/groups/roster_calls/removal.rs
+  s_4677cab5ae2f49::t_50c3afa378c6d9 19-20,24,140,193,212
+crates/hushos-core/src/groups/roster_calls/tests.rs
+  s_4677cab5ae2f49::t_0bf2a06da9835d 1936-1957
+crates/hushos-core/src/primitives/sizes.rs
+  s_4677cab5ae2f49::t_7520806f0131d6 97,101-103,204
+crates/hushos-core/tests/add_files_fixtures.rs
+  s_4677cab5ae2f49::t_69af5fe9ff7554 27-35,61,91-94,98-133
+packages/crypto/package.json
+  s_4677cab5ae2f49::t_cef355bee5f21d 39
+packages/crypto/scripts/add-files-fixtures.ts
+  s_4677cab5ae2f49::t_891e1a9a150858 5,12,33-35,65,73-74,86,91
+packages/crypto/src/__fixtures__/core-add-files.json
+  s_4677cab5ae2f49::t_cd5ae10bbed41e 2-3,6-7,20-24,26-30,33-34,47-51,53-57,60-66,74-76,78-83,85-86
+packages/crypto/src/drive/add-files-fixtures.test.ts
+  s_4677cab5ae2f49::t_27e7276dec1002 7,13-14,16,19-20,32-35,68,85-86,90-115
+packages/crypto/src/drive/add-files-testkit.ts
+  s_4677cab5ae2f49::t_305c0827761b05 1-3,13-15,38-40,45-81
+packages/crypto/src/drive/add-files.test.ts
+  s_4677cab5ae2f49::t_0cf3efec22bbf0 4-5,11,20,25,27,48-53,56-57,60-84,87-88,94-103,113,118,127-135,137-138,258,286,292-362
+packages/crypto/src/drive/add-files.ts
+  s_4677cab5ae2f49::t_5ecaf53a33eac6 3,5-6,31-32,38-40,47-49,96-103,105-106,170-196,199,203-204,209-213,218,223-226,228-229,231-232,234,250-251,254-259,262,264,330,332,352-353,355-368,371,376-377,385,387-388,390-413,421-438,561-562
+packages/crypto/src/drive/add-links-document.test.ts
+  s_4677cab5ae2f49::t_aeb873d4cfb1aa 1-97
+packages/crypto/src/drive/add-links-document.ts
+  s_4677cab5ae2f49::t_08117a2bd3c387 1-136
+packages/crypto/src/drive/drive.ts
+  s_4677cab5ae2f49::t_96217be3e46902 587-599,614
+packages/crypto/src/drive/session-add-links.ts
+  s_4677cab5ae2f49::t_7461ddf5395fb6 2,7,14,19,21-22,25-35,57-59,70-88,120-124,138-153,188-190,192-197,202,207-215,225,241-242,250-251,256-269,280-281,291-397,421,429,437,444,465-466,470,472,477-493,495,613-617,645,654,660-698,702,723,743-745,759
+packages/crypto/src/groups/session-groups.ts
+  s_4677cab5ae2f49::t_c1b2c4f908101c 40,1706,1710
+packages/crypto/src/primitives/ids.ts
+  s_4677cab5ae2f49::t_022fd41e44496e 26-27,69
+packages/crypto/src/primitives/sizes.ts
+  s_4677cab5ae2f49::t_ebe9ad1b8f6c8f 144,146-148
+packages/crypto/src/session.add-links.test.ts
+  s_4677cab5ae2f49::t_544637ab55e77a 7-8,10,28,85,127,210,247-254,256,272,494-534
+packages/crypto/src/session.groups.test.ts
+  s_4677cab5ae2f49::t_c39d515ffd7f9d 1-7,12,37-40,42,44-45,48,7083-7497
+packages/crypto/src/session.ts
+  s_4677cab5ae2f49::t_d2a189593cf1c9 73,126,224,1015-1016,1021,1405-1406,2419-2421,2798-2824,5034-5039,5092,5101-5102,5113-5116,5118,5124,5130,5145
+packages/db/drizzle/20261228105228_add_links_pin/migration.sql
+  s_4677cab5ae2f49::t_bca63c79499f39 1-11
+packages/db/drizzle/20261228105228_add_links_pin/snapshot.json
+  s_4677cab5ae2f49::t_9dd5c5e51153ef 1-101
+packages/db/src/add-links-pin.migration.test.ts
+  s_4677cab5ae2f49::t_c7a13868b3409d 1-86
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_8e7e8e39b991ad 827-828,884
+packages/db/src/sizes.test.ts
+  s_4677cab5ae2f49::t_d59b9a883cab18 72-73
+packages/drive/src/add-links-client.test.ts
+  s_4677cab5ae2f49::t_c1d5134356e5ef 139-140,145-147
+packages/drive/src/add-links-client.ts
+  s_4677cab5ae2f49::t_8e72de6675c24b 420-422,428,433
+packages/drive/src/client.ts
+  s_4677cab5ae2f49::t_e89c5e4c6a244c 1157,1177,1179
+packages/groups/src/protocol.test.ts
+  s_4677cab5ae2f49::t_b182f7b691ad58 2-4,6,73-108
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "aed5c3758cef0cee0acb1884dcf0bbcc31c1d753",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
