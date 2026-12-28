@@ -1,0 +1,65 @@
+apps/web/src/components/drive/viewers/text-editor.tsx
+  s_4677cab5ae2f49::t_aba413faefcb1e 67,643-644,802,807,895,970,999
+apps/web/src/lib/account/account-database.ts
+  s_4677cab5ae2f49::t_456a2bdc4037c0 3,17-20,25-26,37,40-41,44,46-52,60,65-66,69
+apps/web/src/lib/account/device-data.ts
+  s_4677cab5ae2f49::t_69857817c4c01d 109-110,227
+apps/web/src/lib/editor/draft-ends.test.ts
+  s_4677cab5ae2f49::t_756be0467952eb 1-70
+apps/web/src/lib/editor/draft-ends.ts
+  s_4677cab5ae2f49::t_eb0014a50b1990 1-148
+apps/web/src/lib/editor/drafts.ts
+  s_4677cab5ae2f49::t_61f83654cc30b3 2,4-10,23-26,34,44,66-67,77,83,85-86,90-91,99-103,134-135,173,186
+apps/web/src/lib/families/db-testkit.ts
+  s_4677cab5ae2f49::t_f201bbfc489dc5 1,265
+apps/web/src/lib/families/families.removed.test.tsx
+  s_4677cab5ae2f49::t_9b8788ca5da4b1 8,46,71-75
+apps/web/src/lib/groups/client.ts
+  s_4677cab5ae2f49::t_7cb4d68f700188 3,73,78-82
+apps/web/src/lib/groups/context.ts
+  s_4677cab5ae2f49::t_3c927e0c74c5d8 12,218,228-237
+apps/web/src/lib/groups/family-end.test.ts
+  s_4677cab5ae2f49::t_14a52caba72043 1-380
+apps/web/src/lib/groups/forget-folders.ts
+  s_4677cab5ae2f49::t_03fec72340973d 8-11
+apps/web/src/lib/groups/join.test.ts
+  s_4677cab5ae2f49::t_aebd71ce31a48d 18,209
+apps/web/src/lib/groups/join.ts
+  s_4677cab5ae2f49::t_93d54d17b3302c 2,6,9,147,150-151,171,182,193,204,209,234,245,257-260,267
+apps/web/src/lib/groups/kept-state.ts
+  s_4677cab5ae2f49::t_5f41c3bfd60d7a 66-67,69-75,83-93
+apps/web/src/lib/groups/server-testkit.ts
+  s_4677cab5ae2f49::t_b91f1e8677713e 1,566,593
+apps/web/src/lib/groups/store.ts
+  s_4677cab5ae2f49::t_448476b44f4a4c 90-94,134-135,149-152,298-299,388
+apps/web/src/lib/groups/sync.ts
+  s_4677cab5ae2f49::t_918f4bebe5d550 45,574-575,584,588,590,613-616,618-622,637-702,723-724,749,755-756,802-806,814-819,825-826,888,923,930,1004
+apps/web/src/lib/groups/test-harness.ts
+  s_4677cab5ae2f49::t_72ac138fff1b9e 400,429-435
+apps/web/src/lib/groups/two-tabs.test.ts
+  s_4677cab5ae2f49::t_151a1f03da9cec 11,147
+apps/web/src/lib/trust/contacts.families.test.ts
+  s_4677cab5ae2f49::t_6addb77dcb2cfb 2,147
+docs/editing-design.md
+  s_4677cab5ae2f49::t_b9adf79b04ab40 185,187
+e2e/areas.ts
+  s_4677cab5ae2f49::t_558ec0c1df806f 37-43,91
+e2e/family-end.spec.ts
+  s_4677cab5ae2f49::t_626bf81dfdefde 1-294
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0803eb4ba131efbcd1f886a798bb19bb14b86652",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
