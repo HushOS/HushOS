@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
-import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
     behindRow,
     closeDatabase,
@@ -87,7 +87,7 @@ const age = (item: Item, days: number) =>
 async function look(item: Item, drives = own, userId = drives.owner) {
     const asked = { workspaceId: drives.workspaceId, nodeId: item.id, userId };
     const page = await drive.listHistory({ ...asked, after: null, pastKeys: true });
-    return { whileCurrent: page!.currentVersionId!, replacedAt: page!.replacedAt ?? new Date(0) };
+    return { whileCurrent: page!.currentVersionId!, versionChanges: page!.versionChanges! };
 }
 const discardAll = async (
     item: Item,
@@ -212,18 +212,17 @@ describe('a file’s whole history deleted', () => {
         });
         expect(await idsOf(item)).toEqual(now);
 
-        // Nor where the one that was to stay is deleted itself: of the rest, any may be the last good one.
-        const other = await withEarlier(2);
-        const [seen, first] = [await look(other.item), other.past[0]!.id];
-        await drive.restoreVersion(own.workspaceId, first);
-        await drive.discardVersion(own.workspaceId, seen.whileCurrent, owner.userId);
-        expect((await discardAll(other.item, owner.userId, own, seen)).status).toBe('moved');
-        expect(await idsOf(other.item)).toEqual([first, other.past[1]!.id].sort());
+        // Nor under one that was to stay and isn't the present one, whatever else the request has right.
+        const { versionChanges } = await look(item);
+        const { whileCurrent } = looked;
+        expect(
+            (await discardAll(item, owner.userId, own, { whileCurrent, versionChanges })).status,
+        ).toBe('moved');
+        expect(await idsOf(item)).toEqual(now);
     });
 
     test('nor when what was looked at is the present one again: what was saved in between stays', async () => {
         const { item, past } = await withEarlier(2);
-        await age(item, 1);
         const looked = await look(item);
         const restore = async (id: string) =>
             expect((await drive.restoreVersion(own.workspaceId, id)).status).toBe('ok');
@@ -239,26 +238,45 @@ describe('a file’s whole history deleted', () => {
                 replacedBy: [owner.userId],
             })),
         );
-        await save(item);
-        const saved = await currentOf(item);
-        for (const id of [past[1]!.id, looked.whileCurrent]) {
-            await restore(id);
+        const stays = async (saved: string) => {
             const now = await idsOf(item);
             expect(now).toContain(saved);
             expect(await discardAll(item, owner.userId, own, looked)).toEqual({
                 status: 'moved',
-                currentVersionId: id,
+                currentVersionId: await currentOf(item),
             });
             expect(await idsOf(item)).toEqual(now);
+        };
+        // The server that takes them is an hour behind the one that took the rest.
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 3_600_000 });
+        let saved: string;
+        try {
+            await save(item);
+            saved = await currentOf(item);
+            for (const id of [past[1]!.id, looked.whileCurrent]) {
+                await restore(id);
+                await stays(saved);
+            }
+            // With the one gone that was replaced last.
+            await drive.discardVersion(own.workspaceId, past[1]!.id, owner.userId);
+            await stays(saved);
+        } finally {
+            vi.useRealTimers();
         }
-        // Once nothing is left of what came after, what was looked at is all there is.
-        for (const id of [saved, past[1]!.id])
-            await drive.discardVersion(own.workspaceId, id, owner.userId);
-        expect(await discardAll(item, owner.userId, own, looked)).toEqual({
-            status: 'ok',
-            discarded: 1,
-        });
+        // Looked at again, it goes with the rest.
+        expect(await discardAll(item, owner.userId)).toEqual({ status: 'ok', discarded: 2 });
         expect(await idsOf(item)).toEqual([looked.whileCurrent]);
+    });
+
+    test('nor when a server from before this saved and restored in between', async () => {
+        const { item, past } = await withEarlier(1);
+        const looked = await look(item);
+        for (const id of [past[0]!.id, looked.whileCurrent])
+            await db.execute(
+                sql`update drive_nodes set current_version_id = ${id} where id = ${item.id}`,
+            );
+        expect((await discardAll(item, owner.userId, own, looked)).status).toBe('moved');
+        expect(await idsOf(item)).toHaveLength(2);
     });
 
     test('a new name, or an earlier version gone already, is no reason to refuse', async () => {
@@ -397,7 +415,7 @@ describe('a file’s whole history deleted', () => {
                 nodeId,
                 writer: owner.userId,
                 whileCurrent,
-                replacedAt: new Date(),
+                versionChanges: 1,
             });
         expect((await ask(folder.id, own.workspaceId, randomUUID())).status).toBe('not-found');
         const { item } = await withEarlier(1);

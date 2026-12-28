@@ -168,10 +168,12 @@ test('somebody who may only read is told of every version while past keys are of
         body.versions.some((version: any) => version.id === past.id),
         body.versions.length,
         body.whole,
+        body.versionChanges !== null,
     ];
-    expect(said(await edge.call('GET', path, undefined, as))).toEqual([200, false, 1, false]);
+    const present = [200, false, 1, false, false];
+    expect(said(await edge.call('GET', path, undefined, as))).toEqual(present);
     await switchedOff(cookie, async (ask) => {
-        expect(said(await ask(path))).toEqual([200, true, 2, true]);
+        expect(said(await ask(path))).toEqual([200, true, 2, true, true]);
     });
 });
 
@@ -400,18 +402,19 @@ test('a file’s whole history goes in one request, all of it or nothing, and on
         'GET',
         `/nodes/${item.id}/history?workspaceId=${workspaceId}`,
     );
-    const asked = { workspaceId, replacedAt: shown.replacedAt };
-    const before = new Date(Date.parse(shown.replacedAt) - 1).toISOString();
+    const { versionChanges } = shown;
+    const asked = { workspaceId, versionChanges };
     for (const [under, body] of [
         [earlier!.id, asked],
-        [current, { workspaceId, replacedAt: before }],
+        [current, { workspaceId, versionChanges: versionChanges - 1 }],
     ] as const)
         expect(await call('DELETE', all(under), body)).toMatchObject({
             status: 409,
             body: { code: 'stale', data: { currentVersionId: current } },
         });
     // An app that doesn't say what it looked at deletes nothing.
-    expect((await call('DELETE', all(current), { workspaceId })).status).toBe(400);
+    for (const none of [{}, { versionChanges: null }, { versionChanges: versionChanges + 0.5 }])
+        expect((await call('DELETE', all(current), { workspaceId, ...none })).status).toBe(400);
     expect(await versions()).toHaveLength(4);
 
     // Somebody it is shared with to edit wrote none of it.

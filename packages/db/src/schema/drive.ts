@@ -123,6 +123,12 @@ export const driveNodes = pgTable(
             (): AnyPgColumn => fileVersions.id,
             { onDelete: 'set null' },
         ),
+        /*
+         * How often `current_version_id` changed: by a save, an editing session's next one, a restore. What deletes a
+         * file's whole history asks for it (discardHistory). A trigger counts, so that no way of changing it can
+         * be forgotten, on a server from before it either.
+         */
+        versionChanges: integer('version_changes').notNull().default(0),
         createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
         /*
          * The link whose visitor this came from (drive_add_links), and the change number of the last

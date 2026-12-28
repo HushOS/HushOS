@@ -881,7 +881,7 @@ const cases: Record<string, Case> = {
                 ],
                 nextCursor: shareId,
                 whole: true,
-                replacedAt: iso(9),
+                versionChanges: 3,
             } satisfies Reply<typeof drive.listHistory>,
         },
         stray: (v) =>

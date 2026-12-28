@@ -948,6 +948,7 @@ type RawNodeRow = Omit<
     | 'othersSeq'
     | 'purgedAt'
     | 'purgedAncestorIds'
+    | 'versionChanges'
     | keyof typeof NO_NAME_BEFORE
 > & {
     /* A key change went by and nothing opened its key (kept.ts, isFrozen). */
@@ -4907,23 +4908,6 @@ export async function listVersions(workspaceId: string, nodeId: string, asking?:
     });
 }
 
-/* When a version of this file was last replaced, by a save or a restore, of those still there; null for none. */
-async function lastReplaced(tx: Tx, nodeId: string) {
-    const [row] = await tx
-        .select({ at: fileVersions.supersededAt })
-        .from(fileVersions)
-        .where(
-            and(
-                eq(fileVersions.nodeId, nodeId),
-                eq(fileVersions.status, 'ready'),
-                isNotNull(fileVersions.supersededAt),
-            ),
-        )
-        .orderBy(desc(fileVersions.supersededAt))
-        .limit(1);
-    return row?.at ?? null;
-}
-
 /* How many versions a page of a file's history has. */
 export const HISTORY_PAGE = 50;
 /*
@@ -4952,8 +4936,6 @@ export async function listHistory(input: {
         if (!holder && !access) return null;
         const writes = holder || (access !== null && atLeast(access.role, 'editor'));
         const whole = writes || !pastKeys;
-        // Before the versions: one saved or restored in between was replaced after it.
-        const replacedAt = whole ? await lastReplaced(tx, nodeId) : null;
         const rows = await tx
             .select({
                 version: versionColumns,
@@ -4962,8 +4944,11 @@ export async function listHistory(input: {
                 writtenBy: fileVersions.writtenBy,
                 keyId: fileVersions.keyId,
                 keyEpoch: fileVersions.keyEpoch,
+                // In the versions' own statement: a save right after it isn't in either.
+                versionChanges: driveNodes.versionChanges,
             })
             .from(fileVersions)
+            .innerJoin(driveNodes, eq(driveNodes.id, fileVersions.nodeId))
             .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
             .where(
                 and(
@@ -5003,7 +4988,7 @@ export async function listHistory(input: {
             /* Every version there is, on this page and the others; not where a viewer is told of the present one only. */
             whole,
             /* For discardHistory, which deletes those of the other pages too. */
-            replacedAt,
+            versionChanges: whole ? (rows[0]?.versionChanges ?? null) : null,
         };
     });
 }
@@ -5122,9 +5107,9 @@ export async function discardVersion(
 }
 
 /*
- * Every earlier version of a file at once, only while `whileCurrent` is its present one and none was replaced
- * after `replacedAt`, what listHistory gave with it. One the person asking hasn't seen is either the present one,
- * or was replaced since: also where a restore made the one they looked at the present one again.
+ * Every earlier version of a file at once, only while `whileCurrent` is its present one and nothing was saved or
+ * restored since listHistory gave `versionChanges`: a restore may have made the one the person asking looked at the
+ * present one again, over one they haven't seen.
  * All of them or none, by the rule of each (discardVersion): `not-theirs` where one of them isn't.
  */
 export async function discardHistory(input: {
@@ -5132,9 +5117,9 @@ export async function discardHistory(input: {
     nodeId: string;
     writer: string;
     whileCurrent: string;
-    replacedAt: Date;
+    versionChanges: number;
 }) {
-    const { workspaceId, nodeId, writer, whileCurrent, replacedAt } = input;
+    const { workspaceId, nodeId, writer, whileCurrent, versionChanges } = input;
     return db.transaction(async (tx) => {
         await lockWorkspace(tx, workspaceId, writer);
         const chain = await walk(tx, nodeId);
@@ -5144,13 +5129,15 @@ export async function discardHistory(input: {
         const { refused } = await standing(tx, writer, chain);
         if (refused) return { status: refused };
         const [node] = await tx
-            .select({ currentVersionId: driveNodes.currentVersionId })
+            .select({
+                currentVersionId: driveNodes.currentVersionId,
+                versionChanges: driveNodes.versionChanges,
+            })
             .from(driveNodes)
             .where(eq(driveNodes.id, nodeId))
             .for('update');
         const currentVersionId = node?.currentVersionId ?? null;
-        const last = await lastReplaced(tx, nodeId);
-        if (currentVersionId !== whileCurrent || (last && last > replacedAt))
+        if (currentVersionId !== whileCurrent || node?.versionChanges !== versionChanges)
             return { status: 'moved' as const, currentVersionId };
         const earlier = and(
             isNotNull(fileVersions.supersededAt),

@@ -124,8 +124,11 @@ describe('a version restored', () => {
         const before = await used();
         const original = await present(own, file);
         const was = original.row.id;
+        const { versionChanges } = await rowOf(file.id);
         const done = await restoreAsNew(await restoring(own, file, past));
         expect(done.status).toBe('ok');
+        // Whoever looked at the versions before it can't delete them all now (discardHistory).
+        expect((await rowOf(file.id)).versionChanges).toBe(versionChanges + 1);
         const now = await present(own, file);
         expect(now.contentKey).toBe(hex(past.contentKey));
         expect(now.row.id).not.toBe(past.id);

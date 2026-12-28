@@ -2,7 +2,7 @@
     "type": "diff",
     "version": "10",
     "dialect": "postgres",
-    "id": "455a05f6-63f5-4c22-95f8-2732b71a1601",
+    "id": "0cdc0562-b6dd-4216-a1ea-bcd377f39e47",
     "prevIds": ["2d8f1862-0dd3-4883-b02b-05ed787d23bb"],
     "footprints": [
         {
@@ -25,6 +25,16 @@
                 "e|col|public.drive_uploads.version_id"
             ],
             "sharedWrites": []
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_nodes", "version_changes"],
+            "writes": [
+                "s|col|public.drive_nodes.version_changes",
+                "n|col|public.drive_nodes.version_changes",
+                "e|col|public.drive_nodes.version_changes"
+            ],
+            "reads": ["n|tbl|public.drive_nodes", "n|sch|public"]
         },
         {
             "statementType": "recreate_index",
@@ -76,6 +86,22 @@
         }
     ],
     "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_nodes",
+                "name": "version_changes",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "0",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
         {
             "op": "create",
             "row": {

@@ -1421,7 +1421,7 @@ export async function listHistory(
         })),
         nextCursor: page.nextCursor,
         whole: page.whole,
-        replacedAt: page.replacedAt?.toISOString() ?? null,
+        versionChanges: page.versionChanges,
     } satisfies HistoryPage;
 }
 
@@ -1587,7 +1587,7 @@ export async function discardHistory(
     workspaceId: string,
     nodeId: string,
     whileCurrent: string,
-    replacedAt: string,
+    versionChanges: number,
 ) {
     await requireAccess(userId, workspaceId, nodeId, 'editor');
     const result = await driveRepository.discardHistory({
@@ -1595,7 +1595,7 @@ export async function discardHistory(
         nodeId,
         writer: userId,
         whileCurrent,
-        replacedAt: new Date(replacedAt),
+        versionChanges,
     });
     switch (result.status) {
         case 'moved':

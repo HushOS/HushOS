@@ -825,8 +825,9 @@ export const driveApi = new Elysia()
                     drive.discardVersion(user.id, body.workspaceId, params.id, params.currentId),
             )
             /*
-             * Every earlier version of a file, only while `currentId` is its current one, as above, and none was
-             * replaced after `replacedAt`, which `/history` gave with it: 409 `stale` otherwise. All of them or none: 403 where another person saved one that whoever asks may not delete.
+             * Every earlier version of a file, only while `currentId` is its current one, as above, and nothing was
+             * saved or restored since `/history` gave `versionChanges`: 409 `stale` otherwise. All of them or
+             * none: 403 where another person saved one that whoever asks may not delete.
              */
             .delete(
                 '/drive/nodes/:id/history/beneath/:currentId',
@@ -834,7 +835,7 @@ export const driveApi = new Elysia()
                     params: t.Object({ id: uuidSchema, currentId: uuidSchema }),
                     body: t.Object({
                         workspaceId: uuidSchema,
-                        replacedAt: t.String({ format: 'date-time' }),
+                        versionChanges: t.Integer({ minimum: 0 }),
                     }),
                     response: { 200: historyDiscardedResponse },
                 },
@@ -844,7 +845,7 @@ export const driveApi = new Elysia()
                         body.workspaceId,
                         params.id,
                         params.currentId,
-                        body.replacedAt,
+                        body.versionChanges,
                     ),
             )
             /*

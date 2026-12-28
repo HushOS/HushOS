@@ -224,6 +224,11 @@ afterAll(closeDatabase);
 describe('a later save in the same session', () => {
     test('amends the session’s version: one version for the session, its bytes and object gone at once', async () => {
         const { session, v0, v1, node } = await fileWithSessionVersion();
+        const changes = async () => {
+            const [row] = await db.select().from(driveNodes).where(eq(driveNodes.id, node.id));
+            return row!.versionChanges;
+        };
+        const before = await changes();
         // Two more saves in the session, each amending the one before.
         const v2 = await save(3n * MiB, {
             nodeId: node.id,
@@ -238,6 +243,8 @@ describe('a later save in the same session', () => {
             editSession: { id: session, amends: v2.versionId },
         });
         expect(v3.node.currentVersionId).toBe(v3.versionId);
+        // Each is another present version, for whoever would delete the ones before it (discardHistory).
+        expect(await changes()).toBe(before + 2);
 
         const versions = await versionsOf(node.id);
         const ready = versions.filter((version) => version.status === 'ready').map((v) => v.id);
