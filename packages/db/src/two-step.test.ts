@@ -20,6 +20,7 @@ import {
     type TwoStepMethod,
     type TwoStepPurpose,
 } from './schema';
+import { recordSecurityEvent } from './security-notices';
 import { deviceSessionStatement } from './signatures';
 import * as twoStep from './two-step';
 
@@ -1586,7 +1587,7 @@ describe('a step and what it authorises commit together', () => {
                 twoStep.openSteppedSession({
                     tokenHash,
                     spend,
-                    notify: true,
+                    telling: { notify: true },
                     session: {
                         tokenHash: maya.session.token,
                         expiresAt: new Date(Date.now() + HOUR),
@@ -1605,7 +1606,7 @@ describe('a step and what it authorises commit together', () => {
                     await twoStep.openSteppedSession({
                         tokenHash,
                         spend,
-                        notify: true,
+                        telling: { notify: true },
                         session: newSession(),
                     })
                 ).status,
@@ -2283,7 +2284,9 @@ describe('removing a method', () => {
         expect((await db.select().from(twoStepState)).map((row) => row.userId)).toEqual([
             sam.userId,
         ]);
-        expect(await db.select().from(accountSecurityEvents)).toHaveLength(0);
+        expect((await db.select().from(accountSecurityEvents)).map((row) => row.userId)).toEqual([
+            sam.userId,
+        ]);
     });
 });
 
@@ -2408,6 +2411,8 @@ describe('what the tables refuse', () => {
     test('a security log line outlives its device, without the link', async () => {
         const maya = await withApp('maya');
         const phone = await steppedSignIn(maya.userId);
+        // Only the lines below: setting the accounts up wrote its own.
+        await db.delete(accountSecurityEvents);
         await db.insert(accountSecurityEvents).values({
             userId: maya.userId,
             kind: 'sign-in',
@@ -2428,6 +2433,8 @@ describe('what the tables refuse', () => {
 
 describe('the security log', () => {
     const DAY = 24 * HOUR;
+    const line = (input: Parameters<typeof recordSecurityEvent>[1]) =>
+        db.transaction((tx) => recordSecurityEvent(tx, input));
 
     test('lists the account’s own lines, newest first, with a device only when it is the account’s own', async () => {
         const maya = await withApp('maya');
@@ -2439,24 +2446,26 @@ describe('the security log', () => {
             name: 'Maya’s iPhone',
             signingPublicKey: null,
         });
-        await twoStep.recordSecurityEvent({
+        // Only the lines below: setting the accounts up wrote its own.
+        await db.delete(accountSecurityEvents);
+        await line({
             userId: maya.userId,
             kind: 'two-step-on',
             method: 'totp',
         });
-        await twoStep.recordSecurityEvent({
+        await line({
             userId: maya.userId,
             kind: 'sign-in',
             method: 'backup',
             deviceId: phone.deviceId,
         });
         // A line naming another account's device: recorded, without the link.
-        await twoStep.recordSecurityEvent({
+        await line({
             userId: maya.userId,
             kind: 'step-failed',
             deviceId: sam.session.deviceId,
         });
-        await twoStep.recordSecurityEvent({
+        await line({
             userId: sam.userId,
             kind: 'phrase-used',
             method: 'phrase',
@@ -2485,8 +2494,10 @@ describe('the security log', () => {
 
     test('keeps ninety days: older lines are not listed, and the sweep deletes them and only them', async () => {
         const maya = await withApp('maya');
+        // Only the lines below: setting the accounts up wrote its own.
+        await db.delete(accountSecurityEvents);
         for (const kind of ['sign-in', 'step-failed', 'two-step-off'] as const)
-            await twoStep.recordSecurityEvent({ userId: maya.userId, kind });
+            await line({ userId: maya.userId, kind });
         await db
             .update(accountSecurityEvents)
             .set({ createdAt: new Date(Date.now() - 90 * DAY - HOUR) })

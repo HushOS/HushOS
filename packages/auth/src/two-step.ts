@@ -23,7 +23,7 @@ import type {
     TwoStepMethod,
     TwoStepSessionPurpose,
 } from '@hushos/db/schema';
-import { sendSecurityNotice, type SecurityNoticeKind } from '@hushos/emails/server';
+import { sendSecurityNotice } from '@hushos/emails/server';
 import { authEnv } from '@hushos/env/auth';
 import { log as serverLog } from '@hushos/logging';
 import { hash, noticeWhen, randomToken, serverSetup } from './internal';
@@ -31,13 +31,7 @@ import { envelopeFromStore } from './account-key-seal';
 import { requestLocation } from './location';
 import { afterReply } from './after-reply';
 import { notificationsEnabled, notify, pingStored } from './notifications';
-import {
-    consumeBoundAttempt,
-    normalizeDeviceName,
-    notifyDevices,
-    requireSession,
-    startLogin,
-} from './server';
+import { consumeBoundAttempt, normalizeDeviceName, requireSession, startLogin } from './server';
 import { AuthError, SESSION_IDLE_SECONDS, TOKEN_PATTERN } from './tokens';
 import { twoStepKeyringFromEnv, type TwoStepKeyring } from './two-step-keys';
 import {
@@ -197,67 +191,62 @@ async function quietly(what: string, run: () => Promise<unknown>) {
 /* Notices and the security log                                               */
 /* ------------------------------------------------------------------------- */
 
-type StepNotice = Exclude<
-    SecurityNoticeKind,
-    'new-device' | 'device-removed' | 'devices-removed' | 'password-attempts'
->;
+/*
+ * Collects what a change owes the account. The repository stores each notice's event, and the
+ * security log's line, in the transaction of what they tell of (`telling`), and says here which
+ * notices are owed: once the change has committed, and only then, `send` mails and pings them.
+ */
+export function owing() {
+    const owed: twoStepRepository.OwedNotice[] = [];
+    return {
+        telling: {
+            notify: notificationsEnabled(),
+            told: (notice: twoStepRepository.OwedNotice) => void owed.push(notice),
+        },
+        /* Sends each once. `method`: the kind of method that turned the step on, as the mail names it. */
+        send: (method?: string) => {
+            for (const notice of owed.splice(0)) sendNotice(notice, method);
+        },
+    };
+}
 
 /*
- * A security notice about the step, by email and to the account's devices
- * (docs/two-step-design.md 7), sent after the action and never awaited: the action already
- * happened, and a mail or push problem is the operator's. Changes to the step are never
- * dropped: each needs the password and the step, so nobody can flood them. Only the
- * failed-step notice has a budget, its own (one an hour), so a run of failures cannot use up
- * anything a later "step turned off" would need. It names the kind of method and the time,
- * never a name anyone chose.
+ * A security notice, by email and to the account's devices (docs/two-step-design.md 7), sent after
+ * the action and never awaited: the action already happened, and a mail or push problem is the
+ * operator's. Changes to the step are never dropped: each needs the password and the step, so
+ * nobody can flood them. Failed steps and removed devices have budgets, which the repository
+ * counts as it stores the notice. It names the kind of method and the time, never a name anyone
+ * chose.
  *
- * The push names an event of the same kind as the email, and carries nothing else: each
- * device fetches the event over its own session and writes the words itself. Like every
- * security notice it cannot be turned off. A device the action signed out (a reset signs out
- * all of them) has no registration left, so it hears by email alone.
- *
- * A used backup code's event was stored with its use (`eventId`, null where this server keeps no
- * notices), so it is only pinged here.
+ * The push names the stored event (`eventId`, null where this server keeps no notices), and
+ * carries nothing else: each device fetches the event over its own session and writes the words
+ * itself. Like every security notice it cannot be turned off. A device the action signed out (a
+ * reset signs out all of them) has no registration left, so it hears by email alone.
  */
-function notice(
-    userId: string,
-    kind: Exclude<StepNotice, 'backup-code-used'>,
-    extra?: { method?: string },
-): void;
-function notice(
-    userId: string,
-    kind: 'backup-code-used',
-    extra: { count: number; eventId: string | null },
-): void;
-function notice(
-    userId: string,
-    kind: StepNotice,
-    { eventId, ...extra }: { count?: number; method?: string; eventId?: string | null } = {},
-) {
+function sendNotice(notice: twoStepRepository.OwedNotice, method?: string) {
+    const { userId, kind, eventId } = notice;
     const sent = (async () => {
         const user = await authRepository.getUserById(userId);
         if (!user) return;
         // A push problem is never the mail's, and the mail does not wait for it.
-        const pushed =
-            kind !== 'backup-code-used'
-                ? notify(userId, kind, {})
-                : eventId
-                  ? pingStored(userId, eventId, kind)
-                  : Promise.resolve();
-        afterReply(pushed, (error: unknown) =>
-            serverLog.error({
-                message: 'Two-step notice push failed.',
-                notifications: {
-                    kind,
-                    failure: error instanceof Error ? error.name : typeof error,
-                },
-            }),
-        );
+        if (eventId)
+            afterReply(pingStored(userId, eventId, kind), (error: unknown) =>
+                serverLog.error({
+                    message: 'Two-step notice push failed.',
+                    notifications: {
+                        kind,
+                        failure: error instanceof Error ? error.name : typeof error,
+                    },
+                }),
+            );
+        const about = kind === 'devices-removed' ? 'devices' : 'security';
         await sendSecurityNotice(user.email, {
             kind,
             when: noticeWhen(),
-            accountUrl: new URL('/app/settings/security', authEnv.APP_ORIGIN).href,
-            ...extra,
+            accountUrl: new URL(`/app/settings/${about}`, authEnv.APP_ORIGIN).href,
+            ...(kind === 'backup-code-used' ? { count: notice.data.left } : {}),
+            ...(kind === 'devices-removed' ? { count: notice.data.count } : {}),
+            ...(kind === 'two-step-on' && method ? { method } : {}),
         });
     })();
     afterReply(sent, (error: unknown) =>
@@ -266,128 +255,6 @@ function notice(
             auth: { notice: kind, failure: error instanceof Error ? error.name : typeof error },
         }),
     );
-}
-
-/*
- * What a confirmation that turned the step on says of the other devices it was asked to remove,
- * and the notice of it. Removing devices asks for the password: the setup being confirmed was
- * opened with it, and its key, token or code is held by nobody else.
- */
-function othersRemoved(userId: string, asked: boolean | undefined, removed: number) {
-    if (!asked) return {};
-    if (removed > 0)
-        afterReply(notifyDevices(userId, 'devices-removed', removed), (error: unknown) =>
-            serverLog.error({
-                message: 'Security notice failed.',
-                auth: {
-                    notice: 'devices-removed',
-                    failure: error instanceof Error ? error.name : typeof error,
-                },
-            }),
-        );
-    return { devicesRemoved: removed };
-}
-
-/* The notice a rotation sends of itself: the phrase replaced, or the account key rotated with it. */
-export function noticeOfRotation(userId: string, action: 'recovery-key' | 'master-key') {
-    notice(userId, action === 'master-key' ? 'account-key-rotated' : 'phrase-replaced');
-}
-/*
- * The notice a reset sends of itself: the password and the phrase replaced with the old
- * phrase, and every session ended. Whoever did it could open the address's mail and had the
- * phrase; the owner, if that was someone else, hears of it here and nowhere else.
- */
-export function noticeOfReset(userId: string) {
-    notice(userId, 'password-reset');
-}
-
-/* One line of the account's security log. A log problem never undoes what it records. */
-async function record(input: Parameters<typeof twoStepRepository.recordSecurityEvent>[0]) {
-    try {
-        await twoStepRepository.recordSecurityEvent(input);
-    } catch (error) {
-        serverLog.error({
-            message: 'Security log write failed.',
-            auth: {
-                event: input.kind,
-                failure: error instanceof Error ? error.name : typeof error,
-            },
-        });
-    }
-}
-
-const poolDevice = (attempt: twoStepRepository.StepAttempt) =>
-    attempt.pool.kind === 'device' ? attempt.pool.deviceId : null;
-
-/* How many failed-step lines one account's log takes in an hour. */
-const FAILED_LINES_AN_HOUR = 10;
-
-/*
- * What a counted wrong answer sets off:
- * - a log line, up to ten an hour for an account. Wrong phrase answers have no budget, so
- *   without the cap whoever has the password could bury every other line under these;
- * - from the fifth in a row, the notice, once an hour for each of its two forms: a sign-in
- *   that failed says nobody got in; a change that failed came from a session that is in;
- * - the freeze notice, when this failure froze the app.
- */
-async function afterFailure(
-    attempt: twoStepRepository.StepAttempt,
-    failure: twoStepRepository.StepFailure,
-    method: TwoStepMethod,
-    flow: Flow,
-) {
-    if (failure.status !== 'counted') return;
-    const { userId } = attempt;
-    await quietly('failed-step', async () => {
-        if (
-            await authRepository.consumeRateLimit(
-                hash(`auth:two-step:failed-log:${userId}`),
-                FAILED_LINES_AN_HOUR,
-                60 * 60_000,
-            )
-        )
-            await record({ userId, kind: 'step-failed', method, deviceId: poolDevice(attempt) });
-        const kind = flow === 'sign-in' ? 'step-failed' : 'change-step-failed';
-        if (
-            failure.notice &&
-            (await authRepository.consumeRateLimit(
-                hash(`auth:two-step:failed-notice:${kind}:${userId}`),
-                1,
-                60 * 60_000,
-            ))
-        )
-            notice(userId, kind);
-        if (failure.froze) {
-            await record({ userId, kind: 'totp-frozen', method: 'totp' });
-            notice(userId, 'totp-frozen');
-        }
-    });
-}
-
-/*
- * A key answered with a counter that did not go up (docs/two-step-design.md 3): the answer was
- * refused and counted, and the account is told its key may have been copied, with a line in
- * its log. Once an hour: only the key itself, or a copy of it, can set this off.
- */
-async function counterWentBack(attempt: twoStepRepository.StepAttempt) {
-    const { userId } = attempt;
-    await quietly('key-counter', async () => {
-        if (
-            !(await authRepository.consumeRateLimit(
-                hash(`auth:two-step:key-counter:${userId}`),
-                1,
-                60 * 60_000,
-            ))
-        )
-            return;
-        await record({
-            userId,
-            kind: 'key-counter',
-            method: 'webauthn',
-            deviceId: poolDevice(attempt),
-        });
-        notice(userId, 'key-counter');
-    });
 }
 
 /* ------------------------------------------------------------------------- */
@@ -483,7 +350,7 @@ async function totpSecret(
 async function rightAnswer(
     attempt: twoStepRepository.StepAttempt,
     proof: StepAnswer,
-): Promise<(twoStepRepository.StepSpend & { freshPhrase?: boolean }) | 'counter' | null> {
+): Promise<twoStepRepository.StepSpend | 'counter' | null> {
     const { userId } = attempt;
     // Whether the request is this token's, for its purpose, and approved by a device that may
     // is the repository's to say, under the account's lock, when the answer is spent.
@@ -565,9 +432,9 @@ async function rightAnswer(
     // replaced it, and a key read then is the new one, not the one this answer used. A reset
     // or a rotation made it in the last fifteen minutes, or not; an account's first key
     // (version 1) was made at sign-up, by neither.
-    const freshPhrase =
+    const fresh =
         recovery.recoveryVersion > 1 && Date.now() - recovery.updatedAt.getTime() < FRESH_PHRASE_MS;
-    return { method: 'phrase', freshPhrase };
+    return { method: 'phrase', fresh };
 }
 
 /* How long after a reset or a rotation its new phrase answers a step without a notice of its own. */
@@ -580,17 +447,8 @@ type Checked = {
     flow: Flow;
     /* The code budget this answer was charged to, to hand back when the step passes. */
     bucket: Buffer | null;
-    /*
-     * The recovery phrase answered, and the key it is the phrase of was made by a reset or a
-     * rotation in the last fifteen minutes: said of the key as it was when the answer was
-     * checked, before whatever the answer authorises replaces it.
-     */
-    freshPhrase: boolean;
-    /*
-     * What spending the answer left, as the repository said it while it spent it (`proof.spent`):
-     * how many backup codes the account had left then. Null until the answer is spent.
-     */
-    spent: twoStepRepository.StepSpent | null;
+    /* Sends what spending the answer, or counting it as a wrong one, owes the account. */
+    send: () => void;
 };
 
 /*
@@ -633,6 +491,7 @@ async function checkAnswer(input: {
         await quietly('limited', () => twoStepRepository.returnStepAnswer(attempt));
         throw refusals.limited();
     }
+    const { telling, send } = owing();
     let right: Awaited<ReturnType<typeof rightAnswer>>;
     try {
         right = await rightAnswer(attempt, proof);
@@ -646,31 +505,26 @@ async function checkAnswer(input: {
         throw unavailable(error);
     }
     if (!right || right === 'counter') {
-        const failure = await twoStepRepository.recordStepFailure(attempt);
-        if (right === 'counter') await counterWentBack(attempt);
-        await afterFailure(attempt, failure, proof.kind, flow);
+        const failure = await twoStepRepository.recordStepFailure(attempt, {
+            method: proof.kind,
+            counter: right === 'counter',
+            telling,
+        });
+        send();
         throw refusals.wrong(
             flow,
             proof.kind,
             failure.status === 'counted' ? failure.tokenEnded : true,
         );
     }
-    const { freshPhrase = false, ...spend } = right;
-    const checked: Checked = {
+    return {
         attempt,
-        proof: {
-            tokenHash,
-            spend,
-            spent: (left) => (checked.spent = left),
-            notify: notificationsEnabled(),
-        },
+        proof: { tokenHash, spend: right, telling },
         method: proof.kind,
         flow,
         bucket,
-        freshPhrase,
-        spent: null,
+        send,
     };
-    return checked;
 }
 
 /*
@@ -688,34 +542,15 @@ async function requireApproved(tokenHash: Buffer, requestId: string, flow: Flow)
 }
 
 /*
- * After the gated function ran. Passed: the code's budget is handed back, and a backup code or
- * the phrase is logged and told to the account. Refused: the reason the repository gave is
- * answered; a code it found already used was counted there, once, and its count is acted on
- * here without counting again.
+ * After the gated function ran. Passed: the code's budget is handed back, and the account is told
+ * of a backup code or the phrase that was used. Refused: the reason the repository gave is
+ * answered; a code it found already used was counted there, once, and told of there.
  */
-async function settle(
-    checked: Checked,
-    refusal: twoStepRepository.TwoStepRefusal | null,
-    passed: {
-        deviceId?: string | null;
-        signIn?: boolean;
-        /* The action deleted the account: nobody is left to log for or to tell. */
-        accountGone?: boolean;
-        /*
-         * The action left none of the backup codes the answer could have come from: it made
-         * a new set, or turned the step off and deleted the set. A code that answered the
-         * step was one of those, so "a backup code was used, N are left" would count codes
-         * that no longer work. The action's own notice says what happened ("new backup codes
-         * were made", "two-step sign-in is off"); the use is still written to the security log.
-         */
-        codesGone?: boolean;
-    } = {},
-) {
-    const { attempt, method, flow, freshPhrase } = checked;
+async function settle(checked: Checked, refusal: twoStepRepository.TwoStepRefusal | null) {
+    const { method, flow } = checked;
     if (refusal) {
         if (refusal.reason === 'spent') {
-            if (refusal.counter) await counterWentBack(attempt);
-            await afterFailure(attempt, refusal.failure, method, flow);
+            checked.send();
             throw refusals.wrong(
                 flow,
                 method,
@@ -732,37 +567,7 @@ async function settle(
     }
     // The action is done. Nothing below may undo that for the caller.
     await release(checked);
-    if (passed.accountGone) return;
-    await quietly('passed', async () => {
-        const { userId } = attempt;
-        const deviceId = passed.deviceId ?? poolDevice(attempt);
-        if (method === 'backup') {
-            if (!passed.signIn)
-                await record({ userId, kind: 'backup-code-used', method, deviceId });
-            if (passed.codesGone) return;
-            // How many were left when the code was spent, as the repository counted it in that
-            // transaction. Never counted again here: the action the code authorised may have
-            // made a new set (ten) or deleted the set, and that would be another set's count.
-            const left = checked.spent?.backupCodesLeft;
-            if (typeof left !== 'number')
-                throw new Error(
-                    'A backup code passed the step and its count did not come with it.',
-                );
-            notice(userId, 'backup-code-used', {
-                count: left,
-                eventId: checked.spent?.eventId ?? null,
-            });
-        }
-        if (method === 'phrase') {
-            if (!passed.signIn) await record({ userId, kind: 'phrase-used', method, deviceId });
-            // The sign-in that follows a reset or a rotation answers with the new words on the
-            // person's behalf: a mail a minute later saying their phrase was used would only
-            // alarm, about something they did themselves. So none is sent when the key that
-            // answered (not whatever key the account has by now) was made by such a change
-            // in the last fifteen minutes. The log line above is written all the same.
-            if (!freshPhrase) notice(userId, 'phrase-used');
-        }
-    });
+    checked.send();
 }
 
 /*
@@ -956,11 +761,7 @@ export async function finishLoginStep(input: StepInput) {
         throw refusals.expired('sign-in');
     }
     const { user, key, device } = result;
-    await record({ userId: user.id, kind: 'sign-in', method: checked.method, deviceId: device.id });
-    await settle(checked, null, {
-        deviceId: device.id,
-        signIn: true,
-    });
+    await settle(checked, null);
     return {
         user,
         envelope: await envelopeFromStore(key),
@@ -1037,12 +838,7 @@ export async function checkChangeStep(input: {
 }
 
 /* After a gated change: `result` is whatever the repository answered. */
-export async function settleChangeStep(
-    checked: Checked | null,
-    result: unknown,
-    done: boolean,
-    options: { accountGone?: boolean; codesGone?: boolean } = {},
-) {
+export async function settleChangeStep(checked: Checked | null, result: unknown, done: boolean) {
     const refusal =
         typeof result === 'object' &&
         result !== null &&
@@ -1058,7 +854,7 @@ export async function settleChangeStep(
     }
     if (refusal) return settle(checked, refusal);
     if (!done) return release(checked);
-    return settle(checked, null, options);
+    return settle(checked, null);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1265,6 +1061,7 @@ export async function confirmTotpEnrolment(
     const steps = await totpMatches(secret, code);
     secret.fill(0);
     if (steps.length === 0) throw wrong();
+    const { telling, send } = owing();
     const confirm = (backupCodes?: { keyId: Buffer; hashes: Buffer[] }) =>
         twoStepRepository.confirmTotpFactor({
             userId: user.id,
@@ -1274,6 +1071,7 @@ export async function confirmTotpEnrolment(
             credentialVersion: user.credentialVersion,
             backupCodes,
             removeOthers,
+            telling,
         });
     let fresh = (await twoStepRepository.hasTwoStep(user.id))
         ? null
@@ -1294,20 +1092,14 @@ export async function confirmTotpEnrolment(
         default:
             throw new AuthError('This setup timed out. Start again.', 404);
     }
-    if (result.turnedOn) {
-        await record({ userId: user.id, kind: 'two-step-on', method: 'totp' });
-        notice(user.id, 'two-step-on', { method: 'An authenticator app' });
-    } else {
-        await record({ userId: user.id, kind: 'method-added', method: 'totp' });
-        notice(user.id, 'two-step-app-added');
-    }
+    send('An authenticator app');
     // One of two answers, each saying what happened: the codes when this turned the step on,
     // `replaced` when it took over from an earlier app. Never an empty reply, which a client
     // could not tell from a proxy's.
     return result.turnedOn && fresh
         ? {
               backupCodes: fresh.codes,
-              ...othersRemoved(user.id, removeOthers, result.devicesRemoved),
+              ...(removeOthers ? { devicesRemoved: result.devicesRemoved } : {}),
           }
         : { replaced: true as const };
 }
@@ -1333,17 +1125,17 @@ export async function removeTwoStepMethod(
         step: input.twoStep,
         optional: !confirmed,
     });
+    const { telling, send } = owing();
     const removed = await beforeSpending(checked, () =>
         twoStepRepository.removeFactor({
             userId: user.id,
             factorId,
             step: checked ? { sessionTokenHash: hash(token), ...checked.proof } : undefined,
             stepStays: input.stepStays,
+            telling,
         }),
     );
-    await settleChangeStep(checked, removed, removed.status === 'ok', {
-        codesGone: removed.status === 'ok' && removed.turnedOff,
-    });
+    await settleChangeStep(checked, removed, removed.status === 'ok');
     if (removed.status === 'last') {
         // Asked again once they know: the slot goes back too, or on the token's last one the
         // press that agrees would find the step over.
@@ -1356,29 +1148,9 @@ export async function removeTwoStepMethod(
         );
     }
     if (removed.status !== 'ok') throw new AuthError('This method isn’t on your account.', 404);
-    if (removed.turnedOff) {
-        await record({ userId: user.id, kind: 'two-step-off', method: removed.kind });
-        notice(user.id, 'two-step-off');
-    } else if (confirmed) {
-        await record({ userId: user.id, kind: 'method-removed', method: removed.kind });
-        notice(
-            user.id,
-            removed.kind === 'webauthn'
-                ? 'two-step-key-removed'
-                : removed.kind === 'device'
-                  ? 'two-step-device-removed'
-                  : 'two-step-app-removed',
-        );
-        // The default went with the last method of its kind: the log says what comes first now.
-        if (removed.defaultKind) await recordDefault(user.id, removed.defaultKind);
-    }
+    send();
     // Read before the removal: nothing is asked of the database once the method is gone.
     return { removed: true, on: before.on && !removed.turnedOff };
-}
-
-/* A line of the log for the default moving, with the kind it moved to. */
-async function recordDefault(userId: string, kind: TwoStepDefaultKind) {
-    await record({ userId, kind: 'default-changed', method: kind });
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1490,6 +1262,7 @@ export async function finishKeyEnrolment(
             code: 'key-refused',
         });
     }
+    const { telling, send } = owing();
     const add = (backupCodes?: { keyId: Buffer; hashes: Buffer[] }) =>
         twoStepRepository.addWebauthnFactor({
             userId: user.id,
@@ -1500,6 +1273,7 @@ export async function finishKeyEnrolment(
             name: chosen ?? (key.backupState ? 'Passkey' : 'Security key'),
             backupCodes,
             removeOthers: input.removeOthers,
+            telling,
             ...key,
         });
     let fresh = (await twoStepRepository.hasTwoStep(user.id))
@@ -1525,19 +1299,13 @@ export async function finishKeyEnrolment(
         default:
             throw setupOver();
     }
-    if (result.turnedOn) {
-        await record({ userId: user.id, kind: 'two-step-on', method: 'webauthn' });
-        notice(user.id, 'two-step-on', { method: 'A passkey or security key' });
-    } else {
-        await record({ userId: user.id, kind: 'method-added', method: 'webauthn' });
-        notice(user.id, 'two-step-key-added');
-    }
+    send('A passkey or security key');
     return {
         method: encodeMethod(result.method),
         ...(result.turnedOn && fresh
             ? {
                   backupCodes: fresh.codes,
-                  ...othersRemoved(user.id, input.removeOthers, result.devicesRemoved),
+                  ...(input.removeOthers ? { devicesRemoved: result.devicesRemoved } : {}),
               }
             : {}),
     };
@@ -1604,7 +1372,6 @@ export async function setTwoStepDefault(sessionToken: string | null, kind: TwoSt
         default:
             throw new AuthError('Add that method first.', 404);
     }
-    if (result.changed) await recordDefault(user.id, kind);
     return { defaultKind: kind };
 }
 
@@ -1618,19 +1385,20 @@ export async function makeBackupCodes(sessionToken: string | null, input: TwoSte
         step: input.twoStep,
     });
     if (!checked) throw new AuthError('Turn on two-step sign-in first.', 409);
+    const { telling, send } = owing();
     const { fresh, replaced } = await beforeSpending(checked, async () => {
         const fresh = await freshBackupCodes(user.id);
         const replaced = await twoStepRepository.replaceBackupCodes({
             userId: user.id,
             ...fresh.set,
             step: { sessionTokenHash: hash(token), ...checked.proof },
+            telling,
         });
         return { fresh, replaced };
     });
-    await settleChangeStep(checked, replaced, replaced.status === 'ok', { codesGone: true });
+    await settleChangeStep(checked, replaced, replaced.status === 'ok');
     if (replaced.status !== 'ok') throw new AuthError('Turn on two-step sign-in first.', 409);
-    await record({ userId: user.id, kind: 'backup-codes-made' });
-    notice(user.id, 'backup-codes-made');
+    send();
     return { codes: fresh.codes };
 }
 
@@ -1730,66 +1498,32 @@ async function limitApprovals(key: string, limit: number) {
 }
 
 /*
- * A request that was counted as a failed step (docs/two-step-design.md 12): a line in the log,
- * up to the hour's ten, and the notice a wrong code would set off, from the fifth in a row and
- * once an hour. **This wasn't me** sends that notice at once: the owner just said someone else
- * has their password. Only a device that may approve can say it, so nobody can flood with it.
- */
-async function afterCounted(counted: twoStepRepository.CountedRequest) {
-    const { userId } = counted;
-    await quietly('failed-request', async () => {
-        if (
-            await authRepository.consumeRateLimit(
-                hash(`auth:two-step:failed-log:${userId}`),
-                FAILED_LINES_AN_HOUR,
-                60 * 60_000,
-            )
-        )
-            await record({
-                userId,
-                kind: 'step-failed',
-                method: 'device',
-                deviceId: counted.deviceId,
-            });
-        const kind = counted.purpose === 'login' ? 'step-failed' : 'change-step-failed';
-        if (counted.reason === 'not-me') notice(userId, kind);
-        else if (
-            counted.notice &&
-            (await authRepository.consumeRateLimit(
-                hash(`auth:two-step:failed-notice:${kind}:${userId}`),
-                1,
-                60 * 60_000,
-            ))
-        )
-            notice(userId, kind);
-        if (counted.froze) {
-            await record({ userId, kind: 'totp-frozen', method: 'totp' });
-            notice(userId, 'totp-frozen');
-        }
-    });
-}
-
-/*
  * Ends the requests whose time is up and counts the ones a sign-in that proved no device left
  * unanswered. The worker calls it for every account on its sweep; the routes below call it for
  * the account they are about to read, so a count never waits for the sweep.
  */
 export async function settleDeviceApprovals(userId?: string) {
-    const counted = await twoStepRepository.settleDeviceRequests(userId, (failed) => {
-        // Counts and the kind of failure only: the next sweep meets these accounts again.
-        if (failed.length > 0)
-            serverLog.error({
-                message: 'Some accounts’ requests to approve on another device could not be ended.',
-                twoStep: {
-                    accounts: failed.length,
-                    failure:
-                        failed[0]!.error instanceof Error
-                            ? failed[0]!.error.name
-                            : typeof failed[0]!.error,
-                },
-            });
-    });
-    for (const request of counted) await afterCounted(request);
+    const { telling, send } = owing();
+    const counted = await twoStepRepository.settleDeviceRequests(
+        userId,
+        (failed) => {
+            // Counts and the kind of failure only: the next sweep meets these accounts again.
+            if (failed.length > 0)
+                serverLog.error({
+                    message:
+                        'Some accounts’ requests to approve on another device could not be ended.',
+                    twoStep: {
+                        accounts: failed.length,
+                        failure:
+                            failed[0]!.error instanceof Error
+                                ? failed[0]!.error.name
+                                : typeof failed[0]!.error,
+                    },
+                });
+        },
+        telling,
+    );
+    send();
     return counted.length;
 }
 
@@ -1825,6 +1559,7 @@ export async function startDeviceApproval(
     } catch {
         // A name that will not do is left out: the approving device then says "a new device".
     }
+    const { telling, send } = owing();
     const made = await twoStepRepository.createDeviceRequest({
         tokenHash,
         commitment: bytes32(input.commitment, 'a commitment'),
@@ -1832,8 +1567,9 @@ export async function startDeviceApproval(
         name,
         location: headers ? requestLocation(headers, authEnv) : null,
         approverDeviceId: input.approverDeviceId ?? null,
+        telling,
     });
-    for (const counted of made.counted ?? []) await afterCounted(counted);
+    send();
     switch (made.status) {
         case 'ok':
             break;
@@ -2065,13 +1801,15 @@ export async function denyDeviceApproval(
     input: { reason: 'denied' | 'wrong-code' | 'not-me' | 'mismatch' },
 ) {
     const { sessionTokenHash } = await requireApprover(sessionToken);
+    const { telling, send } = owing();
     const denied = await twoStepRepository.denyDeviceRequest({
         sessionTokenHash,
         requestId,
         reason: input.reason,
+        telling,
     });
     if (denied.status !== 'ok') throw approvalOver();
-    if (denied.counted) await afterCounted(denied.counted);
+    send();
     return { ended: true as const };
 }
 
@@ -2150,6 +1888,7 @@ export async function confirmDeviceEnrolment(
     if (!TOKEN_PATTERN.test(input.token)) throw setupOver();
     const code = normalizeApprovalCode(input.code);
     if (!code) throw new AuthError('Enter the code your other device shows.', 400);
+    const { telling, send } = owing();
     const confirm = (backupCodes?: { keyId: Buffer; hashes: Buffer[] }) =>
         twoStepRepository.confirmDeviceFactor({
             userId: user.id,
@@ -2161,6 +1900,7 @@ export async function confirmDeviceEnrolment(
             code,
             backupCodes,
             removeOthers: input.removeOthers,
+            telling,
         });
     // Asked without codes first: making ten slow hashes is not worth it until a device approved.
     let fresh: Awaited<ReturnType<typeof freshBackupCodes>> | null = null;
@@ -2175,7 +1915,7 @@ export async function confirmDeviceEnrolment(
         case 'pending':
             throw refusals.pending();
         case 'code':
-            await afterCounted(result.counted);
+            send();
             throw new AuthError('That code didn’t match, so nothing was turned on.', 409, {
                 code: 'device-code',
             });
@@ -2184,17 +1924,11 @@ export async function confirmDeviceEnrolment(
         default:
             throw setupOver();
     }
-    if (result.turnedOn) {
-        await record({ userId: user.id, kind: 'two-step-on', method: 'device' });
-        notice(user.id, 'two-step-on', { method: 'Another of your devices' });
-    } else {
-        await record({ userId: user.id, kind: 'method-added', method: 'device' });
-        notice(user.id, 'two-step-device-added');
-    }
+    send('Another of your devices');
     return result.turnedOn && fresh
         ? {
               backupCodes: fresh.codes,
-              ...othersRemoved(user.id, input.removeOthers, result.devicesRemoved),
+              ...(input.removeOthers ? { devicesRemoved: result.devicesRemoved } : {}),
           }
         : { added: true as const };
 }

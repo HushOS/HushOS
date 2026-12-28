@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { and, count, eq, gt, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from './client';
-import { storeSecurityEvent } from './notifications';
 import {
     accountDevices,
     opaqueCredentials,
@@ -16,6 +15,7 @@ import {
     type TwoStepMethod,
     type TwoStepPurpose,
 } from './schema';
+import { recordSecurityEvent, tell, tellFailure, type Telling } from './security-notices';
 import { lockAccount, type Executor, type Tx } from './sessions';
 
 /*
@@ -327,6 +327,8 @@ export async function readAttempt(
     };
 }
 
+const poolDevice = (pool: StepPool) => (pool.kind === 'device' ? pool.deviceId : null);
+
 export type StepFailure =
     | { status: 'gone' }
     | {
@@ -337,7 +339,7 @@ export type StepFailure =
           pool: StepPool['kind'];
           /* Wrong answers in a row in that pool, this one included. */
           consecutiveFailures: number;
-          /* From the fifth in a row on: the caller's hourly budget decides which notices go out. */
+          /* From the fifth in a row on: the account is told, within its hourly budget (`tellFailure`). */
           notice: boolean;
           /* This failure froze the authenticator app for sign-ins that prove no device. */
           froze: boolean;
@@ -387,8 +389,13 @@ export async function countPoolFailure(tx: Tx, userId: string, pool: StepPool) {
  *   the token (`poolFailures`) for the server to act on.
  * Every kind of wrong answer counts. A token whose slots all turned out to be counted
  * already (nothing was taken for this answer) is `gone`, and nothing is charged.
+ * What a counted answer sets off (`tellFailure`) is stored with its count. `counter`: it was a
+ * key's, right in everything but its counter.
  */
-export async function recordStepFailure(answer: StepAttempt): Promise<StepFailure> {
+export async function recordStepFailure(
+    answer: StepAttempt,
+    how: { method?: TwoStepMethod; counter?: boolean; telling?: Telling } = {},
+): Promise<StepFailure> {
     return db.transaction(async (tx) => {
         if (!(await lockAccount(tx, answer.userId))) return { status: 'gone' };
         const [row] = await tx
@@ -417,19 +424,21 @@ export async function recordStepFailure(answer: StepAttempt): Promise<StepFailur
             }
         }
 
-        const { consecutiveFailures, froze } = await countPoolFailure(
-            tx,
-            answer.userId,
-            answer.pool,
-        );
+        const pool = await countPoolFailure(tx, answer.userId, answer.pool);
+        await tellFailure(tx, how.telling, {
+            userId: answer.userId,
+            purpose: answer.purpose,
+            method: how.method ?? null,
+            deviceId: poolDevice(answer.pool),
+            counter: how.counter,
+            ...pool,
+        });
         return {
             status: 'counted',
             left,
             tokenEnded: left === 0,
             pool: answer.pool.kind,
-            consecutiveFailures,
-            notice: consecutiveFailures >= STEP_NOTICE_FAILURES,
-            froze,
+            ...pool,
         };
     });
 }
@@ -497,7 +506,8 @@ async function recordSuccess(
  * What a right answer uses up, once the server has checked it:
  * - `totp`: the time step the code was for, on the account's confirmed app;
  * - `backup`: the code's hash, as stored;
- * - `phrase`: nothing beyond the token, which the signature was made over;
+ * - `phrase`: nothing beyond the token, which the signature was made over. `fresh`: a reset or a
+ *   rotation made the phrase a moment ago, so its use is no news to the account (docs/two-step-design.md 7);
  * - `webauthn`: the counter the key's assertion carried, on the account's confirmed key, and
  *   whether the key says it is backed up now (a passkey can start syncing later);
  * - `device`: the request another device approved, which must be this token's own.
@@ -505,30 +515,16 @@ async function recordSuccess(
 export type StepSpend =
     | { method: 'totp'; factorId: string; step: number }
     | { method: 'backup'; codeHash: Buffer }
-    | { method: 'phrase' }
+    | { method: 'phrase'; fresh?: boolean }
     | { method: 'webauthn'; factorId: string; signCount: number; backedUp: boolean }
     | { method: 'device'; requestId: string };
 /*
- * What spending an answer left behind: how many backup codes the account had left, when one was
- * used, and the event that tells the account's devices so, when one was stored.
+ * A step token, what the answer that came with it spends, and how that is told of. The notice of a
+ * used backup code counts the codes left as it is spent, before the action it gates has run: the
+ * action may replace or delete the set (new codes, the last method removed), and a count taken
+ * afterwards would be of another set.
  */
-export type StepSpent = { backupCodesLeft: number | null; eventId: string | null };
-/*
- * A step token, and what the answer that came with it spends. `spent` is told what the spend
- * left, inside the transaction and before the action it gates has run: the count of backup
- * codes left is read there and nowhere later, because the action may replace or delete the
- * set (new codes, the last method removed), and a count taken afterwards would be of another
- * set. The caller uses what it was told only once the transaction has committed.
- *
- * `notify`: this server keeps notices for the account's devices, so a used backup code's is
- * stored with its use. Whatever happens after the commit, the devices find it.
- */
-export type StepProof = {
-    tokenHash: Buffer;
-    spend: StepSpend;
-    spent?: (left: StepSpent) => void;
-    notify?: boolean;
-};
+export type StepProof = { tokenHash: Buffer; spend: StepSpend; telling?: Telling };
 
 /* Why a step did not pass, as a gated transaction throws it. */
 type Refused =
@@ -544,13 +540,13 @@ type Refused =
      * The time step or backup code was already used, or the key's counter did not go up
      * (`counter`): a wrong answer, counted as one.
      */
-    | { reason: 'spent'; attempt: StepAttempt; counter?: boolean };
+    | { reason: 'spent'; attempt: StepAttempt; proof: StepProof; counter?: boolean };
 
 /*
  * What a gated function answers when the step did not pass, with nothing else done. A spent
  * answer has been counted by then, once, and `failure` is that count as `recordStepFailure`
- * answers it: its `notice` and `froze` are the caller's to act on. The caller must not report
- * the same answer again; a second report is answered `gone` while the token still stands.
+ * answers it, already told of. The caller must not report the same answer again; a second
+ * report is answered `gone` while the token still stands.
  */
 export type TwoStepRefusal =
     | { status: 'two-step'; reason: 'required' | 'gone' | 'frozen' | 'step' }
@@ -578,9 +574,45 @@ export async function settleRefusal(error: unknown): Promise<TwoStepRefusal | nu
     return {
         status: 'two-step',
         reason: 'spent',
-        failure: await recordStepFailure(refused.attempt),
+        failure: await recordStepFailure(refused.attempt, {
+            method: refused.proof.spend.method,
+            counter: refused.counter,
+            telling: refused.proof.telling,
+        }),
         ...(refused.counter ? { counter: true } : {}),
     };
+}
+
+/*
+ * What a used backup code or phrase tells the account (docs/two-step-design.md 7): a line of the
+ * security log, but not at a sign-in, whose own line names the method; and a notice, but not of how
+ * many codes are left when the action leaves none of them (`codesGone`), nor of a phrase that was
+ * made a moment ago. A deletion takes the account's log and events with it, so nothing is told.
+ */
+async function tellSpent(
+    tx: Tx,
+    input: {
+        attempt: StepAttempt;
+        proof: StepProof;
+        backupCodesLeft: number | null;
+        codesGone?: boolean;
+    },
+) {
+    const { attempt, backupCodesLeft: left } = input;
+    const { spend, telling } = input.proof;
+    const { userId, purpose } = attempt;
+    if (purpose === 'delete' || (spend.method !== 'backup' && spend.method !== 'phrase')) return;
+    if (purpose !== 'login')
+        await recordSecurityEvent(tx, {
+            userId,
+            kind: spend.method === 'backup' ? 'backup-code-used' : 'phrase-used',
+            method: spend.method,
+            deviceId: poolDevice(attempt.pool),
+        });
+    if (left !== null && !input.codesGone)
+        await tell(tx, telling, { userId, kind: 'backup-code-used', data: { left } });
+    if (spend.method === 'phrase' && !spend.fresh)
+        await tell(tx, telling, { userId, kind: 'phrase-used', data: {} });
 }
 
 /*
@@ -592,8 +624,7 @@ export async function settleRefusal(error: unknown): Promise<TwoStepRefusal | nu
  * is thrown (`StepRefused`), so the caller's transaction rolls back whole. What this wrote
  * commits only if the caller's action does.
  *
- * `codesGone`: the action leaves none of the codes the answer could have come from, so how many
- * of them are left is not worth an event (docs/two-step-design.md 7).
+ * `codesGone`: the action leaves none of the codes the answer could have come from.
  */
 export async function passStep(
     tx: Tx,
@@ -627,13 +658,13 @@ export async function passStep(
             factorId: spend.factorId,
             step: spend.step,
         });
-        if (!moved) throw new StepRefused({ reason: 'spent', attempt });
+        if (!moved) throw new StepRefused({ reason: 'spent', attempt, proof: input.proof });
     } else if (spend.method === 'backup') {
         const used = await useBackupCode(tx, {
             userId: attempt.userId,
             codeHash: spend.codeHash,
         });
-        if (!used) throw new StepRefused({ reason: 'spent', attempt });
+        if (!used) throw new StepRefused({ reason: 'spent', attempt, proof: input.proof });
         backupCodesLeft = used.left;
     } else if (spend.method === 'webauthn') {
         const moved = await advanceSignCount(tx, {
@@ -643,7 +674,12 @@ export async function passStep(
             backedUp: spend.backedUp,
         });
         if (moved !== 'ok')
-            throw new StepRefused({ reason: 'spent', attempt, counter: moved === 'counter' });
+            throw new StepRefused({
+                reason: 'spent',
+                attempt,
+                proof: input.proof,
+                counter: moved === 'counter',
+            });
     }
     let approverDeviceId: string | null = null;
     if (spend.method === 'device') {
@@ -663,15 +699,12 @@ export async function passStep(
         reason: 'passed',
     });
     await recordSuccess(tx, { userId: attempt.userId, pool: attempt.pool, method: spend.method });
-    const eventId =
-        backupCodesLeft !== null && input.proof.notify && !input.codesGone
-            ? await storeSecurityEvent(tx, {
-                  userId: attempt.userId,
-                  kind: 'backup-code-used',
-                  data: { left: backupCodesLeft },
-              })
-            : null;
-    input.proof.spent?.({ backupCodesLeft, eventId });
+    await tellSpent(tx, {
+        attempt,
+        proof: input.proof,
+        backupCodesLeft,
+        codesGone: input.codesGone,
+    });
     return { attempt, method: spend.method, backupCodesLeft, approverDeviceId };
 }
 

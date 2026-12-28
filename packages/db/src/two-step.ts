@@ -31,6 +31,7 @@ import {
     type TwoStepPurpose,
     type TwoStepSessionPurpose,
 } from './schema';
+import { recordSecurityEvent, tell, tellMethodAdded, type Telling } from './security-notices';
 import {
     lockAccount,
     lockSignIn,
@@ -95,8 +96,12 @@ import {
  * 5. Right: the gated function, with the token and what the answer spends; then
  *    `releaseRateLimit` on the bucket. If the gated function answers that the code was
  *    already spent (`reason: 'spent'`), it has counted the wrong answer itself, once, and
- *    hands back that count (`failure`, with its `notice` and `froze`): the caller acts on
- *    it, leaves the bucket charged, and does not call `recordStepFailure` for it again.
+ *    hands back that count (`failure`): the caller leaves the bucket charged, and does not
+ *    call `recordStepFailure` for it again.
+ *
+ * What the account is told of any of this (the devices' event, the security log's line) is stored
+ * in the same transaction (security-notices.ts). `telling` hands the caller the notices that are
+ * owed, to mail and ping once the function has answered.
  */
 
 export {
@@ -111,13 +116,13 @@ export {
     recordStepFailure,
     returnStepAnswer,
 } from './two-step.core';
+export type { OwedNotice, SecurityEventKind, Telling } from './security-notices';
 export type {
     StepAttempt,
     StepFailure,
     StepPool,
     StepProof,
     StepSpend,
-    StepSpent,
     TwoStepRefusal,
 } from './two-step.core';
 export { REPLACEMENT_SESSION_SECONDS, TWO_STEP_REMEMBER_SECONDS } from './sessions';
@@ -399,6 +404,7 @@ export async function confirmTotpFactor(input: {
     credentialVersion: number;
     backupCodes?: BackupCodeSet;
     removeOthers?: boolean;
+    telling?: Telling;
 }): Promise<ConfirmTotpResult> {
     if (!Number.isSafeInteger(input.step) || input.step <= 0) return { status: 'step' };
     const codes = input.backupCodes ? checkedSet(input.backupCodes) : null;
@@ -490,9 +496,25 @@ export async function confirmTotpFactor(input: {
                     ),
                 );
         }
+        await tellMethodAdded(tx, input, {
+            method: 'totp',
+            turnedOn,
+            devicesRemoved: others.removed,
+        });
         return { status: 'ok', turnedOn, replaced, devicesRemoved: others.removed };
     });
 }
+
+/* The notice of each kind of method removed while the step stays on. */
+const REMOVED = {
+    totp: 'two-step-app-removed',
+    webauthn: 'two-step-key-removed',
+    device: 'two-step-device-removed',
+} as const satisfies Record<TwoStepFactorKind, string>;
+
+/* A line of the log for the default moving, with the kind it moved to. */
+const recordDefault = (tx: Tx, userId: string, kind: TwoStepDefaultKind) =>
+    recordSecurityEvent(tx, { userId, kind: 'default-changed', method: kind });
 
 export type RemoveFactorResult =
     /*
@@ -529,6 +551,7 @@ export async function removeFactor(input: {
     factorId: string;
     step?: SessionStep;
     stepStays?: boolean;
+    telling?: Telling;
 }): Promise<RemoveFactorResult> {
     return gated<RemoveFactorResult>(async (tx) => {
         if (!(await lockAccount(tx, input.userId))) return { status: 'missing' };
@@ -598,6 +621,18 @@ export async function removeFactor(input: {
                     ...(turnedOff ? { consecutiveFailures: 0 } : {}),
                 })
                 .where(eq(twoStepState.userId, input.userId));
+        await recordSecurityEvent(tx, {
+            userId: input.userId,
+            kind: turnedOff ? 'two-step-off' : 'method-removed',
+            method: factor.kind,
+        });
+        await tell(tx, input.telling, {
+            userId: input.userId,
+            kind: turnedOff ? 'two-step-off' : REMOVED[factor.kind],
+            data: {},
+        });
+        // The default went with the last method of its kind: the log says what comes first now.
+        if (moved.defaultKind) await recordDefault(tx, input.userId, moved.defaultKind);
         return { status: 'ok', kind: factor.kind, turnedOff, ...moved };
     });
 }
@@ -780,6 +815,7 @@ export async function addWebauthnFactor(
         name: string;
         backupCodes?: BackupCodeSet;
         removeOthers?: boolean;
+        telling?: Telling;
     } & WebauthnCredential,
 ): Promise<AddKeyResult> {
     const codes = input.backupCodes ? checkedSet(input.backupCodes) : null;
@@ -868,6 +904,11 @@ export async function addWebauthnFactor(
                     ),
                 );
         }
+        await tellMethodAdded(tx, input, {
+            method: 'webauthn',
+            turnedOn,
+            devicesRemoved: others.removed,
+        });
         return {
             status: 'ok',
             turnedOn,
@@ -940,6 +981,7 @@ export async function setDefaultKind(input: {
                 .update(twoStepState)
                 .set({ defaultKind: input.kind })
                 .where(eq(twoStepState.userId, input.userId));
+        if (changed) await recordDefault(tx, input.userId, input.kind);
         return { status: 'ok', changed };
     });
 }
@@ -960,7 +1002,7 @@ export async function countBackupCodes(userId: string) {
  * answer spends and the new set commit together.
  */
 export async function replaceBackupCodes(
-    input: { userId: string; step?: SessionStep } & BackupCodeSet,
+    input: { userId: string; step?: SessionStep; telling?: Telling } & BackupCodeSet,
 ): Promise<{ status: 'ok' | 'off' } | TwoStepRefusal> {
     const codes = checkedSet(input);
     return gated<{ status: 'ok' | 'off' }>(async (tx) => {
@@ -974,6 +1016,12 @@ export async function replaceBackupCodes(
             codesGone: true,
         });
         await writeBackupCodes(tx, input.userId, codes);
+        await recordSecurityEvent(tx, { userId: input.userId, kind: 'backup-codes-made' });
+        await tell(tx, input.telling, {
+            userId: input.userId,
+            kind: 'backup-codes-made',
+            data: {},
+        });
         return { status: 'ok' };
     });
 }
@@ -1160,13 +1208,10 @@ export type SteppedSession =
  * a sign-in that got no session. Answers what `createSession` does: the user, the password
  * envelope and the device.
  */
-export async function openSteppedSession(input: {
-    tokenHash: Buffer;
-    spend: StepSpend;
-    spent?: StepProof['spent'];
-    notify?: StepProof['notify'];
-    session: { tokenHash: Buffer; expiresAt: Date };
-}): Promise<SteppedSession> {
+export async function openSteppedSession(
+    input: StepProof & { session: { tokenHash: Buffer; expiresAt: Date } },
+): Promise<SteppedSession> {
+    const { session, ...proof } = input;
     try {
         return await db.transaction(async (tx): Promise<SteppedSession> => {
             const [seen] = await tx
@@ -1184,20 +1229,15 @@ export async function openSteppedSession(input: {
                 userId: seen.userId,
                 purpose: 'login',
                 sessionTokenHash: null,
-                proof: {
-                    tokenHash: input.tokenHash,
-                    spend: input.spend,
-                    spent: input.spent,
-                    notify: input.notify,
-                },
+                proof,
             });
             const { attempt } = passed;
             const device = await writeSession(tx, {
                 user: account.user,
                 credentialVersion: attempt.credentialVersion,
-                tokenHash: input.session.tokenHash,
+                tokenHash: session.tokenHash,
                 previousTokenHash: attempt.previousTokenHash,
-                expiresAt: input.session.expiresAt,
+                expiresAt: session.expiresAt,
                 device: await returningDevice(tx, {
                     userId: attempt.userId,
                     provenDeviceId: attempt.deviceId,
@@ -1205,6 +1245,12 @@ export async function openSteppedSession(input: {
                 }),
                 twoStepAt: new Date(),
                 approvedByDeviceId: passed.approverDeviceId,
+            });
+            await recordSecurityEvent(tx, {
+                userId: attempt.userId,
+                kind: 'sign-in',
+                method: passed.method,
+                deviceId: device.id,
             });
             const { createdAt: _createdAt, ...user } = account.user;
             return {
@@ -1440,58 +1486,6 @@ export async function dropStaleKeyReaders(at?: Date) {
 /* ------------------------------------------------------------------------- */
 /* The security log                                                           */
 /* ------------------------------------------------------------------------- */
-
-/*
- * What the log records so far: a sign-in that passed the step, a failed step after a correct
- * password, each change to the step (the default among them, with the kind it moved to as its
- * method), and a key whose counter did not go up. A line carries a kind of event and a kind of
- * method, never a name, an address or a browser.
- */
-export const SECURITY_EVENT_KINDS = [
-    'sign-in',
-    'step-failed',
-    'two-step-on',
-    'two-step-off',
-    'method-added',
-    'method-removed',
-    'backup-codes-made',
-    'backup-code-used',
-    'phrase-used',
-    'totp-frozen',
-    'default-changed',
-    'key-counter',
-] as const;
-export type SecurityEventKind = (typeof SECURITY_EVENT_KINDS)[number];
-
-/*
- * Writes one line. The device is linked, with its kind as it stands now, only when it is one
- * of this account's own: a line never points at another account's device.
- */
-export async function recordSecurityEvent(input: {
-    userId: string;
-    kind: SecurityEventKind;
-    method?: TwoStepMethod | null;
-    deviceId?: string | null;
-}) {
-    const [device] = input.deviceId
-        ? await db
-              .select({ id: accountDevices.id, kind: accountDevices.kind })
-              .from(accountDevices)
-              .where(
-                  and(
-                      eq(accountDevices.id, input.deviceId),
-                      eq(accountDevices.userId, input.userId),
-                  ),
-              )
-        : [];
-    await db.insert(accountSecurityEvents).values({
-        userId: input.userId,
-        kind: input.kind,
-        method: input.method ?? null,
-        deviceId: device?.id ?? null,
-        deviceKind: device?.kind ?? null,
-    });
-}
 
 /* The account's log for the last 90 days, newest first: every session of the account may read it. */
 export async function listSecurityEvents(userId: string, limit = 200) {

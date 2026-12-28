@@ -48,8 +48,7 @@ import { notify } from './notifications';
 import {
     checkChangeStep,
     beforeSpending,
-    noticeOfReset,
-    noticeOfRotation,
+    owing,
     settleChangeStep,
     startLoginStep,
     type StepInput,
@@ -1817,8 +1816,7 @@ export async function notifyDevices(
     /* How a new device signed in, when it passed a second step: the kind of method, never a name. */
     signedInWith?: string,
 ) {
-    if (!(await authRepository.consumeRateLimit(hash(`auth:notice:${userId}`), 10, 60 * 60_000)))
-        return;
+    if (!(await authRepository.consumeDeviceNotice(userId))) return;
     const user = await authRepository.getUserById(userId);
     if (!user) return;
     // Every device too, within the same bound. A push problem is never the mail's.
@@ -2001,6 +1999,7 @@ export async function finishRecovery(
     } catch {
         throw failure();
     }
+    const { telling, send } = owing();
     const user = await authRepository.resetAccountPassword({
         userId: attempt.userId,
         enrollmentId: enrollment.id,
@@ -2027,9 +2026,12 @@ export async function finishRecovery(
             oldRecovery.recoveryVersion + 1,
             oldRecovery.keyVersion,
         ),
+        telling,
     });
     if (!user) throw failure();
-    noticeOfReset(attempt.userId);
+    // Whoever did it could open the address's mail and had the phrase; the owner, if that was
+    // someone else, hears of it here and nowhere else.
+    send();
     return { user };
 }
 
@@ -2293,7 +2295,7 @@ export async function finishAccountDeletion(
     // turned on since the check above) is answered as the step's own refusal. Billing has
     // already stopped by then: the refusal says so rather than pretend nothing happened.
     try {
-        await settleChangeStep(step, deleted, deleted === true, { accountGone: true });
+        await settleChangeStep(step, deleted, deleted === true);
     } catch (error) {
         if (beforeDelete && error instanceof AuthError && error.status === 403)
             throw new AuthError(
@@ -2498,6 +2500,7 @@ export async function finishSecurityChange(
     // Only a change that passes the step can sign its own device back in, and only when asked.
     const replacement = input.keepSession && step ? randomToken() : null;
     // A part that does not decode stops the change for its own reason, after a right answer.
+    const { telling, send } = owing();
     const changed = await beforeSpending(step, async () =>
         authRepository.changeAccountSecurity({
             userId: user.id,
@@ -2528,6 +2531,7 @@ export async function finishSecurityChange(
                 decodeWorkspaceGrant({ id: grant.workspaceId, grant }, keyVersion),
             ),
             twoStep: step?.proof,
+            telling,
             replacement: replacement
                 ? {
                       tokenHash: hash(replacement),
@@ -2541,8 +2545,8 @@ export async function finishSecurityChange(
     const done = changed === true || changed === 'replaced';
     await settleChangeStep(step, changed, done);
     if (!done) throw failure();
-    // A rotation replaces the recovery phrase: the account is told, by mail, that it did.
-    if (input.action !== 'password') noticeOfRotation(user.id, input.action);
+    // A rotation replaces the recovery phrase: the account is told that it did.
+    send();
     return { success: true, sessionToken: changed === 'replaced' ? replacement : null };
 }
 
