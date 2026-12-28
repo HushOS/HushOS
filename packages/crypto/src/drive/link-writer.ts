@@ -93,16 +93,25 @@ async function derive(from: Uint8Array, name: string, at: LinkGeneration) {
         material.fill(0);
     }
 }
-async function seal(body: Uint8Array, key: Uint8Array, context: Uint8Array) {
-    const nonce = crypto.getRandomValues(new Uint8Array(NONCE));
+/* `body` under the key derived from `from`; it and the key are wiped, whatever fails. */
+async function seal(
+    body: Uint8Array,
+    from: Uint8Array,
+    name: string,
+    at: LinkGeneration,
+    context: Uint8Array,
+) {
+    let key: Uint8Array | undefined;
     try {
+        key = await derive(from, name, at);
+        const nonce = crypto.getRandomValues(new Uint8Array(NONCE));
         const sealed = await encryptKey(body, key, nonce, context);
         const envelope = new Uint8Array(NONCE + sealed.length);
         envelope.set(nonce);
         envelope.set(sealed, NONCE);
         return envelope;
     } finally {
-        key.fill(0);
+        key?.fill(0);
         body.fill(0);
     }
 }
@@ -414,8 +423,7 @@ export async function sealLinkWriterRecord(
     const context = recordContext(ctx);
     const body = new Uint8Array(fields.length * KEY);
     for (const [index, field] of fields.entries()) body.set(field, index * KEY);
-    const key = await derive(settingsKey, 'maker', ctx);
-    return seal(body, key, context);
+    return seal(body, settingsKey, 'maker', ctx, context);
 }
 export async function openLinkWriterRecord(
     envelope: Uint8Array,
@@ -429,10 +437,12 @@ export async function openLinkWriterRecord(
     const sealed = copyOf(envelope);
     const key = await derive(settingsKey, 'maker', ctx);
     const body = await open(sealed, key, context, RECORD_UNREADABLE);
-    const field = (index: number) => body.slice(index * KEY, (index + 1) * KEY) as Bytes;
-    const record = { secret: field(0), token: field(1), fromPassword: field(2) };
-    body.fill(0);
-    return record;
+    try {
+        const field = (index: number) => body.slice(index * KEY, (index + 1) * KEY) as Bytes;
+        return { secret: field(0), token: field(1), fromPassword: field(2) };
+    } finally {
+        body.fill(0);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -469,7 +479,7 @@ export async function sealWriterName(
     exactly(contentKey, KEY, 'content key');
     const context = nameContext(ctx);
     const body = packShortText(cleanSenderName(typed) ?? '');
-    return seal(body, await derive(contentKey, 'name', ctx), context);
+    return seal(body, contentKey, 'name', ctx, context);
 }
 /* The name, or null for none and for one that breaks the rules: a changed page can seal anything. */
 export async function openWriterName(

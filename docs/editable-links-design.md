@@ -684,6 +684,7 @@ Each fails on something a person, an operator or an attacker would notice.
         - **After a key change** the marker rests on whoever made it: the link has to be named as the one who wrote the record, the record has to say that its signature was good then, and the change itself has to be signed by keys the reader knows. Otherwise it reads as unchecked. Under keys that person has replaced since, it reads as signed with replaced keys, like the change.
         - **A word by keys its maker has replaced counts no longer.** Their device says it again under the present ones: E4's, with resuming.
         - **The family record**: an app from here on reads a link's record with role `editor`, and only for a link served with the very keys it names. The other way round too: a view link served with a record of one that edits is refused.
+        - **A key change carries a link that edits only if its maker was in the family the whole time**, on every member list from the one its record names on. Leaving ends it, and coming back doesn't bring it back; they make a new one. A view link still outlives its maker.
     - **E3, server:** the writer type, the checks of section 5, `before_link_version`, undo, removing a single version after a report. Not reachable from any client.
     - **E4, reading what a link wrote**, on the web, and resuming a paused link.
     - **E5, writing**, on the web: the visitor's page, changing a link, Turn off and undo. The security page and the roadmap with it.

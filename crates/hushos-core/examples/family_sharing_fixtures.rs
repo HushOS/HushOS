@@ -250,6 +250,30 @@ fn main() {
     )
     .unwrap();
     let last_list: Value = serde_json::from_str(&last_list).unwrap();
+    // By the leaver while in (2): a link that edits and a view link, listed then.
+    let gone_edits =
+        sign_edit_link_record(&back_in, AREA, NODE, EDIT_LINK, &link_keys, &leaver.user_id, &leaver.keys)
+            .unwrap();
+    let gone_views = sign_share_record(
+        &back_in,
+        AREA,
+        NODE,
+        &ShareGrantee::Link { link_id: LINK.into() },
+        ShareRole::Viewer,
+        &leaver.user_id,
+        &leaver.keys,
+    )
+    .unwrap();
+    let (makers_list, _) = write_family_shares(
+        &back_in,
+        AREA,
+        None,
+        &[family_list_entry(&gone_edits).unwrap(), family_list_entry(&gone_views).unwrap()],
+        &member.user_id,
+        &member.keys,
+    )
+    .unwrap();
+    let makers_list: Value = serde_json::from_str(&makers_list).unwrap();
     // The member's record listed under another item.
     let (mismatched, _) = write_family_shares(
         &before,
@@ -286,6 +310,13 @@ fn main() {
         (item(id, node, &outsider.user_id, true, record), 3u8)
     };
     let link_item = |id: &str| (item(id, NODE, &link_grantee, false, &link), 0u8);
+    let makers_links = || {
+        let edits = CarryItem {
+            link_keys: Some(link_keys.clone()),
+            ..item("edits", NODE, &format!("link:{EDIT_LINK}"), false, &gone_edits)
+        };
+        vec![(edits, 0u8), (item("views", NODE, &link_grantee, false, &gone_views), 0u8)]
+    };
 
     struct Case {
         name: &'static str,
@@ -434,6 +465,39 @@ fn main() {
                 ended(&["last"], &[], 0),
             )
         },
+        Case {
+            chain: "back",
+            head: Some(2),
+            ..case(
+                "a link that edits is carried while its maker is in the family, as a view link is",
+                &makers_list,
+                None,
+                makers_links(),
+                ended(&["edits", "views"], &[], 0),
+            )
+        },
+        Case {
+            chain: "back",
+            head: Some(4),
+            ..case(
+                "a link that edits ends once its maker has left; their view link stays",
+                &makers_list,
+                None,
+                makers_links(),
+                ended(&["views"], &[("edits", "maker-left")], 1),
+            )
+        },
+        Case {
+            chain: "back",
+            head: Some(5),
+            ..case(
+                "a maker who left and came back does not bring the link that edits back",
+                &makers_list,
+                None,
+                makers_links(),
+                ended(&["views"], &[("edits", "maker-left")], 0),
+            )
+        },
         case(
             "a list that does not verify ends every share and link, whatever the mark says",
             &unverified,
@@ -522,6 +586,7 @@ fn main() {
                 "nodeId": item.node_id,
                 "grantee": item.grantee,
                 "granteeKeysOf": if *n == 0 { Value::Null } else { json!(n) },
+                "linkKeys": item.link_keys,
                 "record": item.record.as_ref().map(record_json),
             })).collect::<Vec<_>>(),
             "expected": case.expected,

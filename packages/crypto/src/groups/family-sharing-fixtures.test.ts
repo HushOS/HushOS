@@ -189,6 +189,7 @@ describe('the core’s family sharing', () => {
                             nodeId: item.nodeId,
                             grantee: item.grantee,
                             granteeKeys: await keysOf(item.granteeKeysOf),
+                            linkKeys: item.linkKeys,
                             record: item.record as SignedShareRecord,
                         })),
                     ),

@@ -1,4 +1,6 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { API, SignatureKind, SymbolFlags, type Type } from 'typescript/unstable/sync';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     linkKeysDigest,
@@ -525,11 +527,11 @@ const OWED: Record<string, string> = {
     'account/device-identity':
         'attemptDigest createDeviceSigningKey deviceSessionStatement emailDigest signDeviceSession',
     'account/device-store': 'deriveStoreKey openStoreBytes sealStoreBytes',
-    'account/device': 'rememberAccountKey restoreAccountKey',
+    'account/device': 'createDeviceKey rememberAccountKey restoreAccountKey',
     'account/drafts': 'draftKey draftSlot draftWorkspaceTag openDraft sealDraft',
     'account/identity-halves': 'openHalf wrapHalf',
     'account/identity-v3':
-        'completeIdentity createIdentityV3 missingSeeds openIdentityV3 openOwnIdentityKeys proveOwnIdentity replaceIdentityV3 rewrapIdentityV3 upgradeSeeds upgradeToV3 verifyIdentityKeysV3 verifyLink verifyReplacementLink verifyServedContact verifyServedIdentity verifyUpgradeLink',
+        'completeIdentity createIdentityV3 followIdentityLinks missingSeeds openIdentityV3 openOwnIdentityKeys proveOwnIdentity replaceIdentityV3 rewrapIdentityV3 rewrapOwnIdentity upgradeSeeds upgradeToV3 verifyIdentityKeysV3 verifyLink verifyReplacementLink verifyServedContact verifyServedIdentity verifyUpgradeLink',
     'account/identity-wrap': 'identityWrappingKey',
     'account/identity':
         'createIdentity createSuccessor openIdentityEncryptionKey openIdentityKemKey openIdentityMlDsaKey openIdentitySigningKey rewrapIdentity upgradeIdentity verifyIdentityKeys verifyOwnIdentity verifySuccessionChain verifySuccessionConsent verifySuccessionLink',
@@ -540,7 +542,7 @@ const OWED: Record<string, string> = {
         'deriveTwoStepKey hashBackupCode openTotpSecret sealTotpSecret totpCode totpMatches twoStepKeyId',
     'account/two-step': 'recoveryStepKey signTwoStepPhrase stepTokenDigest verifyTwoStepPhrase',
     'drive/add-files':
-        'addFilesKeys addFilesSecret openAddFilesBox openDrop openLinkTitle openMakerRecord openTitleWithKey sealAddFilesBox sealDrop sealLinkTitle sealMakerRecord',
+        'addFilesKeys addFilesPass addFilesSecret linkTitleKey openAddFilesBox openDrop openLinkTitle openMakerRecord openTitleWithKey sealAddFilesBox sealDrop sealLinkTitle sealMakerRecord',
     'drive/content-root': 'checkedHashes chunkHash contentRoot',
     'drive/content-v4':
         'decryptSignedChunk decryptSignedThumbnail encryptSignedChunk encryptSignedThumbnail openSignedVersion sealSignedVersion',
@@ -553,11 +555,11 @@ const OWED: Record<string, string> = {
     'drive/kept': 'judgeKept readName',
     'drive/link-note': 'openLinkNote sealLinkNote',
     'drive/links':
-        'linkKeyFrom openLinkKey openLinkSecret sealLinkKey sealLinkKeyWith sealLinkSecret',
+        'linkKeyFrom openLinkKey openLinkSecret passwordKey sealLinkKey sealLinkKeyWith sealLinkSecret',
     'drive/look': 'judgeLook',
     'drive/past-versions': 'openPastKey underPastKey',
     'drive/photo-index-seal': 'openPhotoIndex sealPhotoIndex',
-    'drive/photo': 'openPhoto photoTaggedBefore refillPhoto sealPhoto',
+    'drive/photo': 'openPhoto photoTagKey photoTaggedBefore refillPhoto sealPhoto',
     'drive/replaced-history': 'judgePast openPast',
     'drive/replaced': 'judgeReplaced',
     'drive/reports-v3': 'openReportKeyV3 sealReportKeyV3',
@@ -576,7 +578,7 @@ const OWED: Record<string, string> = {
     'groups/group-trust':
         'acceptKept acceptRosters acceptStored checkNextRoster checkNextSuccession firstRoster foldInEntry groupIntegrityOf groupRekeyedIntegrityOf groupWriterTrust joinCode newRosterEntry nextRoster ownEntry ownRosterEntry pairCodeAt pairCodeOf pinAfter pinHistoryOf servedIsEntry trustAsGroupDoes',
     'groups/groups':
-        'areaGrantStatement areaRows checkAreaRoot groupFingerprint groupKeyDigest groupKeySealStatement groupWords memberRecipient memberSigner newGroupSeed nextAreaKey openAreaGrant openEarlierAreaGrant openGroupKey rosterDigest sealAreaGrant sealGroupKey signGroup signGroupSuccession signRoster verifyGroup verifyMemberSignature',
+        'areaGrantHolds areaGrantStatement areaRows checkAreaRoot groupFingerprint groupKeyDigest groupKeyPair groupKeySealHolds groupKeySealStatement groupWords memberRecipient memberSigner nextAreaKey openAreaGrant openEarlierAreaGrant openGroupKey rosterDigest sealAreaGrant sealGroupKey signGroup signGroupSuccession signRoster verifyGroup verifyMemberSignature',
     'groups/invitation':
         'checkInvitationForServer invitationEmailDigest invitedRoles invitedRolesOn signInvitation',
     'groups/outbox-upgrade': 'commitmentBeforeUpgrade',
@@ -615,20 +617,50 @@ describe.each(Object.entries(TABLE))('%s', (_, functions) => {
     });
 });
 
-/* The async functions a module exports, and those that return a promise without being one. */
-const EXPORTED =
-    /^export (?:async function\*? (\w+)|function (\w+)(?:<[^\n]*>)?\((?:[^{};]|\{[^{}]*\})*?\)\s*:\s*Promise<|const (\w+)[^\n]*=\s*(?:<[^\n]*>)?async\b)/gm;
-it('is asked of every async function the package has', () => {
-    const [found, known]: string[][] = [[], []];
-    for (const file of readdirSync(import.meta.dirname, { recursive: true, encoding: 'utf8' })) {
-        if (!file.endsWith('.ts') || /(\.test|testkit|\.d)\.ts$|^testing\.ts$/.test(file)) continue;
-        const source = readFileSync(`${import.meta.dirname}/${file}`, 'utf8');
-        for (const [, ...names] of source.matchAll(EXPORTED))
-            found!.push(`${file.slice(0, -3)}: ${names.find(Boolean)}`);
+/*
+ * What every module of the package exports that answers later, as TypeScript's own checker sees it: a
+ * function that hands on another's promise says so nowhere in its text. The checker's interface is called
+ * unstable, and TypeScript is held to one version: if an upgrade moves it, this moves with it.
+ */
+function answeringLater() {
+    const root = dirname(import.meta.dirname);
+    const api = new API({ cwd: root });
+    try {
+        const config = `${root}/tsconfig.json`;
+        const { checker, program } = api
+            .updateSnapshot({ openProjects: [config] })
+            .getProject(config)!;
+        const later = (type: Type | undefined): boolean =>
+            !!type &&
+            (type.isUnionType()
+                ? type.getTypes().some(later)
+                : /^(Promise(Like)?|Async\w+)$/.test(type.getSymbol()?.name ?? ''));
+        const found: string[] = [];
+        for (const file of readdirSync(`${root}/src`, { recursive: true, encoding: 'utf8' })) {
+            if (!file.endsWith('.ts') || /(\.test|testkit|\.d)\.ts$|^testing\.ts$/.test(file))
+                continue;
+            const source = program.getSourceFile(`${root}/src/${file}`);
+            const module = source && checker.getSymbolAtLocation(source);
+            // Neither a type nor handed on from the module that has it.
+            const values = (module ? checker.getExportsOfModule(module) : []).filter(
+                ({ flags }) => flags & SymbolFlags.Value && !(flags & SymbolFlags.Alias),
+            );
+            for (const [index, type] of checker.getTypeOfSymbol(values).entries()) {
+                const calls = type ? checker.getSignaturesOfType(type, SignatureKind.Call) : [];
+                if (calls.some((call) => later(checker.getReturnTypeOfSignature(call))))
+                    found.push(`${file.slice(0, -3)}: ${values[index]!.name}`);
+            }
+        }
+        return found;
+    } finally {
+        api.close();
     }
+}
+it('is asked of every async function the package has', () => {
+    const known: string[] = [];
     for (const [module, functions] of Object.entries(TABLE))
-        known!.push(...Object.keys(functions).map((name) => `${module}: ${name}`));
+        known.push(...Object.keys(functions).map((name) => `${module}: ${name}`));
     for (const [module, names] of Object.entries(OWED))
-        known!.push(...names.split(' ').map((name) => `${module}: ${name}`));
-    expect([...known!].sort()).toEqual([...found!].sort());
+        known.push(...names.split(' ').map((name) => `${module}: ${name}`));
+    expect(known.sort()).toEqual(answeringLater().sort());
 });

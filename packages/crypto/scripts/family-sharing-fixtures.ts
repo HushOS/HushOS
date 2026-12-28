@@ -569,6 +569,47 @@ const editItem = (id: string, linkKeys?: string) => ({
     record: editLink,
 });
 
+/*
+ * A link that edits and a view link by each of two makers, in the family that the leaver leaves and
+ * comes back to: made while both were in (2), and by the leaver once back (5).
+ */
+const makersLinks = await Promise.all(
+    (
+        [
+            ['here', member, backIn],
+            ['gone', leaver, backIn],
+            ['again', leaver, await at(back, 5)],
+        ] as const
+    ).map(async ([name, maker, chain]) => {
+        const edits = await recordBy(
+            maker,
+            chain,
+            NODE,
+            linkGrantee(EDIT_LINK),
+            outsider,
+            LINK_KEYS,
+        );
+        const views = await recordBy(maker, chain, NODE, linkGrantee(LINK));
+        return [
+            { ...editItem(`${name}-edits`, LINK_KEYS), record: edits },
+            { ...linkItem, id: `${name}-views`, record: views },
+        ];
+    }),
+);
+const [here, gone, again] = makersLinks;
+const madeIn = await listBy(
+    member,
+    backIn,
+    null,
+    [...here!, ...gone!].map((item) => item.record),
+);
+const madeSince = await listBy(
+    member,
+    await at(back, 5),
+    madeIn.verified,
+    [...here!, ...gone!, ...again!].map((item) => item.record),
+);
+
 type CarryCase = {
     name: string;
     chain: 'open' | 'narrowing' | 'flip' | 'back';
@@ -625,6 +666,45 @@ const carryCases: CarryCase[] = [
                 { id: 'unnamed', reason: 'record' },
                 { id: 'widened', reason: 'record' },
             ],
+            fromRemoved: 0,
+        },
+    },
+    {
+        name: 'a link that edits is carried while its maker is in the family, as a view link is',
+        chain: 'back',
+        head: 2,
+        document: madeIn.document,
+        mark: null,
+        items: [...here!, ...gone!],
+        expected: {
+            carried: ['gone-edits', 'gone-views', 'here-edits', 'here-views'],
+            ended: [],
+            fromRemoved: 0,
+        },
+    },
+    {
+        name: 'a link that edits ends once its maker has left, whatever this device saw; their view link stays',
+        chain: 'back',
+        head: 4,
+        document: madeIn.document,
+        mark: markAfterRead(null, backIn.roster, madeIn.verified),
+        items: [...here!, ...gone!],
+        expected: {
+            carried: ['gone-views', 'here-edits', 'here-views'],
+            ended: [{ id: 'gone-edits', reason: 'maker-left' }],
+            fromRemoved: 0,
+        },
+    },
+    {
+        name: 'a maker who left and came back does not bring the link that edits back; one made since is carried',
+        chain: 'back',
+        head: 5,
+        document: madeSince.document,
+        mark: null,
+        items: [...here!, ...gone!, ...again!],
+        expected: {
+            carried: ['again-edits', 'again-views', 'gone-views', 'here-edits', 'here-views'],
+            ended: [{ id: 'gone-edits', reason: 'maker-left' }],
             fromRemoved: 0,
         },
     },

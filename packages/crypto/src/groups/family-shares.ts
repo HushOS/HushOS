@@ -1085,6 +1085,7 @@ export type CarryReason =
     | 'record'
     | 'not-listed'
     | 'no-roster'
+    | 'maker-left'
     | 'not-allowed'
     | 'added-after-removal'
     | 'list-unreadable'
@@ -1110,8 +1111,11 @@ export type CarryReport = {
  *   freshness() (`not-listed`), under its own item and recipient
  *   (`list-mismatch`);
  * - every member list from the one it names through the head was served
- *   (`no-roster`) and let its granter share, by the roles their entry had on
- *   each (`not-allowed`): narrowing and widening again does not revive it;
+ *   (`no-roster`); a link that edits has its granter active on each
+ *   (`maker-left`), so it ends with their membership and coming back does not
+ *   revive it, where a share or a view link outlives its maker; and each let
+ *   its granter share, by the roles their entry had on it (`not-allowed`):
+ *   narrowing and widening again does not revive it;
  * - for a granter the head marks as left: on the newest list this device saw
  *   before the roster that marked them, by the record digests the mark
  *   kept (`added-after-removal`); with no such set, carried and counted in
@@ -1239,17 +1243,22 @@ function granteeWasMember(
     return false;
 }
 
-/* Whether every roster from the record's through `headVersion` let its granter share. */
+/*
+ * Whether every roster from the record's through `headVersion` let its granter share, and, for a
+ * link that edits, has them in the family: its maker knows the address, and what it writes counts
+ * as what they let in.
+ */
 function allowedThroughout(
     rosters: ReadonlyMap<number, Roster>,
     record: ShareRecord,
     headVersion: number,
-): true | 'no-roster' | 'not-allowed' {
+): true | 'no-roster' | 'maker-left' | 'not-allowed' {
     for (let version = record.rosterVersion; version <= headVersion; version++) {
         const roster = rosters.get(version);
         if (!roster) return 'no-roster';
-        if (!maySharePolicy(roster, rosterEntry(roster, record.granterUserId), { active: false }))
-            return 'not-allowed';
+        const granter = rosterEntry(roster, record.granterUserId);
+        if (record.role === 'editor' && granter?.status !== 'active') return 'maker-left';
+        if (!maySharePolicy(roster, granter, { active: false })) return 'not-allowed';
     }
     return true;
 }

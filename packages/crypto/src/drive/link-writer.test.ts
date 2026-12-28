@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import sodium from 'libsodium-wrappers';
 import cases from '../../../../crates/hushos-core/fixtures/link-writer-cases.json';
 import type { RecordVerdict, ShareRecord } from '../groups/family-shares';
@@ -359,6 +359,46 @@ describe('the maker’s record', () => {
                 sealLinkWriterRecord({ ...record, [field]: random(31) }, settingsKey, ctx),
                 field,
             ).rejects.toThrow('Invalid link record.');
+    });
+
+    describe('wipes what it was about to seal and the key', () => {
+        afterEach(() => void vi.restoreAllMocks());
+        const fails = () => {
+            throw new Error('no such luck');
+        };
+        it.each([
+            [
+                'the key isn’t taken',
+                () => vi.spyOn(crypto.subtle, 'importKey').mockImplementation(fails),
+                0,
+            ],
+            [
+                'no key is derived',
+                () => vi.spyOn(crypto.subtle, 'deriveBits').mockImplementation(fails),
+                0,
+            ],
+            [
+                'there is no nonce',
+                () => vi.spyOn(crypto, 'getRandomValues').mockImplementation(fails),
+                1,
+            ],
+        ] as const)('when %s', async (_, failing, keys) => {
+            const written = vi.spyOn(Uint8Array.prototype, 'set');
+            const derived = vi.spyOn(crypto.subtle, 'deriveBits');
+            failing();
+            await expect(sealLinkWriterRecord(record, settingsKey, ctx)).rejects.toThrow(
+                'no such luck',
+            );
+            const bodies = (written.mock.contexts as Uint8Array[]).filter((to) => to.length === 96);
+            expect(bodies).toHaveLength(3);
+            for (const body of bodies) expect(body).toEqual(new Uint8Array(96));
+            const made = await Promise.all(
+                derived.mock.results.flatMap((of) => (of.type === 'return' ? [of.value] : [])),
+            );
+            expect(made.map((key) => new Uint8Array(key))).toEqual(
+                Array.from({ length: keys }, () => new Uint8Array(32)),
+            );
+        });
     });
 });
 
