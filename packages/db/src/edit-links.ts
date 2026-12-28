@@ -817,11 +817,12 @@ const past = () =>
 
 /*
  * The edit link a token or a ticket names, and whether it lets anybody edit now. Null where a view link
- * would open nothing either: it has ended or is under an old key (linkOpens), its item is in the Trash or
- * gone, or in My files the owner's account is suspended.
+ * would open nothing either: it has ended or is under an old key (linkOpens), or its item is in the Trash
+ * or gone.
  *
  * One that only shows for now: in a family, while somebody is paused, or until a manager has chosen for it
- * after a removal. In My files, until its maker's word is for the item's present key and by their own
+ * after a removal; it goes on without its maker. In My files, while its owner's account is suspended, as
+ * their view links go on showing, and until its maker's word is for the item's present key and by their own
  * present keys, since what it wrote would read as nobody's: their device says it again (sealEditLink).
  */
 export async function findEditLink(
@@ -840,7 +841,8 @@ export async function findEditLink(
             mlDsaPublicKey: driveLinkGenerations.mlDsaPublicKey,
             edits: sql<boolean>`case when ${workspaces.ownerKind} = 'group'
                 then ${driveLinks.choice} is distinct from 'removed' and not ${someonePaused(driveLinks.workspaceId)}
-                else ${driveLinkGenerations.wordKeyEpoch} is not distinct from ${driveLinks.keyEpoch}
+                else ${users.suspendedAt} is null
+                    and ${driveLinkGenerations.wordKeyEpoch} is not distinct from ${driveLinks.keyEpoch}
                     and ${driveLinkGenerations.wordKeyVersion} is not distinct from ${accountIdentities.keyVersion} end`,
         })
         .from(driveLinks)
@@ -866,11 +868,6 @@ export async function findEditLink(
                 eq(driveLinks.role, 'editor'),
                 isNull(driveLinkGenerations.endedAt),
                 linkOpens(),
-                // A family's goes on without its maker.
-                or(
-                    eq(workspaces.ownerKind, 'group'),
-                    and(eq(users.id, driveLinks.granterUserId), isNull(users.suspendedAt)),
-                ),
             ),
         );
     if (!link) return null;

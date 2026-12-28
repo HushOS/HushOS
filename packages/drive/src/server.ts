@@ -3510,6 +3510,15 @@ export async function openLink(token: string, address: string) {
     await limitLink(token, address);
     const resolved = await driveRepository.resolveLink(hashToken(token));
     if (!resolved) throw linkGone();
+    const edited =
+        storageEnv.DRIVE_EDIT_LINKS_ENABLED && resolved.link.role === 'editor'
+            ? await editLinksRepository.resolveEditLink({
+                  linkId: resolved.link.id,
+                  generation: resolved.link.generation,
+              })
+            : undefined;
+    // It ended, or went to the Trash, since the line above.
+    if (edited === null) throw linkGone();
     void driveRepository.touchLink(resolved.link.id).catch(() => {});
     return {
         link: {
@@ -3522,18 +3531,11 @@ export async function openLink(token: string, address: string) {
             linkEnvelope: b64(resolved.link.linkEnvelope),
             expiresAt: resolved.link.expiresAt?.toISOString() ?? null,
             // Which keys the page makes, where it lets people edit, and whether it only shows for now.
-            ...(storageEnv.DRIVE_EDIT_LINKS_ENABLED && resolved.link.role === 'editor'
+            ...(edited
                 ? {
                       edit: {
                           generation: resolved.link.generation,
-                          ...((
-                              await editLinksRepository.resolveEditLink({
-                                  linkId: resolved.link.id,
-                                  generation: resolved.link.generation,
-                              })
-                          )?.edits
-                              ? {}
-                              : { paused: true as const }),
+                          ...(edited.edits ? {} : { paused: true as const }),
                       },
                   }
                 : {}),

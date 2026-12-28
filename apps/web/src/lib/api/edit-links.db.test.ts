@@ -88,7 +88,7 @@ async function myFiles() {
             signature: b64(signature),
         });
     };
-    return { workspaceId, folder, linkId, token, ok, visitor, generation, made, visit };
+    return { userId, workspaceId, folder, linkId, token, ok, visitor, generation, made, visit };
 }
 
 test('its maker makes one, sees and changes it, and has it only show again', async () => {
@@ -171,6 +171,30 @@ test('a page with its address learns that it edits, and gets a ticket for the pr
         generation: 1,
     });
     expect((await f.visit(2)).status).toBe(200);
+});
+
+test('while its owner is suspended the page opens and only shows, and once it ended it doesn’t open', async () => {
+    const f = await myFiles();
+    await f.made();
+    const said = async () => {
+        const [page, question] = [
+            await f.visitor('GET', '/links/open'),
+            await f.visitor('POST', '/edit-links/challenge'),
+        ];
+        return [page.status, page.body.link?.edit, question.status, question.body.code];
+    };
+    expect(await said()).toEqual([200, { generation: 1 }, 200, undefined]);
+    const suspend = (at: string) =>
+        edge.db.execute(`update users set suspended_at = ${at} where id = '${f.userId}'`);
+    await suspend('now()');
+    expect(await said()).toEqual([200, { generation: 1, paused: true }, 403, 'held']);
+    await suspend('null');
+    expect((await said())[1]).toEqual({ generation: 1 });
+    // As one ended after the page's first look at it.
+    await edge.db.execute(
+        `update drive_link_generations set ended_at = now(), last_key_epoch = 1 where link_id = '${f.linkId}'`,
+    );
+    expect(await said()).toEqual([404, undefined, 404, 'not-found']);
 });
 
 test('a family’s manager sees what is owed for a link since somebody went, and keeps it', async () => {

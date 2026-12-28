@@ -560,16 +560,33 @@ describe('in My files', () => {
         expect(await owed(f.owner.workspaceId)).toEqual([]);
     });
 
-    test('it opens for nobody while its owner is suspended, or its item in the Trash', async () => {
+    test('it only shows while its owner is suspended, and opens nothing with its item in the Trash', async () => {
         const f = await mine();
         const { asked, link } = await f.make();
         const at = { tokenHash: asked.tokenHash };
         await setUserSuspended(f.owner.userId, true);
-        expect(await links.resolveEditLink(at)).toBeNull();
+        expect(await links.resolveEditLink(at)).toMatchObject({ id: link.id, edits: false });
         await setUserSuspended(f.owner.userId, false);
-        expect((await links.resolveEditLink(at))?.id).toBe(link.id);
+        expect(await links.resolveEditLink(at)).toMatchObject({ id: link.id, edits: true });
         await drive.trashNode({ workspaceId: f.owner.workspaceId, nodeId: f.folder.id });
         expect(await links.resolveEditLink(at)).toBeNull();
+    });
+
+    test('a write goes through on the ticket’s generation alone, and not while the link only shows', async () => {
+        const f = await mine();
+        const { link } = await f.make();
+        const asks = (generation: number) =>
+            db.transaction((tx) => links.editLinkOpen(tx, { linkId: link.id, generation }));
+        expect(await asks(1)).toMatchObject({ id: link.id, generation: 1 });
+        ok(await f.change(link.id, 1));
+        expect(await asks(1)).toBeNull();
+        expect(await asks(2)).toMatchObject({ id: link.id, generation: 2 });
+        await setUserSuspended(f.owner.userId, true);
+        expect(await asks(2)).toBeNull();
+        await setUserSuspended(f.owner.userId, false);
+        expect(await asks(2)).toMatchObject({ id: link.id });
+        await drive.revokeLink(f.owner.workspaceId, link.id, f.owner.userId);
+        expect(await asks(2)).toBeNull();
     });
 
     test('its public keys stay after it and its item are gone, until the drive itself goes', async () => {
