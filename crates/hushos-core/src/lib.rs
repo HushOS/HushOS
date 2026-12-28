@@ -44,6 +44,7 @@ pub use drive::backup_send::*;
 pub use drive::backup_waiting::*;
 pub use drive::batch::*;
 pub use drive::chunk_opening::*;
+pub use drive::chunk_sealing::*;
 pub use drive::colour::*;
 pub use drive::content_root::*;
 pub use drive::content_v4::*;
