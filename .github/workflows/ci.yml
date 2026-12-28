@@ -395,6 +395,14 @@ jobs:
             - name: bsdtar for the archive fixtures
               if: matrix.name == 'web'
               run: command -v bsdtar || (sudo apt-get update -qq && sudo apt-get install -y -qq libarchive-tools)
+            # The copies to the replica are tested between two buckets of a real store
+            # (packages/drive/src/replicate.store.test.ts).
+            - name: Garage for the store's tests
+              if: matrix.name == 'db and drive'
+              run: |
+                  bun run setup
+                  docker compose -f compose.yaml -f compose.dev.yaml up -d --wait garage
+                  docker compose -f compose.yaml -f compose.dev.yaml run --rm garage-init
             # Not cached through Turborepo across runs: a file a test reads that turbo.json leaves
             # out of its inputs is served the old pass on a developer's machine, and caught here.
             - name: Test

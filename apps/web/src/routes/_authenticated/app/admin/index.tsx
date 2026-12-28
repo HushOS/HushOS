@@ -210,6 +210,15 @@ function AdminPage() {
                             },
                             { label: 'Awaiting replica', value: count(data.objects.unreplicated) },
                             { label: 'Deletions queued', value: count(data.outbox.pending) },
+                            ...(data.outbox.failed > 0
+                                ? [
+                                      {
+                                          label: 'Deletions failing',
+                                          value: count(data.outbox.failed),
+                                          tone: 'danger' as const,
+                                      },
+                                  ]
+                                : []),
                             {
                                 label: 'Open reports',
                                 value: count(data.reports.open),

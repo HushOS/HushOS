@@ -8,6 +8,8 @@ import {
     expireUploads,
     purgeDue,
     replicateObjects,
+    sweepCopies,
+    sweepHidden,
     sweepOrphans,
     tierObjects,
 } from '@hushos/drive/jobs';
@@ -44,8 +46,21 @@ async function run<T extends Record<string, unknown>>(job: Job<unknown>, work: (
 }
 
 export const driveExpireUploads = (job: Job<unknown>) => run(job, () => expireUploads(stores()));
-export const driveDeleteObjects = (job: Job<unknown>) => run(job, () => deleteObjects(stores()));
-export const driveReplicate = (job: Job<unknown>) => run(job, () => replicateObjects(stores()));
+export const driveDeleteObjects = async (job: Job<unknown>) => {
+    const { failed } = await run(job, () => deleteObjects(stores()));
+    // The event says which and why. They stay queued, and the admin page counts them.
+    if (failed) throw new Error(`${failed} objects could not be deleted at the store.`);
+};
+
+/* Ends at once when the worker is told to stop. What it was copying goes on in the next run. */
+const replicate = (which: 'small' | 'large') => async (job: Job<unknown>, stop: AbortSignal) => {
+    const signal = AbortSignal.any([job.signal, stop]);
+    const { failed } = await run(job, () => replicateObjects(stores(), which, { signal }));
+    // The event says which and why; the job counts as failed, and is tried again in a minute.
+    if (failed) throw new Error(`${failed} objects could not be copied to the replica.`);
+};
+export const driveReplicate = replicate('small');
+export const driveReplicateLarge = replicate('large');
 export const drivePurge = (job: Job<unknown>) => run(job, () => purgeDue());
 export const driveAuditUsage = (job: Job<unknown>) =>
     run(job, async () => {
@@ -59,18 +74,25 @@ export const driveAuditUsage = (job: Job<unknown>) =>
             })),
         };
     });
-export const driveAuditObjects = (job: Job<unknown>) =>
-    run(job, () => auditObjects(stores(), 'primary'));
+/*
+ * Not by the job's own signal: a large file that is copied back may take longer than the job has, and
+ * the next run is a night away.
+ */
+export const driveAuditObjects = (job: Job<unknown>, stop: AbortSignal) =>
+    run(job, () => auditObjects(stores(), 'primary', { signal: stop }));
 export const driveAuditReplica = (job: Job<unknown>) =>
     run(job, () => auditObjects(stores(), 'replica'));
 export const driveOrphanSweep = (job: Job<unknown>) =>
-    run(job, () =>
-        sweepOrphans(stores(), {
-            pausedUntil: storageEnv.DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL
-                ? new Date(storageEnv.DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL)
-                : null,
-        }),
-    );
+    run(job, async () => {
+        const pausedUntil = storageEnv.DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL
+            ? new Date(storageEnv.DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL)
+            : null;
+        return {
+            ...(await sweepOrphans(stores(), { pausedUntil })),
+            copies: await sweepCopies(stores(), { pausedUntil }),
+            hidden: await sweepHidden(stores(), { pausedUntil }),
+        };
+    });
 export const driveTier = (job: Job<unknown>) =>
     run(job, () => tierObjects(stores(), { coldClass: storageEnv.STORAGE_COLD_CLASS ?? null }));
 export const driveEndAddLinks = (job: Job<unknown>) => run(job, () => endAddLinks(stores()));

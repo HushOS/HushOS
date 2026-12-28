@@ -105,25 +105,25 @@ Open [http://localhost:5173/app](http://localhost:5173/app). API health is at [h
 
 The worker runs background jobs with [pg-boss](https://pgboss.io). pg-boss keeps its queue in a `pgboss` schema inside the same database. Each job also runs once at start, so a backlog after downtime clears.
 
-| Job                    | When                  | What it does                                                                                                                                                                                                 |
-| ---------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Auth cleanup           | Every five minutes    | Sweeps expired sessions, attempts and rate-limit rows                                                                                                                                                        |
-| Two-step re-seal       | Every ten minutes     | Moves authenticator secrets sealed under an older two-step key to the current one. See [Two-step sign-in](#two-step-sign-in)                                                                                 |
-| Billing reconciliation | Daily                 | Re-reads every billing customer from the provider, when billing is enabled. Queues the end of any pooled family member's personal plan still live or not yet refunded                                        |
-| Dissolved family plans | When queued           | Sets a dissolved family's plan that can still charge, or a renewing plan whose payer is no longer in the family, to end at its period's end, with no refund. See [Dissolved families](#dissolved-families)   |
-| End personal plans     | When queued           | Ends a family member's own personal plan at Polar once their files draw from the family's pool, and refunds the unused days. See [Members who pay for a personal plan](#members-who-pay-for-a-personal-plan) |
-| Expire uploads         | Hourly                | Aborts uploads past their expiry. Finishes ones that stalled while completing when the store holds the object                                                                                                |
-| Deletion outbox        | Every five minutes    | Drains the object deletion outbox                                                                                                                                                                            |
-| Replication            | Every five minutes    | Copies every completed object to the replica bucket, when one is configured                                                                                                                                  |
-| Purge                  | Every fifteen minutes | Purges trash and superseded versions past 30 days, and deletes tombstones past 90 days. See the notes below                                                                                                  |
-| Dissolved families     | Hourly                | Deletes the records of a family dissolved more than 30 days ago, once Purge has deleted its folders. See the notes below                                                                                     |
-| Dissolved family mail  | Every minute          | Emails a dissolved family's last member, and whoever was still joining it, each once. Only with families on. See [Dissolved families](#dissolved-families)                                                   |
-| Accounting audit       | Nightly               | Logs any drift between `used_bytes` and the objects                                                                                                                                                          |
-| Object audit           | Nightly               | Confirms a page of objects at the store, least recently confirmed first. See the notes below                                                                                                                 |
-| Replica audit          | Weekly                | Audits the replica the same way; a miss re-queues the copy                                                                                                                                                   |
-| Tiering                | Nightly               | A no-op unless `STORAGE_COLD_CLASS` is set                                                                                                                                                                   |
-| Evidence copies        | Every five minutes    | Copies reported objects to the evidence bucket, when one is configured                                                                                                                                       |
-| Orphan sweep           | Nightly               | Lists a bounded page of the bucket and deletes objects older than seven days that neither the object table nor the deletion outbox names. Continues from where it stopped                                    |
+| Job                    | When                                           | What it does                                                                                                                                                                                                                                                 |
+| ---------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Auth cleanup           | Every five minutes                             | Sweeps expired sessions, attempts and rate-limit rows                                                                                                                                                                                                        |
+| Two-step re-seal       | Every ten minutes                              | Moves authenticator secrets sealed under an older two-step key to the current one. See [Two-step sign-in](#two-step-sign-in)                                                                                                                                 |
+| Billing reconciliation | Daily                                          | Re-reads every billing customer from the provider, when billing is enabled. Queues the end of any pooled family member's personal plan still live or not yet refunded                                                                                        |
+| Dissolved family plans | When queued                                    | Sets a dissolved family's plan that can still charge, or a renewing plan whose payer is no longer in the family, to end at its period's end, with no refund. See [Dissolved families](#dissolved-families)                                                   |
+| End personal plans     | When queued                                    | Ends a family member's own personal plan at Polar once their files draw from the family's pool, and refunds the unused days. See [Members who pay for a personal plan](#members-who-pay-for-a-personal-plan)                                                 |
+| Expire uploads         | Hourly                                         | Aborts uploads past their expiry. Finishes ones that stalled while completing when the store holds the object                                                                                                                                                |
+| Deletion outbox        | Every five minutes                             | Drains the object deletion outbox                                                                                                                                                                                                                            |
+| Replication            | Every five minutes; large objects every minute | Copies every completed object to the replica bucket, when one is configured. See the notes below                                                                                                                                                             |
+| Purge                  | Every fifteen minutes                          | Purges trash and superseded versions past 30 days, and deletes tombstones past 90 days. See the notes below                                                                                                                                                  |
+| Dissolved families     | Hourly                                         | Deletes the records of a family dissolved more than 30 days ago, once Purge has deleted its folders. See the notes below                                                                                                                                     |
+| Dissolved family mail  | Every minute                                   | Emails a dissolved family's last member, and whoever was still joining it, each once. Only with families on. See [Dissolved families](#dissolved-families)                                                                                                   |
+| Accounting audit       | Nightly                                        | Logs any drift between `used_bytes` and the objects                                                                                                                                                                                                          |
+| Object audit           | Nightly                                        | Confirms a page of objects at the store, least recently confirmed first. See the notes below                                                                                                                                                                 |
+| Replica audit          | Weekly                                         | Audits the replica the same way; a miss re-queues the copy                                                                                                                                                                                                   |
+| Tiering                | Nightly                                        | A no-op unless `STORAGE_COLD_CLASS` is set                                                                                                                                                                                                                   |
+| Evidence copies        | Every five minutes                             | Copies reported objects to the evidence bucket, when one is configured                                                                                                                                                                                       |
+| Orphan sweep           | Nightly                                        | Lists a bounded page of the bucket and deletes objects older than seven days that neither the object table nor an open row of the deletion outbox names. Continues from where it stopped. Also ends copies to the replica that were begun and never finished |
 
 More on some jobs:
 
@@ -131,6 +131,10 @@ More on some jobs:
 - **Purge** also fans deletions out under purged folders. It deletes family folders deleted, or retired by dissolving their family, more than 30 days ago.
 - **Dissolved families** also retires the folders of a family dissolved before this release. See [Dissolved families](#dissolved-families).
 - **Dissolved family mail** tells the last member the day the family's folders are deleted. It tells whoever was still joining (accepted or invited) that the family no longer exists.
+- **Replication** copies objects over 64 MiB in a job of their own, beside the small ones. It copies four parts at once and holds about 32 MiB of them in memory. Stopping or updating the worker loses nothing: the next one goes on from the parts the replica has. For that, the replica's credentials must be allowed to list multipart uploads and their parts. Without it, or at a store that doesn't name parts by their MD5, copies still work, but one that is cut off starts again.
+- **Replication** asks the replica to delete every deleted file, 30 days after the primary, also when a worker was stopped before it could write the copy down.
+- **Orphan sweep** also deletes what a store that keeps versions only hid. See [Buckets that keep versions](#buckets-that-keep-versions).
+- **Replication** and the **Deletion outbox** end a run after five failures in a row, each on another object: the store is away or refuses everything. The queue tries again within minutes, and comes first to what hasn't failed yet, so a few bad objects never hold up the rest.
 - **Object audit** marks a lost object `missing`, so the app says the file is unavailable rather than failing to decrypt. With a replica, a primary copy the replica still holds is copied back instead.
 
 ### Settings
@@ -645,7 +649,7 @@ bun run admin:grant someone@example.com
 Operators see a Management entry in the sidebar and `/app/admin`, which shows:
 
 - counts of accounts, workspaces, stored bytes and objects;
-- the deletion and replication backlogs;
+- the deletion and replication backlogs, without deletions that only wait out the replica's 30 days, and with those the replica is late with. Deletions that a store refused, or didn't answer, are counted on their own as well;
 - when the store audit last ran, and every object the audit could not find at the store;
 - how many reports are open.
 
@@ -1717,20 +1721,51 @@ Browsers upload to and download from the bucket directly, through presigned URLs
 
 ### Storage settings
 
-| Variable                                                                                                                                                                                 | Purpose                                                                                                                                                                                                   |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `STORAGE_INTERNAL_ENDPOINT`                                                                                                                                                              | Optional. Where the web and worker services reach the store when that differs from the browser's URL: `http://garage:3900` for the bundled Garage inside Compose. Presigned URLs keep `STORAGE_ENDPOINT`. |
-| `STORAGE_ENDPOINT`                                                                                                                                                                       | Public S3 endpoint URL the browser can reach                                                                                                                                                              |
-| `STORAGE_REGION`                                                                                                                                                                         | Region the endpoint expects (`auto` for R2, `us-east-1` for the bundled Garage)                                                                                                                           |
-| `STORAGE_BUCKET`                                                                                                                                                                         | One bucket per instance                                                                                                                                                                                   |
-| `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`                                                                                                                                     | Credentials scoped to that bucket                                                                                                                                                                         |
-| `STORAGE_FORCE_PATH_STYLE`                                                                                                                                                               | `true` for Garage and most self-hosted stores, `false` for R2, B2 and S3                                                                                                                                  |
-| `DRIVE_MAX_FILE_BYTES`                                                                                                                                                                   | Per-file upload limit; default 32 GiB, at most just under 78 GiB                                                                                                                                          |
-| `DRIVE_CLIENT_MINIMUMS`                                                                                                                                                                  | Optional. The oldest client version the Drive API still serves, per client name, as product versions. See [Client minimums](#client-minimums).                                                            |
-| `DRIVE_PAST_KEYS_ENABLED`                                                                                                                                                                | Optional, off by default. Leave it off: not every app is ready for it, and it stays on once it was on. See [Earlier versions in a key change](#earlier-versions-in-a-key-change).                         |
-| `STORAGE_REPLICA_ENDPOINT`, `STORAGE_REPLICA_REGION`, `STORAGE_REPLICA_BUCKET`, `STORAGE_REPLICA_ACCESS_KEY_ID`, `STORAGE_REPLICA_SECRET_ACCESS_KEY`, `STORAGE_REPLICA_FORCE_PATH_STYLE` | Optional second bucket the worker copies every object to; set all or none. Only the worker receives these settings                                                                                        |
-| `STORAGE_COLD_CLASS`                                                                                                                                                                     | Optional. The provider's infrequent-access storage class as the S3 API spells it (`STANDARD_IA` on R2 and AWS). Worker only. See [Cold storage](#cold-storage).                                           |
-| `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL`                                                                                                                                                        | Optional ISO timestamp. Until then the worker skips the orphan sweep. Worker only. See [After restoring the database](#after-restoring-the-database-from-a-backup).                                       |
+| Variable                                                                                                                                                                                 | Purpose                                                                                                                                                                                                               |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STORAGE_INTERNAL_ENDPOINT`                                                                                                                                                              | Optional. Where the web and worker services reach the store when that differs from the browser's URL: `http://garage:3900` for the bundled Garage inside Compose. Presigned URLs keep `STORAGE_ENDPOINT`.             |
+| `STORAGE_ENDPOINT`                                                                                                                                                                       | Public S3 endpoint URL the browser can reach                                                                                                                                                                          |
+| `STORAGE_REGION`                                                                                                                                                                         | Region the endpoint expects (`auto` for R2, `us-east-1` for the bundled Garage)                                                                                                                                       |
+| `STORAGE_BUCKET`                                                                                                                                                                         | One bucket per instance                                                                                                                                                                                               |
+| `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`                                                                                                                                     | Credentials scoped to that bucket                                                                                                                                                                                     |
+| `STORAGE_FORCE_PATH_STYLE`                                                                                                                                                               | `true` for Garage and most self-hosted stores, `false` for R2, B2 and S3                                                                                                                                              |
+| `DRIVE_MAX_FILE_BYTES`                                                                                                                                                                   | Per-file upload limit; default 32 GiB, at most just under 78 GiB                                                                                                                                                      |
+| `DRIVE_CLIENT_MINIMUMS`                                                                                                                                                                  | Optional. The oldest client version the Drive API still serves, per client name, as product versions. See [Client minimums](#client-minimums).                                                                        |
+| `DRIVE_PAST_KEYS_ENABLED`                                                                                                                                                                | Optional, off by default. Leave it off: not every app is ready for it, and it stays on once it was on. See [Earlier versions in a key change](#earlier-versions-in-a-key-change).                                     |
+| `STORAGE_REPLICA_ENDPOINT`, `STORAGE_REPLICA_REGION`, `STORAGE_REPLICA_BUCKET`, `STORAGE_REPLICA_ACCESS_KEY_ID`, `STORAGE_REPLICA_SECRET_ACCESS_KEY`, `STORAGE_REPLICA_FORCE_PATH_STYLE` | Optional second bucket the worker copies every object to; set all or none. Only the worker receives these settings. Before you change them, see [Changing or removing the replica](#changing-or-removing-the-replica) |
+| `STORAGE_COLD_CLASS`                                                                                                                                                                     | Optional. The provider's infrequent-access storage class as the S3 API spells it (`STANDARD_IA` on R2 and AWS). Worker only. See [Cold storage](#cold-storage).                                                       |
+| `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL`                                                                                                                                                        | Optional ISO timestamp. Until then the worker skips the orphan sweep. Worker only. See [After restoring the database](#after-restoring-the-database-from-a-backup).                                                   |
+
+#### Changing or removing the replica
+
+The worker knows one replica: the one in its settings. It takes files that were copied to an earlier bucket for copied, and sends their deletions to the new one. **The old bucket keeps everything it holds, deleted files included, until you delete it.**
+
+To move to another bucket:
+
+1. Stop the worker.
+2. Copy everything from the old bucket to the new one, for example with `rclone copy`. This includes the files that are in their 30 days after deletion.
+3. Change the `STORAGE_REPLICA_*` settings and start the worker.
+4. Check the new bucket, then delete the old one with everything in it.
+
+To have the worker fill an empty bucket instead, stop the worker, change the settings and run this in the database before you start it. It copies every file again, and also those that were deleted but are still in the primary bucket, such as the files of an open report:
+
+```sql
+update drive_objects set replicated_at = null;
+update drive_object_deletions set replicated = false
+where replicated and done_at is null and primary_deleted_at is null;
+```
+
+Files deleted in the last 30 days are then only in the old bucket. Delete it when those 30 days are over, when the admin page shows 0 under **Awaiting replica** and under **Objects missing**, and when the event of `drive.delete-objects` says `waiting: 0`. A missing file may be in the old bucket still.
+
+Without the settings nothing is copied any more, and new deletions only reach the primary bucket:
+
+- When you configure the same bucket again, the worker catches up and deletes there what was deleted meanwhile.
+- When you don't want a replica any more, delete its bucket yourself. Then run this in the database, or the admin page goes on counting the deletions that were due there:
+
+```sql
+update drive_object_deletions set done_at = now()
+where done_at is null and primary_deleted_at is not null;
+```
 
 #### Client minimums
 
@@ -1823,7 +1858,7 @@ Any hosted S3-compatible bucket works instead. Point the `STORAGE_*` settings at
 
 Objects the restored database no longer knows about must not be deleted before the object audit has listed what is missing.
 
-1. Set `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL` on the worker before starting it, to at least the backup's age plus a day.
+1. Set `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL` on the worker before starting it, to at least the backup's age plus a day. It also keeps unfinished copies at the replica.
 2. Let the nightly object audit run, or trigger it by restarting the worker, which runs every job once at start.
 3. Read its events for objects marked `missing`, and recover those from the replica.
 4. Only then let the pause lapse.
@@ -1833,8 +1868,25 @@ Objects the restored database no longer knows about must not be deleted before t
 Cleanup is the application's job. Nothing at the bucket should expire objects on its own.
 
 - The worker aborts abandoned multipart uploads and deletes objects through an outbox.
+- It deletes for good, at the primary and the replica: in a bucket that keeps versions it deletes every version of the object, and the markers over them. See [Buckets that keep versions](#buckets-that-keep-versions).
 - With a replica configured, a published object's primary copy is deleted only once the replica holds it. The replica copy goes 30 days later, which is the window for undoing a bad purge.
 - A lifecycle rule that aborts incomplete multipart uploads after 8 days is the second layer. `garage-init` sets it on the bundled Garage. On R2, B2 and S3, add it in the provider's console. Not sooner than 8 days: a phone may take up to 7 to send a large video.
+
+#### Buckets that keep versions
+
+A store that keeps versions only hides an object that is deleted by name. Its bytes stay, and are paid for. A Backblaze B2 bucket always keeps versions, an AWS one where you turned versioning on. Cloudflare R2 and Garage keep none.
+
+The worker lists the versions of each object it deletes and deletes them one by one. Its key needs the right to:
+
+| Store        | Rights of the worker's key on the bucket                                                                                                                                                                         |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Backblaze B2 | `listFiles`, `readFiles`, `writeFiles`, `deleteFiles`                                                                                                                                                            |
+| AWS S3       | `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:DeleteObjectVersion`, `s3:AbortMultipartUpload`, `s3:ListMultipartUploadParts`, `s3:ListBucket`, `s3:ListBucketVersions`, `s3:ListBucketMultipartUploads` |
+
+- **Don't turn on Object Lock or a bucket lock for the primary bucket.** On the replica a retention of up to 30 days from the upload does no harm, as nothing is deleted there sooner. A longer one, or a legal hold, keeps deleted files for as long as it lasts.
+- When the store refuses, the deletion stays open and the worker tries again. The event of `drive.delete-objects` says what the store answered, and the admin page counts it under **Deletions failing**.
+- No lifecycle rule is needed for this. B2's "Keep only the last version of the file" does no harm and is a second layer: it deletes what is hidden after a day.
+- Versions before this one only hid the files they deleted at such a store. The nightly orphan sweep finds those and deletes them, a week after they were hidden. A large backlog takes several nights. When the key may not list versions, its event names the store under `hidden.unlisted`.
 
 ## Groups
 
@@ -2652,6 +2704,14 @@ To roll back to the previous release:
 - Containers of the previous release can run beside the new ones. A share whose sealer deletes their account through one isn't listed for its recipient until the folder's next key change.
 - Only with families on: a container of the previous release that narrows a family's sharing setting, or turns it off, leaves what somebody without an account had shared. It ends with the family's next member list stored by a new container, and somebody who manages the family can end it by hand at any time. So roll quickly.
 - Rolling back can leave the schema. The previous release lists no share without a granter, and the point above holds for as long as it runs: take back this release only with sharing settings left as they are.
+
+#### The second copy goes on, and deletions reach it (`20261228063226_copy_marks`)
+
+- **Nothing can list, open, save or delete a file while the migration runs.** It takes both object tables, adds five columns without rewriting a row, removes outbox rows whose id a file uses again, and builds three indexes. That took 0.8 to 1.7 seconds with a million objects and a million outbox rows on a busy laptop.
+- When it can't have a table within seconds it fails and changes nothing. Start the deployment again.
+- **Check the worker's key at a store that keeps versions** (Backblaze B2, AWS with versioning) before you upgrade: it now deletes for good, and says so when it may not. The rights are under [Buckets that keep versions](#buckets-that-keep-versions). If you count on the store's own versions to undo a deletion, that no longer works: configure a replica.
+- With a replica, deletions that earlier versions closed without asking it are opened again once. The admin page may count more **Deletions queued** for a few hours.
+- Containers of the previous release can run beside the new ones, and you can go back to it.
 
 #### Uploads of a deleted account (`20261224051329_upload_begun_by_index`)
 
