@@ -27,6 +27,8 @@ import UIKit
     }
     /* Its maker, and whoever manages the family. */
     func mayEnd(_ link: AddLinkView) -> Bool { link.maker != nil || manager }
+    /* Who may change or end a share, or a link to view. */
+    var rights: ShareRights { store.vault.shareRights(inFamily: inFamily, manager: manager) }
 
     func ended(_ links: FolderAddLinks) -> [AddLinkWords.EndedRow] { AddLinkWords.endedRows(links.ended, nameOf: makerEnded) }
 }

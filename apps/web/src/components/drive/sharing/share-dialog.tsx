@@ -296,6 +296,7 @@ function ShareForm({
      * default, or the original replaced and its earlier versions deleted once confirmed.
      */
     const inFamily = groupOfSpace(node.workspaceId) !== null;
+    const sharers = useLinkFamily(node);
     // In a family folder only where this device may save beside the photo and save and delete its
     // versions: the copy lands in the same folder, and a replacement changes the file.
     const access = inFamily ? familyAccessOf(node) : null;
@@ -1241,6 +1242,8 @@ function ShareForm({
                         entry={entry}
                         pin={settings.data?.settings.contacts[entry.grantee.id] ?? null}
                         disabled={pending !== null}
+                        mayChange={sharers.mayChange(entry.sharedById)}
+                        mayEnd={sharers.mayEnd(entry.sharedById)}
                         onRole={(next) => void changeRole(entry, next)}
                         onCheck={() =>
                             setOver({
@@ -1301,6 +1304,8 @@ function PersonRow({
     entry,
     pin,
     disabled,
+    mayChange,
+    mayEnd,
     onRole,
     onCheck,
     onStop,
@@ -1310,6 +1315,9 @@ function PersonRow({
     entry: ShareView;
     pin: Pin | null;
     disabled: boolean;
+    /* What they can do is this person's to change, and to stop (useLinkFamily). */
+    mayChange: boolean;
+    mayEnd: boolean;
     onRole: (role: ShareRole) => void;
     onCheck: () => void;
     onStop: () => void;
@@ -1328,6 +1336,8 @@ function PersonRow({
             ? { contactId: pin.userId, name: pin.name, email: pin.email }
             : null);
     const first = firstName(entry.grantee.name);
+    // Somebody who may not change it is shown only what it is.
+    const roles = mayChange ? ROLES : ROLES.filter((role) => role.value === entry.role);
     return (
         <div
             data-share={entry.grantee.email}
@@ -1355,46 +1365,52 @@ function PersonRow({
                     </span>
                 )}
             </span>
-            <Select<string>
-                value={entry.role}
-                disabled={disabled}
-                onValueChange={(value) => {
-                    if (value === 'stop') onStop();
-                    else if (value === 'check') onCheck();
-                    else if (value) onRole(value as ShareRole);
-                }}
-                items={[
-                    ...ROLES,
-                    { value: 'check', label: `Check it’s ${first}` },
-                    { value: 'stop', label: 'Stop sharing' },
-                ]}
-            >
-                <SelectTrigger
-                    className="h-9 w-[128px] pointer-coarse:h-11"
-                    aria-label={`What ${entry.grantee.name} can do`}
+            {!pin && !mayChange && !mayEnd ? (
+                <span className="shrink-0 text-sm text-muted-foreground">{roles[0]?.label}</span>
+            ) : (
+                <Select<string>
+                    value={entry.role}
+                    disabled={disabled}
+                    onValueChange={(value) => {
+                        if (value === 'stop') onStop();
+                        else if (value === 'check') onCheck();
+                        else if (value) onRole(value as ShareRole);
+                    }}
+                    items={[
+                        ...ROLES,
+                        { value: 'check', label: `Check it’s ${first}` },
+                        { value: 'stop', label: 'Stop sharing' },
+                    ]}
                 >
-                    <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                    {ROLES.map((option) => (
-                        <SelectItem
-                            key={option.value}
-                            value={option.value}
-                            disabled={(!pin || change !== null) && option.value !== entry.role}
-                        >
-                            {option.label}
-                        </SelectItem>
-                    ))}
-                    <SelectSeparator />
-                    {pin && <SelectItem value="check">Check it’s {first}</SelectItem>}
-                    <SelectItem
-                        value="stop"
-                        className="text-destructive data-highlighted:text-destructive"
+                    <SelectTrigger
+                        className="h-9 w-[128px] pointer-coarse:h-11"
+                        aria-label={`What ${entry.grantee.name} can do`}
                     >
-                        Stop sharing
-                    </SelectItem>
-                </SelectContent>
-            </Select>
+                        <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                        {roles.map((option) => (
+                            <SelectItem
+                                key={option.value}
+                                value={option.value}
+                                disabled={(!pin || change !== null) && option.value !== entry.role}
+                            >
+                                {option.label}
+                            </SelectItem>
+                        ))}
+                        {(pin || mayEnd) && <SelectSeparator />}
+                        {pin && <SelectItem value="check">Check it’s {first}</SelectItem>}
+                        {mayEnd && (
+                            <SelectItem
+                                value="stop"
+                                className="text-destructive data-highlighted:text-destructive"
+                            >
+                                Stop sharing
+                            </SelectItem>
+                        )}
+                    </SelectContent>
+                </Select>
+            )}
         </div>
     );
 }
@@ -1818,6 +1834,7 @@ function LinksSection({
     setOver: (over: Over) => void;
 }) {
     const { offered } = addLinks;
+    const { mayEnd } = useLinkFamily(node);
     const linksKey = [...driveKeys.all, 'links', node.id];
     const links = useQuery({
         queryKey: linksKey,
@@ -1895,8 +1912,8 @@ function LinksSection({
                             does="view"
                             optionsLabel="Password and end date"
                             turningOff={turningOff === link.id}
-                            onOptions={() => onOptions(link)}
-                            onTurnOff={() => onTurnOff(link)}
+                            onOptions={mayEnd(link.sharedById) ? () => onOptions(link) : null}
+                            onTurnOff={mayEnd(link.sharedById) ? () => onTurnOff(link) : null}
                         />
                     ))}
                     {adding.data?.links.map((entry) => (
@@ -2013,8 +2030,8 @@ function LinkCard({
     does: 'view' | 'add files to';
     optionsLabel: string;
     turningOff: boolean;
-    onOptions: () => void;
-    /* Null where this person may not. */
+    /* Each null where this person may not. */
+    onOptions: (() => void) | null;
     onTurnOff: (() => void) | null;
     /* Its address can be shown and it can be changed: by its maker alone, where the kind says so. */
     own?: boolean;
@@ -2157,10 +2174,12 @@ function LinkCard({
                         <DropdownMenuContent align="end" className="w-auto min-w-52">
                             {own && (
                                 <>
-                                    <DropdownMenuItem onClick={onOptions}>
-                                        <KeyRoundIcon aria-hidden="true" />
-                                        {optionsLabel}
-                                    </DropdownMenuItem>
+                                    {onOptions && (
+                                        <DropdownMenuItem onClick={onOptions}>
+                                            <KeyRoundIcon aria-hidden="true" />
+                                            {optionsLabel}
+                                        </DropdownMenuItem>
+                                    )}
                                     <DropdownMenuItem onClick={() => void toggleQr()}>
                                         <QrCodeIcon aria-hidden="true" />
                                         {qr ? 'Hide QR code' : 'Show as QR code'}

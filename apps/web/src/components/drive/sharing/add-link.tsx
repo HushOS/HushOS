@@ -581,10 +581,19 @@ export function useLinkFamily(node: Pick<DriveNode, 'workspaceId'>) {
     });
     const member = (id: string) => data?.members.find((at) => at.userId === id);
     const me = member(userId);
+    const inFamily = node.workspaceId !== workspaceId;
+    const manager = area ? area.manager : me?.state === 'active' && canManage(me.roles);
+    /*
+     * A share or link to view, by who made it: null for nobody any more, whose account is gone. In a
+     * family it is its maker's to change, and theirs or a manager's to end; the server judges.
+     */
+    const mayChange = (madeBy: string | null | undefined) => !inFamily || madeBy === userId;
     return {
         userId,
-        inFamily: node.workspaceId !== workspaceId,
-        manager: area ? area.manager : me?.state === 'active' && canManage(me.roles),
+        inFamily,
+        manager,
+        mayChange,
+        mayEnd: (madeBy: string | null | undefined) => mayChange(madeBy) || manager,
         nameOf: (id: string) =>
             (area ? area.members[id]?.name : member(id)?.name) ?? 'someone else',
     };
