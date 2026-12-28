@@ -629,7 +629,9 @@ async function keepState(
         // Closed by an end the next check finishes first, or by what this one, not held, can't know.
         doubt = row?.ended === 'found' || (unheld && !mayShow(state));
         if (doubt) return null;
-        const begins = active && (!row || row.ended === 'done');
+        // Also where the drafts' database alone could note the last end (finishEnd).
+        const over = !row?.stay || row.ended === 'done' || drafts?.stays.has(row.stay);
+        const begins = active && over;
         const membership = active ? 'member' : 'removed';
         const next = { membership, trust: 'ok', leaving: false, folders } as const;
         const sealed = await sealState(ctx, groupId, next, keys);
@@ -675,10 +677,15 @@ async function openedFolders(ctx: GroupContext, groupId: string) {
         ]),
     ];
 }
-/* Under the lock: the drafts of a stay noted as ended go, once. */
-async function finishEnd(ctx: GroupContext, groupId: string) {
-    if ((await ctx.store.state(ctx.userId, groupId))?.ended !== 'found') return;
-    await ctx.drafts.end(await openedFolders(ctx, groupId));
+/*
+ * Under the lock: the drafts of a stay noted as ended go. The drafts' database keeps the stay with
+ * them, so stopping before `done` is written here, or an end met again, takes nothing kept since.
+ * `seen`: the end was met just now, and goes ahead though it couldn't be noted.
+ */
+async function finishEnd(ctx: GroupContext, groupId: string, seen = false) {
+    const row = await ctx.store.state(ctx.userId, groupId);
+    if (!row?.stay || row.ended === 'done' || !(row.ended || seen)) return;
+    await ctx.drafts.end(await openedFolders(ctx, groupId), row.stay);
     await ctx.store.putState(ctx.userId, groupId, async (row) =>
         row?.ended === 'found' ? { ...row, ended: 'done' } : null,
     );
@@ -714,7 +721,7 @@ export async function draftsBefore(
  */
 export async function endFound(ctx: GroupContext, groupId: string, part: Partial<FamilyState>) {
     await noteEnd(ctx, groupId, part).catch(() => {});
-    await finishEnd(ctx, groupId).catch(() => {});
+    await finishEnd(ctx, groupId, true).catch(() => {});
 }
 /* A forked member list: nothing of the family shows until one is accepted. */
 const FORKED = { trust: 'suspended' } as const;
@@ -851,7 +858,10 @@ export async function wipeGroup(
     areas: readonly string[] = [],
 ): Promise<boolean> {
     // First, so one interrupted anywhere below leaves nothing that would still show.
-    await noteEnd(ctx, groupId, { membership: 'removed' });
+    await noteEnd(ctx, groupId, { membership: 'removed' }).catch(async (error: unknown) => {
+        await finishEnd(ctx, groupId, true).catch(() => {});
+        throw error;
+    });
     const folders = [
         ...new Set([
             ...((await ctx.store.chain(ctx.userId, groupId))?.areas ?? []),

@@ -78,7 +78,7 @@ export function groupContext(userId: string): GroupContext {
         drafts: {
             read: () => draftEnds().read(userId),
             hold: (workspaceIds, read) => draftEnds().hold(userId, workspaceIds, read),
-            end: (workspaceIds) => draftEnds().end(userId, workspaceIds),
+            end: (workspaceIds, stay) => draftEnds().end(userId, workspaceIds, stay),
         },
         get rotations() {
             return rotations;

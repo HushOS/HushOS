@@ -45,7 +45,7 @@ test('a sleeping tab of the last release holds nothing up: no draft is kept or f
     expect(await store.write(PLACE, saved, OWNER)).toBe(false);
     await expect(store.read(PLACE)).rejects.toThrow('busy');
     await expect(ends.read('me')).rejects.toThrow('busy');
-    await expect(ends.end('me', ['ws'])).rejects.toThrow('busy');
+    await expect(ends.end('me', ['ws'], 'stay')).rejects.toThrow('busy');
     asleep.close();
     await vi.waitFor(async () => expect((await store.read(PLACE))?.draft.text).toBe('typed'));
     expect(await store.write(PLACE, saved, OWNER)).toBe(true);
@@ -56,7 +56,7 @@ test('a draft from before drafts were tagged isn’t offered once its folder’s
     const ends = createDraftEnds(sealer.workspace);
     const editor = () => createDraftStore(sealer, undefined, undefined, undefined, ends);
     expect((await editor().read(PLACE))?.draft.text).toBe('typed');
-    await ends.end('me', ['ws']);
+    await ends.end('me', ['ws'], 'stay');
     await ends.hold('me', ['ws'], await ends.read('me'));
     expect(await editor().read(PLACE)).toBeNull();
     const db = await ends.open();
@@ -67,7 +67,7 @@ test('a draft from before drafts were tagged isn’t offered once its folder’s
 test('a file of a family once left, shared again from outside, keeps drafts in any tab', async () => {
     const left = createDraftEnds(sealer.workspace);
     await left.hold('me', ['ws'], await left.read('me'));
-    await left.end('me', ['ws']);
+    await left.end('me', ['ws'], 'stay');
     // The tab that met the end, and one opened since.
     for (const ends of [left, createDraftEnds(sealer.workspace)]) {
         const shared = createDraftStore(sealer, undefined, undefined, undefined, ends);
@@ -76,12 +76,26 @@ test('a file of a family once left, shared again from outside, keeps drafts in a
     }
 });
 
+test('the same end told of twice deletes nothing kept since, and closes no editor; another stay’s does', async () => {
+    const ends = createDraftEnds(sealer.workspace);
+    await ends.end('me', ['ws'], 'first');
+    const shared = createDraftStore(sealer, undefined, undefined, undefined, ends);
+    expect(await shared.write(PLACE, saved, OWNER)).toBe(true);
+    await createDraftEnds(sealer.workspace).end('me', ['ws'], 'first');
+    expect((await shared.read(PLACE))?.draft.text).toBe('typed');
+    expect(await shared.write(PLACE, saved, { ...OWNER, revision: 2 })).toBe(true);
+    await ends.end('me', ['ws'], 'second');
+    expect(await shared.write(PLACE, saved, { ...OWNER, revision: 3 })).toBe(false);
+    const since = createDraftStore(sealer, undefined, undefined, undefined, ends);
+    expect(await since.read(PLACE)).toBeNull();
+});
+
 test('an editor from before an end isn’t shown a draft kept since', async () => {
     const ends = createDraftEnds(sealer.workspace);
     const editor = () => createDraftStore(sealer, undefined, undefined, undefined, ends);
     await ends.hold('me', ['ws'], await ends.read('me'));
     const old = editor();
-    await ends.end('me', ['ws']);
+    await ends.end('me', ['ws'], 'stay');
     await ends.hold('me', ['ws'], await ends.read('me'));
     expect(await editor().write(PLACE, saved, OWNER)).toBe(true);
     await expect(old.read(PLACE)).rejects.toThrow('ended');
@@ -91,7 +105,7 @@ test('a folder whose check couldn’t hold its number is in doubt, not one of no
     const locked = async () => {
         throw new Error('locked');
     };
-    await createDraftEnds(sealer.workspace).end('me', ['ws']);
+    await createDraftEnds(sealer.workspace).end('me', ['ws'], 'stay');
     const ends = createDraftEnds(locked);
     await ends.hold('me', ['ws'], await ends.read('me')).catch(() => {});
     const store = createDraftStore(sealer, undefined, undefined, undefined, ends);
@@ -99,7 +113,10 @@ test('a folder whose check couldn’t hold its number is in doubt, not one of no
 });
 
 test('asking how often a family ended makes no database', async () => {
-    expect(await createDraftEnds(sealer.workspace).read('me')).toEqual(new Map());
+    expect(await createDraftEnds(sealer.workspace).read('me')).toEqual({
+        ends: new Map(),
+        stays: new Set(),
+    });
     expect(await indexedDB.databases()).toEqual([]);
 });
 
@@ -108,7 +125,7 @@ test('a sign-out takes the numbers with the database: the same account signed in
     const session = { open: () => true, generation: () => generation, signedOut: () => {} };
     const ends = createDraftEnds(sealer.workspace, DRAFTS_DATABASE, session);
     const editor = () => createDraftStore(sealer, undefined, undefined, session, ends);
-    await ends.end('me', ['ws']);
+    await ends.end('me', ['ws'], 'stay');
     await ends.hold('me', ['ws'], await ends.read('me'));
     expect(await editor().write(PLACE, saved, OWNER)).toBe(true);
     await deleteDB(DRAFTS_DATABASE);

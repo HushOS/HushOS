@@ -121,9 +121,17 @@ async function family() {
     const drafts = {
         read: () => here.ends.read(USER),
         hold: (ids: readonly string[], read: never) => here.ends.hold(USER, ids, read),
-        end: (ids: readonly string[]) => here.ends.end(USER, ids),
+        end: (ids: readonly string[], stay: string) => here.ends.end(USER, ids, stay),
     };
     h.ctx.drafts = { ...drafts };
+    // Every turn at the lock, those nobody waits for among them.
+    const taken: Promise<unknown>[] = [];
+    const lock = h.ctx.lock.bind(h.ctx);
+    h.ctx.lock = (groupId, work) => {
+        const turn = lock(groupId, work);
+        taken.push(turn.catch(() => {}));
+        return turn;
+    };
     const check = async () => (await syncAll(h.ctx, listed)).get(GROUP);
     expect((await check())?.status).toBe('accepted');
     const editor = here.editor();
@@ -146,6 +154,7 @@ async function family() {
             answers(rosters);
             h.results.groupAccept = accepted;
         },
+        turns: () => Promise.all(taken),
         /* What the drafts' store does for the sync, put back by `drafts.mend`. */
         breaks: (part: Partial<typeof drafts>) => Object.assign(h.ctx.drafts, part),
         mend: () => Object.assign(h.ctx.drafts, drafts),
@@ -295,7 +304,7 @@ describe('another tab', () => {
         const f = await family();
         const before = f.here.editor();
         // The end, and being let in again, met in another tab alone.
-        await tab().ends.end(USER, [AREA]);
+        await tab().ends.end(USER, [AREA], 'elsewhere');
         // Before this tab's next check, an editor opened now is no better.
         expect(await f.here.editor().type('unchecked')).toBe(false);
         expect((await f.check())?.status).toBe('accepted');
@@ -309,7 +318,7 @@ describe('another tab', () => {
         const f = await family();
         const { rosters } = f.ctx.api;
         f.answers(async (groupId, after) => {
-            await tab().ends.end(USER, [AREA]);
+            await tab().ends.end(USER, [AREA], 'elsewhere');
             return rosters(groupId, after);
         });
         expect((await f.check())?.status).toBe('accepted');
@@ -393,7 +402,7 @@ describe('the end is met', () => {
                 f.results.groupAccept = () => FORK;
                 await syncLocked(f.ctx, GROUP, { flush: false, unheld: true });
                 // Under the lock, once it is free, and not waited for.
-                await vi.waitFor(async () => expect(await stored()).toBeNull());
+                await f.turns();
             },
         ],
     ])('%s', async (_, meets) => {
@@ -403,10 +412,12 @@ describe('the end is met', () => {
     });
 });
 
-/* A check without the lock: `sees` is its answer, given once `go` is called. */
-function slowly(f: Awaited<ReturnType<typeof family>>, sees: 'fork' | 'removal') {
+/* A check without the lock, once it has asked; `answer` gives it what it `sees`, and waits for all it began. */
+async function slowly(f: Awaited<ReturnType<typeof family>>, sees: 'fork' | 'removal') {
     let go = () => {};
+    let asks = () => {};
     const waited = new Promise<void>((resolve) => (go = resolve));
+    const asked = new Promise<void>((resolve) => (asks = resolve));
     const { rosters } = f.ctx.api;
     const accept = f.results.groupAccept!;
     // Its own two calls only: another check's go through as they did.
@@ -414,6 +425,7 @@ function slowly(f: Awaited<ReturnType<typeof family>>, sees: 'fork' | 'removal')
     f.answers(async (groupId, after) => {
         if (!own) return rosters(groupId, after);
         own = false;
+        asks();
         await waited;
         if (sees === 'removal') throw refusal(404, 'not-member');
         f.results.groupAccept = () => {
@@ -423,18 +435,24 @@ function slowly(f: Awaited<ReturnType<typeof family>>, sees: 'fork' | 'removal')
         return rosters(groupId, after);
     });
     const checked = syncLocked(f.ctx, GROUP, { flush: false, unheld: true }).catch(() => {});
-    return async () => (go(), await checked);
+    await asked;
+    return async () => {
+        go();
+        await checked;
+        await f.turns();
+    };
 }
-const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 describe('an end met without the lock', () => {
     test.each(['fork', 'removal'] as const)(
         'a %s ends the drafts though the next answer accepts the family',
         async (sees) => {
             const f = await family();
-            await slowly(f, sees)();
+            await (
+                await slowly(f, sees)
+            )();
             await f.check();
-            await vi.waitFor(async () => expect(await stored()).toBeNull());
+            expect(await stored()).toBeNull();
             await f.check();
             expect(await f.here.editor().type('since')).toBe(true);
         },
@@ -443,8 +461,9 @@ describe('an end met without the lock', () => {
     test('is finished once the numbers can be read again, though they couldn’t be then', async () => {
         const f = await family();
         f.breaks({ read: broken, end: broken });
-        await slowly(f, 'fork')();
-        await settled();
+        await (
+            await slowly(f, 'fork')
+        )();
         expect(await stored()).toBe('typed');
         f.mend();
         expect((await f.check())?.status).toBe('accepted');
@@ -458,8 +477,7 @@ describe('an end met without the lock', () => {
         'takes nothing kept since another tab ended that stay and was let in again%s',
         async (_, doubt) => {
             const f = await family();
-            const answer = slowly(f, 'fork');
-            await settled();
+            const answer = await slowly(f, 'fork');
             const { rosters } = f.ctx.api;
             f.removed();
             expect((await f.check())?.status).toBe('wiped');
@@ -468,7 +486,6 @@ describe('an end met without the lock', () => {
             expect(await f.here.editor().type('since the return')).toBe(true);
             if (doubt) f.breaks({ read: broken });
             await answer();
-            await settled();
             f.mend();
             await f.check();
             expect(await stored()).toBe('since the return');
@@ -477,11 +494,10 @@ describe('an end met without the lock', () => {
 
     test('is not passed over for another family’s end meanwhile', async () => {
         const f = await family();
-        const answer = slowly(f, 'fork');
-        await settled();
-        await tab().ends.end(USER, ['e5e5e5e5-0000-4000-8000-000000000005']);
+        const answer = await slowly(f, 'fork');
+        await tab().ends.end(USER, ['e5e5e5e5-0000-4000-8000-000000000005'], 'theirs');
         await answer();
-        await vi.waitFor(async () => expect(await stored()).toBeNull());
+        expect(await stored()).toBeNull();
     });
 });
 
@@ -501,6 +517,91 @@ test('a wipe tried again takes no draft of a file shared from outside since', as
     await wipeGroup(f.ctx, GROUP);
     expect(await stored()).toBe('shared again');
     expect(await shared.type('and typed on')).toBe(true);
+});
+
+describe('an end the drafts’ database has, and the family’s record doesn’t', () => {
+    /* From here on the record can be read and not written, until `mend`. */
+    function unwritable(f: Awaited<ReturnType<typeof family>>) {
+        const { store } = f.ctx;
+        f.ctx.store = { ...store, putState: broken };
+        return () => (f.ctx.store = store);
+    }
+
+    test.each([
+        ['removes', (f: Awaited<ReturnType<typeof family>>) => f.removed()],
+        ['accepts', (f: Awaited<ReturnType<typeof family>>) => f.member()],
+    ])(
+        'stopped between the two, leaves a draft shared from outside since to the check that %s',
+        async (_, next) => {
+            const f = await family();
+            let mend = () => {};
+            f.breaks({
+                end: async (ids: readonly string[], stay: string) => {
+                    await f.here.ends.end(USER, ids, stay);
+                    mend = unwritable(f);
+                },
+            });
+            f.results.groupAccept = () => FORK;
+            expect((await f.check())?.status).toBe('fork');
+            expect(await stored()).toBeNull();
+            mend();
+            f.mend();
+            const shared = tab().editor();
+            expect(await shared.type('shared again')).toBe(true);
+            next(f);
+            await f.check();
+            expect(await stored()).toBe('shared again');
+            expect(await shared.type('and typed on')).toBe(true);
+        },
+    );
+
+    test.each([
+        [
+            'a fork',
+            'fork',
+            (f: Awaited<ReturnType<typeof family>>) => (f.results.groupAccept = () => FORK),
+        ],
+        ['a removal', 'failed', (f: Awaited<ReturnType<typeof family>>) => f.removed()],
+    ])(
+        '%s deletes the drafts though it can’t be noted, once, and the next end does too',
+        async (_, status, ends) => {
+            const f = await family();
+            const mend = unwritable(f);
+            ends(f);
+            expect((await f.check())?.status).toBe(status);
+            expect(await stored()).toBeNull();
+            expect(await tab().editor().type('shared again')).toBe(true);
+            expect((await f.check())?.status).toBe(status);
+            expect(await stored()).toBe('shared again');
+            mend();
+            f.member();
+            // In the family again: what is kept now is its next stay's.
+            expect((await f.check())?.status).toBe('accepted');
+            expect(await f.here.editor().type('since')).toBe(true);
+            f.removed();
+            await f.check();
+            expect(await stored()).toBeNull();
+        },
+    );
+});
+
+test('a record from before stays had ids loses its drafts at every end', async () => {
+    const f = await family();
+    const nameless = () =>
+        f.store.putState(USER, GROUP, async (row) => ({
+            ...row!,
+            stay: undefined,
+            ended: undefined,
+        }));
+    for (const text of ['one', 'another']) {
+        await nameless();
+        expect(await f.here.editor().type(text)).toBe(true);
+        f.results.groupAccept = () => FORK;
+        await f.check();
+        expect(await stored()).toBeNull();
+        f.member();
+        await f.check();
+    }
 });
 
 test('an end still owed outlives a leave that got no answer', async () => {

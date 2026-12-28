@@ -11,7 +11,8 @@ import { authClient } from '@/lib/auth/auth-client';
  * goes up in the transaction that deletes the folder's drafts, and a draft is written in one that
  * reads it: kept only while the number is the one its editor opened under. So whatever another tab
  * still holds (an editor open, a seal on its way, all of it asleep since) writes nothing back, with
- * nothing to tell that tab. A tab takes a folder's number from its own checks: read before the check
+ * nothing to tell that tab. `stay` is the stay in the family (lib/groups/store.ts) that ended last:
+ * the same end told of again, after a stop or in another tab, deletes nothing kept since. A tab takes a folder's number from its own checks: read before the check
  * asks the server, and held once that check accepted the family. Let in again, the next such check
  * holds the new number, and editors opened from then on keep drafts again.
  *
@@ -39,15 +40,15 @@ type Meta = {
     workspace?: string;
 } & DraftOwner;
 /* By account and the worker's tag of the folder's workspace. */
-type End = { key: string; ends: number };
+type End = { key: string; ends: number; stay: string };
 interface Schema extends DBSchema {
     drafts: { key: string; value: Row };
     meta: { key: string; value: Meta; indexes: { userId: string } };
     ends: { key: string; value: End };
 }
 
-/* The numbers as they were read, by row; null while in doubt. */
-export type EndsRead = ReadonlyMap<string, number> | null;
+/* The numbers as they were read, by row, and the stays that ended last; null while in doubt. */
+export type EndsRead = { ends: ReadonlyMap<string, number>; stays: ReadonlySet<string> } | null;
 /* A folder's number as this tab holds it: null in doubt, undefined where no check holds one. */
 export type EndsHeld = (userId: string, workspaceId: string) => number | null | undefined;
 
@@ -86,10 +87,11 @@ export function createDraftEnds(
         /* Every number kept for the account. Makes no database by asking. */
         async read(userId: string): Promise<EndsRead> {
             const rows = (await (await open.existing())?.getAll('ends')) ?? [];
-            const mine = endKey(userId, '');
-            return new Map(
-                rows.filter(({ key }) => key.startsWith(mine)).map(({ key, ends }) => [key, ends]),
-            );
+            const mine = rows.filter(({ key }) => key.startsWith(endKey(userId, '')));
+            return {
+                ends: new Map(mine.map(({ key, ends }) => [key, ends])),
+                stays: new Set(mine.map(({ stay }) => stay)),
+            };
         },
         /*
          * The folders of a family a check accepted, at the numbers read before it asked. Until those
@@ -100,15 +102,18 @@ export function createDraftEnds(
                 if (!held.has(at(userId, id))) held.set(at(userId, id), null);
             for (const id of workspaceIds) {
                 // Most accounts have none, and nothing is asked of the worker for them.
-                const ends = read?.size ? read.get(endKey(userId, await tagOf(userId, id))) : 0;
+                const ends = read?.ends.size
+                    ? read.ends.get(endKey(userId, await tagOf(userId, id)))
+                    : 0;
                 held.set(at(userId, id), read && (ends ?? 0));
             }
         },
         /*
-         * The family of these folders ended: their drafts go, whoever wrote them, and none begun
-         * before is kept. Rejects when it couldn't be done, with nothing changed.
+         * The family of these folders ended, in this stay: their drafts go, whoever wrote them, and none
+         * begun before is kept. Once a stay, whatever is told again. Rejects when it couldn't be done,
+         * with nothing changed.
          */
-        async end(userId: string, workspaceIds: readonly string[]) {
+        async end(userId: string, workspaceIds: readonly string[], stay: string) {
             if (!workspaceIds.length) return;
             const write = open.writing();
             const tags = new Set(
@@ -118,17 +123,21 @@ export function createDraftEnds(
                 const transaction = db.transaction(['drafts', 'meta', 'ends'], 'readwrite');
                 const ends = transaction.objectStore('ends');
                 const metas = transaction.objectStore('meta');
+                const due = new Map<string, number>();
+                for (const tag of tags) {
+                    const row = await ends.get(endKey(userId, tag));
+                    if (row?.stay !== stay) due.set(tag, (row?.ends ?? 0) + 1);
+                }
                 const rows = await metas.index('userId').getAll(userId.toLowerCase());
-                const gone = rows.filter(({ workspace }) => workspace && tags.has(workspace));
+                const gone = rows.filter(({ workspace }) => workspace && due.has(workspace));
                 await Promise.all([
                     ...gone.flatMap(({ key }) => [
                         metas.delete(key),
                         transaction.objectStore('drafts').delete(key),
                     ]),
-                    ...[...tags].map(async (tag) => {
-                        const key = endKey(userId, tag);
-                        await ends.put({ key, ends: ((await ends.get(key))?.ends ?? 0) + 1 });
-                    }),
+                    ...[...due].map(([tag, count]) =>
+                        ends.put({ key: endKey(userId, tag), ends: count, stay }),
+                    ),
                     transaction.done,
                 ]);
             });

@@ -71,7 +71,7 @@ test('its clients, mirrors, listings, tags, thumbnails, uploads and drafts go, a
         drafts: {
             read: () => draftEnds().read(USER),
             hold: (ids: readonly string[], read: EndsRead) => draftEnds().hold(USER, ids, read),
-            end: (ids: readonly string[]) => draftEnds().end(USER, ids),
+            end: (ids: readonly string[], stay: string) => draftEnds().end(USER, ids, stay),
         },
     });
     h.settings.doc = { version: 2, contacts: {}, groups: { [GROUP]: pinAt(5) } };

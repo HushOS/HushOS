@@ -233,7 +233,7 @@ export type GroupContext = {
     drafts: {
         read(): Promise<EndsRead>;
         hold(workspaceIds: readonly string[], read: EndsRead): Promise<void>;
-        end(workspaceIds: readonly string[]): Promise<void>;
+        end(workspaceIds: readonly string[], stay: string): Promise<void>;
     };
     rotations: RotationSource | null;
     /*

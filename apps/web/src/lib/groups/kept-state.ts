@@ -82,22 +82,23 @@ async function closed(
         return { folders: row.folders, envelope: null };
     }
 }
-/* Which stay in the family a row is of: `none` without one, and one from before stays had ids is its own. */
+/* Which stay a check found as it began: `none` without a row, and empty where it has no id yet. */
 export const stayOf = (row: StateRow | null) => (row ? (row.stay ?? '') : 'none');
 /*
  * The same for a family that ended for this account, noted once a stay, whatever can be sealed. Where
- * nothing is held of a stay (it was wiped whole), nothing is noted. `stay`: only while it is still that
- * one, for an end found by a check that may have begun before the last end and a return.
+ * nothing is held of a stay (it was wiped whole), nothing is noted. `only`: while it is still that stay,
+ * for an end found by a check that may have begun before the last end and a return.
  */
-export function noteEnd(ctx: Keeping, groupId: string, part: Partial<FamilyState>, stay?: string) {
+export function noteEnd(ctx: Keeping, groupId: string, part: Partial<FamilyState>, only?: string) {
     return ctx.store.putState(ctx.userId, groupId, async (row) => {
-        if (stay !== undefined && stayOf(row) !== stay) return null;
+        if (only !== undefined && stayOf(row) !== only) return null;
         if (!row && !(await ctx.store.chain(ctx.userId, groupId))) return null;
         const next = (await closed(ctx, groupId, part, row)) ?? row;
         return {
             folders: next?.folders ?? [],
             envelope: next?.envelope ?? null,
             keys: next?.keys ?? [],
+            stay: row?.stay ?? crypto.randomUUID(),
             ended: row?.ended ?? 'found',
         };
     });

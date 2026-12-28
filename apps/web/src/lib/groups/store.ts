@@ -90,7 +90,8 @@ export type StateRow = {
     /*
      * This account's stay in the family, by an id made up as it begins, and whether it ended: `found`,
      * its folders' drafts not known to be gone (they go before the next check asks anything), or
-     * `done` (sync.ts finishEnd). In the clear, so an end is noted while locked too.
+     * `done` (sync.ts finishEnd). In the clear, so an end is noted while locked too. An id is missing
+     * from before there were any, until a check accepts the family or an end is noted.
      */
     stay?: string;
     ended?: 'found' | 'done';

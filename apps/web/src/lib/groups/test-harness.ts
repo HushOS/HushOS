@@ -428,7 +428,7 @@ export function harness(
 
 /* For a context whose test keeps no drafts. */
 export const noDrafts: GroupContext['drafts'] = {
-    read: async () => new Map(),
+    read: async () => ({ ends: new Map(), stays: new Set() }),
     hold: async () => {},
     end: async () => {},
 };
