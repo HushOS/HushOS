@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { metadataStatement } from '@hushos/crypto/signatures';
 import type { driveRepository } from '@hushos/db';
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import type * as editLinkRows from '../../../../../packages/db/test/edit-link';
 import type * as dbHelpers from '../../../../../packages/db/test/helpers';
 import type * as signedWrites from '../../../../../packages/db/test/signed';
 import { loadEdge, type Edge } from '@/test/auth-edge.server';
@@ -72,6 +73,7 @@ let edge: Edge;
 let drive: typeof driveRepository;
 let helpers: typeof dbHelpers;
 let signed: typeof signedWrites;
+let letEdit: typeof editLinkRows.letEdit;
 
 async function load(env?: Record<string, string>) {
     edge = await loadEdge(env);
@@ -79,6 +81,7 @@ async function load(env?: Record<string, string>) {
     ({ driveRepository: drive } = await import('@hushos/db'));
     helpers = await import('../../../../../packages/db/test/helpers');
     signed = await import('../../../../../packages/db/test/signed');
+    ({ letEdit } = await import('../../../../../packages/db/test/edit-link'));
 }
 beforeAll(() => load({ DRIVE_EDIT_LINKS_ENABLED: 'true' }));
 beforeEach(() => edge.resetDatabase());
@@ -142,8 +145,7 @@ async function folderWithLinks() {
         });
         if (created.status !== 'ok') throw new Error(created.status);
         const { id } = created.link;
-        // No route makes an edit link yet.
-        await edge.db.execute(`update drive_links set role = '${role}' where id = '${id}'`);
+        if (role === 'editor') await letEdit(id);
         return { id, token };
     }
     // The view link is from before the password key was kept: a shorter seal, made longer again.
@@ -363,7 +365,8 @@ test.each(APPS)(
             hasPassword: true,
             secretEnvelope: b64(randomBytes(136)),
         };
-        expect((await device.change(left, { seal })).status).toBe(409);
+        // Nor before it was left behind: it goes with keys this app doesn't make.
+        expect((await device.change(left, { seal })).status).toBe(426);
         const after = (await edge.db.select().from(edge.schema.driveLinks)).find(
             (link) => link.id === f.edit.id,
         );

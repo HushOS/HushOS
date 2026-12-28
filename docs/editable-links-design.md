@@ -239,15 +239,15 @@ The end date could go in the maker's signature, but a reader has only the server
 
 ## 6. Changing and stopping a link
 
-| Change                 | At once                                            | Keys                                                                                                                                            |
-| ---------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| View to edit           | New generation, signed by the maker. Same address. | None. The confirm says that everyone who has the link can now edit.                                                                             |
-| Edit to view           | Every write refused, open uploads released         | Key change. The link is carried over as a view link.                                                                                            |
-| Edit, turned off       | Refused for reading and writing                    | Key change, as today                                                                                                                            |
-| Edit, password changed | New generation. The old password writes nothing.   | Key change, new for edit links. It also shuts the old password out of reading what comes next.                                                  |
-| Edit, new address      | New generation. The old address opens nothing.     | Key change, as for a new password. In a family folder (section 11).                                                                             |
-| Add files, turned off  | Refused                                            | None. What waits is taken in, then the seed is deleted.                                                                                         |
-| End date passes        | Refused                                            | None today, and none for view or add files. New for edit: the maker's device turns the link off when it next opens, and the key change follows. |
+| Change                 | At once                                            | Keys                                                                                                                                                           |
+| ---------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| View to edit           | New generation, signed by the maker. Same address. | None. The confirm says that everyone who has the link can now edit.                                                                                            |
+| Edit to view           | Every write refused, open uploads released         | Key change. The link is carried over as a view link.                                                                                                           |
+| Edit, turned off       | Refused for reading and writing                    | Key change, as today                                                                                                                                           |
+| Edit, password changed | New generation. The old password writes nothing.   | Key change, new for edit links. It also shuts the old password out of reading what comes next.                                                                 |
+| Edit, new address      | New generation. The old address opens nothing.     | Key change, as for a new password. In a family folder (section 11).                                                                                            |
+| Add files, turned off  | Refused                                            | None. What waits is taken in, then the seed is deleted.                                                                                                        |
+| End date passes        | Refused                                            | None today, and none for view or add files. New for edit: the worker ends the link as of that date, within a minute, and notes that its item is owed new keys. |
 
 Changing from edit to view, or changing the password, needs the key change so that signatures of the ended generation stop counting. It is slow for a large folder, and the person waits for nothing: the refusal is immediate.
 
@@ -740,7 +740,16 @@ Each fails on something a person, an operator or an attacker would notice.
         - **The family record**: an app from here on reads a link's record with role `editor`, and only for a link served with the very keys it names. The other way round too: a view link served with a record of one that edits is refused.
         - **A key change carries a family's edit link as it carries a view link**, whether or not its maker is still in the family.
         - **The family's record of a link** opens only together with the link's signed record on the folder's list (section 6).
-    - **E3, server:** the writer type, the checks of section 5, `before_link_version`, undo, removing a single version after a report. Not reachable from any client. For families: the record beside the link with the version of the folder's key it is under, taken only for the link's present generation and the folder's present key; the holds of a removal and of a paused member, and the choices a removal leaves owed; a new address.
+    - **E3a, the link itself, on the server.** Its first part, as built, behind `DRIVE_EDIT_LINKS_ENABLED`; no app calls it:
+        - **Making one** takes its public keys with the maker's word (My files) or the family's record, and checks that these name those very keys. In a family folder the signed list goes in the same transaction: a list that isn't built on the present one is refused, and the link with it.
+        - **A generation is a row of its own** (`drive_link_generations`): public keys, word or record, who vouched, the linked item, and the last key of that item it went with. It outlives the link and the item, because versions it signed do.
+        - **A new password, a new address and a view link that starts to edit** each make the next generation, from the one the device saw. A number is never used twice. A new address is a family's, and a manager's to give.
+        - **While the folder waits for new keys** a new password and a new address are refused. Making a link, letting a view link edit and turning one off aren't.
+        - **Whose it is.** "Made by", the note and the first maker's rights stay with whoever made it. The family's setting goes by who signed its present record.
+        - **An end date is a must**, and ends it: the server refuses from that moment by its own clock, the worker clears it up.
+        - **Every link of an app that doesn't know them** keeps to what that app can say: a password sealed the old way, or no end date, is refused with "Update HushOS to change this link."
+        - **A visitor's ticket** is given for one answer to one question, for half an hour. It is asked again on every write.
+    - **E3b, what goes through it:** the writer type, the checks of section 5, `before_link_version`, undo, removing a single version after a report. Not reachable from any client. For families: the record beside the link with the version of the folder's key it is under, taken only for the link's present generation and the folder's present key; the holds of a removal and of a paused member, and the choices a removal leaves owed; a new address.
     - **E4, reading what a link wrote**, on the web, and resuming a paused link: in a family by any member's device, which also seals the family's record again when the folder's key has changed.
     - **E5, writing**, on the web: the visitor's page, changing a link, Turn off and undo, and in a family New address, Keep and Turn off after somebody goes. The security page and the roadmap with it.
     - **E6, iPhone and Android:** E4 and E5.

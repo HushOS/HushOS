@@ -181,6 +181,14 @@ const linkFields = {
     sharedById: t.Optional(t.Nullable(t.String())),
     recordDigest: t.Optional(t.Nullable(t.String())),
     record: t.Optional(t.Nullable(shareRecord)),
+    generation: t.Optional(t.Integer()),
+    edit: t.Optional(
+        t.Object({
+            writerRecord: t.String(),
+            writerRecordKeyVersion: t.Nullable(t.Integer()),
+            spaceLimit: t.Nullable(t.String()),
+        }),
+    ),
 };
 
 /* GET /drive/workspace: the personal workspace, the member's grant, its root and any rotation. */
@@ -383,17 +391,14 @@ export const nodeSharesResponse = t.Object({ shares: t.Array(t.Object(shareField
 export const nodeLinksResponse = t.Object({ links: t.Array(t.Object(linkFields)) });
 
 /* GET /drive/workspaces/:id/documents/:kind: the sealed document, or null before the first write. */
-export const documentResponse = t.Object({
-    document: t.Nullable(
-        t.Object({
-            kind: t.String(),
-            version: t.Integer(),
-            envelope: t.String(),
-            updatedAt: t.String(),
-            envelopeSuite: t.Integer(),
-        }),
-    ),
+const document = t.Object({
+    kind: t.String(),
+    version: t.Integer(),
+    envelope: t.String(),
+    updatedAt: t.String(),
+    envelopeSuite: t.Integer(),
 });
+export const documentResponse = t.Object({ document: t.Nullable(document) });
 
 /*
  * GET /drive/workspaces/:id/changes. Each change is told apart by `kind`, so no change matches
@@ -773,6 +778,7 @@ export const openLinkResponse = t.Object({
         linkSalt: t.String(),
         linkEnvelope: t.String(),
         expiresAt: t.Nullable(t.String()),
+        edit: t.Optional(t.Object({ generation: t.Integer() })),
     }),
     node: visitorNode,
 });
@@ -807,6 +813,7 @@ export const capabilitiesResponse = t.Object({
     // Absent while off, so that an app from before them is told nothing new.
     identityV3: t.Optional(t.Literal(true)),
     addLinks: t.Optional(t.Literal(true)),
+    editLinks: t.Optional(t.Literal(true)),
     photos: t.Optional(t.Literal(true)),
 });
 
@@ -1097,6 +1104,42 @@ export const linkResponse = t.Object({
     changeSeq: t.Nullable(t.Integer()),
 });
 
+/* A link that lets people edit, made or changed; in a family folder with its list as it is now. */
+export const editLinkResponse = t.Object({
+    link: t.Object(linkFields),
+    changeSeq: t.Integer(),
+    document: t.Optional(document),
+});
+/* POST /drive/link-writers: the keys some generations write with, and who vouches for them. */
+export const linkWritersResponse = t.Object({
+    writers: t.Array(
+        t.Object({
+            linkId: t.String(),
+            generation: t.Integer(),
+            nodeId: t.String(),
+            signingPublicKey: t.String(),
+            mlDsaPublicKey: t.String(),
+            word: t.Nullable(
+                t.Object({
+                    keyEpoch: t.Integer(),
+                    granterUserId: t.String(),
+                    granterKeyVersion: t.Integer(),
+                    signature: t.String(),
+                }),
+            ),
+            record: t.Nullable(shareRecord),
+            lastKeyEpoch: t.Nullable(t.Integer()),
+        }),
+    ),
+});
+/* What an edit link's visitor signs, and the ticket they get for it. */
+export const editChallengeResponse = t.Object({
+    challenge: t.String(),
+    generation: t.Integer(),
+    sealed: t.String(),
+});
+export const editVisitResponse = t.Object({ ticket: t.String(), endsAt: t.String() });
+
 /* A link that lets people add files, as a member of the drive sees it (AddLinkView in api.ts). */
 const addLinkFields = {
     id: t.String(),
@@ -1216,15 +1259,7 @@ export const takenInResponse = t.Object({
 export const deletedWaitingResponse = t.Object({ deleted: t.Boolean() });
 
 /* PUT /drive/workspaces/:id/documents/:kind: the document as written. */
-export const putDocumentResponse = t.Object({
-    document: t.Object({
-        kind: t.String(),
-        version: t.Integer(),
-        envelope: t.String(),
-        updatedAt: t.String(),
-        envelopeSuite: t.Integer(),
-    }),
-});
+export const putDocumentResponse = t.Object({ document });
 
 /* POST /drive/nodes/:id/rotation: the rotation started, or the one already running there. */
 export const startRotationResponse = t.Object({ rotation });

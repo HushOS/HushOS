@@ -1,0 +1,697 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "d76df40e-c38c-4c05-9998-e7fcfa478e7e",
+    "prevIds": ["0cdc0562-b6dd-4216-a1ea-bcd377f39e47"],
+    "footprints": [
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "drive_link_generations"],
+            "writes": [
+                "s|tbl|public.drive_link_generations",
+                "n|tbl|public.drive_link_generations",
+                "e|tbl|public.drive_link_generations",
+                "n|rel|public.drive_link_generations",
+                "n|type|public.drive_link_generations",
+                "n|rel|public.drive_link_generations_pkey"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_links", "generation"],
+            "writes": [
+                "s|col|public.drive_links.generation",
+                "n|col|public.drive_links.generation",
+                "e|col|public.drive_links.generation"
+            ],
+            "reads": ["n|tbl|public.drive_links", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_links", "writer_record"],
+            "writes": [
+                "s|col|public.drive_links.writer_record",
+                "n|col|public.drive_links.writer_record",
+                "e|col|public.drive_links.writer_record"
+            ],
+            "reads": ["n|tbl|public.drive_links", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_links", "writer_record_key_version"],
+            "writes": [
+                "s|col|public.drive_links.writer_record_key_version",
+                "n|col|public.drive_links.writer_record_key_version",
+                "e|col|public.drive_links.writer_record_key_version"
+            ],
+            "reads": ["n|tbl|public.drive_links", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_links", "space_limit"],
+            "writes": [
+                "s|col|public.drive_links.space_limit",
+                "n|col|public.drive_links.space_limit",
+                "e|col|public.drive_links.space_limit"
+            ],
+            "reads": ["n|tbl|public.drive_links", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_links", "choice"],
+            "writes": [
+                "s|col|public.drive_links.choice",
+                "n|col|public.drive_links.choice",
+                "e|col|public.drive_links.choice"
+            ],
+            "reads": ["n|tbl|public.drive_links", "n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_links", "choice_since"],
+            "writes": [
+                "s|col|public.drive_links.choice_since",
+                "n|col|public.drive_links.choice_since",
+                "e|col|public.drive_links.choice_since"
+            ],
+            "reads": ["n|tbl|public.drive_links", "n|sch|public"]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_link_generations",
+                "drive_link_generations_workspace_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_link_generations_workspace_idx",
+                "n|idx|public.drive_link_generations_workspace_idx",
+                "e|idx|public.drive_link_generations_workspace_idx",
+                "n|rel|public.drive_link_generations_workspace_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_link_generations",
+                "n|sch|public",
+                "n|col|public.drive_link_generations.workspace_id"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": ["index", "public", "drive_links", "drive_links_edit_ends_idx"],
+            "writes": [
+                "s|idx|public.drive_links_edit_ends_idx",
+                "n|idx|public.drive_links_edit_ends_idx",
+                "e|idx|public.drive_links_edit_ends_idx",
+                "n|rel|public.drive_links_edit_ends_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_links",
+                "n|sch|public",
+                "n|col|public.drive_links.expires_at"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_link_generations"],
+            "writes": [
+                "s|fk|public.drive_link_generations.drive_link_generations_workspace_id_workspaces_id_fkey",
+                "n|fk|public.drive_link_generations.drive_link_generations_workspace_id_workspaces_id_fkey",
+                "e|fk|public.drive_link_generations.drive_link_generations_workspace_id_workspaces_id_fkey",
+                "n|con|public.drive_link_generations.drive_link_generations_workspace_id_workspaces_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_link_generations",
+                "n|sch|public",
+                "n|tbl|public.workspaces",
+                "n|sch|public",
+                "n|col|public.drive_link_generations.workspace_id",
+                "n|col|public.workspaces.id",
+                "e|uniqueness|public.workspaces.id"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_link_generations"],
+            "writes": [
+                "s|fk|public.drive_link_generations.drive_link_generations_granter_user_id_users_id_fkey",
+                "n|fk|public.drive_link_generations.drive_link_generations_granter_user_id_users_id_fkey",
+                "e|fk|public.drive_link_generations.drive_link_generations_granter_user_id_users_id_fkey",
+                "n|con|public.drive_link_generations.drive_link_generations_granter_user_id_users_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_link_generations",
+                "n|sch|public",
+                "n|tbl|public.users",
+                "n|sch|public",
+                "n|col|public.drive_link_generations.granter_user_id",
+                "n|col|public.users.id",
+                "e|uniqueness|public.users.id"
+            ]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "drive_links"],
+            "writes": [
+                "s|ck|public.drive_links.drive_links_kind_valid",
+                "n|ck|public.drive_links.drive_links_kind_valid",
+                "e|ck|public.drive_links.drive_links_kind_valid",
+                "n|con|public.drive_links.drive_links_kind_valid"
+            ],
+            "reads": [
+                "n|tbl|public.drive_links",
+                "n|sch|public",
+                "n|col|public.drive_links.generation",
+                "n|col|public.drive_links.revoked_at",
+                "n|col|public.drive_links.choice",
+                "n|col|public.drive_links.role",
+                "n|col|public.drive_links.writer_record",
+                "n|col|public.drive_links.writer_record_key_version",
+                "n|col|public.drive_links.space_limit",
+                "n|col|public.drive_links.secret_envelope",
+                "n|col|public.drive_links.expires_at",
+                "n|col|public.drive_links.record"
+            ]
+        },
+        {
+            "statementType": "add_check",
+            "statementTarget": ["table", "public", "drive_links"],
+            "writes": [
+                "s|ck|public.drive_links.drive_links_choice_valid",
+                "n|ck|public.drive_links.drive_links_choice_valid",
+                "e|ck|public.drive_links.drive_links_choice_valid",
+                "n|con|public.drive_links.drive_links_choice_valid"
+            ],
+            "reads": [
+                "n|tbl|public.drive_links",
+                "n|sch|public",
+                "n|col|public.drive_links.choice",
+                "n|col|public.drive_links.choice_since"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "drive_link_generations",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "link_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "generation",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "workspace_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "node_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "signing_public_key",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "ml_dsa_public_key",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "word",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "word_key_epoch",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "word_key_version",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "granter_user_id",
+                "type": "uuid",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "record",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "record_signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "record_ml_dsa_key",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "last_key_epoch",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "ended_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "created_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "now()",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "generation",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "0",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "writer_record",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "writer_record_key_version",
+                "type": "integer",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "space_limit",
+                "type": "bigint",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "choice",
+                "type": "text",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "choice_since",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": false,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "drive_link_generations_workspace_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "workspace_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "drive_links_edit_ends_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "expires_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "role = 'editor' and revoked_at is null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "drive_link_generations_workspace_id_workspaces_id_fkey",
+                "nameExplicit": false,
+                "columns": ["workspace_id"],
+                "schemaTo": "public",
+                "tableTo": "workspaces",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "CASCADE",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "drive_link_generations_granter_user_id_users_id_fkey",
+                "nameExplicit": false,
+                "columns": ["granter_user_id"],
+                "schemaTo": "public",
+                "tableTo": "users",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "SET NULL",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "drive_link_generations_pkey",
+                "columns": ["link_id", "generation"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "drive_link_generations_keys_valid",
+                "value": "\"generation\" > 0 and octet_length(\"signing_public_key\") = 32 and octet_length(\"ml_dsa_public_key\") = 2592",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "drive_link_generations_vouched",
+                "value": "case when \"word\" is not null then octet_length(\"word\") = 4691 and \"word_key_epoch\" is not null and \"word_key_version\" is not null and num_nonnulls(\"record\", \"record_signature\", \"record_ml_dsa_key\") = 0 else num_nonnulls(\"word_key_epoch\", \"word_key_version\") = 0 and num_nulls(\"record\", \"record_signature\", \"record_ml_dsa_key\") = 0 and octet_length(\"record\") <= 1024 and (octet_length(\"record_ml_dsa_key\") = 1952 and octet_length(\"record_signature\") = 3373 or octet_length(\"record_ml_dsa_key\") = 2592 and octet_length(\"record_signature\") = 4691) end",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_link_generations",
+                "name": "drive_link_generations_ended",
+                "value": "(\"ended_at\" is null) = (\"last_key_epoch\" is null)",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "drive_links_kind_valid",
+                "value": "\"generation\" >= 0 and (\"revoked_at\" is null or (\"generation\" = 0 and \"choice\" is null)) and case when \"role\" = 'viewer' then num_nonnulls(\"writer_record\", \"writer_record_key_version\", \"space_limit\") = 0 else \"generation\" > 0 and \"secret_envelope\" is null and \"expires_at\" is not null and \"writer_record\" is not null and octet_length(\"writer_record\") = 136 and (\"writer_record_key_version\" is null) = (\"record\" is null) and (\"space_limit\" is null or \"space_limit\" > 0) end",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_links",
+                "name": "drive_links_choice_valid",
+                "value": "(\"choice\" is null) = (\"choice_since\" is null) and (\"choice\" is null or \"choice\" in ('left', 'removed'))",
+                "entityType": "checks"
+            }
+        }
+    ]
+}

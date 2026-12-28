@@ -824,11 +824,25 @@ export const driveFormerSealers = pgTable(
  * secret and an optional password stretched with the stored salt. With optional
  * expiry, revocable, and counted so an owner can see it was used.
  *
- * `role`: every link is a view link. No route makes an `editor` link yet; the
- * role is here first so that no key change by an app that doesn't know them ends
- * one (rotations.ts).
+ * `role`: a view link, or one that lets people edit (docs/editable-links-design.md 4 to 6 and 18;
+ * edit-links.ts). The columns after the record are an edit link's, and empty on a view link:
+ *
+ * - `generation` counts the pairs of keys it has written with, whose public halves are in
+ *   drive_link_generations. 0 for a link that never let anybody edit; one turned back into a view
+ *   link keeps its number, so that no generation comes twice.
+ * - `writer_record` opens the link again, so that its address can be shown and it can be sealed for
+ *   new keys: its maker's in My files, the family's in a family folder, where
+ *   `writer_record_key_version` says under which of the folder's keys. Its secret is never in
+ *   `secret_envelope`, which everybody the item is shared with could open.
+ * - `space_limit`, in bytes, for what comes through it; null for no limit of its own.
+ *
+ * `choice`, on either kind of a family's link: somebody who knew its address left the family, or was
+ * removed from it, and no manager has said yet what becomes of it. `choice_since` is when that last
+ * came about, and what an answer has to name.
  */
 export type LinkRole = 'viewer' | 'editor';
+/* How whoever knew a family link's address went. */
+export type LinkChoice = 'left' | 'removed';
 export const driveLinks = pgTable(
     'drive_links',
     {
@@ -868,9 +882,19 @@ export const driveLinks = pgTable(
         record: bytea(),
         recordSignature: bytea('record_signature'),
         recordMlDsaKey: bytea('record_ml_dsa_key'),
+        generation: integer().notNull().default(0),
+        writerRecord: bytea('writer_record'),
+        writerRecordKeyVersion: integer('writer_record_key_version'),
+        spaceLimit: bigint('space_limit', { mode: 'bigint' }),
+        choice: text().$type<LinkChoice>(),
+        choiceSince: timestamp('choice_since', { withTimezone: true }),
     },
     (table) => [
         index('drive_links_node_idx').on(table.workspaceId, table.nodeId),
+        // What the worker looks through for those past their end date (edit-links.ts).
+        index('drive_links_edit_ends_idx')
+            .on(table.expiresAt)
+            .where(sql`role = 'editor' and revoked_at is null`),
         // Next to none: a server from before the granter could be null leaves them (cleanupExpired).
         index('drive_links_orphaned_note_idx')
             .on(table.id)
@@ -891,6 +915,68 @@ export const driveLinks = pgTable(
         check(
             'drive_links_ended_empty',
             sql`${table.revokedAt} is null or (${table.tokenHash} is null and ${table.linkEnvelope} = ''::bytea and ${table.linkSalt} = ''::bytea and ${table.secretEnvelope} is null and not ${table.hasPassword} and ${table.expiresAt} is null and ${table.useCount} = 0 and ${table.lastUsedAt} is null and ${table.noteEnvelope} is null and ${table.record} is null)`,
+        ),
+        check(
+            'drive_links_kind_valid',
+            sql`${table.generation} >= 0 and (${table.revokedAt} is null or (${table.generation} = 0 and ${table.choice} is null)) and case when ${table.role} = 'viewer' then num_nonnulls(${table.writerRecord}, ${table.writerRecordKeyVersion}, ${table.spaceLimit}) = 0 else ${table.generation} > 0 and ${table.secretEnvelope} is null and ${table.expiresAt} is not null and ${table.writerRecord} is not null and octet_length(${table.writerRecord}) = ${bytes(SIZES.linkWriter.record)} and (${table.writerRecordKeyVersion} is null) = (${table.record} is null) and (${table.spaceLimit} is null or ${table.spaceLimit} > 0) end`,
+        ),
+        check(
+            'drive_links_choice_valid',
+            sql`(${table.choice} is null) = (${table.choiceSince} is null) and (${table.choice} is null or ${table.choice} in ('left', 'removed'))`,
+        ),
+    ],
+);
+
+/*
+ * The keys an edit link writes with, a pair for each generation (docs/editable-links-design.md 4 and
+ * 18), and who says that they are the link's: its maker's word in My files, the link's signed record in
+ * a family folder. A reader needs both to say of a name or a version that it came "by link", so a row
+ * outlives its generation, its link and the item the link was on, and `node_id` still names that item:
+ * no foreign key takes a row with either. It goes with its workspace. What else may let go of one, once
+ * nothing names it any more, comes with what a link writes.
+ *
+ * `last_key_epoch` is the last key of the linked item that the generation went with, set as it ends, by
+ * whatever ends it (drive_links_end, or edit-links.ts for one that another takes over from).
+ */
+export const driveLinkGenerations = pgTable(
+    'drive_link_generations',
+    {
+        linkId: uuid('link_id').notNull(),
+        generation: integer().notNull(),
+        workspaceId: uuid('workspace_id')
+            .notNull()
+            .references(() => workspaces.id, { onDelete: 'cascade' }),
+        nodeId: uuid('node_id').notNull(),
+        signingPublicKey: bytea('signing_public_key').notNull(),
+        mlDsaPublicKey: bytea('ml_dsa_public_key').notNull(),
+        /* In My files: the maker's word, for the linked item's key at one epoch, by their keys of one version. */
+        word: bytea(),
+        wordKeyEpoch: integer('word_key_epoch'),
+        wordKeyVersion: integer('word_key_version'),
+        // Whoever says so, in either: the drive's owner, or the member who signed the record.
+        granterUserId: uuid('granter_user_id').references(() => users.id, { onDelete: 'set null' }),
+        /* In a family folder: the link's record as drive_links has it while the generation is present. */
+        record: bytea(),
+        recordSignature: bytea('record_signature'),
+        recordMlDsaKey: bytea('record_ml_dsa_key'),
+        lastKeyEpoch: integer('last_key_epoch'),
+        endedAt: timestamp('ended_at', { withTimezone: true }),
+        createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    },
+    (table) => [
+        primaryKey({ columns: [table.linkId, table.generation] }),
+        index('drive_link_generations_workspace_idx').on(table.workspaceId),
+        check(
+            'drive_link_generations_keys_valid',
+            sql`${table.generation} > 0 and octet_length(${table.signingPublicKey}) = ${bytes(SIZES.ed25519.publicKey)} and octet_length(${table.mlDsaPublicKey}) = ${bytes(SIZES.mlDsa[87].publicKey)}`,
+        ),
+        check(
+            'drive_link_generations_vouched',
+            sql`case when ${table.word} is not null then octet_length(${table.word}) = ${bytes(SIZES.linkWriter.word)} and ${table.wordKeyEpoch} is not null and ${table.wordKeyVersion} is not null and num_nonnulls(${table.record}, ${table.recordSignature}, ${table.recordMlDsaKey}) = 0 else num_nonnulls(${table.wordKeyEpoch}, ${table.wordKeyVersion}) = 0 and num_nulls(${table.record}, ${table.recordSignature}, ${table.recordMlDsaKey}) = 0 and octet_length(${table.record}) <= 1024 and ${personSignature(table.recordMlDsaKey, table.recordSignature)} end`,
+        ),
+        check(
+            'drive_link_generations_ended',
+            sql`(${table.endedAt} is null) = (${table.lastKeyEpoch} is null)`,
         ),
     ],
 );

@@ -241,6 +241,14 @@ export const makerOf = (table: typeof driveShares | typeof driveLinks) =>
     sql<
         string | null
     >`case when ${table.record} is null then coalesce(${table.sharedBy}, ${table.granterUserId}) else ${table.sharedBy} end`;
+/*
+ * Who made a link: whose it is to change, to stop and to note something about. One that lets people edit
+ * goes on at another member's new address, whose record it then carries, so `shared_by` says who signed
+ * for it last and its granter who made it; so too once it is a view link again.
+ */
+export const linkMaker = sql<
+    string | null
+>`case when ${driveLinks.generation} > 0 then ${driveLinks.granterUserId} else ${makerOf(driveLinks)} end`;
 /* The record, only where nothing else says any more who made it. */
 const goneRecord = (table: typeof driveShares | typeof driveLinks) =>
     sql<Buffer | null>`case when ${table.sharedBy} is null then ${table.record} end`.mapWith(
@@ -403,7 +411,7 @@ export async function inFamily(tx: Tx, groupId: string, userId: string) {
     return member?.state === 'active';
 }
 
-async function isManager(tx: Tx | typeof db, groupId: string, userId: string) {
+export async function isManager(tx: Tx | typeof db, groupId: string, userId: string) {
     const [member] = await tx
         .select({ roles: groupMemberships.roles, state: groupMemberships.state })
         .from(groupMemberships)
@@ -459,7 +467,10 @@ export async function listFamilyShares(groupId: string, userId: string) {
                 createdAt: driveLinks.createdAt,
                 expiresAt: driveLinks.expiresAt,
                 hasPassword: driveLinks.hasPassword,
-                sharedBy: makerOf(driveLinks),
+                sharedBy: linkMaker,
+                role: driveLinks.role,
+                generation: driveLinks.generation,
+                spaceLimit: driveLinks.spaceLimit,
                 record: driveLinks.record,
                 recordSignature: driveLinks.recordSignature,
                 recordMlDsaKey: driveLinks.recordMlDsaKey,

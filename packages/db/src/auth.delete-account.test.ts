@@ -12,6 +12,7 @@ import {
     resetDatabase,
     sentFileInput,
 } from '../test/helpers';
+import { letEdit } from '../test/edit-link';
 import * as signed from '../test/signed';
 import * as auth from './auth';
 import { db } from './client';
@@ -26,6 +27,7 @@ import {
     affiliateEarnings,
     affiliates,
     driveAddLinks,
+    driveLinkGenerations,
     driveLinks,
     driveNodes,
     driveObjectDeletions,
@@ -561,16 +563,20 @@ test('is deleted however it is named: every key that leaves a row behind can los
         shareEnvelope: randomBytes(4565),
         ...record,
     });
-    await db.insert(driveLinks).values({
-        workspaceId: areaId,
-        nodeId: familyRoot,
-        granterUserId: leaver.userId,
-        tokenHash: randomBytes(32),
-        keyEpoch: 1,
-        linkEnvelope: randomBytes(72),
-        linkSalt: randomBytes(16),
-        ...record,
-    });
+    const [link] = await db
+        .insert(driveLinks)
+        .values({
+            workspaceId: areaId,
+            nodeId: familyRoot,
+            granterUserId: leaver.userId,
+            tokenHash: randomBytes(32),
+            keyEpoch: 1,
+            linkEnvelope: randomBytes(72),
+            linkSalt: randomBytes(16),
+            ...record,
+        })
+        .returning({ id: driveLinks.id });
+    await letEdit(link!.id);
 
     // The family: they invited, joined, admitted and held people back, and once paid.
     const invitation = {
@@ -673,6 +679,10 @@ test('is deleted however it is named: every key that leaves a row behind can los
     }
     expect(untested, 'keys no row named the deleted account by').toEqual([]);
     expect(await db.select().from(users).where(eq(users.id, leaver.userId))).toEqual([]);
+    // The keys their link wrote with stay, without them: what it wrote in the family's folder does.
+    expect(await db.select().from(driveLinkGenerations)).toMatchObject([
+        { linkId: link!.id, granterUserId: null, record: record.record, endedAt: null },
+    ]);
     // What was other people's is still theirs.
     expect(await db.select().from(affiliateEarnings)).toHaveLength(1);
     expect(await db.select().from(groupInvitations)).toHaveLength(2);

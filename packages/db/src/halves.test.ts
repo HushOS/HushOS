@@ -32,7 +32,7 @@ const nameOf = ({ signature }: (typeof SIGNATURE_COLUMNS)[number]) =>
     `${getTableName(getColumnTable(signature))}.${signature.name}`;
 /* Signatures of other things: of people's keys, shares, links, families, devices and sign-in. */
 const OF_NO_RECORD =
-    /^(account_|accounts_|group|two_step|drive_shares\.record_signature|drive_links\.record_signature|drive_former_sealers\.keys_signature|drive_signature_batches\.signature|drive_add_links\.)/;
+    /^(account_|accounts_|group|two_step|drive_shares\.record_signature|drive_links\.record_signature|drive_link_generations\.record_signature|drive_former_sealers\.keys_signature|drive_signature_batches\.signature|drive_add_links\.)/;
 
 test('every column with a record’s signature is one the clean-up reads', async () => {
     const { rows } = await db.execute<{ name: string }>(sql`
