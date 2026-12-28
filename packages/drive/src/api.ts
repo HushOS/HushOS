@@ -1290,8 +1290,11 @@ export type StorageBreakdown = {
     /* Earlier versions, but for those of files in the Trash: `trashBytes` has them. */
     supersededBytes: string;
     supersededVersions: number;
-    /* What discarding every earlier version frees, those of files in the Trash too. */
-    removableBytes: string;
+    /*
+     * What discarding every earlier version frees, those of files in the Trash too. Left out by a server
+     * from before it.
+     */
+    removableBytes?: string;
 };
 
 /*
@@ -1499,7 +1502,13 @@ export interface DriveApi {
     purge(workspaceId: string, nodeId: string): Promise<{ purged: boolean }>;
     emptyTrash(workspaceId: string): Promise<{ purged: number; remaining: number }>;
     storageBreakdown(workspaceId: string): Promise<StorageBreakdown>;
-    discardSupersededVersions(workspaceId: string): Promise<{ purged: number; remaining: number }>;
+    /*
+     * `remaining` leaves out those of files in the Trash: the released phone apps stop at 0, and show a size
+     * without them. `removable` is all that are left; a server from before it leaves it out.
+     */
+    discardSupersededVersions(
+        workspaceId: string,
+    ): Promise<{ purged: number; remaining: number; removable?: number }>;
     copy(workspaceId: string, sourceNodeId: string, input: CopyInput): Promise<{ node: NodeView }>;
     versions(workspaceId: string, nodeId: string): Promise<{ versions: VersionListView[] }>;
     restoreVersion(workspaceId: string, versionId: string): Promise<{ node: NodeView }>;

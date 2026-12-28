@@ -1603,7 +1603,7 @@ What each Polar status means for a personal plan:
 - Nothing is deleted when storage drops to Free.
 - Someone over it can still read, download and delete everything.
 - Uploads, and anything else that adds to the space, are refused until they make room, pay or choose a plan.
-- Trash is purged after 30 days, and so is a file's earlier version unless a save replaces it sooner, whatever the plan, as always. The storage-full dialog removes them only on a click.
+- Trash and earlier versions are purged after 30 days whatever the plan, as always. A later save purges a file's earlier version sooner; another save in the same editing session doesn't. The storage-full dialog removes them only on a click.
 
 #### A new checkout revokes a lapsed plan first
 

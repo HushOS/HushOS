@@ -38,7 +38,11 @@ vi.mock('@/lib/account/device-session', () => ({ sessionNow: () => () => world.s
 vi.mock('@/components/ui/toast', () => ({
     toast: { add: ({ title }: { title: string }) => world.said.push(title) },
 }));
-vi.mock('@/components/drive/viewers/preview', () => ({ Preview: () => null }));
+/* The viewer, for what it says above the version it shows. */
+vi.mock('@/components/drive/viewers/preview', () => ({
+    Preview: ({ current, version }: { current: unknown; version?: { banner: string } }) =>
+        current ? <p>{version?.banner}</p> : null,
+}));
 vi.mock('@/components/drive/file-mark', () => ({ FileMark: () => null }));
 vi.mock('@/lib/drive/transfers/downloads', () => ({ downloadNodes: () => {} }));
 vi.mock('@/lib/platform/sounds', () => ({ cue: () => {} }));
@@ -166,14 +170,18 @@ test('a version this person may not delete is there to restore, and offers no De
     expect(screen.queryByRole('button', { name: 'Delete earlier version' })).toBeNull();
 });
 
-test('after a restore the days left are the replaced version’s own, not the restored one’s', async () => {
+test('after a restore, when the other was replaced and its days left are its own, not the restored one’s', async () => {
+    const user = userEvent.setup();
     const ago = (days: number) => new Date(Date.now() - days * 86_400_000 - 60_000).toISOString();
     const listed = await world.list();
+    const replaced = ago(2);
     world.list = async () => [
         // Restored: it landed 25 days ago, and took the other's place 2 days ago.
         { ...(listed[0] as object), createdAt: ago(25), readyAt: ago(25) },
-        { ...(listed[1] as object), createdAt: ago(10), readyAt: ago(10), supersededAt: ago(2) },
+        { ...(listed[1] as object), createdAt: ago(10), readyAt: ago(10), supersededAt: replaced },
     ];
     opened(new QueryClient());
     expect(await screen.findByText(/deleted in 28 days/)).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Preview earlier version' }));
+    expect(screen.getByText(`Replaced on ${replaced}; it stays 28 more days.`)).toBeVisible();
 });

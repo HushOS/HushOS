@@ -29,6 +29,7 @@ import {
     documentResponse,
     downloadUrlResponse,
     drainResponse,
+    versionsDiscardedResponse,
     epochsResponse,
     rekeysDueResponse,
     workspaceGrantsResponse,
@@ -489,9 +490,7 @@ type ObjectUrlsReply = Every<
 type CompletedReply = Every<[Reply<typeof drive.completeUpload>, Reply<typeof drive.attachUpload>]>;
 type LinkReply = Every<[Reply<typeof drive.createLink>, Reply<typeof drive.updateLink>]>;
 type RevokedReply = Every<[Reply<typeof drive.revokeShare>, Reply<typeof drive.revokeLink>]>;
-type DrainReply = Every<
-    [Reply<typeof drive.emptyTrash>, Reply<typeof drive.discardSupersededVersions>]
->;
+type DrainReply = Reply<typeof drive.emptyTrash>;
 
 /* An upload as uploadView makes it: open with its object, and aborted with the object retired. */
 const openUpload = {
@@ -1748,7 +1747,17 @@ const cases: Record<string, Case> = {
         stray: () => [],
         required: ['storage', (v) => delete v.trashBytes],
     },
-    'POST /drive/workspaces/:id/{trash/empty,versions/discard-superseded}': {
+    'POST /drive/workspaces/:id/versions/discard-superseded': {
+        schema: versionsDiscardedResponse,
+        samples: {
+            more: { purged: 200, remaining: 0, removable: 3 } satisfies Reply<
+                typeof drive.discardSupersededVersions
+            >,
+        },
+        stray: () => [],
+        required: ['more', (v) => delete v.removable],
+    },
+    'POST /drive/workspaces/:id/trash/empty': {
         schema: drainResponse,
         samples: {
             more: { purged: 100, remaining: 101 } satisfies DrainReply,
@@ -2003,7 +2012,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/nodes/:id/rotation/freeze': freezeNodesResponse,
     'POST /api/drive/nodes/:id/rotation/items': rotationItemsResponse,
     'GET /api/drive/workspaces/:id/storage': storageResponse,
-    'POST /api/drive/workspaces/:id/versions/discard-superseded': drainResponse,
+    'POST /api/drive/workspaces/:id/versions/discard-superseded': versionsDiscardedResponse,
     'POST /api/drive/workspaces/:id/trash/empty': drainResponse,
     'POST /api/drive/versions/urls': objectUrlsResponse,
     'GET /api/drive/versions/:id/url': downloadUrlResponse,

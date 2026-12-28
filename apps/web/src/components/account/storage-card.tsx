@@ -17,7 +17,11 @@ import { toast } from '@/components/ui/toast';
 import { driveError, formatBytes } from '@/lib/drive/drive';
 import { formatQuota, formatSpace, storageQueryOptions } from '@/lib/billing/queries';
 import { cue } from '@/lib/platform/sounds';
-import { removeEarlierVersions, storageBreakdownQueryOptions } from '@/lib/billing/storage';
+import {
+    removableBytes,
+    removeEarlierVersions,
+    storageBreakdownQueryOptions,
+} from '@/lib/billing/storage';
 
 /*
  * How much room is left and what is using it: files, earlier versions and the
@@ -117,7 +121,7 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
     const trash = breakdown.data ? Number(breakdown.data.trashBytes) : null;
     const versions = breakdown.data ? Number(breakdown.data.supersededBytes) : null;
     // What Remove deletes: those of files in the Trash too, which the Trash's own figure has.
-    const removable = Number(breakdown.data?.removableBytes ?? 0);
+    const removable = Number(removableBytes(breakdown.data));
     const parts =
         trash !== null && versions !== null
             ? { files: Math.max(0, own - trash - versions), versions, trash }

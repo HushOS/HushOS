@@ -314,7 +314,7 @@ function VersionList({
                         </div>
                     ) : (
                         <p className="px-3 py-5 text-sm text-muted-foreground">
-                            The version before stays for 30 days, or until the next save.
+                            The version before stays for up to 30 days.
                         </p>
                     ))}
             </div>
@@ -331,7 +331,7 @@ function VersionList({
                     onDownload={download}
                     version={{
                         meta: `Earlier version · ${formatWhen(earlier.readyAt ?? earlier.createdAt)} · ${sizeOf(earlier)}`,
-                        banner: `Replaced ${replacedWhen(current?.readyAt ?? current?.createdAt ?? earlier.createdAt)}${
+                        banner: `Replaced${earlier.supersededAt ? ` ${replacedWhen(earlier.supersededAt)}` : ''}${
                             daysLeft !== null
                                 ? `; it stays ${daysLeft} more ${daysLeft === 1 ? 'day' : 'days'}.`
                                 : '.'

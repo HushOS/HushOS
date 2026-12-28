@@ -7,6 +7,9 @@ import { expect, test, vi } from 'vitest';
  */
 const world = vi.hoisted(() => ({
     left: 250,
+    /* Of those, the last ones are of files in the Trash, which only a newer server tells of. */
+    trashed: 0,
+    says: true,
     asked: 0,
     signedIn: true,
     signOutAt: 0,
@@ -27,11 +30,15 @@ vi.mock('@/lib/drive/drive', () => ({
             const purged = Math.min(100, world.left);
             world.left -= purged;
             if (world.asked === world.signOutAt) world.signedIn = false;
-            return { purged, remaining: world.left };
+            return {
+                purged,
+                remaining: Math.max(0, world.left - world.trashed),
+                ...(world.says && { removable: world.left }),
+            };
         },
     },
 }));
-const { removeEarlierVersions } = await import('./storage');
+const { removableBytes, removeEarlierVersions } = await import('./storage');
 
 test('every batch goes while signed in; a sign-out part way sends no other and says nothing', async () => {
     expect(await removeEarlierVersions(new QueryClient(), 'me')).toBe(250);
@@ -39,6 +46,20 @@ test('every batch goes while signed in; a sign-out part way sends no other and s
     Object.assign(world, { left: 250, asked: 0, signOutAt: 1, refreshed: 0 });
     expect(await removeEarlierVersions(new QueryClient(), 'me')).toBeNull();
     expect(world).toMatchObject({ asked: 1, left: 150, refreshed: 0 });
+});
+
+test('it goes on to those of files in the Trash, and by a server that doesn’t count them to where that says', async () => {
+    Object.assign(world, { left: 250, trashed: 150, asked: 0, signOutAt: 0, signedIn: true });
+    expect(await removeEarlierVersions(new QueryClient(), 'me')).toBe(250);
+    Object.assign(world, { left: 250, says: false, asked: 0 });
+    expect(await removeEarlierVersions(new QueryClient(), 'me')).toBe(100);
+    Object.assign(world, { trashed: 0, says: true });
+});
+
+test('the size it asks with is all that goes; from a server that doesn’t say, what is outside the Trash, never 0', () => {
+    const figures = { trashBytes: '9', trashItems: 1, supersededBytes: '5', supersededVersions: 1 };
+    expect(removableBytes({ ...figures, removableBytes: '7' })).toBe(7n);
+    expect(removableBytes(figures)).toBe(5n);
 });
 
 test.each([
