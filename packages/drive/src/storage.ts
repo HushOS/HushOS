@@ -129,8 +129,6 @@ export function createObjectStore(config: StoreConfig) {
                 }),
                 { abortSignal },
             );
-            // Whatever these credentials were refused before.
-            hides = false;
             const entries = (marker: boolean, list: typeof page.DeleteMarkers) =>
                 (list ?? []).flatMap(({ Key, VersionId, IsLatest, LastModified }) =>
                     Key && VersionId

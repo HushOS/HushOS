@@ -2136,7 +2136,7 @@ Database backups are already an operator duty; Drive adds the bucket.
 - Replication is the application's, driven by the database.
 - Bucket versioning at the store stays off wherever it can be turned off. Backblaze B2 always keeps versions.
     - A store that keeps them only hides what is deleted by name. So the worker lists the versions of the object's exact key and deletes each by its id, markers included, at the primary and at the replica. The outbox row is closed only then.
-    - R2 and Garage answer that they don't know the listing; there the object is deleted by name. When a store that lists no versions says that it put a marker over the object, the deletion counts as failed: the bytes are still there.
+    - R2 and Garage answer that they don't know the listing; there the object is deleted by name. When a store that lists no versions says that it put a marker over the object, the deletion counts as failed: the bytes are still there. The worker remembers that of the bucket until it is started again, and deletes nothing more by name there, or every try would add a marker. It can't ask instead whether the object is hidden already: AWS says so in its answer to `HEAD`, Backblaze's documentation doesn't.
     - A deletion that a store refuses (a missing right, Object Lock) stays open, comes after all the others in the next run, and is counted for the operator.
     - What earlier versions of the worker only hid is found by the nightly sweep, which lists the markers under `ws/` and deletes what has been hidden for a week and no row names.
     - Evidence copies are still deleted by name, as Object Lock is advised there and refuses anything else until it ends.
