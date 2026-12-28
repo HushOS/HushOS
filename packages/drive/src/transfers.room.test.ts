@@ -11,7 +11,7 @@ import {
     settle,
     type Journal,
 } from './transfers.harness';
-import type { UploadMove } from './journal';
+import type { JournalEntry, UploadMove } from './journal';
 import type { MemoryFile } from './transfers';
 
 /*
@@ -554,8 +554,13 @@ describe('one the server no longer knows', () => {
     }
 
     test.each(WHEN)('%s, and it may have finished: said, and never sent again', async (when) => {
-        for (const older of [false, true]) {
-            const { h, id, stash, journal } = await forgotten({ asked: true, when, older });
+        // An older row can't say, whatever it was: a copy it is of may have.
+        for (const it of [
+            { asked: true },
+            { asked: true, older: true },
+            { asked: false, older: true },
+        ]) {
+            const { h, id, stash, journal } = await forgotten({ ...it, when });
             expect(h.item(id)).toMatchObject({ status: 'failed', error: GONE, needsFile: true });
             expect(h.server.begins).toEqual([]);
             // Nothing of it is left to come back, or to take up room.
@@ -570,11 +575,9 @@ describe('one the server no longer knows', () => {
     });
 
     test.each(WHEN)('%s, and it never finished: it starts over once', async (when) => {
-        for (const older of [false, true]) {
-            const { h, id } = await forgotten({ asked: false, when, older });
-            expect(h.item(id).status).toBe('done');
-            expect(h.server.begins).toHaveLength(1);
-        }
+        const { h, id } = await forgotten({ asked: false, when });
+        expect(h.item(id).status).toBe('done');
+        expect(h.server.begins).toHaveLength(1);
     });
 
     test('all of it sent, but finishing never asked: it starts over too', async () => {
@@ -585,7 +588,7 @@ describe('one the server no longer knows', () => {
         const update = journal.update.bind(journal);
         // The tab goes between the last part and the mark.
         journal.update = (row, patch) =>
-            patch({ ...journal.entries.get(row)! }).finishAsked
+            patch({ ...journal.entries.get(row)! })?.finishAsked
                 ? new Promise(() => {})
                 : update(row, patch);
         await before.land();
@@ -605,8 +608,8 @@ describe('one the server no longer knows', () => {
         const id = await copy(h, 'one');
         const update = h.journal.update.bind(h.journal);
         h.journal.update = async (row, patch) => {
-            if (patch({ ...h.journal.entries.get(row)! }).finishAsked) throw new Error('No disk.');
-            await update(row, patch);
+            if (patch({ ...h.journal.entries.get(row)! })?.finishAsked) throw new Error('No disk.');
+            return update(row, patch);
         };
         await h.land();
         expect(h.server.completed).toEqual([]);
@@ -615,6 +618,131 @@ describe('one the server no longer knows', () => {
         await h.manager.retry(id);
         await settle(1_000);
         expect(h.item(id).status).toBe('done');
+    });
+
+    /* A copy whose begun row was refused by the disk, and which the person sends on with Retry. */
+    async function unwritten(options: Parameters<typeof harness>[0] = {}) {
+        const stash = fakeStash();
+        const h = tab({ stash, ...options });
+        const { journal } = h;
+        const put = journal.put.bind(journal);
+        journal.put = async () => {
+            throw new Error('No disk.');
+        };
+        const id = await copy(h, 'one');
+        expect(h.item(id).status).toBe('failed');
+        expect(journal.entries.size).toBe(0);
+        return { h, id, stash, journal, put };
+    }
+
+    test.each(['no row', 'the row of an upload begun before'])(
+        'its own row was never written (%s): it is before finishing is asked',
+        async (there) => {
+            const it = await unwritten({ completeHold: () => new Promise(() => {}) });
+            const { h, id, stash, journal, put } = it;
+            const other = {
+                id,
+                workspaceId: 'ws',
+                uploadId: 'up-0',
+                finishAsked: false,
+                parts: { 1: { digest: 'its own', etag: 'its own' } },
+            } as unknown as JournalEntry;
+            if (there !== 'no row') journal.entries.set(id, other);
+            await h.manager.retry(id);
+            await settle(1_000);
+            // What this one sends is never written down as the other's.
+            if (there !== 'no row') expect(journal.entries.get(id)).toEqual(other);
+            journal.put = put;
+            await h.land();
+            expect(h.item(id).status).toBe('completing');
+            const { digest } = journal.entries.get(id)!.parts[1]!;
+            expect(digest).toMatch(/^d-mem-0-/);
+            expect(journal.entries.get(id)).toMatchObject({
+                uploadId: 'up-1',
+                finishAsked: true,
+                parts: { 1: { digest, etag: 'etag' } },
+            });
+            h.server.uploads.clear();
+            const again = reloaded({ before: h, stash, journal });
+            await again.manager.restore('ws');
+            for (let n = 0; n < 3; n++) await again.land();
+            expect(again.item(id)).toMatchObject({ status: 'failed', error: GONE });
+            expect(again.server.begins).toEqual([]);
+        },
+    );
+
+    test('its own row can’t be written then either: finishing isn’t asked', async () => {
+        const { h, id } = await unwritten();
+        await h.manager.retry(id);
+        await settle(1_000);
+        await h.land();
+        expect(h.server.completed).toEqual([]);
+        expect(h.item(id).status).toBe('failed');
+    });
+
+    test('cancelled as that is noted: its row isn’t written back', async () => {
+        const h = tab({ stash: fakeStash() });
+        const id = await copy(h, 'one');
+        const { journal } = h;
+        const update = journal.update.bind(journal);
+        let go!: () => void;
+        const held = new Promise<void>((resolve) => (go = resolve));
+        journal.update = async (row, patch) => {
+            if (patch({ ...journal.entries.get(row)! })?.finishAsked) await held;
+            return update(row, patch);
+        };
+        await h.land();
+        void h.manager.cancel(id);
+        await settle(100);
+        expect(journal.entries.size + journal.queued.size).toBe(0);
+        go();
+        await settle(1_000);
+        expect(journal.entries.size + journal.queued.size).toBe(0);
+        expect(h.server.completed).toEqual([]);
+    });
+
+    test.each(['no longer known', 'finished'])(
+        '%s, and the tab goes as it is cleared away: the next one doesn’t send it either',
+        async (how) => {
+            const stash = fakeStash();
+            const before = tab({ stash, completeHold: () => new Promise(() => {}) });
+            const id = await copy(before, 'one');
+            await before.land();
+            const { journal } = before;
+            const past = new Date(Date.now() - 1).toISOString();
+            journal.entries.set(id, { ...journal.entries.get(id)!, expiresAt: past });
+            if (how === 'finished') before.server.uploads.get('up-1')!.status = 'completed';
+            else before.server.uploads.clear();
+            const forget = journal.forget.bind(journal);
+            journal.forget = () => new Promise(() => {});
+            const closed = reloaded({ before, stash, journal });
+            void closed.manager.restore('ws');
+            await settle(1_000);
+            journal.forget = forget;
+            const h = reloaded({ before, stash, journal });
+            await h.manager.restore('ws');
+            for (let n = 0; n < 3; n++) await h.land();
+            expect(closed.server.begins).toEqual([]);
+            expect(h.server.begins).toEqual([]);
+            expect(h.state().uploads.map(({ error }) => error)).toEqual(
+                how === 'finished' ? [] : [GONE],
+            );
+            expect(journal.entries.size + journal.queued.size).toBe(0);
+        },
+    );
+
+    test('it may have finished, and its bytes don’t match: not sent again either', async () => {
+        const stash = fakeStash();
+        const before = tab({ stash, completeHold: () => new Promise(() => {}) });
+        const id = await copy(before, 'one');
+        await before.land();
+        before.server.uploads.clear();
+        stash.bytes.get('one')!.fill(8);
+        const h = reloaded({ before, stash, journal: before.journal });
+        await h.manager.restore('ws');
+        for (let n = 0; n < 3; n++) await h.land();
+        expect(h.item(id)).toMatchObject({ status: 'failed', error: GONE });
+        expect(h.server.begins).toEqual([]);
     });
 });
 

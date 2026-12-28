@@ -776,12 +776,10 @@ function thumbnailBytesOf(trailer: Uint8Array | null | undefined) {
 }
 /*
  * Whether a begun upload may be a file by now, whatever this device heard of it. An older row doesn't
- * say whether finishing was asked: one with all its parts there may have been.
+ * say whether finishing was asked: a copy, which would go again by itself, counts as one that may be.
  */
-function mayHaveFinished({ finishAsked, file, thumbnail, parts }: JournalEntry) {
-    if (finishAsked !== undefined) return finishAsked;
-    const landed = Object.values(parts).filter(({ etag }) => etag).length;
-    return landed >= plannedChunks(file.size, thumbnailBytesOf(thumbnail));
+function mayHaveFinished({ finishAsked, origin }: JournalEntry) {
+    return finishAsked ?? onlyHere(origin ?? 'file');
 }
 
 function isConflicted(error: unknown) {
@@ -1468,12 +1466,12 @@ export function createTransferManager(options: TransferManagerOptions) {
             );
             rememberUrls(u, parts, urlExpiresAt);
             // Asking gave it more time: a reload past the first end must not take it for over.
-            if (uploadExpiresAt && u.entry?.uploadId === id)
-                await journalOf(u)
-                    ?.update(u.entry.id, (entry) =>
-                        entry.uploadId === id ? { ...entry, expiresAt: uploadExpiresAt } : entry,
-                    )
-                    .catch(() => {});
+            if (uploadExpiresAt && u.entry?.uploadId === id) {
+                u.entry = { ...u.entry, expiresAt: uploadExpiresAt };
+                await journalUpdate(u, (row) => ({ ...row, expiresAt: uploadExpiresAt })).catch(
+                    () => {},
+                );
+            }
         })()
             .catch((error: unknown) => {
                 const waitMs = passing(error)?.waitMs;
@@ -1521,14 +1519,24 @@ export function createTransferManager(options: TransferManagerOptions) {
         for (const part of parts) u.urls.set(part.partNumber, { url: part.url, expiresAt });
     }
 
+    /*
+     * A change to this upload's own row. False where there is none on disk: it was never written, or an
+     * upload begun before under the same id is still there, whose parts and digests are its own.
+     */
+    async function journalUpdate(u: Internal, change: (row: JournalEntry) => JournalEntry) {
+        const { entry } = u;
+        if (!entry) return false;
+        return journalOf(u)?.update(entry.id, (row) =>
+            row.uploadId === entry.uploadId ? change(row) : null,
+        );
+    }
+    /* With no row of its own on disk nothing resumes this upload, so there is nothing to check a part against. */
     async function journalPart(
         u: Internal,
         part: number,
         patch: Partial<JournalEntry['parts'][string]>,
     ) {
-        const journal = journalOf(u);
-        if (!journal || !u.entry) return;
-        await journal.update(u.entry.id, (entry) => ({
+        await journalUpdate(u, (entry) => ({
             ...entry,
             parts: {
                 ...entry.parts,
@@ -1563,16 +1571,22 @@ export function createTransferManager(options: TransferManagerOptions) {
     }
     /*
      * On disk before its completion is sent, as a digest is before its part: a row that can't say so
-     * would have a file deleted since made again (mayHaveFinished). Tried twice, then not sent.
+     * would have a file deleted since made again (mayHaveFinished), and so would a missing one, which is
+     * written whole here. Tried twice, then not sent.
      */
-    async function journalFinish(u: Internal) {
+    async function journalFinish(u: Internal, generation: number) {
         const journal = journalOf(u);
         const { entry } = u;
         if (!journal || !entry) return;
-        const asked = () =>
-            journal.update(entry.id, (row) =>
-                row.uploadId === entry.uploadId ? { ...row, finishAsked: true } : row,
-            );
+        const asked = async () => {
+            if (await journalUpdate(u, (row) => ({ ...row, finishAsked: true }))) return;
+            // Gone with a cancel or a sign-out, it stays so.
+            if (u.generation !== generation || !sessionStill(u)) throw new Error('Cancelled.');
+            const parts: JournalEntry['parts'] = {};
+            for (const [part, digest] of u.digests)
+                parts[part] = { ...entry.parts[part], digest, ...u.parts.get(part) };
+            await journal.put({ ...entry, parts, finishAsked: true, updatedAt: now() });
+        };
         await asked().catch(asked);
     }
     /* Drops the begun row only: the upload is starting over and stays queued. */
@@ -1755,13 +1769,10 @@ export function createTransferManager(options: TransferManagerOptions) {
     }
     /* What outlives the tab: its journal rows and its stash, so a reload never brings it back. */
     async function forgetRows(u: Internal) {
-        await journalRemove(u);
-        if (u.queued) {
-            await journalOf(u)
-                ?.removeQueued(u.queued.id)
-                .catch(() => {});
-            u.queued = null;
-        }
+        const journal = journalOf(u);
+        if (u.entry || u.queued) await journal?.forget(u.item.id).catch(() => {});
+        u.entry = null;
+        u.queued = null;
         if (u.stash && options.stash) {
             await options.stash.remove(u.stash).catch(() => {});
             u.stash = null;
@@ -2890,7 +2901,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         let name = record;
         const recordRun = async () => {
             if (!recorded) {
-                await journalFinish(u);
+                await journalFinish(u, generation);
                 await u.produced?.beforeComplete?.();
             }
             recorded = true;
@@ -4090,7 +4101,8 @@ export function createTransferManager(options: TransferManagerOptions) {
                 }
             // A copy goes on from its stash unasked; a file was chosen again by the person, who wants it there.
             const gone = u.finishAsked && onlyHere(u.item.origin) ? 'gone' : 'restart';
-            state = same ? await standing(u, opened, gone) : 'restart';
+            // Nor is one that may have finished sent again unasked where its bytes don't match.
+            state = same || gone === 'gone' ? await standing(u, opened && same, gone) : 'restart';
             if (over()) return unknown;
             // Still finishing under keys that are gone: nothing was proven, so Retry checks again.
             if (state === 'gone' || (!opened && state === 'completing')) {
@@ -4400,7 +4412,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (new Date(expiresAt).getTime() <= now()) return 'expired';
             await journal
                 ?.update(entry.id, (row) =>
-                    row.uploadId === entry.uploadId ? { ...row, expiresAt } : row,
+                    row.uploadId === entry.uploadId ? { ...row, expiresAt } : null,
                 )
                 .catch(() => {});
             return { ...entry, expiresAt };
@@ -4459,9 +4471,11 @@ export function createTransferManager(options: TransferManagerOptions) {
             // resume: the server's side is aborted and the file goes back to the person.
             if (!entry) {
                 await api.abortUpload(kept.workspaceId, kept.uploadId).catch(() => {});
-                await journal.remove(kept.id).catch(() => {});
-                if (again) continue;
-                if (queued) await journal.removeQueued(kept.id).catch(() => {});
+                if (again) {
+                    await journal.remove(kept.id).catch(() => {});
+                    continue;
+                }
+                await journal.forget(kept.id).catch(() => {});
                 if (kept.stash && options.stash)
                     await options.stash.remove(kept.stash).catch(() => {});
                 continue;
@@ -4644,8 +4658,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             ];
             for (const { id, stash } of rows) {
                 if (stash) await options.stash?.remove(stash);
-                await journal.remove(id);
-                await journal.removeQueued(id);
+                await journal.forget(id);
             }
             forgottenAt.set(workspaceId, ++forgets);
             // Taken up from a row read just before it went.

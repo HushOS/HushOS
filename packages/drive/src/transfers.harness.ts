@@ -663,6 +663,10 @@ export function harness(
         abortUpload: async (_ws: string, id: string) => {
             server.aborted.push(id);
             const upload = server.uploads.get(id);
+            if (upload?.status === 'completed')
+                throw new DriveApiError('This upload already finished.', 'conflict', 409, {
+                    upload: 'completed',
+                });
             if (upload) upload.status = 'aborted';
             return { aborted: true };
         },
@@ -721,12 +725,12 @@ export function harness(
     // The fake store learns of a landed part the same way the journal does: from its etag.
     const original = journal.update.bind(journal);
     journal.update = async (id, patch) => {
-        await original(id, patch);
+        const written = await original(id, patch);
         const entry = journal.entries.get(id);
         const upload = entry && server.uploads.get(entry.uploadId);
-        if (!entry || !upload) return;
-        for (const [part, journaled] of Object.entries(entry.parts))
-            if (journaled.etag) upload.parts.set(Number(part), journaled.etag);
+        for (const [part, journaled] of Object.entries((upload && entry?.parts) ?? {}))
+            if (journaled.etag) upload!.parts.set(Number(part), journaled.etag);
+        return written;
     };
     return {
         manager,

@@ -1173,7 +1173,7 @@ describe('a journal that refuses a landed part', () => {
             const current = journal.entries.get(id);
             if (
                 current &&
-                patch(current).parts[part]?.etag &&
+                patch(current)?.parts[part]?.etag &&
                 !current.parts[part]?.etag &&
                 refused < times
             ) {
@@ -2081,8 +2081,8 @@ describe('two tabs on one device', () => {
         const waiting = ids[2]!;
         let deleted!: () => void;
         const deleting = new Promise<void>((resolve) => (deleted = resolve));
-        const remove = first.journal.removeQueued.bind(first.journal);
-        first.journal.removeQueued = async (id) => {
+        const remove = first.journal.forget.bind(first.journal);
+        first.journal.forget = async (id) => {
             await deleting;
             return remove(id);
         };
@@ -2271,7 +2271,7 @@ describe('two tabs on one device', () => {
         const { first, second, ids, locks } = await sending();
         await second.manager.restore('ws');
         // One copy's row won't go (its database is busy) until sign-out stops waiting for it.
-        first.journal.removeQueued = () => new Promise(() => {});
+        first.journal.forget = () => new Promise(() => {});
         let cleared!: () => void;
         const clearing = new Promise<void>((resolve) => (cleared = resolve));
         const clear = first.journal.clear.bind(first.journal);
@@ -2334,9 +2334,9 @@ describe('two tabs on one device', () => {
             stash,
             journal: {
                 ...before.journal,
-                removeQueued: async (id) => {
+                forget: async (id) => {
                     await removing;
-                    await before.journal.removeQueued(id);
+                    await before.journal.forget(id);
                 },
             },
         });
@@ -2993,7 +2993,7 @@ describe('queued rows and stashed copies', () => {
     /* Records every journal write from now on. */
     function journalWrites(journal: Journal) {
         const writes: string[] = [];
-        for (const method of ['put', 'update', 'remove', 'putQueued', 'removeQueued'] as const) {
+        for (const method of ['put', 'update', 'remove', 'putQueued', 'forget'] as const) {
             const original = journal[method].bind(journal) as (...args: never[]) => Promise<void>;
             (journal[method] as unknown) = async (...args: never[]) => {
                 writes.push(method);
@@ -4127,7 +4127,7 @@ describe('produced results', () => {
         const begun: { uploadId: string; nodeId: string }[] = [];
         const journal = createMemoryJournal();
         const writes: string[] = [];
-        for (const method of ['put', 'update', 'remove', 'putQueued', 'removeQueued'] as const) {
+        for (const method of ['put', 'update', 'remove', 'putQueued', 'forget'] as const) {
             const original = journal[method].bind(journal) as (...args: unknown[]) => Promise<void>;
             (journal as unknown as Record<string, unknown>)[method] = (...args: unknown[]) => {
                 writes.push(method);
