@@ -36,7 +36,7 @@ What WebKit does differently:
 ### Switches
 
 - **Skip on a server switch at run time.** Playwright's runner loads spec files without `.env`, and its workers with it. A describe-level `test.skip(process.env.X ...)` is decided by both, so a switch set only in `.env` (as CI sets `GROUPS_ENABLED`) reads differently in each, and a block can be skipped everywhere. Decide in a `beforeEach` or `beforeAll` (`two-step.spec.ts`, the `families off` block).
-- **A spec that reads `GROUPS_ENABLED` runs with families on as well.** `scripts/e2e-shard.ts` finds it by that name and gives it to the families jobs; no list to add it to.
+- **CI's servers have families on, as hushos.com does.** One small job has them off, for the `families off` block of `families.spec.ts`: what a server without families must not show goes there.
 - **A test every job skips fails CI.** `Every browser test ran` names it. What CI can't run is listed by name: `ON_DEMAND` in `areas.ts` for a spec taken by hand, `NEEDS_PLANS` in `scripts/e2e-ran.ts` for a test that needs a server that sells plans.
 
 ### Shared state
