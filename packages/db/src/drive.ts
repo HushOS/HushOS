@@ -5933,9 +5933,7 @@ export async function markPrimaryDeleted(objectId: string, undoUntil: Date | nul
             failedAt: null,
             deleteReplicaAfter:
                 undoUntil && sql`case when ${copied} then ${undoUntil}::timestamptz end`,
-            doneAt: undoUntil
-                ? sql`case when ${copied} then null else ${now}::timestamptz end`
-                : now,
+            doneAt: undoUntil ? sql`case when ${copied} then null else now() end` : sql`now()`,
         })
         .where(eq(driveObjectDeletions.objectId, objectId));
 }
@@ -5963,7 +5961,7 @@ export async function listReplicaDeletionsDue(limit = 200) {
 export async function markObjectDeletionDone(objectId: string) {
     await db
         .update(driveObjectDeletions)
-        .set({ doneAt: new Date() })
+        .set({ doneAt: sql`now()` })
         .where(eq(driveObjectDeletions.objectId, objectId));
 }
 
@@ -6294,8 +6292,18 @@ export async function recordObjectAudit(objectId: string, outcome: AuditOutcome)
         );
 }
 
-/* The keys among `keys` that a row still names: an object, or a deletion still in the outbox. */
-export async function knownObjectKeys(keys: string[]) {
+/* The database's time, whole, to compare with times it wrote itself: a worker's clock may be another. */
+export async function databaseNow() {
+    const { rows } = await db.execute<{ now: string }>(sql`select now()::text as now`);
+    return rows[0]!.now;
+}
+
+/*
+ * The keys among `keys` that a row still names: an object, or a deletion still in the outbox. With
+ * `closedSince` (databaseNow) also a deletion that was over only after it, for a listing begun then:
+ * the object may be in it, though its bytes are gone.
+ */
+export async function knownObjectKeys(keys: string[], closedSince?: string) {
     if (!keys.length) return new Set<string>();
     const objects = await db
         .select({ key: driveObjects.objectKey })
@@ -6305,7 +6313,15 @@ export async function knownObjectKeys(keys: string[]) {
         .select({ key: driveObjectDeletions.objectKey })
         .from(driveObjectDeletions)
         .where(
-            and(inArray(driveObjectDeletions.objectKey, keys), isNull(driveObjectDeletions.doneAt)),
+            and(
+                inArray(driveObjectDeletions.objectKey, keys),
+                or(
+                    isNull(driveObjectDeletions.doneAt),
+                    closedSince === undefined
+                        ? undefined
+                        : sql`${driveObjectDeletions.doneAt} >= ${closedSince}::timestamptz`,
+                ),
+            ),
         );
     return new Set([...objects, ...deletions].map((row) => row.key));
 }

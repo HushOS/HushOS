@@ -1557,6 +1557,32 @@ describe('what is left at the replica', () => {
             expect(await own.store.head(key)).toMatchObject({ size: bytes.length });
     });
 
+    test('is not what the outbox deletes there while it is listed', async () => {
+        const [closed, due] = [await stored(1), await stored(2)];
+        await copy('small', { to: own.store });
+        await purge(closed);
+        await purge(due);
+        // Closed before the listing began, with the object still there: that is what is counted.
+        await rows(CLOSE, closed.objectId);
+        const stores = { primary: primary.store, replica: own.store };
+        await deleteObjects(stores);
+        // Opened again by that run, as it has a replica.
+        await rows(CLOSE.replace('null', 'now()'), closed.objectId);
+        await later();
+        const list: ObjectStore['list'] = async (...args) => {
+            const page = await own.store.list(...args);
+            expect(page.objects).toHaveLength(2);
+            expect(await deleteObjects(stores)).toMatchObject({ replicas: 1, failed: 0 });
+            return page;
+        };
+        expect(await countLeftAtReplica({ replica: { list } }, { now: at(8) })).toEqual({
+            objects: 1,
+            bytes: closed.bytes.length,
+            completed: true,
+        });
+        expect(await own.store.head(due.key)).toBeNull();
+    });
+
     test('is counted once in a pass of several runs, apart from the primary’s sweep', async () => {
         const keys = [1, 2, 3, 4, 5].map((n) => `ws/${owner.workspaceId}/${n}`);
         for (const [index, key] of keys.entries())

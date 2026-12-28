@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
     closeDatabase,
     createTestAccount,
@@ -176,6 +176,23 @@ describe('orphan sweep', () => {
         await drive.markObjectDeletionDone(retired.objectId);
         expect(await drive.knownObjectKeys([live.key, retired.key])).toEqual(new Set([live.key]));
         expect(await drive.knownObjectKeys([])).toEqual(new Set());
+    });
+
+    test('knows a deletion that ended after the listing began, whatever the worker’s clock says', async () => {
+        const retired = await published();
+        await drive.trashNode({ workspaceId: account.workspaceId, nodeId: retired.node.id });
+        await drive.purgeNode({ workspaceId: account.workspaceId, nodeId: retired.node.id });
+        const before = await drive.databaseNow();
+        // This worker is an hour behind the database.
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 3600_000 });
+        try {
+            await drive.markObjectDeletionDone(retired.objectId);
+        } finally {
+            vi.useRealTimers();
+        }
+        const after = await drive.databaseNow();
+        expect(await drive.knownObjectKeys([retired.key], before)).toEqual(new Set([retired.key]));
+        expect(await drive.knownObjectKeys([retired.key], after)).toEqual(new Set());
     });
 
     test('a copy is owed by key to what waits for one, whatever id its outbox row has', async () => {

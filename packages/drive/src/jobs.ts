@@ -619,8 +619,13 @@ export async function countLeftAtReplica(
     try {
         let cursor = await driveRepository.getSweepCursor('left-at-replica');
         for (let page = 0; page < (options.pages ?? 20); page++) {
+            // The outbox is drained beside this: what it deletes from here on may still be listed.
+            const begun = await driveRepository.databaseNow();
             const { objects, truncated } = await replica.list(ORPHAN_PREFIX, cursor, 1000);
-            const known = await driveRepository.knownObjectKeys(objects.map(({ key }) => key));
+            const known = await driveRepository.knownObjectKeys(
+                objects.map(({ key }) => key),
+                begun,
+            );
             for (const { size } of selectOrphans(objects, known, now, ORPHAN_MIN_AGE_DAYS)) {
                 counts.objects++;
                 counts.bytes += size;
