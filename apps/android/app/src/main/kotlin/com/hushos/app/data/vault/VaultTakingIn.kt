@@ -7,6 +7,7 @@ import com.hushos.app.data.drive.IdField
 import com.hushos.app.data.drive.ItemUnreadable
 import com.hushos.app.data.drive.NodeView
 import com.hushos.app.data.drive.NotAuthenticated
+import com.hushos.app.data.drive.ScopedId
 import com.hushos.app.data.drive.TakenInAnswer
 import com.hushos.app.data.drive.Unreachable
 import com.hushos.app.data.drive.WaitingPage
