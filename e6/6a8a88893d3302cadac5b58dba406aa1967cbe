@@ -1,0 +1,29 @@
+apps/android/app/src/main/kotlin/com/hushos/app/data/families/FamilyRecords.kt
+  s_ec8dcd04c2aeb0::t_9ede19d1beff62 89-93
+apps/android/app/src/test/kotlin/com/hushos/app/data/families/FamilySyncTest.kt
+  s_ec8dcd04c2aeb0::t_4243d9480ab4e6 350-372
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilyRecords.swift
+  s_ec8dcd04c2aeb0::t_777844ce620502 156-161
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_ec8dcd04c2aeb0::t_be66de2d585951 992,1000-1001,1180,1184
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilyCheckTests.swift
+  s_ec8dcd04c2aeb0::t_a7d2cd26157f6f 3,40-44,46-47
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_ec8dcd04c2aeb0::t_616ead02eaee56 669-688,705,707
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e66a8a88893d3302cadac5b58dba406aa1967cbe",
+  "prompts": {},
+  "sessions": {
+    "s_ec8dcd04c2aeb0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bbc2-6e38-71c3-a199-d84f986888cc",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
