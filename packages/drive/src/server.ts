@@ -2181,10 +2181,12 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
 async function reserveUpload(input: driveRepository.UploadBegin) {
     const { userId, workspaceId } = input;
     const result = await driveRepository.beginUpload(input);
-    if (result.status !== 'ok') {
+    // Refused, or begun before and its answer lost: what was opened at the store just now is not needed.
+    if (result.status !== 'ok' || result.again)
         await primaryStore()
             .abortMultipart(input.object.objectKey, input.multipartId)
             .catch(() => {});
+    if (result.status !== 'ok') {
         switch (result.status) {
             case 'over-quota':
                 throw await overQuota(

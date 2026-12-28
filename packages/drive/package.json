@@ -19,6 +19,7 @@
         "./transfers": "./src/transfers.ts",
         "./save-runs": "./src/save-runs.ts",
         "./save-runs-live": "./src/save-runs-live.ts",
+        "./reach": "./src/reach.ts",
         "./upload-feed": "./src/upload-feed.ts",
         "./connection": "./src/connection.ts",
         "./journal": "./src/journal.ts",

@@ -13,6 +13,7 @@ import { clientFor, clientOfNode, fileNow } from '@/lib/drive/drive';
 import { maybeBeforeSave } from '@/lib/drive/saved-here';
 import { driveApi } from '@/lib/drive/drive-api';
 import { sentToRun } from '@/lib/drive/sent-by';
+import { reach } from '@/lib/platform/reach';
 
 /*
  * The app's download manager: the engine from @hushos/drive with the browser's
@@ -49,6 +50,7 @@ function zip(entries: AsyncIterable<ZipEntry>, sizes: { name: string; size: numb
 export const downloads = createDownloadManager({
     rpc: authClient.rpc,
     api: driveApi,
+    reach,
     openSink,
     // Without the service worker the save dialog needs the click's activation, so
     // the sink opens before any folder is listed or URL minted.
@@ -133,6 +135,7 @@ export function answerRunQuestion(asked: RunQuestion, yes: boolean) {
 }
 authClient.store.subscribe((state, previous) => {
     if (state.unlockedUserId === previous.unlockedUserId) return;
+    downloads.deviceLocked();
     agreed.clear();
     for (const asked of questions) answerRunQuestion(asked, false);
 });

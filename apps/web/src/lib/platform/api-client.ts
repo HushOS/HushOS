@@ -45,7 +45,10 @@ export function anonymousApiClient() {
 export async function unwrapUnread<R extends { data: unknown; error: unknown }>(
     pending: Promise<R>,
 ) {
-    const { data, error } = await pending;
+    const { data, error } = await pending.catch((failure: unknown) => {
+        // Cut off in the middle of its answer, which Eden reads after `fetch` is through.
+        throw failure instanceof Error ? Object.assign(failure, { unanswered: true }) : failure;
+    });
     if (error) {
         const value = (error as { value?: unknown }).value;
         const message =
@@ -76,6 +79,8 @@ export async function unwrapUnread<R extends { data: unknown; error: unknown }>(
             code ? { code } : {},
             typeof status === 'number' ? { status } : {},
             answered ? { answered: true } : {},
+            // What `fetch` threw: nobody answered (`passing`, @hushos/drive/api).
+            value instanceof Error ? { unanswered: true } : {},
         );
     }
     return data as NonNullable<R['data']>;
@@ -87,6 +92,7 @@ export async function unwrapUnread<R extends { data: unknown; error: unknown }>(
  */
 export async function unwrap<R extends { data: unknown; error: unknown }>(pending: Promise<R>) {
     const data = await unwrapUnread(pending);
-    if (typeof data === 'string') throw new Error(OFFLINE_WORDS);
+    if (typeof data === 'string')
+        throw Object.assign(new Error(OFFLINE_WORDS), { unanswered: true });
     return data;
 }

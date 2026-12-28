@@ -59,11 +59,25 @@ export function onStaleIdentity(listener: () => void) {
     staleIdentity = listener;
 }
 
+/* How long a server, or what stands before it, asked to be left alone for: in seconds, or until when. */
+function retryAfter(headers: HeadersInit | undefined) {
+    const said = headers && new Headers(headers).get('retry-after');
+    if (!said) return {};
+    const wait = /^\d+$/.test(said) ? Number(said) * 1000 : Date.parse(said) - Date.now();
+    return wait > 0 ? { retryAfterMs: wait } : {};
+}
+
 /* Like `unwrap`, but keeps the code and data a Drive refusal carries. */
-async function unwrapDrive<R extends { data: unknown; error: unknown; status: number }>(
-    pending: Promise<R>,
-) {
-    const { data, error, status } = await pending;
+async function unwrapDrive<
+    R extends { data: unknown; error: unknown; status: number; headers?: HeadersInit },
+>(pending: Promise<R>) {
+    const { data, error, status, headers } = await pending.catch((failure: unknown) => {
+        // Cut off in the middle of its answer, which Eden reads after `fetch` is through.
+        throw Object.assign(
+            new DriveApiError(OFFLINE_WORDS, 'unavailable', 502, undefined, { unanswered: true }),
+            { cause: failure },
+        );
+    });
     if (error) {
         const value = (error as { value?: unknown }).value;
         const body =
@@ -78,12 +92,14 @@ async function unwrapDrive<R extends { data: unknown; error: unknown; status: nu
                   : 'unavailable',
             status,
             body?.data,
+            // What `fetch` threw, in Eden's own 503: nobody answered.
+            value instanceof Error ? { unanswered: true } : retryAfter(headers),
         );
     }
     // Every route answers with an object. Anything else is another page's (a proxy's sign-in): nothing
     // is known to be done, so it is no answer and no refusal either.
-    if (!data || typeof data !== 'object')
-        throw new DriveApiError(OFFLINE_WORDS, 'unavailable', 502);
+    if (!data || typeof data !== 'object' || Symbol.asyncIterator in data)
+        throw new DriveApiError(OFFLINE_WORDS, 'unavailable', 502, undefined, { unanswered: true });
     // Where each item is answered for itself, one refused for its signature is in an answer that is no refusal.
     const results = (data as { results?: unknown } | null)?.results;
     if (

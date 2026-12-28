@@ -25,8 +25,9 @@ import { newId as mintScopedId, type IdKind } from '@hushos/crypto/ids';
 import type { CompletedNameInput, DriveApi, NodeView, PartUrl } from './api';
 import { isBehind, isUnsent, KEY_CHANGE_GIVE_UP_MS, markUnsent } from './write-gate';
 import type { DriveErrorCode } from './protocol';
-import { DriveApiError, heldCode, LostAccessError } from './api';
+import { DriveApiError, heldCode, LostAccessError, passing } from './api';
 import type { DriveNode, Rpc, RpcOptions } from './client';
+import { backoffDelay, type Reach } from './reach';
 import { RECORD_UNSURE } from './trust';
 import { holdFolder } from './walk-holds';
 import type { UploadFeed } from './upload-feed';
@@ -58,7 +59,9 @@ import type {
  * there on its own, or is reported lost when the stash is gone. A global pool
  * bounds parts in flight across every file, so a hundred small files do not
  * open a hundred connections; failed parts retry with jittered backoff. Each
- * part is encrypted, its digest journaled, then sent.
+ * part is encrypted, its digest journaled, then sent. While HushOS can't be
+ * reached (reach.ts) nothing new is handed out and no try is counted: the queue
+ * goes on by itself once it can.
  */
 
 export type UploadStatus =
@@ -459,8 +462,8 @@ export type TransferManagerOptions = {
     now?: () => number;
     /* The jitter behind retry backoff; tests pin it so a retry cannot land early by chance. */
     random?: () => number;
-    /* Whether the device has no network: a failed part then waits for one without spending a try. Tests stub it. */
-    offline?: () => boolean;
+    /* Whether HushOS answers this device (reach.ts): while it doesn't, uploads wait and no try is spent. */
+    reach: Reach;
     /* Mints an id and its seed in a workspace; @hushos/crypto's newId unless a test pins it. */
     newId?: (kind: IdKind, workspaceId: string) => Promise<{ id: string; seed: string }>;
     /*
@@ -541,9 +544,21 @@ type Internal = {
     urls: Map<number, { url: string; expiresAt: number }>;
     inFlight: Map<number, { loaded: number; total: number }>;
     attempts: Map<number, number>;
+    /* Parts nobody answered for, each until it is known how HushOS stands: not handed out meanwhile. */
+    unanswered: Map<number, object>;
     completedBytes: number;
     fetchingUrls: Promise<void> | null;
     backoff: Set<ReturnType<typeof setTimeout>>;
+    /* Wakes what waits before asking the server again, to look at what became of the upload (`wake`). */
+    wakes: Set<() => void>;
+    /* It waited out an outage: what the server let go of meanwhile starts over by itself, once. */
+    outlasted: boolean;
+    /* Being asked what became of it after one (`endedMeanwhile`). */
+    settling: Promise<boolean> | null;
+    /* A begin of these ids had no answer, so the server may hold them already. */
+    unheard: boolean;
+    /* Its completion was sent: it may be a file, whatever was heard of it. */
+    finishAsked: boolean;
     generation: number;
     /* The session it was queued in (options.session's generation): nothing is sent for it once that ends. */
     session?: number;
@@ -629,41 +644,6 @@ function workspaceOf(u: Internal) {
         u.queued?.workspaceId;
     if (!workspaceId) throw new Error('This upload has no folder.');
     return workspaceId;
-}
-
-const MIN_BACKOFF_MS = 1_000;
-const MAX_BACKOFF_MS = 60_000;
-/* While offline a waiting piece also looks again this often, in case the browser's online flag is wrong. */
-export const OFFLINE_RECHECK_MS = 15_000;
-
-/* Whether the browser knows it has no network at all. */
-export function isOffline() {
-    return typeof navigator !== 'undefined' && navigator.onLine === false;
-}
-
-/*
- * Resolves when `offline` says the network is back: at the browser's online
- * event, or after OFFLINE_RECHECK_MS at the latest, so an injected check (or a
- * browser whose flag is wrong) is looked at again rather than trusted forever.
- */
-export function onlineAgain(offline: () => boolean = isOffline): Promise<void> {
-    if (!offline()) return Promise.resolve();
-    return new Promise((resolve) => {
-        const done = () => {
-            clearTimeout(timer);
-            if (typeof window !== 'undefined') window.removeEventListener('online', done);
-            resolve();
-        };
-        const timer = setTimeout(done, OFFLINE_RECHECK_MS);
-        if (typeof window !== 'undefined') window.addEventListener('online', done, { once: true });
-    });
-}
-
-export function backoffDelay(attempt: number, random = Math.random) {
-    // Exponential with full jitter, capped: every client that lost the store at the
-    // same moment must not retry in the same instant.
-    const ceiling = Math.min(MAX_BACKOFF_MS, MIN_BACKOFF_MS * 2 ** Math.max(0, attempt - 1));
-    return Math.floor(random() * ceiling);
 }
 
 /* How long a produced version waits for `writable` before it looks whether its file moved on. */
@@ -798,6 +778,18 @@ function isLockError(error: unknown) {
     return error instanceof Error && /locked/i.test(error.message);
 }
 
+/*
+ * The device locked while an upload waited to ask the server again: what it was preparing went with the
+ * worker, whatever the answer would have been. Said of that upload alone, for this may be heard late.
+ */
+class KeysGone extends Error {
+    constructor() {
+        super('This device was locked.');
+    }
+}
+/* The server may hold these ids from a begin whose answer never came, sealed otherwise: fresh ones. */
+class BeginAfresh extends Error {}
+
 /* An attach the write gate kept back, unsent, while the feed was behind: made again once it caught up. */
 class AttachKeptBack extends Error {}
 
@@ -887,7 +879,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         operation: K,
         input: CryptoRequests[K] & { workspaceId: string },
     ): Promise<CryptoResults[K]> {
-        await options.writable?.(input.workspaceId);
+        await admit(u, generation, () => options.writable?.(input.workspaceId));
         if (u.generation !== generation) throw new Error('Cancelled.');
         return worker(operation, input);
     }
@@ -901,7 +893,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         maxActiveFiles = 6,
         maxAttempts = 8,
         now = () => Date.now(),
-        offline = isOffline,
+        reach,
         newId = mintScopedId,
     } = options;
     // Every re-look of an upload's folder (and file) answers for the ones it was queued for, or throws.
@@ -1052,6 +1044,12 @@ export function createTransferManager(options: TransferManagerOptions) {
     function clearBackoff(u: Internal) {
         for (const timer of u.backoff) clearTimeout(timer);
         u.backoff.clear();
+        u.unanswered.clear();
+        wake(u);
+    }
+    /* Something became of `u`: what waits to ask for it again looks at once. */
+    function wake(u: Internal) {
+        for (const woken of Array.from(u.wakes)) woken();
     }
     /* What went wrong with an upload, as its row says it. */
     function wordsOf(u: Internal, error: unknown, otherwise: string) {
@@ -1109,7 +1107,15 @@ export function createTransferManager(options: TransferManagerOptions) {
      * The worker is gone. Every upload keeps its journal and its server reservation;
      * resuming after unlock reopens the keys from the journal.
      */
-    function locked() {
+    let locks = 0;
+    function locked(only?: Internal, error?: unknown) {
+        if (only && error instanceof KeysGone) {
+            clearBackoff(only);
+            only.prepared = false;
+            set(only, { status: 'paused', error: 'Unlock this device to continue.' });
+            return;
+        }
+        locks++;
         for (const u of uploads.values()) {
             u.prepared = false;
             // The worker took an in-memory file's bytes with it. Ones it never had go too where a
@@ -1140,7 +1146,197 @@ export function createTransferManager(options: TransferManagerOptions) {
                 // and cleans up rather than wait for an unlock with its bytes in this page.
                 options.onEvent?.({ type: 'locked', item: u.item });
             }
+            wake(u);
         }
+        reach.prune();
+    }
+
+    /*
+     * The app's word that the device locked. An upload at work hears it from the worker; one that only
+     * waits out an outage asks the worker nothing, and would have HushOS asked for all the while. A
+     * request still out finds the keys gone once it fails (`goesOn`).
+     */
+    function deviceLocked() {
+        if (reach.waited()) locked();
+        else locks++;
+    }
+
+    /*
+     * An outage, for an upload. What it asks the server goes through `ask`: with no answer, HushOS is
+     * asked for (reach.ts), and while that doesn't answer either the upload waits and spends no try. One
+     * it did answer, a server in trouble or one asking for a rest costs a try, with the same backoff as a
+     * part's. Any other refusal ends it as it is.
+     */
+
+    /* An editor is waiting beside its save and has its own ways on: it hears of a failure at once. */
+    const failsAtOnce = (u: Internal) => Boolean(u.produced?.editSession);
+    /* Paused while it was being prepared: it asks for nothing until it goes on. */
+    const parked = (u: Internal) => u.preparing && u.item.status === 'paused';
+    const stands = (u: Internal, generation: number) =>
+        u.generation === generation &&
+        uploads.get(u.item.id) === u &&
+        u.item.status !== 'cancelled';
+    /* `work`, or null as soon as something became of the upload. */
+    async function unlessWoken<T>(u: Internal, work: Promise<T>): Promise<T | null> {
+        let woken!: () => void;
+        const waking = new Promise<null>((resolve) => (woken = () => resolve(null)));
+        u.wakes.add(woken);
+        try {
+            return await Promise.race([work, waking]);
+        } finally {
+            u.wakes.delete(woken);
+        }
+    }
+    /* Waits while it is paused; throws once it is over, or the keys it had went with a lock (`lock`). */
+    async function goesOn(u: Internal, generation: number, lock: number) {
+        for (;;) {
+            if (!stands(u, generation)) throw new Error('Cancelled.');
+            if (lock !== locks) throw new KeysGone();
+            if (!parked(u)) return;
+            await unlessWoken(u, new Promise<never>(() => {}));
+        }
+    }
+    /* After a try nobody answered: true once HushOS does, so the try counts; false after an outage. */
+    async function outlast(u: Internal, generation: number, lock: number) {
+        for (;;) {
+            let waiting = true;
+            const live = () => waiting && stands(u, generation) && lock === locks && !parked(u);
+            const how = await unlessWoken(u, reach.wait(live));
+            waiting = false;
+            await goesOn(u, generation, lock);
+            if (how === 'answered') return true;
+            if (how !== 'back') continue;
+            u.outlasted = true;
+            return false;
+        }
+    }
+    async function ask<T>(u: Internal, generation: number, send: () => Promise<T>): Promise<T> {
+        const lock = locks;
+        for (let tries = 0; ;) {
+            try {
+                return await send();
+            } catch (error) {
+                const passes = passing(error);
+                if (!passes || failsAtOnce(u)) throw error;
+                await goesOn(u, generation, lock);
+                if (passes.unanswered && !(await outlast(u, generation, lock))) continue;
+                if (++tries >= maxAttempts) throw error;
+                const pause = Math.max(passes.waitMs, backoffDelay(tries, options.random));
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                await unlessWoken(
+                    u,
+                    new Promise((resolve) => (timer = setTimeout(resolve, pause))),
+                );
+                clearTimeout(timer);
+                await goesOn(u, generation, lock);
+            }
+        }
+    }
+    /*
+     * `writable`, waited out through an outage: a feed that can't be read is refused as behind, which is
+     * no more than the outage says. Behind while HushOS answers, it is refused as ever.
+     */
+    async function admit(
+        u: Internal,
+        generation: number,
+        writable: () => Promise<void> | undefined,
+    ) {
+        const lock = locks;
+        for (;;) {
+            try {
+                return await ask(u, generation, async () => writable());
+            } catch (error) {
+                if (!isBehind(error) || isKeyChangePending(error) || failsAtOnce(u)) throw error;
+                if (!stands(u, generation)) throw error;
+                if (await outlast(u, generation, lock)) throw error;
+            }
+        }
+    }
+    /*
+     * After an outage, a refusal may only say what became of the upload meanwhile: its time ran out, or
+     * its completion had landed. The server is asked, and it goes on from there, over from the start if
+     * need be; not one whose bytes are gone, nor one that may have been a file and was deleted since.
+     * Once for each outage. False where the refusal stands.
+     */
+    function endedMeanwhile(u: Internal, error: unknown): Promise<boolean> {
+        if (u.settling) return u.settling;
+        const may =
+            u.outlasted &&
+            u.file &&
+            error instanceof DriveApiError &&
+            [404, 409].includes(error.status) &&
+            !moveRefused(error);
+        if (!may) return Promise.resolve(false);
+        u.outlasted = false;
+        const generation = u.generation;
+        u.settling = (async () => {
+            let state: Reconciled = 'ok';
+            try {
+                state = await standing(u, true, u.finishAsked ? 'ok' : 'restart');
+            } catch (failure) {
+                if (failure instanceof KeysGone) {
+                    locked(u, failure);
+                    return true;
+                }
+            }
+            if (u.generation !== generation) return true;
+            if (state !== 'restart') return settleReconciled(u, state);
+            // Paused while it was asked, it stays so.
+            await startOver(u, true);
+            return true;
+        })().finally(() => {
+            u.settling = null;
+        });
+        return u.settling;
+    }
+    /* A part nobody answered for, or that was refused for now: sent again, later each time. */
+    async function sendAgain(
+        u: Internal,
+        generation: number,
+        part: number,
+        message: string,
+        passes: { unanswered: boolean; waitMs: number },
+        lock: number,
+    ) {
+        /* The device locked since this part was handed out: its keys are gone, and nothing is asked for it. */
+        const over = () => {
+            if (lock === locks) return false;
+            if (u.generation === generation && u.item.status === 'uploading')
+                locked(u, new KeysGone());
+            return true;
+        };
+        if (over()) return;
+        // An editor's save has its tries and no more: it is told, and has its own ways on.
+        if (passes.unanswered && !failsAtOnce(u)) {
+            const waiting = {};
+            u.unanswered.set(part, waiting);
+            const still = () =>
+                u.unanswered.get(part) === waiting && u.generation === generation && lock === locks;
+            const how = await reach.wait(still);
+            if (over()) return;
+            if (!still()) return;
+            u.unanswered.delete(part);
+            if (how !== 'answered') {
+                u.outlasted ||= how === 'back';
+                void schedule();
+                return;
+            }
+        }
+        const attempt = (u.attempts.get(part) ?? 0) + 1;
+        u.attempts.set(part, attempt);
+        if (attempt >= maxAttempts) {
+            fail(u, message);
+            return;
+        }
+        const timer = setTimeout(
+            () => {
+                u.backoff.delete(timer);
+                void schedule();
+            },
+            Math.max(passes.waitMs, backoffDelay(attempt, options.random)),
+        );
+        u.backoff.add(timer);
+        emit();
     }
 
     /*
@@ -1154,7 +1350,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         // Its pump not started yet: nothing of it is in the worker.
         if (fed && !u.stream) return missing;
         for (let part = 1; part <= u.item.chunkCount; part++) {
-            if (u.parts.has(part) || u.inFlight.has(part)) continue;
+            if (u.parts.has(part) || u.inFlight.has(part) || u.unanswered.has(part)) continue;
             if (fed && u.stream) {
                 const end = Math.min(part * CHUNK_SIZE, u.item.size);
                 if (end >= u.item.size ? !u.stream.complete : end > u.stream.appended) break;
@@ -1612,7 +1808,7 @@ export function createTransferManager(options: TransferManagerOptions) {
     async function admitted(u: Internal, generation: number, workspaceId: string) {
         for (;;) {
             try {
-                await stillCurrent(u, options.writable?.(workspaceId));
+                await admit(u, generation, () => stillCurrent(u, options.writable?.(workspaceId)));
                 return u.generation === generation && u.item.status !== 'cancelled';
             } catch (error) {
                 if (!isKeyChangePending(error)) throw error;
@@ -1766,7 +1962,9 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (!options.askReplace || !options.childrenNow) throw new Error(CHOOSE_AGAIN);
         const generation = u.generation;
         const name = u.item.name;
-        const children = await options.childrenNow(parent);
+        const { childrenNow } = options;
+        const children = await ask(u, generation, () => childrenNow(parent));
+        if (u.generation !== generation) return;
         // The file of its name as it is now: the one it was queued over may be called something else.
         const over = children.find(
             (child) => child.kind === 'file' && nameKey(child.name) === nameKey(name),
@@ -1964,10 +2162,12 @@ export function createTransferManager(options: TransferManagerOptions) {
                 // would still carry the key the server just refused.
                 // Into someone else's drive, one from before this upload was queued won't do: the
                 // version to replace was chosen from a newer one.
-                const fresh = await openNodes(u.queued, {
+                const row = u.queued;
+                const how = {
                     fresh: keyOnlyLooked || keysElsewhere,
-                    ...(lookFirst && { since: u.queued.createdAt }),
-                });
+                    ...(lookFirst && { since: row.createdAt }),
+                };
+                const fresh = await ask(u, generation, () => openNodes(row, how));
                 if (u.generation !== generation) return;
                 // A produced version whose file is no longer in its folder (moved, trashed,
                 // deleted) is stale, as an attach finds it: never sealed under the file as it was.
@@ -2048,7 +2248,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                     if (u.removes && u.produced) await sealOver(u.replaces, u.photo!, metadata);
                     if (u.generation !== generation) return;
                 } else {
-                    const from = await takeEpoch(workspaceId);
+                    const from = await ask(u, generation, () => takeEpoch(workspaceId));
                     // Never under a key a walk's batch holds pending in the folder (walk-holds.ts).
                     const { nodes } = await holdFolder(worker, workspaceId, parent, () =>
                         seal(u, generation, 'driveCreateNodes', {
@@ -2132,7 +2332,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             // Known while on its way, so a release can wait for the reservation it makes.
             let answer: Promise<string | null> | undefined;
             try {
-                const request = api.beginUpload(workspaceId, {
+                const input: Parameters<DriveApi['beginUpload']>[1] = {
                     node,
                     versionId: u.versionId,
                     versionIdSeed: seeds.version,
@@ -2148,14 +2348,25 @@ export function createTransferManager(options: TransferManagerOptions) {
                     // A move: the server deletes the source when this completes, in the same
                     // transaction (UploadMove).
                     ...(u.item.move && { moveOf: u.item.move.of }),
-                });
+                };
+                // Sent again as it is when its answer was lost: the server knows it for the same begin.
+                const request = ask(u, generation, () =>
+                    api.beginUpload(workspaceId, input).catch((error: unknown) => {
+                        u.unheard ||= passing(error) !== null;
+                        throw error;
+                    }),
+                );
                 answer = request.then(
                     (result) => result.upload.id,
                     () => null,
                 );
                 beginning.set(u, { workspaceId, answer });
                 begun = await request;
+                u.unheard = false;
             } catch (error) {
+                // Those ids are taken, by an earlier begin of this very upload most likely.
+                if (u.unheard && (error as Partial<DriveApiError>)?.code === 'conflict')
+                    throw new BeginAfresh();
                 // Kept back while the feed was behind (the write gate never waits inside a request):
                 // waited for in `writable`, as long as it lets work wait, then sealed afresh.
                 if (isBehind(error)) {
@@ -2302,6 +2513,7 @@ export function createTransferManager(options: TransferManagerOptions) {
     /* Encrypt, journal the digest, then send. The digest is on disk before the PUT starts. */
     async function putPart(u: Internal, part: number) {
         const generation = u.generation;
+        const lock = locks;
         const index = part - 1;
         const file = u.file;
         if (!file) return;
@@ -2313,14 +2525,29 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (u.generation === generation) u.inFlight.delete(part);
         };
         let entry = u.urls.get(part);
+        /* Its address was asked for now, for this try. */
+        let fresh = false;
         if (!entry || entry.expiresAt - now() < 60_000) {
             try {
                 await ensureUrls(u, part);
             } catch (error) {
                 unreserve();
-                throw error;
+                const passes = passing(error);
+                if (!passes) throw error;
+                if (u.generation !== generation || u.item.status !== 'uploading')
+                    return void schedule();
+                await sendAgain(
+                    u,
+                    generation,
+                    part,
+                    wordsOf(u, error, 'The upload failed.'),
+                    passes,
+                    lock,
+                );
+                return;
             }
             entry = u.urls.get(part);
+            fresh = true;
         }
         if (u.generation !== generation || u.item.status !== 'uploading') {
             unreserve();
@@ -2413,31 +2640,19 @@ export function createTransferManager(options: TransferManagerOptions) {
             void schedule();
             return;
         }
-        // No network at all: the part waits for one and the try is not counted, so an upload
-        // outlasts a tunnel or a flight instead of failing after a few minutes of backoff.
-        const waiting = result.retryable && offline();
-        const attempt = waiting
-            ? Math.max(1, u.attempts.get(part) ?? 0)
-            : (u.attempts.get(part) ?? 0) + 1;
-        u.attempts.set(part, attempt);
-        if (!result.retryable || attempt >= maxAttempts) {
+        // An address handed out before an outage may have run out, whatever this device's clock says of
+        // it: one new one is asked for. The store refusing that one too means it.
+        if (result.status === 403 && !fresh) {
+            if (u.urls.get(part) === entry) u.urls.delete(part);
+            void schedule();
+            return;
+        }
+        if (!result.retryable) {
             fail(u, result.message);
             return;
         }
-        // A 403 is almost always an expired URL: fetch fresh ones before retrying.
-        if (result.status === 403) u.urls.delete(part);
-        const retry = () => {
-            if (!u.backoff.delete(timer)) return;
-            clearTimeout(timer);
-            void schedule();
-        };
-        const timer = setTimeout(
-            retry,
-            waiting ? OFFLINE_RECHECK_MS : backoffDelay(attempt, options.random),
-        );
-        u.backoff.add(timer);
-        if (waiting) void onlineAgain(offline).then(retry);
-        emit();
+        const passes = { unanswered: result.status === 0, waitMs: 0 };
+        await sendAgain(u, generation, part, result.message, passes, lock);
     }
 
     /*
@@ -2486,6 +2701,20 @@ export function createTransferManager(options: TransferManagerOptions) {
      * while the feed was behind: cancelled or locked meanwhile, it is not sent, and neither is one
      * `writable` refuses. Never sent after the run recorded it, the run forgets it again.
      */
+    /*
+     * The server's word that it is a file. Anything else in its place (a network's own page or JSON) is
+     * no answer: its journal and its sealed copy go once it is done.
+     */
+    function landed<T extends { status: string }>(result: T) {
+        if (result.status === 'completed') return result;
+        throw new DriveApiError(
+            'The upload could not be finished.',
+            'unavailable',
+            502,
+            undefined,
+            { unanswered: true },
+        );
+    }
     async function completeWhenCaughtUp(
         u: Internal,
         generation: number,
@@ -2507,13 +2736,27 @@ export function createTransferManager(options: TransferManagerOptions) {
         try {
             for (;;) {
                 try {
-                    return await dispatch(
-                        recordRun,
-                        () => api.completeUpload(workspaceOf(u), u.uploadId!, parts, name),
-                        { check },
+                    return await ask(u, generation, () =>
+                        dispatch(
+                            recordRun,
+                            async () =>
+                                landed(
+                                    await api.completeUpload(
+                                        workspaceOf(u),
+                                        u.uploadId!,
+                                        parts,
+                                        name,
+                                    ),
+                                ),
+                            { check },
+                        ).catch((error: unknown) => {
+                            // Once one left, it may have landed, whatever kept the next from leaving.
+                            sent ||= !isUnsent(error);
+                            u.finishAsked ||= sent;
+                            throw error;
+                        }),
                     );
                 } catch (error) {
-                    sent = !isUnsent(error);
                     // Its record is never why a file doesn't land: refused, it goes without one.
                     if (name && refusedRecord(error)) {
                         name = undefined;
@@ -2661,6 +2904,9 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (u.generation !== generation) return;
             if (error instanceof StaleVersionError) return await staleOut(u, error);
             if (moveRefused(error) === true) return await movedOn(u, error);
+            if (error instanceof KeysGone) return locked(u, error);
+            if (await endedMeanwhile(u, error)) return;
+            if (u.generation !== generation) return;
             letGo(u, error);
             fail(u, wordsOf(u, error, 'The upload could not be finished.'));
         } finally {
@@ -2680,7 +2926,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (u.generation !== generation) return;
             if (error instanceof StaleVersionError) return await staleOut(u, error);
             if (moveRefused(error) === true) return await movedOn(u, error);
-            if (isLockError(error)) return locked();
+            if (isLockError(error)) return locked(u, error);
             letGo(u, error);
             fail(u, wordsOf(u, error, 'The upload could not be finished.'));
         } finally {
@@ -2771,7 +3017,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         const lookup = openNodes;
         // Always from the server: the completion was refused because a key or a version moved, so a
         // listing shared from moments ago (lookUp's two seconds) may hold the keys it refused.
-        const looked = await lookup(entry, { fresh: true });
+        const looked = await ask(u, generation, () => lookup(entry, { fresh: true }));
         if (u.generation !== generation) throw new Error('Cancelled.');
         // Attaching writes under the folder (a sibling) or the file's own key (the same node):
         // either may be waiting for a family folder's key change, exactly as a new upload does.
@@ -2820,14 +3066,16 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (u.generation !== generation) throw new Error('Cancelled.');
             const uploadId = u.uploadId;
             try {
-                return await sendAttach(u, generation, replaces, replaces.id, () =>
-                    api.attachUpload(workspaceId, uploadId, {
-                        mode: 'same-node',
-                        keyEpoch: replaces.keyEpoch,
-                        contentKeyEnvelope,
-                        versionSignature,
-                        keyId,
-                    }),
+                return await ask(u, generation, () =>
+                    sendAttach(u, generation, replaces, replaces.id, () =>
+                        api.attachUpload(workspaceId, uploadId, {
+                            mode: 'same-node',
+                            keyEpoch: replaces.keyEpoch,
+                            contentKeyEnvelope,
+                            versionSignature,
+                            keyId,
+                        }),
+                    ),
                 );
             } catch (error) {
                 // The version moved between the listing and the attach: keep both.
@@ -2840,7 +3088,7 @@ export function createTransferManager(options: TransferManagerOptions) {
                 }
             }
         }
-        const from = await takeEpoch(workspaceId);
+        const from = await ask(u, generation, () => takeEpoch(workspaceId));
         const { id: nodeId, seed: nodeIdSeed } = await newId('node', workspaceId);
         // A produced new file was never published under its own node: it keeps the name it was given,
         // as does a new file in someone else's drive, whose owner changed the folder's key meanwhile.
@@ -2899,23 +3147,25 @@ export function createTransferManager(options: TransferManagerOptions) {
         );
         if (u.generation !== generation) throw new Error('Cancelled.');
         const uploadId = u.uploadId;
-        const result = await sendAttach(u, generation, parent, nodeId, () =>
-            api.attachUpload(workspaceId, uploadId, {
-                mode: 'sibling',
-                node: {
-                    id: nodeId,
-                    idSeed: nodeIdSeed,
-                    parentId: parent.id,
-                    parentKeyEpoch: parent.keyEpoch,
-                    keyEpoch: from,
-                    keyEnvelope: nodes[0]!.keyEnvelope,
-                    metadataEnvelope: nodes[0]!.metadataEnvelope,
-                    metadataSignature: nodes[0]!.metadataSignature,
-                },
-                contentKeyEnvelope,
-                versionSignature,
-                keyId,
-            }),
+        const result = await ask(u, generation, () =>
+            sendAttach(u, generation, parent, nodeId, () =>
+                api.attachUpload(workspaceId, uploadId, {
+                    mode: 'sibling',
+                    node: {
+                        id: nodeId,
+                        idSeed: nodeIdSeed,
+                        parentId: parent.id,
+                        parentKeyEpoch: parent.keyEpoch,
+                        keyEpoch: from,
+                        keyEnvelope: nodes[0]!.keyEnvelope,
+                        metadataEnvelope: nodes[0]!.metadataEnvelope,
+                        metadataSignature: nodes[0]!.metadataSignature,
+                    },
+                    contentKeyEnvelope,
+                    versionSignature,
+                    keyId,
+                }),
+            ),
         );
         u.nodeId = nodeId;
         set(u, { name, parentId: parent.id });
@@ -2927,16 +3177,39 @@ export function createTransferManager(options: TransferManagerOptions) {
     let stopping = false;
     /* Moves on at a sign-out or a lock (stopRestoring): a restore on its way stops. */
     let epoch = 0;
+    const startable = (u: Internal) => u.item.status === 'queued' && u.file !== null && u.held;
+    const sendable = (u: Internal) =>
+        u.item.status === 'uploading' && u.uploadId !== null && u.prepared && u.file !== null;
+    /* While something is held back for an outage, HushOS is asked for; once it is there, all of it goes on. */
+    let awaiting = false;
+    function awaitReach() {
+        const held = () =>
+            !stopping && [...uploads.values()].some((u) => startable(u) || sendable(u));
+        if (awaiting || !held()) return;
+        awaiting = true;
+        void reach.wait(held).then((how) => {
+            awaiting = false;
+            if (how === 'back') for (const u of uploads.values()) u.outlasted ||= sendable(u);
+            void schedule();
+        });
+    }
+    // Heard as it begins: an upload with nothing on its way finds out in no other way that there was one.
+    reach.subscribe(() => {
+        if (reach.lost()) awaitReach();
+    });
     /* Hands out work: start queued files while under the limit, then fill the part pool. */
     async function schedule() {
         if (scheduling || stopping) return;
         scheduling = true;
+        // Out of reach: nothing is handed out that could only fail, however long the queue.
+        const lost = reach.lost();
+        if (lost) awaitReach();
         try {
             let active = [...uploads.values()].filter(isActive).length;
             for (const id of order) {
                 const u = uploads.get(id)!;
-                if (u.item.status !== 'queued' || active >= maxActiveFiles || !u.file) continue;
-                if (!u.held) continue;
+                if (!startable(u) || active >= maxActiveFiles) continue;
+                if (lost && !failsAtOnce(u)) continue;
                 active++;
                 const generation = u.generation;
                 void prepare(u)
@@ -2947,7 +3220,8 @@ export function createTransferManager(options: TransferManagerOptions) {
                         if (u.item.status === 'cancelled') return;
                         if (error instanceof StaleVersionError) return void staleOut(u, error);
                         if (moveRefused(error) === true) return void movedOn(u, error);
-                        if (isLockError(error)) return locked();
+                        if (error instanceof BeginAfresh) return void startOver(u);
+                        if (isLockError(error)) return locked(u, error);
                         // Hashed before anything is sent, so this is where bytes a lock took are missed.
                         if (isSourceGone(error)) return void sourceGone(u);
                         fail(
@@ -2961,8 +3235,8 @@ export function createTransferManager(options: TransferManagerOptions) {
             for (const id of order) {
                 if (slots <= 0) break;
                 const u = uploads.get(id)!;
-                if (u.item.status !== 'uploading' || !u.uploadId || !u.prepared || !u.file)
-                    continue;
+                if (!sendable(u) || !u.file) continue;
+                if (lost && !failsAtOnce(u)) continue;
                 // A fed file's bytes start coming once it is uploading: its source and pump first.
                 if (inMemory(u.file) && u.file.feed && !u.sourceId && !u.attaching) {
                     const file = u.file;
@@ -2985,9 +3259,13 @@ export function createTransferManager(options: TransferManagerOptions) {
                     // A part waiting on its backoff keeps its slot free for others.
                     if (u.backoff.size && (u.attempts.get(part) ?? 0) > 0) continue;
                     slots--;
-                    void putPart(u, part).catch((error: unknown) => {
+                    const { generation } = u;
+                    void putPart(u, part).catch(async (error: unknown) => {
+                        if (u.generation !== generation) return;
                         u.inFlight.delete(part);
                         if (isLockError(error)) return locked();
+                        if (await endedMeanwhile(u, error)) return;
+                        if (u.generation !== generation) return;
                         letGo(u, error);
                         fail(u, wordsOf(u, error, 'The upload failed.'));
                     });
@@ -3049,9 +3327,15 @@ export function createTransferManager(options: TransferManagerOptions) {
             urls: new Map(),
             inFlight: new Map(),
             attempts: new Map(),
+            unanswered: new Map(),
             completedBytes: 0,
             fetchingUrls: null,
             backoff: new Set(),
+            wakes: new Set(),
+            outlasted: false,
+            settling: null,
+            unheard: false,
+            finishAsked: false,
             generation: 0,
             lookAgain: false,
             keyChangePauses: 0,
@@ -3191,7 +3475,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         const generation = u.generation;
         const entry = u.entry;
         if (!entry || !openNodes) throw new Error('This upload cannot be resumed on this device.');
-        const { parent, replaces, unopened } = await openNodes(entry);
+        const { parent, replaces, unopened } = await ask(u, generation, () => openNodes(entry));
         u.parent = parent;
         u.replaces = replaces;
         if (unopened || (replaces && replaces.keyEpoch !== entry.keyEpoch)) return false;
@@ -3209,11 +3493,15 @@ export function createTransferManager(options: TransferManagerOptions) {
             }
     }
     /* Where a reopened upload stands; one whose keys are gone starts over unless it is finished, or finishing. */
-    async function standing(u: Internal, opened: boolean): Promise<Reconciled> {
+    async function standing(
+        u: Internal,
+        opened: boolean,
+        gone: Reconciled = 'restart',
+    ): Promise<Reconciled> {
         const state = await reconcile(u).catch((error: unknown): Reconciled => {
             // Expired while it waited for its file, and cleared away: its folder was just looked up,
             // so there is only its file to send again, as a new upload.
-            if (error instanceof DriveApiError && error.status === 404) return 'restart';
+            if (error instanceof DriveApiError && error.status === 404) return gone;
             throw error;
         });
         return opened || state === 'completed' || state === 'completing' ? state : 'restart';
@@ -3244,7 +3532,8 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (!u.uploadId) return 'restart';
         // Being let go of (letGo): what it is once that is answered, never sent on into.
         await aborts.get(u.uploadId);
-        const state = await api.uploadState(workspaceOf(u), u.uploadId);
+        const { uploadId, generation } = u;
+        const state = await ask(u, generation, () => api.uploadState(workspaceOf(u), uploadId));
         if (state.upload.status === 'conflicted') return 'conflicted';
         // The complete request got through as the page went away: the server holds
         // the file finished, and sending it again would make a second copy.
@@ -3288,11 +3577,17 @@ export function createTransferManager(options: TransferManagerOptions) {
         }
     }
 
-    /* Throws everything away and begins again with a fresh object, key and nonce. */
-    async function startOver(u: Internal) {
+    /*
+     * Throws everything away and begins again with a fresh object, key and nonce: once it is told to go
+     * on, if it was paused while that was decided (`held`), not one that comes from being paused.
+     */
+    async function startOver(u: Internal, held = u.item.status !== 'paused') {
+        const { generation } = u;
         await abort(u);
         await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
         await journalRemove(u);
+        // Cancelled meanwhile: it is over.
+        if (!stands(u, generation)) return;
         // A fed file whose first bytes were let go of can't be read again from its start: it
         // fails, its reservation let go of above, and its run cleans up (never a file sent partly).
         if (u.stream && u.stream.trimming > 0) {
@@ -3305,6 +3600,9 @@ export function createTransferManager(options: TransferManagerOptions) {
             return;
         }
         u.generation++;
+        clearBackoff(u);
+        u.unheard = false;
+        u.finishAsked = false;
         u.uploadId = null;
         u.prepared = false;
         // Fresh ids, minted again in the folder's workspace at the next prepare, and all bound to them.
@@ -3325,7 +3623,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.attempts.clear();
         u.completedBytes = 0;
         set(u, {
-            status: 'queued',
+            status: held && u.item.status === 'paused' ? 'paused' : 'queued',
             error: null,
             errorCode: null,
             loaded: 0,
@@ -3335,17 +3633,41 @@ export function createTransferManager(options: TransferManagerOptions) {
         void schedule();
     }
 
+    /*
+     * A begun upload asked about, and gone on with from there (Resume, Retry). It shows as being prepared
+     * meanwhile, and is: a pause holds it, and an outage is waited out.
+     */
+    async function carryOn(u: Internal) {
+        const { generation } = u;
+        const lock = locks;
+        let state: Reconciled;
+        set(u, { status: 'preparing', error: null });
+        u.preparing = true;
+        try {
+            state = await standing(u, u.prepared || (await reopen(u)));
+            await goesOn(u, generation, lock);
+        } finally {
+            u.preparing = false;
+        }
+        if (await settleReconciled(u, state)) return;
+        set(u, { status: 'uploading', partsDone: u.parts.size, loaded: loadedOf(u) });
+        void schedule();
+    }
+
     async function pause(id: string) {
         const u = uploads.get(id);
         if (!u) return;
         if (u.item.status === 'queued' || u.item.status === 'preparing') {
             // Preparation runs on to its end (keys, reservation, journal entry) and then holds.
             set(u, { status: 'paused' });
+            wake(u);
+            reach.prune();
             return;
         }
         if (u.item.status !== 'uploading') return;
         clearBackoff(u);
         set(u, { status: 'paused' });
+        reach.prune();
         await rpc('driveUploadCancel', { objectId: u.objectId }).catch(() => {});
         void schedule();
     }
@@ -3400,6 +3722,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (u.preparing) {
             // Still preparing: it carries on and sends when done, as if never paused.
             set(u, { status: 'preparing', error: null });
+            wake(u);
             return;
         }
         if (!u.uploadId) {
@@ -3412,15 +3735,14 @@ export function createTransferManager(options: TransferManagerOptions) {
             const generation = u.generation;
             const over = () => u.generation !== generation;
             try {
-                const state = await standing(u, await reopen(u));
-                if (over() || (await settleReconciled(u, state))) return;
+                await carryOn(u);
             } catch (error) {
                 if (over()) return;
-                if (isLockError(error)) return locked();
+                if (isLockError(error)) return locked(u, error);
                 letGo(u, error);
                 fail(u, wordsOf(u, error, 'The upload could not resume.'));
-                return;
             }
+            return;
         }
         set(u, { status: 'uploading', error: null, partsDone: u.parts.size, loaded: loadedOf(u) });
         void schedule();
@@ -3476,7 +3798,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             await releaseSource(u);
         }
         if (isLockError(error)) {
-            locked();
+            locked(u, error);
             return { ok: false as const, reason: 'locked' as const };
         }
         if (isSourceGone(error)) {
@@ -3560,9 +3882,10 @@ export function createTransferManager(options: TransferManagerOptions) {
             set(u, { error: 'That is not the file that was waiting to upload.' });
             return { ok: false as const, reason: 'different' as const };
         }
+        const { generation } = u;
         set(u, { needsFile: false, error: null });
         try {
-            const { parent, replaces } = await openNodes(queued);
+            const { parent, replaces } = await ask(u, generation, () => openNodes(queued));
             if (u.item.status !== 'paused' || u.checking !== file)
                 return { ok: false as const, reason: 'unknown' as const };
             if (queued.replacesId && !replaces) {
@@ -3572,6 +3895,9 @@ export function createTransferManager(options: TransferManagerOptions) {
             u.parent = parent;
             u.replaces = replaces;
         } catch (error) {
+            // Cancelled, or another file chosen, while its folder was looked up: it answers for nothing.
+            if (u.generation !== generation || u.checking !== file)
+                return { ok: false as const, reason: 'unknown' as const };
             return unchecked(u, file, error, 'The upload could not start.');
         }
         verified(u, file);
@@ -3612,22 +3938,13 @@ export function createTransferManager(options: TransferManagerOptions) {
             // Cancelled (or locked) while its state was asked: the answer revives nothing.
             const generation = u.generation;
             try {
-                const state = await standing(u, u.prepared || (await reopen(u)));
-                if (u.generation !== generation || u.item.status !== 'failed') return;
-                if (state !== 'ok') {
-                    await settleReconciled(u, state);
-                    return;
-                }
-                set(u, {
-                    status: 'uploading',
-                    error: null,
-                    partsDone: u.parts.size,
-                    loaded: loadedOf(u),
-                });
-                void schedule();
-                return;
-            } catch {
+                return await carryOn(u);
+            } catch (error) {
                 if (u.generation !== generation) return;
+                if (isLockError(error)) return locked(u, error);
+                // Nobody could say what became of it: what it has sent stays, for the next Retry.
+                if (passing(error))
+                    return fail(u, wordsOf(u, error, 'The upload could not resume.'));
                 /* Fall through: start over with a fresh object. */
             }
         }
@@ -3648,6 +3965,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         u.generation++;
         clearBackoff(u);
         set(u, { status: 'cancelled', finishedAt: now() });
+        reach.prune();
         options.onEvent?.({ type: 'cancelled', item: u.item });
         await rpc('driveUploadCancel', { objectId: u.objectId }).catch(() => {});
         // Then, each on its own, none waiting on another: the worker forgets the upload (its key
@@ -4001,6 +4319,8 @@ export function createTransferManager(options: TransferManagerOptions) {
         if (!u) return;
         if (u.item.status !== 'paused' && u.item.status !== 'failed') return;
         u.generation++;
+        clearBackoff(u);
+        reach.prune();
         await abort(u);
         await rpc('driveUploadForget', { objectId: u.objectId }).catch(() => {});
         await journalForget(u);
@@ -4121,6 +4441,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         letRemovedGo();
         uploads.clear();
         order.length = 0;
+        reach.prune();
         emit();
     }
 
@@ -4174,6 +4495,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         resumeAll,
         restore,
         stopRestoring,
+        deviceLocked,
         attachFile,
         getState,
         subscribe,

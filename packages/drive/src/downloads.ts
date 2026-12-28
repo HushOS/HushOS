@@ -1,6 +1,6 @@
 import type { DownloadChunkProgress, DownloadChunkResult } from '@hushos/crypto';
 import { CHUNK_SIZE, chunkCount, chunkRange, contentLength } from '@hushos/crypto/drive';
-import type { DriveApi } from './api';
+import { passing, type DriveApi } from './api';
 import {
     lastChanged,
     contentSize,
@@ -10,7 +10,7 @@ import {
     type Rpc,
 } from './client';
 import { fromRowNow } from './row-now';
-import { backoffDelay, isOffline, onlineAgain } from './transfers';
+import { backoffDelay, type Reach } from './reach';
 
 /*
  * The download engine. A file is fetched from its presigned URL one chunk at a
@@ -129,8 +129,8 @@ export type DownloadManagerOptions = {
     maxAttempts?: number;
     lookahead?: number;
     now?: () => number;
-    /* Whether the device has no network: a failed chunk then waits for one without spending a try. Tests stub it. */
-    offline?: () => boolean;
+    /* Whether HushOS answers this device (reach.ts): while it doesn't, downloads wait and no try is spent. */
+    reach: Reach;
     /*
      * Fetches bytes `start` to `end` of an object and answers how many came, keeping none: how a
      * tool's reader fetches the padding after a file, as ciphertext only, without the key. Tests
@@ -216,14 +216,7 @@ function isLockError(error: unknown) {
 }
 
 export function createDownloadManager(options: DownloadManagerOptions) {
-    const {
-        rpc,
-        api,
-        maxAttempts = 6,
-        lookahead = 1,
-        now = () => Date.now(),
-        offline = isOffline,
-    } = options;
+    const { rpc, api, maxAttempts = 6, lookahead = 1, now = () => Date.now(), reach } = options;
     const downloads = new Map<string, Internal>();
     const order: string[] = [];
     const listeners = new Set<() => void>();
@@ -315,6 +308,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         });
         d.gate = { wait, release };
         set(d, { status: 'paused' });
+        reach.prune();
     }
     function resume(id: string) {
         const d = downloads.get(id);
@@ -330,6 +324,50 @@ export function createDownloadManager(options: DownloadManagerOptions) {
     }
     function resumeAll() {
         for (const id of order) resume(id);
+    }
+
+    /* The app's word that the device locked: a download that waits out an outage asks the worker nothing. */
+    let locks = 0;
+    function deviceLocked() {
+        locks++;
+        reach.prune();
+    }
+    /*
+     * After a try nobody answered: whether it counts, HushOS being there. Out of reach (reach.ts) it
+     * costs none, and the download goes on once that is over. Paused, it asks for nothing.
+     */
+    async function counts(d: Internal | null, live: () => boolean, lock: number) {
+        for (;;) {
+            if (d?.gate) await d.gate.wait;
+            if (!live()) throw new Error('Cancelled.');
+            if (lock !== locks) throw new Error('This device was locked.');
+            const how = await reach.wait(() => live() && !d?.gate && lock === locks);
+            if (how !== 'over') return how === 'answered';
+        }
+    }
+    /* A question to the server for a download, asked again as a chunk is. For a reader (null), once. */
+    async function asking<T>(
+        d: Internal | null,
+        live: () => boolean,
+        send: () => Promise<T>,
+    ): Promise<T> {
+        const lock = locks;
+        for (let tries = 0; ;) {
+            // Cancelled, paused or locked while it waited to ask again: nothing leaves for it.
+            if (tries && d?.gate) await d.gate.wait;
+            if (tries && !live()) throw new Error('Cancelled.');
+            if (tries && lock !== locks) throw new Error('This device was locked.');
+            try {
+                return await send();
+            } catch (error) {
+                const passes = passing(error);
+                if (!d || !passes || !live()) throw error;
+                if (passes.unanswered && !(await counts(d, live, lock))) continue;
+                if (++tries >= maxAttempts) throw error;
+                const pause = Math.max(passes.waitMs, backoffDelay(tries));
+                await new Promise((resolve) => setTimeout(resolve, pause));
+            }
+        }
     }
 
     /*
@@ -372,13 +410,13 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         const inFlightKey = (index: number) => `${objectId}:${index}`;
         const cancelled = () =>
             closed || (track !== null && (track.cancelled || track.generation !== generation));
+        const live = () => !cancelled();
 
         // One URL per file, refreshed when it nears expiry; chunks asking at the
         // same moment share one request rather than each fetching their own.
         function freshUrl() {
             if (url && urlExpiresAt - now() > 60_000) return Promise.resolve(url);
-            issuing ??= api
-                .downloadUrl(node.workspaceId, version!.id)
+            issuing ??= asking(track, live, () => api.downloadUrl(node.workspaceId, version!.id))
                 .then((issued) => {
                     url = issued.url;
                     urlExpiresAt = new Date(issued.urlExpiresAt).getTime();
@@ -391,7 +429,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         }
         function open() {
             opened ??= (async () => {
-                await options.ensureOpen(node);
+                await asking(track, live, () => options.ensureOpen(node));
                 // Closed while the folder opened: the key is never asked for, so nothing is
                 // left open under a reader no one will close.
                 if (closed) throw new Error('Cancelled.');
@@ -401,7 +439,9 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                     async (row, look) => {
                         if (closed) return undefined;
                         const shared = look === 0 ? track?.listings : undefined;
-                        const now = await options.versionNow?.(row, shared);
+                        const now = await asking(track, live, async () =>
+                            options.versionNow?.(row, shared),
+                        );
                         const same =
                             now?.currentVersion?.contentKeyEnvelope ===
                             row.currentVersion?.contentKeyEnvelope;
@@ -432,15 +472,19 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         }
         async function fetchChunk(index: number): Promise<Uint8Array> {
             const key = inFlightKey(index);
+            const lock = locks;
             for (let attempt = 1; ; attempt++) {
                 if (track?.gate) await track.gate.wait;
                 if (cancelled()) throw new Error('Cancelled.');
                 track?.inFlight.set(key, 0);
+                const before = url;
+                let used = '';
                 let result: DownloadChunkResult;
                 try {
+                    used = await freshUrl();
                     result = await rpc(
                         'driveDownloadChunk',
-                        { reader, url: await freshUrl(), index },
+                        { reader, url: used, index },
                         {
                             idleTimeoutMs: 120_000,
                             onProgress: (raw) => {
@@ -468,11 +512,17 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                     return result.plaintext;
                 }
                 if (cancelled()) throw new Error('Cancelled.');
-                if (result.status === 403) url = ''; // expired: fetch a fresh one
-                if (result.retryable && offline()) {
-                    // No network at all: wait for one, and do not count the try.
+                if (result.status === 403) {
+                    // Handed out before an outage it may have run out, whatever this device's clock says
+                    // of it: one new one is asked for. The store refusing that one too means it.
+                    if (url === used) url = '';
+                    if (used === before) {
+                        attempt--;
+                        continue;
+                    }
+                }
+                if (result.retryable && result.status === 0 && !(await counts(track, live, lock))) {
                     attempt--;
-                    await onlineAgain(offline);
                     continue;
                 }
                 if (!result.retryable || attempt >= maxAttempts) throw new Error(result.message);
@@ -493,6 +543,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
             );
             const fetchRange = options.fetchCiphertext ?? fetchCiphertextRange;
             const wanted = range.end - range.start + 1;
+            const lock = locks;
             for (let attempt = 1; ; attempt++) {
                 let status = 0;
                 let length = 0;
@@ -520,9 +571,17 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                     status === 408 ||
                     status === 429 ||
                     status >= 500;
-                if (retryable && offline()) {
+                const outlasted = async () => {
+                    try {
+                        return !(await counts(track, live, lock));
+                    } catch (error) {
+                        // Closed while it waited, it is fetched once more all the same (above). Locked, it ends.
+                        if (live()) throw error;
+                        return true;
+                    }
+                };
+                if (status === 0 && (await outlasted())) {
                     attempt--;
-                    await onlineAgain(offline);
                     continue;
                 }
                 if (!retryable || attempt >= maxAttempts) throw failure;
@@ -531,6 +590,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         }
         async function close() {
             closed = true;
+            reach.prune();
             if (!opened) return;
             // After the open, never before it: a close that overtook it would find nothing, and
             // the key the open then made would stay until the device locks.
@@ -817,7 +877,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
      * Sibling folders are listed together, so a wide tree costs one round trip per
      * level rather than one per folder.
      */
-    async function plan(nodes: DriveNode[], prefix: string, out: PlannedFile[]) {
+    async function plan(d: Internal, nodes: DriveNode[], prefix: string, out: PlannedFile[]) {
         const folders: { node: DriveNode; prefix: string }[] = [];
         for (const node of nodes) {
             if (node.kind === 'folder') folders.push({ node, prefix: `${prefix}${node.name}/` });
@@ -831,11 +891,15 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         const listings = await Promise.all(
             folders.map(async (folder) => ({
                 folder,
-                listing: await options.listFolder(folder.node.id),
+                listing: await asking(
+                    d,
+                    () => isActive(d),
+                    () => options.listFolder(folder.node.id),
+                ),
             })),
         );
         for (const { folder, listing } of listings)
-            await plan(listing.children, folder.prefix, out);
+            await plan(d, listing.children, folder.prefix, out);
         return out;
     }
 
@@ -958,9 +1022,22 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         void (async () => {
             try {
                 const current = asPicked ? undefined : options.current;
+                /* A file as it is now, `first` the look already on its way: asked again through an outage. */
+                const looked = (node: DriveNode, first: Promise<DriveNode>) => {
+                    let next: Promise<DriveNode> | null = first;
+                    return asking(
+                        d,
+                        () => isActive(d),
+                        async () => {
+                            const now = next ?? current!(node);
+                            next = null;
+                            return now;
+                        },
+                    );
+                };
                 if (single) {
                     const asked = current?.(single) ?? single;
-                    const file = asked instanceof Promise ? await asked : asked;
+                    const file = asked instanceof Promise ? await looked(single, asked) : asked;
                     if (!file.currentVersion) throw new Error('This file has no content yet.');
                     // Saved under the name it is asked about.
                     if (file !== single) set(d, { name: file.name, size: contentSize(file) ?? 0 });
@@ -977,9 +1054,11 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                         : null;
                     if (early) d.sink = early;
                     const picked = current
-                        ? await Promise.all(nodes.map(async (node) => current(node)))
+                        ? await Promise.all(
+                              nodes.map((node) => looked(node, Promise.resolve(current(node)))),
+                          )
                         : nodes;
-                    const files = await plan(picked, '', []);
+                    const files = await plan(d, picked, '', []);
                     const answer = ask(files.map(({ node }) => node));
                     if (answer !== true && (await refused(Promise.resolve(answer)))) return;
                     await mintUrls(d, files);
@@ -1016,6 +1095,8 @@ export function createDownloadManager(options: DownloadManagerOptions) {
                           ? error.message
                           : 'The download failed.',
                 });
+                // Its other folders may still wait for an answer.
+                reach.prune();
             }
         })();
         return id;
@@ -1028,6 +1109,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         d.generation++;
         d.gate?.release();
         d.gate = null;
+        reach.prune();
         for (const reader of d.open) await rpc('driveDownloadClose', { reader }).catch(() => {});
         d.open.clear();
         await d.sink?.abort(new Error('Cancelled.')).catch(() => {});
@@ -1057,6 +1139,7 @@ export function createDownloadManager(options: DownloadManagerOptions) {
         cancel,
         remove,
         clearFinished,
+        deviceLocked,
         getState,
         subscribe,
     };

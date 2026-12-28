@@ -224,6 +224,14 @@ describe('who may go on with an upload', () => {
         expect(await statuses()).toEqual(['completing', 'waiting']);
     });
 
+    test('one cancelled is not begun again under its ids: its bytes are deleted by them', async () => {
+        const input = await begun(await link());
+        expect(await sent.cancelSentFile(input.visit, input.id)).toMatchObject({ status: 'ok' });
+        expect(await sent.beginSentFile(input)).toEqual({ status: 'conflict' });
+        expect(await storage()).toEqual({ used: 0n, reserved: 0n });
+        expect(await db.select().from(driveObjects)).toHaveLength(0);
+    });
+
     test('an upload past its time can’t be ended', async () => {
         const input = await begun(await link(), { expiresAt: new Date(Date.now() - 1000) });
         expect(await sent.startReceiving(input.visit, input.id)).toEqual({ status: 'expired' });

@@ -6,6 +6,7 @@ import { chunkCount, contentLength } from '@hushos/crypto/drive';
 import type { DriveApi } from '@hushos/drive/api';
 import type { DriveNode, Rpc } from '@hushos/drive/client';
 import { createDownloadManager } from '@hushos/drive/downloads';
+import { createReach } from '@hushos/drive/reach';
 import { createSpaceRegistry, FOLDER_GONE } from '@/lib/drive/space-registry';
 
 /*
@@ -93,6 +94,7 @@ function drive(size: number, holdPadding: Promise<void>, holdPhoto?: Promise<voi
         throw new Error('not here');
     };
     engine.downloads = createDownloadManager({
+        reach: createReach({ ask: async () => true }),
         rpc,
         api: {
             downloadUrl: async () => ({

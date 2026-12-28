@@ -5,6 +5,7 @@ import { DriveApiError, type CompletedNameInput, type DriveApi, type NodeView } 
 import type { DriveNode, Rpc } from './client';
 import { scopedId } from '../../db/src/ids';
 import { createMemoryJournal } from './journal';
+import { createReach } from './reach';
 import type { WriteGate } from './write-gate';
 import {
     createTransferManager,
@@ -60,7 +61,11 @@ export function fakeFile(size: number, name = 'file.bin', lastModified = 1_000) 
     return { name, size, type: 'application/octet-stream', lastModified } as unknown as File;
 }
 
-export type SendHandler = (objectId: string, index: number) => Promise<UploadPartResult>;
+export type SendHandler = (
+    objectId: string,
+    index: number,
+    url: string,
+) => Promise<UploadPartResult>;
 export type Journal = ReturnType<typeof createMemoryJournal>;
 
 /* The app's stash, in memory: bytes by name, plus what was removed and swept. */
@@ -128,7 +133,8 @@ export function harness(
         staleNamesCurrent?: boolean;
         stash?: ReturnType<typeof fakeStash>;
         random?: () => number;
-        offline?: () => boolean;
+        /* Whether HushOS answers when it is asked for after a try nobody answered (reach.ts): it does. */
+        answers?: () => boolean | Promise<boolean>;
         /* What the fake worker hashes a chunk to; by name and index unless a test changes the bytes. */
         digest?: (file: File, index: number) => string;
         refuseWrite?: (target: DriveNode) => string | null;
@@ -416,12 +422,12 @@ export function harness(
                 } as CryptoResults[K];
             }
             case 'driveUploadSend': {
-                const { objectId, index } = input as CryptoRequests['driveUploadSend'];
+                const { objectId, index, url } = input as CryptoRequests['driveUploadSend'];
                 inFlight++;
                 peakInFlight = Math.max(peakInFlight, inFlight);
                 try {
                     if (options.send)
-                        return (await options.send(objectId, index)) as CryptoResults[K];
+                        return (await options.send(objectId, index, url)) as CryptoResults[K];
                     return (await new Promise<UploadPartResult>((resolve) => {
                         const set = flying.get(objectId) ?? new Set();
                         flying.set(objectId, set);
@@ -552,7 +558,7 @@ export function harness(
                 parts: Array.from({ length: count }, (_, i) => ({
                     partNumber: from + i,
                     length: CHUNK + 16,
-                    url: `https://store/${id}/${from + i}`,
+                    url: `https://store/${id}/${from + i}?again`,
                 })),
                 urlExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
                 ...(options.endsAt && { uploadExpiresAt: options.endsAt() }),
@@ -652,13 +658,21 @@ export function harness(
         },
     } as unknown as DriveApi;
     const published: string[] = [];
+    const questions: number[] = [];
+    const reach = createReach({
+        ask: async () => {
+            questions.push(Date.now());
+            return options.answers?.() ?? true;
+        },
+        random: options.random,
+    });
     const manager = createTransferManager({
         rpc,
         api: options.gate ? options.gate.wrap(api) : api,
         journal,
         stash: options.stash,
         random: options.random,
-        offline: options.offline,
+        reach,
         openNodes: options.openNodes ?? (async () => ({ parent: node('root', null) })),
         inShare: options.inShare,
         readPhoto: options.readPhoto,
@@ -705,9 +719,17 @@ export function harness(
     };
     return {
         manager,
+        reach,
+        /* When HushOS was asked for. */
+        questions,
         api: api as Pick<
             DriveApi,
-            'allocateEpochs' | 'beginUpload' | 'uploadState' | 'completeUpload'
+            | 'allocateEpochs'
+            | 'beginUpload'
+            | 'uploadPartUrls'
+            | 'uploadState'
+            | 'completeUpload'
+            | 'attachUpload'
         >,
         calls,
         signed,
