@@ -1,0 +1,31 @@
+apps/web/src/content/blog/hushos-1-0.mdx
+  s_4677cab5ae2f49::t_480ae5470f26f7 5,32
+apps/web/src/identities.css
+  s_4677cab5ae2f49::t_332240095fb031 508
+apps/web/src/lib/site/compare-prices.test.ts
+  s_4677cab5ae2f49::t_6c86fac2342e19 1-130
+apps/web/src/lib/site/compare-prices.ts
+  s_4677cab5ae2f49::t_18add2a09cdb83 1-51
+apps/web/src/lib/site/compare.ts
+  s_4677cab5ae2f49::t_3a22432d22cebd 38-39,562,566,703-704,708,720,785,789,844,899-900,902,924,929,936-937,959-960
+apps/web/src/lib/site/og.server.tsx
+  s_4677cab5ae2f49::t_5b743a0cdb895d 84
+apps/web/src/routes/vs/$slug.tsx
+  s_4677cab5ae2f49::t_c739dd33581790 19,21,141,150-151
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c3320e5119276c379f067d8240b61e459ed2ea34",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
