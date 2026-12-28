@@ -1,0 +1,107 @@
+.env.example
+  s_4677cab5ae2f49::t_d56b6af1bd62d9 80
+.env.production.example
+  s_4677cab5ae2f49::t_8eb578a291a586 117
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_99c7d8389b9b3b 182,1083
+apps/ios/App/Transfers/BackgroundTransfers.swift
+  s_4677cab5ae2f49::t_31baa67378a789 1023-1024
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveModels.swift
+  s_4677cab5ae2f49::t_a8814dc6658742 213-214
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Transfers/UploadSetback.swift
+  s_4677cab5ae2f49::t_458177673e80c6 7-8
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_4677cab5ae2f49::t_b08eecc397d399 1841-1847,1849-1853,1855
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/VaultCloseTests.swift
+  s_4677cab5ae2f49::t_edf652c13cdadf 365-395
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_36d993b49e1991 736-745
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_e7bc0867a303e5 1245-1246
+apps/web/src/lib/api/link-roles.db.test.ts
+  s_4677cab5ae2f49::t_6c71f7ea1c4cc2 4,31,76-77,82-83,187-192,218-224,236,374,376,381,386,389-392,397-432,441,446-474
+apps/web/src/lib/api/shared.server.ts
+  s_4677cab5ae2f49::t_73e08ca1b13e4f 590-591,863-868
+apps/web/src/lib/api/two-step-push.db.test.ts
+  s_4677cab5ae2f49::t_7c48858c951c71 394-438
+apps/web/src/test/api-app.ts
+  s_4677cab5ae2f49::t_da33f8666a88aa 23
+docs/drive-design.md
+  s_4677cab5ae2f49::t_92aeae03a80a74 1223,1257-1258,1606
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_fe2359d9d73292 674-679
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_2c2a1efc396671 1728,2205,2207
+docs/two-step-design.md
+  s_4677cab5ae2f49::t_eed28d9cd2cdef 562
+packages/auth/src/notifications.ts
+  s_4677cab5ae2f49::t_b23ea082905662 56-61
+packages/auth/src/two-step.ts
+  s_4677cab5ae2f49::t_b27d0d79774fb3 33,218-220,222-236,242-246,661-666,751-754
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_58ae80bb2af924 3022-3023,3025-3027,3036-3038,3040-3042,3046,3051-3057,3059-3060
+packages/db/src/ended-grants.test.ts
+  s_4677cab5ae2f49::t_1f5552e7a166e2 207,234-235
+packages/db/src/family-shares.test.ts
+  s_4677cab5ae2f49::t_164acfdc35b500 1154-1291,1627-1643
+packages/db/src/groups.ts
+  s_4677cab5ae2f49::t_c9eba063e070b4 3375
+packages/db/src/link-notices.ts
+  s_4677cab5ae2f49::t_dd7695202c975c 120-122,136
+packages/db/src/membership.ts
+  s_4677cab5ae2f49::t_81b678038b3d4e 45-48
+packages/db/src/notifications.test.ts
+  s_4677cab5ae2f49::t_260be7e49db983 3-4,14,278-353
+packages/db/src/notifications.ts
+  s_4677cab5ae2f49::t_753dd66f1d6fd5 14,151-158,185-228,262,265,280,293,297-322
+packages/db/src/rotations.ts
+  s_4677cab5ae2f49::t_d8b24288fbc288 116-132,306-307,315-316,331-332,426,440-447,511,519-529,541-545,557,573-574,650-651,700,787-795,1705-1706,1720,1728-1744,1753,1757-1758,1775
+packages/db/src/two-step.core.ts
+  s_4677cab5ae2f49::t_aad85e48f092f4 4,511-515,522-524,530,594-596,605,666-674,854
+packages/db/src/two-step.test.ts
+  s_4677cab5ae2f49::t_4a4200e7f3814a 12,1564,1573-1576,1589,1596,1604-1611,1615-1621
+packages/db/src/two-step.ts
+  s_4677cab5ae2f49::t_2b8a43f5a9ccad 543-545,552,974,1167,1187-1192
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_8335982ae6035f 66-70,72,75,83-84,103
+packages/drive/src/server.large-files.test.ts
+  s_4677cab5ae2f49::t_0c2e3537e5a33c 1-197
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_85d8682b2a375c 59,80,2042-2053,2055,2057,2062,2266,2279-2286,3941-3949,4084-4092,4113-4114,4189-4190,4307-4310,4312
+packages/drive/src/server.upload-batches.test.ts
+  s_4677cab5ae2f49::t_80878a18841bd5 393,400-402,404-422,424-477
+packages/drive/src/transfers.harness.ts
+  s_4677cab5ae2f49::t_6601fa8d798c1e 185-186,558,563
+packages/drive/src/transfers.test.ts
+  s_4677cab5ae2f49::t_e316110d64ede2 953-1032
+packages/drive/src/transfers.ts
+  s_4677cab5ae2f49::t_b340346f62ff55 1176-1177,1179,1184-1190,3811-3835,3864-3865,3867-3871,3873-3878
+packages/env/src/storage.ts
+  s_4677cab5ae2f49::t_eff599df4ef2a3 16-20,79-85,102-103
+packages/groups/src/server.test.ts
+  s_4677cab5ae2f49::t_4d98feab2d9ae8 3446,3451-3452
+packages/groups/src/server.ts
+  s_4677cab5ae2f49::t_fa1a9fa3f65e77 50,2780
+packages/groups/test/setup.ts
+  s_4677cab5ae2f49::t_86a38d3252ce4e 20-21
+scripts/garage-init.ts
+  s_4677cab5ae2f49::t_86c590fea07986 67
+turbo.json
+  s_4677cab5ae2f49::t_043f3bf8b6e136 58,142
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4bd7ccb49ec821a8cefd99b35e77776c3bfb3c9f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
