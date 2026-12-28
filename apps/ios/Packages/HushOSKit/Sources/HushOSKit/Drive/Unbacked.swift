@@ -258,12 +258,15 @@ public enum LastEmail {
  * - removed after a day: files opened by an extension, fetched through a link (`links/`), and the
  *   Files extension's decrypted downloads and their partials (`downloads/`), each
  *   `<node>/<version>/<file>`, which a reopen within the day reuses; a family folder's opened
- *   copies are `opened/family/<workspace>/<node>/<version>/<file>` (`openedFolder`).
+ *   copies are `opened/family/<workspace>/<node>/<version>/<file>` (`openedFolder`). So does a sealed part (`part-`) whose
+ *   upload was cut off: another location's extension in this process may be sending one now.
  */
 public enum TemporaryCopies {
     static let maxAge: TimeInterval = 24 * 3600
 
     static let alwaysPrefixes = ["kit-", "picked-", "copy-", "save-"]
+    /* A sealed part on its way to the store (Vault.uploadOnce), which deletes it. */
+    static let partPrefix = "part-"
     static let cachedFolders = ["opened", "links", "downloads"]
 
     /* The Finder extension's downloads that were cut off, older than a day, in the shared folder where a Mac keeps them. */
@@ -300,6 +303,10 @@ public enum TemporaryCopies {
         for entry in contents(temporary) {
             let name = entry.lastPathComponent
             if alwaysPrefixes.contains(where: name.hasPrefix) || UUID(uuidString: name) != nil {
+                try? files.removeItem(at: entry)
+                continue
+            }
+            if name.hasPrefix(partPrefix), old(entry) {
                 try? files.removeItem(at: entry)
                 continue
             }
