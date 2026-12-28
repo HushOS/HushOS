@@ -396,6 +396,31 @@ describe('moves within one pool', () => {
         expect(versions.map((version) => version.status)).toEqual(['purged', 'purged']);
     });
 
+    test('two versions of the same bytes free them once, at begin and when it finishes', async () => {
+        const { ana, ben, groupId, area } = await family(4n * GIB);
+        const first = await stored(ana.userId, area, 400n * MIB);
+        const file = await newVersion(ana.userId, first);
+        // The earlier version again, as one restored from it and saved over since.
+        const [row] = await db
+            .select()
+            .from(fileVersions)
+            .where(eq(fileVersions.id, first.versionId));
+        await db.insert(fileVersions).values({ ...row!, id: randomUUID() });
+        await setUsed(ben.workspaceId, 4n * GIB - 500n * MIB);
+        const before = await exactUsage(groupId);
+        // The pool is full. Counted twice, 900 MiB would seem to come free.
+        expect((await begin(ana.userId, ana, 500n * MIB + 1n, moveOf(file))).result.status).toBe(
+            'over-quota',
+        );
+        const moved = await begin(ana.userId, ana, 500n * MIB, moveOf(file));
+        if (moved.result.status !== 'ok') throw new Error(moved.result.status);
+        expect((await complete(ana.workspaceId, moved.result.uploadId, 500n * MIB)).status).toBe(
+            'published',
+        );
+        expect(await exactUsage(groupId)).toEqual(before);
+        expect(await own(area.workspaceId)).toEqual({ used: 0n, reserved: 0n });
+    });
+
     test('after the completion’s transaction the source is gone and its bytes freed, and no reader sees both counted', async () => {
         const { ana, groupId, area } = await family(4n * GIB);
         const file = await stored(ana.userId, ana, 300n * MIB);

@@ -1580,6 +1580,45 @@ export async function discardVersion(
     }
 }
 
+/* Every earlier version of a file at once, all or none, only while the one the person looked at is current. */
+export async function discardHistory(
+    userId: string,
+    workspaceId: string,
+    nodeId: string,
+    whileCurrent: string,
+) {
+    await requireAccess(userId, workspaceId, nodeId, 'editor');
+    const result = await driveRepository.discardHistory({
+        workspaceId,
+        nodeId,
+        writer: userId,
+        whileCurrent,
+    });
+    switch (result.status) {
+        case 'moved':
+            throw new DriveError(
+                'stale',
+                'Someone saved a newer version, so the earlier ones were kept.',
+                409,
+                { currentVersionId: result.currentVersionId },
+            );
+        case 'not-theirs':
+            throw forbidden(
+                result.family
+                    ? 'Only a family manager can delete versions other people saved.'
+                    : 'Only the owner can delete versions other people saved.',
+            );
+        case 'forbidden':
+            throw forbidden();
+        case 'held':
+            throw paused();
+        case 'not-found':
+            throw notFound();
+        case 'ok':
+            return { discarded: result.discarded };
+    }
+}
+
 /* A copy made to be shared and then not shared, removed only while it is nothing but that (removeUnsharedCopy). */
 export async function removeUnsharedCopy(
     userId: string,

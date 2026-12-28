@@ -607,7 +607,7 @@ Only the folders a change touched are refetched. A poll with nothing new costs o
 
 Stopping cuts the server off at once and then rotates keys. The owner's device gives the shared item and everything beneath it fresh keys. It re-seals what is still shared: remaining shares, remaining links, every version's content key. Whoever was cut off holds no key that still opens anything.
 
-- Rotation runs in the background of the owner's tab, in batches of 200 nodes. If the tab closes first, it resumes the next time that account opens Drive.
+- Rotation runs in the background of the owner's tab, in batches of up to 200 nodes. If the tab closes first, it resumes the next time that account opens Drive.
 - While it runs, nothing can be moved out of the rotated folder.
 - Objects are never re-encrypted. A former member gets nothing further from the API. Once any download URL they held has expired (fifteen minutes for shared content), they get nothing further from the store.
 - A password link made before this release cannot be re-sealed without its password, and is stopped by the rotation. Its owner makes a new one.

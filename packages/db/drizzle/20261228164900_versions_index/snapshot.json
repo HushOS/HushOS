@@ -1,0 +1,169 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "455a05f6-63f5-4c22-95f8-2732b71a1601",
+  "prevIds": [
+    "2d8f1862-0dd3-4883-b02b-05ed787d23bb"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "drive_uploads",
+        "drive_uploads_edit_version_idx"
+      ],
+      "writes": [
+        "s|idx|public.drive_uploads_edit_version_idx",
+        "n|idx|public.drive_uploads_edit_version_idx",
+        "e|idx|public.drive_uploads_edit_version_idx",
+        "n|rel|public.drive_uploads_edit_version_idx"
+      ],
+      "reads": [
+        "e|tbl|public.drive_uploads",
+        "n|sch|public",
+        "e|col|public.drive_uploads.version_id"
+      ],
+      "sharedWrites": []
+    },
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "file_versions",
+        "file_versions_node_idx"
+      ],
+      "writes": [
+        "s|idx|public.file_versions_node_idx",
+        "n|idx|public.file_versions_node_idx",
+        "e|idx|public.file_versions_node_idx",
+        "n|rel|public.file_versions_node_idx"
+      ],
+      "reads": [
+        "n|tbl|public.file_versions",
+        "n|sch|public",
+        "n|col|public.file_versions.node_id",
+        "n|col|public.file_versions.superseded_at"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "e48f7d6ff900c941"
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "drive_uploads",
+        "drive_uploads_version_idx"
+      ],
+      "writes": [
+        "s|idx|public.drive_uploads_version_idx",
+        "n|idx|public.drive_uploads_version_idx",
+        "e|idx|public.drive_uploads_version_idx",
+        "n|rel|public.drive_uploads_version_idx"
+      ],
+      "reads": [
+        "n|tbl|public.drive_uploads",
+        "n|sch|public",
+        "n|col|public.drive_uploads.version_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "drive_uploads",
+        "drive_uploads_object_idx"
+      ],
+      "writes": [
+        "s|idx|public.drive_uploads_object_idx",
+        "n|idx|public.drive_uploads_object_idx",
+        "e|idx|public.drive_uploads_object_idx",
+        "n|rel|public.drive_uploads_object_idx"
+      ],
+      "reads": [
+        "n|tbl|public.drive_uploads",
+        "n|sch|public",
+        "n|col|public.drive_uploads.object_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drive_uploads",
+        "name": "drive_uploads_version_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "version_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "drive_uploads",
+        "name": "drive_uploads_object_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "object_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": "object_id is not null",
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "indexes\u0000[\"public\",\"drive_uploads_edit_version_idx\"]"
+    },
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"file_versions_node_idx\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "node_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "superseded_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ]
+      }
+    }
+  ]
+}

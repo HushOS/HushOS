@@ -1069,6 +1069,9 @@ export const purgedResponse = t.Object({ purged: t.Boolean() });
 /* DELETE /drive/versions/:id. */
 export const discardedResponse = t.Object({ discarded: t.Boolean() });
 
+/* DELETE /drive/nodes/:id/history/beneath/:currentId: how many earlier versions went. */
+export const historyDiscardedResponse = t.Object({ discarded: t.Integer() });
+
 /* DELETE /drive/nodes/:id/while-only/:versionId: gone for good, or in the folder owner's Trash. */
 export const copyRemovedResponse = t.Object({
     removed: t.Union([t.Literal('deleted'), t.Literal('trashed')]),

@@ -15,6 +15,7 @@ import {
     lt,
     ne,
     notExists,
+    notInArray,
     or,
     type SQL,
     sql,
@@ -38,7 +39,14 @@ import {
 import { madeWith, nothingMade, type Made } from '@hushos/crypto/made';
 import { SIZES } from '@hushos/crypto/sizes';
 import { mayDelete } from './deletes';
-import { dropHistory, dropUnusedKeys, hasPastKeys, isPastKey, pastKeysOf } from './history';
+import {
+    dropHistory,
+    dropUnusedKeys,
+    grouped,
+    hasPastKeys,
+    isPastKey,
+    pastKeysOf,
+} from './history';
 import {
     dropKept,
     dropReplaced,
@@ -50,6 +58,7 @@ import {
     keepName,
     maySaveFrom,
     NO_JIT,
+    uuids,
     withReplaced,
 } from './kept';
 export { MAX_KEPT_BY_OTHERS } from './kept';
@@ -2419,57 +2428,45 @@ export function envelopeLengthFor(contentSuite: number) {
 }
 
 /*
- * When a version's last reference to an object goes, the object row is replaced
- * by an outbox row in the same transaction; the worker takes it from there.
- */
-/*
- * The bytes of a version just purged: back only once no other version of the file has them, since a restored
+ * The bytes of versions just purged: back only where no other version of the file has them, since a restored
  * version shares them with the one it came from and a file is charged once for them (restore.ts).
  */
-async function giveBack(
-    tx: Tx,
-    workspaceId: string,
-    purged: { nodeId: string; objectId: string; size: bigint },
-) {
+async function giveBack(tx: Tx, workspaceId: string, nodeId: string, objectIds: readonly string[]) {
+    if (!objectIds.length) return;
     await tx
         .update(workspaceStorage)
         .set({
-            usedBytes: sql`${workspaceStorage.usedBytes} - ${purged.size}`,
+            usedBytes: sql`${workspaceStorage.usedBytes} - (
+                select coalesce(sum(o.ciphertext_size), 0)::bigint from drive_objects o
+                where o.id = any(${uuids(objectIds)})
+                  and not exists (select 1 from file_versions v
+                                  where v.object_id = o.id and v.node_id = ${nodeId}::uuid
+                                    and v.status = 'ready'))`,
             updatedAt: new Date(),
         })
-        .where(
-            and(
-                eq(workspaceStorage.workspaceId, workspaceId),
-                sql`not exists (select 1 from file_versions v
-                                where v.node_id = ${purged.nodeId} and v.object_id = ${purged.objectId}
-                                  and v.status = 'ready')`,
-            ),
-        );
+        .where(eq(workspaceStorage.workspaceId, workspaceId));
 }
 
-async function retireObjectIfUnreferenced(tx: Tx, objectId: string) {
-    const [live] = await tx
-        .select({ id: fileVersions.id })
-        .from(fileVersions)
-        .where(and(eq(fileVersions.objectId, objectId), ne(fileVersions.status, 'purged')))
-        .limit(1);
-    if (live) return false;
-    const { rows } = await tx.execute<{ id: string }>(sql`
+/*
+ * When a version's last reference to an object goes, the object row is replaced
+ * by an outbox row in the same transaction; the worker takes it from there.
+ */
+async function retireUnreferenced(tx: Tx, objectIds: readonly string[]) {
+    if (!objectIds.length) return;
+    await tx.execute(sql`
         with gone as (
-            delete from ${driveObjects} where ${driveObjects.id} = ${objectId}
+            delete from ${driveObjects} where ${driveObjects.id} = any(${uuids(objectIds)})
+              and not exists (select 1 from file_versions v
+                              where v.object_id = ${driveObjects.id} and v.status <> 'purged')
             returning id, workspace_id, object_key, status, replicated_at, copy_begun, ciphertext_size
-        ),
-        queued as (
-            insert into ${driveObjectDeletions}
-                (object_id, workspace_id, object_key, published, replicated, copy_begun, ciphertext_size)
-            select id, workspace_id, object_key, status = 'ready', replicated_at is not null,
-                ${copyWhenRetired(sql`status`, sql`copy_begun`)}, ciphertext_size
-            from gone
-            on conflict do nothing
         )
-        select id from gone
+        insert into ${driveObjectDeletions}
+            (object_id, workspace_id, object_key, published, replicated, copy_begun, ciphertext_size)
+        select id, workspace_id, object_key, status = 'ready', replicated_at is not null,
+            ${copyWhenRetired(sql`status`, sql`copy_begun`)}, ciphertext_size
+        from gone
+        on conflict do nothing
     `);
-    return rows.length > 0;
 }
 
 /* How long a refused upload with an audience waits for its uploader, from its first refusal. */
@@ -2547,13 +2544,19 @@ export type MoveOf = { workspaceId: string; nodeId: string; versionId: string; c
 /* A move's source as begin found it, which completion holds it to. */
 type MoveRecord = MoveOf & { changeSeq: number; freedBytes: bigint; by: string };
 
-/* What removing `nodeId` gives back: every ready version's object, the current one and older ones (as purgeOne releases them). */
+/*
+ * What removing `nodeId` gives back: the bytes of every ready version, the present one and earlier ones, once
+ * where several share them, as a file is charged for them (giveBack).
+ */
 async function bytesFreedBy(tx: Tx, nodeId: string) {
+    const stored = tx
+        .select({ id: fileVersions.objectId })
+        .from(fileVersions)
+        .where(and(eq(fileVersions.nodeId, nodeId), eq(fileVersions.status, 'ready')));
     const [row] = await tx
         .select({ bytes: sql<string>`coalesce(sum(${driveObjects.ciphertextSize}), 0)::text` })
-        .from(fileVersions)
-        .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
-        .where(and(eq(fileVersions.nodeId, nodeId), eq(fileVersions.status, 'ready')));
+        .from(driveObjects)
+        .where(inArray(driveObjects.id, stored));
     return BigInt(row?.bytes ?? '0');
 }
 
@@ -3420,20 +3423,13 @@ async function releaseUpload(tx: Tx, upload: UploadRow, status: 'aborted' | 'com
     await adjustStorage(tx, upload.workspaceId, 0n, -upload.reservedBytes);
     await tx
         .update(fileVersions)
-        .set({
-            status: 'purged',
-            contentKeyEnvelope: null,
-            signerId: null,
-            signature: null,
-            ...PURGED_VERSION_ORIGIN,
-            purgedAt: new Date(),
-        })
+        .set(purgedVersion(new Date()))
         .where(eq(fileVersions.id, upload.versionId));
     await tx
         .update(driveUploads)
         .set({ status, reservedBytes: 0n, ...ENDED })
         .where(eq(driveUploads.id, upload.id));
-    if (upload.objectId) await retireObjectIfUnreferenced(tx, upload.objectId);
+    if (upload.objectId) await retireUnreferenced(tx, [upload.objectId]);
     if (upload.newNode) await dropUnseenNode(tx, upload.nodeId);
 }
 
@@ -3916,41 +3912,16 @@ export async function supersede(
     },
 ) {
     const { workspaceId, nodeId, displacedId, versionId, at } = input;
-    const older = await tx
-        .select({
-            id: fileVersions.id,
-            objectId: fileVersions.objectId,
-            size: driveObjects.ciphertextSize,
-        })
-        .from(fileVersions)
-        .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
-        .where(
-            and(
-                eq(fileVersions.nodeId, nodeId),
-                eq(fileVersions.status, 'ready'),
-                ne(fileVersions.id, displacedId),
-                ne(fileVersions.id, versionId),
-                // Its record waits for a manager's device: the clean-up takes it once confirmed.
-                sql`not ${toCompare(sql`${fileVersions}`)}`,
-            ),
-        );
-    for (const version of older) {
-        await tx
-            .update(fileVersions)
-            .set({
-                status: 'purged',
-                contentKeyEnvelope: null,
-                signerId: null,
-                signature: null,
-                ...PURGED_VERSION_ORIGIN,
-                purgedAt: at,
-            })
-            .where(eq(fileVersions.id, version.id));
-        if (!version.objectId) continue;
-        await giveBack(tx, workspaceId, { nodeId, objectId: version.objectId, size: version.size });
-        await retireObjectIfUnreferenced(tx, version.objectId);
-    }
-    if (older.length) await dropUnusedKeys(tx, [nodeId]);
+    await purgeVersions(
+        tx,
+        workspaceId,
+        nodeId,
+        and(
+            notInArray(fileVersions.id, [displacedId, versionId]),
+            // Its record waits for a manager's device: the clean-up takes it once confirmed.
+            sql`not ${toCompare(sql`${fileVersions}`)}`,
+        )!,
+    );
     await tx.update(fileVersions).set({ supersededAt: at }).where(eq(fileVersions.id, displacedId));
 }
 
@@ -3982,18 +3953,7 @@ async function publishUpload(
         // An editing session's later save (docs/editing-design.md section 3): the version it
         // amends is purged here, its bytes given back and its object sent to the outbox in this
         // same transaction; the version before the session stays the earlier one, untouched.
-        const [amended] = (await tx
-            .select({
-                id: fileVersions.id,
-                status: fileVersions.status,
-                objectId: fileVersions.objectId,
-                size: driveObjects.ciphertextSize,
-            })
-            .from(fileVersions)
-            .leftJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
-            .where(eq(fileVersions.id, displacedId))
-            .for('update', { of: fileVersions })) as PurgedVersion[];
-        if (amended) await purgeVersion(tx, row.workspaceId, amended);
+        await purgeVersions(tx, row.workspaceId, row.nodeId, eq(fileVersions.id, displacedId));
     } else if (displacedId)
         await supersede(tx, {
             workspaceId: row.workspaceId,
@@ -5109,24 +5069,16 @@ export async function discardVersion(
 ) {
     return db.transaction(async (tx) => {
         await lockWorkspace(tx, workspaceId, writer);
-        const [version] = (await tx
+        const [version] = await tx
             .select({
-                id: fileVersions.id,
                 status: fileVersions.status,
-                objectId: fileVersions.objectId,
-                size: driveObjects.ciphertextSize,
                 nodeId: fileVersions.nodeId,
                 supersededAt: fileVersions.supersededAt,
                 writtenBy: fileVersions.writtenBy,
             })
             .from(fileVersions)
-            .leftJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
             .where(and(eq(fileVersions.id, versionId), eq(fileVersions.workspaceId, workspaceId)))
-            .for('update', { of: fileVersions })) as (PurgedVersion & {
-            nodeId: string;
-            supersededAt: Date | null;
-            writtenBy: string | null;
-        })[];
+            .for('update');
         if (!version || version.status !== 'ready') return { status: 'not-found' as const };
         const chain = await walk(tx, version.nodeId);
         if (!chain || chain.purged) return { status: 'not-found' as const };
@@ -5143,8 +5095,62 @@ export async function discardVersion(
         // Someone who saved over a file must not be able to delete what they saved over.
         if (writer && version.writtenBy !== writer && !(await isHolder(tx, workspaceId, writer)))
             return { status: 'forbidden' as const, family: await isFamilys(tx, workspaceId) };
-        await purgeVersion(tx, workspaceId, version);
+        await purgeVersions(tx, workspaceId, version.nodeId, eq(fileVersions.id, versionId));
         return { status: 'ok' as const };
+    });
+}
+
+/*
+ * Every earlier version of a file at once, only while `whileCurrent` is its present one: a save the person
+ * asking hasn't seen makes the version they looked at an earlier one, and it must not go with the others.
+ * All of them or none, by the rule of each (discardVersion): `not-theirs` where one of them isn't.
+ */
+export async function discardHistory(input: {
+    workspaceId: string;
+    nodeId: string;
+    writer: string;
+    whileCurrent: string;
+}) {
+    const { workspaceId, nodeId, writer, whileCurrent } = input;
+    return db.transaction(async (tx) => {
+        await lockWorkspace(tx, workspaceId, writer);
+        const chain = await walk(tx, nodeId);
+        if (chain?.node.workspace_id !== workspaceId || chain.node.kind !== 'file')
+            return { status: 'not-found' as const };
+        // Asked again under the lock: a share may have ended, or become one to view, since the request came in.
+        const { refused } = await standing(tx, writer, chain);
+        if (refused) return { status: refused };
+        const [node] = await tx
+            .select({ currentVersionId: driveNodes.currentVersionId })
+            .from(driveNodes)
+            .where(eq(driveNodes.id, nodeId))
+            .for('update');
+        const currentVersionId = node?.currentVersionId ?? null;
+        if (currentVersionId !== whileCurrent)
+            return { status: 'moved' as const, currentVersionId };
+        const earlier = and(
+            isNotNull(fileVersions.supersededAt),
+            ne(fileVersions.id, currentVersionId),
+        )!;
+        if (!(await isHolder(tx, workspaceId, writer))) {
+            const [other] = await tx
+                .select({ id: fileVersions.id })
+                .from(fileVersions)
+                .where(
+                    and(
+                        eq(fileVersions.nodeId, nodeId),
+                        eq(fileVersions.status, 'ready'),
+                        earlier,
+                        // One whose writer isn't known is nobody's.
+                        sql`${fileVersions.writtenBy} is distinct from ${writer}::uuid`,
+                    ),
+                )
+                .limit(1);
+            if (other)
+                return { status: 'not-theirs' as const, family: await isFamilys(tx, workspaceId) };
+        }
+        const discarded = await purgeVersions(tx, workspaceId, nodeId, earlier);
+        return { status: 'ok' as const, discarded };
     });
 }
 
@@ -5152,65 +5158,101 @@ export async function discardVersion(
 /* Purge, the outbox, and the worker                                          */
 /* ------------------------------------------------------------------------- */
 
-type PurgedVersion = {
-    id: string;
-    status: 'pending' | 'ready' | 'purged';
-    objectId: string | null;
-    size: bigint | null;
-};
+const purgedVersion = (at: Date) => ({
+    status: 'purged' as const,
+    contentKeyEnvelope: null,
+    signerId: null,
+    signature: null,
+    ...PURGED_VERSION_ORIGIN,
+    purgedAt: at,
+});
 
 /*
- * Purges one version: a ready one gives its bytes back from `used`, a pending
- * one is the upload's to release, and both send their objects to the outbox
- * once nothing else references them.
+ * Purges the stored versions of one file that `which` names, under the workspace's lock, which the caller took:
+ * their bytes go back from `used`, their objects to the outbox once nothing else references them, and the keys
+ * only they were under go too. The same few statements however many there are: a file may have a thousand. How
+ * many went.
  */
-async function purgeVersion(
+async function purgeVersions(
     tx: Tx,
     workspaceId: string,
-    version: PurgedVersion,
-    /* With its item, whose kept records go together (purgeOne). */
-    withItem = false,
+    nodeId: string,
+    /* `with-item`: every one, with the file itself, whose kept records and past keys go together (purgeOne). */
+    which: SQL | 'with-item',
 ) {
-    if (version.status === 'purged') return;
-    if (version.status === 'pending') {
-        const [upload] = await tx
-            .select(uploadColumns)
-            .from(driveUploads)
-            .leftJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
-            .where(eq(driveUploads.versionId, version.id))
-            .for('update', { of: driveUploads });
-        const row = upload as UploadRow | undefined;
-        // A completing upload takes the same lock later, finds the node purged and
-        // aborts itself; touching it here would race the store.
-        if (row && row.status === 'completing') return;
-        if (row && (row.status === 'open' || row.status === 'conflicted')) {
-            await releaseUpload(tx, { ...row, newNode: false }, 'aborted');
-            return;
-        }
-    }
-    const [row] = await tx
+    const only = which === 'with-item' ? undefined : which;
+    const gone = await tx
         .update(fileVersions)
-        .set({
-            status: 'purged',
-            contentKeyEnvelope: null,
-            signerId: null,
-            signature: null,
-            ...PURGED_VERSION_ORIGIN,
-            purgedAt: new Date(),
-        })
-        .where(eq(fileVersions.id, version.id))
-        .returning({ nodeId: fileVersions.nodeId });
-    if (row && !withItem) {
-        await dropReplaced(tx, workspaceId, [row.nodeId], version.id);
-        await dropUnusedKeys(tx, [row.nodeId]);
+        .set(purgedVersion(new Date()))
+        .where(and(eq(fileVersions.nodeId, nodeId), eq(fileVersions.status, 'ready'), only))
+        .returning({ id: fileVersions.id, objectId: fileVersions.objectId });
+    if (!gone.length) return 0;
+    if (only) {
+        await dropReplaced(
+            tx,
+            workspaceId,
+            [nodeId],
+            gone.map((version) => version.id),
+        );
+        await dropUnusedKeys(tx, [nodeId]);
     }
-    if (row && version.status === 'ready' && version.objectId && version.size !== null)
-        await giveBack(tx, workspaceId, {
-            nodeId: row.nodeId,
-            objectId: version.objectId,
-            size: version.size,
-        });
-    if (version.objectId) await retireObjectIfUnreferenced(tx, version.objectId);
+    const objectIds = [...new Set(gone.flatMap((version) => version.objectId ?? []))];
+    await giveBack(tx, workspaceId, nodeId, objectIds);
+    await retireUnreferenced(tx, objectIds);
+    return gone.length;
+}
+
+/*
+ * The uploads under way onto a file that is purged end with it, and give back what they reserved, all of them in
+ * one go. But for one that is completing: it takes the same lock later, finds the node purged and aborts itself;
+ * touching it here would race the store.
+ */
+async function endUploads(tx: Tx, workspaceId: string, nodeId: string) {
+    const pending = await tx
+        .select({ id: fileVersions.id })
+        .from(fileVersions)
+        .where(and(eq(fileVersions.nodeId, nodeId), eq(fileVersions.status, 'pending')));
+    if (!pending.length) return;
+    const ids = pending.map((version) => version.id);
+    const live = await tx
+        .select({
+            id: driveUploads.id,
+            versionId: driveUploads.versionId,
+            status: driveUploads.status,
+            reservedBytes: driveUploads.reservedBytes,
+        })
+        .from(driveUploads)
+        .where(
+            and(
+                inArray(driveUploads.versionId, ids),
+                inArray(driveUploads.status, ['open', 'completing', 'conflicted']),
+            ),
+        )
+        .for('update');
+    const ended = live.filter((upload) => upload.status !== 'completing');
+    if (ended.length) {
+        const reserved = ended.reduce((sum, upload) => sum + upload.reservedBytes, 0n);
+        await adjustStorage(tx, workspaceId, 0n, -reserved);
+        const uploadIds = ended.map((upload) => upload.id);
+        await tx
+            .update(driveUploads)
+            .set({ status: 'aborted', reservedBytes: 0n, ...ENDED })
+            .where(inArray(driveUploads.id, uploadIds));
+    }
+    const completing = new Set(
+        live.filter((upload) => upload.status === 'completing').map((upload) => upload.versionId),
+    );
+    const over = ids.filter((id) => !completing.has(id));
+    if (!over.length) return;
+    const gone = await tx
+        .update(fileVersions)
+        .set(purgedVersion(new Date()))
+        .where(inArray(fileVersions.id, over))
+        .returning({ objectId: fileVersions.objectId });
+    await retireUnreferenced(
+        tx,
+        gone.flatMap((version) => version.objectId ?? []),
+    );
 }
 
 /*
@@ -5234,17 +5276,10 @@ async function purgeOne(
         .where(and(eq(driveNodes.id, nodeId), eq(driveNodes.workspaceId, workspaceId)))
         .for('update');
     if (!node || node.purgedAt) return false;
-    const versions = (await tx
-        .select({
-            id: fileVersions.id,
-            status: fileVersions.status,
-            objectId: fileVersions.objectId,
-            size: driveObjects.ciphertextSize,
-        })
-        .from(fileVersions)
-        .leftJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
-        .where(eq(fileVersions.nodeId, nodeId))) as PurgedVersion[];
-    for (const version of versions) await purgeVersion(tx, workspaceId, version, true);
+    if (node.kind === 'file') {
+        await endUploads(tx, workspaceId, nodeId);
+        await purgeVersions(tx, workspaceId, nodeId, 'with-item');
+    }
     // Where it was when it went, for the share feeds: tombstones keep their parent, so
     // the walk reaches the root through any ancestor purged before it.
     const purgedAncestorIds =
@@ -5813,48 +5848,30 @@ async function purgeSupersededVersions({
     limit: number;
     person?: { workspaceId: string; deleter: string };
 }) {
-    const rows = await db.execute<{ id: string; workspace_id: string }>(sql`
-        select v.id, v.workspace_id
-        from file_versions v
-        join drive_nodes n on n.id = v.node_id
-        where v.status = 'ready'
-          and v.superseded_at is not null
-          ${retentionDays === undefined ? sql`` : sql`and v.superseded_at < now() - make_interval(days => ${retentionDays})`}
-          and n.current_version_id is distinct from v.id
-          ${person ? sql`and v.workspace_id = ${person.workspaceId}` : sql`and not ${toCompare(sql`v`)}`}
+    /* Whether `version` is one of them, asked as they are picked and again under the lock: it may have come back. */
+    const due = (version: SQL) => sql`(
+        ${version}.status = 'ready' and ${version}.superseded_at is not null
+        ${retentionDays === undefined ? sql`` : sql`and ${version}.superseded_at < now() - make_interval(days => ${retentionDays})`}
+        and not exists (select 1 from drive_nodes n
+                        where n.id = ${version}.node_id and n.current_version_id = ${version}.id)
+        ${person ? sql`and ${version}.workspace_id = ${person.workspaceId}` : sql`and not ${toCompare(version)}`})`;
+    const { rows } = await db.execute<{ id: string; node_id: string; workspace_id: string }>(sql`
+        select v.id, v.node_id, v.workspace_id from file_versions v
+        where ${due(sql`v`)}
         order by v.superseded_at
         limit ${limit}
     `);
+    // A file's together, in one transaction: the longest-ago replaced file first.
+    const files = grouped(rows);
     let purged = 0;
-    for (const row of rows.rows) {
+    for (const [nodeId, versions] of files) {
+        const workspaceId = versions[0]!.workspace_id;
         const allowed = await db.transaction(async (tx) => {
-            await lockWorkspace(tx, row.workspace_id, person?.deleter);
-            if (person && !(await isHolder(tx, row.workspace_id, person.deleter))) return false;
-            const [version] = (await tx
-                .select({
-                    id: fileVersions.id,
-                    status: fileVersions.status,
-                    objectId: fileVersions.objectId,
-                    size: driveObjects.ciphertextSize,
-                })
-                .from(fileVersions)
-                .leftJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
-                .where(eq(fileVersions.id, row.id))
-                .for('update', { of: fileVersions })) as PurgedVersion[];
-            const [node] = await tx
-                .select({ current: driveNodes.currentVersionId })
-                .from(driveNodes)
-                .innerJoin(fileVersions, eq(fileVersions.nodeId, driveNodes.id))
-                .where(eq(fileVersions.id, row.id));
-            if (!version || version.status !== 'ready' || node?.current === version.id) return true;
-            if (!person) {
-                const { rows } = await tx.execute<{ waits: boolean }>(
-                    sql`select ${toCompare(sql`v`)} as waits from file_versions v where v.id = ${version.id}`,
-                );
-                if (rows[0]!.waits) return true;
-            }
-            await purgeVersion(tx, row.workspace_id, version);
-            purged++;
+            await lockWorkspace(tx, workspaceId, person?.deleter);
+            if (person && !(await isHolder(tx, workspaceId, person.deleter))) return false;
+            const picked = uuids(versions.map((version) => version.id));
+            const which = sql`${fileVersions.id} = any(${picked}) and ${due(sql`${fileVersions}`)}`;
+            purged += await purgeVersions(tx, workspaceId, nodeId, which);
             return true;
         });
         if (!allowed) return { status: 'forbidden' as const, purged };

@@ -332,7 +332,8 @@ export const fileVersions = pgTable(
     },
     (table) => [
         index('file_versions_object_idx').on(table.objectId),
-        index('file_versions_node_idx').on(table.nodeId),
+        // A file's versions, and its earlier ones by when they were replaced.
+        index('file_versions_node_idx').on(table.nodeId, table.supersededAt),
         index('file_versions_signer_idx')
             .on(table.signerId)
             .where(sql`signer is not null`),
@@ -573,10 +574,12 @@ export const driveUploads = pgTable(
             .on(table.expiresAt)
             .where(sql`status in ('open', 'completing', 'conflicted')`),
         index('drive_uploads_node_idx').on(table.nodeId),
-        // An amend's check finds the upload that published the session's version (amendable).
-        index('drive_uploads_edit_version_idx')
-            .on(table.versionId)
-            .where(sql`edit_session_id is not null`),
+        // An amend's check finds the upload that published the session's version (amendable), and the
+        // database what a version or an object it deletes was uploaded by, once for each.
+        index('drive_uploads_version_idx').on(table.versionId),
+        index('drive_uploads_object_idx')
+            .on(table.objectId)
+            .where(sql`object_id is not null`),
         // What a deleted account had sent (forgetUploader), without reading every upload there is.
         index('drive_uploads_begun_by_idx')
             .on(table.begunBy)

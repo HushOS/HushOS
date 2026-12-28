@@ -120,6 +120,7 @@ import {
     trashResponse,
     uploadStateResponse,
     versionsResponse,
+    historyDiscardedResponse,
     historyResponse,
     signatureHalvesResponse,
     workspaceResponse,
@@ -822,6 +823,20 @@ export const driveApi = new Elysia()
                 },
                 async ({ user, params, body }) =>
                     drive.discardVersion(user.id, body.workspaceId, params.id, params.currentId),
+            )
+            /*
+             * Every earlier version of a file, only while `currentId` is its current one, as above. All of
+             * them or none: 403 where another person saved one that whoever asks may not delete.
+             */
+            .delete(
+                '/drive/nodes/:id/history/beneath/:currentId',
+                {
+                    params: t.Object({ id: uuidSchema, currentId: uuidSchema }),
+                    body: t.Object({ workspaceId: uuidSchema }),
+                    response: { 200: historyDiscardedResponse },
+                },
+                async ({ user, params, body }) =>
+                    drive.discardHistory(user.id, body.workspaceId, params.id, params.currentId),
             )
             /*
              * A cleaned copy that wasn't shared after all, removed only while the version its maker
