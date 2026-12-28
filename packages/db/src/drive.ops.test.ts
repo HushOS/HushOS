@@ -164,7 +164,7 @@ describe('audit', () => {
 });
 
 describe('orphan sweep', () => {
-    test('knows a key by its object row or its outbox row, and nothing else', async () => {
+    test('knows a key by its object row or an open outbox row, and nothing else', async () => {
         const live = await published();
         const pending = await upload();
         const retired = await published();
@@ -173,6 +173,8 @@ describe('orphan sweep', () => {
         const stray = `ws/${account.workspaceId}/${randomUUID()}`;
         const known = await drive.knownObjectKeys([live.key, pending.key, retired.key, stray]);
         expect(known).toEqual(new Set([live.key, pending.key, retired.key]));
+        await drive.markObjectDeletionDone(retired.objectId);
+        expect(await drive.knownObjectKeys([live.key, retired.key])).toEqual(new Set([live.key]));
         expect(await drive.knownObjectKeys([])).toEqual(new Set());
     });
 
