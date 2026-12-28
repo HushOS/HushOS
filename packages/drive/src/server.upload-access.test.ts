@@ -201,6 +201,18 @@ describe('beginning', () => {
         expect(await complete(again.upload.id)).toMatchObject({ status: 'completed' });
     });
 
+    test('asked again, and that answer lost as well: what was opened for the asking is still let go of', async () => {
+        const input = await uploadInput(guest, owner, project);
+        const ask = () => server.beginUpload(guest.userId, owner.workspaceId, input);
+        await ask();
+        const lost = atCommit(() => {
+            throw new Error('Connection terminated');
+        });
+        await expect(ask()).rejects.toThrow('Connection terminated');
+        lost.mockRestore();
+        expect(store.let).toEqual([expect.stringMatching(/-2$/)]);
+    });
+
     test('asked again by someone whose access ended since: refused', async () => {
         const input = await uploadInput(guest, owner, project);
         const ask = () => server.beginUpload(guest.userId, owner.workspaceId, input);

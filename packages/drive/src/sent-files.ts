@@ -172,20 +172,22 @@ export async function beginSentFile(
     const expiresAt = new Date(Date.now() + UPLOAD_TTL_HOURS * HOUR);
     const { objectKey: key } = object;
     let multipartId: string;
-    let result: Awaited<ReturnType<typeof sentFilesRepository.beginSentFile>>;
+    type Result = Awaited<ReturnType<typeof sentFilesRepository.beginSentFile>>;
+    let result: Result;
+    const begins = ({ status }: Result) => status === 'ok';
     try {
         multipartId = await primaryStore().createMultipart(key);
         result = await noteUpload(
             { objectKey: key, multipartId },
             () => sentFilesRepository.beginSentFile({ visit, ...asked, multipartId, expiresAt }),
-            ({ status }) => status === 'ok',
+            begins,
         );
     } catch (error) {
         // One that may have begun counts: asked again, it goes on without being counted anew.
-        if (!driveRepository.mayHaveCommitted(error)) await giveBack();
+        if (!driveRepository.mayHaveCommitted(error, begins)) await giveBack();
         throw error;
     }
-    if (result.status !== 'ok') await giveBack();
+    if (!begins(result)) await giveBack();
     // Both tries were on their way at once, and the other was first.
     if (result.status === 'begun') return goOn(result.row, asked);
     const { status } = result;

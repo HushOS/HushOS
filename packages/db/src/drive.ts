@@ -136,23 +136,28 @@ class Refusal extends Error {
 }
 
 /*
- * What failed once a transaction's work was done and its commit was on its way: the database may have
- * committed, and only the answer was lost. Anything thrown before that was rolled back.
+ * What failed once a transaction's work was done and its commit was on its way, with what the work came to:
+ * the database may have committed that, and only the answer was lost. Anything thrown before was rolled back.
  */
-const atCommit = new WeakSet<object>();
-export const mayHaveCommitted = (error: unknown) =>
-    typeof error === 'object' && error !== null && atCommit.has(error);
+const atCommit = new WeakMap<object, unknown>();
+/* Whether this failure may have left behind what `wrote` says a result stands for: a refusal wrote no such thing. */
+export const mayHaveCommitted = <T>(error: unknown, wrote: (result: T) => boolean) =>
+    typeof error === 'object' &&
+    error !== null &&
+    atCommit.has(error) &&
+    wrote(atCommit.get(error) as T);
 /* A transaction whose failure can be asked about so. For one that a caller has to clear up after. */
 export async function transact<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
-    let done = false;
+    const done: T[] = [];
     try {
         return await db.transaction(async (tx) => {
             const result = await work(tx);
-            done = true;
+            done.push(result);
             return result;
         });
     } catch (error) {
-        if (done && typeof error === 'object' && error !== null) atCommit.add(error);
+        if (done.length && typeof error === 'object' && error !== null)
+            atCommit.set(error, done[0]);
         throw error;
     }
 }
