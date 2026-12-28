@@ -81,7 +81,6 @@
         --id-ink-muted: light-dark(#4b505c, var(--ink-muted));
         --id-quiet: light-dark(#dcdee3, color-mix(in oklab, var(--ink) 7%, var(--surface)));
         --id-rule: light-dark(#c9ccd4, var(--rule));
-        --id-hover: light-dark(#d6f5c3, #1d3312);
     }
 
     /* Letter: warm paper and brown-black ink, set larger. */
@@ -206,6 +205,14 @@
     :root:not(.hc) [data-identity='family'] .id-band {
         background: light-dark(#ffa037, #3a2208);
         color: light-dark(#17130c, #ffe3c2);
+    }
+}
+
+/* A comparison's opening. Its two cards keep the page's own colours. */
+@media not (prefers-contrast: more) {
+    :root:not(.hc) [data-identity='compare'] .id-band {
+        background: light-dark(#a9dce6, #0b2c35);
+        color: light-dark(#0c2028, #cfeef5);
     }
 }
 
@@ -370,10 +377,6 @@
     .dither-panel {
         display: none !important;
     }
-    .post-preview {
-        box-shadow: none;
-        outline: 1px solid var(--foreground);
-    }
     /* Hollow, so full and empty differ by shape, not by a contrast that falls short. */
     .fit-dot-off {
         background-color: transparent;
@@ -383,10 +386,6 @@
 .hc .dither-mark,
 .hc .dither-panel {
     display: none !important;
-}
-.hc .post-preview {
-    box-shadow: none;
-    outline: 1px solid var(--foreground);
 }
 .hc .fit-dot-off {
     background-color: transparent;
@@ -462,28 +461,6 @@
     }
 }
 
-/* The index's preview: a cover that follows the row under the pointer. */
-.post-preview {
-    position: fixed;
-    z-index: 40;
-    pointer-events: none;
-    opacity: 0;
-    transform: translateY(-50%) scale(0.96);
-    transition:
-        opacity 0.2s var(--ease-out-soft),
-        transform 0.3s var(--ease-out-expo);
-    box-shadow: 0 12px 40px rgb(0 0 0 / 0.2);
-}
-.post-preview[data-shown] {
-    opacity: 1;
-    transform: translateY(-50%) scale(1);
-}
-@media (hover: none) {
-    .post-preview {
-        display: none;
-    }
-}
-
 /* How far through the post you are: a hairline under the header, driven by the scroll itself. */
 .read-progress {
     position: fixed;
@@ -528,7 +505,7 @@
 }
 
 /* A heading's own link, shown beside it on hover or focus. */
-[data-identity='blog'] article h2 {
+[data-identity='blog'] h2:has(> .heading-anchor) {
     position: relative;
 }
 .heading-anchor {

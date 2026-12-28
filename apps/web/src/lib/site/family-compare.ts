@@ -9,7 +9,7 @@ import { formatMoney } from '@/lib/platform/format';
  * Dropbox Family and Google One's family sharing are named without a price.
  */
 
-export const familyChecked = '2026-12-22';
+export const familyChecked = '2026-12-28';
 
 /* Can the company read the files: no, only if everyone turns a setting on, or yes. */
 export type Privacy = 'no' | 'opt-in' | 'yes';

@@ -8,7 +8,7 @@ import { StoreLinks } from '@/components/site/store-links';
 import { AppearanceMenu, ThemeRow } from '@/components/theme/theme-toggle';
 import { buttonVariants } from '@/components/ui/button';
 import { Sheet, SheetClose, SheetContent, SheetTitle } from '@/components/ui/sheet';
-import { comparisons } from '@/lib/site/compare';
+import { comparisonNames } from '@/lib/site/compare-names';
 import { useInApp } from '@/lib/site/in-app';
 import { rememberReturn, signInReturn } from '@/lib/auth/return-to';
 
@@ -396,7 +396,7 @@ function FullFooter() {
                         <li className="font-bold" aria-hidden="true">
                             HushOS compared with
                         </li>
-                        {comparisons.map((entry) => (
+                        {comparisonNames.map((entry) => (
                             <li key={entry.slug} className="flex">
                                 <FooterLink item={{ label: entry.name, vs: entry.slug }} />
                             </li>

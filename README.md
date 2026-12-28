@@ -18,7 +18,7 @@
 <p align="center">
     <a href="https://hushos.com/security">How it protects your files</a> ·
     <a href="docs/self-hosting.md">Host it yourself</a> ·
-    <a href="https://hushos.com/blog">Notes from the build</a> ·
+    <a href="https://hushos.com/blog">Blog</a> ·
     <a href="LICENSE">AGPL-3.0</a>
 </p>
 
