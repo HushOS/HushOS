@@ -1,3 +1,4 @@
+import { isAlbum } from '@hushos/drive/album';
 import type { DriveNode } from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
 import { askCollision, type CollisionDecision } from '@/lib/drive/transfers/collisions';
@@ -30,13 +31,15 @@ export type QueuedFile = { file: File; name: string };
  * only a missing one is made (empty ones too, when the drop says so). A file whose
  * name already exists in its destination, at any depth, waits for the person to
  * choose: replace (that file's next version), keep both under another name, or
- * skip. Files with free names start at once.
+ * skip. Files with free names start at once. `still` is asked right before they do, and throws where they may
+ * not after all.
  */
 export async function enqueueDropped(
     queryClient: QueryClient,
     folder: DriveNode,
     dropped: Dropped,
     knownChildren: DriveNode[],
+    still?: () => Promise<void>,
 ) {
     markUpload('upload:picked');
     // Names as the platform gives them may hold a lone surrogate (a Windows file's): each one
@@ -58,8 +61,11 @@ export async function enqueueDropped(
     // What each destination already holds: a folder made by this drop is empty, and any other is
     // listed once when first needed, by the server now: a folder of the dropped name on screen may
     // have moved since, to somewhere shared with other people, and its files would follow it there.
-    // With no folder to find, the top folder's is known.
-    const listings = new Map<string, DriveNode[]>(needsFolders ? [] : [[folder.id, knownChildren]]);
+    // With no folder to find, the top folder's is known; an album's names are read afresh all the same,
+    // since nobody is asked about one that is taken.
+    const listings = new Map<string, DriveNode[]>(
+        needsFolders || isAlbum(folder) ? [] : [[folder.id, knownChildren]],
+    );
     const madeHere = new Set<string>();
     const childrenOf = async (parent: DriveNode) => {
         if (madeHere.has(parent.id)) return [];
@@ -143,7 +149,9 @@ export async function enqueueDropped(
         const parent = parents.get(entry.path.join('/')) ?? folder;
         const input = { file: entry.file, parent, handle: entry.handle, name: entry.name };
         const replaces = existing.get(parent.id)?.get(nameKey(entry.name));
-        if (replaces) {
+        // Into an album a photo only ever goes as a new file, wherever it is added from: the one of its
+        // name may be open to people the album isn't, and phones count from IMG_0001 again and again.
+        if (replaces && !isAlbum(parent)) {
             collisions.push({ input, replaces });
             continue;
         }
@@ -159,6 +167,7 @@ export async function enqueueDropped(
         transfers.enqueue(inputs, from);
         for (const { file, name } of inputs) queued.push({ file, name });
     };
+    await still?.();
     enqueue(free);
     // A file in someone else's drive may be this person's only to view, in a folder they may add to.
     const viewOnly = new Set<DriveNode>();

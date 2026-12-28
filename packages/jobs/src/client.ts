@@ -1,5 +1,5 @@
 import { dbEnv } from '@hushos/env/db';
-import { log } from '@hushos/logging';
+import { log, sanitizeFailure } from '@hushos/logging';
 import { PgBoss } from 'pg-boss';
 
 /*
@@ -71,6 +71,15 @@ export type JobPayloads = {
 };
 
 export const SCHEMA = 'pgboss';
+
+/* pg-boss's own errors, by class and code: the database's detail names the rows it refused. */
+export function reportQueueError(error: object & { queue?: string }) {
+    log.error({
+        message: 'The job queue reported an error.',
+        queue: error.queue,
+        failure: sanitizeFailure(error),
+    });
+}
 
 export function createBoss(role: 'worker' | 'client') {
     const worker = role === 'worker';
@@ -282,7 +291,7 @@ let client: Promise<PgBoss> | undefined;
 export function getJobClient() {
     client ??= (async () => {
         const boss = createBoss('client');
-        boss.on('error', (error) => log.error(error));
+        boss.on('error', reportQueueError);
         await boss.start();
         return boss;
     })().catch((error: unknown) => {

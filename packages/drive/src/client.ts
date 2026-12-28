@@ -44,6 +44,7 @@ import {
     type NodeKind,
 } from './catalogue';
 import { CREATED_METADATA_VERSION } from '@hushos/crypto/made';
+import { chosenCover, COVER_ATTRIBUTE, withCover } from './album';
 import { COLOUR_ATTRIBUTE, toColour } from './colour';
 import { createMakersLinks } from './add-links-client';
 import type { DatabaseId, TreeMirror } from './mirror';
@@ -2254,7 +2255,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
 
     /*
      * What a device that holds nothing yet can show of a space before its whole feed is in (photos.ts):
-     * the files its newest changes name, with the folders above each, where none of them is in the Trash.
+     * the files its newest changes name, with their folder and the ids of all above, none of them in the Trash.
      * Opened and checked as a listing's rows are, and filed nowhere: the feed brings them again, in order.
      * `early`: whether it still is, asked before each step: no more once that pull has ended, or a lock.
      * Null where it isn't, or there is nothing to be early for.
@@ -2324,9 +2325,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const shown = new Set(files.map(({ id }) => id).filter((id) => above.has(id)));
         const needed = new Set([...shown].flatMap((id) => [id, ...above.get(id)!]));
         const opened = await decorate(ordered.filter(({ id }) => needed.has(id)));
+        const byId = new Map(opened.map((node) => [node.id, node]));
         const newestOpen = opened.flatMap((node) =>
             shown.has(node.id) && node.openError === null
-                ? [{ node, above: above.get(node.id)! }]
+                ? [{ node, folder: byId.get(node.parentId!), above: above.get(node.id)! }]
                 : [],
         );
         return early() ? { files: newestOpen, early } : null;
@@ -4120,6 +4122,38 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
     }
 
     /*
+     * Puts a photo on an album's front (album.ts), or with null whichever is the newest. The change says
+     * nothing about a file, so the album doesn't rise in Recent for it. Where somebody else changed the
+     * album meanwhile, the choice goes over what is there now, its new name or colour kept: the last one to
+     * choose has it. In somebody else's drive the owner is always told, so there it isn't quiet.
+     * `unlessChosen`: nobody's choice, but the cover an album's copy starts with, which never goes over one
+     * that somebody has chosen there since.
+     */
+    async function chooseCover(
+        album: DriveNode,
+        photo: string | null,
+        { unlessChosen = false } = {},
+    ) {
+        const quiet = !inOthersDrive(album.workspaceId);
+        for (let now = album, left = 2; ; left--) {
+            const { metadata } = now;
+            if (now.kind !== 'folder' || !metadata)
+                throw new Error('This album could not be opened, so it cannot be changed.');
+            if (unlessChosen && chosenCover(now) !== null) return now;
+            const attributes = withCover(metadata.attributes, photo);
+            if (attributes[COVER_ATTRIBUTE] === metadata.attributes?.[COVER_ATTRIBUTE]) return now;
+            const change = () => ({ ...metadata, attributes });
+            try {
+                return await resealOnce(now, change, quiet);
+            } catch (error) {
+                const there = left && keyMoved(error) ? await lookAgain(now) : undefined;
+                if (!there) throw error;
+                now = there;
+            }
+        }
+    }
+
+    /*
      * Seals a node's record again with `change` applied: the path a rename and a colour
      * share. A record that did not open starts from no type, size or date, which is how a
      * rename repairs it. Sealed only under the key epoch the write names: when the worker holds
@@ -4145,18 +4179,21 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
             return resealOnce(now, change);
         }
     }
-    async function resealOnce(node: DriveNode, change: Parameters<typeof reseal>[1]) {
+    async function resealOnce(
+        node: DriveNode,
+        change: Parameters<typeof reseal>[1],
+        quiet = false,
+    ) {
         const before = node.metadata ?? { mime: null, size: null, modified: null };
         const metadata = change(
             detailsAreStale(node)
                 ? { ...before, size: contentSize(node), modified: lastChanged(node) }
                 : before,
         );
-        const result = await api.rename(
-            node.workspaceId,
-            node.id,
-            await sealRecord(node, metadata),
-        );
+        const result = await api.rename(node.workspaceId, node.id, {
+            ...(await sealRecord(node, metadata)),
+            ...(quiet ? { quiet } : {}),
+        });
         return (await decorate([result.node]))[0]!;
     }
     /*
@@ -4861,23 +4898,32 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         // verdict its row was listed with.
         const signAs = (folder: DriveNode) => async () =>
             signatureFormFor((await checkToSign(folder))?.metadata);
-        const [made] = await createFolderPath(destination, [name], {
-            signAs: signAs(node),
-            attributes: node.metadata?.attributes,
-        });
+        // An album's cover names a photo of this one: its copy's is chosen once that is there.
+        const copyFolder = async (source: DriveNode, into: DriveNode, called: string) => {
+            const [target] = await createFolderPath(into, [called], {
+                signAs: signAs(source),
+                attributes:
+                    source.metadata?.attributes && withCover(source.metadata.attributes, null),
+            });
+            return { source, target: target! };
+        };
+        const top = await copyFolder(node, destination, name);
         tick();
-        const stack: { source: DriveNode; target: DriveNode }[] = [{ source: node, target: made! }];
+        const stack = [top];
         while (stack.length) {
             const { source, target } = stack.pop()!;
             const listing = await listFolder(source.id);
             for (const child of listing.children) {
-                if (child.kind === 'folder') {
-                    const [folder] = await createFolderPath(target, [child.name], {
-                        signAs: signAs(child),
-                        attributes: child.metadata?.attributes,
-                    });
-                    stack.push({ source: child, target: folder! });
-                } else if (child.currentVersion) await copyFile(child, target, child.name);
+                if (child.kind === 'folder')
+                    stack.push(await copyFolder(child, target, child.name));
+                else if (child.currentVersion) {
+                    const copy = await copyFile(child, target, child.name);
+                    // The album is whole without it: the newest is on its front.
+                    if (child.id === chosenCover(source))
+                        await chooseCover(target, copy.id, { unlessChosen: true }).catch(
+                            () => undefined,
+                        );
+                }
                 tick();
             }
         }
@@ -8210,6 +8256,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         rename,
         renameTop,
         recolour,
+        chooseCover,
         sealPhotoRecord,
         move,
         settleKept,

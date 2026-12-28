@@ -716,14 +716,15 @@
     ],
     "shown": [
         {
-            "name": "JPEG, HEIC, RAW and videos are always in; drawings only with a date, or in a backup",
+            "name": "JPEG, HEIC, RAW and videos are always in; drawings only with a date, in a backup or in an album",
             "photos": [
                 {
                     "standing": {
                         "name": "IMG_1.JPG",
                         "mime": "image/jpeg",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -742,7 +743,8 @@
                         "name": "IMG_2.HEIC",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -761,7 +763,8 @@
                         "name": "IMG_3.dng",
                         "mime": "image/x-adobe-dng",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -780,7 +783,8 @@
                         "name": "no name of a type",
                         "mime": "image/heif",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -799,7 +803,8 @@
                         "name": "clip.mov",
                         "mime": "video/quicktime",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "video",
@@ -818,7 +823,8 @@
                         "name": "logo.png",
                         "mime": "image/png",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -837,7 +843,8 @@
                         "name": "LOGO.PNG",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -856,7 +863,8 @@
                         "name": "a drawing",
                         "mime": "image/webp",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -875,7 +883,8 @@
                         "name": "icon.svg",
                         "mime": "image/svg+xml",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -894,7 +903,8 @@
                         "name": "scan.tiff",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -913,7 +923,8 @@
                         "name": "unread.gif",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -932,7 +943,8 @@
                         "name": "screenshot.png",
                         "mime": "image/png",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -951,7 +963,8 @@
                         "name": "in utc.webp",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -970,7 +983,28 @@
                         "name": "backed up.png",
                         "mime": "image/png",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": true
+                        "backedUp": true,
+                        "album": false
+                    },
+                    "entry": {
+                        "kind": "picture",
+                        "taken": {
+                            "state": "none",
+                            "at": 1734000000000
+                        },
+                        "pair": {
+                            "state": "none"
+                        }
+                    },
+                    "shown": true
+                },
+                {
+                    "standing": {
+                        "name": "put into an album.png",
+                        "mime": "image/png",
+                        "folderId": "c0000000-0000-4000-8000-000000000099",
+                        "backedUp": false,
+                        "album": true
                     },
                     "entry": {
                         "kind": "picture",
@@ -994,7 +1028,8 @@
                         "name": "one.jfif",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1013,7 +1048,8 @@
                         "name": "two.hif",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1032,7 +1068,8 @@
                         "name": "three.CR3",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1051,7 +1088,8 @@
                         "name": "no name of a type",
                         "mime": "image/x-nikon-nef",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1070,7 +1108,8 @@
                         "name": "no name of a type either",
                         "mime": "IMAGE/JPEG",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1089,7 +1128,8 @@
                         "name": "diagram.xbm",
                         "mime": "image/x-xbitmap",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1108,7 +1148,8 @@
                         "name": "next.jxl",
                         "mime": "image/jxl",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1127,7 +1168,8 @@
                         "name": "later.xyz",
                         "mime": "image/x-something-new",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1146,7 +1188,8 @@
                         "name": "nothing known",
                         "mime": "image/",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1165,7 +1208,8 @@
                         "name": "dated.xyz",
                         "mime": "image/x-something-new",
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1190,7 +1234,8 @@
                         "name": "next.png",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1210,7 +1255,8 @@
                         "name": "last.png",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1230,7 +1276,8 @@
                         "name": "next.jpg",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1250,7 +1297,8 @@
                         "name": "backed up.png",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": true
+                        "backedUp": true,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1274,7 +1322,8 @@
                         "name": "IMG_1.HEIC",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1294,7 +1343,8 @@
                         "name": "IMG_1.MOV",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "video",
@@ -1314,7 +1364,8 @@
                         "name": "DSC_1.NEF",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1334,7 +1385,8 @@
                         "name": "DSC_1.JPG",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1354,7 +1406,8 @@
                         "name": "alone.MOV",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000100",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "video",
@@ -1374,7 +1427,8 @@
                         "name": "alone.NEF",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000100",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1399,7 +1453,8 @@
                         "name": "one.HEIC",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1419,7 +1474,8 @@
                         "name": "two.HEIC",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1439,7 +1495,8 @@
                         "name": "three.NEF",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1459,7 +1516,8 @@
                         "name": "four.JPG",
                         "mime": null,
                         "folderId": "c0000000-0000-4000-8000-000000000099",
-                        "backedUp": false
+                        "backedUp": false,
+                        "album": false
                     },
                     "entry": {
                         "kind": "picture",
@@ -1475,6 +1533,43 @@
                     "shown": true
                 }
             ]
+        }
+    ],
+    "yours": [
+        {
+            "name": "one's own",
+            "own": true,
+            "album": false,
+            "backedUp": false,
+            "yours": true
+        },
+        {
+            "name": "somebody else's",
+            "own": false,
+            "album": false,
+            "backedUp": false,
+            "yours": false
+        },
+        {
+            "name": "one's own in an album, a copy of what Yours has",
+            "own": true,
+            "album": true,
+            "backedUp": false,
+            "yours": false
+        },
+        {
+            "name": "one's own in an album a phone backs up to: there is no other",
+            "own": true,
+            "album": true,
+            "backedUp": true,
+            "yours": true
+        },
+        {
+            "name": "somebody else's, in the same place",
+            "own": false,
+            "album": true,
+            "backedUp": true,
+            "yours": false
         }
     ],
     "timeline": [
@@ -1651,7 +1746,7 @@
                     ]
                 },
                 {
-                    "wanted": 9,
+                    "wanted": 17,
                     "photos": [
                         {
                             "id": "a0000000-0000-4000-8000-000000000003",
@@ -1660,7 +1755,7 @@
                                 "at": 1718390520002,
                                 "offsetMinutes": 0
                             },
-                            "marks": 9
+                            "marks": 25
                         },
                         {
                             "id": "a0000000-0000-4000-8000-000000000004",
@@ -1678,7 +1773,16 @@
                                 "at": 1718390520004,
                                 "offsetMinutes": 0
                             },
-                            "marks": 8
+                            "marks": 24
+                        },
+                        {
+                            "id": "a0000000-0000-4000-8000-000000000006",
+                            "taken": {
+                                "state": "local",
+                                "at": 1718390520005,
+                                "offsetMinutes": 0
+                            },
+                            "marks": 9
                         }
                     ]
                 }

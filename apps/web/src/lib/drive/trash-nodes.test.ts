@@ -6,7 +6,7 @@ import {
     WriteRefused,
 } from '@hushos/drive/write-gate';
 import { afterEach, expect, test } from 'vitest';
-import { forgetSpace, registerSpace, trashNodes } from '@/lib/drive/drive';
+import { forgetSpace, registerSpace, trashedNow, trashNodes } from '@/lib/drive/drive';
 
 /*
  * Move to Trash in the first moments of a page, its feed still on its way: what is picked goes once that is
@@ -16,10 +16,13 @@ let ran = 0;
 const places: string[] = [];
 function folder({
     inside = {} as Record<string, string[]>,
+    /* What this device knows to be in the Trash, by its own row. */
+    inTrash = [] as string[],
     /* A registry never takes back a folder it let go of as if nothing had been: each test has its own. */
     workspaceId = `ws-${++ran}`,
 } = {}) {
     places.push(workspaceId);
+    const held = (id: string) => ({ id, trashedAt: inTrash.includes(id) ? 'now' : null });
     const sent: string[][] = [];
     /* What is no longer as it was listed, by the time it's asked. */
     const changed = new Set<string>();
@@ -34,7 +37,8 @@ function folder({
         client: {
             close() {},
             knows: () => false,
-            ancestorsOf: (id: string) => (inside[id] ?? []).map((at) => ({ id: at })),
+            catalogued: held,
+            ancestorsOf: (id: string) => (inside[id] ?? []).map(held),
             awaitFeed: () => feed,
             changedSince: () => new Set(changed),
             trashMany: async (_at: string, ids: string[]) => {
@@ -122,4 +126,12 @@ test('locked while it waits: nothing goes', async () => {
     fail(DRIVE_CLOSED);
     expect((await moving).gone).toEqual([]);
     expect(sent).toEqual([]);
+});
+
+/* Only the folder's own row says that it went. */
+test('what is in a folder that went to the Trash counts as in it too', () => {
+    const inside = { trip: ['root'], day: ['root', 'trip'], photo: ['root', 'trip', 'day'] };
+    const { row } = folder({ inside: { ...inside, other: ['root'] }, inTrash: ['trip'] });
+    const gone = ['root', 'trip', 'day', 'photo', 'other'].filter((id) => trashedNow(row(id)));
+    expect(gone).toEqual(['trip', 'day', 'photo']);
 });

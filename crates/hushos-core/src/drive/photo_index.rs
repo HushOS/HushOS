@@ -58,8 +58,10 @@ const PAIR_ID: usize = 64;
 pub(crate) const SHOWN: u8 = 1;
 const THUMBNAIL: u8 = 2;
 const EDITED: u8 = 4;
-/* This account sealed what the entry says: in a family's index, a photo that is in Yours too. */
-pub(crate) const OWN: u8 = 8;
+/* This account sealed what the entry says. */
+const OWN: u8 = 8;
+/* In a family's index: one's own, and in Yours too. Worked out from the tree, as `SHOWN`. */
+pub(crate) const YOURS: u8 = 16;
 
 const PICTURE: u8 = 2;
 const VIDEO: u8 = 3;
@@ -284,6 +286,9 @@ pub struct PhotoRow {
     pub folder_id: String,
     /// Below a folder one of this person's phones backs up to, at any depth.
     pub backed_up: bool,
+    /// Right in an album ([`crate::is_album`]), not in a folder below one.
+    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
+    pub album: bool,
     /// When it was last changed, in milliseconds since 1970: `modified` in its sealed details, else when
     /// its version was made. Never the server's `updatedAt`, which a move changes too.
     pub changed_at: i64,
@@ -363,6 +368,7 @@ struct Standing {
     /* A camera's own format, which is a photo without a date too. */
     camera: bool,
     backed_up: bool,
+    album: bool,
 }
 
 /* A file as the tree last had it. */
@@ -438,6 +444,7 @@ impl Row {
                 folder: id_of(&row.folder_id, "folder id")?,
                 camera: is_cameras(&row.name, &mime),
                 backed_up: row.backed_up,
+                album: row.album,
             },
             drawn: None,
             turn: 0,
@@ -584,17 +591,26 @@ impl Inner {
                 RAW => pictures.contains(&(RAW_JPEG, stood.folder, entry.pair())),
                 _ => false,
             };
-            !hidden && (entry.is_video() || entry.is_dated() || stood.backed_up || stood.camera)
+            !hidden
+                && (entry.is_video() || entry.is_dated() || stood.backed_up || stood.album || stood.camera)
         };
-        let turned: Vec<usize> = known
+        // A family's photo is in Yours too where it is one's own, unless it was put into an album: there it is
+        // a copy of what Yours has.
+        let yours =
+            |entry: &Entry, stood: &Standing| entry.marks() & OWN != 0 && (!stood.album || stood.backed_up);
+        let turned: Vec<(usize, u8)> = known
             .iter()
-            .filter(|(_, entry, stood)| shown(entry, stood) != (entry.marks() & SHOWN != 0))
-            .map(|(slot, _, _)| *slot)
+            .map(|(slot, entry, stood)| {
+                let mark = |on: bool, mark: u8| if on { mark } else { 0 };
+                let now = mark(shown(entry, stood), SHOWN) | mark(yours(entry, stood), YOURS);
+                (*slot, (entry.marks() & (SHOWN | YOURS)) ^ now)
+            })
+            .filter(|(_, turned)| *turned != 0)
             .collect();
         if !turned.is_empty() {
             let table = Arc::make_mut(&mut self.table);
-            for slot in turned {
-                table[slot].0[MARKS] ^= SHOWN;
+            for (slot, marks) in turned {
+                table[slot].0[MARKS] ^= marks;
             }
             self.revision += 1;
         }
@@ -696,6 +712,7 @@ impl std::fmt::Debug for PhotoIndex {
 ///     mime: None,
 ///     folder_id: "1e2f7a8b-9c0d-4c5d-9e6f-5f0c1d2e3a4b".into(),
 ///     backed_up: false,
+///     album: false,
 ///     changed_at: 1_718_390_520_000,
 ///     thumbnail: true,
 ///     has_value: false,

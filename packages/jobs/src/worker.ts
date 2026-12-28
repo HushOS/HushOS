@@ -7,7 +7,7 @@ import {
 import { LATEST_MIGRATION, missingTablePrivileges, schemaState } from '@hushos/db';
 import { initProcessLogger, log, sanitizeFailure } from '@hushos/logging';
 import type { Job } from 'pg-boss';
-import { createBoss, ensureQueues, queues, type JobPayloads } from './client';
+import { createBoss, ensureQueues, queues, reportQueueError, type JobPayloads } from './client';
 import { groupsEnv } from '@hushos/env/groups';
 import { evidenceConfigured, replicaConfigured } from '@hushos/env/storage';
 import { cleanupExpired } from './jobs/cleanup-expired';
@@ -76,7 +76,7 @@ if (missing.length)
     );
 
 const boss = createBoss('worker');
-boss.on('error', (error) => log.error(error));
+boss.on('error', reportQueueError);
 
 await boss.start();
 await ensureQueues(boss);

@@ -310,8 +310,13 @@ export async function replicateObjects(
     return locked.held ? counts : { ...counts, skipped: 'another worker is copying' as const };
 }
 
-const said = (error: unknown) =>
-    error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+/* What a store answered, for the event. Of a failed query only its class and code: its message holds the keys. */
+function said(error: unknown) {
+    if (!(error instanceof Error)) return String(error);
+    if (!('params' in error)) return `${error.name}: ${error.message}`;
+    const failure = sanitizeFailure(error);
+    return [failure?.kind, failure?.cause?.code].filter(Boolean).join(', ');
+}
 
 export const COPY_LEFT_DAYS = 1;
 export const COPY_AT_MOST_DAYS = 7;
@@ -603,7 +608,9 @@ export async function sweepOrphans(
  * What the replica holds that nothing names: the copies of accounts deleted before their deletion
  * covered the replica too. Only counted, never deleted: `list` is all this can do there. The orphan
  * sweep's rules and its bounded pages, from a cursor of its own; a pass that took several runs is the
- * sum of theirs, up to the one that says `completed`.
+ * sum of theirs, up to the one that says `completed`. What it looked at is said beside it, as none of
+ * five thousand and none of an empty listing are not the same: how many the replica listed, and how
+ * many of those nothing names either but that aren't a week old there.
  *
  * Numbers alone, as this goes into the log. Nor is an error passed on, as a query's message holds the
  * keys it was asked for: its kind is said, and the next run counts those pages again.
@@ -615,7 +622,7 @@ export async function countLeftAtReplica(
     if (!replica) return { skipped: 'no replica' as const };
     const now = options.now ?? new Date();
     if (options.pausedUntil && options.pausedUntil > now) return { skipped: 'paused' as const };
-    const counts = { objects: 0, bytes: 0, completed: false };
+    const counts = { listed: 0, tooYoung: 0, objects: 0, bytes: 0, completed: false };
     try {
         let cursor = await driveRepository.getSweepCursor('left-at-replica');
         for (let page = 0; page < (options.pages ?? 20); page++) {
@@ -626,10 +633,12 @@ export async function countLeftAtReplica(
                 objects.map(({ key }) => key),
                 begun,
             );
-            for (const { size } of selectOrphans(objects, known, now, ORPHAN_MIN_AGE_DAYS)) {
-                counts.objects++;
-                counts.bytes += size;
-            }
+            const unnamed = objects.filter(({ key }) => !known.has(key));
+            const left = selectOrphans(objects, known, now, ORPHAN_MIN_AGE_DAYS);
+            counts.listed += objects.length;
+            counts.tooYoung += unnamed.length - left.length;
+            counts.objects += left.length;
+            for (const { size } of left) counts.bytes += size;
             cursor = truncated ? (objects.at(-1)?.key ?? cursor) : null;
             if (!truncated) {
                 counts.completed = true;

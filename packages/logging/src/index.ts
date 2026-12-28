@@ -7,6 +7,7 @@ export {
     authLogAction,
     groupLogAction,
     sanitizeFailure,
+    withoutMessage,
     type Failure,
     initProcessLogger,
 } from './privacy';
