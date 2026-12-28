@@ -633,3 +633,53 @@ describe('the typed name', () => {
             expect(await open(text, length), JSON.stringify(text)).toBeNull();
     });
 });
+
+/* What is given out is a copy of its own: the opened bytes themselves stay with nobody. */
+describe('every opener wipes the bytes it opened', () => {
+    afterEach(() => void vi.restoreAllMocks());
+    const key = random(32);
+    const secrets = { secret: random(32), token: random(32), fromPassword: random(32) };
+    const version = { ...at, nodeId, versionId: other, objectId: userId };
+    it.each([
+        [
+            'the maker’s record',
+            async () => {
+                const ctx = { ...at, userId, nodeId };
+                const sealed = await sealLinkWriterRecord(secrets, key, ctx);
+                return () => openLinkWriterRecord(sealed, key, ctx);
+            },
+        ],
+        [
+            'the family’s record',
+            async () => {
+                const made = await familyCase(cases.family.base, { name: '', opens: true });
+                const areaKey = filled(made.sealed.areaKey);
+                const sealed = await sealFamilyLinkRecord(made.contents, areaKey, made.sealed);
+                return () => openFamilyLinkRecord(sealed, areaKey, made.sealed, made.vouching);
+            },
+        ],
+        [
+            'the typed name',
+            async () => {
+                const sealed = await sealWriterName('José', key, version);
+                return () => openWriterName(sealed, key, version);
+            },
+        ],
+    ] as [string, () => Promise<() => Promise<unknown>>][])('%s', async (_, prepare) => {
+        const opening = await prepare();
+        const decrypted = vi.spyOn(sodium, 'crypto_aead_xchacha20poly1305_ietf_decrypt');
+        // What each wiped buffer held just before.
+        const wiped: string[] = [];
+        const fill = vi.spyOn(Uint8Array.prototype, 'fill');
+        fill.mockImplementation(function (this: Uint8Array, value, from, to) {
+            if (value === 0 && from === undefined) wiped.push(encode(this));
+            for (let i = from ?? 0; i < (to ?? this.length); i++) this[i] = value;
+            return this;
+        });
+        expect(await opening()).not.toBeNull();
+        // `decryptKey` hands on a copy of what sodium gave it, so this one still says what was opened.
+        const opened = decrypted.mock.results.map((of) => encode(of.value as Uint8Array));
+        expect(opened).toHaveLength(1);
+        expect(wiped).toContain(opened[0]);
+    });
+});

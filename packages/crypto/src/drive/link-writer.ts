@@ -618,10 +618,15 @@ export async function openWriterName(
     const context = nameContext(ctx);
     const sealed = copyOf(envelope);
     const key = await derive(contentKey, 'name', ctx);
-    const name = unpackShortText(await open(sealed, key, context, NAME_UNREADABLE));
-    return name !== null &&
-        showsSomething(name) &&
-        showableShortText(name, SENDER_NAME_MAX_CHARACTERS)
-        ? name
-        : null;
+    const body = await open(sealed, key, context, NAME_UNREADABLE);
+    try {
+        const name = unpackShortText(body);
+        return name !== null &&
+            showsSomething(name) &&
+            showableShortText(name, SENDER_NAME_MAX_CHARACTERS)
+            ? name
+            : null;
+    } finally {
+        body.fill(0);
+    }
 }
