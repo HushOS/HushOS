@@ -1486,6 +1486,23 @@ describe('a link that lets people add files to a family folder', () => {
         );
     });
 
+    test('is told of beside another change that holds the same people, and neither stops the other', async () => {
+        // Its maker is told first, and comes after the manager in the order people are held in.
+        let f = await familyOf('everyone');
+        while (f.member.userId < f.creator.userId) f = await familyOf('everyone');
+        const link = await made(f, f.member, { spaceLimit: null });
+        await send(f, link);
+        await send(f, link, 600n << 20n);
+        const told: string[] = [];
+        const person = 'select 1 from users where id = $1 for no key update';
+        await behindRow(
+            { text: person, values: [f.creator.userId] },
+            () => recordLinkNotices(async (some) => told.push(...some.map(({ kind }) => kind))),
+            (other) => other.query(person, [f.member.userId]),
+        );
+        expect(told).toEqual(['link-files', 'link-half', 'link-half']);
+    });
+
     test('a manager who stops being one at that moment hears nothing of it any more', async () => {
         const f = await familyOf('everyone');
         await send(f, await made(f, f.member, { spaceLimit: null }), 600n << 20n);

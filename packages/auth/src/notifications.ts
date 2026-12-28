@@ -53,6 +53,12 @@ export async function notify<K extends NotificationKind>(
     return recorded && ping(recorded, kind);
 }
 
+/* Pings the account's devices for a security event that was stored with what it tells of. */
+export async function pingStored(userId: string, id: string, kind: NotificationKind) {
+    const targets = await notificationsRepository.securityTargets(userId);
+    return ping({ id, class: 'security', ...targets }, kind);
+}
+
 /* Pings the devices an event is for. One that isn't reached finds it with the rest as it wakes. */
 async function ping(recorded: notificationsRepository.RecordedEvent, kind: NotificationKind) {
     const [pinged, pushed] = await allEnded([
