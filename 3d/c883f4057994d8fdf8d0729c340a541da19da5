@@ -1,0 +1,14 @@
+packages/db/src/record-signatures.test.ts
+  h_f7ba60a6997566 66
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3dc883f4057994d8fdf8d0729c340a541da19da5",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
