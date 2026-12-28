@@ -4110,13 +4110,20 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
      * nothing about a file, so the album doesn't rise in Recent for it. Where somebody else changed the
      * album meanwhile, the choice goes over what is there now, its new name or colour kept: the last one to
      * choose has it. In somebody else's drive the owner is always told, so there it isn't quiet.
+     * `unlessChosen`: nobody's choice, but the cover an album's copy starts with, which never goes over one
+     * that somebody has chosen there since.
      */
-    async function chooseCover(album: DriveNode, photo: string | null) {
+    async function chooseCover(
+        album: DriveNode,
+        photo: string | null,
+        { unlessChosen = false } = {},
+    ) {
         const quiet = !inOthersDrive(album.workspaceId);
         for (let now = album, left = 2; ; left--) {
             const { metadata } = now;
             if (now.kind !== 'folder' || !metadata)
                 throw new Error('This album could not be opened, so it cannot be changed.');
+            if (unlessChosen && chosenCover(now) !== null) return now;
             const attributes = withCover(metadata.attributes, photo);
             if (attributes[COVER_ATTRIBUTE] === metadata.attributes?.[COVER_ATTRIBUTE]) return now;
             const change = () => ({ ...metadata, attributes });
@@ -4897,7 +4904,9 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
                     const copy = await copyFile(child, target, child.name);
                     // The album is whole without it: the newest is on its front.
                     if (child.id === chosenCover(source))
-                        await chooseCover(target, copy.id).catch(() => undefined);
+                        await chooseCover(target, copy.id, { unlessChosen: true }).catch(
+                            () => undefined,
+                        );
                 }
                 tick();
             }

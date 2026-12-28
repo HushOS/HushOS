@@ -772,6 +772,27 @@ describe('an album’s cover', () => {
         expect(attributesOf(sealed).at(-1)).toEqual({ colour: 'red', cover: PHOTO });
     });
 
+    /* Fails if the cover an album's copy starts with goes over what somebody chose for the copy meanwhile. */
+    test('that nobody chose never goes over one somebody did', async () => {
+        const { client, folder, sealed, api } = await opened();
+        const theirs = PHOTO.replace(/1$/, '9');
+        const before = { ...api };
+        api.rename = async () => {
+            Object.assign(api, before);
+            ATTRIBUTES[FOLDER] = { colour: 'red', cover: theirs };
+            throw new DriveApiError('Changed.', 'stale', 409);
+        };
+        const rename = vi.spyOn(before, 'rename');
+        const now = await client.chooseCover(folder, PHOTO, { unlessChosen: true });
+        expect(now.metadata!.attributes).toEqual({ colour: 'red', cover: theirs });
+        expect(rename).not.toHaveBeenCalled();
+        expect(sealed).toHaveLength(1);
+        // With none there it is chosen, over a name or colour that changed.
+        ATTRIBUTES[FOLDER] = { colour: 'red' };
+        await client.chooseCover(folder, PHOTO, { unlessChosen: true });
+        expect(rename).toHaveBeenCalledTimes(1);
+    });
+
     test('is refused where the album didn’t open, whose name would be lost', async () => {
         const { client, folder, sealed } = await opened();
         await expect(client.chooseCover({ ...folder, metadata: null }, PHOTO)).rejects.toThrow(
@@ -801,6 +822,40 @@ describe('an album’s cover', () => {
         expect(copied).not.toBe(PHOTO);
         expect(attributesOf([chosen])).toEqual([{ album: '1', cover: copied }]);
     });
+});
+
+/* Whoever can open the folder: the copy points at the file that is stored already, and sharing never makes another. */
+test('a copy into a folder that others can open makes no new object, and no bytes are asked for', async () => {
+    const h = harness();
+    const asked: string[] = [];
+    const copies: object[] = [];
+    const shares = [{ id: 'share', grantee: { id: 'outside' } }];
+    const api = new Proxy(h.api, {
+        get(target, name: keyof DriveApi) {
+            const real = { ...target, nodeShares: async () => ({ shares }) }[name] as unknown;
+            if (typeof real !== 'function') return undefined;
+            return (...input: unknown[]) => {
+                asked.push(name);
+                if (name === 'copy') copies.push(input[2] as object);
+                return (real as (...input: unknown[]) => unknown)(...input);
+            };
+        },
+    });
+    const client = createDriveClient(h.rpc, api, { signers: async () => ({}) });
+    await client.open('owner');
+    const dest = (await client.listFolder(ROOT)).children.find((child) => child.id === DEST)!;
+    const file = (await client.listFolder(FOLDER)).children.find((child) => child.id === FILE)!;
+    ATTRIBUTES[DEST] = { album: '1' };
+    asked.length = 0;
+    try {
+        await client.copyTree(file, dest, 'Again.jpg');
+    } finally {
+        delete ATTRIBUTES[DEST];
+    }
+    expect(asked.filter((name) => name !== 'workspace')).toEqual(['allocateEpochs', 'copy']);
+    // The version it copies says which object: the request names none, and brings its own key's envelope.
+    expect(copies).toMatchObject([{ sourceVersionId: `${FILE}-v`, contentKeyEnvelope: 'c' }]);
+    expect(JSON.stringify(copies)).not.toMatch(/object/i);
 });
 
 describe('a folder this client created', () => {
