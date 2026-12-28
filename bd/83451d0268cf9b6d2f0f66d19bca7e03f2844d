@@ -1,0 +1,35 @@
+scripts/e2e-shard.ts
+  s_4677cab5ae2f49::t_ad6e430295a817 8,19,27,34,41,51-57,77,79
+CONTRIBUTING.md
+  s_4677cab5ae2f49::t_a7801719ef5c73 683
+.github/workflows/webkit.yml
+  s_4677cab5ae2f49::t_1d1179a346ce66 90-92,94,102-109,125,129,169,171,185
+scripts/e2e-durations.ts
+  s_4677cab5ae2f49::t_1e7b8988f3e221 27
+e2e/timing-reporter.ts
+  s_4677cab5ae2f49::t_b48bad9bc23300 1,14-16,18-26,28-29,36-53
+e2e/README.md
+  s_4677cab5ae2f49::t_b96fdd3e9f466b 39-40
+.github/workflows/ci.yml
+  s_4677cab5ae2f49::t_c0d2a43172db79 756-763,781-785,853-854,857-865,879-895,1380
+e2e/durations.json
+  s_4677cab5ae2f49::t_dfb7411830059d 2-25,27-36,39-53,61,73,76-82,85-96,99-102,104-107,109-110,113-127,129-139,141,147,151,159-169,172-182,185-190,193-196
+e2e/families.spec.ts
+  s_4677cab5ae2f49::t_e75aad6caa1547 73-75,800-804,806-813,2146-2163,2363,2461,2985-2989,2991-3066,3068-3069,3213,3490-3505,3510-3539,3674-3752,3754-3849,3861,4056-4074,4076-4084,4086-4090,4092-4127,4129-4218,4223-4240,4242,4246-4263,4265-4271,4274-4286,4289,4293-4311,4313-4318,4321-4322
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bd83451d0268cf9b6d2f0f66d19bca7e03f2844d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
