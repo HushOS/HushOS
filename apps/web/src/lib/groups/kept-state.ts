@@ -63,10 +63,16 @@ export function changeState(
 /*
  * A change after which nothing of the family may show. Where it can't be sealed (the account was
  * locked meanwhile), what was sealed goes instead: that shows nothing either, and the next
- * accepted check writes the state anew.
+ * accepted check writes the state anew. `ended`: the family ended for this account, which is noted
+ * whatever state there is, until its folders' drafts are gone (sync.ts endDrafts).
  */
-export function closeState(ctx: Keeping, groupId: string, part: Partial<FamilyState>) {
-    return ctx.store.putState(ctx.userId, groupId, async (row) => {
+export function closeState(
+    ctx: Keeping,
+    groupId: string,
+    part: Partial<FamilyState>,
+    ended?: true,
+) {
+    const closed = async (row: StateRow | null) => {
         if (!row?.envelope) return null;
         try {
             const state = await openState(ctx, groupId, row);
@@ -74,6 +80,17 @@ export function closeState(ctx: Keeping, groupId: string, part: Partial<FamilySt
         } catch {
             return { folders: row.folders, envelope: null };
         }
+    };
+    return ctx.store.putState(ctx.userId, groupId, async (row) => {
+        const next = await closed(row);
+        if (!ended) return next;
+        const kept: Pick<StateRow, 'folders' | 'envelope' | 'keys'> | null = next ?? row;
+        return {
+            folders: kept?.folders ?? [],
+            envelope: kept?.envelope ?? null,
+            keys: kept?.keys ?? [],
+            ended,
+        };
     });
 }
 

@@ -34,7 +34,13 @@ const BROAD = [
 
 const SESSION = ['devices', 'drafts', 'recover', 'return', 'saved-unlock', 'sign-in-out'];
 const TWO_STEP = ['two-step', 'two-step-device', 'two-step-passkeys'];
-const FAMILIES = ['families', 'family-fast-open', 'family-share-list', 'family-sharing'];
+const FAMILIES = [
+    'families',
+    'family-end',
+    'family-fast-open',
+    'family-share-list',
+    'family-sharing',
+];
 const TRUST = ['contacts', 'first-use', 'integrity', 'links', 'sealed-copy', 'sharing'];
 const TABLES = ['editing-tables', 'editing-tables-move'];
 const EDITOR = [
@@ -82,6 +88,7 @@ const AREAS: { paths: string[]; specs: string[] }[] = [
         ],
         specs: EDITOR,
     },
+    { paths: [`${LIB}/editor/draft`, `${DRIVE}/viewers/text-editor`], specs: ['family-end'] },
     { paths: [`${DRIVE}/viewers/table-`], specs: [...TABLES, 'editing-files'] },
     {
         paths: [

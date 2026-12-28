@@ -1,9 +1,12 @@
 import type { RosterFork, ServedChain } from '@hushos/crypto';
+import type { EndsRead } from '@/lib/editor/draft-ends';
 import { sameSession, type GroupContext } from './context';
 import {
     afterAccept,
+    draftsBefore,
     fetchServed,
     forgetInWorker,
+    forked,
     heldGuard,
     keepGuard,
     syncGroup,
@@ -141,9 +144,11 @@ async function joinNow(ctx: GroupContext, groupId: string): Promise<JoinOutcome>
     return ctx.lock(groupId, async (): Promise<JoinOutcome> => {
         const before = await finishedBefore(ctx, groupId);
         if (before) return before;
+        const drafts = await draftsBefore(ctx, groupId);
         const { served } = await fetchServed(ctx, groupId, 0);
         const kept = await ctx.store.join(ctx.userId, groupId);
-        if (kept) return acceptJoin(ctx, groupId, served, kept.envelope, { orFirstUse: true });
+        if (kept)
+            return acceptJoin(ctx, groupId, served, kept.envelope, drafts, { orFirstUse: true });
         for (;;) {
             const began = ctx.session?.();
             const record = (await ctx.store.chain(ctx.userId, groupId))?.envelope ?? null;
@@ -163,6 +168,7 @@ async function joinNow(ctx: GroupContext, groupId: string): Promise<JoinOutcome>
                     // Active on route 2 but not on the member list it serves yet: still waiting.
                     return { status: 'waiting' };
                 case 'fork':
+                    await forked(ctx, groupId);
                     return { status: 'fork', fork: joined.fork };
                 case 'first-use':
                     // Kept before acceptance: a reload between the two finishes from here.
@@ -173,7 +179,7 @@ async function joinNow(ctx: GroupContext, groupId: string): Promise<JoinOutcome>
                         envelope: joined.joinsRecord,
                     });
                     // The same served chain the record was just sealed over.
-                    return acceptJoin(ctx, groupId, served, joined.joinsRecord);
+                    return acceptJoin(ctx, groupId, served, joined.joinsRecord, drafts);
             }
         }
     });
@@ -184,6 +190,7 @@ async function acceptJoin(
     groupId: string,
     served: ServedChain,
     joinsRecord: string,
+    drafts: EndsRead,
     options: { orFirstUse?: boolean } = {},
 ): Promise<JoinOutcome> {
     const { result, began } = await acceptJoining(ctx, groupId, served, joinsRecord);
@@ -194,11 +201,12 @@ async function acceptJoin(
             // holds: it vouches for nothing here, and goes. A join from a kept record starts over
             // on first use; one sealed just now is the worker's to explain.
             await ctx.store.deleteJoin(ctx.userId, groupId);
-            if (options.orFirstUse) return joinOnFirstUseLocked(ctx, groupId, served);
+            if (options.orFirstUse) return joinOnFirstUseLocked(ctx, groupId, served, drafts);
             throw new Error('The family could not be checked. Try again.');
         case 'not-admitted':
             return { status: 'waiting' };
         case 'fork':
+            await forked(ctx, groupId);
             return { status: 'fork', fork: result.fork };
         case 'accepted':
             break;
@@ -223,7 +231,7 @@ async function acceptJoin(
         await forgetInWorker(ctx, groupId).catch(() => false);
         throw error;
     }
-    const sync = await afterAccept(ctx, groupId, result);
+    const sync = await afterAccept(ctx, groupId, result, [], { drafts });
     if (sync.status === 'fork') return sync;
     await ctx.store.deleteJoin(ctx.userId, groupId);
     return { status: 'joined', sync };
@@ -234,6 +242,7 @@ async function joinOnFirstUseLocked(
     ctx: GroupContext,
     groupId: string,
     served: ServedChain,
+    drafts: EndsRead,
 ): Promise<JoinOutcome> {
     const began = ctx.session?.();
     const joined = await ctx.rpc('groupJoinFirstUse', {
@@ -245,14 +254,17 @@ async function joinOnFirstUseLocked(
         now: ctx.now().toISOString(),
     });
     if (joined.status === 'not-admitted') return { status: 'waiting' };
-    if (joined.status === 'fork') return { status: 'fork', fork: joined.fork };
+    if (joined.status === 'fork') {
+        await forked(ctx, groupId);
+        return { status: 'fork', fork: joined.fork };
+    }
     if (joined.status === 'record-unreadable') {
         await ctx.store.deleteChain(ctx.userId, groupId);
         throw new Error('HushOS couldn’t read its record of the family here. Try again.');
     }
     sameSession(ctx, began);
     await ctx.store.putJoin({ userId: ctx.userId, groupId, envelope: joined.joinsRecord });
-    return acceptJoin(ctx, groupId, served, joined.joinsRecord);
+    return acceptJoin(ctx, groupId, served, joined.joinsRecord, drafts);
 }
 
 /* The worker's sentences for a committed chain that is missing, or does not have them yet. */
