@@ -1180,8 +1180,8 @@ final class FakeDrive: @unchecked Sendable {
         case ("GET", ["history"]):
             guard let past, past.served else { return Self.unserved }
             guard let node = nodes[id] else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }
-            let after = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "after" }?.value
-            return (200, try past.page(node, after: after, json: json))
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            return (200, try past.page(node, after: query.first { $0.name == "after" }?.value, listsOnce: query.contains { $0.name == "lists" && $0.value == "once" }, json: json))
         case ("GET", ["versions"]):
             // As packages/db's listVersions: there until it is purged, in the trash or not.
             guard let node = nodes[id] else { return (404, ["code": "not-found", "message": "This item no longer exists."]) }

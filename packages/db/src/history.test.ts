@@ -357,6 +357,43 @@ describe('a key change of a file with earlier versions', () => {
         expect(past.every(({ id }) => read.has(id))).toBe(true);
     });
 
+    test('its list goes with the first page that has a version under it, for whoever asks for it once', async () => {
+        const start = await own.file(folder);
+        // Fifty to a page: the older key's versions are all on the second.
+        const first = await older(own, start, owner.userId);
+        let file = await through(start);
+        const second = [];
+        for (let i = 0; i < 53; i++) second.push(await older(own, file, owner.userId));
+        file = await through(file);
+        const [old, long] = [first, second[0]!].map(
+            async ({ id }) => (await versionsOf(file.id)).find((row) => row.id === id)!.keyId!,
+        );
+        const page = async (after: string | null, listsOnce?: boolean) => {
+            const asked = { workspaceId: own.workspaceId, nodeId: file.id, userId: owner.userId };
+            return (await drive.listHistory({ ...asked, after, pastKeys: true, listsOnce }))!;
+        };
+        const lists = ({ pastKeys }: Awaited<ReturnType<typeof page>>) =>
+            new Map(pastKeys.map((key) => [key.keyId.toString('hex'), key.listed?.length ?? null]));
+        const [oldId, longId] = [(await old!).toString('hex'), (await long!).toString('hex')];
+        const top = await page(null, true);
+        expect(top.versions).toHaveLength(50);
+        expect(lists(top)).toEqual(new Map([[longId, 53 * 32]]));
+        const next = await page(top.nextCursor, true);
+        expect(lists(next)).toEqual(
+            new Map([
+                [longId, null],
+                [oldId, 32],
+            ]),
+        );
+        // An app that doesn't ask gets every list on every page.
+        expect(lists(await page(top.nextCursor))).toEqual(
+            new Map([
+                [longId, 53 * 32],
+                [oldId, 32],
+            ]),
+        );
+    });
+
     test('a save can’t name a key that ended as the file’s', async () => {
         const start = await own.file(folder);
         await older(own, start, owner.userId);

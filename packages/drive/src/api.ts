@@ -932,8 +932,11 @@ export type HistoryPage = {
         keyId: string;
         keyEnvelope: string | null;
         keyEpoch: number;
-        /* The digests of the versions there were when the key ended, and who signed for them. */
-        listed: string;
+        /*
+         * The digests of the versions there were when the key ended, and who signed for them. Null where an earlier
+         * page had it, for whoever asks for each list once: the same one, by the same signature.
+         */
+        listed: string | null;
         signer: Signer & { keyVersion: number };
         signature: string;
     }[];
@@ -1555,7 +1558,13 @@ export interface DriveApi {
     copy(workspaceId: string, sourceNodeId: string, input: CopyInput): Promise<{ node: NodeView }>;
     versions(workspaceId: string, nodeId: string): Promise<{ versions: VersionListView[] }>;
     restoreVersion(workspaceId: string, versionId: string): Promise<{ node: NodeView }>;
-    history(workspaceId: string, nodeId: string, after?: string | null): Promise<HistoryPage>;
+    /* `listsOnce`: a past key's list only on the first page that has a version under it. */
+    history(
+        workspaceId: string,
+        nodeId: string,
+        after?: string | null,
+        listsOnce?: boolean,
+    ): Promise<HistoryPage>;
     /* Up to 200 files, each answered for itself; a file at most once. */
     restoreVersions(
         workspaceId: string,

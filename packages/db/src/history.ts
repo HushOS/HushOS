@@ -549,15 +549,27 @@ export async function keepReplacedHistory(tx: Tx, nodeId: string, plan: RingPlan
         on conflict do nothing`);
 }
 
-/* The entries and lists of these past keys of a file, for whoever opens the versions under them. */
-export async function pastKeysOf(tx: Tx, nodeId: string, keyIds: readonly Buffer[]) {
+/*
+ * The entries and lists of these past keys of a file, for whoever opens the versions under them; without the list of
+ * one of `known`, which they have. Its signature is over the list, so it says whether that is still the one.
+ */
+export async function pastKeysOf(
+    tx: Tx,
+    nodeId: string,
+    keyIds: readonly Buffer[],
+    known: readonly Buffer[] = [],
+) {
     if (!keyIds.length) return [];
     return tx
         .select({
             keyId: driveHistoryKeys.keyId,
             keyEnvelope: driveHistoryKeys.keyEnvelope,
             keyEpoch: driveHistoryKeys.keyEpoch,
-            listed: driveHistoryKeys.listed,
+            listed: known.length
+                ? sql<Buffer | null>`case when ${inArray(driveHistoryKeys.keyId, [...known])} then null else ${driveHistoryKeys.listed} end`.mapWith(
+                      driveHistoryKeys.listed,
+                  )
+                : driveHistoryKeys.listed,
             signerId: driveHistoryKeys.signerId,
             signerKeyVersion: driveHistoryKeys.signerKeyVersion,
             signature: driveHistoryKeys.signature,

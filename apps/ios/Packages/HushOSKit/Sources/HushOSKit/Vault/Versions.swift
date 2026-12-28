@@ -15,8 +15,8 @@ public struct PastKeyView: Codable, Sendable, Hashable {
     public let keyId: String
     public let keyEnvelope: String?
     public let keyEpoch: UInt64
-    /* The digests of the versions there were when the key ended, and who signed for them. */
-    public let listed: String
+    /* The digests of the versions there were when the key ended, and who signed for them; nil where an earlier page had it. */
+    public internal(set) var listed: String?
     public let signer: Signer
     public let signature: String
     /* Its own epoch, which the version says. */
@@ -25,7 +25,7 @@ public struct PastKeyView: Codable, Sendable, Hashable {
     /* What doesn't decode is what no honest server sends: such a key opens nothing, and such a list is signed by nobody. */
     var wire: PastKey {
         func bytes(_ value: String) -> Data { (try? base64urlDecode(value: value)) ?? Data() }
-        let list = try? base64urlDecode(value: listed)
+        let list = listed.flatMap { try? base64urlDecode(value: $0) }
         return PastKey(keyId: bytes(keyId), keyEnvelope: keyEnvelope.map(bytes), keyEpoch: keyEpoch, ofEpoch: ofEpoch, listed: list ?? Data(),
                        signerId: signer.id.lowercased(), signerKeyVersion: signer.keyVersion, signature: list == nil ? Data() : bytes(signature))
     }
@@ -135,9 +135,22 @@ extension TrustedKeys {
     var all: [Data] { [current] + retired }
 }
 
+/* The lists of past keys a read of a file's versions was served so far. By its signature, which says if one is the same. */
+struct ListsServed {
+    private var lists: [String: String] = [:]
+    private func at(_ key: PastKeyView) -> String { "\(key.keyId).\(key.signature)" }
+
+    func misses(_ key: PastKeyView) -> Bool { key.listed == nil && lists[at(key)] == nil }
+    mutating func fill(_ keys: inout [PastKeyView]) {
+        for index in keys.indices {
+            if let list = keys[index].listed { lists[at(keys[index])] = list } else { keys[index].listed = lists[at(keys[index])] }
+        }
+    }
+}
+
 struct HistoryPage: Decodable, Sendable {
     let versions: [VersionListView]
-    let pastKeys: [PastKeyView]
+    var pastKeys: [PastKeyView]
     let nextCursor: String?
     let whole: Bool
 
@@ -161,12 +174,19 @@ extension DriveAPI {
         var whole = true
         var after: String?
         var asked: Set<String> = []
+        var lists = ListsServed()
         while true {
             var query = [URLQueryItem(name: "workspaceId", value: workspaceId)]
             if let after { query.append(URLQueryItem(name: "after", value: after)) }
-            let page: HistoryPage
+            var page: HistoryPage
             do {
-                page = try await performPublic(try requestPublic("/nodes/\(nodeId)/history", query: query), as: HistoryPage.self, certain: true)
+                let once = query + [URLQueryItem(name: "lists", value: "once")]
+                page = try await performPublic(try requestPublic("/nodes/\(nodeId)/history", query: once), as: HistoryPage.self, certain: true)
+                // Signed again since the page that had it: this one whole, then.
+                if page.pastKeys.contains(where: lists.misses) {
+                    page = try await performPublic(try requestPublic("/nodes/\(nodeId)/history", query: query), as: HistoryPage.self, certain: true)
+                }
+                lists.fill(&page.pastKeys)
             } catch DriveAPIError.server(501, _) where after == nil {
                 // A server from before it, which tells everybody who may see the file of every version.
                 return FileVersions(versions: try await versions(of: nodeId, workspaceId: workspaceId), whole: true)
