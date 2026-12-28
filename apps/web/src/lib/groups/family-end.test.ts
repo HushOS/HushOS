@@ -120,7 +120,10 @@ async function family() {
     const here = tab();
     const drafts = {
         read: () => here.ends.read(USER),
-        hold: (ids: readonly string[], read: never) => here.ends.hold(USER, ids, read),
+        hold: (groupId: string, ids: readonly string[], read: never) =>
+            here.ends.hold(USER, groupId, ids, read),
+        holds: () => here.ends.holds(USER),
+        letGo: (groupId: string) => here.ends.letGo(USER, groupId),
         end: (ids: readonly string[], stay: string) => here.ends.end(USER, ids, stay),
     };
     h.ctx.drafts = { ...drafts };
@@ -279,7 +282,7 @@ describe('another tab', () => {
     test('with an editor open writes nothing after the end, nor what it was sealing then', async () => {
         const f = await family();
         const other = tab();
-        await other.ends.hold(USER, [AREA], await other.ends.read(USER));
+        await other.ends.hold(USER, GROUP, [AREA], await other.ends.read(USER));
         let sealed = () => {};
         const held = new Promise<void>((resolve) => (sealed = resolve));
         const slow = other.editor({
@@ -555,6 +558,50 @@ describe('an end the drafts’ database has, and the family’s record doesn’t
         },
     );
 
+    test('is told again under the lock, for a check that holds none, while it is still that stay', async () => {
+        for (const again of [false, true]) {
+            const f = await family();
+            const answer = await slowly(f, 'fork');
+            const mend = unwritable(f);
+            const lock = f.ctx.lock.bind(f.ctx);
+            f.ctx.lock = (groupId, work) => {
+                f.ctx.lock = lock;
+                mend();
+                return lock(groupId, async () => {
+                    // Meanwhile another tab was through the end and is in the family again.
+                    if (again)
+                        await f.store.putState(USER, GROUP, async (row) => ({
+                            ...row!,
+                            stay: 'the next',
+                        }));
+                    return work();
+                });
+            };
+            await answer();
+            expect(await stored()).toBe(again ? 'typed' : null);
+            vi.stubGlobal('indexedDB', new IDBFactory());
+        }
+    });
+
+    test('of a stay from before they had ids goes by the family, and the next stay ends too', async () => {
+        const f = await family();
+        await f.store.putState(USER, GROUP, async (row) => ({ ...row!, stay: undefined }));
+        const mend = unwritable(f);
+        f.results.groupAccept = () => FORK;
+        await f.check();
+        expect(await stored()).toBeNull();
+        expect(await tab().editor().type('shared again')).toBe(true);
+        await f.check();
+        expect(await stored()).toBe('shared again');
+        mend();
+        f.member();
+        await f.check();
+        expect(await f.here.editor().type('since')).toBe(true);
+        f.removed();
+        await f.check();
+        expect(await stored()).toBeNull();
+    });
+
     test.each([
         [
             'a fork',
@@ -604,6 +651,21 @@ test('a record from before stays had ids loses its drafts at every end', async (
     }
 });
 
+test('a tab that hears of an end another tab finished keeps drafts of a file shared from outside', async () => {
+    const f = await family();
+    const open = f.here.editor();
+    await tab().ends.end(USER, [AREA], 'its stay');
+    await f.store.forgetGroup(USER, GROUP);
+    // Only no longer listed, with nothing else of it open here: asked about all the same.
+    f.removed();
+    expect((await syncAll(f.ctx, [])).get(GROUP)?.status).toBe('wiped');
+    expect(await f.here.editor().type('shared again')).toBe(true);
+    expect(await open.type('from before the end')).toBe(false);
+    expect(await stored()).toBe('shared again');
+    // Heard once: nothing asks about it again.
+    expect((await syncAll(f.ctx, [])).size).toBe(0);
+});
+
 test('an end still owed outlives a leave that got no answer', async () => {
     const f = await family();
     f.breaks({ end: broken });
@@ -647,7 +709,8 @@ test('a check without the lock lets no tab keep drafts of a family that ended', 
     const other = tab();
     f.breaks({
         read: () => other.ends.read(USER),
-        hold: (ids: readonly string[], read: never) => other.ends.hold(USER, ids, read),
+        hold: (groupId: string, ids: readonly string[], read: never) =>
+            other.ends.hold(USER, groupId, ids, read),
     });
     const unheld = { flush: false, unheld: true } as const;
     expect((await syncLocked(f.ctx, GROUP, unheld)).status).toBe('accepted');

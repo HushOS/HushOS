@@ -70,7 +70,10 @@ test('its clients, mirrors, listings, tags, thumbnails, uploads and drafts go, a
         forgetFolders: (ids: readonly string[]) => forgetFolders(USER, ids),
         drafts: {
             read: () => draftEnds().read(USER),
-            hold: (ids: readonly string[], read: EndsRead) => draftEnds().hold(USER, ids, read),
+            hold: (groupId: string, ids: readonly string[], read: EndsRead) =>
+                draftEnds().hold(USER, groupId, ids, read),
+            holds: () => draftEnds().holds(USER),
+            letGo: (groupId: string) => draftEnds().letGo(USER, groupId),
             end: (ids: readonly string[], stay: string) => draftEnds().end(USER, ids, stay),
         },
     });

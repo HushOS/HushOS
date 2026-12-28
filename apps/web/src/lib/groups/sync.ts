@@ -638,7 +638,7 @@ async function keepState(
         return begins ? { ...sealed, stay: crypto.randomUUID(), ended: undefined } : sealed;
     });
     // Not held, an earlier number is, or none: a draft then waits for the next check, and none is lost.
-    await ctx.drafts.hold(proven, doubt ? null : drafts).catch(() => {});
+    await ctx.drafts.hold(groupId, proven, doubt ? null : drafts).catch(() => {});
     // Tried again at the next check while any of it is left.
     await forgetRetired(ctx, groupId).catch(() => {});
 }
@@ -680,12 +680,14 @@ async function openedFolders(ctx: GroupContext, groupId: string) {
 /*
  * Under the lock: the drafts of a stay noted as ended go. The drafts' database keeps the stay with
  * them, so stopping before `done` is written here, or an end met again, takes nothing kept since.
- * `seen`: the end was met just now, and goes ahead though it couldn't be noted.
+ * `seen`: the end was met just now, and goes ahead though it couldn't be noted. A stay from before they
+ * had ids then goes by the family's, once: the next accepted check begins one with an id.
  */
 async function finishEnd(ctx: GroupContext, groupId: string, seen = false) {
     const row = await ctx.store.state(ctx.userId, groupId);
-    if (!row?.stay || row.ended === 'done' || !(row.ended || seen)) return;
-    await ctx.drafts.end(await openedFolders(ctx, groupId), row.stay);
+    if (!row || row.ended === 'done' || !(row.ended || seen)) return;
+    const stay = row.stay ?? `before-ids:${groupId}`;
+    await ctx.drafts.end(await openedFolders(ctx, groupId), stay);
     await ctx.store.putState(ctx.userId, groupId, async (row) =>
         row?.ended === 'found' ? { ...row, ended: 'done' } : null,
     );
@@ -720,6 +722,7 @@ export async function draftsBefore(
  * the server said is the answer, whatever became of either: what is left, the next check finishes.
  */
 export async function endFound(ctx: GroupContext, groupId: string, part: Partial<FamilyState>) {
+    ctx.drafts.letGo(groupId);
     await noteEnd(ctx, groupId, part).catch(() => {});
     await finishEnd(ctx, groupId, true).catch(() => {});
 }
@@ -729,7 +732,7 @@ export const forked = (ctx: GroupContext, groupId: string) => endFound(ctx, grou
 /*
  * The same, met by a check that holds no lock (`unheld`). It is noted at once, and only for the stay
  * the check began in: another tab may be through that one's end, and in the family again with new
- * drafts. `finish` then runs under the lock, never waited for: the caller may be what its holder waits for.
+ * drafts. Under the lock it is told again, in case it couldn't be noted; `finish` then runs there, never waited for: the caller may be what its holder waits for.
  */
 async function endFoundUnheld(
     ctx: GroupContext,
@@ -742,7 +745,13 @@ async function endFoundUnheld(
     const noted =
         stay === undefined ? closeState(ctx, groupId, part) : noteEnd(ctx, groupId, part, stay);
     await noted.catch(() => {});
-    void ctx.lock(groupId, finish).catch(() => {});
+    void ctx
+        .lock(groupId, async () => {
+            const now = stayOf(await ctx.store.state(ctx.userId, groupId));
+            if (now === stay) await endFound(ctx, groupId, part);
+            await finish();
+        })
+        .catch(() => {});
 }
 const forkedUnheld = (ctx: GroupContext, groupId: string, before: DraftsBefore) =>
     endFoundUnheld(ctx, groupId, FORKED, before, () => draftsBefore(ctx, groupId));
@@ -857,6 +866,7 @@ export async function wipeGroup(
     groupId: string,
     areas: readonly string[] = [],
 ): Promise<boolean> {
+    ctx.drafts.letGo(groupId);
     // First, so one interrupted anywhere below leaves nothing that would still show.
     await noteEnd(ctx, groupId, { membership: 'removed' }).catch(async (error: unknown) => {
         await finishEnd(ctx, groupId, true).catch(() => {});
@@ -1031,7 +1041,7 @@ export function syncGroup(
 
 /*
  * Every family this device holds something of: a record or a pending join, a folder's client open
- * in this tab (another tab's wipe took the record from under it), or a mirror no record names,
+ * in this tab or counts of its drafts' ends (another tab's wipe took the record from under it), or a mirror no record names,
  * which the settings pin ties to its family. A pin alone is nothing held: it stays for good, so
  * every family ever left would be asked about at every page load. What can't be read now is left to
  * the next pass.
@@ -1049,6 +1059,7 @@ async function heldFamilies(ctx: GroupContext): Promise<Set<string>> {
     return new Set([
         ...kept,
         ...(ctx.rotations?.held?.() ?? []),
+        ...ctx.drafts.holds(),
         ...Object.entries(pins).flatMap(([groupId, pin]) =>
             Object.keys(pin?.areas ?? {}).some((id) => onDisk.has(id)) ? [groupId] : [],
         ),

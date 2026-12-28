@@ -77,7 +77,9 @@ export function groupContext(userId: string): GroupContext {
         mirrored: areaMirrors,
         drafts: {
             read: () => draftEnds().read(userId),
-            hold: (workspaceIds, read) => draftEnds().hold(userId, workspaceIds, read),
+            hold: (...held) => draftEnds().hold(userId, ...held),
+            holds: () => draftEnds().holds(userId),
+            letGo: (groupId) => draftEnds().letGo(userId, groupId),
             end: (workspaceIds, stay) => draftEnds().end(userId, workspaceIds, stay),
         },
         get rotations() {

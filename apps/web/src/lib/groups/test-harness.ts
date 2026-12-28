@@ -430,6 +430,8 @@ export function harness(
 export const noDrafts: GroupContext['drafts'] = {
     read: async () => ({ ends: new Map(), stays: new Set() }),
     hold: async () => {},
+    holds: () => [],
+    letGo: () => {},
     end: async () => {},
 };
 

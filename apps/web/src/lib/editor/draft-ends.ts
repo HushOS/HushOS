@@ -79,6 +79,8 @@ export function createDraftEnds(
         patience,
     );
     const held = new Map<string, number | null>();
+    /* The folders this tab holds a number of, by family: it knows them still when another tab let go of all else. */
+    const families = new Map<string, { groupId: string; folders: Set<string> }>();
     // A sign-out deletes the database, numbers and all: what was held before it counts for nothing.
     const at = (userId: string, workspaceId: string) =>
         `${session?.generation() ?? 0}:${userId}:${workspaceId}`.toLowerCase();
@@ -97,7 +99,18 @@ export function createDraftEnds(
          * The folders of a family a check accepted, at the numbers read before it asked. Until those
          * are in, a folder no check has held yet is in doubt.
          */
-        async hold(userId: string, workspaceIds: readonly string[], read: EndsRead) {
+        async hold(
+            userId: string,
+            groupId: string,
+            workspaceIds: readonly string[],
+            read: EndsRead,
+        ) {
+            if (!workspaceIds.length) return;
+            const folders = families.get(at(userId, groupId))?.folders ?? [];
+            families.set(at(userId, groupId), {
+                groupId,
+                folders: new Set([...folders, ...workspaceIds]),
+            });
             for (const id of workspaceIds)
                 if (!held.has(at(userId, id))) held.set(at(userId, id), null);
             for (const id of workspaceIds) {
@@ -143,6 +156,17 @@ export function createDraftEnds(
             });
             // Not a folder of a family of this account's until a check says so again.
             for (const id of workspaceIds) held.delete(at(userId, id));
+        },
+        /* The families this tab holds numbers of. */
+        holds: (userId: string) =>
+            [...families].flatMap(([key, { groupId }]) =>
+                key.startsWith(at(userId, '')) ? [groupId] : [],
+            ),
+        /* This tab heard that the family ended, whichever tab deleted its drafts: nobody's until a check says so again. */
+        letGo(userId: string, groupId: string) {
+            const key = at(userId, groupId);
+            for (const id of families.get(key)?.folders ?? []) held.delete(at(userId, id));
+            families.delete(key);
         },
         /* What an editor opening now writes under, whatever a later check holds. */
         opened(): EndsHeld {
