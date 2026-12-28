@@ -88,10 +88,12 @@ export type StateRow = {
     /* The folders' keys, only while the state lets the family show (kept-state.ts). */
     keys?: KeptKey[];
     /*
-     * The family was found ended here, and its folders' drafts aren't known to be gone: they go before
-     * the next check asks anything (sync.ts endDrafts). In the clear, so it is noted while locked too.
+     * This account's stay in the family, by an id made up as it begins, and whether it ended: `found`,
+     * its folders' drafts not known to be gone (they go before the next check asks anything), or
+     * `done` (sync.ts finishEnd). In the clear, so an end is noted while locked too.
      */
-    ended?: true;
+    stay?: string;
+    ended?: 'found' | 'done';
 };
 /* One family folder's key, sealed (groupKeepArea). */
 export type KeptKey = { workspaceId: string; keyVersion: number; envelope: string };
@@ -131,8 +133,8 @@ export interface GroupStore {
     /*
      * What `change` makes of the state as it stands (null leaves it as it is), made again from the
      * one another tab wrote meanwhile. Bound to the session it was called in: once that is signed
-     * out of, in any tab, it is written nowhere, whoever has signed in since. An end not yet finished
-     * (`ended`) stays noted unless the change says otherwise.
+     * out of, in any tab, it is written nowhere, whoever has signed in since. The stay and its
+     * end are carried over unless the change says otherwise.
      */
     putState(
         userId: string,
@@ -148,8 +150,8 @@ export interface GroupStore {
 const sameState = (a: StateRow | null, b: StateRow | null) =>
     a === null || b === null
         ? a === b
-        : a.envelope === b.envelope && Boolean(a.ended) === Boolean(b.ended);
-const stillEnded = (row: StateRow | null) => (row?.ended ? { ended: true as const } : {});
+        : a.envelope === b.envelope && a.ended === b.ended && a.stay === b.stay;
+const carried = (row: StateRow | null) => ({ stay: row?.stay, ended: row?.ended });
 const keyOf = (userId: string, groupId: string) => `${userId}:${groupId}`;
 const groupsIn = (userId: string, rows: { userId: string; groupId: string }[]) => [
     ...new Set(rows.filter((row) => row.userId === userId).map((row) => row.groupId)),
@@ -296,7 +298,7 @@ export function createIndexedDbGroupStore(
                     const tx = db.transaction('states', 'readwrite');
                     const same = sameState(stateIn(await tx.store.get(key)), row);
                     if (same)
-                        await tx.store.put({ ...stillEnded(row), ...next, userId, groupId, key });
+                        await tx.store.put({ ...carried(row), ...next, userId, groupId, key });
                     await tx.done;
                     return same;
                 });
@@ -385,7 +387,7 @@ export function createMemoryGroupStore(): GroupStore {
                 const next = await change(row);
                 if (!next) return;
                 if (!sameState(states.get(key) ?? null, row)) continue;
-                return void states.set(key, copy({ ...stillEnded(row), ...next, userId, groupId }));
+                return void states.set(key, copy({ ...carried(row), ...next, userId, groupId }));
             }
         },
         kept: async (userId) => copy(keptIn(userId, [...states.values()], [...chains.values()])),

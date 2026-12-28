@@ -1,5 +1,4 @@
 import type { RosterFork, ServedChain } from '@hushos/crypto';
-import type { EndsRead } from '@/lib/editor/draft-ends';
 import { isNotMember } from './api';
 import { sameSession, type GroupContext } from './context';
 import {
@@ -13,6 +12,7 @@ import {
     keepGuard,
     syncGroup,
     syncLocked,
+    type DraftsBefore,
     type SyncResult,
 } from './sync';
 
@@ -198,7 +198,7 @@ async function acceptJoin(
     groupId: string,
     served: ServedChain,
     joinsRecord: string,
-    drafts: EndsRead,
+    drafts: DraftsBefore,
     options: { orFirstUse?: boolean } = {},
 ): Promise<JoinOutcome> {
     const { result, began } = await acceptJoining(ctx, groupId, served, joinsRecord);
@@ -250,7 +250,7 @@ async function joinOnFirstUseLocked(
     ctx: GroupContext,
     groupId: string,
     served: ServedChain,
-    drafts: EndsRead,
+    drafts: DraftsBefore,
 ): Promise<JoinOutcome> {
     const began = ctx.session?.();
     const joined = await ctx.rpc('groupJoinFirstUse', {

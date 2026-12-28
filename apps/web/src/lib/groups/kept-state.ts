@@ -63,33 +63,42 @@ export function changeState(
 /*
  * A change after which nothing of the family may show. Where it can't be sealed (the account was
  * locked meanwhile), what was sealed goes instead: that shows nothing either, and the next
- * accepted check writes the state anew. `ended`: the family ended for this account, which is noted
- * whatever state there is, until its folders' drafts are gone (sync.ts endDrafts).
+ * accepted check writes the state anew.
  */
-export function closeState(
+export function closeState(ctx: Keeping, groupId: string, part: Partial<FamilyState>) {
+    return ctx.store.putState(ctx.userId, groupId, (row) => closed(ctx, groupId, part, row));
+}
+async function closed(
     ctx: Keeping,
     groupId: string,
     part: Partial<FamilyState>,
-    ended?: true,
-) {
-    const closed = async (row: StateRow | null) => {
-        if (!row?.envelope) return null;
-        try {
-            const state = await openState(ctx, groupId, row);
-            return state && (await sealState(ctx, groupId, { ...state, ...part }));
-        } catch {
-            return { folders: row.folders, envelope: null };
-        }
-    };
+    row: StateRow | null,
+): Promise<Pick<StateRow, 'folders' | 'envelope' | 'keys'> | null> {
+    if (!row?.envelope) return null;
+    try {
+        const state = await openState(ctx, groupId, row);
+        return state && (await sealState(ctx, groupId, { ...state, ...part }));
+    } catch {
+        return { folders: row.folders, envelope: null };
+    }
+}
+/* Which stay in the family a row is of: `none` without one, and one from before stays had ids is its own. */
+export const stayOf = (row: StateRow | null) => (row ? (row.stay ?? '') : 'none');
+/*
+ * The same for a family that ended for this account, noted once a stay, whatever can be sealed. Where
+ * nothing is held of a stay (it was wiped whole), nothing is noted. `stay`: only while it is still that
+ * one, for an end found by a check that may have begun before the last end and a return.
+ */
+export function noteEnd(ctx: Keeping, groupId: string, part: Partial<FamilyState>, stay?: string) {
     return ctx.store.putState(ctx.userId, groupId, async (row) => {
-        const next = await closed(row);
-        if (!ended) return next;
-        const kept: Pick<StateRow, 'folders' | 'envelope' | 'keys'> | null = next ?? row;
+        if (stay !== undefined && stayOf(row) !== stay) return null;
+        if (!row && !(await ctx.store.chain(ctx.userId, groupId))) return null;
+        const next = (await closed(ctx, groupId, part, row)) ?? row;
         return {
-            folders: kept?.folders ?? [],
-            envelope: kept?.envelope ?? null,
-            keys: kept?.keys ?? [],
-            ended,
+            folders: next?.folders ?? [],
+            envelope: next?.envelope ?? null,
+            keys: next?.keys ?? [],
+            ended: row?.ended ?? 'found',
         };
     });
 }

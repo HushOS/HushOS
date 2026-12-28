@@ -12,7 +12,8 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { createDraftEnds } from '@/lib/editor/draft-ends';
 import { createDraftStore, createDraftWriter, type DraftSealer } from '@/lib/editor/drafts';
 import { joinStatus } from './join';
-import { leaveFamily, syncAll, syncGroup, syncLocked } from './sync';
+import { familyState, mayShow } from './kept-state';
+import { leaveFamily, syncAll, syncGroup, syncLocked, wipeGroup } from './sync';
 import { AREA, GROUP, USER, harness, noAnswer, pinAt, refusal } from './test-harness';
 
 /*
@@ -402,34 +403,178 @@ describe('the end is met', () => {
     });
 });
 
-test('a check without the lock that met a fork takes nothing kept since another tab ended the family', async () => {
+/* A check without the lock: `sees` is its answer, given once `go` is called. */
+function slowly(f: Awaited<ReturnType<typeof family>>, sees: 'fork' | 'removal') {
+    let go = () => {};
+    const waited = new Promise<void>((resolve) => (go = resolve));
+    const { rosters } = f.ctx.api;
+    const accept = f.results.groupAccept!;
+    // Its own two calls only: another check's go through as they did.
+    let own = true;
+    f.answers(async (groupId, after) => {
+        if (!own) return rosters(groupId, after);
+        own = false;
+        await waited;
+        if (sees === 'removal') throw refusal(404, 'not-member');
+        f.results.groupAccept = () => {
+            f.results.groupAccept = accept;
+            return FORK;
+        };
+        return rosters(groupId, after);
+    });
+    const checked = syncLocked(f.ctx, GROUP, { flush: false, unheld: true }).catch(() => {});
+    return async () => (go(), await checked);
+}
+const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+describe('an end met without the lock', () => {
+    test.each(['fork', 'removal'] as const)(
+        'a %s ends the drafts though the next answer accepts the family',
+        async (sees) => {
+            const f = await family();
+            await slowly(f, sees)();
+            await f.check();
+            await vi.waitFor(async () => expect(await stored()).toBeNull());
+            await f.check();
+            expect(await f.here.editor().type('since')).toBe(true);
+        },
+    );
+
+    test('is finished once the numbers can be read again, though they couldn’t be then', async () => {
+        const f = await family();
+        f.breaks({ read: broken, end: broken });
+        await slowly(f, 'fork')();
+        await settled();
+        expect(await stored()).toBe('typed');
+        f.mend();
+        expect((await f.check())?.status).toBe('accepted');
+        expect(await stored()).toBeNull();
+    });
+
+    test.each([
+        ['', false],
+        [' while the numbers can’t be read', true],
+    ])(
+        'takes nothing kept since another tab ended that stay and was let in again%s',
+        async (_, doubt) => {
+            const f = await family();
+            const answer = slowly(f, 'fork');
+            await settled();
+            const { rosters } = f.ctx.api;
+            f.removed();
+            expect((await f.check())?.status).toBe('wiped');
+            f.answers(rosters);
+            expect((await f.check())?.status).toBe('accepted');
+            expect(await f.here.editor().type('since the return')).toBe(true);
+            if (doubt) f.breaks({ read: broken });
+            await answer();
+            await settled();
+            f.mend();
+            await f.check();
+            expect(await stored()).toBe('since the return');
+        },
+    );
+
+    test('is not passed over for another family’s end meanwhile', async () => {
+        const f = await family();
+        const answer = slowly(f, 'fork');
+        await settled();
+        await tab().ends.end(USER, ['e5e5e5e5-0000-4000-8000-000000000005']);
+        await answer();
+        await vi.waitFor(async () => expect(await stored()).toBeNull());
+    });
+});
+
+test('a wipe tried again takes no draft of a file shared from outside since', async () => {
     const f = await family();
-    let release = () => {};
-    const busy = new Promise<void>((resolve) => (release = resolve));
-    const { groupAccept } = f.results;
+    const { groupForget } = f.results;
+    f.removed();
+    f.results.groupForget = broken;
+    expect((await f.check())?.status).toBe('failed');
+    expect(await stored()).toBeNull();
+    const shared = tab().editor();
+    expect(await shared.type('shared again')).toBe(true);
+    // The rest fails once more, then goes; then a tab that slept through all of it wipes too.
+    expect((await f.check())?.status).toBe('failed');
+    f.results.groupForget = groupForget!;
+    expect((await f.check())?.status).toBe('wiped');
+    await wipeGroup(f.ctx, GROUP);
+    expect(await stored()).toBe('shared again');
+    expect(await shared.type('and typed on')).toBe(true);
+});
+
+test('an end still owed outlives a leave that got no answer', async () => {
+    const f = await family();
+    f.breaks({ end: broken });
     f.results.groupAccept = () => FORK;
-    let through = Promise.resolve();
-    // Another tab holds the family's lock: it finishes the end, and is let in again.
-    const own = { ...f.ctx };
-    Object.assign(f.ctx, {
-        lock: <T>(id: string, work: () => Promise<T>) => {
-            const run = busy.then(() => own.lock(id, work));
-            through = run.then(
-                () => {},
-                () => {},
-            );
-            return run;
+    expect((await f.check())?.status).toBe('fork');
+    Object.assign(f.ctx.api, { leave: broken });
+    await expect(leaveFamily(f.ctx, GROUP, {} as never)).rejects.toThrow();
+    expect(await stored()).toBe('typed');
+    f.mend();
+    f.member();
+    expect((await f.check())?.status).toBe('accepted');
+    expect(await stored()).toBeNull();
+});
+
+test('the device opens the family by itself again only once an owed end is finished', async () => {
+    const f = await family();
+    const shows = async () => mayShow(await familyState(f.ctx, GROUP));
+    expect(await shows()).toBe(true);
+    f.breaks({ end: broken });
+    f.results.groupAccept = () => FORK;
+    await f.check();
+    f.member();
+    // Open now, its next end would be taken for this one, already done, and delete nothing.
+    expect((await f.check())?.status).toBe('accepted');
+    expect(await shows()).toBe(false);
+    f.mend();
+    expect((await f.check())?.status).toBe('accepted');
+    expect(await shows()).toBe(true);
+    expect(await f.here.editor().type('since')).toBe(true);
+    f.removed();
+    await f.check();
+    expect(await stored()).toBeNull();
+});
+
+test('a check without the lock lets no tab keep drafts of a family that ended', async () => {
+    const f = await family();
+    f.results.groupAccept = () => FORK;
+    await f.check();
+    f.member();
+    // Another tab, which has checked nothing under the lock yet.
+    const other = tab();
+    f.breaks({
+        read: () => other.ends.read(USER),
+        hold: (ids: readonly string[], read: never) => other.ends.hold(USER, ids, read),
+    });
+    const unheld = { flush: false, unheld: true } as const;
+    expect((await syncLocked(f.ctx, GROUP, unheld)).status).toBe('accepted');
+    expect(await other.editor().type('too early')).toBe(false);
+    expect((await f.check())?.status).toBe('accepted');
+    expect(await other.editor().type('let in again')).toBe(true);
+});
+
+test('a folder of nobody’s, listed as the family’s, isn’t in doubt with it', async () => {
+    const f = await family();
+    const { spaces } = f.ctx.api;
+    const { groupOpenArea } = f.results;
+    Object.assign(f.ctx.api, {
+        spaces: async () => {
+            const served = (await spaces()) as never as { spaces: { areas: object[] }[] };
+            const [space] = served.spaces;
+            space!.areas.push({ ...space!.areas[0]!, workspaceId: MINE });
+            return served;
         },
     });
-    await syncLocked(f.ctx, GROUP, { flush: false, unheld: true });
-    const other = tab();
-    await other.ends.end(USER, [AREA]);
-    await other.ends.hold(USER, [AREA], await other.ends.read(USER));
-    f.results.groupAccept = groupAccept!;
-    expect(await other.editor().type('since the return')).toBe(true);
-    release();
-    await through;
-    expect(await stored()).toBe('since the return');
+    f.results.groupOpenArea = (input) => {
+        if (input.workspaceId === MINE) throw new Error('not this family’s');
+        return groupOpenArea!(input);
+    };
+    f.breaks({ read: broken });
+    expect((await f.check())?.status).toBe('accepted');
+    expect(await f.here.editor().type('in doubt')).toBe(false);
+    expect(await f.here.editor().type('still my own', MINE)).toBe(true);
 });
 
 test('a folder the member list names, that never opened here, loses nothing at the end', async () => {
