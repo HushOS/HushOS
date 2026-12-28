@@ -1,6 +1,7 @@
 import type { AddPage } from '@hushos/drive/add-links-client';
 import { DriveApiError } from '@hushos/drive/api';
 import type { Rpc } from '@hushos/drive/client';
+import { createReach } from '@hushos/drive/reach';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import {
     createSender,
@@ -151,6 +152,14 @@ function setUp() {
     const choices = { from: null as string | null };
     const line = { off: false };
     const again: { fails?: Error } = {};
+    const questions: number[] = [];
+    const reach = createReach({
+        ask: async () => {
+            questions.push(Date.now());
+            return !line.off;
+        },
+        random: () => 0.5,
+    });
     const sender = createSender({
         page: pageOf(),
         rpc,
@@ -173,11 +182,11 @@ function setUp() {
             return pageOf();
         },
         from: () => choices.from,
-        offline: () => line.off,
+        reach,
         random: () => 0.5,
     });
     const add = (files: File[], keepLocation = false) => sender.add(files, { keepLocation });
-    return { sender, add, line, log, say, open, content, choices, again, pageOf };
+    return { sender, add, line, log, say, open, content, choices, again, pageOf, reach, questions };
 }
 const file = (name: string, size = 10) => new File(['x'.repeat(size)], name);
 const statuses = (sender: Sender) => sender.getState().items.map(({ status }) => status);
@@ -194,6 +203,114 @@ test('chosen without a connection, files wait for one', async () => {
     await seconds(5);
     expect(statuses(sender)).toEqual(['sent', 'sent']);
     expect(log.received).toHaveLength(2);
+});
+
+/* As drive-api.ts says it of a `fetch` that threw. */
+const noAnswer = () =>
+    new DriveApiError('Failed to fetch', 'unavailable', 503, undefined, { unanswered: true });
+
+test.each(['begin', 'piece', 'complete'] as const)(
+    'half an hour with nobody there, the browser none the wiser, at %s: it goes on by itself',
+    async (step) => {
+        const { sender, add, line, log, say, questions } = setUp();
+        const failing = {
+            begin: () => (line.off ? noAnswer() : undefined),
+            complete: () => (line.off ? new TypeError('Load failed') : undefined),
+            piece: () => (line.off ? { ok: false, status: 0, retryable: true } : undefined),
+        };
+        let reached = false;
+        const goesOut = <T>(answer: () => T) => {
+            if (!reached) line.off = reached = true;
+            return answer();
+        };
+        say[step] = () => goesOut(failing[step] as () => never);
+        add([file('a.txt', 45)]);
+        await seconds(30 * 60);
+        expect(statuses(sender)).toEqual([
+            { begin: 'preparing', piece: 'sending', complete: 'finishing' }[step],
+        ]);
+        const put = log.put;
+        expect(put).toBeLessThanOrEqual(5);
+        expect(questions.length).toBeLessThan(75);
+        line.off = false;
+        await seconds(60);
+        expect(statuses(sender)).toEqual(['sent']);
+        expect(log.received).toHaveLength(1);
+        const asked = questions.length;
+        await seconds(3600);
+        expect(questions).toHaveLength(asked);
+    },
+);
+
+test('a begin whose answer was lost, and whose time ran out in the outage, ends that try and not the link', async () => {
+    const { sender, add, line, log, say } = setUp();
+    let first = true;
+    say.begin = () => {
+        if (line.off) return noAnswer();
+        if (!first) return undefined;
+        // The server took it, and nothing more is heard for a day.
+        line.off = true;
+        return noAnswer();
+    };
+    add([file('a.txt'), file('b.txt')]);
+    await seconds(60);
+    let gone = true;
+    say.begin = () => {
+        if (line.off) return noAnswer();
+        if (!gone) return undefined;
+        gone = false;
+        return refused(404, 'not-found');
+    };
+    first = line.off = false;
+    await seconds(120);
+    expect(sender.getState().pause).toBeNull();
+    expect(statuses(sender)).toEqual(['sent', 'sent']);
+    expect(log.received).toHaveLength(2);
+});
+
+test('the store alone out of reach: the file fails after its tries', async () => {
+    const { sender, add, log, say } = setUp();
+    say.piece = () => ({ ok: false, status: 0, retryable: true });
+    add([file('a.txt')]);
+    await seconds(5 * 60);
+    expect(statuses(sender)).toEqual(['failed']);
+    expect(log.put).toBe(8);
+});
+
+test('taken off the list, or the page closed, in an outage: HushOS is asked for no more', async () => {
+    for (const how of ['remove', 'close'] as const) {
+        const { sender, add, line, say, reach, questions } = setUp();
+        line.off = true;
+        say.begin = noAnswer;
+        add([file('a.txt')]);
+        await seconds(5 * 60);
+        expect(reach.lost()).toBe(true);
+        if (how === 'close') sender.close();
+        else sender.remove(sender.getState().items[0]!.id);
+        await seconds(0);
+        expect(reach.lost()).toBe(false);
+        const asked = questions.length;
+        await seconds(3600);
+        expect(questions).toHaveLength(asked);
+    }
+});
+
+test('asked by what stands before the server to wait, it does', async () => {
+    const { sender, add, log, say } = setUp();
+    const at: number[] = [];
+    say.begin = () => {
+        at.push(Date.now());
+        return at.length === 1
+            ? new DriveApiError('Slow down.', 'unavailable', 429, undefined, {
+                  retryAfterMs: 90_000,
+              })
+            : undefined;
+    };
+    add([file('a.txt')]);
+    await seconds(120);
+    expect(statuses(sender)).toEqual(['sent']);
+    expect(at[1]! - at[0]!).toBe(90_000);
+    expect(log.received).toHaveLength(1);
 });
 
 const once = (error: Error) => {

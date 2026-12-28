@@ -3,7 +3,7 @@ import type { AddPage } from '@hushos/drive/add-links-client';
 import { DriveApiError, type PartUrls } from '@hushos/drive/api';
 import type { Rpc } from '@hushos/drive/client';
 import { MAX_PART_URLS_PER_REQUEST, PART_URL_TTL_SECONDS } from '@hushos/drive/protocol';
-import { backoffDelay, isOffline, onlineAgain } from '@hushos/drive/transfers';
+import { backoffDelay, type Reach } from '@hushos/drive/reach';
 import { isNetworkFailure, OFFLINE_WORDS } from '@/lib/platform/network';
 
 /*
@@ -138,6 +138,10 @@ const mayHaveLanded = (error: unknown) =>
     error.status === 408 ||
     (error.code === 'unavailable' && error.status !== 429);
 
+/* Nobody said anything: no line, or something else than HushOS on it. */
+const unanswered = (error: unknown) =>
+    !(error instanceof DriveApiError) || error.line.unanswered === true;
+
 /* The worker let go of the link's keys, as when somebody signed in here locks HushOS. */
 const isShut = (error: unknown) =>
     error instanceof Error && error.message === 'Open the link again.';
@@ -173,12 +177,13 @@ export type SenderOptions = {
     from(): string | null;
     now?: () => number;
     random?: () => number;
-    offline?: () => boolean;
+    /* Whether HushOS answers this device (@hushos/drive/reach): while it doesn't, all of it waits. */
+    reach: Reach;
 };
 export type Sender = ReturnType<typeof createSender>;
 
 export function createSender(options: SenderOptions) {
-    const { rpc, now = Date.now, random = Math.random, offline = isOffline } = options;
+    const { rpc, now = Date.now, random = Math.random, reach } = options;
     let page = options.page;
     const entries = new Map<string, Entry>();
     const listeners = new Set<() => void>();
@@ -338,27 +343,38 @@ export function createSender(options: SenderOptions) {
             } catch (error) {
                 if (error instanceof PasswordNeeded) return stopAll({ why: 'password' });
                 if (answerOf(error, 'begin').to !== 'try-again') return linkGone();
-                await pauseFor(tries);
+                if (unanswered(error) && (await outlasted())) tries = 0;
+                else await pauseFor(tries, error);
             }
         }
     }
 
-    /* A wait before trying again: until there is a network, or longer each time. */
-    async function pauseFor(tries: number, signal?: AbortSignal) {
-        if (offline()) return stoppable(onlineAgain(offline), signal);
+    /* After a try nobody answered: waits out an outage, or false where HushOS is there and the try counts. */
+    async function outlasted(signal?: AbortSignal) {
+        const live = () => !closed && !signal?.aborted;
+        try {
+            return (await stoppable(reach.wait(live), signal)) === 'back';
+        } finally {
+            reach.prune();
+        }
+    }
+    /* A wait before trying again: longer each time, and no shorter than was asked for. */
+    async function pauseFor(tries: number, error?: unknown, signal?: AbortSignal) {
+        const asked = (error instanceof DriveApiError && error.line.retryAfterMs) || 0;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const waited = new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, backoffDelay(tries, random));
+            timer = setTimeout(resolve, Math.max(asked, backoffDelay(tries, random)));
         });
         await stoppable(waited, signal).finally(() => clearTimeout(timer));
     }
-    /* `ask`, again while the server only has to be asked again. No network, and too many at once, cost no try. */
+    /* `ask`, again while the server only has to be asked again. An outage, and too many at once, cost no try. */
     async function insist<T>(
         ask: () => Promise<T>,
         during: During,
         signal: AbortSignal,
     ): Promise<T> {
         let spent = 0;
+        let before = false;
         for (let tries = 1; ; tries++) {
             signal.throwIfAborted();
             try {
@@ -366,11 +382,13 @@ export function createSender(options: SenderOptions) {
             } catch (error) {
                 signal.throwIfAborted();
                 // Asked before, 404 may be of what that began and has ended since, not of the link.
-                const answer = answerOf(error, tries > 1 && during === 'begin' ? 'later' : during);
+                const answer = answerOf(error, before && during === 'begin' ? 'later' : during);
+                before = true;
                 if (answer.to !== 'try-again') throw new Stop(answer);
                 const busy = error instanceof DriveApiError && error.status === 429;
-                if (!offline() && !busy && ++spent >= MAX_TRIES) throw error;
-                await pauseFor(tries, signal);
+                if (unanswered(error) && (await outlasted(signal))) tries = 0;
+                else if (!busy && ++spent >= MAX_TRIES) throw error;
+                else await pauseFor(tries, error, signal);
             }
         }
     }
@@ -537,8 +555,9 @@ export function createSender(options: SenderOptions) {
                 // Almost always an address that ran out: another, and once more.
                 if (result.status === 403) urls.delete(part);
                 else if (!result.retryable) throw new Error(DID_NOT_SEND);
-                if (!offline() && ++spent >= MAX_TRIES) throw new Error(DID_NOT_SEND);
-                await pauseFor(tries, signal);
+                if (result.status === 0 && (await outlasted(signal))) tries = 0;
+                else if (++spent >= MAX_TRIES) throw new Error(DID_NOT_SEND);
+                else await pauseFor(tries, undefined, signal);
             }
         }
         let next = 1;
@@ -635,6 +654,7 @@ export function createSender(options: SenderOptions) {
                 else letGo(entry);
             entries.clear();
             listeners.clear();
+            reach.prune();
         },
     };
 }
