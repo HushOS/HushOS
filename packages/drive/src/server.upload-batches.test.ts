@@ -390,15 +390,18 @@ describe('beginning', () => {
             expect(uploadExpiresAt).toBe((await row(id)).expiresAt.toISOString());
         });
 
-        test('one begun alone keeps its day', async () => {
+        test('one begun alone has a day again, and only for whoever began it', async () => {
             const { upload } = await server.beginUpload(
                 owner.userId,
                 owner.workspaceId,
                 await uploadInput(owner, owner, year),
             );
             await age(upload.id, 20, 4);
-            await more(upload.id);
+            await share(owner, year, sam, 'editor');
+            await more(upload.id, sam);
             expect(await left(upload.id)).toBe(4);
+            await more(upload.id);
+            expect(await left(upload.id)).toBe(24);
         });
 
         test('one that ended meanwhile stays ended', async () => {

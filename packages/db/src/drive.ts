@@ -3019,8 +3019,8 @@ export async function getUpload(workspaceId: string, uploadId: string): Promise<
 }
 
 /*
- * More time for an upload begun in a batch, for whoever began it: `hours` from now, never past `most`
- * hours after it began. How it stands then: null for one that is gone. One that isn't open any more
+ * More time for an upload, for whoever began it: `hours` from now, never past `most` hours after it
+ * began. How it stands then: null for one that is gone. One that isn't open any more
  * gets none, and one that ended stays ended, for the sweep may be letting go of it. Nor does anybody
  * who may not write here now, held or no longer a member: it would keep their room taken all the
  * longer. What it reserves doesn't change.
@@ -3049,8 +3049,13 @@ export async function extendUpload(
                 .where(
                     and(
                         its,
-                        // Set only on one begun in a batch.
-                        eq(driveUploads.begunBy, userId),
+                        inArray(
+                            driveUploads.versionId,
+                            tx
+                                .select({ id: fileVersions.id })
+                                .from(fileVersions)
+                                .where(eq(fileVersions.writtenBy, userId)),
+                        ),
                         eq(driveUploads.status, 'open'),
                         gt(driveUploads.expiresAt, sql`now()`),
                     ),

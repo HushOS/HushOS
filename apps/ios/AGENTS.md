@@ -179,7 +179,7 @@ bun run ios:run         # install and launch on the iPhone 18 Pro simulator (SIM
         - What the queue holds for this person's own drive names that drive as well (`Vault.sealQueued`, `intoFolder`).
         - `Vault.uploadKept` sends it, the first time and again: into the very folder noted, by `NodeRef` (another drive may have that id), and over the file it replaces only while the folder still lists that at the noted version. The file goes the moment it is there, so a Live Photo's picture is off the phone before its video lands; both come into the folder together (`SharedUpload.placing`), so a video alone always means that. The server isn't asked to put it there without the `.asked` mark on the disk.
         - The sign-out count is unknown, never none, where a note is there and can't be read (`ShareHandoff.unsent`), and has what is still being made or placed (`DriveStore.onTheirWay`).
-    - An upload already sealed must finish within `UPLOAD_TTL_HOURS` (24): past it the server has let go of it, and its file is gone from the phone.
+    - An upload already sealed must finish within `UPLOAD_TTL_HOURS` (24) of the last time it asked for part addresses, and within `UPLOAD_MOST_HOURS` (7 days): past that the server has let go of it, and its file is gone from the phone.
 
 ## Design rules
 
