@@ -14,6 +14,7 @@
         "./protocol": "./src/protocol.ts",
         "./api": "./src/api.ts",
         "./client": "./src/client.ts",
+        "./album": "./src/album.ts",
         "./colour": "./src/colour.ts",
         "./device-reader": "./src/device-reader.ts",
         "./transfers": "./src/transfers.ts",

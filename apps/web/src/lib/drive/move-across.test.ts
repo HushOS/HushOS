@@ -22,9 +22,15 @@ const world = vi.hoisted(() => ({
     /* What the uploads say, whether the folder's file is still in it, and what went to the Trash. */
     said: new Set<(event: { type: string; item: { id: string } }) => void>(),
     left: false,
+    /* What happens as each upload is queued. */
+    onQueued: null as ((id: string) => void) | null,
     trash: vi.fn(async () => {}),
+    /* The cover of the folder made for an album. */
+    cover: null as string | null,
+    signOut: () => {},
 }));
 
+const [ALBUM, PHOTO] = ['a', 'b'].map((digit) => `00000000-0000-4000-8000-00000000000${digit}`);
 const folderAttributes = { colour: 'blue', 'zz-unknown': 'from a newer client' };
 const fileAttributes = { 'zz-unknown': 'kept' };
 const file = {
@@ -46,14 +52,23 @@ const folder = {
 } as unknown as DriveNode;
 
 vi.mock('@/lib/drive/drive', () => ({
+    fileNow: async (node: DriveNode) => node,
     clientFor: (workspaceId: string) => ({
         checkToSign: async () => {
             if (!world.checks) throw new Error(RECORD_UNSURE);
             return world.checks;
         },
         photoOf: async ({ id }: DriveNode) => ({ of: id, from: workspaceId }),
+        chooseCover: async (_album: DriveNode, photo: string, how?: { unlessChosen?: boolean }) => {
+            if (!how?.unlessChosen || world.cover === null) world.cover = photo;
+        },
         listFolder: async (id: string) => ({
-            children: id === 'source-folder' && !world.left ? [file] : [],
+            children:
+                id === 'source-folder' && !world.left
+                    ? [file]
+                    : id === ALBUM
+                      ? [{ ...file, id: PHOTO }]
+                      : [],
         }),
         createFolderPath: async (
             _parent: DriveNode,
@@ -69,23 +84,37 @@ vi.mock('@/lib/drive/drive', () => ({
     folderQueryOptions: () => ({}),
     inShare: ({ workspaceId }: DriveNode) => workspaceId === 'someone-elses',
     invalidateFolders: async () => {},
+    trashedNow: () => false,
     moveRefusal: () => world.refusal,
     nextName: (name: string) => name,
 }));
-vi.mock('@/lib/drive/save-copy', () => ({
-    SAVE_COPY_MAX_BYTES: 256 * 1024 * 1024,
-    copyStart: () => ({ generation: 1, account: 'maya' }),
-    queueCopy: async (_start: unknown, _bytes: Uint8Array, input: { name?: string }) => {
-        world.queued.push(input);
-        return `upload-${world.queued.length}`;
+vi.mock('@/lib/auth/auth-client', () => ({
+    authClient: { store: { getState: () => ({ unlockedUserId: 'maya' }) } },
+}));
+vi.mock('@/lib/account/device-session', () => ({
+    deviceSession: {
+        generation: () => 1,
+        open: () => true,
+        onSignedOut: (listener: () => void) => void (world.signOut = listener),
     },
 }));
+vi.mock('@/lib/drive/transfers/stash', () => ({ stashBytes: async () => null }));
 vi.mock('@/lib/viewers/previews', () => ({
     openReader: () => ({ close: async () => {} }),
     readAll: async () => ({ bytes: new Uint8Array(12), truncated: false }),
 }));
 vi.mock('@/lib/viewers/thumbnails', () => ({ thumbnailBytes: async () => null }));
 vi.mock('@/lib/drive/transfers/transfers', () => ({
+    transfers: {
+        enqueue: ([input]: { name?: string }[]) => {
+            world.queued.push(input!);
+            const id = `upload-${world.queued.length}`;
+            world.onQueued?.(id);
+            return [id];
+        },
+        getState: () => ({ uploads: [] }),
+        subscribe: () => () => {},
+    },
     onTransferEvent: (hear: (event: { type: string; item: { id: string } }) => void) => {
         world.said.add(hear);
         return () => world.said.delete(hear);
@@ -192,6 +221,53 @@ describe('a move across spaces', () => {
             expect(onMoved.mock.calls[0]![0]).toMatchObject([
                 { from: { id: 'source-folder' }, to: { id: 'made-Plans' } },
             ]);
+        });
+
+        /* Only so many files are held at once, so a large folder's first are through before its last is read. */
+        test('an album’s cover once its photo is up, unless somebody chose one there meanwhile', async () => {
+            const attributes = { album: '1', cover: PHOTO };
+            const album = { ...folder, id: ALBUM, metadata: { name: 'Lake', attributes } };
+            for (const [theirs, then] of [
+                [null, 'new-photo'],
+                ['their-choice', 'their-choice'],
+            ] as const) {
+                world.queued.length = 0;
+                world.said.clear();
+                await moveAcross(queryClient, [album as unknown as DriveNode], destination);
+                expect(world.queued).toHaveLength(1);
+                world.cover = theirs;
+                const landed = { type: 'done', item: { id: 'upload-1', nodeId: 'new-photo' } };
+                for (const hear of world.said) hear(landed);
+                await settled();
+                expect(world.cover).toBe(then);
+            }
+        });
+
+        test('and those that landed while the rest were still being read count too', async () => {
+            world.queued.length = 0;
+            world.said.clear();
+            world.trash.mockReset().mockResolvedValue(undefined);
+            onMoved.mockReset();
+            world.onQueued = (id) => {
+                world.left = true;
+                say('done', id);
+            };
+            await moveAcross(queryClient, [folder], destination, { onMoved });
+            world.onQueued = null;
+            await vi.waitFor(() => expect(onMoved).toHaveBeenCalledTimes(1));
+            expect(world.trash).toHaveBeenCalledWith('mine', 'source-folder');
+            expect(world.said.size).toBe(0);
+        });
+
+        /* Its uploads end without a word then, so it would hear every upload of whoever comes next. */
+        test('and a sign-out ends the watch, the cover’s with it', async () => {
+            world.said.clear();
+            const attributes = { album: '1', cover: PHOTO };
+            const album = { ...folder, id: ALBUM, metadata: { name: 'Lake', attributes } };
+            await moveAcross(queryClient, [folder, album as unknown as DriveNode], destination);
+            expect(world.said.size).toBe(3);
+            world.signOut();
+            expect(world.said.size).toBe(0);
         });
 
         test.each(['failed', 'cancelled', 'lost'])(

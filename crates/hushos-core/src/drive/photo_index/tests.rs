@@ -87,6 +87,7 @@ fn row(id: &str) -> PhotoRow {
         mime: None,
         folder_id: OTHER.into(),
         backed_up: false,
+        album: false,
         changed_at: CHANGED,
         thumbnail: false,
         has_value: false,
@@ -211,7 +212,7 @@ fn a_file_s_entry_says_what_the_cases_say() {
             read(&index, vec![valued(row, &details(&said["details"]), own)]);
         }
         let mut made = index.inner().table[0];
-        made.0[MARKS] &= !SHOWN;
+        made.0[MARKS] &= !(SHOWN | YOURS);
         assert_eq!(hex(&made.0), hex(&entry(&case["entry"]).0), "{name}");
     }
 }
@@ -228,6 +229,7 @@ fn the_timeline_has_the_photos_the_cases_say() {
                 mime: stands["mime"].as_str().map(str::to_owned),
                 folder_id: text(&stands["folderId"]),
                 backed_up: stands["backedUp"].as_bool().unwrap(),
+                album: stands["album"].as_bool().unwrap(),
                 ..nth(n)
             };
             read(&index, vec![valued(row, &details(&photo["entry"]), None)]);
@@ -252,6 +254,20 @@ fn the_timeline_has_the_photos_the_cases_say() {
 }
 
 #[test]
+fn of_a_familys_photos_ones_own_are_in_yours_but_for_those_put_into_an_album() {
+    let cases = cases();
+    for case in list(&cases["yours"]) {
+        let flag = |key: &str| case[key].as_bool().unwrap();
+        let row = PhotoRow { backed_up: flag("backedUp"), album: flag("album"), ..nth(1) };
+        let index = empty();
+        let own = flag("own").then(|| owner(&cases));
+        read(&index, vec![valued(row, &details(&json!({ "taken": { "state": "none" } })), own)]);
+        let yours = photo_timeline(vec![PhotoSpace { index, own_only: true }], vec![]);
+        assert_eq!(yours.count() == 1, flag("yours"), "{}", case["name"]);
+    }
+}
+
+#[test]
 fn the_order_and_the_months_are_the_cases() {
     let cases = cases();
     for case in list(&cases["timeline"]) {
@@ -265,7 +281,7 @@ fn the_order_and_the_months_are_the_cases() {
             });
             // As a phone kept them: nothing is worked out again without a tree.
             index.inner().table = Arc::new(entries.collect());
-            PhotoSpace { index, own_only: given["wanted"] == 9 }
+            PhotoSpace { index, own_only: given["wanted"] == 17 }
         });
         let zone = list(&case["zone"]).iter().map(|part| PhotoZone {
             from: part[0].as_i64(),

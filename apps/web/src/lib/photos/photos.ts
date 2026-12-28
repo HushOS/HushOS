@@ -57,19 +57,22 @@ export function usePhotos(userId: string, workspaceId: string, groupId: string |
         if (folders) spaces.backsUpTo(folders);
     }, [spaces, folders]);
     const version = useSyncExternalStore(spaces.subscribe, spaces.version, spaces.version);
-    const photos: Photos = useMemo(
-        () => photosOf(spaces.spaces(), groupId),
+    /* Others of them, or an album's, from the same indexes. */
+    const photosFor = useCallback(
+        (groupId: string | null, album?: string): Photos =>
+            photosOf(spaces.spaces(), groupId, album),
         // The version stands in for the tables, which change in place.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [spaces, version, groupId],
+        [spaces, version],
     );
+    const photos = useMemo(() => photosFor(groupId), [photosFor, groupId]);
     const { refetch } = backup;
     const retry = useCallback(
         (what: 'spaces' | 'backup') => (what === 'spaces' ? spaces.retry() : void refetch()),
         [spaces, refetch],
     );
     const backupRead: Reading = folders ? 'read' : backup.isError ? 'failed' : 'waiting';
-    return { photos, backup: backupRead, retry };
+    return { photos, photosFor, backup: backupRead, retry };
 }
 
 /* The app's pictures of photos, let go of with a lock, a sign-out and a family (lib/viewers/thumbnails.ts). */

@@ -855,7 +855,11 @@ The store is never touched:
 A copy costs quota like any other file even though the bytes are stored once. So purging either copy gives the bytes back predictably, and nobody has to explain reference counting on a billing page.
 
 - Copying a folder is the client copying node by node with progress, since each node needs a rewrap the server cannot do. The cost is visible and the client's.
-- A copy into a share, later, must re-encrypt into a new object, because sharing is the operation that widens who can read the key, and copy must not do that silently.
+- Within one workspace a copy is always this copy, whoever can open the folder it goes into: a shared one, a family's, an album. Sharing a file hands out the same content key, so a copy in a shared folder gives nobody more than sharing the file would. For that to stay so, these hold:
+    - An object never changes. Each version of a file's bytes gets a new object, a new content key and a new nonce, so whoever holds a copy never reads what the original becomes later.
+    - Each copy has its own node key, its own envelopes and its own signatures. The key of one opens nothing of the other but the bytes both have.
+    - Downloads, history, reports and deletion go by node, never by object id: being let into one copy lets nobody into another.
+- What a copy tells: the server sees which file was copied, where to, and that both are the same stored file. Someone who can open both sees that too.
 
 ### Moves across workspaces
 
@@ -1530,7 +1534,7 @@ Every node-addressed request already walks the ancestors.
 - Everything an editor uploads lands in the owner's workspace and counts against the owner's quota.
 - Begin checks the owner's allowance and refuses with 402 whoever is uploading, and the editor sees the owner's free space.
 - Node rows record `created_by`, so the owner can see who added what.
-- A copy into a share re-encrypts into a new object under a fresh content key, as the copy rule says.
+- A copy within the owner's workspace points at the same object, as the copy rule says. One brought in from another workspace is encrypted again under a fresh content key.
 
 ### Each share has its own feed
 
