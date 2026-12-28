@@ -1,0 +1,25 @@
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/TakenInOnceTests.swift
+  s_4677cab5ae2f49::t_80e46f7d173be6 146
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_d0163d606f9a78 933
+packages/crypto/src/asked.test.ts
+  s_4677cab5ae2f49::t_2d7f0ba943e575 6-14,169,316-344
+packages/crypto/src/drive/drive.ts
+  s_4677cab5ae2f49::t_85c9f69f279788 586-593,613-614,618,621,623,627-628
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e68d5074872570debd4d3508654fed9e5e9efb9d",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
