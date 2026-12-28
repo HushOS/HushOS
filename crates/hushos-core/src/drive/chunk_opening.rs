@@ -29,13 +29,70 @@ fn damaged() -> CoreError {
     CoreError::Sealed("This file could not be decrypted. It may be damaged.".into())
 }
 
-/* One time through the sealed bytes, in order, in pieces of any size. */
-struct Pass {
-    cipher: XChaCha20,
+/* The tag over a chunk's context and its ciphertext, taken in order in pieces of any size (chunk_sealing.rs makes it, this file checks it). */
+pub(crate) struct ChunkTag {
     mac: Poly1305,
     /* The last bytes that don't fill a block of the tag's yet. */
     spare: Vec<u8>,
     context: u64,
+    taken: u64,
+}
+
+impl ChunkTag {
+    pub(crate) fn update(&mut self, sealed: &[u8]) {
+        self.taken += sealed.len() as u64;
+        let mut left = sealed;
+        if !self.spare.is_empty() {
+            let (fill, after) = left.split_at((BLOCK - self.spare.len()).min(left.len()));
+            self.spare.extend_from_slice(fill);
+            left = after;
+        }
+        if self.spare.len() == BLOCK {
+            self.mac.update_padded(&self.spare);
+            self.spare.clear();
+        }
+        if !left.is_empty() {
+            let whole = left.len() - left.len() % BLOCK;
+            self.mac.update_padded(&left[..whole]);
+            self.spare.extend_from_slice(&left[whole..]);
+        }
+    }
+
+    fn ended(&self) -> Poly1305 {
+        let mut mac = self.mac.clone();
+        mac.update_padded(&self.spare);
+        let mut lengths = [0u8; BLOCK];
+        lengths[..8].copy_from_slice(&self.context.to_le_bytes());
+        lengths[8..].copy_from_slice(&self.taken.to_le_bytes());
+        mac.update_padded(&lengths);
+        mac
+    }
+
+    pub(crate) fn finish(&self) -> [u8; TAG_BYTES] {
+        self.ended().finalize().into()
+    }
+}
+
+/* A chunk's keystream, where its first byte takes it, and the tag it keys. */
+pub(crate) fn key_stream(
+    key: &[u8; KEY_BYTES],
+    nonce: &[u8; NONCE_BYTES],
+    context: &[u8],
+) -> (XChaCha20, ChunkTag) {
+    let mut cipher = XChaCha20::new(key.into(), nonce.into());
+    let mut tag_key = Zeroizing::new([0u8; KEY_BYTES]);
+    cipher.apply_keystream(tag_key.as_mut());
+    cipher.seek(FIRST_BLOCK);
+    let mut mac = Poly1305::new(tag_key.as_slice().into());
+    mac.update_padded(context);
+    let tag = ChunkTag { mac, spare: Vec::with_capacity(BLOCK), context: context.len() as u64, taken: 0 };
+    (cipher, tag)
+}
+
+/* One time through the sealed bytes, in order, in pieces of any size. */
+struct Pass {
+    cipher: XChaCha20,
+    sum: ChunkTag,
     /* How long the chunk's ciphertext is without its tag, and how much of it came. */
     length: u64,
     taken: u64,
@@ -53,44 +110,15 @@ impl Pass {
         length: u64,
         last: bool,
     ) -> Pass {
-        let mut cipher = XChaCha20::new(key.into(), nonce.into());
-        let mut tag_key = Zeroizing::new([0u8; KEY_BYTES]);
-        cipher.apply_keystream(tag_key.as_mut());
-        cipher.seek(FIRST_BLOCK);
-        let mut mac = Poly1305::new(tag_key.as_slice().into());
-        mac.update_padded(context);
-        Pass {
-            cipher,
-            mac,
-            spare: Vec::with_capacity(BLOCK),
-            context: context.len() as u64,
-            length,
-            taken: 0,
-            tag: Vec::with_capacity(TAG_BYTES),
-            last,
-            surplus: false,
-        }
+        let (cipher, sum) = key_stream(key, nonce, context);
+        Pass { cipher, sum, length, taken: 0, tag: Vec::with_capacity(TAG_BYTES), last, surplus: false }
     }
 
     /* The piece's bytes of ciphertext; the tag's are kept, and what is behind it is passed over. */
     fn take<'a>(&mut self, piece: &'a [u8]) -> &'a [u8] {
         let (sealed, rest) = piece.split_at((self.length - self.taken).min(piece.len() as u64) as usize);
         self.taken += sealed.len() as u64;
-        let mut left = sealed;
-        if !self.spare.is_empty() {
-            let (fill, after) = left.split_at((BLOCK - self.spare.len()).min(left.len()));
-            self.spare.extend_from_slice(fill);
-            left = after;
-        }
-        if self.spare.len() == BLOCK {
-            self.mac.update_padded(&self.spare);
-            self.spare.clear();
-        }
-        if !left.is_empty() {
-            let whole = left.len() - left.len() % BLOCK;
-            self.mac.update_padded(&left[..whole]);
-            self.spare.extend_from_slice(&left[whole..]);
-        }
+        self.sum.update(sealed);
         let missing = (TAG_BYTES - self.tag.len()).min(rest.len());
         self.tag.extend_from_slice(&rest[..missing]);
         self.surplus |= rest.len() > missing;
@@ -102,13 +130,7 @@ impl Pass {
         if self.tag.len() < TAG_BYTES || (self.surplus && !self.last) {
             return Err(damaged());
         }
-        let mut mac = self.mac.clone();
-        mac.update_padded(&self.spare);
-        let mut lengths = [0u8; BLOCK];
-        lengths[..8].copy_from_slice(&self.context.to_le_bytes());
-        lengths[8..].copy_from_slice(&self.length.to_le_bytes());
-        mac.update_padded(&lengths);
-        mac.verify(self.tag.as_slice().into()).map_err(|_| damaged())
+        self.sum.ended().verify(self.tag.as_slice().into()).map_err(|_| damaged())
     }
 }
 
