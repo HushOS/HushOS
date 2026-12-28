@@ -1,0 +1,68 @@
+crates/hushos-core/src/drive/album.rs
+  s_4677cab5ae2f49::t_c240017a6b0b08 1-106
+crates/hushos-core/src/drive.rs
+  s_4677cab5ae2f49::t_316e3d190bbe5b 1,5
+crates/hushos-core/fixtures/album-cases.json
+  s_4677cab5ae2f49::t_85636bc1d851d4 1-124
+docs/photos-design.md
+  s_4677cab5ae2f49::t_00034ac3dbbaba 481-488
+packages/drive/src/client.attributes.test.ts
+  s_4677cab5ae2f49::t_e63021174c3011 2,125,131,744-805
+packages/drive/src/album.ts
+  s_4677cab5ae2f49::t_d6fbbf274a0639 1-48
+packages/crypto/src/drive/photo-index.test.ts
+  s_4677cab5ae2f49::t_1154e38e8e6164 15,17,19,235-243
+packages/drive/package.json
+  s_4677cab5ae2f49::t_77096a380221ec 17
+crates/hushos-core/src/drive/photo_timeline.rs
+  s_4677cab5ae2f49::t_2063a2f8add983 7,18,112
+packages/drive/src/photos.ts
+  s_4677cab5ae2f49::t_d0f127ea6dfb1e 11-12,20,270-274,279-282,336,392-393,426
+crates/hushos-core/src/drive/photo_index.rs
+  s_4677cab5ae2f49::t_0f411ed58829da 61-64,289-291,371,447,594-595,597-601,603-608,612-613
+  s_4677cab5ae2f49::t_40f87fa70d81fb 715
+crates/hushos-core/src/drive/photo_index/tests.rs
+  s_4677cab5ae2f49::t_1da854436374cc 90,215,232,256-269,284
+crates/hushos-core/src/lib.rs
+  s_4677cab5ae2f49::t_73a6f57cd51dac 39
+packages/crypto/src/drive/photo-index.ts
+  s_4677cab5ae2f49::t_be7ff9b6cc24dd 28,30-31,277-278,280-287,306,313-317
+crates/hushos-core/fixtures/make_photo_index_cases.py
+  s_4677cab5ae2f49::t_97b485cd5f54a9 154,156,159,168,184,234-248,292-294,434
+packages/drive/src/photos.test.ts
+  s_4677cab5ae2f49::t_ac54303cac5641 8,160-168,938-968
+packages/drive/src/client.ts
+  s_65e5cd8f07f908::t_cd7ba38eaa7b16 47,4107-4131,4158-4162,4169-4172,4877-4886,4888,4893-4900,8231
+crates/hushos-core/fixtures/photo-index-cases.json
+  s_4677cab5ae2f49::t_ace0745aa4d163 719,726-727,746-747,766-767,786-787,806-807,826-827,846-847,866-867,886-887,906-907,926-927,946-947,966-967,986-1007,1031-1032,1051-1052,1071-1072,1091-1092,1111-1112,1131-1132,1151-1152,1171-1172,1191-1192,1211-1212,1237-1238,1258-1259,1279-1280,1300-1301,1325-1326,1346-1347,1367-1368,1388-1389,1409-1410,1430-1431,1456-1457,1477-1478,1498-1499,1519-1520,1538-1574,1749,1758,1776-1785
+packages/drive/src/album.test.ts
+  s_4677cab5ae2f49::t_e93b9d49c7971d 1-37
+crates/hushos-core/fixtures/photo-index-cases.md
+  s_4677cab5ae2f49::t_199f9a4c8bcc8c 28,62,67-69
+e2e/areas.ts
+  s_4677cab5ae2f49::t_7ada91815dc7ee 117
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "47d285d3ae1bc734c697c33c5c3958d3d5633f65",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_65e5cd8f07f908": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2baf8-4a7e-7a03-a493-d1640c2620f8",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
