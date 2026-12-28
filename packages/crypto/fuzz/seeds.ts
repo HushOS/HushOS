@@ -901,8 +901,14 @@ export function documents(target: Target): Uint8Array[] {
                             { ticket: `${ticket.slice(0, -8)}AAAA${ticket.slice(-4)}` },
                         ].map((other) =>
                             json({
-                                ...{ op: 'ticket', by, workspaceId, linkId, generation },
-                                ...{ challenge, ticket, ...other },
+                                op: 'ticket',
+                                by,
+                                workspaceId,
+                                linkId,
+                                generation,
+                                challenge,
+                                ticket,
+                                ...other,
                             }),
                         ),
                     ];

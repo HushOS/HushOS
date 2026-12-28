@@ -220,7 +220,8 @@ async function signedUnder(
 export async function rostersOnChain(chain: AcceptedRosters, served: readonly string[]) {
     requireAccepted(chain);
     const out = new Map<number, Roster>();
-    for (const bytes of [...served]) {
+    const statements = [...served];
+    for (const bytes of statements) {
         let statement: Uint8Array;
         let roster: Roster;
         try {
