@@ -81,7 +81,8 @@ const fixed: Record<string, Card> = {
     },
     blog: {
         title: 'The HushOS blog.',
-        description: 'Notes on how HushOS protects your data, and what is being built next.',
+        description:
+            'Short guides to keeping your papers, photos and passwords your own, and a look at how HushOS is made.',
         label: 'HushOS · Blog',
         ground: '#e8e9ed',
         art: { word: 'NOTES', tone: 'orange' },

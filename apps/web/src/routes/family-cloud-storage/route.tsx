@@ -22,7 +22,7 @@ import { catalogueQueryOptions } from '@/lib/billing/billing';
 import { familyOffers, familyTierName, yearlyFamilies } from '@/lib/billing/plans';
 import { familyQuestions } from '@/lib/billing/pricing-faq';
 import { formatMoney, formatQuota } from '@/lib/platform/format';
-import { comparisons } from '@/lib/site/compare';
+import { comparisonNames } from '@/lib/site/compare-names';
 import { noFamilyPlan, otherFamilyPlans } from '@/lib/site/family-compare';
 import { pageSocialMeta, publicOrigin } from '@/lib/site/social';
 import { breadcrumbs, jsonLd, organization } from '@/lib/site/structured-data';
@@ -230,7 +230,7 @@ function FamilyPage() {
                         <li className="flex min-h-8 items-center font-bold" aria-hidden="true">
                             Compared one by one:
                         </li>
-                        {comparisons
+                        {comparisonNames
                             .filter(({ slug }) =>
                                 [...otherFamilyPlans, ...noFamilyPlan].some(
                                     ({ vs }) => vs === slug,

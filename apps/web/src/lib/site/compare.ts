@@ -1,1218 +1,1053 @@
 /*
- * The comparison pages, as data. Each row names one thing a person deciding
- * between two drives would ask about, and answers it for both, in words a
- * person who does not know what encryption is can follow. Where the other
- * service is better, the page says so; a comparison that only flatters is
- * an advertisement, and people can tell. Facts about other services were
- * checked against their own pages in September 2026 and can change; the
- * `checked` date is shown on the page.
+ * The comparison pages, as data. Each row names one thing a person deciding between two drives
+ * would ask, and answers it for both in words anybody can follow: a short answer first, a detail
+ * only where there is more to know. Where the other service is the better pick, the page says so.
  *
- * Every answer starts with a short answer that can be read at a glance, and
- * keeps the detail under it. The short answer only ever restates what the
- * detail (or the answer as it was first written) already says.
+ * Every fact about another service was read on its own public pages on the entry's `checked` day,
+ * which the page shows beside links to those pages (`sources`). What couldn't be read there isn't
+ * said. Every fact about HushOS is one /security or the code states today.
  */
 
-import { familyChecked, familyPlanPrice } from '@/lib/site/family-compare';
+import {
+    type ComparisonSlug,
+    comparisonNames,
+    FAMILY_TOPIC,
+    OPEN_TOPIC,
+} from '@/lib/site/compare-names';
+import { familyPlanPrice } from '@/lib/site/family-compare';
 
 export type Answer = {
-    /* The answer at a glance: "Yes.", "Up to 15 GB.". */
+    /* The answer at a glance: "It can.", "Up to 15 GB.". */
     short: string;
     /* The rest of what is true, when there is more to say. */
     detail?: string;
 };
 
-export type Comparison = {
-    slug: string;
-    name: string;
-    /* Whose own pages the facts were checked against: "Google". */
+type Row = { topic: string; hushos: Answer; other: Answer };
+
+/* A reason to pick one of the two: what the reader wants, and what that service does about it. */
+export type Pick = { want: string; does: string };
+
+/*
+ * One size of customer, and what the other service charges them for a year in US dollars. HushOS's
+ * side comes from the live catalogue: its plan of `ours` size, for as many people.
+ */
+export type PriceRow = {
+    who: string;
+    people: number;
+    /* HushOS's plan by its size as shown ("500 GB"), or null where it sells none that large. */
+    ours: string | null;
+    other: { year: string; plan: string } | { none: string; detail?: string };
+};
+
+type Contents = {
+    /* Whose own pages the facts were read on: "Google". */
     maker: string;
     /* The page's title and description in search results and shared links. */
     title: string;
     description: string;
-    /* One line under the title. */
+    /* The short answer to the page's question, under its title and on its social card. */
     summary: string;
     checked: string;
-    /*
-     * What it costs in US dollars, paid yearly, and the day those prices were read on the maker's
-     * own pages, when that isn't `checked`. The page puts HushOS's own prices beside it, from the
-     * live catalogue, and leaves the row out on a server that sells nothing.
-     */
-    price?: Answer & { checked: string };
-    rows: { topic: string; hushos: Answer; other: Answer }[];
-    /* Where the other service is the better choice, plainly. */
-    theirs: string[];
-    /* Where HushOS is different, plainly. */
-    ours: string[];
-    /* How to bring files across, in three steps. */
-    switching: string[];
+    /* The maker's own pages the facts were read on. */
+    sources: { label: string; url: string }[];
+    rows: Row[];
+    /* What a year costs, side by side, where the maker's prices could be read; `note` is what else they buy. */
+    prices?: { rows: PriceRow[]; note?: string };
+    /* Where HushOS is the better pick, and where the other service is: as many of each. */
+    ours: Pick[];
+    theirs: Pick[];
+    /* How to bring files across: get them out, then the same two steps for everybody. */
+    getOut: string;
+    questions: { q: string; a: string }[];
+    /* The picture of HushOS the page shows. */
+    picture: 'family' | 'share';
 };
 
+export type Comparison = Contents & { slug: ComparisonSlug; name: string };
+
 const HUSHOS = {
-    locked: {
-        short: 'No, never.',
-        detail: 'Every file and its name is locked on your device before upload. We cannot read either.',
+    [OPEN_TOPIC]: {
+        short: 'No.',
+        detail: 'Files and their names are locked on your device before they’re sent. If somebody who can open a shared item reports it, we see that item.',
     },
-    password: {
-        short: 'Never sent to us.',
-        detail: 'Not even in a scrambled form. It is checked on your device.',
-    },
-    sharing: {
+    Sharing: {
         short: 'With people, or by link.',
-        detail: 'Locked on your device for each person you choose, in a way built to hold up against the computers of the future. Links can have a password and an end date. Stopping a share refuses them at once and changes the keys, so what is added under the new keys never opens for them.',
+        detail: 'People can view or edit. A link needs no account to open, and can have a password and an end date on every plan.',
     },
-    open: {
-        short: 'Yes, all of it.',
-        detail: 'The app and the server. Anyone can read it or run it.',
-    },
-    selfHost: {
-        short: 'Yes, for free.',
-        detail: 'With a Docker Compose guide.',
-    },
-    free: {
-        short: '2 GB.',
-        detail: 'And more for every friend you invite.',
-    },
-    apps: {
-        short: 'iPhone, Android and web.',
-        detail: 'The phone apps keep files on the phone to open offline, put HushOS in the phone’s Files app and scan documents. No desktop app yet: on a computer, HushOS runs in the browser.',
-    },
-    family: {
+    [FAMILY_TOPIC]: {
         short: 'Up to 20 people.',
-        detail: 'One plan’s storage, up to 4 TB, covers everyone’s own files and the family’s folders. Everyone’s own files stay private to them.',
+        detail: 'They share up to 4 TB. Everyone’s own files stay private, even from whoever pays.',
     },
-    editing: {
-        short: 'Text, tables, images and PDF pages.',
-        detail: 'Code, Markdown and CSV tables too, on the web, iPhone and Android. PDF pages can be turned, moved, removed, split and merged. It all happens on your device. Word, Excel and PowerPoint files preview but don’t edit.',
+    'Free space': {
+        short: '2 GB.',
+        detail: 'And more when friends you invite join.',
     },
-    twoStep: {
-        short: 'Yes, five ways.',
-        detail: 'A passkey or security key, an authenticator app, approving on another device you’re signed in on, backup codes, or your recovery phrase. A passkey can’t replace the password yet.',
+    Apps: {
+        short: 'iPhone, Android and the web.',
+        detail: 'Keep files on the phone to open without a connection, and scan paper into a PDF. On a computer, HushOS runs in the browser.',
     },
-    company: {
-        short: 'HushOS, United States.',
-        detail: 'Incorporated in Delaware. The hosted service keeps its servers and storage in the European Union.',
+    Editing: {
+        short: 'Text, tables, photos and PDF pages.',
+        detail: 'On the web and both phones. Word, Excel and PowerPoint files open to read.',
     },
-    ads: {
-        short: 'Storage plans, nothing else.',
-        detail: 'No advertising. Paid for by people who buy more storage.',
+    'If you forget your password': {
+        short: 'Your 24 words get you back in.',
+        detail: 'With them and a link we email you, you set a new password, and your files stay as they were.',
+    },
+    'Is the code open?': {
+        short: 'Yes, the apps and the server.',
+        detail: 'Anyone can read it, or run their own HushOS for free.',
+    },
+    'Where files are kept': {
+        short: 'In the European Union.',
+        detail: 'By HushOS, Inc., a company in Delaware in the United States.',
     },
 } satisfies Record<string, Answer>;
 
-export const comparisons: Comparison[] = [
-    {
-        slug: 'google-drive',
-        name: 'Google Drive',
+/* The rows a page has, in the order HUSHOS names them. */
+function rows(others: Partial<Record<keyof typeof HUSHOS, Answer>>): Row[] {
+    return (Object.keys(HUSHOS) as (keyof typeof HUSHOS)[]).flatMap((topic) => {
+        const other = others[topic];
+        return other ? [{ topic, hushos: HUSHOS[topic], other }] : [];
+    });
+}
+
+const MORE_THAN_SIX = {
+    want: 'There are more than six of you.',
+    does: 'One HushOS plan holds up to 20 people.',
+};
+const FAMILY_AT_ALL = {
+    want: 'It’s for the family.',
+    does: 'Up to 20 people share one plan. Everyone gets the family folders, and nobody gets your own files.',
+};
+const OPEN_SERVER = {
+    want: 'You’d rather check than trust.',
+    does: 'The code of the apps and the server is public, and you can run the whole thing yourself.',
+};
+const PRIVATE_FROM_US = {
+    want: 'You want files the company can’t open.',
+    does: 'HushOS locks them, names included, before they leave your device. There’s no setting to find.',
+};
+const LINKS = {
+    want: 'You send things to people without an account.',
+    does: 'Every link can have a password and an end date, on the free plan too.',
+};
+
+const FORGOTTEN = {
+    q: 'What if I forget my HushOS password?',
+    a: 'When you sign up you save 24 words. With them and a link we email you, you set a new password, and your files stay exactly as they were. Keep the words somewhere safe: we can’t look them up for you.',
+};
+const tryBoth = (name: string) => ({
+    q: `Can I try HushOS and keep ${name}?`,
+    a: `Yes. HushOS starts free with 2 GB and asks for no card, and it never touches what you keep in ${name}. Start with one folder that matters and see how it feels.`,
+});
+
+const contents: Record<ComparisonSlug, Contents> = {
+    'google-drive': {
         maker: 'Google',
         title: 'HushOS vs Google Drive: who can open your files?',
         description:
-            "Google Drive gives you up to 15 GB and Docs. HushOS locks files before they upload, so we can't open them. Privacy, families and moving across.",
+            'Google Drive gives you up to 15 GB, and Google can open what’s in it. HushOS locks files on your device first. Sharing, families and moving, side by side.',
         summary:
-            'Google Drive is the drive most people already have. It is generous and everywhere, and on personal accounts Google can read everything in it.',
-        checked: '2026-12-01',
-        rows: [
+            'Google Drive is roomier and better for writing together. HushOS is the one that can’t look inside.',
+        checked: '2026-12-28',
+        sources: [
             {
-                topic: 'Can the company read your files?',
-                hushos: HUSHOS.locked,
-                other: {
-                    short: 'Yes.',
-                    detail: 'Files are encrypted on Google’s servers with Google’s keys. Client-side encryption exists only on some Workspace business plans, set up by an administrator.',
-                },
+                label: 'Privacy in Drive',
+                url: 'https://support.google.com/drive/answer/10375054?hl=en',
+            },
+            { label: 'Plans', url: 'https://one.google.com/about/plans' },
+            { label: 'Docs', url: 'https://workspace.google.com/products/docs/' },
+            {
+                label: 'Sharing with family',
+                url: 'https://support.google.com/googleone/answer/9004015?hl=en',
             },
             {
-                topic: 'Your password',
-                hushos: HUSHOS.password,
-                other: {
-                    short: 'Sent to Google.',
-                    detail: 'To sign in, as with any Google account.',
-                },
-            },
-            {
-                topic: 'Two-step sign-in',
-                hushos: HUSHOS.twoStep,
-                other: {
-                    short: 'Yes.',
-                    detail: 'Prompts on your phone, authenticator apps, passkeys, security keys, text messages and backup codes. A passkey can replace the password.',
-                },
-            },
-            {
-                topic: 'Sharing',
-                hushos: HUSHOS.sharing,
-                other: {
-                    short: 'With people, or by link.',
-                    detail: 'With viewer, commenter and editor roles. Google can read what you share.',
-                },
-            },
-            {
-                topic: 'Free storage',
-                hushos: HUSHOS.free,
-                other: {
-                    short: 'Up to 15 GB.',
-                    detail: 'Shared across Drive, Gmail and Photos.',
-                },
-            },
-            {
-                topic: 'Family plans',
-                hushos: HUSHOS.family,
-                other: {
-                    short: 'Up to 6 people.',
-                    detail: 'On Google One plans of 100 GB and up, shared across Drive, Gmail and Photos.',
-                },
-            },
-            {
-                topic: 'Open source',
-                hushos: HUSHOS.open,
-                other: { short: 'No.' },
-            },
-            {
-                topic: 'Run it yourself',
-                hushos: HUSHOS.selfHost,
-                other: { short: 'No.' },
-            },
-            {
-                topic: 'Apps',
-                hushos: HUSHOS.apps,
-                other: {
-                    short: 'Web, Windows, Mac, Android and iOS.',
-                    detail: 'With Docs, Sheets and Slides built in.',
-                },
-            },
-            {
-                topic: 'Editing',
-                hushos: HUSHOS.editing,
-                other: {
-                    short: 'Docs, Sheets and Slides.',
-                    detail: 'Built in, for writing together at the same time. Google can read them, except files made with client-side encryption, which some Workspace plans offer.',
-                },
-            },
-            {
-                topic: 'How it is paid for',
-                hushos: HUSHOS.ads,
-                other: {
-                    short: 'Storage plans.',
-                    detail: 'And Google’s advertising business more broadly.',
-                },
+                label: 'Sharing files',
+                url: 'https://support.google.com/drive/answer/2494822?hl=en',
             },
         ],
+        rows: rows({
+            [OPEN_TOPIC]: {
+                short: 'It can.',
+                detail: 'Files are encrypted on Google’s servers. Google says it opens private ones only with your permission or when the law requires it.',
+            },
+            Sharing: {
+                short: 'With people, or by link.',
+                detail: 'They can view, comment or edit. End dates are for work and school accounts.',
+            },
+            [FAMILY_TOPIC]: {
+                short: 'Up to 6 people.',
+                detail: 'On plans of 100 GB and more. The family sees only what you share with them.',
+            },
+            'Free space': {
+                short: 'Up to 15 GB.',
+                detail: 'Drive, Gmail and Photos share it.',
+            },
+            Apps: {
+                short: 'Web, Windows, Mac, Android and iPhone.',
+                detail: 'The computer app keeps your files in reach there too.',
+            },
+            Editing: {
+                short: 'Docs, Sheets and Slides.',
+                detail: 'With several people at once.',
+            },
+        }),
+        ours: [PRIVATE_FROM_US, MORE_THAN_SIX, LINKS],
         theirs: [
-            'You want to write documents and spreadsheets together with other people, in the browser, at the same time. Google Docs is very good at that and HushOS does not do it.',
-            'You need a lot of free space today. 15 GB is far more than the 2 GB HushOS starts you with.',
-            'You live inside Gmail, Android or Chromebooks, where Drive is already there.',
+            {
+                want: 'You write documents together.',
+                does: 'Docs, Sheets and Slides let several people type at once.',
+            },
+            {
+                want: 'You need plenty of free space.',
+                does: 'Up to 15 GB, for Drive, Gmail and Photos together.',
+            },
+            {
+                want: 'You want photos backed up by themselves.',
+                does: 'Google Photos does it on iPhone and Android.',
+            },
         ],
-        ours: [
-            'Nobody but you can read your files or their names. Not Google, not us, not a system training on them.',
-            'Your password is never sent anywhere.',
-            'A family plan holds up to 20 people, not 6, and everyone’s own files stay private to them.',
-            'The code is public, and you can run the whole thing on a machine you own.',
-            'Stopping a share actually stops it: they are refused at once and the keys change, so what is added under the new keys never opens for them.',
+        getOut: 'Google Takeout packs everything into zip files; open them first. Or download the folders you want.',
+        questions: [
+            {
+                q: 'Can Google read my files in Drive?',
+                a: 'It’s able to. Google encrypts files on its own servers and says it opens your private content only with your permission or when the law requires it. It also says Drive doesn’t use your information for ads. HushOS works the other way round: files are locked on your device first, so what reaches us is already shut.',
+            },
+            tryBoth('Google Drive'),
+            FORGOTTEN,
         ],
-        switching: [
-            'Download the folders you want from Google Drive. Google Takeout gives you everything at once.',
-            'Drag them onto your HushOS Drive. Folders come across with their structure.',
-            'Close the tab if you need to. Uploads pick up where they left off.',
-        ],
+        picture: 'share',
     },
-    {
-        slug: 'proton-drive',
-        name: 'Proton Drive',
+    'proton-drive': {
         maker: 'Proton',
-        title: 'HushOS vs Proton Drive: families, price, privacy',
+        title: 'HushOS vs Proton Drive: which is better for a family?',
         description:
-            'Both lock files before they upload. HushOS fits 20 people with folders they share; Proton fits 6 and adds mail and VPN. Prices and the honest differences.',
+            'Both lock files before they upload. HushOS takes up to 20 people on one plan and opens its server code; Proton adds mail, a VPN and photo backup. Prices too.',
         summary:
-            'Proton Drive is the closest thing to HushOS: encrypted on your device by default, made by people who mean it. The differences are about openness and where it runs.',
-        checked: '2026-12-01',
-        price: {
-            checked: familyChecked,
-            short: 'From $47.88 a year.',
-            detail: `Drive Plus is $47.88 for 200 GB and Proton Unlimited $119.88 for 500 GB. Proton Duo is ${familyPlanPrice('Proton Duo')} for 2 people and 2 TB, and Proton Family ${familyPlanPrice('Proton Family')} for 6 people and 3 TB. All but Drive Plus include Proton’s mail, VPN and password manager.`,
+            'Neither company can open your files. HushOS fits bigger families and opens all of its code. Proton does more besides storage.',
+        checked: '2026-12-28',
+        sources: [
+            { label: 'Plans and prices', url: 'https://proton.me/drive/pricing' },
+            { label: 'Proton Family', url: 'https://proton.me/family' },
+            { label: 'Security', url: 'https://proton.me/drive/security' },
+            { label: 'Links', url: 'https://proton.me/support/drive-shareable-link' },
+            { label: 'Photos', url: 'https://proton.me/drive/photo-storage' },
+            { label: 'Docs', url: 'https://proton.me/drive/docs' },
+            { label: 'Apps', url: 'https://proton.me/drive/download' },
+        ],
+        rows: rows({
+            [OPEN_TOPIC]: {
+                short: 'No.',
+                detail: 'Files and their names are encrypted on your device.',
+            },
+            Sharing: {
+                short: 'With people, or by link.',
+                detail: 'Links can have a password and an end date, and can let somebody without an account add files.',
+            },
+            [FAMILY_TOPIC]: {
+                short: 'Up to 6 people.',
+                detail: '3 TB, split between them. Each has a separate account and shares from there.',
+            },
+            'Free space': {
+                short: 'Up to 5 GB.',
+                detail: 'It starts at 2 GB, and a few setup steps bring the rest.',
+            },
+            Apps: {
+                short: 'Web, Windows, Mac, Android and iPhone.',
+                detail: 'The computer apps sync by themselves, and the phone apps can back up your photos.',
+            },
+            Editing: {
+                short: 'Documents and spreadsheets.',
+                detail: 'Encrypted, and with several people at once.',
+            },
+            'Is the code open?': {
+                short: 'The apps, yes.',
+                detail: 'Proton publishes its apps and encryption code, and outside audits of them.',
+            },
+            'Where files are kept': {
+                short: 'In Switzerland and Germany.',
+                detail: 'By Proton, a Swiss company, on its own servers.',
+            },
+        }),
+        prices: {
+            rows: [
+                {
+                    who: 'One person, 200 GB',
+                    people: 1,
+                    ours: '200 GB',
+                    other: { year: '$47.88', plan: 'Drive Plus, 200 GB' },
+                },
+                {
+                    who: 'One person, 500 GB',
+                    people: 1,
+                    ours: '500 GB',
+                    other: { year: '$119.88', plan: 'Proton Unlimited, 500 GB' },
+                },
+                {
+                    who: 'Six people',
+                    people: 6,
+                    ours: '2 TB',
+                    other: { year: familyPlanPrice('Proton Family'), plan: 'Proton Family, 3 TB' },
+                },
+                {
+                    who: 'Ten people',
+                    people: 10,
+                    ours: '2 TB',
+                    other: { none: 'No plan this size.', detail: 'Proton Family stops at six.' },
+                },
+            ],
+            note: 'Proton Unlimited and Proton Family include Proton’s mail, VPN and password manager.',
         },
-        rows: [
+        ours: [
             {
-                topic: 'Can the company read your files?',
-                hushos: HUSHOS.locked,
-                other: {
-                    short: 'No.',
-                    detail: 'Files, names and folder structure are encrypted on your device by default.',
-                },
+                want: 'There are more than six of you.',
+                does: 'One HushOS plan holds up to 20 people. Proton Family stops at six.',
             },
             {
-                topic: 'Your password',
-                hushos: HUSHOS.password,
-                other: {
-                    short: 'Never sent.',
-                    detail: 'Proton uses SRP, a different protocol with the same result.',
-                },
+                want: 'You want one place for the family’s papers.',
+                does: 'Everyone in the family can open the family folders. Your own files stay yours.',
             },
             {
-                topic: 'Two-step sign-in',
-                hushos: HUSHOS.twoStep,
-                other: {
-                    short: 'Yes.',
-                    detail: 'An authenticator app, security keys and recovery codes. No text messages.',
-                },
+                want: 'You’d rather check than trust.',
+                does: 'The server’s code is public as well as the apps’, and you can run it yourself.',
             },
             {
-                topic: 'Sharing',
-                hushos: HUSHOS.sharing,
-                other: {
-                    short: 'With Proton users, or by link.',
-                    detail: 'Encrypted end to end. Links can have a password and an expiry date.',
-                },
-            },
-            {
-                topic: 'Free storage',
-                hushos: HUSHOS.free,
-                other: {
-                    short: 'Up to 5 GB.',
-                    detail: '2 GB to start, rising to 5 GB after a few setup steps.',
-                },
-            },
-            {
-                topic: 'Family plans',
-                hushos: HUSHOS.family,
-                other: {
-                    short: 'Up to 6 people.',
-                    detail: 'Proton Family shares 3 TB among them.',
-                },
-            },
-            {
-                topic: 'Open source',
-                hushos: HUSHOS.open,
-                other: {
-                    short: 'The apps only.',
-                    detail: 'The apps are open source under the GPL and independently audited. The server is not.',
-                },
-            },
-            {
-                topic: 'Run it yourself',
-                hushos: HUSHOS.selfHost,
-                other: { short: 'No.' },
-            },
-            {
-                topic: 'Apps',
-                hushos: HUSHOS.apps,
-                other: {
-                    short: 'Web, Windows, Mac, Android and iOS.',
-                    detail: 'With file sync on desktop.',
-                },
-            },
-            {
-                topic: 'Editing',
-                hushos: HUSHOS.editing,
-                other: {
-                    short: 'Docs and Sheets.',
-                    detail: 'Encrypted end to end, Proton says. Sheets can’t yet be edited in the phone apps.',
-                },
-            },
-            {
-                topic: 'Company',
-                hushos: HUSHOS.company,
-                other: {
-                    short: 'Proton AG, Switzerland.',
-                    detail: 'Servers in Switzerland and the European Union.',
-                },
+                want: 'You share things that must stay private for years.',
+                does: 'Sharing with people is designed to resist future quantum computers too.',
             },
         ],
         theirs: [
-            'You want a folder on your computer that stays in sync. Proton has desktop apps; HushOS has iPhone and Android apps and the web, and no desktop app yet.',
-            'You want to write documents and spreadsheets inside your encrypted drive. Proton Docs and Sheets do that; HushOS edits text, tables, images and PDF pages, and has no word processor or spreadsheet app.',
-            'You already use Proton Mail, Calendar or Pass and want one account for all of it.',
-            'You want a service with a long track record and published audits. HushOS 1.0 is new.',
+            {
+                want: 'You want photos backed up by themselves.',
+                does: 'Proton Drive does it on iPhone and Android.',
+            },
+            {
+                want: 'You want a folder that syncs with your computer.',
+                does: 'Proton has apps for Windows and Mac.',
+            },
+            {
+                want: 'You write documents together.',
+                does: 'Proton Docs and Sheets are encrypted too.',
+            },
+            {
+                want: 'You want published audits, or mail and a VPN in the same plan.',
+                does: 'Proton has both.',
+            },
         ],
-        ours: [
-            'The server is open too, not just the apps. You can run a complete HushOS for your family or team on a machine you own, for free.',
-            'Sharing with people is sealed to keys your device remembers and you can check by comparing twelve words, so a swapped key is caught, and it is post-quantum: breaking the older of its two locks with a quantum computer later isn’t enough to open a share.',
-            'There is nothing to learn. One phrase to keep safe at sign-up, and then it is just a drive.',
-            'A family plan holds up to 20 people, not 6, with one pool of storage for everyone.',
+        getOut: 'Download your folders from Proton Drive in the browser.',
+        questions: [
+            {
+                q: 'Is HushOS safer than Proton Drive?',
+                a: 'They protect your files in much the same way: both lock files and their names on your device, and neither company can open them. Proton has published outside audits of its apps. HushOS publishes the code of its server as well as its apps, so anyone can check both or run their own.',
+            },
+            tryBoth('Proton Drive'),
+            FORGOTTEN,
         ],
-        switching: [
-            'Download your folders from Proton Drive.',
-            'Drag them onto your HushOS Drive.',
-            'That is the whole move. Both services keep your files readable only by you, so it is a plain download and upload; nothing has to be unlocked on a server in between.',
-        ],
+        picture: 'family',
     },
-    {
-        slug: 'dropbox',
-        name: 'Dropbox',
+    dropbox: {
         maker: 'Dropbox',
-        title: 'HushOS vs Dropbox: privacy, families and apps',
+        title: 'HushOS vs Dropbox: which one can’t open your files?',
         description:
-            'Dropbox is very good at keeping a folder in sync on your computer. HushOS locks files before they upload, on every plan. Who can read what, side by side.',
+            'Dropbox keeps a folder in step on every computer, and can open what’s in it. HushOS locks files on your device first. Links, families and moving across.',
         summary:
-            'Dropbox made syncing folders feel normal. Its personal plans are still readable by Dropbox, and its encrypted option is for businesses only.',
-        checked: '2026-12-01',
-        rows: [
+            'Dropbox is hard to beat at syncing a folder. HushOS is the one that can’t look inside.',
+        checked: '2026-12-28',
+        sources: [
+            { label: 'Plans', url: 'https://www.dropbox.com/plans' },
             {
-                topic: 'Can the company read your files?',
-                hushos: HUSHOS.locked,
-                other: {
-                    short: 'Yes, on personal plans.',
-                    detail: 'End-to-end encryption exists only for chosen team folders on business plans such as Advanced and Enterprise.',
-                },
+                label: 'Links',
+                url: 'https://help.dropbox.com/share/set-link-permissions',
             },
             {
-                topic: 'Your password',
-                hushos: HUSHOS.password,
-                other: {
-                    short: 'Sent to Dropbox.',
-                    detail: 'To sign in.',
-                },
+                label: 'Who can see your files',
+                url: 'https://help.dropbox.com/security/file-access',
             },
             {
-                topic: 'Two-step sign-in',
-                hushos: HUSHOS.twoStep,
-                other: {
-                    short: 'Yes.',
-                    detail: 'Text messages, authenticator apps, security keys, passkeys and backup codes. A passkey can replace the password.',
-                },
+                label: 'Dropbox Family',
+                url: 'https://help.dropbox.com/plans/dropbox-family-plan',
             },
             {
-                topic: 'Sharing',
-                hushos: HUSHOS.sharing,
-                other: {
-                    short: 'With people, or by link.',
-                    detail: 'Passwords and expiry on Professional, Essentials and team plans, not on Plus or Family. Dropbox can read what you share.',
-                },
+                label: 'Encrypted team folders',
+                url: 'https://help.dropbox.com/security/encrypted-team-folders',
             },
             {
-                topic: 'Free storage',
-                hushos: HUSHOS.free,
-                other: { short: '2 GB.' },
-            },
-            {
-                topic: 'Family plans',
-                hushos: HUSHOS.family,
-                other: {
-                    short: 'Up to 6 people.',
-                    detail: 'Dropbox Family shares 2 TB among them.',
-                },
-            },
-            {
-                topic: 'Open source',
-                hushos: HUSHOS.open,
-                other: { short: 'No.' },
-            },
-            {
-                topic: 'Run it yourself',
-                hushos: HUSHOS.selfHost,
-                other: { short: 'No.' },
-            },
-            {
-                topic: 'Apps',
-                hushos: HUSHOS.apps,
-                other: {
-                    short: 'Web, Windows, Mac, Linux, Android and iOS.',
-                    detail: 'With the folder sync it is known for.',
-                },
-            },
-            {
-                topic: 'Editing',
-                hushos: HUSHOS.editing,
-                other: {
-                    short: 'Office files, through Microsoft.',
-                    detail: 'Word, Excel and PowerPoint files open in Office for the web, and Dropbox has its own Paper documents. Dropbox can read them.',
-                },
-            },
-            {
-                topic: 'How it is paid for',
-                hushos: HUSHOS.ads,
-                other: { short: 'Storage and team plans.' },
+                label: 'Apps',
+                url: 'https://help.dropbox.com/installs/system-requirements',
             },
         ],
+        rows: rows({
+            [OPEN_TOPIC]: {
+                short: 'It can.',
+                detail: 'Dropbox says its staff do so on rare occasions, such as when the law requires it. End-to-end encryption is for team folders on business plans.',
+            },
+            Sharing: {
+                short: 'With people, or by link.',
+                detail: 'Links with a password or an end date need a dearer plan than Plus.',
+            },
+            [FAMILY_TOPIC]: {
+                short: 'Up to 6 people.',
+                detail: '2 TB between them, private accounts, and one folder everybody can open.',
+            },
+            'Free space': { short: '2 GB.' },
+            Apps: {
+                short: 'Web, Windows, Mac, Linux, Android and iPhone.',
+                detail: 'The computer apps keep a folder in step by themselves.',
+            },
+        }),
+        ours: [PRIVATE_FROM_US, MORE_THAN_SIX, LINKS],
         theirs: [
-            'You want a folder on your computer that just stays in sync. That is what Dropbox is, and HushOS has no desktop app yet.',
-            'Your team already runs on Dropbox integrations with other tools.',
+            {
+                want: 'You want a folder that syncs with your computer.',
+                does: 'It’s what Dropbox is known for, on Windows, Mac and Linux.',
+            },
+            {
+                want: 'One person needs a lot of room.',
+                does: 'Dropbox Plus is 2 TB for one.',
+            },
+            {
+                want: 'Up to six of you want one simple plan.',
+                does: 'Dropbox Family is 2 TB, with a folder everybody can open.',
+            },
         ],
-        ours: [
-            'Private on every plan, including the free one, not only for business team folders.',
-            'Your password never leaves your device.',
-            'Open source and yours to run.',
-            'A family plan holds up to 20 people, not 6.',
-            'Password-protected links, expiry, and real revocation are included, not a paid extra.',
+        getOut: 'Copy the Dropbox folder on your computer. Make anything that’s online only available offline first.',
+        questions: [
+            {
+                q: 'Does Dropbox have end-to-end encryption?',
+                a: 'Only for teams. Dropbox offers it for chosen team folders on business plans such as Advanced and Enterprise. On HushOS every file is locked on your device before it’s sent, on every plan, the free one too.',
+            },
+            tryBoth('Dropbox'),
+            FORGOTTEN,
         ],
-        switching: [
-            'Find your Dropbox folder. It is already on your computer.',
-            'Drag it, or the parts you want, onto your HushOS Drive in the browser.',
-            'Large folders upload in the background and resume if interrupted.',
-        ],
+        picture: 'family',
     },
-    {
-        slug: 'icloud-drive',
-        name: 'iCloud Drive',
+    'icloud-drive': {
         maker: 'Apple',
         title: 'HushOS vs iCloud Drive: is iCloud private enough?',
         description:
-            'iCloud can be private if you turn on Advanced Data Protection. HushOS is private from the start, and works on Android too. Side by side, for families.',
+            'iCloud Drive can be private, if you turn on Advanced Data Protection. HushOS is private from the start, on iPhone and Android. Families and prices compared.',
         summary:
-            'iCloud Drive is built into every Apple device. It can be made private, but only if you find the switch, and only for people who use Apple.',
-        checked: '2026-12-01',
-        rows: [
+            'iCloud Drive is private once you change a setting, and so must everyone you share with. HushOS is private from the start, on any phone.',
+        checked: '2026-12-28',
+        sources: [
             {
-                topic: 'Can the company read your files?',
-                hushos: HUSHOS.locked,
-                other: {
-                    short: 'Yes, by default.',
-                    detail: 'Unless you turn on Advanced Data Protection, which is off by default. With it on, iCloud Drive is end-to-end encrypted.',
+                label: 'How iCloud data is protected',
+                url: 'https://support.apple.com/en-us/102651',
+            },
+            { label: 'iCloud+ prices', url: 'https://support.apple.com/en-us/108047' },
+            {
+                label: 'Sharing files',
+                url: 'https://support.apple.com/guide/icloud/share-files-and-folders-mm708256356b/icloud',
+            },
+        ],
+        rows: rows({
+            [OPEN_TOPIC]: {
+                short: 'It can, unless you change a setting.',
+                detail: 'Advanced Data Protection is off to begin with. With it on, iCloud Drive is end-to-end encrypted.',
+            },
+            Sharing: {
+                short: 'With people, or by link.',
+                detail: 'Shared folders are end-to-end encrypted only if everyone in them has turned that setting on. “Anyone with the link” never is.',
+            },
+            [FAMILY_TOPIC]: {
+                short: 'Up to 6 people.',
+                detail: 'You can share any iCloud+ plan with five others in your family.',
+            },
+            'Free space': { short: '5 GB.' },
+            Apps: {
+                short: 'iPhone, iPad, Mac, Windows and the web.',
+                detail: 'On Apple’s own devices it’s built in.',
+            },
+        }),
+        prices: {
+            rows: [
+                {
+                    who: 'One person, 200 GB',
+                    people: 1,
+                    ours: '200 GB',
+                    other: { year: '$35.88', plan: 'iCloud+ 200 GB, paid monthly' },
                 },
-            },
-            {
-                topic: 'Your password',
-                hushos: HUSHOS.password,
-                other: {
-                    short: 'Sent to Apple.',
-                    detail: 'Your Apple Account password, to sign in.',
+                {
+                    who: 'Six people, 2 TB',
+                    people: 6,
+                    ours: '2 TB',
+                    other: {
+                        year: familyPlanPrice('iCloud+ 2 TB'),
+                        plan: 'iCloud+ 2 TB, paid monthly',
+                    },
                 },
-            },
-            {
-                topic: 'Two-step sign-in',
-                hushos: HUSHOS.twoStep,
-                other: {
-                    short: 'Yes.',
-                    detail: 'Codes on your other Apple devices or by text message, and security keys if you add them. No authenticator apps.',
+                {
+                    who: 'Ten people',
+                    people: 10,
+                    ours: '2 TB',
+                    other: { none: 'No plan this size.', detail: 'iCloud+ stops at six.' },
                 },
+            ],
+        },
+        ours: [
+            {
+                want: 'You want it private without a setting.',
+                does: 'HushOS locks every file on your device, from the first one, for everyone.',
             },
             {
-                topic: 'Sharing',
-                hushos: HUSHOS.sharing,
-                other: {
-                    short: 'With people, or by link.',
-                    detail: 'Shared content stays end-to-end encrypted only if everyone involved has Advanced Data Protection on.',
-                },
+                want: 'Somebody has an Android phone.',
+                does: 'HushOS has an app for both, with the same folders, sharing and links.',
             },
-            {
-                topic: 'Free storage',
-                hushos: HUSHOS.free,
-                other: {
-                    short: '5 GB.',
-                    detail: 'Shared with backups and photos.',
-                },
-            },
-            {
-                topic: 'Family plans',
-                hushos: HUSHOS.family,
-                other: {
-                    short: 'Up to 6 people.',
-                    detail: 'Every iCloud+ plan can be shared with them, up to 12 TB.',
-                },
-            },
-            {
-                topic: 'Open source',
-                hushos: HUSHOS.open,
-                other: { short: 'No.' },
-            },
-            {
-                topic: 'Run it yourself',
-                hushos: HUSHOS.selfHost,
-                other: { short: 'No.' },
-            },
-            {
-                topic: 'Apps',
-                hushos: HUSHOS.apps,
-                other: {
-                    short: 'iPhone, iPad, Mac, Windows and web.',
-                    detail: 'Built into iPhone, iPad and Mac; a Windows app; a web app. Nothing for Android.',
-                },
-            },
-            {
-                topic: 'Editing',
-                hushos: HUSHOS.editing,
-                other: {
-                    short: 'Pages, Numbers and Keynote.',
-                    detail: 'On iCloud.com from a computer, and in Apple’s apps on iPhone, iPad and Mac.',
-                },
-            },
-            {
-                topic: 'How it is paid for',
-                hushos: HUSHOS.ads,
-                other: { short: 'Storage plans and Apple hardware.' },
-            },
+            LINKS,
         ],
         theirs: [
-            'Everyone you share with uses Apple devices and you are all willing to turn on Advanced Data Protection.',
-            'You want your iPhone backed up and your photos synced in the same place, with nothing to install.',
+            {
+                want: 'Everybody you share with uses Apple.',
+                does: 'iCloud Drive is already on their devices.',
+            },
+            {
+                want: 'You want photos and phone backups in the same place.',
+                does: 'iCloud keeps both.',
+            },
+            {
+                want: 'You want to pay less.',
+                does: '2 TB for the family is $9.99 a month.',
+            },
         ],
-        ours: [
-            'Private by default. There is no switch to find, and it works the same on Android, and in the browser on Windows and Linux.',
-            'Sharing is private with anyone, including people with no account, through a link.',
-            'Open source and yours to run.',
+        getOut: 'Open iCloud Drive in the Finder on a Mac, or in File Explorer on Windows.',
+        questions: [
+            {
+                q: 'Is iCloud Drive end-to-end encrypted?',
+                a: 'Not to begin with. Apple holds the keys until you turn on Advanced Data Protection. After that your iCloud Drive is end-to-end encrypted, and so are shared folders if everyone in them has turned it on. Files shared with anyone who has the link aren’t, either way.',
+            },
+            tryBoth('iCloud Drive'),
+            FORGOTTEN,
         ],
-        switching: [
-            'Find your iCloud Drive folder: in the Finder on a Mac, in File Explorer on Windows.',
-            'Drag what you want onto your HushOS Drive in the browser.',
-            'On an iPhone, install HushOS and move files across in the Files app, or send them with Save to HushOS from the share menu.',
-        ],
+        picture: 'share',
     },
-    {
-        slug: 'onedrive',
-        name: 'OneDrive',
+    onedrive: {
         maker: 'Microsoft',
-        title: 'HushOS vs OneDrive: who can read your files?',
+        title: 'HushOS vs OneDrive: who can open your files?',
         description:
-            "OneDrive comes with Windows and Office, and Microsoft can read what's in it. HushOS locks files before they upload. Families, sharing and moving across.",
+            'OneDrive comes with Office, and Microsoft holds the keys to what’s in it. HushOS locks files on your device first. Families, sharing and prices compared.',
         summary:
-            'OneDrive comes with Windows and Office. Microsoft can read what is in it; the Personal Vault adds a lock screen, not encryption you hold.',
-        checked: '2026-12-01',
-        rows: [
+            'OneDrive is the one to have if you live in Word and Excel. HushOS is the one that can’t look inside.',
+        checked: '2026-12-28',
+        sources: [
             {
-                topic: 'Can the company read your files?',
-                hushos: HUSHOS.locked,
-                other: {
-                    short: 'Yes.',
-                    detail: 'Files are encrypted on Microsoft’s servers with Microsoft’s keys. Personal Vault asks you to verify your identity again; it does not change who holds the keys.',
-                },
+                label: 'How OneDrive protects files',
+                url: 'https://support.microsoft.com/en-us/office/how-onedrive-safeguards-your-data-in-the-cloud-23c6ea94-3608-48d7-8bf0-80e142edd1e1',
             },
             {
-                topic: 'Your password',
-                hushos: HUSHOS.password,
-                other: {
-                    short: 'Sent to Microsoft.',
-                    detail: 'Your Microsoft account password, to sign in.',
-                },
+                label: 'Plans and prices',
+                url: 'https://www.microsoft.com/en-us/microsoft-365/onedrive/onedrive-plans-and-pricing',
             },
             {
-                topic: 'Two-step sign-in',
-                hushos: HUSHOS.twoStep,
-                other: {
-                    short: 'Yes.',
-                    detail: 'The Authenticator app, email codes, passkeys and security keys. An account can go without a password altogether.',
-                },
+                label: 'Storage',
+                url: 'https://support.microsoft.com/en-us/onedrive/microsoft-storage-quotas',
             },
             {
-                topic: 'Sharing',
-                hushos: HUSHOS.sharing,
-                other: {
-                    short: 'With people, or by link.',
-                    detail: 'Passwords and expiry on Microsoft 365 plans. Microsoft can read what you share.',
-                },
-            },
-            {
-                topic: 'Free storage',
-                hushos: HUSHOS.free,
-                other: {
-                    short: '5 GB.',
-                    detail: 'Personal Vault holds three files on the free plan.',
-                },
-            },
-            {
-                topic: 'Family plans',
-                hushos: HUSHOS.family,
-                other: {
-                    short: 'Up to 6 people.',
-                    detail: 'Microsoft 365 Family bought from 8 October 2026 shares 2 TB among them.',
-                },
-            },
-            {
-                topic: 'Open source',
-                hushos: HUSHOS.open,
-                other: { short: 'No.' },
-            },
-            {
-                topic: 'Run it yourself',
-                hushos: HUSHOS.selfHost,
-                other: { short: 'No.' },
-            },
-            {
-                topic: 'Apps',
-                hushos: HUSHOS.apps,
-                other: {
-                    short: 'Windows, Mac, Android and iOS.',
-                    detail: 'Built into Windows. Office opens files in place.',
-                },
-            },
-            {
-                topic: 'Editing',
-                hushos: HUSHOS.editing,
-                other: {
-                    short: 'Word, Excel and PowerPoint.',
-                    detail: 'Office for the web, built in. Microsoft can read them.',
-                },
-            },
-            {
-                topic: 'How it is paid for',
-                hushos: HUSHOS.ads,
-                other: { short: 'Microsoft 365 subscriptions and storage plans.' },
+                label: 'Personal Vault',
+                url: 'https://www.microsoft.com/en-us/microsoft-365/onedrive/personal-vault',
             },
         ],
+        rows: rows({
+            [OPEN_TOPIC]: {
+                short: 'It can.',
+                detail: 'Files are encrypted with keys Microsoft keeps. It says engineers get in only for a particular incident, and for a limited time.',
+            },
+            Sharing: {
+                short: 'With people, or by link.',
+                detail: 'Passwords and end dates on links come with a Microsoft 365 plan.',
+            },
+            [FAMILY_TOPIC]: {
+                short: 'Up to 6 people.',
+                detail: 'Microsoft 365 Family shares 2 TB between them.',
+            },
+            'Free space': {
+                short: '5 GB.',
+                detail: 'Outlook attachments and Microsoft 365 files count towards it.',
+            },
+            Apps: {
+                short: 'Web, Windows, Mac, Android and iPhone.',
+            },
+            Editing: {
+                short: 'Word, Excel and PowerPoint.',
+            },
+        }),
+        prices: {
+            rows: [
+                {
+                    who: 'One person, 1 TB',
+                    people: 1,
+                    ours: '1 TB',
+                    other: { year: '$99.99', plan: 'Microsoft 365 Personal, 1 TB' },
+                },
+                {
+                    who: 'Six people, 2 TB',
+                    people: 6,
+                    ours: '2 TB',
+                    other: {
+                        year: familyPlanPrice('Microsoft 365 Family'),
+                        plan: 'Microsoft 365 Family, 2 TB',
+                    },
+                },
+                {
+                    who: 'Ten people',
+                    people: 10,
+                    ours: '2 TB',
+                    other: {
+                        none: 'No plan this size.',
+                        detail: 'Microsoft 365 Family stops at six.',
+                    },
+                },
+            ],
+            note: 'Microsoft 365 plans include Word, Excel and PowerPoint. Microsoft sometimes takes something off the first year; these are the usual prices.',
+        },
+        ours: [PRIVATE_FROM_US, MORE_THAN_SIX, LINKS],
         theirs: [
-            'You live in Word, Excel and Outlook and want files to open and save there without thinking about it.',
-            'Your files are already in the OneDrive folder on every Windows machine you own.',
+            {
+                want: 'You live in Word and Excel.',
+                does: 'Office opens and saves files there directly.',
+            },
+            {
+                want: 'You’d pay for Office anyway.',
+                does: 'The storage comes with it, for one person or six.',
+            },
+            {
+                want: 'You use Windows and nothing else.',
+                does: 'OneDrive is already there.',
+            },
         ],
-        ours: [
-            'Nobody but you can read your files or their names.',
-            'Word and Excel files preview in HushOS too, without leaving your device.',
-            'Your password never leaves your device, and there is no vault to remember to lock.',
-            'Open source and yours to run.',
+        getOut: 'Open your OneDrive folder in File Explorer, or download it from the web.',
+        questions: [
+            {
+                q: 'Is OneDrive’s Personal Vault enough?',
+                a: 'It helps if somebody gets hold of your computer: the vault asks for a second check, such as your face, a PIN or a code, and locks itself again. It’s about who is at your device, not about what Microsoft can open. On the free plan it holds three files.',
+            },
+            tryBoth('OneDrive'),
+            FORGOTTEN,
         ],
-        switching: [
-            'Find your OneDrive folder in File Explorer.',
-            'Drag what you want onto your HushOS Drive in the browser.',
-            'Close the tab if you need to. Large uploads run in the background and resume.',
-        ],
+        picture: 'share',
     },
-    {
-        slug: 'mega',
-        name: 'MEGA',
+    mega: {
         maker: 'MEGA',
-        title: 'HushOS vs MEGA: free space, families, open code',
+        title: 'HushOS vs MEGA: free space or a family plan?',
         description:
-            'MEGA gives you 20 GB of private storage free. HushOS has family plans, folders in common and a server you can run yourself. The honest differences.',
+            'MEGA gives you 20 GB of private storage free. HushOS has one plan for up to 20 people, and its server code is open. What each does better, side by side.',
         summary:
-            'MEGA gives away more encrypted storage than anyone. The service is closed, and the encryption is something you take on trust in the apps.',
+            'Both lock files before they upload. MEGA gives you far more free space. HushOS has a plan for the whole family.',
         checked: '2026-12-01',
-        rows: [
-            {
-                topic: 'Can the company read your files?',
-                hushos: HUSHOS.locked,
-                other: {
-                    short: 'No.',
-                    detail: 'Files are encrypted on your device by default.',
-                },
-            },
-            {
-                topic: 'Your password',
-                hushos: HUSHOS.password,
-                other: {
-                    short: 'Not sent, but a key made from it is.',
-                    detail: 'A key derived from your password is sent to sign in; the password itself is not.',
-                },
-            },
-            {
-                topic: 'Two-step sign-in',
-                hushos: HUSHOS.twoStep,
-                other: {
-                    short: 'Yes, one way.',
-                    detail: 'Codes from an authenticator app, with your recovery key if you lose it. No text messages.',
-                },
-            },
-            {
-                topic: 'Sharing',
-                hushos: HUSHOS.sharing,
-                other: {
-                    short: 'With MEGA users, or by link.',
-                    detail: 'The key travels in the link. Links can have a password and an expiry date.',
-                },
-            },
-            {
-                topic: 'Free storage',
-                hushos: HUSHOS.free,
-                other: { short: '20 GB.' },
-            },
-            {
-                topic: 'Family plans',
-                hushos: HUSHOS.family,
-                other: {
-                    short: 'No family plan.',
-                    detail: 'Pro plans are for one person, and business plans start at three.',
-                },
-            },
-            {
-                topic: 'Open source',
-                hushos: HUSHOS.open,
-                other: {
-                    short: 'No.',
-                    detail: 'The apps’ source is published to read under MEGA’s own licence, not an open-source one. The server’s is not published.',
-                },
-            },
-            {
-                topic: 'Run it yourself',
-                hushos: HUSHOS.selfHost,
-                other: { short: 'No.' },
-            },
-            {
-                topic: 'Apps',
-                hushos: HUSHOS.apps,
-                other: {
-                    short: 'Web, Windows, Mac, Linux, Android and iOS.',
-                    detail: 'With sync and a command line.',
-                },
-            },
-            {
-                topic: 'Editing',
-                hushos: HUSHOS.editing,
-                other: { short: 'Text files.' },
-            },
-            {
-                topic: 'Company',
-                hushos: HUSHOS.company,
-                other: {
-                    short: 'MEGA Privacy Kft, Hungary.',
-                    detail: 'The company its storage plans are contracted with, by its terms.',
-                },
-            },
+        sources: [
+            { label: 'Plans', url: 'https://mega.io/pricing' },
+            { label: 'Help', url: 'https://help.mega.io' },
         ],
+        rows: rows({
+            [OPEN_TOPIC]: { short: 'No.', detail: 'Files are encrypted on your device.' },
+            Sharing: {
+                short: 'With MEGA users, or by link.',
+                detail: 'Links can have a password and an end date.',
+            },
+            [FAMILY_TOPIC]: {
+                short: 'No family plan.',
+                detail: 'Pro plans are for one person, and business plans start at three.',
+            },
+            'Free space': { short: '20 GB.' },
+            Apps: {
+                short: 'Web, Windows, Mac, Linux, Android and iPhone.',
+                detail: 'With folder sync and a command line.',
+            },
+            Editing: { short: 'Text files.' },
+            'Is the code open?': {
+                short: 'You can read the apps’ code.',
+                detail: 'Under MEGA’s own licence, not an open-source one.',
+            },
+        }),
+        ours: [FAMILY_AT_ALL, OPEN_SERVER],
         theirs: [
-            'You need a lot of encrypted space for free, right now. 20 GB is ten times our free plan.',
-            'You want desktop apps that sync a folder, or a command line. HushOS has neither yet.',
+            {
+                want: 'You need a lot of free space.',
+                does: '20 GB, private, without paying.',
+            },
+            {
+                want: 'You want a folder that syncs with your computer.',
+                does: 'On Windows, Mac and Linux.',
+            },
         ],
-        ours: [
-            'The whole thing is open source, server included, and you can run it yourself.',
-            'A family plan for up to 20 people. MEGA has none.',
-            'Stopping a share rotates the keys beneath it, so what is added under the new keys never opens for a former recipient.',
-            'Shares are sealed with a post-quantum key beside the classical one, and the security page says exactly how.',
-            'A design written down and tested before it was built, with the security page explaining every claim.',
+        getOut: 'Download your folders from MEGA.',
+        questions: [
+            {
+                q: 'Does MEGA have a family plan?',
+                a: 'No. Its Pro plans are for one person each, and its business plans start at three users. A HushOS family plan holds up to 20 people who share the storage, with family folders everyone can open and private files nobody else can.',
+            },
+            tryBoth('MEGA'),
+            FORGOTTEN,
         ],
-        switching: [
-            'Download your folders from MEGA.',
-            'Drag them onto your HushOS Drive.',
-            'That is the whole move. Both keep your files readable only by you, so nothing is exposed along the way.',
-        ],
+        picture: 'family',
     },
-    {
-        slug: 'sync-com',
-        name: 'Sync.com',
+    'sync-com': {
         maker: 'Sync.com',
-        title: 'HushOS vs Sync.com: families, apps and open code',
+        title: 'HushOS vs Sync.com: which one suits a family?',
         description:
-            'Sync.com has locked files on your device since 2011, with folder sync. HushOS adds family plans for up to 20 and open code. What each does better.',
+            'Sync.com gives one person a lot of private room, and syncs your computer. HushOS puts up to 20 people on one plan and opens its code. Compared for families.',
         summary:
-            'Sync.com has encrypted files on your device since 2011, with folder sync on Windows and Mac. Its apps and server are closed, and it has no family plan.',
-        checked: '2026-12-01',
-        rows: [
+            'Both lock files on your device. Sync.com is good value for one person with a lot to keep. HushOS is made for more than one.',
+        checked: '2026-12-28',
+        sources: [
+            { label: 'Personal plans', url: 'https://www.sync.com/pricing-individual/' },
+            { label: 'Free plan', url: 'https://www.sync.com/free-cloud-storage/' },
+            { label: 'Privacy', url: 'https://www.sync.com/privacy/' },
             {
-                topic: 'Can the company read your files?',
-                hushos: HUSHOS.locked,
-                other: {
-                    short: 'Not the files, by default.',
-                    detail: 'File contents are encrypted on your device on every plan. Some optional features, such as extended previews, streaming and Office editing, process files on Sync’s servers instead.',
-                },
-            },
-            {
-                topic: 'Your password',
-                hushos: HUSHOS.password,
-                other: {
-                    short: 'Never known to Sync, it says.',
-                    detail: 'Sync doesn’t publish how signing in works. If you turn on password reset by email, a copy of your encryption key is kept on its servers.',
-                },
-            },
-            {
-                topic: 'Two-step sign-in',
-                hushos: HUSHOS.twoStep,
-                other: {
-                    short: 'Yes, two ways.',
-                    detail: 'Codes from an authenticator app or by email, with backup codes. No security keys or passkeys.',
-                },
-            },
-            {
-                topic: 'Sharing',
-                hushos: HUSHOS.sharing,
-                other: {
-                    short: 'With Sync users, or by link.',
-                    detail: 'Links can have a password on every plan, and an end date on paid ones. A link is encrypted end to end only with Enhanced privacy on, which turns off its previews and streaming.',
-                },
-            },
-            {
-                topic: 'Free storage',
-                hushos: HUSHOS.free,
-                other: {
-                    short: '5 GB.',
-                    detail: 'With three links at a time.',
-                },
-            },
-            {
-                topic: 'Family plans',
-                hushos: HUSHOS.family,
-                other: {
-                    short: 'No family plan.',
-                    detail: 'Every personal plan is for one person. Teams plans start at three people.',
-                },
-            },
-            {
-                topic: 'Open source',
-                hushos: HUSHOS.open,
-                other: { short: 'No.' },
-            },
-            {
-                topic: 'Run it yourself',
-                hushos: HUSHOS.selfHost,
-                other: { short: 'No.' },
-            },
-            {
-                topic: 'Apps',
-                hushos: HUSHOS.apps,
-                other: {
-                    short: 'Web, Windows, Mac, Android and iOS.',
-                    detail: 'With folder sync on Windows and Mac. No Linux app.',
-                },
-            },
-            {
-                topic: 'Editing',
-                hushos: HUSHOS.editing,
-                other: {
-                    short: 'Text files, and Office through Microsoft.',
-                    detail: 'The text editor keeps files encrypted end to end. Word, Excel and PowerPoint open in Microsoft’s editor, which doesn’t: the file is processed on Sync’s servers and passed to Microsoft.',
-                },
-            },
-            {
-                topic: 'Company',
-                hushos: HUSHOS.company,
-                other: {
-                    short: 'Sync.com, Canada.',
-                    detail: 'Sync.com Inc. in Toronto, with a Delaware company for customers in the United States. Files are kept in Canada or the United States, by your data region.',
-                },
+                label: 'What isn’t end-to-end encrypted',
+                url: 'https://help.sync.com/hc/en-us/articles/49420853395603-What-is-the-Privacy-Center',
             },
         ],
+        rows: rows({
+            [OPEN_TOPIC]: {
+                short: 'Not by default.',
+                detail: 'Files are encrypted on your device. Some extras you can turn on, such as Office editing, handle them on Sync’s servers.',
+            },
+            Sharing: {
+                short: 'With people, or by link.',
+                detail: 'Links can have a password. They’re end-to-end encrypted when you turn on Enhanced privacy.',
+            },
+            [FAMILY_TOPIC]: {
+                short: 'No family plan.',
+                detail: 'Personal plans are for one person, and team plans start at three.',
+            },
+            'Free space': { short: '5 GB.', detail: 'With three links at a time.' },
+            Apps: {
+                short: 'Web, Windows, Mac, Android and iPhone.',
+                detail: 'Folders sync on Windows and Mac, and the phone apps can upload your photos.',
+            },
+            Editing: {
+                short: 'Office files.',
+                detail: 'In Microsoft’s editor, which gets the document while you work on it.',
+            },
+            'Where files are kept': {
+                short: 'In Canada or the United States.',
+                detail: 'By your region. The company is in Toronto.',
+            },
+        }),
+        prices: {
+            rows: [
+                {
+                    who: 'One person, 1 to 2 TB',
+                    people: 1,
+                    ours: '1 TB',
+                    other: { year: '$96', plan: 'Personal, 2 TB' },
+                },
+                {
+                    who: 'Six people, 2 TB',
+                    people: 6,
+                    ours: '2 TB',
+                    other: { none: 'No family plan.' },
+                },
+            ],
+            note: 'Sync.com takes something off the first year; this is the price after it.',
+        },
+        ours: [FAMILY_AT_ALL, OPEN_SERVER, LINKS],
         theirs: [
-            'You want a folder on your Windows PC or Mac that stays in sync. Sync has desktop apps; HushOS has iPhone and Android apps and the web, and no desktop app yet.',
-            'You want a service that has been running since 2011, with a published SOC 3 report.',
-            'You need 5 GB free rather than 2 GB.',
+            {
+                want: 'One person needs a lot of room.',
+                does: '2 TB is $96 a year.',
+            },
+            {
+                want: 'You want a folder that syncs with your computer.',
+                does: 'On Windows and Mac.',
+            },
+            {
+                want: 'You want photos uploaded by themselves.',
+                does: 'Its phone apps do that, on the free plan too.',
+            },
         ],
-        ours: [
-            'The whole thing is open source, server included, and you can run it yourself.',
-            'A family plan for up to 20 people, with everyone’s own files private to them. Sync has none.',
-            'Every link stays encrypted end to end, with its previews: the key sits after the # in the address, which never reaches us.',
-            'Sharing between accounts is post-quantum, sealed with ML-KEM-768 beside X25519.',
+        getOut: 'Copy your folders out of the Sync folder on your computer, or download them.',
+        questions: [
+            {
+                q: 'Does Sync.com have a family plan?',
+                a: 'No. Its personal plans are for one person each, and its team plans start at three users. A HushOS family plan holds up to 20 people who share the storage, with family folders everyone can open and private files nobody else can.',
+            },
+            tryBoth('Sync.com'),
+            FORGOTTEN,
         ],
-        switching: [
-            'Download your folders from Sync.com, or copy them out of the Sync folder on your computer.',
-            'Drag them onto your HushOS Drive.',
-            'Close the tab if you need to. Uploads pick up where they left off.',
-        ],
+        picture: 'family',
     },
-    {
-        slug: 'tresorit',
-        name: 'Tresorit',
+    tresorit: {
         maker: 'Tresorit',
         title: 'Tresorit alternative for one person or a family: HushOS',
         description:
-            "Tresorit's personal plans are for one person each. HushOS has family plans for up to 20 people, and all of its code is open. Prices and differences.",
+            'Tresorit’s personal plans hold one person each. HushOS puts up to 20 on one plan, and 24 words bring your files back if you forget your password. Prices compared.',
         summary:
-            'Tresorit is a long-running Swiss service that encrypts files and their names on your device, with folder sync on every computer. It is closed source, and has no family plan.',
-        checked: '2026-12-01',
-        price: {
-            checked: '2026-12-22',
-            short: 'From $67.08 a year.',
-            detail: 'Personal Lite is $67.08 for 50 GB, Personal Essential $163.08 for 1 TB and Personal Pro $383.88 for 4 TB. Each is for one person.',
+            'Neither company can open your files. Tresorit sells to one person at a time. HushOS has a plan for the whole family.',
+        checked: '2026-12-28',
+        sources: [
+            { label: 'Personal plans', url: 'https://tresorit.com/pricing/personal' },
+            { label: 'Free plan', url: 'https://tresorit.com/pricing/basic' },
+            { label: 'Security', url: 'https://tresorit.com/security' },
+            {
+                label: 'Resetting an account',
+                url: 'https://support.tresorit.com/hc/en-us/articles/216114507-Reset-your-account',
+            },
+            {
+                label: 'Where data is kept',
+                url: 'https://support.tresorit.com/hc/en-us/articles/360017472540-Data-storage',
+            },
+            {
+                label: 'Office editing',
+                url: 'https://tresorit.com/blog/introducing-encrypted-office-editing-customer-controlled-ai',
+            },
+        ],
+        rows: rows({
+            [OPEN_TOPIC]: { short: 'No.', detail: 'Files are encrypted on your device.' },
+            Sharing: {
+                short: 'With people, or by link.',
+                detail: 'Links can have a password, an end date and a limit on opens. The free plan makes 10 a month.',
+            },
+            [FAMILY_TOPIC]: {
+                short: 'No family plan.',
+                detail: 'Each personal plan is for one person.',
+            },
+            'Free space': {
+                short: '3 GB.',
+                detail: 'On two devices, with files up to 500 MB.',
+            },
+            Apps: {
+                short: 'Web, Windows, Mac, Linux, Android and iPhone.',
+                detail: 'Folders sync on the computers, and paid plans upload your camera roll.',
+            },
+            Editing: {
+                short: 'Office files, on business plans.',
+                detail: 'Encrypted while you edit.',
+            },
+            'If you forget your password': {
+                short: 'You need a device that’s still signed in.',
+                detail: 'Without one, the account is reset and the files stored in it are erased.',
+            },
+            'Where files are kept': {
+                short: 'In Ireland, or in Switzerland for Swiss customers.',
+                detail: 'On Microsoft’s servers. Tresorit is a Swiss company.',
+            },
+        }),
+        prices: {
+            rows: [
+                {
+                    who: 'One person, a little',
+                    people: 1,
+                    ours: '200 GB',
+                    other: { year: '$67.08', plan: 'Personal Lite, 50 GB' },
+                },
+                {
+                    who: 'One person, 1 TB',
+                    people: 1,
+                    ours: '1 TB',
+                    other: { year: '$163.08', plan: 'Personal Essential, 1 TB' },
+                },
+                {
+                    who: 'One person, 4 TB',
+                    people: 1,
+                    ours: null,
+                    other: { year: '$383.88', plan: 'Personal Pro, 4 TB' },
+                },
+                {
+                    who: 'Six people, 2 TB',
+                    people: 6,
+                    ours: '2 TB',
+                    other: { none: 'No family plan.', detail: 'Each person pays for their own.' },
+                },
+            ],
         },
-        rows: [
+        ours: [
+            FAMILY_AT_ALL,
             {
-                topic: 'Can the company read your files?',
-                hushos: HUSHOS.locked,
-                other: {
-                    short: 'No.',
-                    detail: 'Files, their names and the folder structure are encrypted on your device on every plan.',
-                },
+                want: 'You might forget your password one day.',
+                does: 'Your 24 words and a link we email you bring everything back.',
             },
-            {
-                topic: 'Your password',
-                hushos: HUSHOS.password,
-                other: {
-                    short: 'Never sent.',
-                    detail: 'Your device proves it knows the password without sending it, Tresorit says.',
-                },
-            },
-            {
-                topic: 'Two-step sign-in',
-                hushos: HUSHOS.twoStep,
-                other: {
-                    short: 'Yes.',
-                    detail: 'Codes by text message, email, phone call or from an authenticator app.',
-                },
-            },
-            {
-                topic: 'Sharing',
-                hushos: HUSHOS.sharing,
-                other: {
-                    short: 'With Tresorit users, or by link.',
-                    detail: 'Links stay encrypted end to end and can have a password, a limit on opens and an end date. On the free plan, links end within 30 days and you can make 10 a month.',
-                },
-            },
-            {
-                topic: 'Free storage',
-                hushos: HUSHOS.free,
-                other: {
-                    short: '3 GB.',
-                    detail: 'On two devices, with files up to 500 MB. The account is deleted if you don’t sign in for 210 days.',
-                },
-            },
-            {
-                topic: 'Family plans',
-                hushos: HUSHOS.family,
-                other: {
-                    short: 'No family plan.',
-                    detail: 'Personal plans are for one person.',
-                },
-            },
-            {
-                topic: 'Open source',
-                hushos: HUSHOS.open,
-                other: { short: 'No.' },
-            },
-            {
-                topic: 'Run it yourself',
-                hushos: HUSHOS.selfHost,
-                other: {
-                    short: 'No.',
-                    detail: 'It runs on Microsoft Azure.',
-                },
-            },
-            {
-                topic: 'Apps',
-                hushos: HUSHOS.apps,
-                other: {
-                    short: 'Windows, Mac, Linux, Android, iOS and web.',
-                    detail: 'With folder sync on all three computers.',
-                },
-            },
-            {
-                topic: 'Editing',
-                hushos: HUSHOS.editing,
-                other: {
-                    short: 'Office files, on business plans.',
-                    detail: 'Word, Excel and PowerPoint in the browser, encrypted end to end, Tresorit says. Listed for Professional plans and up.',
-                },
-            },
-            {
-                topic: 'Company',
-                hushos: HUSHOS.company,
-                other: {
-                    short: 'Tresorit AG, Switzerland.',
-                    detail: 'Files are kept on Microsoft Azure in Ireland by default, or in Switzerland for Swiss customers. Business plans can choose other regions.',
-                },
-            },
+            OPEN_SERVER,
         ],
         theirs: [
-            'You want a folder that stays in sync on Windows, Mac or Linux. Tresorit has desktop apps for all three; HushOS has no desktop app yet.',
-            'You want a service with a long track record, ISO 27001 certification and an independent study of its encryption behind it. HushOS 1.0 is new.',
-            'Your company needs to choose where its data is kept, with single sign-on and Office documents edited inside the encrypted drive.',
+            {
+                want: 'You want a folder that syncs with your computer.',
+                does: 'On Windows, Mac and Linux.',
+            },
+            {
+                want: 'You want photos uploaded by themselves.',
+                does: 'Every paid personal plan does that.',
+            },
+            {
+                want: 'You need certificates, or 4 TB for one person.',
+                does: 'Tresorit is ISO 27001 certified, and writes about its outside security tests.',
+            },
         ],
-        ours: [
-            'The whole thing is open source, server included, and you can run it yourself.',
-            'A family plan for up to 20 people, with everyone’s own files private to them. Tresorit has none.',
-            'Sharing between accounts is post-quantum, sealed with ML-KEM-768 beside X25519. Tresorit said on 10 December 2026 that it shares keys with RSA-4096 today and plans to add ML-KEM-1024.',
+        getOut: 'Copy your folders out of a synced folder on your computer, or download them.',
+        questions: [
+            {
+                q: 'Does Tresorit have a family plan?',
+                a: 'No. Its personal plans are for one person each. A HushOS family plan holds up to 20 people who share the storage, with family folders everyone can open and private files nobody else can.',
+            },
+            tryBoth('Tresorit'),
+            FORGOTTEN,
         ],
-        switching: [
-            'Download your folders from Tresorit, or copy them out of a synced folder on your computer.',
-            'Drag them onto your HushOS Drive.',
-            'That is the whole move. Both keep your files readable only by you, so it is a plain download and upload.',
-        ],
+        picture: 'family',
     },
-    {
-        slug: 'filen',
-        name: 'Filen',
+    filen: {
         maker: 'Filen',
-        title: 'HushOS vs Filen: free space, families, open code',
+        title: 'HushOS vs Filen: low price or a family plan?',
         description:
-            'Filen is private, gives you 10 GB free and syncs on every computer. HushOS has family plans today and an open server. Which one fits you, side by side.',
+            'Filen is private, cheap and gives you up to 10 GB free. HushOS has a family plan today, links on the free plan and an open server. Which one fits you.',
         summary:
-            'Filen is a German service with low prices, 10 GB free and open-source apps that sync on every computer. Its server is closed, and it has no family plan yet.',
-        checked: '2026-12-01',
-        rows: [
+            'Both lock files on your device. Filen gives one person more room for less. HushOS has a family plan today.',
+        checked: '2026-12-28',
+        sources: [
+            { label: 'Plans', url: 'https://filen.io/pricing' },
             {
-                topic: 'Can the company read your files?',
-                hushos: HUSHOS.locked,
-                other: {
-                    short: 'No.',
-                    detail: 'Files, their names and folders are encrypted on your device on every plan, Filen’s whitepaper says.',
-                },
+                label: 'Yearly prices',
+                url: 'https://filen.io/hub/the-black-friday-sale-2026-is-live/',
+            },
+            { label: 'Roadmap', url: 'https://filen.io/hub/roadmap/' },
+            {
+                label: 'Links',
+                url: 'https://filen.io/hub/public-link-tool-moving-to-pro-only-access/',
             },
             {
-                topic: 'Your password',
-                hushos: HUSHOS.password,
-                other: {
-                    short: 'Not sent, but a key made from it is.',
-                    detail: 'Your device turns the password into two keys and sends one of them to sign in.',
-                },
+                label: 'Free space',
+                url: 'https://filen.io/hub/free-10-gb-at-signup-eligibility-check-before-creating-an-account/',
             },
             {
-                topic: 'Two-step sign-in',
-                hushos: HUSHOS.twoStep,
-                other: {
-                    short: 'Yes, one way.',
-                    detail: 'Codes from an authenticator app, with a recovery key. Filen has no plans for security keys.',
-                },
-            },
-            {
-                topic: 'Sharing',
-                hushos: HUSHOS.sharing,
-                other: {
-                    short: 'With Filen users, or by link.',
-                    detail: 'Links stay encrypted end to end and can have a password and an end date. The free plan shares only between Filen accounts, with no public links.',
-                },
-            },
-            {
-                topic: 'Free storage',
-                hushos: HUSHOS.free,
-                other: {
-                    short: '10 GB.',
-                    detail: 'Sign-ups through a VPN, Tor or a proxy may get none.',
-                },
-            },
-            {
-                topic: 'Family plans',
-                hushos: HUSHOS.family,
-                other: {
-                    short: 'Not yet.',
-                    detail: 'Filen says family accounts will come with Filen Spaces, with no date.',
-                },
-            },
-            {
-                topic: 'Open source',
-                hushos: HUSHOS.open,
-                other: {
-                    short: 'The apps only.',
-                    detail: 'Web, desktop, phone and command-line apps, under the AGPL. The server is not.',
-                },
-            },
-            {
-                topic: 'Run it yourself',
-                hushos: HUSHOS.selfHost,
-                other: { short: 'No.' },
-            },
-            {
-                topic: 'Apps',
-                hushos: HUSHOS.apps,
-                other: {
-                    short: 'Web, Windows, Mac, Linux, Android and iOS.',
-                    detail: 'With folder sync, a network drive and a command line.',
-                },
-            },
-            {
-                topic: 'Editing',
-                hushos: HUSHOS.editing,
-                other: {
-                    short: 'Notes, and files on desktop.',
-                    detail: 'Encrypted notes in rich text and Markdown, and the desktop app edits files in place.',
-                },
-            },
-            {
-                topic: 'Company',
-                hushos: HUSHOS.company,
-                other: {
-                    short: 'Filen Cloud Dienste, Germany.',
-                    detail: 'Servers in Germany.',
-                },
+                label: 'Encryption',
+                url: 'https://docs.filen.io/docs/api/guides/files/',
             },
         ],
+        rows: rows({
+            [OPEN_TOPIC]: {
+                short: 'No.',
+                detail: 'Files and their names are encrypted on your device.',
+            },
+            Sharing: {
+                short: 'With Filen users, or by link.',
+                detail: 'Links need a paid plan.',
+            },
+            [FAMILY_TOPIC]: { short: 'Not yet.', detail: 'It’s on Filen’s roadmap.' },
+            'Free space': {
+                short: '10 GB.',
+                detail: 'If your connection passes a check when you sign up.',
+            },
+            Apps: {
+                short: 'Web, computer and phone.',
+                detail: 'With folder sync and a network drive on the computer.',
+            },
+            Editing: {
+                short: 'Notes.',
+                detail: 'In rich text, Markdown and code, and encrypted.',
+            },
+            'Is the code open?': {
+                short: 'The apps, yes.',
+                detail: 'Under the AGPL, the licence HushOS uses.',
+            },
+            'Where files are kept': {
+                short: 'In Germany.',
+                detail: 'Filen is a German company.',
+            },
+        }),
+        ours: [FAMILY_AT_ALL, LINKS, OPEN_SERVER],
         theirs: [
-            'You want folder sync and a network drive on Windows, Mac and Linux, or a command line. HushOS has none of these yet.',
-            'You want the most storage for the least money, or 10 GB free.',
+            {
+                want: 'You want the most room for the least money.',
+                does: '2 TiB is €89.99 a year.',
+            },
+            {
+                want: 'You want a folder that syncs with your computer.',
+                does: 'Or your whole drive as a disk on it.',
+            },
+            {
+                want: 'You want photos uploaded by themselves.',
+                does: 'Its phone apps can do that.',
+            },
         ],
-        ours: [
-            'The server is open too, not just the apps, and you can run a complete HushOS yourself.',
-            'A family plan for up to 20 people, with everyone’s own files private to them, today.',
-            'Public links on the free plan, with a password and an end date.',
-            'Sharing between accounts is post-quantum, sealed with ML-KEM-768 beside X25519. Filen says it has no plans for post-quantum encryption.',
-            'Passkeys and security keys for the second step, and four other ways besides.',
+        getOut: 'Copy your folders out of a synced folder on your computer, or download them.',
+        questions: [
+            {
+                q: 'Does Filen have a family plan?',
+                a: 'Not yet. Filen lists family plans on its roadmap without a date. A HushOS family plan holds up to 20 people today. They share the storage, with family folders everyone can open and private files nobody else can.',
+            },
+            tryBoth('Filen'),
+            FORGOTTEN,
         ],
-        switching: [
-            'Download your folders from Filen, or copy them out of a synced folder on your computer.',
-            'Drag them onto your HushOS Drive.',
-            'That is the whole move. Both keep your files readable only by you, so it is a plain download and upload.',
-        ],
+        picture: 'family',
     },
-    {
-        slug: 'internxt',
-        name: 'Internxt',
+    internxt: {
         maker: 'Internxt',
         title: 'HushOS vs Internxt: who can see your file names?',
         description:
-            "Both lock what's in your files before they upload. Internxt's servers can see the names; ours can't. Family plans, apps and code compared.",
-        summary:
-            'Internxt is a Spanish service with open-source apps, lifetime plans and a post-quantum claim. It encrypts file contents on your device, but not file names, which its systems can see.',
-        checked: '2026-12-01',
-        rows: [
+            'Both lock what’s in your files. Internxt’s systems can see what the files are called; HushOS’s can’t. Family plans, sharing and apps compared, in plain words.',
+        summary: 'Both lock what’s in your files. Only HushOS locks their names as well.',
+        checked: '2026-12-28',
+        sources: [
+            { label: 'Plans', url: 'https://internxt.com/pricing' },
+            { label: 'Drive', url: 'https://internxt.com/drive' },
             {
-                topic: 'Can the company read your files?',
-                hushos: HUSHOS.locked,
-                other: {
-                    short: 'Not the contents. The names, yes.',
-                    detail: 'File contents are encrypted on your device. File and folder names, the folder structure, sizes and dates are encrypted only on Internxt’s servers, where its systems can see them, Internxt says.',
-                },
+                label: 'What Internxt can see',
+                url: 'https://help.internxt.com/en/articles/17094726-how-does-internxt-handle-metadata',
             },
             {
-                topic: 'Your password',
-                hushos: HUSHOS.password,
-                other: {
-                    short: 'Not stored, Internxt says.',
-                    detail: 'It doesn’t publish how signing in works.',
-                },
+                label: 'Sharing',
+                url: 'https://help.internxt.com/en/articles/8448145-how-can-i-control-who-can-access-my-shared-files',
             },
+        ],
+        rows: rows({
+            [OPEN_TOPIC]: {
+                short: 'Not what’s in them.',
+                detail: 'Its systems can see what files and folders are called, how they nest, how big they are and when they changed.',
+            },
+            Sharing: {
+                short: 'With people, or by link.',
+                detail: 'People can view or edit, and links can have a password.',
+            },
+            [FAMILY_TOPIC]: {
+                short: 'No family plan.',
+                detail: 'None on its pricing page.',
+            },
+            'Free space': { short: '1 GB.' },
+            Apps: {
+                short: 'Web, Windows, Mac, Linux, Android and iPhone.',
+            },
+            'Is the code open?': { short: 'Yes.', detail: 'It’s on GitHub.' },
+        }),
+        ours: [
             {
-                topic: 'Two-step sign-in',
-                hushos: HUSHOS.twoStep,
-                other: {
-                    short: 'Yes, one way.',
-                    detail: 'Codes from an authenticator app. If you lose it, Internxt’s support turns it off for you.',
-                },
+                want: 'What a file is called says a lot.',
+                does: 'HushOS locks names along with the files. A folder called “Divorce” is nobody else’s business.',
             },
-            {
-                topic: 'Sharing',
-                hushos: HUSHOS.sharing,
-                other: {
-                    short: 'With people, or by link.',
-                    detail: 'As someone who can view or edit, and links can have a password. Internxt says it uses Kyber-512, a post-quantum method.',
-                },
-            },
-            {
-                topic: 'Free storage',
-                hushos: HUSHOS.free,
-                other: { short: '1 GB.' },
-            },
-            {
-                topic: 'Family plans',
-                hushos: HUSHOS.family,
-                other: {
-                    short: 'No family plan.',
-                    detail: 'None on its current pricing page.',
-                },
-            },
-            {
-                topic: 'Open source',
-                hushos: HUSHOS.open,
-                other: {
-                    short: 'Yes, the apps and the server code.',
-                    detail: 'Published on GitHub, mostly under the AGPL.',
-                },
-            },
-            {
-                topic: 'Run it yourself',
-                hushos: HUSHOS.selfHost,
-                other: {
-                    short: 'Not offered.',
-                    detail: 'The server code is public, but Internxt publishes no guide to running it.',
-                },
-            },
-            {
-                topic: 'Apps',
-                hushos: HUSHOS.apps,
-                other: {
-                    short: 'Web, Windows, Mac, Linux, Android and iOS.',
-                    detail: 'With desktop sync and backup, WebDAV and rclone.',
-                },
-            },
-            {
-                topic: 'Editing',
-                hushos: HUSHOS.editing,
-                other: { short: 'None that Internxt describes.' },
-            },
-            {
-                topic: 'Company',
-                hushos: HUSHOS.company,
-                other: {
-                    short: 'Internxt, Spain.',
-                    detail: 'Internxt Universal Technologies SL in Valencia, with its infrastructure in the European Union.',
-                },
-            },
+            FAMILY_AT_ALL,
+            LINKS,
         ],
         theirs: [
-            'You would rather pay once than every year. Internxt sells lifetime plans; HushOS doesn’t.',
-            'You want desktop sync and backup on Windows, Mac and Linux, or WebDAV and rclone. HushOS has no desktop app yet.',
-            'You want a published penetration test and a SOC 2 report today. HushOS 1.0 is new and has neither yet.',
+            {
+                want: 'You’d rather pay once than every year.',
+                does: 'Internxt sells plans for life.',
+            },
+            {
+                want: 'You want it on your computer, or your home server.',
+                does: 'It has computer apps, and works with WebDAV and Rclone.',
+            },
+            {
+                want: 'You want an outside audit and certificates.',
+                does: 'Internxt lists an audit by Securitum, and ISO 27001.',
+            },
         ],
-        ours: [
-            'File and folder names are encrypted on your device too, not only on our servers. We can’t see what your files are called.',
-            'A family plan for up to 20 people, with everyone’s own files private to them.',
-            'Running it yourself is documented step by step, with one Docker Compose file.',
-            'Sharing between accounts is sealed with ML-KEM-768, the standardised form of Kyber (FIPS 203), beside X25519, and signed post-quantum too, with ML-DSA-65.',
-            'Passkeys and security keys for the second step, and four other ways besides.',
+        getOut: 'Download your folders from Internxt.',
+        questions: [
+            {
+                q: 'Can Internxt see my file names?',
+                a: 'Yes, its help pages say so: file and folder names, how folders nest, sizes and dates are visible to its systems, while the contents aren’t. HushOS locks names on your device too. We do see how many files you have, how folders nest and roughly how big each file is.',
+            },
+            tryBoth('Internxt'),
+            FORGOTTEN,
         ],
-        switching: [
-            'Download your folders from Internxt, or copy them out of a synced folder on your computer.',
-            'Drag them onto your HushOS Drive.',
-            'Close the tab if you need to. Uploads pick up where they left off.',
-        ],
+        picture: 'family',
     },
-];
+};
+
+export const comparisons: Comparison[] = comparisonNames.map((entry) => ({
+    ...entry,
+    ...contents[entry.slug],
+}));
 
 export function findComparison(slug: string) {
     return comparisons.find((entry) => entry.slug === slug) ?? null;
