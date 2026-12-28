@@ -1,0 +1,71 @@
+crates/hushos-core/AGENTS.md
+  s_4677cab5ae2f49::t_5689f0ad6dbacc 129,487-488
+crates/hushos-core/examples/family_sharing_fixtures.rs
+  s_4677cab5ae2f49::t_d4327de56ed30b 287-311,360-367,530,534,541,545-556
+crates/hushos-core/examples/link_writer_fixtures.rs
+  s_4677cab5ae2f49::t_2fbe8d2b82ed4a 15,22-24,46-92,134
+crates/hushos-core/fixtures/link-writer-cases.json
+  s_4677cab5ae2f49::t_37ed2f3084ab53 290-544
+crates/hushos-core/fixtures/sizes.json
+  s_4677cab5ae2f49::t_2cdf318f55d403 55
+crates/hushos-core/fixtures/web-family-sharing.json
+  s_4677cab5ae2f49::t_eb94e3e4c67961 22,33,44,55,71,73,79,81,87,89,110,112,118,120,126,128,134,136,157,159,180,182,188,190,196,198,219,221,227,229,235,237,243,245,251,253,259,261,394,414,434,455,476,496,511-531,538,558,578,598,621,637,652,667,684,710,721,739,750,777,789,800,812,824,835,867,879,891,902,913,925,936,955,961,990,1002,1013,1024,1036,1047,1053-1059,1061,1066,1072,1084,1096,1107,1118,1130,1141,1152,1164,1175,1185,1192-1268,1272-1418,1431,1456,1467,1490,1515,1526,1537,1560,1572,1590,1645,1670,1686,1711,1722,1733,1756,1781,1797,1823,1834,1850,1862,1873,1900,1912,1930,1942,1965,1977,2001,2013,2036,2048,2066,2091,2102,2129,2141,2173,2196,2208,2219,2242,2254,2278,2290,2312,2325,2338,2351,2364,2377,2397,2430,2463,2483
+crates/hushos-core/fixtures/web-link-writer.json
+  s_4677cab5ae2f49::t_cc2e77ffabbf33 3-6,9-12,15,17-19,21,23-25,27-47,50-52,55-56,58,60-61
+crates/hushos-core/fuzz/src/targets.rs
+  s_4677cab5ae2f49::t_04796359c29b82 1653-1654,1730-1796
+crates/hushos-core/src/drive/link_writer.rs
+  s_4677cab5ae2f49::t_7520383a7c4e86 5-6,9-11,20,25-27,37,51,96-99,102,139-141,150-151,153,156-172,306,313-320,413,416,431-450,474,484-564,622,658,661,687-689,692-693,909-1019
+crates/hushos-core/src/groups/family_shares.rs
+  s_4677cab5ae2f49::t_09fcd700d8fa27 1333-1334,1452,1460
+crates/hushos-core/src/primitives/sizes.rs
+  s_4677cab5ae2f49::t_f983b4ab96f879 108,213
+crates/hushos-core/tests/link_writer_fixtures.rs
+  s_4677cab5ae2f49::t_5546cb8a656dd3 8-50,70-73,141,143-147
+docs/family-sharing-design.md
+  s_4677cab5ae2f49::t_86014dd9fc9793 152
+packages/crypto/fuzz/seeds.ts
+  s_4677cab5ae2f49::t_9303cd0665ae47 878-886,889-893,926-949
+packages/crypto/fuzz/verdicts.ts
+  s_4677cab5ae2f49::t_fb5732b74b4df5 78,85,2387-2388,2477-2516
+packages/crypto/scripts/family-sharing-fixtures.ts
+  s_4677cab5ae2f49::t_09d432327dc251 342-349,418-431,638-665,746,753-761,766,777,784-845
+packages/crypto/scripts/link-writer-fixtures.ts
+  s_4677cab5ae2f49::t_751d91cc72a437 6,12-13,32-34,39-41,56-70,90-96
+packages/crypto/src/__fixtures__/core-family-sharing.json
+  s_4677cab5ae2f49::t_6ca0de35b778cd 9,11,17,19,25,27,33,35,41,43,49,51,63,86,98,110,122,149,172,184,200,216,232,255,267,279,305,321,347,363,375,402,429,441,455,473,487,510,524,547,561,584,598,616,630,648,660,672,686,690-692,704,716,728,734,742,746-747,760,772,784,790-839,847,874,886,913,936,970,984,1007,1021,1044,1069,1071,1077,1079,1085,1087,1099,1101,1107,1109,1115,1117,1133,1146,1168,1184,1201,1217,1227,1242,1262,1282
+packages/crypto/src/__fixtures__/core-link-writer.json
+  s_4677cab5ae2f49::t_2384b3f0fdae46 9-31,33-34,36,38,40-41,43-45,47-49,58-60
+packages/crypto/src/asked.test.ts
+  s_4677cab5ae2f49::t_95f5a8f9c2e73e 5,10,13,22,121,159,307,343-355
+packages/crypto/src/drive/link-writer-fixtures.test.ts
+  s_4677cab5ae2f49::t_0b3395211f7705 8,14-15,33-36,101-118
+packages/crypto/src/drive/link-writer-testkit.ts
+  s_4677cab5ae2f49::t_e323f7c78107d4 1-8,10,16-17,22-23,43-49,75-157
+packages/crypto/src/drive/link-writer.test.ts
+  s_4677cab5ae2f49::t_48aaee6c1c6fb6 18,21,31-39,72,88,93-94,100-102,105-108,155-156,170,261,271,340,419-548
+packages/crypto/src/drive/link-writer.ts
+  s_4677cab5ae2f49::t_3860c89879221d 2,20,40-41,44-46,63,81-82,84,140-151,155,157,290-291,299-309,410,413,420-454,457,473,479,481-529,531,533-570
+packages/crypto/src/groups/family-shares.ts
+  s_4677cab5ae2f49::t_9e2284f36bfff3 1113-1114,1242,1247,1251-1252
+packages/crypto/src/groups/family-sharing-fixtures.test.ts
+  s_4677cab5ae2f49::t_9d9b0e54b9b7a4 205
+packages/crypto/src/primitives/sizes.ts
+  s_4677cab5ae2f49::t_6e339c5a2c1895 156
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5a56b1886d1bfd25fc2d7a439dea57c2d2a1dee9",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
