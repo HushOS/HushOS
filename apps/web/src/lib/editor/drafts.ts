@@ -1,8 +1,13 @@
 import { type Draft, type DraftPlace, draftsToDrop, DRAFT_MAX_AGE_MS } from '@hushos/crypto/drafts';
-import type { DBSchema } from 'idb';
-import { accountDatabase, type SignedOutOf } from '@/lib/account/account-database';
-import { deviceSession } from '@/lib/account/device-session';
+import type { SignedOutOf } from '@/lib/account/account-database';
 import { authClient } from '@/lib/auth/auth-client';
+import {
+    createDraftEnds,
+    draftEnds,
+    DRAFTS_DATABASE,
+    endKey,
+    type DraftOwner,
+} from '@/lib/editor/draft-ends';
 
 /*
  * Drafts (docs/editing-design.md 3, "Draft"; Editing 1c): the text editor's unsaved text, sealed
@@ -15,9 +20,10 @@ import { authClient } from '@/lib/auth/auth-client';
  * One record per account and file, found by the worker's slot (a name only the unlocked account
  * works out), last writer wins. Beside each record, a small metadata row: the account, when it
  * was written, its size, a tag of its workspace (again only the unlocked account's to work out, for
- * a family's removal), and which editor session wrote it with which revision. The caps read
- * only those (never a sealed record), and a session removes only a draft it owns: one it wrote
- * (the same session and revision still stored) or one the person restored or discarded. So an
+ * a family's end, which deletes its drafts and keeps others from coming back: draft-ends.ts), and
+ * which editor session wrote it with which revision. The caps read only those (never a sealed
+ * record), and a session removes only a draft it owns: one it wrote (the same session and
+ * revision still stored) or one the person restored or discarded. So an
  * untouched tab, or an editor closed while it loaded, never deletes another's draft. Bounds:
  * 8 MiB of text per draft, 50 drafts per account (the oldest go), and 30 days, after which a
  * draft is never offered (and is deleted when its slot is next read or the caps run).
@@ -25,25 +31,7 @@ import { authClient } from '@/lib/auth/auth-client';
  * Part of the editor's fixed set (editorAssets): nothing here is in the post-unlock preload.
  */
 
-export const DRAFTS_DATABASE = 'hushos-drafts';
-const DATABASE_VERSION = 2;
-
-/* Which editor session wrote a stored draft, and its how-many-th write. */
-export type DraftOwner = { session: string; revision: number };
-
-type Row = { key: string; record: string };
-/* `workspace`: the worker's tag of the file's workspace; absent on drafts from before it was kept. */
-type Meta = {
-    key: string;
-    userId: string;
-    savedAt: number;
-    size: number;
-    workspace?: string;
-} & DraftOwner;
-interface Schema extends DBSchema {
-    drafts: { key: string; value: Row };
-    meta: { key: string; value: Meta; indexes: { userId: string } };
-}
+export type { DraftOwner } from '@/lib/editor/draft-ends';
 
 /* The worker's side (driveDraftSlot, driveDraftSeal, driveDraftOpen), so tests can stand in. */
 export type DraftSealer = {
@@ -53,7 +41,7 @@ export type DraftSealer = {
         draft: Draft,
     ): Promise<{ slot: string; record: string; workspace: string }>;
     /* What the drafts of a workspace are filed under. */
-    workspace(userId: string, workspaceId: string): Promise<string>;
+    workspace: (userId: string, workspaceId: string) => Promise<string>;
     /* Null for a record that does not open here (another root, changed, damaged). */
     open(place: DraftPlace, record: string): Promise<Draft | null>;
 };
@@ -75,46 +63,41 @@ export type DraftStore = {
     ): Promise<boolean>;
     /*
      * The file's draft, or null for none (or one that doesn't open or is past its age, which is
-     * deleted: nothing could ever show it). Rejects when the store couldn't be read: that is no
-     * answer, never "none".
+     * deleted: nothing could ever show it). Rejects when the store couldn't be read, or its family's
+     * end is in doubt (draft-ends.ts): that is no answer, never "none".
      */
     read(place: DraftPlace): Promise<StoredDraft | null>;
     /* Removes the file's draft only while `owner` still wrote what is stored; true when it went (or was none). */
     remove(place: DraftPlace, owner: DraftOwner): Promise<boolean>;
-    /*
-     * Removes every draft of a workspace this account is no longer in, whoever wrote it, and keeps
-     * none whose sealing began before. Rejects when the store couldn't be reached.
-     */
-    forget(userId: string, workspaceId: string): Promise<void>;
 };
 
 const rowKey = (userId: string, slot: string) => `${userId.toLowerCase()}:${slot}`;
 const same = (a: DraftOwner, b: DraftOwner) => a.session === b.session && a.revision === b.revision;
 
+/* One editor's store, made as it opens: a family's end since then keeps what it still holds out (draft-ends.ts). */
 export function createDraftStore(
     sealer: DraftSealer,
     name = DRAFTS_DATABASE,
     now: () => number = Date.now,
     session?: SignedOutOf,
+    ends = createDraftEnds(sealer.workspace, name, session),
 ): DraftStore {
-    const open = accountDatabase<Schema>(
-        name,
-        DATABASE_VERSION,
-        (db) => {
-            // Version 1 kept the time beside each record; nothing of it was released.
-            if (db.objectStoreNames.contains('drafts')) db.deleteObjectStore('drafts');
-            db.createObjectStore('drafts', { keyPath: 'key' });
-            db.createObjectStore('meta', { keyPath: 'key' }).createIndex('userId', 'userId');
-        },
-        session,
-    );
-    /* How often each workspace was forgotten here: a draft sealed before the last time is not kept. */
-    const forgets = new Map<string, number>();
+    const { open } = ends;
+    const held = ends.opened();
+    /* Where no check holds a number: the one stored as this editor first asked. */
+    const found = new Map<string, number>();
+    /* Whether `stored`, read in the transaction at work, is still the number this editor opened under. */
+    const stands = (place: DraftPlace, stored: number) => {
+        const at = `${place.userId}:${place.workspaceId}`.toLowerCase();
+        const number = held(place.userId, place.workspaceId);
+        if (number !== undefined) return number === stored;
+        if (!found.has(at)) found.set(at, stored);
+        return found.get(at) === stored;
+    };
     return {
         async write(place, draft, owner, current = () => true) {
             try {
-                const at = `${place.userId}:${place.workspaceId}`.toLowerCase();
-                const began = forgets.get(at);
+                if (held(place.userId, place.workspaceId) === null) return false;
                 const write = open.writing();
                 // Asked for before anything is awaited: a lock clears the key right after.
                 const { slot, record, workspace } = await sealer.seal(place, draft);
@@ -122,8 +105,11 @@ export function createDraftStore(
                 return await write(async (db) => {
                     // A lock or a sign-out while it was sealed: its database may be on its way out.
                     if (!current()) return false;
-                    if (forgets.get(at) !== began) return false;
-                    const transaction = db.transaction(['drafts', 'meta'], 'readwrite');
+                    const transaction = db.transaction(['drafts', 'meta', 'ends'], 'readwrite');
+                    const ended = await transaction
+                        .objectStore('ends')
+                        .get(endKey(place.userId, workspace));
+                    if (!stands(place, ended?.ends ?? 0)) return false;
                     const metas = transaction.objectStore('meta');
                     const records = transaction.objectStore('drafts');
                     const rows = await metas.index('userId').getAll(place.userId.toLowerCase());
@@ -156,10 +142,26 @@ export function createDraftStore(
         async read(place) {
             const slot = await sealer.slot(place);
             const key = rowKey(place.userId, slot);
+            const end = endKey(
+                place.userId,
+                await sealer.workspace(place.userId, place.workspaceId),
+            );
             const db = await open();
-            const [row, meta] = await Promise.all([db.get('drafts', key), db.get('meta', key)]);
+            const transaction = db.transaction(['drafts', 'meta', 'ends']);
+            const [row, meta, ended] = await Promise.all([
+                transaction.objectStore('drafts').get(key),
+                transaction.objectStore('meta').get(key),
+                transaction.objectStore('ends').get(end),
+            ]);
+            if (!stands(place, ended?.ends ?? 0))
+                throw new Error('This family ended here since the file was opened, or may have.');
             if (!row || !meta) return null;
             const owner = { session: meta.session, revision: meta.revision };
+            // From before drafts were tagged, so the end that came since couldn't find it.
+            if (!meta.workspace && ended) {
+                await this.remove(place, owner);
+                return null;
+            }
             const draft = await sealer.open(place, row.record);
             // Never offered: one that doesn't open here (a rotated root, a changed record) or one past
             // its age. Gone for good, since nothing can ever show it, but only while it is still the
@@ -188,29 +190,10 @@ export function createDraftStore(
             ]);
             return true;
         },
-        async forget(userId, workspaceId) {
-            const at = `${userId}:${workspaceId}`.toLowerCase();
-            forgets.set(at, (forgets.get(at) ?? 0) + 1);
-            const workspace = await sealer.workspace(userId, workspaceId);
-            const db = await open();
-            const transaction = db.transaction(['drafts', 'meta'], 'readwrite');
-            const metas = transaction.objectStore('meta');
-            const rows = await metas.index('userId').getAll(userId.toLowerCase());
-            await Promise.all([
-                ...rows
-                    .filter((row) => row.workspace === workspace)
-                    .flatMap(({ key }) => [
-                        metas.delete(key),
-                        transaction.objectStore('drafts').delete(key),
-                    ]),
-                transaction.done,
-            ]);
-        },
     };
 }
 
-let shared: DraftStore | undefined;
-/* This browser's drafts, sealed by the crypto worker. */
+/* This browser's drafts, sealed by the crypto worker, for an editor that opens now. */
 export function drafts() {
     const sealer: DraftSealer = {
         slot: async (place) => (await authClient.rpc('driveDraftSlot', place)).slot,
@@ -223,7 +206,7 @@ export function drafts() {
         workspace: async (userId, workspaceId) =>
             (await authClient.rpc('driveDraftWorkspaceTag', { userId, workspaceId })).tag,
     };
-    return (shared ??= createDraftStore(sealer, DRAFTS_DATABASE, Date.now, deviceSession));
+    return createDraftStore(sealer, DRAFTS_DATABASE, Date.now, undefined, draftEnds());
 }
 
 /*

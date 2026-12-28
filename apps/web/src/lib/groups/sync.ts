@@ -40,8 +40,18 @@ import {
     saysRefused,
     type FailedSync,
 } from './refused';
-import { changeState, closeState, familyState, mayShow, openState, sealState } from './kept-state';
+import {
+    changeState,
+    closeState,
+    familyState,
+    mayShow,
+    noteEnd,
+    openState,
+    sealState,
+    stayOf,
+} from './kept-state';
 import type { FamilyState } from './store';
+import type { EndsRead } from '@/lib/editor/draft-ends';
 
 /*
  * Syncing one family (the 1c plan, section 2 "Sync", and 1.4): the member
@@ -474,7 +484,13 @@ export async function openAreas(
     const space = spaces.find(
         (entry) => entry.space.kind === 'group' && entry.space.groupId === groupId,
     );
-    if (!space) return [];
+    if (!space) {
+        // Out of the family since its member list was read: that answer is the end, not an empty family.
+        await members.catch((error: unknown) => {
+            if (isNotMember(error)) throw error;
+        });
+        return [];
+    }
     const identities = await members;
     const me = view.members.find((member) => member.userId === ctx.userId.toLowerCase());
     const manager = me?.status === 'active' && me.roles.includes('members');
@@ -570,7 +586,8 @@ async function putSelfGrants(ctx: GroupContext, groupId: string, areas: readonly
  * once its key opened here. One the member list says was deleted from the family has its copy here
  * go; one the list never had is no folder of this family's, whoever named it, and keeps what is
  * here. `pinned`: the folders the settings pin names, each opened on one of the account's devices,
- * for a device that kept no state yet.
+ * for a device that kept no state yet. Once it is written, this tab's editors may keep drafts in the
+ * folders, at the numbers read before the check asked (`drafts`, draftsBefore).
  */
 async function keepState(
     ctx: GroupContext,
@@ -579,16 +596,20 @@ async function keepState(
     areas: readonly AreaState[],
     pinned: readonly string[],
     unheld = false,
+    drafts: EndsRead = null,
 ) {
     const me = ctx.userId.toLowerCase();
     const active = view.members.some((at) => at.userId === me && at.status === 'active');
+    // The folders whose drafts this check answers for: proven the family's, never one only listed.
+    let proven: string[] = [];
+    let doubt = false;
     await ctx.store.putState(ctx.userId, groupId, async (row) => {
+        proven = [];
         // Read here, so each retry asks again: a check stores its record before its state, and a
         // family let go of meanwhile has none.
         const record = await ctx.store.chain(ctx.userId, groupId);
         if (record?.rosterVersion !== view.rosterVersion) return null;
         const state = await openState(ctx, groupId, row);
-        if (unheld && !mayShow(state)) return null;
         // Sealed under an earlier account key, or closed while locked: its folders are checked again.
         const known = new Set(
             state ? Object.keys(state.folders) : [...pinned, ...(row?.folders ?? [])],
@@ -604,9 +625,20 @@ async function keepState(
                 (area) => area.workspaceId === workspaceId && area.opened?.version === keyVersion,
             ),
         );
+        if (active) proven = Object.keys(folders).filter((id) => folders[id] === 'open');
+        // Closed by an end the next check finishes first, or by what this one, not held, can't know.
+        doubt = row?.ended === 'found' || (unheld && !mayShow(state));
+        if (doubt) return null;
+        // Also where the drafts' database alone could note the last end (finishEnd).
+        const over = !row?.stay || row.ended === 'done' || drafts?.stays.has(row.stay);
+        const begins = active && over;
         const membership = active ? 'member' : 'removed';
-        return sealState(ctx, groupId, { membership, trust: 'ok', leaving: false, folders }, keys);
+        const next = { membership, trust: 'ok', leaving: false, folders } as const;
+        const sealed = await sealState(ctx, groupId, next, keys);
+        return begins ? { ...sealed, stay: crypto.randomUUID(), ended: undefined } : sealed;
     });
+    // Not held, an earlier number is, or none: a draft then waits for the next check, and none is lost.
+    await ctx.drafts.hold(groupId, proven, doubt ? null : drafts).catch(() => {});
     // Tried again at the next check while any of it is left.
     await forgetRetired(ctx, groupId).catch(() => {});
 }
@@ -621,6 +653,107 @@ async function forgetRetired(ctx: GroupContext, groupId: string) {
         ),
     }));
 }
+/*
+ * The end of a family for this account, which alone deletes the unsaved changes in its folders: the
+ * server said it isn't a member (wipeGroup), or its member list forked (`forked`), whoever met it. No
+ * answer, a failing server, a refused or unreadable member list and a folder that is only not listed
+ * are no end: everything unsaved stays.
+ *
+ * Its folders are those that opened here under the family's keys, by the state and the marks. A member
+ * list can name any folder, one of this account's own among them, and that one's drafts are no family's.
+ */
+async function openedFolders(ctx: GroupContext, groupId: string) {
+    const state = await ctx.store.state(ctx.userId, groupId);
+    const pin = await ctx.settings.read().then(
+        ({ settings }) => settings.groups?.[groupId],
+        () => undefined,
+    );
+    const guard = await heldGuard(ctx, groupId);
+    return [
+        ...new Set([
+            ...(state?.folders ?? []),
+            ...Object.keys(pin?.areas ?? {}),
+            ...(guard && guard !== 'unreadable' ? Object.keys(guard.areas) : []),
+        ]),
+    ];
+}
+/*
+ * Under the lock: the drafts of a stay noted as ended go. The drafts' database keeps the stay with
+ * them, so stopping before `done` is written here, or an end met again, takes nothing kept since.
+ * `seen`: the end was met just now, and goes ahead though it couldn't be noted.
+ */
+async function finishEnd(ctx: GroupContext, groupId: string, seen = false) {
+    const row = await ctx.store.state(ctx.userId, groupId);
+    if (!row || row.ended === 'done' || !(row.ended || seen)) return;
+    await ctx.drafts.end(await openedFolders(ctx, groupId), stayOf(groupId, row));
+    await ctx.store.putState(ctx.userId, groupId, async (row) =>
+        row?.ended === 'found' ? { ...row, ended: 'done' } : null,
+    );
+}
+/*
+ * Before a check asks the server anything: an end found earlier and stopped part way is finished,
+ * whatever the answer will be; then how often each folder's family has ended here (`numbers`), which
+ * the check holds if it accepts the family. Read later, it could count an end another tab met
+ * meanwhile. Null while either is in doubt: nothing new is kept then, and nothing goes. `stay`: the
+ * stay the check began in, for an end met without the lock; undefined where it couldn't be read.
+ */
+export type DraftsBefore = { numbers: EndsRead; stay?: string };
+export async function draftsBefore(
+    ctx: GroupContext,
+    groupId: string,
+    unheld = false,
+): Promise<DraftsBefore> {
+    let stay: string | undefined;
+    try {
+        const row = await ctx.store.state(ctx.userId, groupId);
+        stay = stayOf(groupId, row);
+        // Another check may be finishing it.
+        if (unheld && row?.ended === 'found') return { numbers: null, stay };
+        if (!unheld) await finishEnd(ctx, groupId);
+        return { numbers: await ctx.drafts.read(), stay };
+    } catch {
+        return { numbers: null, stay };
+    }
+}
+/*
+ * An end is found: noted with what else is true of the family now (`part`), and its drafts go. What
+ * the server said is the answer, whatever became of either: what is left, the next check finishes.
+ */
+export async function endFound(ctx: GroupContext, groupId: string, part: Partial<FamilyState>) {
+    ctx.drafts.letGo(groupId);
+    await noteEnd(ctx, groupId, part).catch(() => {});
+    await finishEnd(ctx, groupId, true).catch(() => {});
+}
+/* A forked member list: nothing of the family shows until one is accepted. */
+const FORKED = { trust: 'suspended' } as const;
+export const forked = (ctx: GroupContext, groupId: string) => endFound(ctx, groupId, FORKED);
+/*
+ * The same, met by a check that holds no lock (`unheld`). It is noted at once, and only for the stay
+ * the check began in: another tab may be through that one's end, and in the family again with new
+ * drafts. Under the lock it is told again, in case it couldn't be noted, and `finish` runs there. That
+ * is never waited for: the caller may be what the lock's holder waits for.
+ */
+async function endFoundUnheld(
+    ctx: GroupContext,
+    groupId: string,
+    part: Partial<FamilyState>,
+    { stay }: DraftsBefore,
+    finish: () => Promise<unknown>,
+) {
+    // Whose stay it was can't be known: nothing of the family shows, and nothing goes by this answer.
+    const noted =
+        stay === undefined ? closeState(ctx, groupId, part) : noteEnd(ctx, groupId, part, stay);
+    await noted.catch(() => {});
+    void ctx
+        .lock(groupId, async () => {
+            const now = stayOf(groupId, await ctx.store.state(ctx.userId, groupId));
+            if (now === stay) await endFound(ctx, groupId, part);
+            await finish();
+        })
+        .catch(() => {});
+}
+const forkedUnheld = (ctx: GroupContext, groupId: string, before: DraftsBefore) =>
+    endFoundUnheld(ctx, groupId, FORKED, before, () => draftsBefore(ctx, groupId));
 /* Another history than this device checked: nothing of the family shows until one is accepted, after a restart too. */
 const suspend = (ctx: GroupContext, groupId: string) =>
     // Said as the refusal it is, whatever became of the note.
@@ -641,7 +774,8 @@ export async function afterAccept(
     groupId: string,
     accepted: Accepted,
     notices: GroupNotice[] = [],
-    options: { created?: boolean; unheld?: boolean } = {},
+    /* `drafts`: from before the check asked (draftsBefore); without it no new ones are kept. */
+    options: { created?: boolean; unheld?: boolean; drafts?: DraftsBefore } = {},
 ): Promise<Extract<SyncResult, { status: 'accepted' }> | Fork> {
     const began = ctx.session?.();
     let { view } = accepted;
@@ -666,13 +800,15 @@ export async function afterAccept(
         },
     );
     if (settled.status === 'fork') {
-        await suspend(ctx, groupId);
+        if (options.unheld) await forkedUnheld(ctx, groupId, options.drafts ?? { numbers: null });
+        else await forked(ctx, groupId);
         return settled;
     }
     if (accepted.record) {
         sameSession(ctx, began);
         const pinned = Object.keys(settled.pin?.areas ?? {});
-        await keepState(ctx, groupId, view, areas, pinned, options.unheld);
+        const { unheld, drafts } = options;
+        await keepState(ctx, groupId, view, areas, pinned, unheld, drafts?.numbers);
         ctx.rotations?.opened?.(groupId, areas);
         await putSelfGrants(ctx, groupId, areas);
     }
@@ -718,39 +854,41 @@ export async function forgetInWorker(ctx: GroupContext, groupId: string): Promis
  * still a mark, so the history it fixes is checked and joining stays refused.
  * So do this device's family guard and its marks of the folders' lists of shares.
  *
- * The folders are those the record and the state name and those the marks say opened here (a record that went
- * on its own leaves its mirrors behind). Their clients close before their uploads, drafts and
- * mirrors go, and the record goes last: what can't be deleted now leaves it, so the next pass
- * finds the family held here still and asks again. False when the worker kept the family
- * (forgetInWorker): nothing went, and it is not wiped.
+ * The unsaved changes in its folders go first (finishEnd), so a removal that can't finish takes them
+ * too, and before the folders' clients close, since an editor writes as it closes. Then the clients
+ * close, before their uploads and mirrors go, and the record goes last: what can't be deleted now
+ * leaves it, so the next pass finds the family held here still and asks again. False when the worker
+ * kept the family (forgetInWorker): nothing but the drafts went, and it is not wiped.
  */
 export async function wipeGroup(
     ctx: GroupContext,
     groupId: string,
     areas: readonly string[] = [],
 ): Promise<boolean> {
+    ctx.drafts.letGo(groupId);
     // First, so one interrupted anywhere below leaves nothing that would still show.
-    await closeState(ctx, groupId, { membership: 'removed' });
-    const row = await ctx.store.chain(ctx.userId, groupId);
-    const state = await ctx.store.state(ctx.userId, groupId);
-    const pin = await ctx.settings.read().then(
-        ({ settings }) => settings.groups?.[groupId],
-        () => undefined,
+    await noteEnd(ctx, groupId, { membership: 'removed' }).catch(async (error: unknown) => {
+        await finishEnd(ctx, groupId, true).catch(() => {});
+        throw error;
+    });
+    const folders = [
+        ...new Set([
+            ...((await ctx.store.chain(ctx.userId, groupId))?.areas ?? []),
+            ...areas,
+            ...(await openedFolders(ctx, groupId)),
+        ]),
+    ];
+    // Left, they stop nothing else here; only the record then stays.
+    const left = await finishEnd(ctx, groupId).then(
+        () => null,
+        (error: unknown) => ({ error }),
     );
-    const guard = await heldGuard(ctx, groupId);
     if (!(await forgetInWorker(ctx, groupId))) return false;
     ctx.rotations?.wiped?.(groupId);
     for (const { id } of await ctx.store.outbox(ctx.userId, groupId))
         await ctx.store.deleteOutbox(id);
-    await ctx.forgetFolders([
-        ...new Set([
-            ...(row?.areas ?? []),
-            ...(state?.folders ?? []),
-            ...areas,
-            ...Object.keys(pin?.areas ?? {}),
-            ...(guard && guard !== 'unreadable' ? Object.keys(guard.areas) : []),
-        ]),
-    ]);
+    await ctx.forgetFolders(folders);
+    if (left) throw left.error;
     await ctx.store.forgetGroup(ctx.userId, groupId);
     return true;
 }
@@ -781,6 +919,8 @@ export function leaveFamily(
         } catch (error) {
             if (isRefusal(error) && !isNotMember(error))
                 await changeState(ctx, groupId, () => ({ leaving: false })).catch(() => {});
+            // Taken out of it already: the next check wipes the rest.
+            else if (isNotMember(error)) await endFound(ctx, groupId, { leaving: true });
             throw error;
         }
         return { wiped: await wipeGroup(ctx, groupId).catch(() => false) };
@@ -812,6 +952,7 @@ export async function syncLocked(
     const notices: GroupNotice[] = [];
     let removed: KeptRemoval[] = [];
     let full = false;
+    const drafts = await draftsBefore(ctx, groupId, options.unheld);
     try {
         // Accepted but not admitted: the join flow's (join.ts), never a sync's. Only where this
         // device has no record of the family: with one the join finished here, so it is synced as
@@ -846,13 +987,15 @@ export async function syncLocked(
                 continue;
             }
             if (accepted.status === 'fork') {
-                await suspend(ctx, groupId);
+                if (options.unheld) await forkedUnheld(ctx, groupId, drafts);
+                else await forked(ctx, groupId);
                 return accepted;
             }
             // The creator's own entry (`owner`) finishing: its seed vouched for the family.
             const synced = await afterAccept(ctx, groupId, accepted, notices, {
                 created: Boolean(options.owner),
                 unheld: options.unheld,
+                drafts,
             });
             // Invited again after a removal this device had not heard of: the list says accepted, and
             // the member list, signed and checked here, that this account left. What was kept of its
@@ -875,7 +1018,12 @@ export async function syncLocked(
         }
         throw new Error('This device’s saved check of the family could not be opened.');
     } catch (error) {
-        if (isNotMember(error)) return wiped(ctx, groupId);
+        if (isNotMember(error)) {
+            if (!options.unheld) return wiped(ctx, groupId);
+            // Its drafts go by this answer; the rest is wiped under the lock, asked about once more there.
+            const part = { membership: 'removed' } as const;
+            await endFoundUnheld(ctx, groupId, part, drafts, () => askUnlisted(ctx, groupId));
+        }
         if (isFamilyRefused(error)) await suspend(ctx, groupId);
         throw error;
     }
@@ -892,10 +1040,10 @@ export function syncGroup(
 
 /*
  * Every family this device holds something of: a record or a pending join, a folder's client open
- * in this tab (another tab's wipe took the record from under it), or a mirror no record names,
- * which the settings pin ties to its family. A pin alone is nothing held: it stays for good, so
- * every family ever left would be asked about at every page load. What can't be read now is left to
- * the next pass.
+ * in this tab or the counts of its drafts' ends (another tab's wipe took the record from under
+ * either), or a mirror no record names, which the settings pin ties to its family. A pin alone is
+ * nothing held: it stays for good, so every family ever left would be asked about at every page
+ * load. What can't be read now is left to the next pass.
  */
 async function heldFamilies(ctx: GroupContext): Promise<Set<string>> {
     const [kept, pins] = await Promise.all([
@@ -910,6 +1058,7 @@ async function heldFamilies(ctx: GroupContext): Promise<Set<string>> {
     return new Set([
         ...kept,
         ...(ctx.rotations?.held?.() ?? []),
+        ...ctx.drafts.holds(),
         ...Object.entries(pins).flatMap(([groupId, pin]) =>
             Object.keys(pin?.areas ?? {}).some((id) => onDisk.has(id)) ? [groupId] : [],
         ),
@@ -926,6 +1075,7 @@ async function askUnlisted(
     ctx: GroupContext,
     groupId: string,
 ): Promise<{ status: 'wiped' } | null> {
+    await draftsBefore(ctx, groupId);
     const row = await ctx.store.chain(ctx.userId, groupId);
     try {
         await ctx.api.rosters(groupId, row?.rosterVersion ?? 0);
@@ -936,6 +1086,17 @@ async function askUnlisted(
     return wiped(ctx, groupId);
 }
 
+/* Route 2. Without an answer, an end found earlier is finished all the same (draftsBefore). */
+export async function listFamilies(ctx: GroupContext) {
+    try {
+        return (await ctx.api.listGroups()).groups;
+    } catch (error) {
+        for (const groupId of await ctx.store.groups(ctx.userId).catch(() => []))
+            await ctx.lock(groupId, () => draftsBefore(ctx, groupId)).catch(() => {});
+        throw error;
+    }
+}
+
 /*
  * Route 2, then every family synced, then every family held here that it leaves out asked about;
  * one family's failure is its own.
@@ -944,7 +1105,7 @@ export async function syncAll(
     ctx: GroupContext,
     listed?: Awaited<ReturnType<GroupContext['api']['listGroups']>>['groups'],
 ) {
-    const groups = listed ?? (await ctx.api.listGroups()).groups;
+    const groups = listed ?? (await listFamilies(ctx));
     const out = new Map<string, SyncResult | FailedSync>();
     for (const group of groups)
         out.set(group.id, await syncGroup(ctx, group.id, { state: group.state }).catch(failedSync));

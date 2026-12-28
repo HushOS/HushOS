@@ -7,6 +7,7 @@ import type * as FamiliesModule from '@/lib/families/families';
 import type * as GroupsApiModule from '@/lib/groups/api';
 import type { GroupContext } from '@/lib/groups/context';
 import { createMemoryGroupStore, type GroupStore } from '@/lib/groups/store';
+import { noDrafts } from '@/lib/groups/test-harness';
 
 /*
  * The join page when the server shows this person another history of the
@@ -105,6 +106,7 @@ beforeEach(() => {
         settings: { read: async () => ({ settings: {}, version: 1 }), write: async () => true },
         guard: { read: async () => null, keep: async (_groupId: string, pin: unknown) => pin },
         lock: (_groupId: string, work: () => Promise<unknown>) => work(),
+        drafts: noDrafts,
         now: () => new Date('2026-12-22T00:00:00.000Z'),
     } as unknown as GroupContext;
 });

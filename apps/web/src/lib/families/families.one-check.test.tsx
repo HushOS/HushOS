@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import type { GroupContext } from '@/lib/groups/context';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 /*
@@ -32,6 +33,7 @@ vi.mock('@/lib/groups/outbox', () => ({
     resumeOutbox: async () => ({ notices: [] }),
 }));
 vi.mock('@/lib/groups/sync', () => ({
+    listFamilies: async (ctx: GroupContext) => (await ctx.api.listGroups()).groups,
     syncAll: async () => new Map([['g1', await world.pass.promise]]),
     syncGroup: async () => {
         world.asked++;

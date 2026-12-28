@@ -17,7 +17,7 @@ import { documentsCleared, waitsForContinue } from '@/lib/families/family-work-s
 import { familyIndexed, familyIndexing } from '@/lib/families/family-index-state';
 import type { FailedSync } from '@/lib/groups/refused';
 import { keepAreas } from '@/lib/groups/kept-state';
-import { syncAll, syncGroup, type SyncResult } from '@/lib/groups/sync';
+import { listFamilies, syncAll, syncGroup, type SyncResult } from '@/lib/groups/sync';
 import { familyWalkEndings, walkPollDelay } from '@/lib/groups/walks';
 
 /*
@@ -130,7 +130,7 @@ export async function syncFamilies(
     const checksBefore = checksAnnounced();
     const { resumed, groups, results } = await checkingFamily(null, async () => {
         const resumed = await resumeOutbox(ctx);
-        const { groups } = await ctx.api.listGroups();
+        const groups = await listFamilies(ctx);
         return { resumed, groups, results: await syncAll(ctx, groups) };
     });
     const notices = [...resumed.notices];

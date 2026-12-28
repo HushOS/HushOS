@@ -179,6 +179,8 @@ describe('the state as it is kept', () => {
             folders: [AREA],
             envelope: expect.stringMatching(/^sealed:/),
             keys: [],
+            // Made up here: it says nothing of the family.
+            stay: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f-]{21}$/),
         });
         const open = h.results.groupStoreOpen!;
         h.results.groupStoreOpen = (input) =>
