@@ -1852,8 +1852,8 @@ test.describe.serial('Invite someone with Let them manage the family', () => {
         await expectNotVerified(maya, sam);
         await expect(maya.page.getByText(/was invited to manage the family/)).toHaveCount(0);
         await expect(maya.page.getByText('Will manage the family once checked')).toHaveCount(0);
-        // Sam's own page: he manages it, so he can invite someone himself.
-        await sam.page.goto('/app/family');
+        // Sam's own page goes to the family once he's in: he manages it, so he can invite someone.
+        await expect(sam.page).toHaveURL(/\/app\/family$/, { timeout: 90_000 });
         await expect(sam.page.getByRole('button', { name: 'Invite someone' })).toBeVisible({
             timeout: 90_000,
         });
