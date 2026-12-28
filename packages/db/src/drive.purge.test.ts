@@ -10,6 +10,7 @@ import {
     ownFeed,
     resetDatabase,
 } from '../test/helpers';
+import { driveOf } from '../test/kept-device';
 import * as signed from '../test/signed';
 import { getOverview } from './admin';
 import { db } from './client';
@@ -290,6 +291,39 @@ describe('delete forever', () => {
         );
         const queued = await outboxHas(objectId);
         expect(queued?.published).toBe(false);
+    });
+
+    test('one that is completing is left as it is, and lets go of what it holds once it finds the file gone', async () => {
+        const own = driveOf(account.workspaceId, account.userId);
+        const top = { id: rootId, key: randomBytes(32), epoch: rootEpoch };
+        const target = await own.file(top);
+        const [open, completing] = [
+            await own.upload({ onto: target }),
+            await own.upload({ onto: target }),
+        ];
+        await drive.startCompleting(account.workspaceId, completing.uploadId);
+        const size = (await storage()).reserved / 2n;
+        await drive.trashNode({ workspaceId: account.workspaceId, nodeId: target.id });
+        await drive.purgeNode({ workspaceId: account.workspaceId, nodeId: target.id });
+        const statusOf = async ({ uploadId }: { uploadId: string }) =>
+            (await drive.getUpload(account.workspaceId, uploadId))?.status;
+        expect([await statusOf(open), await statusOf(completing)]).toEqual([
+            'aborted',
+            'completing',
+        ]);
+        expect(await storage()).toEqual({ used: 0n, reserved: size });
+        const versions = await db
+            .select({ status: fileVersions.status })
+            .from(fileVersions)
+            .where(eq(fileVersions.nodeId, target.id));
+        expect(versions.map((version) => version.status).sort()).toEqual([
+            'pending',
+            'purged',
+            'purged',
+        ]);
+        const done = await drive.finishCompleting(account.workspaceId, completing.uploadId, size);
+        expect(done.status).not.toBe('published');
+        expect(await storage()).toEqual({ used: 0n, reserved: 0n });
     });
 
     test('a folder deleted forever takes a trashed item inside it along: nothing listed, nothing left', async () => {

@@ -1421,6 +1421,7 @@ export async function listHistory(
         })),
         nextCursor: page.nextCursor,
         whole: page.whole,
+        versionChanges: page.versionChanges,
     } satisfies HistoryPage;
 }
 
@@ -1577,6 +1578,47 @@ export async function discardVersion(
                 'You can’t delete the current version. Move the file to Trash instead.',
                 409,
             );
+    }
+}
+
+/* Every earlier version of a file at once, all or none, only while they are the ones the person looked at. */
+export async function discardHistory(
+    userId: string,
+    workspaceId: string,
+    nodeId: string,
+    whileCurrent: string,
+    versionChanges: number,
+) {
+    await requireAccess(userId, workspaceId, nodeId, 'editor');
+    const result = await driveRepository.discardHistory({
+        workspaceId,
+        nodeId,
+        writer: userId,
+        whileCurrent,
+        versionChanges,
+    });
+    switch (result.status) {
+        case 'moved':
+            throw new DriveError(
+                'stale',
+                'This file’s versions changed, so none were deleted.',
+                409,
+                { currentVersionId: result.currentVersionId },
+            );
+        case 'not-theirs':
+            throw forbidden(
+                result.family
+                    ? 'Only a family manager can delete versions other people saved.'
+                    : 'Only the owner can delete versions other people saved.',
+            );
+        case 'forbidden':
+            throw forbidden();
+        case 'held':
+            throw paused();
+        case 'not-found':
+            throw notFound();
+        case 'ok':
+            return { discarded: result.discarded };
     }
 }
 

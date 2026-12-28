@@ -77,6 +77,7 @@ import {
     trashResponse,
     uploadStateResponse,
     versionsResponse,
+    historyDiscardedResponse,
     historyResponse,
     restoreVersionsResponse,
     workspaceResponse,
@@ -880,6 +881,7 @@ const cases: Record<string, Case> = {
                 ],
                 nextCursor: shareId,
                 whole: true,
+                versionChanges: 3,
             } satisfies Reply<typeof drive.listHistory>,
         },
         stray: (v) =>
@@ -1690,6 +1692,12 @@ const cases: Record<string, Case> = {
         stray: () => [],
         required: ['discarded', (v) => delete v.discarded],
     },
+    'DELETE /drive/nodes/:id/history/beneath/:currentId': {
+        schema: historyDiscardedResponse,
+        samples: { discarded: { discarded: 3 } satisfies Reply<typeof drive.discardHistory> },
+        stray: () => [],
+        required: ['discarded', (v) => delete v.discarded],
+    },
     'POST /drive/nodes/:id/shares': {
         schema: shareResponse,
         samples: { share: { share, changeSeq: 41 } satisfies Reply<typeof drive.shareNode> },
@@ -2028,6 +2036,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/versions/:id/restore': nodeResponse,
     'DELETE /api/drive/versions/:id': discardedResponse,
     'DELETE /api/drive/versions/:id/beneath/:currentId': discardedResponse,
+    'DELETE /api/drive/nodes/:id/history/beneath/:currentId': historyDiscardedResponse,
     'DELETE /api/drive/nodes/:id/while-only/:versionId': copyRemovedResponse,
     'POST /api/drive/nodes/:id/shares': shareResponse,
     'POST /api/drive/nodes/:id/versions/:versionId/shares': shareResponse,

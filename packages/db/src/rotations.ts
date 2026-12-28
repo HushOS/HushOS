@@ -39,6 +39,7 @@ import {
     carriesPastKeys,
     dropPreviousEntries,
     hasPastKeys,
+    countRead,
     historyWork,
     keepReplacedHistory,
     planRing,
@@ -103,6 +104,12 @@ import {
  */
 
 export const ROTATION_BATCH = 200;
+/*
+ * And as many earlier versions as a page of work reads whole, hashed one by one for the lists that close their keys
+ * or handed out to be sealed again (countRead in history.ts): a file that would go past it waits for the next page.
+ * A file is never split, so one with more than this is a page by itself.
+ */
+export const ROTATION_VERSIONS = 5_000;
 
 /*
  * The kinds of link a device knows, by what it names in its request for work and in each node of a
@@ -317,6 +324,15 @@ function recordOf(row: {
         ? { statement: row.record, signature: row.recordSignature, mlDsaKey: row.recordMlDsaKey }
         : null;
 }
+/* The items the running change gave a key already, with the epoch the one before it had. */
+const changedAlready = (
+    nodes: readonly { id: string; prevKeyEnvelope: Buffer | null; prevKeyEpoch: number | null }[],
+) =>
+    new Map(
+        nodes.flatMap(({ id, prevKeyEnvelope, prevKeyEpoch }) =>
+            prevKeyEnvelope && prevKeyEpoch !== null ? [[id, prevKeyEpoch]] : [],
+        ),
+    );
 async function workNodes(
     tx: Tx,
     page: SubtreeRow[],
@@ -368,15 +384,7 @@ async function workNodes(
                   ),
               )
         : [];
-    const history = await historyWork(
-        tx,
-        [...carries],
-        new Map(
-            nodes.flatMap(({ id, prevKeyEnvelope, prevKeyEpoch }) =>
-                prevKeyEnvelope && prevKeyEpoch !== null ? [[id, prevKeyEpoch]] : [],
-            ),
-        ),
-    );
+    const history = await historyWork(tx, [...carries], changedAlready(nodes));
     const shares = ids.length
         ? await tx
               .select({
@@ -558,6 +566,8 @@ type RotationWorkInput = {
     targetEpoch: number;
     after?: { depth: number; id: string } | null;
     limit?: number;
+    /* The most earlier versions the page may read whole (ROTATION_VERSIONS). */
+    versions?: number;
     /* The kinds of link the asking device names (knownLinkRoles). Without them, view links alone. */
     linkRoles?: readonly string[];
     pastKeys?: PastKeys;
@@ -632,15 +642,41 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
         order by t.depth, n.id
         limit ${limit + 1}
     `);
-    const page = result.rows.slice(0, limit);
+    const page = await withinVersions(
+        tx,
+        result.rows.slice(0, limit),
+        input.versions ?? ROTATION_VERSIONS,
+        input.pastKeys,
+    );
     const last = page.at(-1);
     const nodes = await workNodes(tx, page, input.linkRoles, input.pastKeys);
     // Asked for before every batch: the change is being walked (underUnrotatedParent).
     await rotationAsked(tx, input.workspaceId, input.rootId);
     return {
         nodes,
-        nextCursor: result.rows.length > limit && last ? { depth: last.depth, id: last.id } : null,
+        nextCursor:
+            result.rows.length > page.length && last ? { depth: last.depth, id: last.id } : null,
     };
+}
+
+/* The files of a page up to the one whose earlier versions go past `most`; the first one always. */
+async function withinVersions(tx: Tx, rows: SubtreeRow[], most: number, pastKeys?: PastKeys) {
+    if (!rows.length) return rows;
+    const ids = rows.map((row) => row.id);
+    const nodes = pastKeys
+        ? await tx
+              .select({
+                  id: driveNodes.id,
+                  prevKeyEnvelope: driveNodes.prevKeyEnvelope,
+                  prevKeyEpoch: driveNodes.prevKeyEpoch,
+              })
+              .from(driveNodes)
+              .where(inArray(driveNodes.id, ids))
+        : null;
+    const read = await countRead(tx, ids, nodes && changedAlready(nodes));
+    let sum = 0;
+    const past = rows.findIndex((row) => (sum += read.get(row.id) ?? 0) > most);
+    return past === -1 ? rows : rows.slice(0, Math.max(past, 1));
 }
 
 /* A node's name record as it stands, as the one from before a member's batch (prevMetadataEnvelope). */
