@@ -1961,9 +1961,8 @@ test.describe.serial('three people', () => {
 });
 
 /*
- * Family plans. A real Polar checkout can't run here (verification and CI run with
- * BILLING_PROVIDER=none, and nothing may call Polar), so the family's billing summary is
- * stubbed with page.route, the shapes the server answers: no plan, a live one the person
+ * Family plans. A real Polar checkout can't run here (nothing may call Polar), so the family's
+ * billing summary is stubbed with page.route, the shapes the server answers: no plan, a live one the person
  * pays for, one set to end, one that ended, and the view of a member who sees only the
  * plan's name. What the page offers and hides is real; checkout, the portal and the
  * places routes are not exercised.
@@ -2976,8 +2975,7 @@ test.describe.serial('Family in the sidebar', () => {
  * forgets the tier, so the next visit goes where the person chooses. Signed in and in no
  * family, each tier opens Create a family with it; in a family, the section offers only theirs.
  * The section shows only where the server sells plans and lists a family plan, so this skips
- * with billing off, as every CI job runs; it runs against a server with a Polar catalogue
- * (verify-hushos `launch --groups --billing polar`). Nothing is paid: Create and pay is never
+ * with billing off; it runs in CI's `plans` job (needs-plans.txt). Nothing is paid: Create and pay is never
  * pressed, and the family made at the end is made without a plan.
  */
 test.describe.serial('signing up for a family plan from the pricing page', () => {
@@ -3066,7 +3064,7 @@ test.describe.serial('signing up for a family plan from the pricing page', () =>
  * Backing out of a pending join (accepted, not let in): Decline invitation, on the join screen
  * and on Family's Waiting to join row, asked once. The server's leave withdraws it; Family
  * then offers Create a family again. Real accounts and a real invitation, so it runs where
- * plans aren't sold (as CI runs): where they are, inviting needs a family with a paid plan.
+ * plans aren't sold: where they are, inviting needs a family with a paid plan.
  */
 test.describe.serial('declining a pending join', () => {
     test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
@@ -3392,8 +3390,8 @@ test.describe.serial('deleting a family folder', () => {
  * twice, even in a full pool: the meter doesn't change. A live plan needs Polar, which CI never
  * calls, so that test writes the family's plan row as billing's write would (the server's own
  * database, as operator roles are written) and runs only against a server that sells plans
- * (verify-hushos `launch --groups --billing polar`). With billing off nothing is pooled, the
- * two are separate allowances, and the copy is charged to the folder: that test runs in CI.
+ * (CI's `plans` job, needs-plans.txt). With billing off nothing is pooled, the two are separate
+ * allowances, and the copy is charged to the folder: that test runs in CI's other jobs.
  */
 test.describe.serial('moving between My files and a family folder', () => {
     test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
@@ -3621,7 +3619,7 @@ async function storageOf(who: Person) {
  * the member only their own, which no answer to the member gives away for anyone else. The
  * member's leave dialog says what leaving does to their storage, and Trash shows My files'
  * and the family folders' as two sections. The pooled tests run only against a server that
- * sells family plans (verify-hushos `launch --groups --billing polar`); CI runs the first.
+ * sells family plans (CI's `plans` job, needs-plans.txt).
  */
 test.describe.serial('one view for a family member, with one pool', () => {
     test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
@@ -3836,7 +3834,7 @@ test.describe.serial('one view for a family member, with one pool', () => {
  * tier it chose (a family's keys are made on the device); and a checkout that doesn't open
  * leaves the family made, on its page, where Choose a plan offers the tiers again. Polar is never
  * asked: the person's own figures and the checkout's refusal are answered on the wire. Runs only
- * against a server that sells family plans (verify-hushos `launch --groups --billing polar`).
+ * against a server that sells family plans (CI's `plans` job, needs-plans.txt).
  */
 test.describe.serial('creating a family from Plans: where it stops', () => {
     test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
