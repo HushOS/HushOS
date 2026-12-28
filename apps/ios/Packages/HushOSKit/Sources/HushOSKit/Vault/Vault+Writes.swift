@@ -923,7 +923,7 @@ extension Vault {
     /*
      * A file's bytes, as a new node under `parentId` or as a new version of
      * `replacing`. Chunks are read from the file one at a time, encrypted here
-     * and PUT to the store; a thumbnail, when given, rides after the last chunk.
+     * into a file of its own and PUT to the store; a thumbnail, when given, rides after the last chunk.
      */
     /* What an upload settles before its first byte: the node (new, or the one replaced), the sealed version, the server's upload. */
     private struct Begun {
@@ -1242,16 +1242,38 @@ extension Vault {
         )
     }
 
-    /* One part's sealed bytes: the chunk's ciphertext, and on the last the thumbnail trailer. */
-    private func sealPart(_ content: Content, of chunks: (count: UInt64, bytes: UInt64), index: UInt64, from reader: PlainReader, thumbnail: Data?) async throws -> Data {
+    /*
+     * One part, sealed into `url`: the chunk's ciphertext, and on the last the thumbnail trailer. In pieces, for a Files extension
+     * can't hold a chunk (SealedChunk). A part is sealed once and sent from its file, however often: sealed again from a source that
+     * changed meanwhile, two plaintexts would share a nonce. One that couldn't be sealed whole leaves nothing at `url`.
+     */
+    func sealPart(_ content: Content, of chunks: (count: UInt64, bytes: UInt64), index: UInt64, from reader: PlainReader, thumbnail: Data?, into url: URL) async throws {
         let length = chunkLength(plaintextSize: content.plaintextSize, index: index)
-        let plaintext = try await reader.read(at: index * chunks.bytes, length: length)
-        if UInt64(plaintext.count) != length { throw DriveAPIError.server(500, "The file changed while uploading.") }
-        var sealed = try chunkEncrypt(content: content, index: index, plaintext: plaintext)
-        if index == chunks.count - 1, let thumbnail, content.thumbnailBytes > 0 {
-            sealed.append(try thumbnailEncrypt(content: content, thumbnail: thumbnail))
+        let sealer = try ChunkSealer(content: content, index: index)
+        try Data().write(to: url)
+        do {
+            let file = try FileHandle(forWritingTo: url)
+            defer { try? file.close() }
+            var at: UInt64 = 0
+            // Once for a chunk of padding alone too: a stream says then whether it ended well.
+            repeat {
+                try Task.checkCancellation()
+                let count = min(UInt64(SealedChunk.piece), length - at)
+                let piece = try await reader.read(at: index * chunks.bytes + at, length: count)
+                if UInt64(piece.count) != count { throw DriveAPIError.server(500, "The file changed while uploading.") }
+                try file.write(contentsOf: try sealer.seal(piece: piece))
+                at += count
+            } while at < length
+            while case let more = try sealer.rest(), !more.isEmpty { try file.write(contentsOf: more) }
+            if index == chunks.count - 1, let thumbnail, content.thumbnailBytes > 0 {
+                try file.write(contentsOf: try thumbnailEncrypt(content: content, thumbnail: thumbnail))
+            }
+            // Here it can say that something wasn't written after all.
+            try file.close()
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
         }
-        return sealed
     }
 
     /*
@@ -1267,8 +1289,7 @@ extension Vault {
         try await outsideWriteTurn {
             for index in 0 ..< chunks.count {
                 try Task.checkCancellation()
-                let sealed = try await sealPart(content, of: chunks, index: index, from: handle, thumbnail: thumbnail)
-                try sealed.write(to: directory.appendingPathComponent("part-\(index + 1)"), options: .atomic)
+                try await sealPart(content, of: chunks, index: index, from: handle, thumbnail: thumbnail, into: directory.appendingPathComponent("part-\(index + 1)"))
             }
             if let fingerprint, handle.fingerprint != fingerprint { throw SourceChanged() }
             var from = urls.count + 1
@@ -1452,7 +1473,9 @@ extension Vault {
                 guard let part = urls[partNumber], let url = URL(string: part.url) else {
                     throw DriveAPIError.server(500, "No URL for part \(partNumber)")
                 }
-                let sealed = try await sealPart(begun.content, of: (begun.chunkCount, begun.chunkBytes), index: index, from: handle, thumbnail: thumbnail)
+                let sealed = AppGroup.temporary.appendingPathComponent("\(TemporaryCopies.partPrefix)\(UUID().uuidString)")
+                defer { try? FileManager.default.removeItem(at: sealed) }
+                try await sealPart(begun.content, of: (begun.chunkCount, begun.chunkBytes), index: index, from: handle, thumbnail: thumbnail, into: sealed)
                 // A part the network dropped is sent again; an expired address is fetched fresh first.
                 var partURL = url
                 let etag = try await Resumable.run(onExpired: {
@@ -1460,7 +1483,7 @@ extension Vault {
                     for part in more.parts { urls[part.partNumber] = part }
                     if let fresh = urls[partNumber].flatMap({ URL(string: $0.url) }) { partURL = fresh }
                 }) {
-                    try await api.putPart(partURL, data: sealed)
+                    try await api.putPart(partURL, file: sealed)
                 }
                 etags[partNumber] = etag
                 progress(FileProgress.fraction(size: begun.plaintextSize, through: index + 1))
@@ -1838,14 +1861,21 @@ extension Vault {
         }
     }
 
-    /* Fresh addresses for parts whose address expired. */
-    public func partAddresses(for sealed: SealedUpload, parts: [Int]) async throws -> [Int: String] {
-        var fresh: [Int: String] = [:]
-        for part in parts.sorted() where fresh[part] == nil {
+    /*
+     * With fresh addresses for `parts`, whose address expired, and the end the server gives the upload for asking: past
+     * a kept end that is over, one somebody cancelled would be taken for expired and sent again (UploadSetback.closed).
+     */
+    public func readdressed(_ sealed: SealedUpload, parts: [Int]) async throws -> SealedUpload {
+        var sealed = sealed, fresh: Set<Int> = []
+        for part in parts.sorted() where !fresh.contains(part) {
             let more = try await api.partUrls(uploadId: sealed.uploadId, workspaceId: sealed.workspaceId, from: part, count: 64)
-            for url in more.parts { fresh[url.partNumber] = url.url }
+            for url in more.parts {
+                sealed.urls[url.partNumber] = url.url
+                fresh.insert(url.partNumber)
+            }
+            if let end = parseDate(more.uploadExpiresAt) { sealed.expiresAt = end }
         }
-        return fresh
+        return sealed
     }
 
     public func finishUpload(_ sealed: SealedUpload, etags: [Int: String]) async throws -> Opened {

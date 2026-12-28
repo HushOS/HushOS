@@ -1224,7 +1224,7 @@ A phone's backup finishes with nobody watching, so it sends its uploads through 
 - What waits counts against whoever owns the folder's space, for all that time. So a person a manager has paused still takes up to 10 GiB of a family's storage (or one larger upload) until their time is up.
 - The expiry job leaves one alone until its time is up, also when the job itself was the one that found it refused.
 
-An upload begun in a batch may take 60 hours instead of 24. A large file goes in several lots, so whenever whoever began it asks for more part addresses (`GET /uploads/:id/parts`), it has 60 hours again, but never past 7 days after it began. During a pause, or once they left, they get no more time. The answer says until when (`uploadExpiresAt`; an older server leaves it out and gives no more time). The store drops unfinished ones after 8 days, and ours must be over before that. One that is never finished holds its reservation until then: 60 hours, or up to 7 days if its sender keeps asking. A server from before these routes answers them with 501.
+A large file may take longer than a day. Whenever whoever began an upload asks for more part addresses (`GET /uploads/:id/parts`), it has 24 hours again, but never past 7 days after it began. An upload begun in a batch has 60 hours each time instead of 24: its phone sends it in several lots, when the system likes. During a pause, or once their access ended, they get no more time, and a move between drives keeps the 24 hours it began with. The answer says until when (`uploadExpiresAt`; an older server leaves it out and gives no more time). The store drops unfinished ones after 8 days, and ours must be over before that. One that is never finished holds its reservation until its time is up, for up to 7 days if its sender keeps asking. A server from before the batch routes answers them with 501.
 
 #### Retries and purge
 
@@ -1258,7 +1258,8 @@ Then:
 - The per-file limit is `DRIVE_MAX_FILE_BYTES`, 32 GiB by default, reported by `capabilities`.
     - It is enforced at upload begin on the declared ciphertext size less its tags, with a trailer's allowance.
     - Raising it is an environment change, not a release.
-- The server refuses a value above what 10,000 parts of 8 MiB can hold, just under 80 GiB.
+- The server refuses a value above what 10,000 parts of 8 MiB can hold (83,886,080,000 bytes).
+- A file itself can have 78 GiB less 65,552 bytes, and a higher value means that: past 64 GiB an object is padded to whole GiB, with room for a thumbnail, and 79 are more than 10,000 parts.
 - Empty files are allowed and have one 16-byte chunk.
 
 ## Download
@@ -1606,6 +1607,7 @@ Which shares and links a rotation seals again is not the server's to say.
     - it is a password link sealed before the password key was kept, which can't be sealed again without the password.
 - A key change never ends a link of a kind the device doesn't know (`rotations.ts`, `knownLinkRoles`). A device may name the kinds it knows: `linkRoles` on the request for work (route 29 of the groups API too) and in each rotated node. One that names none, as no app does yet, is taken to know view links only.
     - Any other link is left out of its work, and its batch neither seals nor ends it.
+    - A link that edits is never ended for being left out, not even by a device that knows the kind: only its maker's can seal it (`docs/editable-links-design.md`, 15, E1).
     - That link stays under the old key and opens for nobody, until a device that knows its kind seals it again. Its owner still sees it listed, and can give it an end date or turn it off; Who can open leaves it out.
     - Every link is a view link today (`drive_links.role`); this comes first so that no app already out ends the next kind.
 

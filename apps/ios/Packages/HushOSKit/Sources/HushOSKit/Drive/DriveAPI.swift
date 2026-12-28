@@ -796,18 +796,17 @@ public final class DriveAPI: Sendable {
         }
     }
 
-    /* PUTs one encrypted part to its presigned URL; the ETag is what completion needs. */
-    public func putPart(_ url: URL, data: Data) async throws -> String {
+    /* PUTs one encrypted part, sent from its file, to its presigned URL; the ETag is what completion needs. */
+    public func putPart(_ url: URL, file: URL) async throws -> String {
         var request = URLRequest(url: url)
         request.httpMethod = "PUT"
-        request.setValue(String(data.count), forHTTPHeaderField: "Content-Length")
         request.timeoutInterval = 300
         let response: URLResponse
         // As `answer`: none is sent once the session is over, and one on its way then stops the upload, tried again by nobody.
         // Its address was given for a while, so the store would take it all the same.
         try sessionStands()
         do {
-            (_, response) = try await http.upload(for: request, from: data, delegate: calls.watching)
+            (_, response) = try await http.upload(for: request, fromFile: file, delegate: calls.watching)
         } catch {
             try calls.standing()
             throw DriveAPI.noAnswer(error)

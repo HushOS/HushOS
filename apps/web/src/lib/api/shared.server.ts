@@ -587,7 +587,8 @@ export const uploadFieldsSchema = {
         pattern: '^[A-Za-z0-9_-]+$',
     }),
     contentSuite: t.Integer({ minimum: 1, maximum: 255 }),
-    chunkCount: t.Integer({ minimum: 1, maximum: 10_000 }),
+    // One past MAX_PARTS is refused by its handler, which says how large a file may be.
+    chunkCount: t.Integer({ minimum: 1, maximum: 2147483647 }),
     ciphertextSize: t.String({ pattern: '^[0-9]{1,16}$' }),
 };
 /* A file of a batch: the folder is the batch's, and nothing of an editor's save is taken. */
@@ -858,6 +859,12 @@ export const rotatedNodeSchema = t.Object({
                     secretEnvelope: linkSecretSchema,
                 }),
                 { maxItems: driveRepository.MAX_LINKS_PER_NODE },
+            ),
+            // Its maker's own edit links, whose secret is not under the item's key.
+            editLinks: t.Optional(
+                t.Array(t.Object({ id: uuidSchema, linkEnvelope: keyEnvelopeSchema }), {
+                    maxItems: driveRepository.MAX_LINKS_PER_NODE,
+                }),
             ),
             unsealableLinks: t.Array(uuidSchema, {
                 maxItems: driveRepository.MAX_LINKS_PER_NODE,

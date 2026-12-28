@@ -77,14 +77,14 @@ async function device(who: Account, signedIn?: string) {
 }
 
 /* Turns the step on through the routes, as the settings screen does. */
-async function turnOn(cookie: string) {
+async function turnOn(cookie: string, removeOthers?: boolean) {
     const { proof } = await edge.passwordProof('/two-step/reauth', {}, { cookie });
     const enrol = await edge.call('POST', '/two-step/totp', proof, { cookie });
     expect(enrol.status).toBe(200);
     const confirmed = await edge.call(
         'POST',
         `/two-step/totp/${enrol.body.id}/confirm`,
-        { code: await appCode(enrol.body.secret, -1) },
+        { code: await appCode(enrol.body.secret, -1), removeOthers },
         { cookie },
     );
     expect(confirmed.status).toBe(200);
@@ -434,6 +434,76 @@ describe('two-step notices on the account’s devices', () => {
             { kind: 'two-step-on', data: {} },
             { kind: 'backup-code-used', data: { left: 9 } },
         ]);
+    }, 90_000);
+
+    test('turning the step on and removing the other devices: both are told of, and only the device that stays is pinged', async () => {
+        const who = await edge.account();
+        const laptop = await device(who);
+        const phone = await device(who);
+        await edge.quiet();
+        pings.length = 0;
+
+        await turnOn(laptop.cookie, true);
+        const [mail] = await edge.notices('devices-removed');
+        expect(mail!.count).toBe(1);
+        await pinged(2);
+        await edge.quiet();
+        const events = (await listed(laptop.cookie)).filter(({ kind }) => kind !== 'new-device');
+        expect(events.map(({ kind, data }) => ({ kind, data }))).toEqual([
+            { kind: 'two-step-on', data: {} },
+            { kind: 'devices-removed', data: { count: 1 } },
+        ]);
+        // The phone was registered when the change began, and removed by it.
+        expect(phone.handle).not.toBe(laptop.handle);
+        expect(pings).toHaveLength(2);
+        expect(pings.map((ping) => [ping.handle, ping.id])).toEqual(
+            expect.arrayContaining(events.map((event) => [laptop.handle, event.id])),
+        );
+    }, 90_000);
+
+    test('whatever fails once it is done, a change, a run of failures and a reset each have their event and their line', async () => {
+        const who = await edge.account();
+        const laptop = await device(who);
+        const stored = async () =>
+            (await edge.db.select().from(edge.schema.notificationEvents))
+                .sort((a, b) => a.seq - b.seq)
+                .map(({ kind }) => kind);
+        const logged = async () =>
+            (await edge.db.select().from(edge.schema.accountSecurityEvents)).map(
+                ({ kind }) => kind,
+            );
+        await edge.quiet();
+        pings.length = 0;
+        edge.outbox.length = 0;
+        const stopped = vi
+            .spyOn(edge.authRepository, 'getUserById')
+            .mockRejectedValue(new Error('stopped'));
+        try {
+            await turnOn(laptop.cookie);
+            expect(await stored()).toEqual(['two-step-on']);
+            expect(await logged()).toEqual(['two-step-on']);
+
+            const asked = await edge.signIn(who, { twoStep: true });
+            for (let index = 0; index < 5; index++) {
+                const wrong = await edge.call('POST', '/login/two-step', {
+                    token: asked.body.twoStep.token,
+                    proof: { kind: 'backup', code: 'AAAA-AAAA-AAAA' },
+                });
+                expect(wrong.status).toBe(401);
+            }
+            expect(await stored()).toEqual(['two-step-on', 'step-failed']);
+            expect((await logged()).filter((kind) => kind === 'step-failed')).toHaveLength(5);
+
+            const reset = await edge.reset(who, who.phrase, 'a password chosen at the reset');
+            expect(reset.reply.status).toBe(200);
+            expect(await stored()).toEqual(['two-step-on', 'step-failed', 'password-reset']);
+            await edge.quiet();
+            expect(stopped).toHaveBeenCalledTimes(3);
+        } finally {
+            stopped.mockRestore();
+        }
+        expect(edge.outbox).toEqual([]);
+        expect(pings).toEqual([]);
     }, 90_000);
 
     test('an event no app can read is left out by itself: the rest of the page still reaches the device', async () => {

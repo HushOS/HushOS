@@ -3443,12 +3443,13 @@ describe('the root a roster rotation re-keys (route 29)', () => {
 
         const served = await groups.areaRoot(fam.organizer.userId, fam.groupId, fam.areaId);
         expect(served.links.map((one) => one.id)).toEqual([liveLink]);
-        // Asked by a device that knows them, the same read lists both.
+        // Asked by a device that knows them, the same read lists both, each with its kind.
         const all = await groups.areaRoot(fam.organizer.userId, fam.groupId, fam.areaId, [
             'viewer',
             'editor',
         ]);
-        expect(all.links.map((one) => one.id).sort()).toEqual([liveLink, edit].sort());
+        expect(all.links.map((one) => one.id)).toEqual([liveLink]);
+        expect(all.editLinks?.map((one) => one.id)).toEqual([edit]);
 
         const { rotation, rotated, grants } = await rotateDefaultArea(fam);
         const change = fromServed(rotation, served);

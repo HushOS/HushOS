@@ -47,6 +47,7 @@ import {
     rotatedDocumentInput,
     rotatedNodeInput,
     rotationWorkView,
+    servedLinkRoles,
 } from '@hushos/drive/server';
 import { WORKSPACE_DOCUMENT_BYTES, WORKSPACE_DOCUMENT_KINDS } from '@hushos/drive/protocol';
 import { sendGroupInvitation } from '@hushos/emails/server';
@@ -2776,7 +2777,7 @@ export async function areaRoot(
         groupId,
         workspaceId,
         userId,
-        linkRoles,
+        linkRoles: servedLinkRoles(linkRoles),
     });
     switch (result.status) {
         case 'ok':
