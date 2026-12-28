@@ -642,23 +642,25 @@ describe('an end the drafts’ database has, and the family’s record doesn’t
     );
 });
 
-test('a record from before stays had ids loses its drafts at every end', async () => {
+test('the end of a stay from before they had ids is one, noted late or not, and the next stay ends too', async () => {
     const f = await family();
-    const nameless = () =>
-        f.store.putState(USER, GROUP, async (row) => ({
-            ...row!,
-            stay: undefined,
-            ended: undefined,
-        }));
-    for (const text of ['one', 'another']) {
-        await nameless();
-        expect(await f.here.editor().type(text)).toBe(true);
-        f.results.groupAccept = () => FORK;
-        await f.check();
-        expect(await stored()).toBeNull();
-        f.member();
-        await f.check();
-    }
+    const { store } = f.ctx;
+    await store.putState(USER, GROUP, async (row) => ({ ...row!, stay: undefined }));
+    f.ctx.store = { ...store, putState: broken };
+    f.results.groupAccept = () => FORK;
+    await f.check();
+    expect(await stored()).toBeNull();
+    f.ctx.store = store;
+    expect(await tab().editor().type('shared again')).toBe(true);
+    // The same end, which can be noted now.
+    await f.check();
+    expect(await stored()).toBe('shared again');
+    f.member();
+    await f.check();
+    expect(await f.here.editor().type('since')).toBe(true);
+    f.results.groupAccept = () => FORK;
+    await f.check();
+    expect(await stored()).toBeNull();
 });
 
 test('a tab that hears of an end another tab finished keeps drafts of a file shared from outside', async () => {

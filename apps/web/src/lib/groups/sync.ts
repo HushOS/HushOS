@@ -680,14 +680,12 @@ async function openedFolders(ctx: GroupContext, groupId: string) {
 /*
  * Under the lock: the drafts of a stay noted as ended go. The drafts' database keeps the stay with
  * them, so stopping before `done` is written here, or an end met again, takes nothing kept since.
- * `seen`: the end was met just now, and goes ahead though it couldn't be noted. A stay from before they
- * had ids then goes by the family's, once: the next accepted check begins one with an id.
+ * `seen`: the end was met just now, and goes ahead though it couldn't be noted.
  */
 async function finishEnd(ctx: GroupContext, groupId: string, seen = false) {
     const row = await ctx.store.state(ctx.userId, groupId);
     if (!row || row.ended === 'done' || !(row.ended || seen)) return;
-    const stay = row.stay ?? `before-ids:${groupId}`;
-    await ctx.drafts.end(await openedFolders(ctx, groupId), stay);
+    await ctx.drafts.end(await openedFolders(ctx, groupId), stayOf(groupId, row));
     await ctx.store.putState(ctx.userId, groupId, async (row) =>
         row?.ended === 'found' ? { ...row, ended: 'done' } : null,
     );
@@ -708,7 +706,7 @@ export async function draftsBefore(
     let stay: string | undefined;
     try {
         const row = await ctx.store.state(ctx.userId, groupId);
-        stay = stayOf(row);
+        stay = stayOf(groupId, row);
         // Another check may be finishing it.
         if (unheld && row?.ended === 'found') return { numbers: null, stay };
         if (!unheld) await finishEnd(ctx, groupId);
@@ -748,7 +746,7 @@ async function endFoundUnheld(
     await noted.catch(() => {});
     void ctx
         .lock(groupId, async () => {
-            const now = stayOf(await ctx.store.state(ctx.userId, groupId));
+            const now = stayOf(groupId, await ctx.store.state(ctx.userId, groupId));
             if (now === stay) await endFound(ctx, groupId, part);
             await finish();
         })
