@@ -1838,14 +1838,21 @@ extension Vault {
         }
     }
 
-    /* Fresh addresses for parts whose address expired. */
-    public func partAddresses(for sealed: SealedUpload, parts: [Int]) async throws -> [Int: String] {
-        var fresh: [Int: String] = [:]
-        for part in parts.sorted() where fresh[part] == nil {
+    /*
+     * With fresh addresses for `parts`, whose address expired, and the end the server gives the upload for asking: past
+     * a kept end that is over, one somebody cancelled would be taken for expired and sent again (UploadSetback.closed).
+     */
+    public func readdressed(_ sealed: SealedUpload, parts: [Int]) async throws -> SealedUpload {
+        var sealed = sealed, fresh: Set<Int> = []
+        for part in parts.sorted() where !fresh.contains(part) {
             let more = try await api.partUrls(uploadId: sealed.uploadId, workspaceId: sealed.workspaceId, from: part, count: 64)
-            for url in more.parts { fresh[url.partNumber] = url.url }
+            for url in more.parts {
+                sealed.urls[url.partNumber] = url.url
+                fresh.insert(url.partNumber)
+            }
+            if let end = parseDate(more.uploadExpiresAt) { sealed.expiresAt = end }
         }
-        return fresh
+        return sealed
     }
 
     public func finishUpload(_ sealed: SealedUpload, etags: [Int: String]) async throws -> Opened {
