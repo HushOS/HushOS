@@ -11,6 +11,7 @@ import {
     notificationRegistrations,
     notificationSettings,
     type NotificationClass,
+    type NotificationData,
     type NotificationKind,
     personalWorkspaces,
     sessions,
@@ -147,6 +148,14 @@ const forDevice = (deviceId: string) =>
 /* A browser to push to, with its device so a subscription its push service dropped can go. */
 export type WebPushTarget = { deviceId: string; endpoint: string; p256dh: string; auth: string };
 
+const targetColumns = {
+    deviceId: notificationRegistrations.deviceId,
+    handle: notificationRegistrations.handle,
+    webEndpoint: notificationRegistrations.webEndpoint,
+    webP256dh: notificationRegistrations.webP256dh,
+    webAuth: notificationRegistrations.webAuth,
+};
+
 function targets(
     rows: {
         deviceId: string;
@@ -224,11 +233,7 @@ export async function recordEvent(
             .returning({ id: notificationEvents.id });
         const registered = await tx
             .select({
-                deviceId: notificationRegistrations.deviceId,
-                handle: notificationRegistrations.handle,
-                webEndpoint: notificationRegistrations.webEndpoint,
-                webP256dh: notificationRegistrations.webP256dh,
-                webAuth: notificationRegistrations.webAuth,
+                ...targetColumns,
                 otherPingedAt: notificationRegistrations.otherPingedAt,
                 otherPingOpen: notificationRegistrations.otherPingOpen,
             })
@@ -259,6 +264,38 @@ export async function recordEvent(
                 .where(inArray(notificationRegistrations.deviceId, apps));
         return { id: event!.id, class: eventClass, ...targets(due) };
     });
+}
+
+/*
+ * Stores a security event inside the transaction of what it tells of, so neither is there without
+ * the other. Nobody is pinged by it: once that has committed the caller pings `securityTargets`,
+ * and a device no ping reaches finds the event in its list.
+ */
+export async function storeSecurityEvent<K extends NotificationKind>(
+    tx: Tx,
+    input: { userId: string; kind: K; data: NotificationData[K] },
+) {
+    // The kinds a person can turn off go through `recordEvent`, which asks their settings.
+    if (NOTIFICATION_KINDS[input.kind] !== 'security')
+        throw new Error(`A ${input.kind} notification is not a security event.`);
+    if (!notificationDataValid(input.kind, input.data))
+        throw new Error(`A ${input.kind} notification was refused: its data is not that kind's.`);
+    const [event] = await tx
+        .insert(notificationEvents)
+        .values({ ...input, createdAt: new Date() })
+        .returning({ id: notificationEvents.id });
+    return event!.id;
+}
+
+/* Where a security event is pinged: every device of the account registered now, and not removed. */
+export async function securityTargets(userId: string) {
+    return targets(
+        await db
+            .select(targetColumns)
+            .from(notificationRegistrations)
+            .innerJoin(accountDevices, liveDevice)
+            .where(eq(notificationRegistrations.userId, userId)),
+    );
 }
 
 /*

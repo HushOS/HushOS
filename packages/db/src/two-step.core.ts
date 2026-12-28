@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { and, count, eq, gt, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from './client';
+import { storeSecurityEvent } from './notifications';
 import {
     accountDevices,
     opaqueCredentials,
@@ -507,19 +508,26 @@ export type StepSpend =
     | { method: 'phrase' }
     | { method: 'webauthn'; factorId: string; signCount: number; backedUp: boolean }
     | { method: 'device'; requestId: string };
-/* What spending an answer left behind: how many backup codes the account had left, when one was used. */
-export type StepSpent = { backupCodesLeft: number | null };
+/*
+ * What spending an answer left behind: how many backup codes the account had left, when one was
+ * used, and the event that tells the account's devices so, when one was stored.
+ */
+export type StepSpent = { backupCodesLeft: number | null; eventId: string | null };
 /*
  * A step token, and what the answer that came with it spends. `spent` is told what the spend
  * left, inside the transaction and before the action it gates has run: the count of backup
  * codes left is read there and nowhere later, because the action may replace or delete the
  * set (new codes, the last method removed), and a count taken afterwards would be of another
  * set. The caller uses what it was told only once the transaction has committed.
+ *
+ * `notify`: this server keeps notices for the account's devices, so a used backup code's is
+ * stored with its use. Whatever happens after the commit, the devices find it.
  */
 export type StepProof = {
     tokenHash: Buffer;
     spend: StepSpend;
     spent?: (left: StepSpent) => void;
+    notify?: boolean;
 };
 
 /* Why a step did not pass, as a gated transaction throws it. */
@@ -583,6 +591,9 @@ export async function settleRefusal(error: unknown): Promise<TwoStepRefusal | nu
  * code is spent, or the key's counter moved on; the token is deleted and the success recorded. Any refusal
  * is thrown (`StepRefused`), so the caller's transaction rolls back whole. What this wrote
  * commits only if the caller's action does.
+ *
+ * `codesGone`: the action leaves none of the codes the answer could have come from, so how many
+ * of them are left is not worth an event (docs/two-step-design.md 7).
  */
 export async function passStep(
     tx: Tx,
@@ -591,6 +602,7 @@ export async function passStep(
         purpose: TwoStepPurpose;
         sessionTokenHash: Buffer | null;
         proof: StepProof;
+        codesGone?: boolean;
     },
 ) {
     const { spend } = input.proof;
@@ -651,7 +663,15 @@ export async function passStep(
         reason: 'passed',
     });
     await recordSuccess(tx, { userId: attempt.userId, pool: attempt.pool, method: spend.method });
-    input.proof.spent?.({ backupCodesLeft });
+    const eventId =
+        backupCodesLeft !== null && input.proof.notify && !input.codesGone
+            ? await storeSecurityEvent(tx, {
+                  userId: attempt.userId,
+                  kind: 'backup-code-used',
+                  data: { left: backupCodesLeft },
+              })
+            : null;
+    input.proof.spent?.({ backupCodesLeft, eventId });
     return { attempt, method: spend.method, backupCodesLeft, approverDeviceId };
 }
 
@@ -831,6 +851,7 @@ export async function passStepIfOn(
         purpose: TwoStepPurpose;
         sessionTokenHash: Buffer | null;
         proof: StepProof | undefined;
+        codesGone?: boolean;
     },
 ) {
     if (!(await stepIsOn(tx, input.userId))) return null;
