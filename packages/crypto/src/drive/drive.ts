@@ -583,11 +583,14 @@ export async function sealDocumentText(
     const plaintext = new TextEncoder().encode(text);
     if (plaintext.length > DOCUMENT_MAX_BYTES)
         throw new CryptoError('This document is too large to save.');
-    return seal(
-        padded(plaintext, documentPadStep(plaintext.length), DOCUMENT_MAX_BYTES),
-        workspaceKey,
-        documentContext(ctx),
-    );
+    const body = padded(plaintext, documentPadStep(plaintext.length), DOCUMENT_MAX_BYTES);
+    const aad = documentContext(ctx);
+    const key = new Uint8Array(workspaceKey);
+    try {
+        return await seal(body, key, aad);
+    } finally {
+        key.fill(0);
+    }
 }
 export async function openDocument(
     envelope: Uint8Array,
@@ -607,18 +610,22 @@ export async function openDocumentText(
     workspaceKey: Uint8Array,
     ctx: DocumentContext,
 ): Promise<string> {
-    await sodium.ready;
-    const { nonce, body } = split(envelope);
+    // What it was handed is the caller's again while the library loads.
+    const { nonce, body } = split(new Uint8Array(envelope));
     if (body.length > DOCUMENT_MAX_BYTES + CHUNK_TAG_BYTES)
         throw new CryptoError('This encrypted envelope is damaged.');
     const aad = documentContext(ctx);
+    const key = new Uint8Array(workspaceKey);
     let plaintext: Uint8Array;
     try {
+        await sodium.ready;
         plaintext = new Uint8Array(
-            sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, body, aad, nonce, workspaceKey),
+            sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, body, aad, nonce, key),
         );
     } catch {
         throw new CryptoError('This document could not be opened. It may be damaged.');
+    } finally {
+        key.fill(0);
     }
     let end = plaintext.length;
     while (end > 0 && plaintext[end - 1] === 0x20) end--;

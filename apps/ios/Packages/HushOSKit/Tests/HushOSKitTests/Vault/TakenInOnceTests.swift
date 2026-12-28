@@ -143,7 +143,7 @@ extension OnFakeDrive {
                 for name in ["id", "parentId", "parentKeyEpoch", "keyEpoch", "keyEnvelope", "metadataEnvelope"] { node[name] = sent[name] }
                 return (200, Self.taken(file, node))
             }
-            guard case .said(let said) = file.opened else { return }
+            let said = try #require(file.said)
             #expect(try await phone.vault.takeIn([(file, "Lease.pdf")], into: family.root, audience: []) {} == [.done(added: true)])
             #expect(try await phone.vault.areaLedger.writableNodeKey(workspaceId: family.workspaceId, nodeId: said.node.id) != nil)
         }

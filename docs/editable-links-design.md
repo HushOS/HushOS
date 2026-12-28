@@ -930,7 +930,7 @@ Nobody in the family should notice a wait. A device that opens the folder asks f
 
 ### Signing, the note, notices, space
 
-- **The device that takes the file in signs it**, in the form that says it was saved from a link. The signature names that account, since a signature has to; no screen does. It reads "Maya, by link" or "By link".
+- **The device that takes the file in signs it**, in the form that says it was saved from a link. The signature names that account, since a signature has to; no screen does. It says nothing of who made the bytes, so the rule that what a link itself signs must cover them (section 18) has nothing to hold here: nobody signs what was sent. It reads "Maya, by link" or "By link".
 - **Nobody in the family counts as its writer.** `created_by` and `written_by` stay empty in a family's folder. Otherwise whoever happened to take a stranger's file in could delete it for good by themselves. So any member can move it to the Trash, and a manager deletes it for good.
 - **Deleting one that waits**, and Turn off and undo, are for the maker and the managers. Once the maker has gone, the managers. So is every change of the link: title, password, space, end date.
 - **The maker's note** stays the maker's alone. Another member's device can't read it, so it leaves no copy in a file it takes in. The maker's own devices still show it in Info by the link's id, for as long as the link is there. The field's words stay true.
