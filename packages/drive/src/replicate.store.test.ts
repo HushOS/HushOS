@@ -802,6 +802,42 @@ describe('nothing of a deleted file stays', () => {
     });
 });
 
+describe('an id used again', () => {
+    test('keeps the file that has it now, and deletes that with it', async () => {
+        const object = await stored(4);
+        await copy('large');
+        // Of an upload before, that was given up: one row closed by an older version, one still open.
+        const before = (done: string) =>
+            rows(
+                `insert into drive_object_deletions
+                    (object_id, workspace_id, object_key, published, primary_deleted_at, done_at)
+                 values ($1, $2, $3, false, ${done}, ${done})
+                 on conflict (object_id) do update
+                 set primary_deleted_at = ${done}, done_at = ${done}, delete_replica_after = null`,
+                object.objectId,
+                owner.workspaceId,
+                object.key,
+            );
+        for (const done of [`now() - interval '1 year'`, 'null']) {
+            await before(done);
+            for (let run = 0; run < 2; run++)
+                expect(await deleteObjects(both())).toMatchObject({ primaries: 0, replicas: 0 });
+        }
+        expect(await primary.store.head(object.key)).not.toBeNull();
+        expect(await replica.store.head(object.key)).not.toBeNull();
+
+        await rows(
+            'update drive_object_deletions set delete_replica_after = now(), done_at = now()',
+        );
+        await purge(object);
+        expect(await deleteObjects(both())).toMatchObject({ primaries: 1 });
+        await later();
+        expect(await deleteObjects(both())).toMatchObject({ replicas: 1 });
+        expect(await primary.store.head(object.key)).toBeNull();
+        await expectNoCopy(object);
+    });
+});
+
 describe('the outbox', () => {
     /* `count` rows of deletions that can't move, older than any other. */
     const waiting = (count: number, columns: string) =>

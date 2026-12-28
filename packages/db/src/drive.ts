@@ -20,6 +20,7 @@ import {
 } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { dropSentFiles, endAddLinks, holdsAddLinks } from './add-links-end';
+import { copyWhenRetired, retiredAgain } from './retire-objects';
 import { db } from './client';
 import { grantedByMember, holdsWorkspace } from './membership';
 import {
@@ -2426,29 +2427,22 @@ async function retireObjectIfUnreferenced(tx: Tx, objectId: string) {
         .where(and(eq(fileVersions.objectId, objectId), ne(fileVersions.status, 'purged')))
         .limit(1);
     if (live) return false;
-    const [object] = await tx.delete(driveObjects).where(eq(driveObjects.id, objectId)).returning({
-        workspaceId: driveObjects.workspaceId,
-        objectKey: driveObjects.objectKey,
-        status: driveObjects.status,
-        replicatedAt: driveObjects.replicatedAt,
-        copyBegun: driveObjects.copyBegun,
-        ciphertextSize: driveObjects.ciphertextSize,
-    });
-    if (!object) return false;
-    await tx
-        .insert(driveObjectDeletions)
-        .values({
-            objectId,
-            workspaceId: object.workspaceId,
-            objectKey: object.objectKey,
-            published: object.status === 'ready',
-            replicated: object.replicatedAt !== null,
-            // As copyWhenRetired says it.
-            copyBegun: object.status === 'pending' ? false : object.copyBegun || null,
-            ciphertextSize: object.ciphertextSize,
-        })
-        .onConflictDoNothing();
-    return true;
+    const { rows } = await tx.execute<{ id: string }>(sql`
+        with gone as (
+            delete from ${driveObjects} where ${driveObjects.id} = ${objectId}
+            returning id, workspace_id, object_key, status, replicated_at, copy_begun, ciphertext_size
+        ),
+        queued as (
+            insert into ${driveObjectDeletions}
+                (object_id, workspace_id, object_key, published, replicated, copy_begun, ciphertext_size)
+            select id, workspace_id, object_key, status = 'ready', replicated_at is not null,
+                ${copyWhenRetired(sql`status`, sql`copy_begun`)}, ciphertext_size
+            from gone
+            on conflict ${retiredAgain}
+        )
+        select id from gone
+    `);
+    return rows.length > 0;
 }
 
 /* How long a refused upload with an audience waits for its uploader, from its first refusal. */
@@ -5837,6 +5831,10 @@ export async function getStorageBreakdown(workspaceId: string) {
     };
 }
 
+/* Never of an object that a file has: its id was used again since, and the key with it. */
+const isGone = sql`not exists (
+    select 1 from ${driveObjects} where ${driveObjects.id} = ${driveObjectDeletions.objectId})`;
+
 /* A deleted object whose only copy is the primary's: it stays until the replica has one. */
 const waitsForCopy = and(
     eq(driveObjectDeletions.published, true),
@@ -5858,6 +5856,7 @@ export async function listPendingObjectDeletions(limit = 200, replica = false) {
         .where(
             and(
                 primaryStillThere,
+                isGone,
                 replica ? sql`not ${waitsForCopy}` : undefined,
                 // An open or held report names the object: it stays until the report lets go.
                 heldObjectCondition(driveObjectDeletions.objectId),
@@ -5934,6 +5933,7 @@ export async function listReplicaDeletionsDue(limit = 200) {
                 isNull(driveObjectDeletions.doneAt),
                 sql`${driveObjectDeletions.primaryDeletedAt} is not null`,
                 sql`${driveObjectDeletions.deleteReplicaAfter} <= now()`,
+                isGone,
             ),
         )
         .orderBy(asc(driveObjectDeletions.deleteReplicaAfter))
