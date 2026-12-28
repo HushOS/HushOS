@@ -204,7 +204,7 @@ describe('a share and a link that end', () => {
         ],
         [
             'left out of a key change',
-            async ({ node }) => {
+            async ({ node, link }) => {
                 const started = await rotations.startRotation({
                     workspaceId: owner.workspaceId,
                     nodeId: node.id,
@@ -231,8 +231,8 @@ describe('a share and a link that end', () => {
                                 versions: [],
                                 shares: [],
                                 links: [],
-                                unsealableLinks: [],
-                                // Links that edit are ended only by a device that knows them.
+                                // Left out, an edit link waits for its maker's device; this is that device.
+                                unsealableLinks: [link.id],
                                 linkRoles: ['editor'],
                             },
                         },

@@ -3932,6 +3932,15 @@ export function rotationWorkView(row: RotationWorkRow) {
             kdfVersion: link.kdfVersion,
             record: recordView(link.record),
         })),
+        ...(row.editLinks
+            ? {
+                  editLinks: row.editLinks.map((link) => ({
+                      id: link.id,
+                      kdfVersion: link.kdfVersion,
+                      record: recordView(link.record),
+                  })),
+              }
+            : {}),
     };
 }
 /* A file's past keys, and the lists its key change closes (packages/db history.ts). */
@@ -4066,12 +4075,20 @@ function rotatingElsewhere(data?: { results: { id: string; status: string }[] })
 
 const CURSOR = /^(\d{1,3}):([0-9a-f-]{36})$/;
 
+/*
+ * The kinds of link a device names (packages/db rotations.ts, knownLinkRoles) that this server serves.
+ * While DRIVE_EDIT_LINKS_ENABLED is off an edit link is a kind it doesn't know: handed to nobody, and no
+ * device's batch seals or ends one. (One whose maker has left ends either way: rotations.ts.)
+ */
+export function servedLinkRoles(named?: readonly string[]) {
+    return storageEnv.DRIVE_EDIT_LINKS_ENABLED ? named : named?.filter((role) => role !== 'editor');
+}
+
 export async function rotationWork(
     userId: string,
     workspaceId: string,
     nodeId: string,
     after?: string | null,
-    /* The kinds of link the device names (packages/db rotations.ts, knownLinkRoles). */
     linkRoles?: readonly string[],
     knowsPastKeys = false,
 ) {
@@ -4087,7 +4104,8 @@ export async function rotationWork(
         rootId: nodeId,
         targetEpoch: rotation.targetEpoch,
         after: cursor ? { depth: Number(cursor[1]), id: cursor[2]! } : null,
-        linkRoles,
+        userId,
+        linkRoles: servedLinkRoles(linkRoles),
         pastKeys,
     });
     if (!work.nodes.length && !after) {
@@ -4162,6 +4180,8 @@ export type RotatedNodeWire = {
         }[];
         shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
         links: { id: string; linkEnvelope: string; secretEnvelope: string }[];
+        /* The device's own edit links, which have no secret under the item's key. */
+        editLinks?: { id: string; linkEnvelope: string }[];
         unsealableLinks: string[];
         /* Something carried may open with a kept key that was out of reach: what is kept stays. */
         hold?: boolean;
@@ -4278,8 +4298,12 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                       linkEnvelope: decodeEnvelope(link.linkEnvelope, SIZES.keyEnvelope),
                       secretEnvelope: linkSecretEnvelope(link.secretEnvelope),
                   })),
+                  editLinks: node.rotated.editLinks?.map((link) => ({
+                      id: link.id,
+                      linkEnvelope: decodeEnvelope(link.linkEnvelope, SIZES.keyEnvelope),
+                  })),
                   unsealableLinks: node.rotated.unsealableLinks,
-                  linkRoles: node.rotated.linkRoles,
+                  linkRoles: servedLinkRoles(node.rotated.linkRoles),
                   ring: node.rotated.ring ? ringInput(node.rotated.ring) : null,
               }
             : null,

@@ -1242,6 +1242,8 @@ const cases: Record<string, Case> = {
                         versions: [],
                         shares: [],
                         links: [],
+                        // Its maker's device names the kind.
+                        editLinks: [{ id: linkId, kdfVersion: 2, record: null }],
                     }),
                 ],
                 nextCursor: `1:${fileId}`,

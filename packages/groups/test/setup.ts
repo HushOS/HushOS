@@ -17,3 +17,5 @@ process.env.STORAGE_SECRET_ACCESS_KEY ??= 'test';
 process.env.APP_ORIGIN ??= 'http://localhost:5173';
 process.env.EMAIL_ADAPTER = 'log';
 process.env.EMAIL_FROM ??= 'HushOS <hushos@hushos.test>';
+// Off by default until links that edit are offered; on here, so a key change is held to their rules.
+process.env.DRIVE_EDIT_LINKS_ENABLED = 'true';

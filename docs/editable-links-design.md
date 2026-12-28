@@ -670,7 +670,12 @@ Each fails on something a person, an operator or an attacker would notice.
 
 5. **"Can edit"**, after "Can add files". It waits for the three pieces above, and for the server to refuse apps that don't know edit links. With that, every app that opens such a folder reads what a link wrote, so nothing has to be out one release ahead, and edit links needn't be kept to My files. The last is looked at again in E2.
 
-    - **E1, leaving a link paused**, server and web. A device that says it knows edit links still ends every one it leaves out of its batch, as with view links. Only the maker's devices can seal an edit link (section 6), so another family member's new app would end the maker's link where the plan says it is paused. The server needs a way for such a device to leave one paused.
+    - **E1, leaving a link paused**, as built. All of it is the server's to decide, so no app can end such a link by leaving it out. Behind `DRIVE_EDIT_LINKS_ENABLED`, off by default: while it is off, `editor` is a kind the server doesn't know.
+        - **Whose work it is.** A device that names `editor` in `linkRoles` gets `editLinks` beside `links`, in Drive's work and in a family's top folder: the edit links its own account made, and nobody else's. Only that account's batch seals one again (`editLinks`, the link's id and its envelope) or says that it can't (`unsealableLinks`, which ends it). From anybody else, both are passed over.
+        - **Left out, it waits** under the old key, whoever left it out, its maker's device too. It opens for nobody until a later key change by its maker's device takes it along. Resuming it outside a key change comes with E4.
+        - **Once its maker has left the family it ends** with the next key change, whoever makes it: nobody could seal it again. That holds with the switch off too, since it only ends what is dead. Ending it when they leave is E3's (section 11), and so is taking it off the family's signed list, which this doesn't.
+        - **No secret under the item's key.** An edit link among `links`, where each has one, isn't taken, and one that is sealed again keeps none (section 6).
+        - **The web says nothing new yet.** It goes on naming no kinds until it can seal one (E4).
     - **E2, keys:** link signatures, `by-link`, generations, the family record, the walker's `rekeyed` record and renewing statements, in TypeScript and Rust, with fixtures.
     - **E3, server:** the writer type, the checks of section 5, `before_link_version`, undo, removing a single version after a report. Not reachable from any client.
     - **E4, reading what a link wrote**, on the web, and resuming a paused link.
