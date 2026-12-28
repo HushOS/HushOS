@@ -1,0 +1,88 @@
+crates/hushos-core/src/drive.rs
+  s_52c72bac0a905d::t_2f78acb99ebad1 13
+crates/hushos-core/AGENTS.md
+  s_52c72bac0a905d::t_a78e29767e36ef 613
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DiskSaves.swift
+  s_4677cab5ae2f49::t_d7e7cc4d431e65 85
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Vault/RotationTests.swift
+  s_98717ff4337e50::t_ddb2e8e191cf90 559-560,935,961,979,1428
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/DriveAPI.swift
+  s_01f69efdba56ca::t_c52330c1560328 799-800,809
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Drive/Unbacked.swift
+  s_01f69efdba56ca::t_db39b4b9fa6774 261-262,268-269,309-312
+crates/hushos-core/src/drive/chunk_sealing.rs
+  s_4677cab5ae2f49::t_63375efb42d604 1-180
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_5370adfacb42ae 415,417
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault+Writes.swift
+  s_01f69efdba56ca::t_b3dd8ee6ea8157 926,1245-1250,1252-1273,1290,1474-1476,1484
+crates/hushos-core/src/drive/chunk_opening.rs
+  s_01f69efdba56ca::t_c01b33ed9e698e 32-33,38-95,113-114,121,133
+crates/hushos-core/src/lib.rs
+  s_52c72bac0a905d::t_3785af888f9184 47
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/SealedChunkTests.swift
+  s_4677cab5ae2f49::t_def7269bac3068 176-177
+packages/crypto/fuzz/verdicts.ts
+  s_52c72bac0a905d::t_ba0e3a7384c43b 2333,2352,2367
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Transfers/LargeSaveTests.swift
+  s_32ea9499c7a695::t_8b30298a625798 13,15-203,230,238-239,245,255,261,265-266,275-276,281-282
+  s_4677cab5ae2f49::t_7096405d08bc31 1-12,14,204-229,231-237,240-244,246-254,256-260,262-264,267-274,277-280
+crates/hushos-core/fuzz/src/targets.rs
+  s_2fb5f1d2b842c2::t_680b41ee8f0495 780-790,1731-1732,1750-1760,1791-1793,3072-3073,3097-3098
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9cac04d789a16ff1c83f69e68746f4ea0bb25a53",
+  "prompts": {},
+  "sessions": {
+    "s_01f69efdba56ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b3c1-dc5d-7770-843c-576ff890ab95",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_2fb5f1d2b842c2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bad3-66bf-70e0-b7f5-014684bb692e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_32ea9499c7a695": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2baea-e635-71f3-b6ba-83a337ba9e0c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_52c72bac0a905d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bad6-cf44-7b91-a1e5-de534d8eaf0b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_98717ff4337e50": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-aeec96d7b738d5600",
+        "model": "unknown"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
