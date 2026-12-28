@@ -62,6 +62,18 @@ pub fn core_roster_calls() -> &'static Value {
     CALLS.get_or_init(|| read("packages/crypto/src/__fixtures__/core-roster-calls.json"))
 }
 
+/// A link that lets people edit, as `web` or `core` made it: `crates/hushos-core/fixtures/web-link-writer.json`,
+/// `packages/crypto/src/__fixtures__/core-link-writer.json`.
+pub fn link_writer(by: &str) -> Option<&'static Value> {
+    static WEB: OnceLock<Value> = OnceLock::new();
+    static CORE: OnceLock<Value> = OnceLock::new();
+    match by {
+        "web" => Some(WEB.get_or_init(|| read("crates/hushos-core/fixtures/web-link-writer.json"))),
+        "core" => Some(CORE.get_or_init(|| read("packages/crypto/src/__fixtures__/core-link-writer.json"))),
+        _ => None,
+    }
+}
+
 /// The four people of the group fixtures, derived from the shared seeds.
 pub fn people() -> &'static [Person] {
     static PEOPLE: OnceLock<Vec<Person>> = OnceLock::new();

@@ -1,16 +1,18 @@
 import { CryptoError } from './errors';
-import { decode } from './keys';
+import { copyOf, decode } from './keys';
 import { mlDsaSign, mlDsaVerify } from './pq';
 import { mlDsa87Sign, mlDsa87Verify } from './pq-v3';
 import {
     count,
     digest,
+    hybridKeysCopy,
     IDENTITY_SIGNATURE_CONTEXT,
     key,
     signStatement,
     statement,
     text,
     verifyStatement,
+    withSigningKeys,
     type HybridPublicKey,
     type HybridSigningKey,
     type KeysStatement,
@@ -44,10 +46,13 @@ function join(length: number, ...parts: Uint8Array[]) {
 }
 
 export async function signHybridV3(message: Uint8Array, keys: HybridSigningKey) {
-    return join(
-        IDENTITY.hybridSignature,
-        await signStatement(message, keys.signingKey),
-        mlDsa87Sign(message, keys.mlDsaSecretKey, IDENTITY_V3_SIGNATURE_CONTEXT),
+    const said = copyOf(message);
+    return withSigningKeys(keys, async (own) =>
+        join(
+            IDENTITY.hybridSignature,
+            await signStatement(said, own.signingKey),
+            mlDsa87Sign(said, own.mlDsaSecretKey, IDENTITY_V3_SIGNATURE_CONTEXT),
+        ),
     );
 }
 
@@ -58,16 +63,13 @@ export async function verifyHybridV3(
     keys: HybridPublicKey,
 ) {
     if (signature.length !== IDENTITY.hybridSignature) return false;
+    const [said, given, own] = [copyOf(message), copyOf(signature), hybridKeysCopy(keys)];
     return (
-        (await verifyStatement(
-            message,
-            signature.subarray(0, ED25519.signature),
-            keys.signingPublicKey,
-        )) &&
+        (await verifyStatement(said, given.subarray(0, ED25519.signature), own.signingPublicKey)) &&
         mlDsa87Verify(
-            signature.subarray(ED25519.signature),
-            message,
-            keys.mlDsaPublicKey,
+            given.subarray(ED25519.signature),
+            said,
+            own.mlDsaPublicKey,
             IDENTITY_V3_SIGNATURE_CONTEXT,
         )
     );

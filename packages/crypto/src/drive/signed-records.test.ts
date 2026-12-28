@@ -98,6 +98,20 @@ describe('the statement', () => {
                 recordStatement(wrong as SignedRecord, written(sam)),
                 JSON.stringify(wrong.bytes),
             ).rejects.toThrow();
+        // A link signs none that names no bytes.
+        expect((await text(version, written(link))).at(-1)).toEqual(['sha256', root]);
+        for (const contentSuite of [1, 2, 3, 4])
+            await expect(
+                recordStatement(
+                    {
+                        ...version,
+                        statement: { ...older, contentSuite },
+                        bytes: 'unread',
+                    } as SignedRecord,
+                    written(link),
+                ),
+                `suite ${contentSuite}`,
+            ).rejects.toThrow('Invalid file record.');
     });
 
     it('is another for another value of any field', async () => {
