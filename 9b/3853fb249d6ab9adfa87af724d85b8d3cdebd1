@@ -1,0 +1,19 @@
+docs/editable-links-design.md
+  s_4677cab5ae2f49::t_81fb0273644e61 57,124-125,128-130,141,217,248,256-265,267-268,270-276,474-495,519-531,561,576,588,728-730,740-744,765,771,829-844
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9b3853fb249d6ab9adfa87af724d85b8d3cdebd1",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
