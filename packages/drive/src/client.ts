@@ -2239,7 +2239,7 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
 
     /*
      * What a device that holds nothing yet can show of a space before its whole feed is in (photos.ts):
-     * the files its newest changes name, with the folders above each, where none of them is in the Trash.
+     * the files its newest changes name, with their folder and the ids of all above, none of them in the Trash.
      * Opened and checked as a listing's rows are, and filed nowhere: the feed brings them again, in order.
      * `early`: whether it still is, asked before each step: no more once that pull has ended, or a lock.
      * Null where it isn't, or there is nothing to be early for.
@@ -2309,9 +2309,10 @@ export function createDriveClient(worker: Rpc, server: DriveApi, options: DriveC
         const shown = new Set(files.map(({ id }) => id).filter((id) => above.has(id)));
         const needed = new Set([...shown].flatMap((id) => [id, ...above.get(id)!]));
         const opened = await decorate(ordered.filter(({ id }) => needed.has(id)));
+        const byId = new Map(opened.map((node) => [node.id, node]));
         const newestOpen = opened.flatMap((node) =>
             shown.has(node.id) && node.openError === null
-                ? [{ node, above: above.get(node.id)! }]
+                ? [{ node, folder: byId.get(node.parentId!), above: above.get(node.id)! }]
                 : [],
         );
         return early() ? { files: newestOpen, early } : null;

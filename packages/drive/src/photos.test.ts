@@ -419,13 +419,17 @@ describe('a device that holds nothing yet, and a feed of many pages', () => {
 
     test('the newest photos are drawn meanwhile, none of the Trash, and the tree then says the rest', async () => {
         const { server, pages, newest } = many();
+        server.album(5, true);
         const at = worker(server, createMemoryMirror());
+        for (const n of [10, 11]) at.own.add(id(n));
         const index = indexOf(at);
         await index.start();
         const built = at.client.buildCatalogue(WS);
         newest.resolve();
         await vi.waitFor(() => expect(shown(index)).toEqual([10, 11]));
         expect(index.isEarly).toBe(true);
+        // The one in an album isn't among one's own.
+        expect(numbers(index.table, PHOTO_YOURS)).toEqual([10]);
         expect(index.early(id(10))).toMatchObject({
             name: 'IMG_10.jpg',
             integrity: expect.anything(),

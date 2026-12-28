@@ -381,7 +381,7 @@ function createRun(
         }
         if (!photos.length) return;
         const folders = backupFolders();
-        for (const [index, { node, above }] of photos.entries()) {
+        for (const [index, { node, folder, above }] of photos.entries()) {
             const photo = node as Photo;
             put(photo, said[index]!, Boolean(node.metadata?.attributes?.[PHOTO_ATTRIBUTE]));
             standing[made.get(node.id)!.slot] = {
@@ -389,8 +389,7 @@ function createRun(
                 mime: node.metadata?.mime ?? null,
                 folderId: node.parentId!,
                 backedUp: above.some((id) => folders.has(id)),
-                // The folder isn't open yet; the tree says so as it opens.
-                album: false,
+                album: folder !== undefined && isAlbum(folder),
             };
             early.set(node.id, photo);
         }
