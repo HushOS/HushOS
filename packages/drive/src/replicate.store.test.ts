@@ -1322,6 +1322,21 @@ describe('the outbox', () => {
         expect(await copy('large')).toMatchObject({ copied: 3 });
     });
 
+    test('says of a failed query what kind it was, not what it was asked', async () => {
+        const object = await stored(1);
+        await copy('small');
+        await purge(object);
+        await rows(`alter table drive_object_deletions
+            add constraint test_refuses check (primary_deleted_at is null) not valid`);
+        try {
+            expect((await deleteObjects(both())).failures).toEqual([
+                { object: object.objectId, error: 'DrizzleQueryError, 23514' },
+            ]);
+        } finally {
+            await rows('alter table drive_object_deletions drop constraint test_refuses');
+        }
+    });
+
     test('is done at once with an upload that never became a file', async () => {
         const object = await stored(4);
         await rows(`update drive_objects set status = 'pending' where id = $1`, object.objectId);

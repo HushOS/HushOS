@@ -162,6 +162,18 @@ export function sanitizeFailure(value: unknown, depth = 3): Failure | undefined 
         depth > 1 && input.cause !== value ? sanitizeFailure(input.cause, depth - 1) : undefined;
     return { kind, ...(code ? { code } : {}), ...(cause ? { cause } : {}) };
 }
+/*
+ * What to log or throw in place of an error: `said`, with the error's class and code and nothing else of
+ * it. A failed query's message holds its parameters, and so does the stack, which begins with it.
+ */
+export function withoutMessage(error: unknown, said: string) {
+    const failure = sanitizeFailure(error);
+    const code = failure?.code ?? failure?.cause?.code;
+    return Object.assign(new Error(said), {
+        name: failure?.kind ?? 'unknown',
+        ...(code ? { code } : {}),
+    });
+}
 // Pages behind the private prefixes, by their exact path. One that carries an
 // identifier is logged as its pattern, so the identifier never reaches the log.
 const knownPages = new Set([

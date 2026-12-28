@@ -6,6 +6,7 @@ import {
     sentFilesRepository,
     withReplicaLock,
 } from '@hushos/db';
+import { sanitizeFailure } from '@hushos/logging';
 import {
     ANSWER_WITHIN_MS,
     copyObject,
@@ -309,8 +310,13 @@ export async function replicateObjects(
     return locked.held ? counts : { ...counts, skipped: 'another worker is copying' as const };
 }
 
-const said = (error: unknown) =>
-    error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+/* What a store answered, for the event. Of a failed query only its class and code: its message holds the keys. */
+function said(error: unknown) {
+    if (!(error instanceof Error)) return String(error);
+    if (!('params' in error)) return `${error.name}: ${error.message}`;
+    const failure = sanitizeFailure(error);
+    return [failure?.kind, failure?.cause?.code].filter(Boolean).join(', ');
+}
 
 export const COPY_LEFT_DAYS = 1;
 export const COPY_AT_MOST_DAYS = 7;

@@ -239,8 +239,11 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
                 code: 'unavailable' as const,
             });
         }
-        if (error instanceof Error) useLogger().error(error);
-        if (error instanceof EvlogError) {
+        if (!(error instanceof EvlogError)) {
+            useLogger().set({ failure: sanitizeFailure(error) });
+            useLogger().error(new Error('Request failed.'));
+        } else {
+            useLogger().error(error);
             const parsed = parseError(error);
             return status(errorStatus(parsed.status), {
                 message: parsed.message,

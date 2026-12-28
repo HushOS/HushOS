@@ -1,6 +1,12 @@
 import type { WideEvent } from 'evlog';
 import { describe, expect, test } from 'vitest';
-import { authLogAction, redactAuthenticationEvent, sanitizeFailure } from './privacy';
+import {
+    authLogAction,
+    redactAuthenticationEvent,
+    sanitizeFailure,
+    withoutMessage,
+} from './privacy';
+import { inspect } from 'node:util';
 
 /*
  * Logs leave the machine, so what reaches them on a private route is an
@@ -214,6 +220,30 @@ describe('the auth block', () => {
         const loop: { name: string; cause?: unknown } = { name: 'LoopError' };
         loop.cause = loop;
         expect(sanitizeFailure(loop)).toEqual({ kind: 'LoopError' });
+    });
+
+    test('a failed query is told apart without its message, its parameters or its stack', () => {
+        // As Drizzle throws one: the message, and with it the stack, ends with the parameters.
+        const query = Object.assign(
+            new Error(`Failed query: select 1 where id = $1\nparams: ${FOLDER}`, {
+                cause: Object.assign(new Error(`Key (id)=(${FOLDER}) is taken.`), {
+                    name: 'error',
+                    code: '23505',
+                }),
+            }),
+            { name: 'DrizzleQueryError', params: [FOLDER] },
+        );
+        const bare = withoutMessage(query, 'The job failed.');
+        expect(bare).toMatchObject({
+            name: 'DrizzleQueryError',
+            message: 'The job failed.',
+            code: '23505',
+        });
+        // Whole, as the job queue keeps it: with its stack and whatever hangs on it.
+        expect(inspect(bare, { depth: null, showHidden: true })).not.toContain(FOLDER);
+        // One with neither says so, and invents no code.
+        expect(withoutMessage('gone', 'The job failed.')).toMatchObject({ name: 'unknown' });
+        expect(withoutMessage('gone', 'The job failed.')).not.toHaveProperty('code');
     });
 });
 
