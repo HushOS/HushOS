@@ -600,9 +600,9 @@ class SharedTextEditTest {
             // Closed before it read them: still there. Closed with them on screen: given up.
             model.refresh(server.root)
             eventually("the file is back") { model.state.value.folders[server.root]?.any { it.id == file } == true }
-            model.editImage(model.state.value.folders.getValue(server.root).single { it.id == file })
-            assertEquals(com.hushos.app.ui.viewers.ImageEdit.Phase.Loading, model.imageEdit!!.phase)
+            val read = editHeld(model.state.value.folders.getValue(server.root).single { it.id == file })
             model.closeImageEditor()
+            read()
             repeat(20) { main(); Thread.sleep(20) }
             assertEquals(listOf(turn), open().operations)
             model.closeImageEditor()
@@ -641,6 +641,19 @@ class SharedTextEditTest {
             com.hushos.app.data.editor.PictureEdit(emptyList()), com.hushos.app.data.editor.PictureEdit(listOf(com.hushos.core.ImageEditOp.Rotate(1u))), emptyMap(), "boats.jpg", false)
         val photo = java.io.File("../../../e2e/fixtures/images/edit/details/camera.jpg").readBytes()
         assertTrue(vault().keepPicture(drafts, work, photo, file, drafts.generation))
+    }
+
+    /*
+     * Edit on `file`, whose photo is still to be read until what this gives is called. It is held in the drafts' turns, which the editor waits
+     * for first: what is kept comes from the phone, so no answer of the server's holds it, and one read at once would be open already.
+     */
+    private fun editHeld(file: com.hushos.app.data.vault.Opened): () -> Unit {
+        val lane = DriveViewModel::class.java.getDeclaredField("draftLane").apply { isAccessible = true }.get(model) as com.hushos.app.data.editor.DraftLane
+        val read = kotlinx.coroutines.CompletableDeferred<Unit>()
+        lane.turn(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)) { read.await() }
+        model.editImage(file)
+        assertEquals(com.hushos.app.ui.viewers.ImageEdit.Phase.Loading, model.imageEdit!!.phase)
+        return { read.complete(Unit) }
     }
 
     private val drafts get() = com.hushos.app.data.editor.DraftStore.of(RuntimeEnvironment.getApplication())
@@ -702,15 +715,15 @@ class SharedTextEditTest {
         val family = setOf(file.node.workspaceId.uppercase())
         fun settle() = repeat(20) { main(); Thread.sleep(20) }
         keepPictureOf(file)
-        model.editImage(file)
-        assertEquals(com.hushos.app.ui.viewers.ImageEdit.Phase.Loading, model.imageEdit!!.phase)
+        var read = editHeld(file)
         model.closeImageEditor()
+        read()
         settle()
         assertTrue(vault().holdsPicture(drafts, file))
-        model.editImage(file)
-        assertEquals(com.hushos.app.ui.viewers.ImageEdit.Phase.Loading, model.imageEdit!!.phase)
+        read = editHeld(file)
         ended(family)
         eventually("the editor is still there") { model.imageEdit == null }
+        read()
         eventually("it is still kept") { !vault().holdsPicture(drafts, file) }
 
         // Edit was only just asked for.
@@ -807,6 +820,8 @@ class SharedTextEditTest {
         eventually("the text is open") { editor.phase == TextEdit.Phase.Editing }
         editor.buffer.append(", and mine")
         editor.markEdited()
+        // The write is due two seconds after typing: gone to at once, not in the steps a slow machine makes of them.
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(com.hushos.app.data.editor.DraftRules.WRITE_DELAY_MS))
         eventually("it isn't kept") { vault().holdsDraft(drafts, file.node.workspaceId, file.id, picture = false) }
         val at = awaits(file)
         val plain = server.extraRoutes!!
@@ -870,9 +885,9 @@ class SharedTextEditTest {
         model.closeArchiveIn(workspaces, emptySet())
         repeat(20) { main(); Thread.sleep(20) }
         assertTrue(model.imageEdit == null && vault().holdsPicture(drafts, file))
-        model.editImage(file)
-        assertEquals(com.hushos.app.ui.viewers.ImageEdit.Phase.Loading, model.imageEdit!!.phase)
+        val read = editHeld(file)
         model.closeArchiveIn(workspaces, emptySet())
+        read()
         eventually("the photo is not open") { model.imageEdit?.phase == com.hushos.app.ui.viewers.ImageEdit.Phase.Editing }
         assertTrue(model.imageEdit!!.edited && vault().holdsPicture(drafts, file))
     }
@@ -923,6 +938,8 @@ class SharedTextEditTest {
         eventually("the text is open") { editor.phase == TextEdit.Phase.Editing }
         editor.buffer.append(", and mine")
         editor.markEdited()
+        // The write is due two seconds after typing: gone to at once, not in the steps a slow machine makes of them.
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(com.hushos.app.data.editor.DraftRules.WRITE_DELAY_MS))
         eventually("it isn't kept") { vault().holdsDraft(drafts, file.node.workspaceId, file.id, picture = false) }
         family.notMember = true
         assertEquals(FamilyState.Wiped, other().families.sync(family.summary))
