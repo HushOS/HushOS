@@ -1457,19 +1457,19 @@ fn grantee_was_member(
 
 /*
  * Whether every roster from the record's through `head_version` let its granter share, and, for a link that edits, has
- * them in the family: its maker knows the address, and what it writes counts as what they let in.
+ * them in the family: its maker knows the address, and what it writes counts as what they let in. The role alone
+ * doesn't say it is one: a share with somebody who may edit has the same, and outlives its maker like any other.
  */
 fn allowed_throughout(
     rosters: &BTreeMap<u64, Roster>,
     record: &ShareRecord,
     head_version: u64,
 ) -> Result<(), CarryReason> {
+    let edit_link = record.role == ShareRole::Editor && is_link(&record.grantee);
     for version in record.roster_version..=head_version {
         let Some(roster) = rosters.get(&version) else { return Err(CarryReason::NoRoster) };
         let granter = roster.entry(&record.granter_user_id);
-        if record.role == ShareRole::Editor
-            && granter.is_none_or(|entry| entry.status != MemberStatus::Active)
-        {
+        if edit_link && granter.is_none_or(|entry| entry.status != MemberStatus::Active) {
             return Err(CarryReason::MakerLeft);
         }
         if !may_share_policy(roster, granter, false) {

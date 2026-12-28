@@ -270,6 +270,7 @@ async function recordBy(
     grantee = outsider.userId,
     to: Person = outsider,
     linkKeys = '',
+    role: 'viewer' | 'editor' = linkKeys ? 'editor' : 'viewer',
 ): Promise<SignedShareRecord> {
     return signShareRecord(
         chain,
@@ -280,7 +281,7 @@ async function recordBy(
             granteeKeyDigest: grantee.startsWith('link:')
                 ? linkKeys
                 : await granteeKeysDigest(keysOf(to)),
-            role: linkKeys ? 'editor' : 'viewer',
+            role,
             granterUserId: who.userId,
         },
         who.signer,
@@ -570,10 +571,10 @@ const editItem = (id: string, linkKeys?: string) => ({
 });
 
 /*
- * A link that edits and a view link by each of two makers, in the family that the leaver leaves and
- * comes back to: made while both were in (2), and by the leaver once back (5).
+ * A link that edits, a view link and a share with somebody outside who may edit, by each of two
+ * makers, in the family that the leaver leaves and comes back to: made while both were in (2), and by the leaver once back (5).
  */
-const makersLinks = await Promise.all(
+const madeByMakers = await Promise.all(
     (
         [
             ['here', member, backIn],
@@ -590,13 +591,15 @@ const makersLinks = await Promise.all(
             LINK_KEYS,
         );
         const views = await recordBy(maker, chain, NODE, linkGrantee(LINK));
+        const person = await recordBy(maker, chain, NODE, outsider.userId, outsider, '', 'editor');
         return [
             { ...editItem(`${name}-edits`, LINK_KEYS), record: edits },
             { ...linkItem, id: `${name}-views`, record: views },
+            shareItem(`${name}-person`, person),
         ];
     }),
 );
-const [here, gone, again] = makersLinks;
+const [here, gone, again] = madeByMakers;
 const madeIn = await listBy(
     member,
     backIn,
@@ -670,27 +673,34 @@ const carryCases: CarryCase[] = [
         },
     },
     {
-        name: 'a link that edits is carried while its maker is in the family, as a view link is',
+        name: 'a link that edits is carried while its maker is in the family, as a view link and a share are',
         chain: 'back',
         head: 2,
         document: madeIn.document,
         mark: null,
         items: [...here!, ...gone!],
         expected: {
-            carried: ['gone-edits', 'gone-views', 'here-edits', 'here-views'],
+            carried: [
+                'gone-edits',
+                'gone-person',
+                'gone-views',
+                'here-edits',
+                'here-person',
+                'here-views',
+            ],
             ended: [],
             fromRemoved: 0,
         },
     },
     {
-        name: 'a link that edits ends once its maker has left, whatever this device saw; their view link stays',
+        name: 'a link that edits ends once its maker has left, whatever this device saw; their view link stays, and so does a share with somebody who may edit',
         chain: 'back',
         head: 4,
         document: madeIn.document,
         mark: markAfterRead(null, backIn.roster, madeIn.verified),
         items: [...here!, ...gone!],
         expected: {
-            carried: ['gone-views', 'here-edits', 'here-views'],
+            carried: ['gone-person', 'gone-views', 'here-edits', 'here-person', 'here-views'],
             ended: [{ id: 'gone-edits', reason: 'maker-left' }],
             fromRemoved: 0,
         },
@@ -703,7 +713,16 @@ const carryCases: CarryCase[] = [
         mark: null,
         items: [...here!, ...gone!, ...again!],
         expected: {
-            carried: ['again-edits', 'again-views', 'gone-views', 'here-edits', 'here-views'],
+            carried: [
+                'again-edits',
+                'again-person',
+                'again-views',
+                'gone-person',
+                'gone-views',
+                'here-edits',
+                'here-person',
+                'here-views',
+            ],
             ended: [{ id: 'gone-edits', reason: 'maker-left' }],
             fromRemoved: 0,
         },

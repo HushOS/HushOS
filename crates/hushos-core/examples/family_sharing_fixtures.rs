@@ -250,7 +250,7 @@ fn main() {
     )
     .unwrap();
     let last_list: Value = serde_json::from_str(&last_list).unwrap();
-    // By the leaver while in (2): a link that edits and a view link, listed then.
+    // By the leaver while in (2): a link that edits, a view link and a share with somebody who may edit, listed then.
     let gone_edits =
         sign_edit_link_record(&back_in, AREA, NODE, EDIT_LINK, &link_keys, &leaver.user_id, &leaver.keys)
             .unwrap();
@@ -264,11 +264,21 @@ fn main() {
         &leaver.keys,
     )
     .unwrap();
+    let gone_person = sign_share_record(
+        &back_in,
+        AREA,
+        NODE,
+        &outsider_keys(),
+        ShareRole::Editor,
+        &leaver.user_id,
+        &leaver.keys,
+    )
+    .unwrap();
     let (makers_list, _) = write_family_shares(
         &back_in,
         AREA,
         None,
-        &[family_list_entry(&gone_edits).unwrap(), family_list_entry(&gone_views).unwrap()],
+        &[&gone_edits, &gone_views, &gone_person].map(|record| family_list_entry(record).unwrap()),
         &member.user_id,
         &member.keys,
     )
@@ -315,7 +325,11 @@ fn main() {
             link_keys: Some(link_keys.clone()),
             ..item("edits", NODE, &format!("link:{EDIT_LINK}"), false, &gone_edits)
         };
-        vec![(edits, 0u8), (item("views", NODE, &link_grantee, false, &gone_views), 0u8)]
+        vec![
+            (edits, 0u8),
+            (item("views", NODE, &link_grantee, false, &gone_views), 0u8),
+            outsider_item("person", NODE, &gone_person),
+        ]
     };
 
     struct Case {
@@ -469,22 +483,22 @@ fn main() {
             chain: "back",
             head: Some(2),
             ..case(
-                "a link that edits is carried while its maker is in the family, as a view link is",
+                "a link that edits is carried while its maker is in the family, as a view link and a share are",
                 &makers_list,
                 None,
                 makers_links(),
-                ended(&["edits", "views"], &[], 0),
+                ended(&["edits", "person", "views"], &[], 0),
             )
         },
         Case {
             chain: "back",
             head: Some(4),
             ..case(
-                "a link that edits ends once its maker has left; their view link stays",
+                "a link that edits ends once its maker has left; their view link and a share with somebody who may edit stay",
                 &makers_list,
                 None,
                 makers_links(),
-                ended(&["views"], &[("edits", "maker-left")], 1),
+                ended(&["person", "views"], &[("edits", "maker-left")], 2),
             )
         },
         Case {
@@ -495,7 +509,7 @@ fn main() {
                 &makers_list,
                 None,
                 makers_links(),
-                ended(&["views"], &[("edits", "maker-left")], 0),
+                ended(&["person", "views"], &[("edits", "maker-left")], 0),
             )
         },
         case(

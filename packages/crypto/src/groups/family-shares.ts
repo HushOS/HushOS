@@ -1246,18 +1246,20 @@ function granteeWasMember(
 /*
  * Whether every roster from the record's through `headVersion` let its granter share, and, for a
  * link that edits, has them in the family: its maker knows the address, and what it writes counts
- * as what they let in.
+ * as what they let in. The role alone doesn't say it is one: a share with somebody who may edit has
+ * the same, and outlives its maker like any other.
  */
 function allowedThroughout(
     rosters: ReadonlyMap<number, Roster>,
     record: ShareRecord,
     headVersion: number,
 ): true | 'no-roster' | 'maker-left' | 'not-allowed' {
+    const editLink = record.role === 'editor' && LINK_GRANTEE.test(record.grantee);
     for (let version = record.rosterVersion; version <= headVersion; version++) {
         const roster = rosters.get(version);
         if (!roster) return 'no-roster';
         const granter = rosterEntry(roster, record.granterUserId);
-        if (record.role === 'editor' && granter?.status !== 'active') return 'maker-left';
+        if (editLink && granter?.status !== 'active') return 'maker-left';
         if (!maySharePolicy(roster, granter, { active: false })) return 'not-allowed';
     }
     return true;
