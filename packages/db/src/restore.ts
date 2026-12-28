@@ -13,7 +13,7 @@ import {
 } from './drive';
 import { inFrozen } from './kept';
 import { isPastKey } from './history';
-import { checkRecords, type RequestHalves } from './record-signatures';
+import { checkRecords, keepSignatures, type RequestHalves } from './record-signatures';
 import { driveNodes, driveObjects, fileVersions } from './schema';
 
 /*
@@ -117,6 +117,7 @@ export async function restoreAsNew(input: RestoreInput) {
         )
             return { status: 'bad-signature' as const };
         const now = new Date();
+        const [signature] = await keepSignatures(tx, [signed]);
         const [made] = await tx
             .insert(fileVersions)
             .values({
@@ -128,7 +129,7 @@ export async function restoreAsNew(input: RestoreInput) {
                 keyId: version.keyId,
                 keyEpoch: version.keyId ? node.keyEpoch : null,
                 signerId: userId,
-                signature: signed.signature,
+                signature,
                 // Whose writing it is stays: restoring somebody's version is no right to delete it later.
                 writtenBy: from.writtenBy,
                 writerLink: from.writerLink,

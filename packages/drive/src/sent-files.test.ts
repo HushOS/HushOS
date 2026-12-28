@@ -228,6 +228,48 @@ describe('beginning', () => {
         });
     });
 
+    test('the commit went through and its answer was lost: asked again, it goes on with the upload that is still open', async () => {
+        const on = await link();
+        const asked = input(await on.visit());
+        const ask = () => sending.beginSentFile(on.token, ADDRESS, asked);
+        const real = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>;
+        const lost = vi.spyOn(db, 'transaction').mockImplementation((async (...args: unknown[]) => {
+            const before = (await rows()).length;
+            const result = await real(...args);
+            if ((await rows()).length > before) throw new Error('Connection terminated');
+            return result;
+        }) as never);
+        await expect(ask()).rejects.toThrow('Connection terminated');
+        lost.mockRestore();
+        expect(await rows()).toMatchObject([{ id: asked.id, status: 'open' }]);
+        expect(store.dropped).toEqual([]);
+        const { id, parts } = await ask();
+        expect(parts).toHaveLength(1);
+        expect(store.opened).toHaveLength(1);
+        const { ticket } = asked;
+        expect(await sending.completeSentFile(on.token, ADDRESS, { ticket, id, ...END })).toEqual({
+            received: true,
+        });
+    });
+
+    test('the database went away before anything was written: closed at the store, and begun anew when asked again', async () => {
+        const on = await link();
+        const asked = input(await on.visit());
+        const ask = () => sending.beginSentFile(on.token, ADDRESS, asked);
+        // Once the store has opened it, which is after everything that only looks.
+        const real = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>;
+        const away = vi.spyOn(db, 'transaction').mockImplementation((async (...args: unknown[]) => {
+            if (store.opened.length) throw new Error('Connection terminated');
+            return real(...args);
+        }) as never);
+        await expect(ask()).rejects.toThrow('Connection terminated');
+        away.mockRestore();
+        expect(await rows()).toEqual([]);
+        expect(store.dropped).toEqual(store.opened);
+        await ask();
+        expect(await rows()).toMatchObject([{ id: asked.id, status: 'open' }]);
+    });
+
     test('asked again a day later it is over, though the clean-up hasn’t come yet', async () => {
         const on = await link();
         const file = input(await on.visit());

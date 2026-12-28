@@ -974,8 +974,10 @@ export type RestoreVersionResult =
           id: string;
           status: 'refused';
           reason: RestoreVersionRefusal;
-          code: DriveErrorCode;
+          code: UploadRefusedView['code'];
           message: string;
+          /* As on UploadRefusedView: why a signature was refused. */
+          data?: Pick<NonNullable<UploadRefusedView['data']>, 'identity'>;
       };
 
 export type CopyInput = {

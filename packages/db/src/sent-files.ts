@@ -3,7 +3,7 @@ import { addLinkOpen } from './add-links';
 import { dropSentFiles } from './add-links-end';
 import type { AddTicket } from './add-ticket';
 import { db } from './client';
-import { adjustStorage, freeBytes, lockForRevocation, type Tx } from './drive';
+import { adjustStorage, freeBytes, lockForRevocation, transact, type Tx } from './drive';
 import { noteFull, noteReceived } from './link-notices';
 import { insertObject } from './object-ids';
 import { GIB, settlingPool } from './pool';
@@ -156,7 +156,7 @@ export type BeginSentFile = {
  */
 export async function beginSentFile(input: BeginSentFile) {
     return settlingPool(() =>
-        db.transaction(async (tx) => {
+        transact(async (tx) => {
             const { visit, object } = input;
             const found = await visitedLocked(tx, visit);
             if (found.status !== 'ok') return found;

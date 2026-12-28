@@ -37,7 +37,8 @@ let ws: string;
 let top: { id: string; keyEpoch: number };
 
 beforeAll(async () => {
-    edge = await loadEdge({ GROUPS_ENABLED: 'true' });
+    // The second: restoring versions, off until it is switched on.
+    edge = await loadEdge({ GROUPS_ENABLED: 'true', DRIVE_PAST_KEYS_ENABLED: 'true' });
     // After loadEdge: these open the database it chose.
     ({ driveRepository: drive } = await import('@hushos/db'));
     helpers = await import('../../../../../packages/db/test/helpers');
@@ -163,22 +164,61 @@ describe('halves', () => {
     });
 });
 
+/* A request by Sam with the halves of what `pen` signed for it. */
+const send = async (path: string, pen: ReturnType<typeof writingV2.penV2>, body: object) => {
+    const halves = wire(await pen.sent());
+    const reply = await post(sam, path, { workspaceId: ws, ...body, halves });
+    return { status: reply.status, body: reply.body };
+};
+const version = async (pen: writingV2.Pen, nodeId: string, objectId: string, id: string) => {
+    const contentKeyEnvelope = randomBytes(84);
+    const at = { workspaceId: ws, nodeId, versionId: id, objectId, contentSuite: 3 };
+    const versionSignature = b64(await pen.version(at, contentKeyEnvelope));
+    return { contentKeyEnvelope: b64(contentKeyEnvelope), versionSignature };
+};
+/* An upload begun by Sam, of a new file or of a new version of one. */
+const begin = async (of?: { id: string; currentVersionId: string | null }) => {
+    const pen = writing.penV2(sam.userId);
+    const [node, file, object] = [
+        of ?? (await made('node')),
+        await made('version'),
+        await made('object'),
+    ];
+    const reply = await send('/uploads', pen, {
+        node: of
+            ? {
+                  existing: true,
+                  id: of.id,
+                  keyEpoch: (await rowOf(of.id)).keyEpoch,
+                  expectedVersionId: of.currentVersionId,
+              }
+            : {
+                  existing: false,
+                  ...node,
+                  parentId: top.id,
+                  ...(await envelopes(pen, node.id, 'file')),
+              },
+        versionId: file.id,
+        versionIdSeed: file.idSeed,
+        objectId: object.id,
+        objectIdSeed: object.idSeed,
+        ...(await version(pen, node.id, object.id, file.id)),
+        contentNonce: b64(randomBytes(16)),
+        contentSuite: 3,
+        chunkCount: 1,
+        ciphertextSize: '4112',
+    });
+    expect(reply).toMatchObject({ status: 200 });
+    const uploadId: string = reply.body.upload.id;
+    return { uploadId, nodeId: node.id, versionId: file.id, objectId: object.id };
+};
+const parts = [{ partNumber: 1, etag: 'one' }];
+
 /*
  * The other writes, one after another: each is stored only if the halves in its request get as far as the check,
  * so one that loses them on the way is refused here (drive.version2.test.ts has their rules).
  */
 test('a new name, an upload, a copy and an upload attached beside all bring theirs', async () => {
-    const send = async (path: string, pen: ReturnType<typeof writingV2.penV2>, body: object) => {
-        const halves = wire(await pen.sent());
-        const reply = await post(sam, path, { workspaceId: ws, ...body, halves });
-        return { status: reply.status, body: reply.body };
-    };
-    const version = async (pen: writingV2.Pen, nodeId: string, objectId: string, id: string) => {
-        const contentKeyEnvelope = randomBytes(84);
-        const at = { workspaceId: ws, nodeId, versionId: id, objectId, contentSuite: 3 };
-        const versionSignature = b64(await pen.version(at, contentKeyEnvelope));
-        return { contentKeyEnvelope: b64(contentKeyEnvelope), versionSignature };
-    };
     const renamed = async (pen: writingV2.Pen, nodeId: string, metadataVersion: number) => {
         const metadataEnvelope = randomBytes(296);
         const at = { workspaceId: ws, nodeId, kind: 'file' as const };
@@ -194,35 +234,6 @@ test('a new name, an upload, a copy and an upload attached beside all bring thei
             metadataSignature: b64(signature),
         };
     };
-    const begin = async () => {
-        const pen = writing.penV2(sam.userId);
-        const [node, file, object] = [
-            await made('node'),
-            await made('version'),
-            await made('object'),
-        ];
-        const reply = await send('/uploads', pen, {
-            node: {
-                existing: false,
-                ...node,
-                parentId: top.id,
-                ...(await envelopes(pen, node.id, 'file')),
-            },
-            versionId: file.id,
-            versionIdSeed: file.idSeed,
-            objectId: object.id,
-            objectIdSeed: object.idSeed,
-            ...(await version(pen, node.id, object.id, file.id)),
-            contentNonce: b64(randomBytes(16)),
-            contentSuite: 3,
-            chunkCount: 1,
-            ciphertextSize: '4112',
-        });
-        expect(reply).toMatchObject({ status: 200 });
-        const uploadId: string = reply.body.upload.id;
-        return { uploadId, nodeId: node.id, versionId: file.id, objectId: object.id };
-    };
-    const parts = [{ partNumber: 1, etag: 'one' }];
 
     const first = await begin();
     let pen = writing.penV2(sam.userId);
@@ -330,5 +341,61 @@ describe('an app that signs with the keys from before the upgrade', () => {
         expect(reply.body.results).toMatchObject([
             { id: version.id, status: 'refused', ...upgraded },
         ]);
+    });
+
+    test('and of each version it restores, where what was restored before it stays', async () => {
+        const land = async (of?: Parameters<typeof begin>[0]) => {
+            const { uploadId, versionId, objectId } = await begin(of);
+            const ended = await post(sam, `/uploads/${uploadId}/complete`, {
+                workspaceId: ws,
+                parts,
+            });
+            expect(ended.status).toBe(200);
+            return { node: await rowOf(ended.body.node.id), versionId, objectId };
+        };
+        /* A file with an earlier version, and the request that restores it as `by` signs. */
+        const toRestore = async (by: writingV2.Pen) => {
+            const past = await land();
+            const { node } = await land(past.node);
+            const now = await made('version');
+            return {
+                nodeId: node.id,
+                keyEnvelope: b64(node.keyEnvelope!),
+                fromVersionId: past.versionId,
+                expectedVersionId: node.currentVersionId,
+                versionId: now.id,
+                versionIdSeed: now.idSeed,
+                ...(await version(by, node.id, past.objectId, now.id)),
+            };
+        };
+        const restore = (pen: ReturnType<typeof writingV2.penV2>, files: object[]) =>
+            send(`/workspaces/${ws}/versions/restore`, pen, { files });
+        let pen = writing.penV2(sam.userId);
+        // The second as an app signs that hasn't noticed the upgrade.
+        const files = [await toRestore(pen), await toRestore(writing.penV1(sam.userId))] as const;
+        const reply = await restore(pen, [...files]);
+        expect(reply.status).toBe(200);
+        expect(reply.body.results).toMatchObject([
+            { id: files[0].nodeId, status: 'restored' },
+            { id: files[1].nodeId, status: 'refused', reason: 'bad-signature', ...upgraded },
+        ]);
+        expect((await rowOf(files[0].nodeId)).currentVersionId).toBe(files[0].versionId);
+
+        // The database fails one of them: the other's answer stands. A lone one's request fails, as any would.
+        pen = writing.penV2(sam.userId);
+        const [failing, other] = [await toRestore(pen), await toRestore(pen)];
+        const ask = (statement: string) => edge.db.$client.query(statement);
+        await ask(
+            `alter table file_versions add constraint fails check (id <> '${failing.versionId}')`,
+        );
+        try {
+            expect((await restore(pen, [failing])).status).toBe(503);
+            expect((await restore(pen, [other, failing])).body.results).toMatchObject([
+                { id: other.nodeId, status: 'restored' },
+                { id: failing.nodeId, status: 'refused', code: 'unavailable' },
+            ]);
+        } finally {
+            await ask('alter table file_versions drop constraint fails');
+        }
     });
 });

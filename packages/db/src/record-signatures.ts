@@ -73,6 +73,8 @@ export class RequestHalves {
     readonly #places = new Map<string, { batch: number; place: BatchPlace }>();
     /* The root a batch's signature was found good over, by whose it is: it is good over no other. */
     readonly #good = new Map<string, string>();
+    /* Those it was found wrong over. Another root is still asked: which one is the batch's isn't known then. */
+    readonly #wrong = new Set<string>();
 
     constructor(sent: SentHalves = { batches: [], records: [] }) {
         this.#batches = sent.batches;
@@ -95,7 +97,12 @@ export class RequestHalves {
         const good = this.#good.get(whose);
         if (good !== undefined && good !== hex(root)) return null;
         if (good === undefined) {
-            if (!verifyBatchRoot(root, batch, by.writer, by.mlDsaPublicKey)) return null;
+            const over = `${whose} ${hex(root)}`;
+            if (this.#wrong.has(over)) return null;
+            if (!verifyBatchRoot(root, batch, by.writer, by.mlDsaPublicKey)) {
+                this.#wrong.add(over);
+                return null;
+            }
             this.#good.set(whose, hex(root));
         }
         return { id, batch, index: sent.place.index, path: sent.place.path };
@@ -260,8 +267,25 @@ export async function signingIdentity(tx: Tx, userId: string) {
 
 /* A record about to be stored, as each version signs it, with what the app sent. */
 export type SentRecord = SignedStatement & { record: SignedRecord };
-/* One that was found good: `ordinary` says it is its signer's own writing. */
-export type CheckedRecord = { form: StatementForm; signature: KeptSignature };
+/*
+ * One that was found good: `ordinary` says it is its signer's own writing. No column takes its signature as it
+ * is here: only keepSignatures makes a row's of it, which stores the half that goes with it.
+ */
+export type CheckedRecord = { form: StatementForm; checked: Buffer; half: Half | null };
+/*
+ * The signatures of records that are about to be written, as their columns take them, their lattice halves
+ * stored in the same transaction. Called where the rows are written, once nothing can refuse the write any
+ * more: a refusal that commits would leave the halves of a record there isn't.
+ */
+export async function keepSignatures<const T extends readonly CheckedRecord[]>(tx: Tx, records: T) {
+    await storeHalves(
+        tx,
+        records.flatMap(({ half }) => half ?? []),
+    );
+    return records.map(({ checked }) => checked as KeptSignature) as {
+        [K in keyof T]: KeptSignature;
+    };
+}
 const FORMS = { written: 'ordinary', saved: 'saved', resealed: 'resealed' } as const;
 
 /*
@@ -287,7 +311,7 @@ async function justUpgraded(tx: Tx, userId: string, keyVersion: number, signingK
 /*
  * Whether `userId` signed every one of `records`, with the keys the account has now and in the version those
  * keys sign: null if not. Checked inside the writing transaction, before any row changes, so a write either
- * lands signed or not at all; the lattice halves are stored in the same one.
+ * lands signed or not at all. Nothing is stored here (keepSignatures).
  *
  * `resent`: a request that goes again as the very same bytes, also after an upgrade (a family's folder, made
  * with its member list). Such a one may be in version 1 still, as its member list may name the keys from
@@ -312,7 +336,7 @@ export async function checkRecords(
         for (const record of records) {
             const form = signedForm(signingPublicKey, record);
             if (!form) return null;
-            checked.push({ form, signature: keptV1(Buffer.from(record.signature)) });
+            checked.push({ form, checked: keptV1(Buffer.from(record.signature)), half: null });
         }
         return checked;
     }
@@ -323,17 +347,15 @@ export async function checkRecords(
         signingPublicKey,
         mlDsaPublicKey,
     };
-    const stored: Half[] = [];
     for (const { record, signature } of records) {
         const whole = await wholeSignature(record, signature, by, halves);
         // Only a key change locks a record again and keeps its writer's beside it.
         if (!whole || whole.form === 'rekeyed') return null;
         checked.push({
             form: FORMS[whole.form],
-            signature: Buffer.from(signature) as KeptSignature,
+            checked: Buffer.from(signature),
+            half: whole.half,
         });
-        stored.push(whole.half);
     }
-    await storeHalves(tx, stored);
     return checked;
 }

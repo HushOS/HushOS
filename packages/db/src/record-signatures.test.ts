@@ -162,6 +162,31 @@ test('one request’s batch is checked once, and covers nothing that isn’t in 
     expect(await formOf(named(1), { signature: signed[0]!.signature, halves }, other)).toBeNull();
 });
 
+test('a batch whose signature is wrong is checked once, and a place that isn’t in one spoils it for nobody', async () => {
+    const records = [named(1), named(2), named(3)];
+    const pen = penV2(maya);
+    const signatures = [];
+    for (const { statement, envelope } of records as Extract<
+        SignedRecord,
+        { record: 'metadata' }
+    >[])
+        signatures.push(await pen.name(statement, Buffer.from(envelope)));
+    const all = await pen.sent();
+    const broken = { ...all.batches[0]!, signature: Buffer.from(all.batches[0]!.signature) };
+    broken.signature[9]! ^= 1;
+    const wrong = new RequestHalves({ ...all, batches: [broken] });
+    checked.mockClear();
+    for (const [at, record] of records.entries())
+        expect(await formOf(record, { signature: signatures[at]!, halves: wrong })).toBeNull();
+    expect(checked).toHaveBeenCalledTimes(1);
+    // The first asked about has another one's place, which leads to another root: that says nothing of the rest.
+    const [first, ...rest] = all.records;
+    const swapped = { ...all, records: [{ ...rest[0]!, id: first!.id }, ...rest] };
+    const halves = new RequestHalves(swapped);
+    expect(await formOf(records[0]!, { signature: signatures[0]!, halves })).toBeNull();
+    expect(await formOf(records[2]!, { signature: signatures[2]!, halves })).toBe('written');
+});
+
 describe('a record locked again in a key change', () => {
     /* Sam's record in version 1, kept as Maya changes the file's key. */
     const origin = (): RowOrigin => ({

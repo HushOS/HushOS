@@ -34,6 +34,7 @@ import type {
     MadeNode,
     MoveOf,
     NameBeforeView,
+    RestoreVersionRefusal,
     ShareRecordView,
     SignatureHalves,
     UploadRefusedView,
@@ -1470,35 +1471,51 @@ export async function restoreVersions(
     for (const { nodeId } of files)
         may.set(nodeId, await driveRepository.authorize(userId, workspaceId, nodeId));
     const halves = requestHalves(sent);
-    const results = [];
-    for (const file of files) {
-        const access = may.get(file.nodeId);
-        const done = access
-            ? await restoreRepository.restoreAsNew({
-                  workspaceId,
-                  userId,
-                  nodeId: file.nodeId,
-                  keyEnvelope: keyEnvelope(file.keyEnvelope),
-                  fromVersionId: file.fromVersionId,
-                  expectedVersionId: file.expectedVersionId,
-                  version: {
-                      id: file.versionId,
-                      contentKeyEnvelope: anyVersionEnvelope(file.contentKeyEnvelope),
-                      signature: signature(file.versionSignature),
-                      keyId: namedKey(file),
-                  },
-                  halves,
-              })
-            : { status: 'not-found' as const };
-        if (done.status === 'ok') {
-            const node = viewFor(access!)(done.node);
-            results.push({ id: file.nodeId, status: 'restored' as const, node });
-            continue;
+    // All of them read before the first is written: one that can't be read refuses the request, not its rest.
+    const asked = files.map((file) => ({
+        workspaceId,
+        userId,
+        nodeId: file.nodeId,
+        keyEnvelope: keyEnvelope(file.keyEnvelope),
+        fromVersionId: file.fromVersionId,
+        expectedVersionId: file.expectedVersionId,
+        version: {
+            id: file.versionId,
+            contentKeyEnvelope: anyVersionEnvelope(file.contentKeyEnvelope),
+            signature: signature(file.versionSignature),
+            keyId: namedKey(file),
+        },
+        halves,
+    }));
+    const results = await inTurn(asked, async (file) => {
+        const id = file.nodeId;
+        const access = may.get(id);
+        const refused = (reason: RestoreVersionRefusal) => ({
+            id,
+            status: 'refused' as const,
+            reason,
+        });
+        const tryOne = await tried(async () =>
+            access ? restoreRepository.restoreAsNew(file) : { status: 'not-found' as const },
+        );
+        if ('error' in tryOne) {
+            const { error } = tryOne;
+            const byIdentity =
+                error instanceof driveRepository.UpgradedIdentityError ||
+                error instanceof driveRepository.OutdatedIdentityError;
+            // A failure of the server's with the only file is the request's, which goes again by itself.
+            if (!byIdentity && files.length === 1) throw error;
+            // What was restored before it stays, and its answer with it.
+            const { code, message, data } = uploadRefused(id, error);
+            const reason = code === 'bad-signature' ? code : 'unavailable';
+            return { ...refused(reason), code, message, ...(data && { data }) };
         }
+        const done = tryOne.value;
+        if (done.status === 'ok')
+            return { id, status: 'restored' as const, node: viewFor(access!)(done.node) };
         const { code, message } = restoreVersionRefusals[done.status]();
-        const refused = { id: file.nodeId, status: 'refused' as const, reason: done.status };
-        results.push({ ...refused, code, message });
-    }
+        return { ...refused(done.status), code, message };
+    });
     return { results };
 }
 
@@ -2226,7 +2243,7 @@ function uploadToBegin(workspaceId: string, input: UploadBeginInput) {
 /*
  * Begin: the store's multipart upload is opened first (an abandoned one costs
  * nothing until parts arrive and is swept), then the reservation and pending rows
- * are written in one transaction; a refusal there aborts the multipart upload.
+ * are written in one transaction; where nothing came of that, the multipart upload is let go of again.
  */
 export async function beginUpload(userId: string, workspaceId: string, input: UploadBeginInput) {
     const asked = uploadToBegin(workspaceId, input);
@@ -2251,15 +2268,41 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
     return { upload: uploadView(row), ...(await presignParts(row, 1, MAX_PART_URLS_PER_REQUEST)) };
 }
 
-/* Begin's second half, its multipart upload open at the store: closed there again when refused. */
+/* Closes an upload at the store. Left open by a failure here, the store drops it by itself. */
+export const closeUpload = (at: { objectKey: string; multipartId: string }) =>
+    primaryStore()
+        .abortMultipart(at.objectKey, at.multipartId)
+        .catch(() => {});
+/*
+ * Writes down an upload that was just opened at the store, which is closed there again when nothing came of
+ * it: an answer that `keeps` says no to, or a failure. Not where the database may have committed and only its
+ * answer was lost: the row then names the upload, and the same begin sent again goes on with it.
+ */
+export async function noteUpload<T>(
+    at: { objectKey: string; multipartId: string },
+    write: () => Promise<T>,
+    keeps: (result: T) => boolean,
+) {
+    let result;
+    try {
+        result = await write();
+    } catch (error) {
+        if (!driveRepository.mayHaveCommitted(error)) await closeUpload(at);
+        throw error;
+    }
+    if (!keeps(result)) await closeUpload(at);
+    return result;
+}
+
+/* Begin's second half, its multipart upload open at the store. */
 async function reserveUpload(input: driveRepository.UploadBegin) {
     const { userId, workspaceId } = input;
-    const result = await driveRepository.beginUpload(input);
-    // Refused, or begun before and its answer lost: what was opened at the store just now is not needed.
-    if (result.status !== 'ok' || result.again)
-        await primaryStore()
-            .abortMultipart(input.object.objectKey, input.multipartId)
-            .catch(() => {});
+    const result = await noteUpload(
+        { objectKey: input.object.objectKey, multipartId: input.multipartId },
+        () => driveRepository.beginUpload(input),
+        // Begun before and its answer lost: that one is gone on with, not what was opened just now.
+        (begun) => begun.status === 'ok' && !begun.again,
+    );
     if (result.status !== 'ok') {
         switch (result.status) {
             case 'over-quota':

@@ -56,6 +56,7 @@ export { MAX_KEPT_BY_OTHERS } from './kept';
 import { insertObject } from './object-ids';
 import {
     checkRecords,
+    keepSignatures,
     recordSignature,
     signingIdentity,
     type CheckedRecord,
@@ -126,20 +127,55 @@ class Refusal extends Error {
 }
 
 /*
+ * What failed once a transaction's work was done and its commit was on its way: the database may have
+ * committed, and only the answer was lost. Anything thrown before that was rolled back.
+ */
+const atCommit = new WeakSet<object>();
+export const mayHaveCommitted = (error: unknown) =>
+    typeof error === 'object' && error !== null && atCommit.has(error);
+/* A transaction whose failure can be asked about so. For one that a caller has to clear up after. */
+export async function transact<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
+    let done = false;
+    try {
+        return await db.transaction(async (tx) => {
+            const result = await work(tx);
+            done = true;
+            return result;
+        });
+    } catch (error) {
+        if (done && typeof error === 'object' && error !== null) atCommit.add(error);
+        throw error;
+    }
+}
+
+/*
  * A transaction that commits only the outcomes named in `keep`; any other
  * result is returned with every write before it undone. For writes that can
  * be refused partway (an id already taken, a later folder in a batch), where a
  * plain return would commit what came before: a storage reservation, a node
  * with no version, the first folders of a batch that "lands whole or not at all".
  */
-export async function transactionKeeping<T extends { status: string }>(
+export function transactionKeeping<T extends { status: string }>(
     keep: readonly T['status'][],
+    work: (tx: Tx) => Promise<T>,
+) {
+    return transactionWhere<T>((status) => keep.includes(status), work);
+}
+/* The same, committing every outcome but those named: for work whose refusals mostly let go of something. */
+function transactionUndoing<T extends { status: string }>(
+    undo: readonly T['status'][],
+    work: (tx: Tx) => Promise<T>,
+) {
+    return transactionWhere<T>((status) => !undo.includes(status), work);
+}
+async function transactionWhere<T extends { status: string }>(
+    commits: (status: T['status']) => boolean,
     work: (tx: Tx) => Promise<T>,
 ): Promise<T> {
     try {
-        return await db.transaction(async (tx) => {
+        return await transact(async (tx) => {
             const result = await work(tx);
-            if (!keep.includes(result.status)) throw new Refusal(result);
+            if (!commits(result.status)) throw new Refusal(result);
             return result;
         });
     } catch (error) {
@@ -1320,13 +1356,14 @@ export async function createRootIn(tx: Tx, input: CreateRootInput) {
     const [name] = (await checkRecords(tx, input.userId, [record], halves, { resent })) ?? [];
     if (!name) return { status: 'bad-signature' as const };
     const changeSeq = await nextChangeSeq(tx, input.workspaceId);
+    const [metadataSignature] = await keepSignatures(tx, [name]);
     await tx.insert(driveNodes).values({
         id: input.id,
         workspaceId: input.workspaceId,
         parentId: null,
         kind: 'folder',
         ...input.envelopes,
-        metadataSignature: name.signature,
+        metadataSignature,
         metadataSignerId: input.userId,
         createdBy: input.userId,
         changeSeq,
@@ -1422,6 +1459,8 @@ export async function createFolders(input: {
             input.halves,
         );
         if (!names) return { status: 'bad-signature' as const, id: null };
+        // For them all at once; a folder refused below undoes it with the rest.
+        const signatures = await keepSignatures(tx, names);
         const created = new Map<
             string,
             { depth: number; keyEpoch: number; ancestors: Ancestor[] }
@@ -1471,7 +1510,7 @@ export async function createFolders(input: {
                     parentId: folder.parentId,
                     kind: 'folder',
                     ...folder.envelopes,
-                    metadataSignature: names[index]!.signature,
+                    metadataSignature: signatures[index]!,
                     metadataSignerId: input.userId,
                     createdBy: input.userId,
                     changeSeq: firstSeq + index,
@@ -1559,13 +1598,14 @@ export async function renameNode(input: {
             }))
         )
             return { status: 'too-many-kept' as const };
+        const [metadataSignature] = await keepSignatures(tx, [name]);
         const [updated] = await tx
             .update(driveNodes)
             .set({
                 metadataEnvelope: input.metadataEnvelope,
                 metadataVersion: input.metadataVersion + 1,
                 metadataSignerId: input.userId,
-                metadataSignature: name.signature,
+                metadataSignature,
                 ...NO_METADATA_ORIGIN,
                 changeSeq,
                 ...(input.quiet ? {} : { updatedAt: new Date() }),
@@ -2941,6 +2981,10 @@ async function beginUploadOnce(input: UploadBegin) {
         if (reserve > 0n && spendable(storage) < reserve)
             return { status: 'over-quota' as const, free: named(spendable(storage)) };
         await adjustStorage(tx, input.workspaceId, 0n, reserve);
+        const [versionSignature, metadataSignature] = await keepSignatures(
+            tx,
+            name ? [versionRecord, name] : [versionRecord],
+        );
         if (!input.node.existing) {
             const [node] = await tx
                 .insert(driveNodes)
@@ -2950,7 +2994,7 @@ async function beginUploadOnce(input: UploadBegin) {
                     parentId: input.node.parentId,
                     kind: 'file',
                     ...input.node.envelopes,
-                    metadataSignature: name!.signature,
+                    metadataSignature: metadataSignature!,
                     metadataSignerId: input.userId,
                     createdBy: input.userId,
                     changeSeq: null,
@@ -2985,7 +3029,7 @@ async function beginUploadOnce(input: UploadBegin) {
                 contentKeyEnvelope: input.version.contentKeyEnvelope,
                 ...nameOfKey(input.version.keyId, keyEpoch),
                 signerId: input.userId,
-                signature: versionRecord.signature,
+                signature: versionSignature,
                 // A move's copy may lose it again as it lands (settleMove).
                 writtenBy: input.userId,
                 status: 'pending',
@@ -3278,17 +3322,18 @@ export async function startCompleting(
                 )
                     return { status: 'bad-signature' as const };
             }
+            const [nameSignature] = checked ? await keepSignatures(tx, [checked]) : [];
             await tx
                 .update(driveUploads)
                 .set({
                     status: 'completing',
                     completingAt: new Date(),
                     ...(name &&
-                        checked && {
+                        nameSignature && {
                             nameVersion: name.metadataVersion,
                             nameKeyEpoch: name.keyEpoch,
                             nameEnvelope: name.metadataEnvelope,
-                            nameSignature: checked.signature,
+                            nameSignature,
                             nameChangeSeq: name.changeSeq ?? null,
                         }),
                 })
@@ -4024,7 +4069,8 @@ async function attachUploadOnce(
     move: MoveRecord | null,
     writer?: string,
 ) {
-    return db.transaction(async (tx) => {
+    // Every other refusal comes before the first write, or lets the upload go and has to be kept.
+    return transactionUndoing(['conflict'], async (tx) => {
         const sourceThere = await lockForCompletion(tx, workspaceId, writer, move);
         const [upload] = await tx
             .select(uploadColumns)
@@ -4101,11 +4147,11 @@ async function attachUploadOnce(
         const [version, name] = (await checkRecords(tx, input.userId, records, input.halves)) ?? [];
         if (!version || (move && (await overclaims(tx, { name, version }, move))))
             return { status: 'bad-signature' as const };
-        const signed = {
+        const signedWith = (signature: KeptSignature) => ({
             signerId: input.userId,
-            signature: version.signature,
+            signature,
             ...NO_VERSION_ORIGIN,
-        };
+        });
 
         if (input.mode === 'same-node') {
             if (!chain || chain.purged) {
@@ -4148,12 +4194,13 @@ async function attachUploadOnce(
                 return { status: 'conflicted' as const, currentVersionId: node.currentVersionId };
             const opened = await openedUp(chain);
             if (opened) return opened;
+            const [signature] = await keepSignatures(tx, [version]);
             await tx
                 .update(fileVersions)
                 .set({
                     contentKeyEnvelope: input.contentKeyEnvelope,
                     ...nameOfKey(input.keyId, input.keyEpoch),
-                    ...signed,
+                    ...signedWith(signature),
                 })
                 .where(eq(fileVersions.id, row.versionId));
             await tx
@@ -4203,6 +4250,7 @@ async function attachUploadOnce(
             return { status: 'stale' as const };
         const opened = await openedUp(parent);
         if (opened) return opened;
+        const [signature, metadataSignature] = await keepSignatures(tx, [version, name!]);
         const [created] = await tx
             .insert(driveNodes)
             .values({
@@ -4215,7 +4263,7 @@ async function attachUploadOnce(
                 keyEnvelope: input.node.keyEnvelope,
                 metadataEnvelope: input.node.metadataEnvelope,
                 metadataSignerId: input.userId,
-                metadataSignature: name!.signature,
+                metadataSignature,
                 createdBy: input.userId,
                 changeSeq: null,
             })
@@ -4230,7 +4278,7 @@ async function attachUploadOnce(
                 nodeId: input.node.id,
                 contentKeyEnvelope: input.contentKeyEnvelope,
                 ...nameOfKey(input.keyId, input.node.keyEpoch),
-                ...signed,
+                ...signedWith(signature),
             })
             .where(eq(fileVersions.id, row.versionId));
         await tx
@@ -4731,6 +4779,7 @@ export async function publishNewFile(
     at: { objectId: string; parent: Walk; changeSeq: number; writerLink?: string },
 ) {
     const now = new Date();
+    const [metadataSignature, signature] = await keepSignatures(tx, [signed.name, signed.version]);
     const [made] = await tx
         .insert(driveNodes)
         .values({
@@ -4739,7 +4788,7 @@ export async function publishNewFile(
             parentId: node.parentId,
             kind: 'file',
             ...node.envelopes,
-            metadataSignature: signed.name.signature,
+            metadataSignature,
             metadataSignerId: userId,
             createdBy: userId,
             createdLink: at.writerLink,
@@ -4759,7 +4808,7 @@ export async function publishNewFile(
             contentKeyEnvelope: version.contentKeyEnvelope,
             ...nameOfKey(version.keyId, node.envelopes.keyEpoch),
             signerId: userId,
-            signature: signed.version.signature,
+            signature,
             writtenBy: userId,
             writerLink: at.writerLink,
             status: 'ready',

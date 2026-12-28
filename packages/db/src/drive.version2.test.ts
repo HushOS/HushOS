@@ -16,7 +16,7 @@ import { onSigningVersion3, penV1, penV2, type Pen } from '../test/writing';
 import * as links from './add-links';
 import { db } from './client';
 import * as drive from './drive';
-import { checkRecords, UpgradedIdentityError } from './record-signatures';
+import { checkRecords, keepSignatures, UpgradedIdentityError } from './record-signatures';
 import { restoreAsNew } from './restore';
 import { driveNodes, driveSignatureBatches, driveSignatureHalves, fileVersions } from './schema';
 import * as sent from './sent-files';
@@ -137,6 +137,60 @@ const file = async (parent: Folder) =>
     publish(ok(await begin(pen(), { in: parent }), 'ok').uploadId);
 const top = async (): Promise<Folder> => ok(await root(pen()), 'created').root;
 
+/* An upload whose bytes are there, but whose folder's key (or its file's own) changed on the way. */
+async function lateUpload(node: { in: Folder } | { of: drive.NodeRow }) {
+    const { uploadId } = ok(await begin(pen(), node), 'ok');
+    await db
+        .update(driveNodes)
+        .set({ keyEpoch: sql`${driveNodes.keyEpoch} + 1` })
+        .where(eq(driveNodes.id, 'of' in node ? node.of.id : node.in.id));
+    ok(await drive.startCompleting(owner.workspaceId, uploadId), 'ok');
+    ok(await drive.finishCompleting(owner.workspaceId, uploadId, 4096n), 'conflicted');
+    const { rows } = await db.execute<{ version_id: string; object_id: string }>(
+        sql`select version_id, object_id from drive_uploads where id = ${uploadId}`,
+    );
+    return { uploadId, versionId: rows[0]!.version_id, objectId: rows[0]!.object_id };
+}
+/* Attached as a new file in `parent`, under the key the folder has by then. */
+async function attachBeside(
+    by: Pen,
+    { uploadId, versionId, objectId }: Awaited<ReturnType<typeof lateUpload>>,
+    parent: Folder,
+    { id = randomUUID() as string, parentKeyEpoch = parent.keyEpoch + 1 } = {},
+) {
+    const { contentKeyEnvelope, signature } = await record(by, id, objectId, versionId);
+    return drive.attachUpload(owner.workspaceId, uploadId, {
+        mode: 'sibling',
+        userId: owner.userId,
+        contentKeyEnvelope,
+        versionSignature: signature,
+        node: { id, parentId: parent.id, ...(await sealed(by, id, 'file', parentKeyEpoch)) },
+        halves: await by.halves(),
+    });
+}
+/* The name an upload of a new file ends with, sealed again. */
+async function endWithName(by: Pen, uploadId: string) {
+    const { rows } = await db.execute<{ node_id: string; key_epoch: number }>(
+        sql`select node_id, key_epoch from drive_uploads where id = ${uploadId}`,
+    );
+    const metadataEnvelope = randomBytes(100);
+    const statement = {
+        workspaceId: owner.workspaceId,
+        nodeId: rows[0]!.node_id,
+        kind: 'file' as const,
+        metadataVersion: 2,
+    };
+    const name = {
+        metadataVersion: 1,
+        keyEpoch: Number(rows[0]!.key_epoch),
+        metadataEnvelope,
+        metadataSignature: await by.name(statement, metadataEnvelope),
+    };
+    const { workspaceId, userId } = owner;
+    const sending = await by.halves();
+    return drive.startCompleting(workspaceId, uploadId, userId, name, undefined, sending);
+}
+
 /*
  * The writes, each up to the one that is asked about: `at` says what it takes to get there and gives the write
  * itself, for whichever pen it is signed with; `signs` is how many records that one stores.
@@ -186,66 +240,31 @@ const WRITES: Record<
     'the name an upload ends with': {
         signs: 1,
         at: async () => {
-            const parent = await top();
-            const { uploadId } = ok(await begin(pen(), { in: parent }), 'ok');
-            const [upload] = await db
-                .execute<{ node_id: string; key_epoch: number }>(
-                    sql`select n.id as node_id, n.key_epoch from drive_uploads u join drive_nodes n on n.id = u.node_id where u.id = ${uploadId}`,
-                )
-                .then(({ rows }) => rows);
-            const metadataEnvelope = randomBytes(100);
-            const statement = {
-                workspaceId: owner.workspaceId,
-                nodeId: upload!.node_id,
-                kind: 'file' as const,
-                metadataVersion: 2,
-            };
-            return async (by) =>
-                drive.startCompleting(
-                    owner.workspaceId,
-                    uploadId,
-                    owner.userId,
-                    {
-                        metadataVersion: 1,
-                        keyEpoch: Number(upload!.key_epoch),
-                        metadataEnvelope,
-                        metadataSignature: await by.name(statement, metadataEnvelope),
-                    },
-                    undefined,
-                    await by.halves(),
-                );
+            const { uploadId } = ok(await begin(pen(), { in: await top() }), 'ok');
+            return (by) => endWithName(by, uploadId);
         },
     },
     'an upload attached beside': {
         signs: 2,
         at: async () => {
             const parent = await top();
-            const { uploadId } = ok(await begin(pen(), { in: parent }), 'ok');
-            // A key change moved the folder's epoch while the bytes were on their way.
-            await db
-                .update(driveNodes)
-                .set({ keyEpoch: sql`${driveNodes.keyEpoch} + 1` })
-                .where(eq(driveNodes.id, parent.id));
-            ok(await drive.startCompleting(owner.workspaceId, uploadId), 'ok');
-            ok(await drive.finishCompleting(owner.workspaceId, uploadId, 4096n), 'conflicted');
-            const upload = await db.execute<{ version_id: string; object_id: string }>(
-                sql`select version_id, object_id from drive_uploads where id = ${uploadId}`,
-            );
-            const { version_id: versionId, object_id: objectId } = upload.rows[0]!;
+            const late = await lateUpload({ in: parent });
+            return (by) => attachBeside(by, late, parent);
+        },
+    },
+    'an upload attached to its file': {
+        signs: 1,
+        at: async () => {
+            const of = await file(await top());
+            const { uploadId, versionId, objectId } = await lateUpload({ of });
             return async (by) => {
-                const id = randomUUID();
-                const { contentKeyEnvelope, signature } = await record(by, id, objectId, versionId);
-                const node = {
-                    id,
-                    parentId: parent.id,
-                    ...(await sealed(by, id, 'file', parent.keyEpoch + 1)),
-                };
+                const mine = await record(by, of.id, objectId, versionId);
                 return drive.attachUpload(owner.workspaceId, uploadId, {
-                    mode: 'sibling',
+                    mode: 'same-node',
                     userId: owner.userId,
-                    contentKeyEnvelope,
-                    versionSignature: signature,
-                    node,
+                    keyEpoch: of.keyEpoch + 1,
+                    contentKeyEnvelope: mine.contentKeyEnvelope,
+                    versionSignature: mine.signature,
                     halves: await by.halves(),
                 });
             };
@@ -393,6 +412,32 @@ describe.each(table)('%s', (name, signs, at) => {
     });
 });
 
+describe('a write whose signatures hold and that is refused for something else keeps no half', () => {
+    test('an upload attached beside: the folder has another key by now, or the id is taken', async () => {
+        await driveOn(3);
+        const parent = await top();
+        const late = await lateUpload({ in: parent });
+        const before = await stored();
+        const old = { parentKeyEpoch: parent.keyEpoch };
+        expect((await attachBeside(pen(), late, parent, old)).status).toBe('stale');
+        expect(await stored()).toEqual(before);
+        const taken = { id: parent.id };
+        expect((await attachBeside(pen(), late, parent, taken)).status).toBe('conflict');
+        expect(await stored()).toEqual(before);
+        // It can still be attached.
+        expect((await attachBeside(pen(), late, parent)).status).toBe('published');
+    });
+
+    test('the name an upload ends with: it says as its writer’s own what was only saved', async () => {
+        await driveOn(3);
+        const saving = penV2(owner.userId, { form: 'saved' });
+        const { uploadId } = ok(await begin(saving, { in: await top() }), 'ok');
+        const before = await stored();
+        expect((await endWithName(pen(), uploadId)).status).toBe(REFUSED);
+        expect(await stored()).toEqual(before);
+    });
+});
+
 test('a row keeps the signature with its head, and each half under the digest of the Ed25519 one', async () => {
     await driveOn(3);
     const by = penV2(owner.userId);
@@ -448,21 +493,16 @@ test('a half that is sent again keeps one row, with its date renewed', async () 
     const signature = await by.name(statement, envelope);
     const sending = await by.halves();
     const send = () =>
-        db.transaction((tx) =>
-            checkRecords(
-                tx,
-                owner.userId,
-                [
-                    {
-                        ...metadataSigned({ ...statement, metadataEnvelope: envelope }, signature),
-                        record: { record: 'metadata', statement, envelope },
-                    },
-                ],
-                sending,
-            ),
-        );
+        db.transaction(async (tx) => {
+            const signed = {
+                ...metadataSigned({ ...statement, metadataEnvelope: envelope }, signature),
+                record: { record: 'metadata' as const, statement, envelope },
+            };
+            const checked = await checkRecords(tx, owner.userId, [signed], sending);
+            return keepSignatures(tx, checked!);
+        });
     const long = new Date(0);
-    expect(await send()).toEqual([{ form: 'ordinary', signature }]);
+    expect(await send()).toEqual([signature]);
     await db.update(driveSignatureHalves).set({ storedAt: long });
     await db.update(driveSignatureBatches).set({ storedAt: long });
     await send();
