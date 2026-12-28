@@ -774,6 +774,15 @@ export function fileProgress(item: Pick<UploadItem, 'size' | 'loaded' | 'total'>
 function thumbnailBytesOf(trailer: Uint8Array | null | undefined) {
     return trailer && trailer.length > 16 ? trailer.length - 16 : 0;
 }
+/*
+ * Whether a begun upload may be a file by now, whatever this device heard of it. An older row doesn't
+ * say whether finishing was asked: one with all its parts there may have been.
+ */
+function mayHaveFinished({ finishAsked, file, thumbnail, parts }: JournalEntry) {
+    if (finishAsked !== undefined) return finishAsked;
+    const landed = Object.values(parts).filter(({ etag }) => etag).length;
+    return landed >= plannedChunks(file.size, thumbnailBytesOf(thumbnail));
+}
 
 function isConflicted(error: unknown) {
     return (
@@ -989,6 +998,8 @@ export function createTransferManager(options: TransferManagerOptions) {
      * that loss ends in (crypto-transport.ts).
      */
     const inWorker = new Map<string, { u: Internal; bytes: number; going: boolean }>();
+    /* The files of copies being checked now: held until that ends, even once the copy is cancelled or removed. */
+    const checks = new Set<UploadFile>();
     /* What copies hold in this page and the worker, looked at anew each time. A tool's results have their own budget. */
     function copiesHeld(): CopiesHeld {
         const held: CopiesHeld = { moving: 0, paused: 0, failed: 0 };
@@ -997,13 +1008,15 @@ export function createTransferManager(options: TransferManagerOptions) {
             // Being checked, it goes on by itself.
             return item.status === 'paused' && !checking ? 'paused' : 'moving';
         };
+        const add = (file: UploadFile | null, as: keyof CopiesHeld) => {
+            if (file && inMemory(file)) for (const part of file.parts) held[as] += part.byteLength;
+        };
+        // Whatever comes of the check, it lets go of the file or leaves it to its upload as it ends.
+        for (const file of checks) add(file, 'moving');
         for (const u of uploads.values()) {
             if (u.item.origin !== 'copy') continue;
-            // A check that failed lets go of its file as it ends: not kept, as `unverified` is.
-            const checking = u.item.status === 'failed' ? null : u.checking;
-            for (const file of new Set([u.file, u.unverified, checking]))
-                if (file && inMemory(file))
-                    for (const part of file.parts) held[standing(u)] += part.byteLength;
+            for (const file of new Set([u.file, u.unverified]))
+                if (file && !checks.has(file)) add(file, standing(u));
         }
         for (const { u, bytes, going } of inWorker.values())
             held[going ? 'moving' : standing(u)] += bytes;
@@ -1548,6 +1561,20 @@ export function createTransferManager(options: TransferManagerOptions) {
             }
         }
     }
+    /*
+     * On disk before its completion is sent, as a digest is before its part: a row that can't say so
+     * would have a file deleted since made again (mayHaveFinished). Tried twice, then not sent.
+     */
+    async function journalFinish(u: Internal) {
+        const journal = journalOf(u);
+        const { entry } = u;
+        if (!journal || !entry) return;
+        const asked = () =>
+            journal.update(entry.id, (row) =>
+                row.uploadId === entry.uploadId ? { ...row, finishAsked: true } : row,
+            );
+        await asked().catch(asked);
+    }
     /* Drops the begun row only: the upload is starting over and stays queued. */
     async function journalRemove(u: Internal) {
         // A produced result keeps its row in memory only, and drops it as a journaled one would.
@@ -1759,6 +1786,19 @@ export function createTransferManager(options: TransferManagerOptions) {
      */
     async function lost(u: Internal) {
         await endForGood(u, 'This copy didn’t finish. Save it again.');
+        options.onEvent?.({ type: 'lost', item: u.item });
+    }
+    /*
+     * A copy the server no longer knows, though it may have finished: somebody may have deleted the file
+     * since, so it isn't made again by itself.
+     */
+    async function goneSince(u: Internal) {
+        await endForGood(
+            u,
+            u.item.move
+                ? 'This may have been moved and deleted since. If it’s still where it was, move it again.'
+                : 'This may have been copied and deleted since. Copy it again if you need it.',
+        );
         options.onEvent?.({ type: 'lost', item: u.item });
     }
     /*
@@ -2626,6 +2666,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             stash: u.stash,
             move: u.item.move ?? null,
             parts: {},
+            finishAsked: false,
             expiresAt: begun.upload.expiresAt,
             createdAt: now(),
             updatedAt: now(),
@@ -2848,7 +2889,10 @@ export function createTransferManager(options: TransferManagerOptions) {
         let sent = false;
         let name = record;
         const recordRun = async () => {
-            if (!recorded) await u.produced?.beforeComplete?.();
+            if (!recorded) {
+                await journalFinish(u);
+                await u.produced?.beforeComplete?.();
+            }
             recorded = true;
         };
         const check = () => {
@@ -3633,7 +3677,10 @@ export function createTransferManager(options: TransferManagerOptions) {
                     throw new Error('Cancelled.');
             }
     }
-    /* Where a reopened upload stands; one whose keys are gone starts over unless it is finished, or finishing. */
+    /*
+     * Where a reopened upload stands; one whose keys are gone starts over unless it is finished, or
+     * finishing. `gone` is where it stands once the server doesn't know it.
+     */
     async function standing(
         u: Internal,
         opened: boolean,
@@ -3645,7 +3692,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             if (error instanceof DriveApiError && error.status === 404) return gone;
             throw error;
         });
-        return opened || state === 'completed' || state === 'completing' ? state : 'restart';
+        return opened || ['completed', 'completing', 'gone'].includes(state) ? state : 'restart';
     }
 
     /* What the worker needs to hold an upload's keys again; the trailer must be the journaled one. */
@@ -3668,7 +3715,7 @@ export function createTransferManager(options: TransferManagerOptions) {
      * upload the server holds as conflicted has all its bytes and wants attaching;
      * one that is gone or expired must start over.
      */
-    type Reconciled = 'ok' | 'conflicted' | 'completed' | 'completing' | 'restart';
+    type Reconciled = 'ok' | 'conflicted' | 'completed' | 'completing' | 'restart' | 'gone';
     async function reconcile(u: Internal): Promise<Reconciled> {
         if (!u.uploadId) return 'restart';
         // Being let go of (letGo): what it is once that is answered, never sent on into.
@@ -3712,6 +3759,9 @@ export function createTransferManager(options: TransferManagerOptions) {
                 // The server is still finishing it; a retry reconciles again. Starting
                 // over here would upload a duplicate beside the one about to appear.
                 fail(u, 'This upload is still finishing. Retry in a moment.');
+                return true;
+            case 'gone':
+                await goneSince(u);
                 return true;
             default:
                 return false;
@@ -3962,10 +4012,12 @@ export function createTransferManager(options: TransferManagerOptions) {
         const u = uploads.get(id);
         if (!u) return { ok: false as const, reason: 'unknown' as const };
         u.unverified = u.checking = file;
+        if (u.item.origin === 'copy') checks.add(file);
         try {
             return u.entry ? await attachBegun(u, u.entry, file) : await attachQueued(u, file);
         } finally {
             if (u.checking === file) u.checking = null;
+            checks.delete(file);
             room.look();
         }
     }
@@ -4036,10 +4088,12 @@ export function createTransferManager(options: TransferManagerOptions) {
                         break;
                     }
                 }
-            state = same ? await standing(u, opened) : 'restart';
+            // A copy goes on from its stash unasked; a file was chosen again by the person, who wants it there.
+            const gone = u.finishAsked && onlyHere(u.item.origin) ? 'gone' : 'restart';
+            state = same ? await standing(u, opened, gone) : 'restart';
             if (over()) return unknown;
             // Still finishing under keys that are gone: nothing was proven, so Retry checks again.
-            if (!opened && state === 'completing') {
+            if (state === 'gone' || (!opened && state === 'completing')) {
                 await settleReconciled(u, state);
                 return { ok: false as const, reason: 'failed' as const };
             }
@@ -4325,13 +4379,16 @@ export function createTransferManager(options: TransferManagerOptions) {
     }
 
     /*
-     * The row of an upload that may go on, `over` once it can't, and `expired` where nothing came of
-     * it on the server, so that its bytes, if this device has them, are to be sent again. Past the end
+     * The row of an upload that may go on, `over` once it can't, `expired` where nothing came of it on
+     * the server, so that its bytes, if this device has them, are to be sent again, and `gone` for a
+     * copy the server no longer knows that may have been a file (mayHaveFinished). Past the end
      * written down here the server says: it may have given more time and its answer, or the row's
      * change, been lost. No answer ends nothing: the upload is listed, and asked about again as it
      * resumes (reconcile).
      */
-    async function stillThere(entry: JournalEntry): Promise<JournalEntry | 'over' | 'expired'> {
+    async function stillThere(
+        entry: JournalEntry,
+    ): Promise<JournalEntry | 'over' | 'expired' | 'gone'> {
         if (new Date(entry.expiresAt).getTime() > now()) return entry;
         try {
             const { upload } = await api.uploadState(entry.workspaceId, entry.uploadId);
@@ -4348,8 +4405,11 @@ export function createTransferManager(options: TransferManagerOptions) {
                 .catch(() => {});
             return { ...entry, expiresAt };
         } catch (error) {
-            // Cleared away once its time ran out, as attachBegun has it too (`standing`).
-            if (error instanceof DriveApiError && error.status === 404) return 'expired';
+            // Cleared away once its time ran out, or its file deleted for good, as attachBegun has it too.
+            if (error instanceof DriveApiError && error.status === 404) {
+                if (!mayHaveFinished(entry)) return 'expired';
+                return onlyHere(entry.origin ?? 'file') ? 'gone' : 'over';
+            }
             return abortSettled(error) ? 'over' : entry;
         }
     }
@@ -4372,6 +4432,7 @@ export function createTransferManager(options: TransferManagerOptions) {
         const queuedById = new Map(waiting.map((entry) => [entry.id, entry]));
         const ids: string[] = [];
         const stashed: string[] = [];
+        const gone = new Set<string>();
         const restoredItem = (u: Internal) => {
             if (options.claim) u.release = held.get(u.item.id)!;
             u.held = true;
@@ -4389,7 +4450,9 @@ export function createTransferManager(options: TransferManagerOptions) {
             const queued = waiting.find((row) => row.id === kept.id) ?? null;
             // Its reservation ran out, and a copy's bytes are here: taken up below as one never begun.
             const again = stands === 'expired' && queued?.stash && options.stash;
-            const entry = typeof stands === 'string' ? null : stands;
+            // Listed too, to say so (below).
+            if (stands === 'gone') gone.add(kept.id);
+            const entry = stands === 'gone' ? kept : typeof stands === 'string' ? null : stands;
             if (!again) queuedById.delete(kept.id);
             if (uploads.has(kept.id) || forgottenSince(kept, began)) continue;
             // Over, or begun under the previous suite, which nothing here can
@@ -4445,6 +4508,7 @@ export function createTransferManager(options: TransferManagerOptions) {
             // Kept so a begin sent again for these ids carries the seeds that made them.
             u.seeds = entry.idSeeds ?? null;
             u.uploadId = entry.uploadId;
+            u.finishAsked = mayHaveFinished(entry);
             u.keyEpoch = entry.keyEpoch;
             u.entry = entry;
             u.queued = queued;
@@ -4511,12 +4575,13 @@ export function createTransferManager(options: TransferManagerOptions) {
         // Copies without bytes on this device are lost, not left waiting for a file nobody has.
         for (const id of ids) {
             const u = uploads.get(id);
-            if (u && onlyHere(u.item.origin) && !u.stash) await lost(u);
+            if (u && gone.has(id)) await goneSince(u);
+            else if (u && onlyHere(u.item.origin) && !u.stash) await lost(u);
         }
         // A lock while those were let go of: the worker can open nothing.
         if (epoch !== at) return ids;
         // Stashed bytes need nobody: continue from them at once.
-        for (const id of stashed) void resume(id);
+        for (const id of stashed) if (!gone.has(id)) void resume(id);
         return ids;
     }
 

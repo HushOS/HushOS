@@ -203,6 +203,36 @@ describe('room is back as soon as the bytes are gone', () => {
         expect(h.item(from.ids[0]!).status).toBe('failed');
     });
 
+    test.each(['begun', 'only queued'])(
+        'for one cancelled and removed while its folder is looked up (%s): once that ends',
+        async (how) => {
+            const from = await left();
+            const [first, second] = from.ids as [string, string];
+            await from.before.manager.cancel(second);
+            if (how === 'only queued') from.journal.entries.clear();
+            let answer!: () => void;
+            const looked = new Promise<void>((resolve) => (answer = resolve));
+            const h = reloaded(from, {
+                openNodes: async () => {
+                    await looked;
+                    return { parent: node('root', null) };
+                },
+            });
+            await h.manager.restore('ws');
+            await settle(100);
+            expect(h.opened).toEqual(['one']);
+            void h.manager.cancel(first);
+            await settle(100);
+            h.manager.remove(first);
+            await settle(100);
+            expect(h.state().uploads).toEqual([]);
+            expect(await asked(h, 1_000)).toBe(false);
+            answer();
+            await settle(100);
+            expect(await asked(h)).toBe(true);
+        },
+    );
+
     test('for one the worker lost by itself: it takes it from its stash, never waiting for itself', async () => {
         const h = tab({ stash: fakeStash() });
         const id = await copy(h, 'one');
@@ -500,6 +530,94 @@ describe('one that waits longer than its reservation', () => {
 });
 
 /* The server deletes a move's original in the step that publishes its copy, and in no other. */
+/* A copy whose tab went, and which the server no longer knows as the next one opens. */
+describe('one the server no longer knows', () => {
+    const GONE = 'This may have been copied and deleted since. Copy it again if you need it.';
+    const WHEN = ['past its end', 'before its end'];
+    /* `asked`: its completion was sent and not heard of, as the tab went. */
+    async function forgotten(options: { asked: boolean; when: string; older?: boolean }) {
+        const stash = fakeStash();
+        const before = tab({ stash, completeHold: () => new Promise(() => {}) });
+        const id = await copy(before, 'one');
+        if (options.asked) await before.land();
+        const { journal } = before;
+        const entry = { ...journal.entries.get(id)! };
+        if (options.older) delete entry.finishAsked;
+        if (options.when === 'past its end')
+            entry.expiresAt = new Date(Date.now() - 1).toISOString();
+        journal.entries.set(id, entry);
+        before.server.uploads.clear();
+        const h = reloaded({ before, stash, journal });
+        await h.manager.restore('ws');
+        for (let n = 0; n < 3; n++) await h.land();
+        return { h, id, stash, journal };
+    }
+
+    test.each(WHEN)('%s, and it may have finished: said, and never sent again', async (when) => {
+        for (const older of [false, true]) {
+            const { h, id, stash, journal } = await forgotten({ asked: true, when, older });
+            expect(h.item(id)).toMatchObject({ status: 'failed', error: GONE, needsFile: true });
+            expect(h.server.begins).toEqual([]);
+            // Nothing of it is left to come back, or to take up room.
+            expect([stash.bytes.size, journal.entries.size, journal.queued.size]).toEqual([
+                0, 0, 0,
+            ]);
+            await h.manager.retry(id);
+            await settle(1_000);
+            expect(h.server.begins).toEqual([]);
+            expect(await asked(h)).toBe(true);
+        }
+    });
+
+    test.each(WHEN)('%s, and it never finished: it starts over once', async (when) => {
+        for (const older of [false, true]) {
+            const { h, id } = await forgotten({ asked: false, when, older });
+            expect(h.item(id).status).toBe('done');
+            expect(h.server.begins).toHaveLength(1);
+        }
+    });
+
+    test('all of it sent, but finishing never asked: it starts over too', async () => {
+        const stash = fakeStash();
+        const before = tab({ stash });
+        const id = await copy(before, 'one');
+        const { journal } = before;
+        const update = journal.update.bind(journal);
+        // The tab goes between the last part and the mark.
+        journal.update = (row, patch) =>
+            patch({ ...journal.entries.get(row)! }).finishAsked
+                ? new Promise(() => {})
+                : update(row, patch);
+        await before.land();
+        journal.update = update;
+        expect(before.server.completed).toEqual([]);
+        expect(Object.values(journal.entries.get(id)!.parts)[0]!.etag).toBe('etag');
+        before.server.uploads.clear();
+        const h = reloaded({ before, stash, journal });
+        await h.manager.restore('ws');
+        for (let n = 0; n < 3; n++) await h.land();
+        expect(h.item(id).status).toBe('done');
+        expect(h.server.begins).toHaveLength(1);
+    });
+
+    test('a journal that can’t note that finishing is asked: it isn’t asked', async () => {
+        const h = tab({ stash: fakeStash() });
+        const id = await copy(h, 'one');
+        const update = h.journal.update.bind(h.journal);
+        h.journal.update = async (row, patch) => {
+            if (patch({ ...h.journal.entries.get(row)! }).finishAsked) throw new Error('No disk.');
+            await update(row, patch);
+        };
+        await h.land();
+        expect(h.server.completed).toEqual([]);
+        expect(h.item(id).status).toBe('failed');
+        h.journal.update = update;
+        await h.manager.retry(id);
+        await settle(1_000);
+        expect(h.item(id).status).toBe('done');
+    });
+});
+
 describe('a move that waits', () => {
     async function moving() {
         const it = await waiting({}, move);

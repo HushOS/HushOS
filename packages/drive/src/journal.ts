@@ -100,6 +100,11 @@ export type JournalEntry = {
     /* The file this upload moves here, when it is a move; absent on older rows. */
     move?: UploadMove | null;
     parts: Record<string, JournalPart>;
+    /*
+     * Whether its completion may have been sent, written before it is: only one never finished is sent
+     * again where the server no longer knows it (mayHaveFinished). Absent on older rows.
+     */
+    finishAsked?: boolean;
     expiresAt: string;
     createdAt: number;
     updatedAt: number;
