@@ -373,6 +373,7 @@ export const historyResponse = t.Object({
     ),
     nextCursor: t.Nullable(t.String()),
     whole: t.Boolean(),
+    replacedAt: t.Nullable(t.String()),
 });
 
 /* GET /drive/nodes/:id/shares. */

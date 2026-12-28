@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { generateKey, openVersion, sealVersion } from '@hushos/crypto/drive';
 import { historyKeyId, openHistoryEntry, sealHistoryEntry } from '@hushos/crypto/history';
 import { judgePast } from '@hushos/crypto/replaced-history';
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
     closeDatabase,
@@ -27,7 +27,13 @@ import * as drive from './drive';
 import { pastPage, type RingInput } from './history';
 import * as keptRepair from './kept-repair';
 import * as rotations from './rotations';
-import { driveReplacedHistory, driveReplacedKeys, fileVersions, driveNodes } from './schema';
+import {
+    driveNodes,
+    driveReplacedHistory,
+    driveReplacedKeys,
+    driveReplacedParts,
+    fileVersions,
+} from './schema';
 import { historyListStatement, listedVersion } from './signatures';
 
 import {
@@ -300,6 +306,55 @@ describe('a key change of a file with earlier versions', () => {
         Object.assign(run, await change(own, folder));
         expect(await pages({ pastKeys: 'every', versions: 0 })).toEqual(whole);
         expect(await pages({ versions: 3 })).toHaveLength(3);
+
+        // But for those that wait to be compared, or have a record kept: they are read all the same.
+        const all = [folder.id, a!.id, b!.id, c!.id];
+        const every = { pastKeys: 'every', versions: 1 } as const;
+        await db
+            .update(fileVersions)
+            .set({ keyIdWaits: true })
+            .where(and(eq(fileVersions.nodeId, a!.id), isNotNull(fileVersions.supersededAt)));
+        expect(await pages(every)).toEqual([[folder.id], [a!.id], [b!.id, c!.id]]);
+        const kept = (await versionsOf(b!.id)).filter((version) => version.supersededAt);
+        await db.insert(driveReplacedParts).values(
+            kept.map(({ id }) => ({
+                workspaceId: own.workspaceId,
+                nodeId: b!.id,
+                kind: 'version' as const,
+                versionId: id,
+                keyEpoch: b!.epoch,
+                envelope: garbage(84),
+                replacedBy: [owner.userId],
+            })),
+        );
+        expect(await pages(every)).toEqual(all.map((id) => [id]));
+        await db.delete(driveReplacedParts);
+        await db.update(fileVersions).set({ keyIdWaits: false });
+        expect(await pages(every)).toEqual([all]);
+    });
+
+    test('counts what is under a key this change ended itself, for a file that comes up again', async () => {
+        const file = await own.file(folder);
+        const other = await own.file(folder);
+        for (let i = 0; i < 3; i++) await older(own, file, owner.userId);
+        const run = await change(own, folder);
+        const above = await run.send(folder, root);
+        for (const each of [file, other]) await run.send(each, above.now);
+        // Their folder got a key again since, as after one that opened for nobody.
+        await db
+            .update(driveNodes)
+            .set({ parentKeyEpoch: folder.epoch })
+            .where(inArray(driveNodes.id, [file.id, other.id]));
+        const both = [file.id, other.id].sort();
+        const page = async (versions: number) => {
+            const work = await rotations.listRotationWork({ ...run, pastKeys: 'every', versions });
+            return work.nodes.map((node) => node.id);
+        };
+        expect(await page(3)).toEqual(both);
+        expect(await page(2)).toEqual(both[0] === file.id ? [file.id] : [other.id]);
+        const read = await recordsRead(() => page(3));
+        const past = (await versionsOf(file.id)).filter((version) => version.supersededAt);
+        expect(past.every(({ id }) => read.has(id))).toBe(true);
     });
 
     test('a save can’t name a key that ended as the file’s', async () => {

@@ -825,18 +825,27 @@ export const driveApi = new Elysia()
                     drive.discardVersion(user.id, body.workspaceId, params.id, params.currentId),
             )
             /*
-             * Every earlier version of a file, only while `currentId` is its current one, as above. All of
-             * them or none: 403 where another person saved one that whoever asks may not delete.
+             * Every earlier version of a file, only while `currentId` is its current one, as above, and none was
+             * replaced after `replacedAt`, which `/history` gave with it: 409 `stale` otherwise. All of them or none: 403 where another person saved one that whoever asks may not delete.
              */
             .delete(
                 '/drive/nodes/:id/history/beneath/:currentId',
                 {
                     params: t.Object({ id: uuidSchema, currentId: uuidSchema }),
-                    body: t.Object({ workspaceId: uuidSchema }),
+                    body: t.Object({
+                        workspaceId: uuidSchema,
+                        replacedAt: t.String({ format: 'date-time' }),
+                    }),
                     response: { 200: historyDiscardedResponse },
                 },
                 async ({ user, params, body }) =>
-                    drive.discardHistory(user.id, body.workspaceId, params.id, params.currentId),
+                    drive.discardHistory(
+                        user.id,
+                        body.workspaceId,
+                        params.id,
+                        params.currentId,
+                        body.replacedAt,
+                    ),
             )
             /*
              * A cleaned copy that wasn't shared after all, removed only while the version its maker

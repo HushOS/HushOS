@@ -54,8 +54,17 @@ type EntryRow = {
     prev_signer_key_version: number | null;
     prev_signature: Buffer | null;
 };
+type Epochs = Pick<EntryRow, 'key_epoch' | 'prev_key_epoch'>;
+/* The files the running change gave a key already, with the epoch the one before it had. */
+type Changed = ReadonlyMap<string, number>;
 /* The epoch of the key a past one was sealed under before the running change, or since, where that made its entry. */
-const sealedBefore = (row: EntryRow) => row.prev_key_epoch ?? row.key_epoch;
+const sealedBefore = (row: Epochs) => row.prev_key_epoch ?? row.key_epoch;
+/*
+ * The entries from before the running change, by the epoch of the key each was sealed under then: a key that ended
+ * since is open again for a device that starts from there.
+ */
+const endedBefore = (changed: Changed) => (row: Epochs & { node_id: string }) =>
+    sealedBefore(row) <= (changed.get(row.node_id) ?? Infinity);
 
 const named = (keyId: Uint8Array) => Buffer.from(keyId).toString('base64url');
 const ofFile = (row: PastKeyOf) => `${row.node_id}/${named(row.key_id)}`;
@@ -64,26 +73,27 @@ const ofFile = (row: PastKeyOf) => `${row.node_id}/${named(row.key_id)}`;
 const EARLIER = sql`v.status = 'ready' and v.superseded_at is not null`;
 type PastKeyOf = { node_id: string; key_id: Buffer };
 /*
- * The earlier versions of these files that something is still to be settled for, whole: those under a key that
- * isn't among `closed`, those without a name and those that wait to be compared. The rest are on a list already,
- * and nobody needs more of them than their key (epochsOf, keysOf).
+ * The earlier versions of these files that something is still to be settled for: those under a key that isn't
+ * among `closed`, those without a name and those that wait to be compared. The rest are on a list already, and
+ * nobody needs more of them than their key (epochsOf, keysOf).
  */
+const unsettled = (nodeIds: readonly string[], closed: readonly PastKeyOf[]) => sql`
+    file_versions v
+    left join drive_replaced_parts p on p.node_id = v.node_id and p.version_id = v.id
+    left join (
+        select node_id, decode(name, 'hex') as key_id
+        from unnest(${uuids(closed.map((row) => row.node_id))},
+                    string_to_array(${closed.map((row) => row.key_id.toString('hex')).join(',')}, ','))
+            as c(node_id, name)
+    ) closed on closed.node_id = v.node_id and closed.key_id = v.key_id
+    where v.node_id = any(${uuids(nodeIds)}) and ${EARLIER}
+      and (closed.key_id is null or v.key_id_waits or p.version_id is not null)`;
 async function earlierOf(tx: Tx, nodeIds: readonly string[], closed: readonly PastKeyOf[]) {
-    const keys = closed.map((row) => row.key_id.toString('hex')).join(',');
     const { rows } = await tx.execute<Earlier>(sql`
         select v.node_id, v.id, v.object_id, o.content_suite, v.content_key_envelope, v.signer, v.signature,
-               v.rekey_signature, v.key_id, v.key_epoch, v.key_id_waits, v.unopened,
-               p.version_id is not null as replaced
-        from file_versions v
+               v.rekey_signature, v.key_id, v.key_epoch, v.key_id_waits, v.unopened, v.replaced
+        from (select v.*, p.version_id is not null as replaced from ${unsettled(nodeIds, closed)}) v
         join drive_objects o on o.id = v.object_id
-        left join drive_replaced_parts p on p.node_id = v.node_id and p.version_id = v.id
-        left join (
-            select node_id, decode(name, 'hex') as key_id
-            from unnest(${uuids(closed.map((row) => row.node_id))}, string_to_array(${keys}, ','))
-                as c(node_id, name)
-        ) closed on closed.node_id = v.node_id and closed.key_id = v.key_id
-        where v.node_id = any(${uuids(nodeIds)}) and ${EARLIER}
-          and (closed.key_id is null or v.key_id_waits or p.version_id is not null)
         order by v.node_id, v.id`);
     return rows;
 }
@@ -106,21 +116,18 @@ async function keysOf(tx: Tx, nodeId: string, but: readonly string[]) {
     return rows.map((row) => named(row.key_id));
 }
 /*
- * How many earlier versions a key change's work reads whole of each file: with its past keys carried, those no list
- * closes, and otherwise all. A page of work ends by it as well as by its files (rotations.ts).
+ * How many earlier versions historyWork reads whole of each file, asked the same; with `changed` null all of them,
+ * as for a device that carries no past keys. A page of work ends by it as well as by its files (rotations.ts).
  */
-export async function countRead(tx: Tx, nodeIds: readonly string[], carried: boolean) {
+export async function countRead(tx: Tx, nodeIds: readonly string[], changed: Changed | null) {
+    const { rows: entries } = changed
+        ? await tx.execute<PastKeyOf & Epochs>(sql`
+              select node_id, key_id, key_epoch, prev_key_epoch from drive_history_keys
+              where node_id = any(${uuids(nodeIds)})`)
+        : { rows: [] };
+    const closed = entries.filter(endedBefore(changed ?? new Map()));
     const { rows } = await tx.execute<{ node_id: string; read: number }>(sql`
-        select v.node_id, count(*)::int as read
-        from file_versions v
-        where v.node_id = any(${uuids(nodeIds)}) and ${EARLIER}
-          ${
-              carried
-                  ? sql`and not exists (select 1 from drive_history_keys h
-                                        where h.node_id = v.node_id and h.key_id = v.key_id)`
-                  : sql``
-          }
-        group by v.node_id`);
+        select v.node_id, count(*)::int as read from ${unsettled(nodeIds, closed)} group by v.node_id`);
     return new Map(rows.map((row) => [row.node_id, row.read]));
 }
 async function entriesOf(tx: Tx, nodeIds: readonly string[]) {
@@ -230,14 +237,12 @@ function entryOf(
 export async function historyWork(
     tx: Tx,
     nodeIds: readonly string[],
-    /* Those the running change gave a key already, with the epoch the one before it had. */
-    changed: ReadonlyMap<string, number> = new Map(),
+    changed: Changed = new Map(),
 ) {
     const out = new Map<string, HistoryWork>();
     if (!nodeIds.length) return out;
     const entries = await entriesOf(tx, nodeIds);
-    /* Those from before the running change: a key it ended since is open again for one that starts from there. */
-    const from = (row: EntryRow) => sealedBefore(row) <= (changed.get(row.node_id) ?? Infinity);
+    const from = endedBefore(changed);
     const versions = grouped(await earlierOf(tx, nodeIds, entries.filter(from)));
     const rows = grouped(entries);
     const epochs = await epochsOf(tx, [...rows.keys()]);

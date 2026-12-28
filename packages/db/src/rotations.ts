@@ -324,6 +324,15 @@ function recordOf(row: {
         ? { statement: row.record, signature: row.recordSignature, mlDsaKey: row.recordMlDsaKey }
         : null;
 }
+/* The items the running change gave a key already, with the epoch the one before it had. */
+const changedAlready = (
+    nodes: readonly { id: string; prevKeyEnvelope: Buffer | null; prevKeyEpoch: number | null }[],
+) =>
+    new Map(
+        nodes.flatMap(({ id, prevKeyEnvelope, prevKeyEpoch }) =>
+            prevKeyEnvelope && prevKeyEpoch !== null ? [[id, prevKeyEpoch]] : [],
+        ),
+    );
 async function workNodes(
     tx: Tx,
     page: SubtreeRow[],
@@ -375,15 +384,7 @@ async function workNodes(
                   ),
               )
         : [];
-    const history = await historyWork(
-        tx,
-        [...carries],
-        new Map(
-            nodes.flatMap(({ id, prevKeyEnvelope, prevKeyEpoch }) =>
-                prevKeyEnvelope && prevKeyEpoch !== null ? [[id, prevKeyEpoch]] : [],
-            ),
-        ),
-    );
+    const history = await historyWork(tx, [...carries], changedAlready(nodes));
     const shares = ids.length
         ? await tx
               .select({
@@ -661,11 +662,18 @@ async function rotationWorkIn(tx: Tx, input: RotationWorkInput) {
 /* The files of a page up to the one whose earlier versions go past `most`; the first one always. */
 async function withinVersions(tx: Tx, rows: SubtreeRow[], most: number, pastKeys?: PastKeys) {
     if (!rows.length) return rows;
-    const read = await countRead(
-        tx,
-        rows.map((row) => row.id),
-        pastKeys !== undefined,
-    );
+    const ids = rows.map((row) => row.id);
+    const nodes = pastKeys
+        ? await tx
+              .select({
+                  id: driveNodes.id,
+                  prevKeyEnvelope: driveNodes.prevKeyEnvelope,
+                  prevKeyEpoch: driveNodes.prevKeyEpoch,
+              })
+              .from(driveNodes)
+              .where(inArray(driveNodes.id, ids))
+        : null;
+    const read = await countRead(tx, ids, nodes && changedAlready(nodes));
     let sum = 0;
     const past = rows.findIndex((row) => (sum += read.get(row.id) ?? 0) > most);
     return past === -1 ? rows : rows.slice(0, Math.max(past, 1));

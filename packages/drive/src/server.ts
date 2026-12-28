@@ -1421,6 +1421,7 @@ export async function listHistory(
         })),
         nextCursor: page.nextCursor,
         whole: page.whole,
+        replacedAt: page.replacedAt?.toISOString() ?? null,
     } satisfies HistoryPage;
 }
 
@@ -1580,12 +1581,13 @@ export async function discardVersion(
     }
 }
 
-/* Every earlier version of a file at once, all or none, only while the one the person looked at is current. */
+/* Every earlier version of a file at once, all or none, only while they are the ones the person looked at. */
 export async function discardHistory(
     userId: string,
     workspaceId: string,
     nodeId: string,
     whileCurrent: string,
+    replacedAt: string,
 ) {
     await requireAccess(userId, workspaceId, nodeId, 'editor');
     const result = await driveRepository.discardHistory({
@@ -1593,12 +1595,13 @@ export async function discardHistory(
         nodeId,
         writer: userId,
         whileCurrent,
+        replacedAt: new Date(replacedAt),
     });
     switch (result.status) {
         case 'moved':
             throw new DriveError(
                 'stale',
-                'Someone saved a newer version, so the earlier ones were kept.',
+                'This file’s versions changed, so none were deleted.',
                 409,
                 { currentVersionId: result.currentVersionId },
             );

@@ -4907,6 +4907,23 @@ export async function listVersions(workspaceId: string, nodeId: string, asking?:
     });
 }
 
+/* When a version of this file was last replaced, by a save or a restore, of those still there; null for none. */
+async function lastReplaced(tx: Tx, nodeId: string) {
+    const [row] = await tx
+        .select({ at: fileVersions.supersededAt })
+        .from(fileVersions)
+        .where(
+            and(
+                eq(fileVersions.nodeId, nodeId),
+                eq(fileVersions.status, 'ready'),
+                isNotNull(fileVersions.supersededAt),
+            ),
+        )
+        .orderBy(desc(fileVersions.supersededAt))
+        .limit(1);
+    return row?.at ?? null;
+}
+
 /* How many versions a page of a file's history has. */
 export const HISTORY_PAGE = 50;
 /*
@@ -4935,6 +4952,8 @@ export async function listHistory(input: {
         if (!holder && !access) return null;
         const writes = holder || (access !== null && atLeast(access.role, 'editor'));
         const whole = writes || !pastKeys;
+        // Before the versions: one saved or restored in between was replaced after it.
+        const replacedAt = whole ? await lastReplaced(tx, nodeId) : null;
         const rows = await tx
             .select({
                 version: versionColumns,
@@ -4983,6 +5002,8 @@ export async function listHistory(input: {
             nextCursor: rows.length > HISTORY_PAGE ? page.at(-1)!.version.id : null,
             /* Every version there is, on this page and the others; not where a viewer is told of the present one only. */
             whole,
+            /* For discardHistory, which deletes those of the other pages too. */
+            replacedAt,
         };
     });
 }
@@ -5101,8 +5122,9 @@ export async function discardVersion(
 }
 
 /*
- * Every earlier version of a file at once, only while `whileCurrent` is its present one: a save the person
- * asking hasn't seen makes the version they looked at an earlier one, and it must not go with the others.
+ * Every earlier version of a file at once, only while `whileCurrent` is its present one and none was replaced
+ * after `replacedAt`, what listHistory gave with it. One the person asking hasn't seen is either the present one,
+ * or was replaced since: also where a restore made the one they looked at the present one again.
  * All of them or none, by the rule of each (discardVersion): `not-theirs` where one of them isn't.
  */
 export async function discardHistory(input: {
@@ -5110,8 +5132,9 @@ export async function discardHistory(input: {
     nodeId: string;
     writer: string;
     whileCurrent: string;
+    replacedAt: Date;
 }) {
-    const { workspaceId, nodeId, writer, whileCurrent } = input;
+    const { workspaceId, nodeId, writer, whileCurrent, replacedAt } = input;
     return db.transaction(async (tx) => {
         await lockWorkspace(tx, workspaceId, writer);
         const chain = await walk(tx, nodeId);
@@ -5126,7 +5149,8 @@ export async function discardHistory(input: {
             .where(eq(driveNodes.id, nodeId))
             .for('update');
         const currentVersionId = node?.currentVersionId ?? null;
-        if (currentVersionId !== whileCurrent)
+        const last = await lastReplaced(tx, nodeId);
+        if (currentVersionId !== whileCurrent || (last && last > replacedAt))
             return { status: 'moved' as const, currentVersionId };
         const earlier = and(
             isNotNull(fileVersions.supersededAt),

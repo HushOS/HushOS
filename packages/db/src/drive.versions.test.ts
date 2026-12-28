@@ -83,12 +83,23 @@ const age = (item: Item, days: number) =>
         .update(fileVersions)
         .set({ supersededAt: sql`now() - make_interval(days => ${days})` })
         .where(and(eq(fileVersions.nodeId, item.id), isNotNull(fileVersions.supersededAt)));
-const discardAll = async (item: Item, by: string, drives = own, whileCurrent?: string) =>
+/* What somebody who looks at the file's versions names when they delete them all. */
+async function look(item: Item, drives = own, userId = drives.owner) {
+    const asked = { workspaceId: drives.workspaceId, nodeId: item.id, userId };
+    const page = await drive.listHistory({ ...asked, after: null, pastKeys: true });
+    return { whileCurrent: page!.currentVersionId!, replacedAt: page!.replacedAt ?? new Date(0) };
+}
+const discardAll = async (
+    item: Item,
+    by: string,
+    drives = own,
+    looked?: Awaited<ReturnType<typeof look>>,
+) =>
     drive.discardHistory({
         workspaceId: drives.workspaceId,
         nodeId: item.id,
         writer: by,
-        whileCurrent: whileCurrent ?? (await currentOf(item)),
+        ...(looked ?? (await look(item, drives))),
     });
 /* The drive's row, whose lock everything that deletes takes first. */
 const driveRow = () => ({
@@ -191,27 +202,88 @@ describe('a file’s whole history deleted', () => {
 
     test('nothing goes once somebody saved: what was looked at is an earlier version now', async () => {
         const { item } = await withEarlier(2);
-        const looked = await currentOf(item);
+        const looked = await look(item);
         await save(item);
         const now = await idsOf(item);
-        expect(now).toContain(looked);
+        expect(now).toContain(looked.whileCurrent);
         expect(await discardAll(item, owner.userId, own, looked)).toEqual({
             status: 'moved',
             currentVersionId: await currentOf(item),
         });
         expect(await idsOf(item)).toEqual(now);
+
+        // Nor where the one that was to stay is deleted itself: of the rest, any may be the last good one.
+        const other = await withEarlier(2);
+        const [seen, first] = [await look(other.item), other.past[0]!.id];
+        await drive.restoreVersion(own.workspaceId, first);
+        await drive.discardVersion(own.workspaceId, seen.whileCurrent, owner.userId);
+        expect((await discardAll(other.item, owner.userId, own, seen)).status).toBe('moved');
+        expect(await idsOf(other.item)).toEqual([first, other.past[1]!.id].sort());
+    });
+
+    test('nor when what was looked at is the present one again: what was saved in between stays', async () => {
+        const { item, past } = await withEarlier(2);
+        await age(item, 1);
+        const looked = await look(item);
+        const restore = async (id: string) =>
+            expect((await drive.restoreVersion(own.workspaceId, id)).status).toBe('ok');
+        // By way of the one that was replaced last, too: then the newest earlier one is the same as well.
+        await db.insert(driveReplacedParts).values(
+            past.map(({ id }) => ({
+                workspaceId: own.workspaceId,
+                nodeId: item.id,
+                kind: 'version' as const,
+                versionId: id,
+                keyEpoch: item.epoch,
+                envelope: garbage(84),
+                replacedBy: [owner.userId],
+            })),
+        );
+        await save(item);
+        const saved = await currentOf(item);
+        for (const id of [past[1]!.id, looked.whileCurrent]) {
+            await restore(id);
+            const now = await idsOf(item);
+            expect(now).toContain(saved);
+            expect(await discardAll(item, owner.userId, own, looked)).toEqual({
+                status: 'moved',
+                currentVersionId: id,
+            });
+            expect(await idsOf(item)).toEqual(now);
+        }
+        // Once nothing is left of what came after, what was looked at is all there is.
+        for (const id of [saved, past[1]!.id])
+            await drive.discardVersion(own.workspaceId, id, owner.userId);
+        expect(await discardAll(item, owner.userId, own, looked)).toEqual({
+            status: 'ok',
+            discarded: 1,
+        });
+        expect(await idsOf(item)).toEqual([looked.whileCurrent]);
+    });
+
+    test('a new name, or an earlier version gone already, is no reason to refuse', async () => {
+        const { item, past } = await withEarlier(3);
+        const looked = await look(item);
+        await drive.discardVersion(own.workspaceId, past[2]!.id, owner.userId);
+        await db.execute(
+            sql`update drive_nodes set change_seq = change_seq + 1, metadata_version = metadata_version + 1 where id = ${item.id}`,
+        );
+        expect(await discardAll(item, owner.userId, own, looked)).toEqual({
+            status: 'ok',
+            discarded: 2,
+        });
     });
 
     test('nor when the save lands while it waits', async () => {
         const { item, past } = await withEarlier(2);
-        const looked = await currentOf(item);
+        const looked = await look(item);
         const now = await idsOf(item);
         const done = await behindRow(
             driveRow(),
             () => discardAll(item, owner.userId, own, looked),
             async (held) => {
                 await held.query('update file_versions set superseded_at = now() where id = $1', [
-                    looked,
+                    looked.whileCurrent,
                 ]);
                 await held.query('update file_versions set superseded_at = null where id = $1', [
                     past[0]!.id,
@@ -320,7 +392,13 @@ describe('a file’s whole history deleted', () => {
     test('of a folder, or of a file named in another drive, is none', async () => {
         const folder = await own.folder(root);
         const ask = (nodeId: string, workspaceId: string, whileCurrent: string) =>
-            drive.discardHistory({ workspaceId, nodeId, writer: owner.userId, whileCurrent });
+            drive.discardHistory({
+                workspaceId,
+                nodeId,
+                writer: owner.userId,
+                whileCurrent,
+                replacedAt: new Date(),
+            });
         expect((await ask(folder.id, own.workspaceId, randomUUID())).status).toBe('not-found');
         const { item } = await withEarlier(1);
         const { areaIds } = await createTestFamily({ organizerId: owner.userId });

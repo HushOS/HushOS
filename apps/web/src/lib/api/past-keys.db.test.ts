@@ -396,11 +396,22 @@ test('a file’s whole history goes in one request, all of it or nothing, and on
     const current = (await drives.rowOf(item.id)).currentVersionId!;
     const all = (under: string) => `/nodes/${item.id}/history/beneath/${under}`;
     const [earlier] = (await versions()).filter((version) => version.id !== current);
-    const refused = await call('DELETE', all(earlier!.id), { workspaceId });
-    expect(refused).toMatchObject({
-        status: 409,
-        body: { code: 'stale', data: { currentVersionId: current } },
-    });
+    const { body: shown } = await call(
+        'GET',
+        `/nodes/${item.id}/history?workspaceId=${workspaceId}`,
+    );
+    const asked = { workspaceId, replacedAt: shown.replacedAt };
+    const before = new Date(Date.parse(shown.replacedAt) - 1).toISOString();
+    for (const [under, body] of [
+        [earlier!.id, asked],
+        [current, { workspaceId, replacedAt: before }],
+    ] as const)
+        expect(await call('DELETE', all(under), body)).toMatchObject({
+            status: 409,
+            body: { code: 'stale', data: { currentVersionId: current } },
+        });
+    // An app that doesn't say what it looked at deletes nothing.
+    expect((await call('DELETE', all(current), { workspaceId })).status).toBe(400);
     expect(await versions()).toHaveLength(4);
 
     // Somebody it is shared with to edit wrote none of it.
@@ -408,16 +419,11 @@ test('a file’s whole history goes in one request, all of it or nothing, and on
     const cookie = (await edge.signIn(editor)).session!;
     const node = { id: item.id, keyEpoch: item.epoch };
     await fixtures.share({ ...who, workspaceId }, node, { ...editor, workspaceId }, 'editor');
-    const theirs = await edge.call(
-        'DELETE',
-        all(current),
-        { workspaceId },
-        {
-            cookie,
-            api: '/api/drive',
-            headers: { 'hushos-client': `web/${HUSHOS_VERSION}` },
-        },
-    );
+    const theirs = await edge.call('DELETE', all(current), asked, {
+        cookie,
+        api: '/api/drive',
+        headers: { 'hushos-client': `web/${HUSHOS_VERSION}` },
+    });
     expect(theirs).toMatchObject({
         status: 403,
         body: {
@@ -427,7 +433,7 @@ test('a file’s whole history goes in one request, all of it or nothing, and on
     });
     expect(await versions()).toHaveLength(4);
 
-    const done = await call('DELETE', all(current), { workspaceId });
+    const done = await call('DELETE', all(current), asked);
     expect(done).toMatchObject({ status: 200, body: { discarded: 3 } });
     expect((await versions()).map((version) => version.id)).toEqual([current]);
 });

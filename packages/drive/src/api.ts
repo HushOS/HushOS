@@ -940,6 +940,11 @@ export type HistoryPage = {
     nextCursor: string | null;
     /* False where this account isn't told of every version: that one isn't listed says nothing then. */
     whole: boolean;
+    /*
+     * When one of its versions was last replaced, null for never: deleting them all at once names it, as the first
+     * page read has it, so that none saved since goes.
+     */
+    replacedAt: string | null;
 };
 /* An earlier version restored as a new one on top: its content key under the file's present key, signed. */
 export type RestoreVersionInput = {
