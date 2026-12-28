@@ -546,6 +546,7 @@ drive_objects
   status          'pending' | 'ready' | 'missing'
   storage_class   'standard' | 'cold'
   replicated_at   timestamptz null  set by drive.replicate; gates primary deletion
+  copy_begun      boolean           set before a copy's first byte, never cleared: the replica may hold one
   last_read_at    timestamptz null  set when a download URL is issued, at most hourly
   created_at, ready_at timestamptz
 
@@ -583,8 +584,10 @@ drive_object_deletions            the outbox every object deletion goes through
   object_key      text
   published       boolean           false for an object that never became ready
   replicated      boolean           true once the replica holds it; drive.replicate updates this row too
+  copy_begun      boolean null      whether the replica may hold a copy: false when it never became ready, null when not known
+  ciphertext_size bigint null       which copy job it is for; null on a row from before the column
   primary_deleted_at timestamptz null
-  delete_replica_after timestamptz null   primary deletion + 30 days; null when never published
+  delete_replica_after timestamptz null   primary deletion + 30 days; null when no copy can be there
   done_at         timestamptz null
 
 drive_shares
@@ -2027,7 +2030,7 @@ A native client cannot be redeployed. A File Provider extension or a CLI that so
 | `drive.tier`                               | Nightly                                                                                                                                                                                               |
 | `drive.orphan-sweep`                       | Weekly                                                                                                                                                                                                |
 
-Account deletion writes every object of the workspace to `drive_object_deletions` inside the transaction that removes the rows.
+Account deletion writes every object of the workspace to `drive_object_deletions` inside the transaction that removes the rows, as the purge of a family folder does (`retireWorkspaceObjects`).
 
 - The outbox is a table, not a queue message, so it needs nothing from the job library's transaction support.
 - Each row carries the key, the replica state and the dates, so the sequence finishes after every other record of the object is gone.
@@ -2139,7 +2142,8 @@ The two are different things: file versions are rows in `file_versions`, and the
 - Objects over 64 MiB have a job of their own, `drive.replicate-large`, so no small file waits for a large one.
 - An object is copied in the parts it was uploaded in (8 MiB), four at once, so a copy holds about 32 MiB in memory.
 - A copy that a deploy, a crash or an error cut off goes on from the parts the replica has.
-    - The unfinished upload at the replica is the only record of it. The worker lists it and its parts, and takes over those with the right number and size.
+    - The unfinished upload at the replica is the only record of how far it got. The worker lists it and its parts, and takes over those with the right number and size.
+    - There is never a second upload beside it. One that can't be gone on from (a store that doesn't name parts by their MD5), or can't be finished (a store that won't replace a part, or won't put the parts together), is ended, and the next run begins anew. The job's event says which it was. One refused for its rights or a quota is kept: a new one would be refused as well.
     - A run lasts until nothing is left to copy, up to 23 hours, and ends at once when the worker is told to stop. After a crash another begins within about two minutes, once pg-boss misses the job's heartbeats.
     - The 30 minutes that Drive's jobs otherwise have never ended a copy: pg-boss only calls such a job failed, and the code in it runs on until it heeds the job's signal, as copies now do.
     - A replica whose credentials may not list uploads gets each object in one go, as before.
@@ -2149,15 +2153,27 @@ The two are different things: file versions are rows in `file_versions`, and the
     - where the primary's name can't be made from those parts, the worker reads the object a second time and compares each part. A restart in the middle of that begins it again;
     - the object at the replica then has to have the primary's size.
 - One worker at a time runs each of the two jobs, under a lock in the database.
-- An object whose deletion is over before its copy is loses the copy too, through the outbox, and the unfinished upload with it.
+- A finished copy is written down first and tidied up after. A worker that is told to stop still writes it down.
 - Deletion goes through `drive_object_deletions`: the primary copy is deleted only once the row says the object is on the replica.
     - So an upload that is purged before replication caught up keeps its only copy until the replica has it.
     - The promised recovery copy always exists.
+- The deletion covers the replica whether or not anybody wrote down that a copy is there, since a worker can be killed between the store's answer and the row.
+    - Before the first byte of a copy goes out, the object's row says `copy_begun`, in one statement with the check that the copy is still owed. The transaction that retires the object takes it over into the outbox row.
+    - With a replica configured, every deletion also deletes there, but for an upload that never became a file. Deleting what isn't there does no harm.
+    - Without one the row is closed, as before. Should a replica be configured again, the rows whose object it had or may have are opened again (`reopenDeletions`), with what is left of their 30 days.
+    - Rows that wait, for a copy or for the end of their 30 days, hold up no other: each step reads only the rows it can act on.
+    - When the primary holds nothing to copy of a deleted object, its deletion waits for no copy.
+- A version from before these columns neither reads nor writes them. This holds beside it during a deploy, and after going back to it:
+    - A row it writes says nothing of a copy (null), which counts as "one may be there".
+    - It closes the row of an object that was lost at the primary without asking the replica. This version opens the rows closed that way again.
+    - Copies it makes or records are read as before. Rows that this version left open it finishes itself, or leaves.
 - The replica copy is deleted 30 days after the primary.
     - That is the window for undoing a bad purge or a compromised token.
     - It is kept as a row rather than a lifecycle rule someone has to have configured.
 - Without a configured replica the primary is deleted at once, and the worker has said so at start.
 - `drive.audit-objects` samples the primary nightly and the replica weekly, and re-enqueues the copy for any miss on the replica.
+    - A lost primary copy is brought back in the same way as a copy is made, and goes on after a restart too. When its file is deleted meanwhile, it is deleted again.
+    - Evidence copies (`reports.evidence`) are still made one part at a time, and begin anew when they are cut off.
 
 This works the same on R2, B2, AWS and Garage and never lists a bucket.
 

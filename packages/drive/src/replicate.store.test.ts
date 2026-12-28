@@ -1,8 +1,11 @@
 import {
+    AbortMultipartUploadCommand,
     CompleteMultipartUploadCommand,
+    CreateMultipartUploadCommand,
     GetObjectCommand,
     HeadObjectCommand,
     ListMultipartUploadsCommand,
+    ListPartsCommand,
     S3ServiceException,
     UploadPartCommand,
 } from '@aws-sdk/client-s3';
@@ -13,8 +16,8 @@ import { db } from '../../db/src/client';
 import { closeDatabase, resetDatabase } from '../../db/test/helpers';
 import { file, member, root, type Account } from '../test/fixtures';
 import { makeBucket } from '../test/garage';
-import { PART_SIZE, nameOfParts, planParts } from './copy-object';
-import { deleteObjects, replicateObjects, sweepCopies } from './jobs';
+import { PART_SIZE, nameOfParts, planParts, within } from './copy-object';
+import { auditObjects, deleteObjects, replicateObjects, sweepCopies } from './jobs';
 import type { ObjectStore } from './storage';
 
 /*
@@ -109,23 +112,50 @@ function watched(
             };
         },
     });
+    /* What the store does through a method of its own, told as the command it sends. */
+    const told =
+        <A extends unknown[], T>(name: (...args: A) => unknown, run: (...args: A) => Promise<T>) =>
+        async (...args: A) => {
+            const command = name(...args);
+            await on.before?.(command);
+            const answer = await run(...args);
+            await on.after?.(command);
+            return answer;
+        };
+    const { bucket: Bucket } = real;
     return {
         ...real,
         client,
-        async head(key) {
-            await on.before?.(new HeadObjectCommand({ Bucket: real.bucket, Key: key }));
-            return real.head(key);
-        },
-        async listUploads(...args) {
-            await on.before?.(new ListMultipartUploadsCommand({ Bucket: real.bucket }));
-            return real.listUploads(...args);
-        },
+        head: told(
+            (Key) => new HeadObjectCommand({ Bucket, Key }),
+            (key: string) => real.head(key),
+        ),
+        listUploads: told(
+            (Prefix) => new ListMultipartUploadsCommand({ Bucket, Prefix }),
+            (...args: Parameters<typeof real.listUploads>) => real.listUploads(...args),
+        ),
+        listParts: told(
+            (Key, UploadId) => new ListPartsCommand({ Bucket, Key, UploadId }),
+            (...args: Parameters<typeof real.listParts>) => real.listParts(...args),
+        ),
+        createMultipart: told(
+            (Key) => new CreateMultipartUploadCommand({ Bucket, Key }),
+            (...args: Parameters<typeof real.createMultipart>) => real.createMultipart(...args),
+        ),
+        abortMultipart: told(
+            (Key, UploadId) => new AbortMultipartUploadCommand({ Bucket, Key, UploadId }),
+            (...args: Parameters<typeof real.abortMultipart>) => real.abortMultipart(...args),
+        ),
     };
 }
+/* An answer of the store's, as the SDK throws it. */
+const answer = (httpStatusCode: number, name = 'InvalidRequest') =>
+    new S3ServiceException({ name, $fault: 'client', $metadata: { httpStatusCode } });
 
 function copy(
     which: 'small' | 'large',
     options: {
+        from?: ObjectStore;
         to?: ObjectStore;
         signal?: AbortSignal;
         limit?: number;
@@ -134,7 +164,7 @@ function copy(
     } = {},
 ) {
     return replicateObjects(
-        { primary: primary.store, replica: options.to ?? replica.store },
+        { primary: options.from ?? primary.store, replica: options.to ?? replica.store },
         which,
         {
             signal: options.signal,
@@ -178,6 +208,14 @@ async function purge(object: Stored) {
     await driveRepository.trashNode(at);
     await driveRepository.purgeNode(at);
 }
+/* As a worker of a version before `copy_begun`, or one without a replica, closed a row. */
+const CLOSE = `update drive_object_deletions
+    set primary_deleted_at = now(), delete_replica_after = null, done_at = now() where object_id = $1`;
+const both = () => ({ primary: primary.store, replica: replica.store });
+/* The undo window of every deletion passes. */
+const later = () =>
+    rows(`update drive_object_deletions set delete_replica_after = now() - interval '1 minute'
+          where delete_replica_after is not null`);
 /* A run ended once `parts` parts are at the replica, as a deploy ends it. */
 async function stopAfter(parts: number) {
     const stop = new AbortController();
@@ -306,11 +344,7 @@ describe('a copy that was cut off', () => {
                 command instanceof HeadObjectCommand &&
                 !(await replica.store.head(command.input.Key!));
             if (absent || command instanceof ListMultipartUploadsCommand)
-                throw new S3ServiceException({
-                    name: 'AccessDenied',
-                    $fault: 'client',
-                    $metadata: { httpStatusCode: 403 },
-                });
+                throw answer(403, 'AccessDenied');
         };
         const cutOff = watched(replica.store, {
             async before(command) {
@@ -323,6 +357,143 @@ describe('a copy that was cut off', () => {
         const denied = watched(replica.store, { before: listing });
         expect(await copy('large', { to: denied })).toMatchObject({ copied: 1 });
         await expectWhole(object);
+    });
+});
+
+describe('a store that is not as R2 is', () => {
+    /* Never a second upload of one object beside the first. */
+    const alone = async (command: unknown) => {
+        if (command instanceof CreateMultipartUploadCommand)
+            expect(await uploadsOpen(command.input.Key!)).toEqual([]);
+    };
+
+    test('a copy begins anew, beside nothing, where parts are not named by their MD5', async () => {
+        const object = await stored(6);
+        const opaque = (on: Parameters<typeof watched>[1]) => {
+            const store = watched(replica.store, {
+                ...on,
+                async before(command) {
+                    await alone(command);
+                    await on.before?.(command);
+                },
+            });
+            return {
+                ...store,
+                listParts: async (key: string, uploadId: string) =>
+                    (await store.listParts(key, uploadId))?.map((one) => ({
+                        ...one,
+                        etag: `"4_z${one.partNumber}"`,
+                    })) ?? null,
+            };
+        };
+        for (const run of [1, 2, 3]) {
+            let sent = 0;
+            const stop = new AbortController();
+            const to = opaque({
+                after(command) {
+                    if (command instanceof UploadPartCommand && ++sent === 3) stop.abort();
+                },
+            });
+            const { stopped, restarted } = await copy('large', { to, signal: stop.signal });
+            expect({ stopped, restarted }).toEqual({ stopped: true, restarted: run > 1 ? 1 : 0 });
+            expect(await uploadsOpen(object.key)).toHaveLength(1);
+        }
+        const last = await copy('large', { to: opaque({}) });
+        expect(last).toMatchObject({ copied: 1, takenOverBytes: 0, restarted: 1 });
+        expect(last.restarts).toEqual([
+            { object: object.objectId, why: expect.stringContaining('MD5') },
+        ]);
+        await expectWhole(object);
+    });
+
+    test.each([400, 403, 500])(
+        'an upload whose wrong part it will not replace is ended (%i), and the next run copies',
+        async (status) => {
+            const object = await stored(4);
+            const uploadId = await replica.store.createMultipart(object.key);
+            await part(replica.store, object.key, uploadId, 2, randomBytes(PART));
+            const to = watched(replica.store, {
+                async before(command) {
+                    await alone(command);
+                    if (
+                        command instanceof UploadPartCommand &&
+                        command.input.UploadId === uploadId &&
+                        command.input.PartNumber === 2
+                    )
+                        throw answer(status);
+                },
+            });
+            const first = await copy('large', { to });
+            expect(first).toMatchObject({ copied: 0, failed: 1 });
+            expect(first.failures[0]!.error).toContain('did not replace a part');
+            expect(await uploadsOpen(object.key)).toEqual([]);
+            expect(await copy('large', { to })).toMatchObject({ copied: 1, takenOverBytes: 0 });
+            await expectWhole(object);
+        },
+    );
+
+    /* The first upload can't be put together, whoever tries and however often. */
+    const neverWhole = (error: Error) => {
+        let first: string | undefined;
+        return watched(replica.store, {
+            async before(command) {
+                await alone(command);
+                if (!(command instanceof CompleteMultipartUploadCommand)) return;
+                first ??= command.input.UploadId;
+                if (command.input.UploadId === first) throw error;
+            },
+        });
+    };
+    test('an upload it will not put together is ended, and the next run copies', async () => {
+        const object = await stored(4);
+        const to = neverWhole(answer(400, 'InvalidPart'));
+        const first = await copy('large', { to });
+        expect(first.failures[0]!.error).toContain('did not put the parts together');
+        expect(await uploadsOpen(object.key)).toEqual([]);
+        expect(await copy('large', { to })).toMatchObject({ copied: 1 });
+        await expectWhole(object);
+    });
+
+    test('one it has a fault with is tried twice, and only then ended', async () => {
+        const object = await stored(4);
+        const to = neverWhole(answer(500, 'InternalError'));
+        expect(await copy('large', { to })).toMatchObject({ failed: 1 });
+        expect(await uploadsOpen(object.key)).toHaveLength(1);
+        expect(await copy('large', { to })).toMatchObject({ failed: 1, bytes: 0 });
+        expect(await uploadsOpen(object.key)).toEqual([]);
+        expect(await copy('large', { to })).toMatchObject({ copied: 1 });
+        await expectWhole(object);
+    });
+
+    test.each([
+        [403, 'AccessDenied'],
+        // As a proxy before the store says it, without a name of S3's.
+        [503, 'UnknownError'],
+    ])('one is kept that it is not allowed or too busy for now (%i)', async (status, name) => {
+        const object = await stored(4);
+        for (let run = 0; run < 2; run++)
+            expect(await copy('large', { to: neverWhole(answer(status, name)) })).toMatchObject({
+                failed: 1,
+            });
+        expect(await copy('large')).toMatchObject({ copied: 1, bytes: 0 });
+        await expectWhole(object);
+    });
+
+    test('a part it will not take ends the upload, one that was damaged on the way does not', async () => {
+        const object = await stored(4);
+        const refusing = (error: Error) =>
+            watched(replica.store, {
+                before(command) {
+                    if (command instanceof UploadPartCommand && command.input.PartNumber === 4)
+                        throw error;
+                },
+            });
+        expect(await copy('large', { to: refusing(answer(400, 'BadDigest')) })).toMatchObject({
+            failed: 1,
+        });
+        expect(await uploadsOpen(object.key)).toHaveLength(1);
+        expect(await copy('large', { to: refusing(answer(400)) })).toMatchObject({ failed: 1 });
+        expect(await uploadsOpen(object.key)).toEqual([]);
     });
 });
 
@@ -343,6 +514,15 @@ describe('a store that no longer answers', () => {
         expect(await copy('large')).toMatchObject({ copied: 1 });
     });
 
+    test('lets it stop also as a request begins', async () => {
+        const stop = new AbortController();
+        const request = () => {
+            stop.abort(new Error('Told to stop.'));
+            return new Promise<void>(() => {});
+        };
+        await expect(within(20_000, stop.signal, request)).rejects.toThrow('Told to stop.');
+    });
+
     test('is given up in time, and the lock with it', async () => {
         await stored(4);
         expect(await copy('large', { to: silent(), answerWithinMs: 1000 })).toMatchObject({
@@ -350,6 +530,48 @@ describe('a store that no longer answers', () => {
             stopped: false,
         });
         expect(await copy('large')).toMatchObject({ copied: 1 });
+    });
+});
+
+describe('a copy that is there', () => {
+    test('is written down though the worker was told to stop meanwhile', async () => {
+        const object = await stored(4);
+        const stop = new AbortController();
+        let whole = false;
+        const to = watched(replica.store, {
+            after(command) {
+                whole ||= command instanceof CompleteMultipartUploadCommand;
+            },
+            before() {
+                if (whole) stop.abort();
+            },
+        });
+        expect(await copy('large', { to, signal: stop.signal })).toMatchObject({ copied: 1 });
+        expect(stop.signal.aborted).toBe(true);
+        expect(await markedCopied(object)).toBe(true);
+    });
+
+    test('is written down before anything is tidied up, which ends with the worker', async () => {
+        const object = await stored(4);
+        const stop = new AbortController();
+        let whole = false;
+        let tidying = () => {};
+        const reached = new Promise<void>((resolve) => (tidying = resolve));
+        const to = watched(replica.store, {
+            after(command) {
+                whole ||= command instanceof CompleteMultipartUploadCommand;
+            },
+            before(command) {
+                if (!whole || !(command instanceof ListMultipartUploadsCommand)) return;
+                tidying();
+                return new Promise<void>(() => {});
+            },
+        });
+        const running = copy('large', { to, signal: stop.signal });
+        await reached;
+        expect(await markedCopied(object)).toBe(true);
+        stop.abort();
+        expect(await running).toMatchObject({ copied: 1 });
     });
 });
 
@@ -394,11 +616,9 @@ describe('a file deleted while it is copied', () => {
         const object = await stored(8);
         await stopAfter(3);
         await purge(object);
-        expect(await deleteObjects({ primary: primary.store, replica: replica.store })).toEqual({
-            primaries: 0,
-            replicas: 0,
-            waiting: 1,
-        });
+        expect(
+            await deleteObjects({ primary: primary.store, replica: replica.store }),
+        ).toMatchObject({ primaries: 0, replicas: 0, waiting: 1 });
         expect(await copy('small')).toMatchObject({ copied: 0, failed: 0 });
         const run = await copy('large');
         expect(run).toMatchObject({ copied: 1 });
@@ -415,7 +635,7 @@ describe('a file deleted while it is copied', () => {
     /* As an operator, or another worker, that ended the deletion meanwhile. */
     const over = async (object: Stored) => {
         await purge(object);
-        await driveRepository.markPrimaryDeleted(object.objectId, null);
+        await rows(CLOSE, object.objectId);
     };
 
     test('ends the copy and its upload once nothing is owed any more', async () => {
@@ -458,6 +678,243 @@ describe('a file deleted while it is copied', () => {
             `update drive_object_deletions set delete_replica_after = now() - interval '1 minute'`,
         );
         expect(await deleteObjects(stores)).toMatchObject({ replicas: 1 });
+        await expectNoCopy(object);
+    });
+});
+
+/*
+ * Whatever a worker was at when it was killed, and whenever the file was deleted: once every deletion
+ * has run its course nothing of the file is at either store. Each request to the replica is a step, and
+ * the worker is killed before it was sent, or after it was answered and before the worker knew.
+ */
+describe('nothing of a deleted file stays', () => {
+    const DELETED = {
+        deleted: purge,
+        'lost at the primary, then deleted': async (object: Stored) => {
+            await driveRepository.recordObjectAudit(object.objectId, 'missing');
+            await primary.store.delete(object.key);
+            await purge(object);
+        },
+        'deleted while no replica was configured': async (object: Stored) => {
+            await purge(object);
+            await deleteObjects({ primary: primary.store, replica: null });
+        },
+    };
+    const killed = (
+        at: number,
+        when: 'before' | 'after',
+        meanwhile?: () => Promise<void>,
+    ): { to: ObjectStore; steps: () => number } => {
+        let step = 0;
+        let dead = false;
+        // Several parts are under way at once, so each request keeps its own number.
+        const steps = new WeakMap<object, number>();
+        const tell = (now: 'before' | 'after') => async (command: unknown) => {
+            if (now === 'before' && !dead) steps.set(command as object, ++step);
+            if (!dead && steps.get(command as object) === at && now === when) {
+                dead = true;
+                await meanwhile?.();
+            }
+            if (dead) throw new Error('Killed.');
+        };
+        const to = watched(replica.store, { before: tell('before'), after: tell('after') });
+        return { to, steps: () => step };
+    };
+    async function everythingRun() {
+        for (let round = 0; round < 2; round++) {
+            await deleteObjects(both());
+            for (const which of ['small', 'large'] as const) await copy(which);
+        }
+        await later();
+        await deleteObjects(both());
+        await sweepCopies(
+            { replica: replica.store },
+            { now: new Date(Date.now() + 1.1 * 24 * 3600 * 1000) },
+        );
+    }
+
+    const cases = Object.entries(DELETED).flatMap(([how, remove]) =>
+        (['before', 'between', 'after'] as const).flatMap((moment) =>
+            (['small', 'large'] as const).map((which) => ({ how, remove, moment, which })),
+        ),
+    );
+    test.each(cases)(
+        '$how $moment a $which copy that is killed at any step',
+        { timeout: 180_000 },
+        async ({ remove, moment, which }) => {
+            // A small one of one part goes over whole.
+            const parts = which === 'large' ? 3 : 1;
+            await stored(parts);
+            const whole = killed(Infinity, 'before');
+            await copy(which, { to: whole.to });
+            // Else nothing below was tried.
+            expect(whole.steps()).toBeGreaterThanOrEqual(which === 'large' ? 8 : 1);
+            for (let at = 1; at <= whole.steps(); at++)
+                for (const when of ['before', 'after'] as const) {
+                    const object = await stored(parts);
+                    const step = `step ${at}, ${when}`;
+                    if (moment === 'before') await remove(object);
+                    const { to } = killed(
+                        at,
+                        when,
+                        moment === 'between' ? () => remove(object) : undefined,
+                    );
+                    await copy(which, { to });
+                    if (moment === 'after') await remove(object);
+                    await everythingRun();
+                    expect(await replica.store.head(object.key), step).toBeNull();
+                    expect(await primary.store.head(object.key), step).toBeNull();
+                    expect(await uploadsOpen(object.key), step).toEqual([]);
+                    expect(
+                        await rows(
+                            'select object_id from drive_object_deletions where done_at is null',
+                        ),
+                        step,
+                    ).toEqual([]);
+                }
+        },
+    );
+
+    test('nor of one whose only copy was gone before it could be copied', async () => {
+        const object = await stored(4);
+        await purge(object);
+        await primary.store.delete(object.key);
+        expect(await copy('large')).toMatchObject({ dropped: 1, failed: 0 });
+        expect(await deleteObjects(both())).toMatchObject({ primaries: 1, waiting: 0 });
+    });
+
+    test('nor what a version from before wrote or closed', async () => {
+        const [closed, written] = [await stored(4), await stored(4)];
+        for (const { key, bytes } of [closed, written]) await store(replica.store, key, bytes);
+        for (const object of [closed, written]) {
+            await driveRepository.recordObjectAudit(object.objectId, 'missing');
+            await purge(object);
+        }
+        // As its web app wrote the rows: without the new columns.
+        await rows('update drive_object_deletions set copy_begun = null, ciphertext_size = null');
+        await rows(CLOSE, closed.objectId);
+        expect(await deleteObjects(both())).toMatchObject({ primaries: 1, reopened: 1 });
+        // The undo window is kept, and the rows are opened once.
+        expect(await deleteObjects(both())).toMatchObject({ replicas: 0, reopened: 0 });
+        await later();
+        expect(await deleteObjects(both())).toMatchObject({ replicas: 2, reopened: 0 });
+        for (const object of [closed, written]) await expectNoCopy(object);
+    });
+});
+
+describe('the outbox', () => {
+    /* `count` rows of deletions that can't move, older than any other. */
+    const waiting = (count: number, columns: string) =>
+        rows(
+            `insert into drive_object_deletions
+                (object_id, workspace_id, object_key, published, replicated, primary_deleted_at,
+                 delete_replica_after, created_at)
+             select gen_random_uuid(), $1, 'ws/none/' || n, ${columns}, now() - interval '1 year'
+             from generate_series(1, ${count}) n`,
+            owner.workspaceId,
+        );
+
+    test('is not held up by more than a page of deletions that wait', async () => {
+        const [copied, due] = [await stored(1), await stored(1)];
+        await copy('small');
+        await purge(due);
+        await deleteObjects(both());
+        await later();
+        await purge(copied);
+        // For their copy, and for the end of the undo window.
+        await waiting(450, 'true, false, null, null');
+        await waiting(450, `true, true, now(), now() + interval '1 day'`);
+        expect(await deleteObjects(both())).toMatchObject({
+            primaries: 1,
+            replicas: 1,
+            waiting: 450,
+        });
+        await expectNoCopy(due);
+        expect(await primary.store.head(copied.key)).toBeNull();
+    });
+
+    test('says an object’s size, so the other job does not ask the store for it', async () => {
+        for (let count = 0; count < 3; count++) await purge(await stored(6));
+        let asked = 0;
+        const from = watched(primary.store, {
+            before() {
+                asked++;
+            },
+        });
+        expect(await copy('small', { from })).toMatchObject({ copied: 0, failed: 0 });
+        expect(asked).toBe(0);
+        // One from before is asked about once.
+        await rows('update drive_object_deletions set ciphertext_size = null');
+        for (let run = 0; run < 2; run++) await copy('small', { from });
+        expect(asked).toBe(3);
+        expect(await copy('large')).toMatchObject({ copied: 3 });
+    });
+
+    test('is done at once with an upload that never became a file', async () => {
+        const object = await stored(4);
+        await rows(`update drive_objects set status = 'pending' where id = $1`, object.objectId);
+        await purge(object);
+        await deleteObjects(both());
+        expect(await rows('select 1 from drive_object_deletions where done_at is null')).toEqual(
+            [],
+        );
+        expect(await deleteObjects(both())).toMatchObject({ reopened: 0 });
+    });
+});
+
+describe('a lost primary copy', () => {
+    const audit = (to: ObjectStore, signal?: AbortSignal) =>
+        auditObjects({ primary: to, replica: replica.store }, 'primary', {
+            signal,
+            partSize: PART,
+        });
+    const lost = async () => {
+        const object = await stored(8);
+        await copy('large');
+        await primary.store.delete(object.key);
+        return object;
+    };
+
+    test('is brought back, going on after a restart from the parts that arrived', async () => {
+        const object = await lost();
+        const stop = new AbortController();
+        let sent = 0;
+        const count = (at: number) =>
+            watched(primary.store, {
+                after(command) {
+                    if (command instanceof UploadPartCommand && ++sent === at) stop.abort();
+                },
+            });
+        expect(await audit(count(3), stop.signal)).toMatchObject({ recovered: 0, stopped: true });
+        const before = sent;
+        expect(await audit(count(-1))).toMatchObject({ recovered: 1 });
+        expect(before).toBeGreaterThanOrEqual(3);
+        expect(sent - before).toBeLessThanOrEqual(8 - before);
+        expect((await bytesAt(primary.store, object.key)).equals(object.bytes)).toBe(true);
+    });
+
+    test('does not come back once its file’s deletion was there', async () => {
+        const object = await lost();
+        const to = watched(primary.store, {
+            async after(command) {
+                if (!(command instanceof CompleteMultipartUploadCommand)) return;
+                await purge(object);
+                await deleteObjects(both());
+                await store(primary.store, object.key, object.bytes);
+            },
+        });
+        await audit(to);
+        expect(await primary.store.head(object.key)).toBeNull();
+    });
+
+    test('nor when the worker that brought it was killed: it goes with the replica’s', async () => {
+        const object = await lost();
+        await purge(object);
+        await deleteObjects(both());
+        await store(primary.store, object.key, object.bytes);
+        await later();
+        await deleteObjects(both());
+        expect(await primary.store.head(object.key)).toBeNull();
         await expectNoCopy(object);
     });
 });
@@ -528,12 +985,12 @@ test('an unfinished copy is ended a day on when nothing is owed, and after a wee
         await part(replica.store, key, uploadId, 1, cut(bytes, 0));
     }
     await purge(gone);
-    await driveRepository.markPrimaryDeleted(gone.objectId, null);
-    const sweep = (days: number) =>
-        sweepCopies(
-            { replica: replica.store },
-            { now: new Date(Date.now() + days * 24 * 3600 * 1000) },
-        );
+    await rows(CLOSE, gone.objectId);
+    const at = (days: number) => new Date(Date.now() + days * 24 * 3600 * 1000);
+    const sweep = (days: number, pausedUntil?: Date) =>
+        sweepCopies({ replica: replica.store }, { now: at(days), pausedUntil });
+    // After a restore of the database, which may not know what these are of.
+    expect(await sweep(8, at(9))).toEqual({ skipped: 'paused' });
     expect(await sweep(0.9)).toEqual({ listed: 2, ended: 0 });
     expect(await sweep(1.1)).toEqual({ listed: 2, ended: 1 });
     expect(await uploadsOpen(gone.key)).toEqual([]);

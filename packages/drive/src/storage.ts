@@ -268,7 +268,7 @@ export function createObjectStore(config: StoreConfig) {
 
         /*
          * Copies an object from another store into this one; used by the evidence copy
-         * and to bring a lost primary copy back (the replica's copies are copy-object.ts's).
+         * alone (the replica's copies, both ways, are copy-object.ts's).
          * Up to one part's worth is read whole, so a
          * digest can go with it; anything larger goes over as a multipart upload,
          * one range of the source per part, each with its own digest. A verified

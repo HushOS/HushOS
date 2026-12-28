@@ -3,6 +3,7 @@ import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, test } from 'vitest';
 import {
     closeDatabase,
+    copyRacesDeletion,
     createTestAccount,
     createTestIdentity,
     holdOwnWorkspace,
@@ -10,8 +11,10 @@ import {
     resetDatabase,
 } from '../test/helpers';
 import * as signed from '../test/signed';
+import { getOverview } from './admin';
 import { db } from './client';
 import * as drive from './drive';
+import { retireWorkspaceObjects } from './retire-objects';
 import {
     driveNodes,
     driveObjectDeletions,
@@ -429,6 +432,52 @@ describe('the sweeps', () => {
         expect((await outboxHas(other.objectId))?.doneAt).not.toBeNull();
     });
 
+    test.each(['copy', 'deletion'] as const)(
+        'a copy that begins while its file is deleted is on the outbox row, the %s first',
+        async (first) => {
+            const one = await file(rootId, rootEpoch, 1n * MiB);
+            const workspaceId = account.workspaceId;
+            await drive.trashNode({ workspaceId, nodeId: one.node.id });
+            const purge = () => drive.purgeNode({ workspaceId, nodeId: one.node.id });
+            expect(await copyRacesDeletion(first, one.objectId, purge, drive.beginCopy)).toBe(true);
+
+            // A whole drive's deletion.
+            const other = await file(rootId, rootEpoch, 1n * MiB);
+            const whole = () =>
+                db.transaction(async (tx) => {
+                    await retireWorkspaceObjects(tx, workspaceId);
+                    await tx.delete(driveObjects).where(eq(driveObjects.id, other.objectId));
+                });
+            await db.delete(fileVersions).where(eq(fileVersions.objectId, other.objectId));
+            expect(await copyRacesDeletion(first, other.objectId, whole, drive.beginCopy)).toBe(
+                true,
+            );
+        },
+    );
+
+    test('no copy begins of what is deleted, copied already or no file yet', async () => {
+        const one = await file(rootId, rootEpoch, 1n * MiB);
+        const status = (value: 'pending' | 'ready') =>
+            db.update(driveObjects).set({ status: value }).where(eq(driveObjects.id, one.objectId));
+        await status('pending');
+        expect(await drive.beginCopy(one.objectId)).toBe(false);
+        await status('ready');
+        expect(await drive.beginCopy(one.objectId)).toBe(true);
+        await drive.markObjectReplicated((await drive.listUnreplicatedObjects())[0]!);
+        expect(await drive.beginCopy(one.objectId)).toBe(false);
+        expect(await drive.beginCopy(randomUUID())).toBe(false);
+    });
+
+    test('an operator’s count of queued deletions leaves out those that only wait out a window', async () => {
+        const one = await file(rootId, rootEpoch, 1n * MiB);
+        await drive.trashNode({ workspaceId: account.workspaceId, nodeId: one.node.id });
+        await drive.purgeNode({ workspaceId: account.workspaceId, nodeId: one.node.id });
+        expect((await getOverview()).outbox.pending).toBe(1);
+        await drive.markPrimaryDeleted(one.objectId, new Date(Date.now() + 1000));
+        expect((await outboxHas(one.objectId))?.doneAt).toBeNull();
+        expect((await getOverview()).outbox.pending).toBe(0);
+    });
+
     test('the usage audit reports drift and nothing when the books balance', async () => {
         await file(rootId, rootEpoch, 1n * MiB);
         expect(await drive.auditUsage(1000)).toEqual([]);
@@ -483,6 +532,12 @@ describe('the sweeps', () => {
             expect(breakdown.trashItems).toBe(3);
             expect(breakdown.supersededBytes).toBe(versioned.ciphertext);
             expect(breakdown.supersededVersions).toBe(1);
+
+            // By a web server whose clock is ahead of the database's.
+            await db
+                .update(fileVersions)
+                .set({ supersededAt: sql`now() + interval '5 seconds'` })
+                .where(eq(fileVersions.id, versioned.node.currentVersionId!));
 
             // Discarding earlier versions frees exactly that, in this workspace only, and keeps the current one.
             expect(

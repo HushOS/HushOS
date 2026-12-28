@@ -69,19 +69,24 @@ export const driveAuditUsage = (job: Job<unknown>) =>
             })),
         };
     });
-export const driveAuditObjects = (job: Job<unknown>) =>
-    run(job, () => auditObjects(stores(), 'primary'));
+/*
+ * Not by the job's own signal: a large file that is copied back may take longer than the job has, and
+ * the next run is a night away.
+ */
+export const driveAuditObjects = (job: Job<unknown>, stop: AbortSignal) =>
+    run(job, () => auditObjects(stores(), 'primary', { signal: stop }));
 export const driveAuditReplica = (job: Job<unknown>) =>
     run(job, () => auditObjects(stores(), 'replica'));
 export const driveOrphanSweep = (job: Job<unknown>) =>
-    run(job, async () => ({
-        ...(await sweepOrphans(stores(), {
-            pausedUntil: storageEnv.DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL
-                ? new Date(storageEnv.DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL)
-                : null,
-        })),
-        copies: await sweepCopies(stores()),
-    }));
+    run(job, async () => {
+        const pausedUntil = storageEnv.DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL
+            ? new Date(storageEnv.DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL)
+            : null;
+        return {
+            ...(await sweepOrphans(stores(), { pausedUntil })),
+            copies: await sweepCopies(stores(), { pausedUntil }),
+        };
+    });
 export const driveTier = (job: Job<unknown>) =>
     run(job, () => tierObjects(stores(), { coldClass: storageEnv.STORAGE_COLD_CLASS ?? null }));
 export const driveEndAddLinks = (job: Job<unknown>) => run(job, () => endAddLinks(stores()));

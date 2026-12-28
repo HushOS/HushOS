@@ -58,7 +58,10 @@ export async function getOverview() {
     const [outbox] = await db
         .select({ pending: count() })
         .from(driveObjectDeletions)
-        .where(isNull(driveObjectDeletions.doneAt));
+        // Not those that only wait out the replica's undo window.
+        .where(
+            and(isNull(driveObjectDeletions.doneAt), isNull(driveObjectDeletions.primaryDeletedAt)),
+        );
     const [reports] = await db
         .select({
             open: sql<number>`count(*) filter (where ${driveReports.status} = 'open')`.mapWith(

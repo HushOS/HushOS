@@ -3,6 +3,7 @@ import { log, sanitizeFailure } from '@hushos/logging';
 import {
     and,
     asc,
+    count,
     desc,
     eq,
     gt,
@@ -2430,6 +2431,8 @@ async function retireObjectIfUnreferenced(tx: Tx, objectId: string) {
         objectKey: driveObjects.objectKey,
         status: driveObjects.status,
         replicatedAt: driveObjects.replicatedAt,
+        copyBegun: driveObjects.copyBegun,
+        ciphertextSize: driveObjects.ciphertextSize,
     });
     if (!object) return false;
     await tx
@@ -2440,6 +2443,9 @@ async function retireObjectIfUnreferenced(tx: Tx, objectId: string) {
             objectKey: object.objectKey,
             published: object.status === 'ready',
             replicated: object.replicatedAt !== null,
+            // As copyWhenRetired says it.
+            copyBegun: object.status === 'pending' ? false : object.copyBegun || null,
+            ciphertextSize: object.ciphertextSize,
         })
         .onConflictDoNothing();
     return true;
@@ -5653,7 +5659,7 @@ export async function purgeExpiredSupersededVersions(retentionDays: number, limi
  * or leaves it meanwhile deletes no more: `forbidden`, with what went before it gone.
  */
 export async function discardSupersededVersions(workspaceId: string, deleter: string, limit = 200) {
-    return purgeSupersededVersions({ retentionDays: 0, limit, person: { workspaceId, deleter } });
+    return purgeSupersededVersions({ limit, person: { workspaceId, deleter } });
 }
 
 /*
@@ -5669,7 +5675,8 @@ async function purgeSupersededVersions({
     limit,
     person,
 }: {
-    retentionDays: number;
+    /* Left out: all of them. The time is the app's and `now()` the database's, so none is compared. */
+    retentionDays?: number;
     limit: number;
     person?: { workspaceId: string; deleter: string };
 }) {
@@ -5679,7 +5686,7 @@ async function purgeSupersededVersions({
         join drive_nodes n on n.id = v.node_id
         where v.status = 'ready'
           and v.superseded_at is not null
-          and v.superseded_at < now() - make_interval(days => ${retentionDays})
+          ${retentionDays === undefined ? sql`` : sql`and v.superseded_at < now() - make_interval(days => ${retentionDays})`}
           and n.current_version_id is distinct from v.id
           ${person ? sql`and v.workspace_id = ${person.workspaceId}` : sql`and not ${toCompare(sql`v`)}`}
         order by v.superseded_at
@@ -5830,15 +5837,28 @@ export async function getStorageBreakdown(workspaceId: string) {
     };
 }
 
-/* Outbox rows whose primary copy is still there, oldest first. */
-export async function listPendingObjectDeletions(limit = 200) {
+/* A deleted object whose only copy is the primary's: it stays until the replica has one. */
+const waitsForCopy = and(
+    eq(driveObjectDeletions.published, true),
+    eq(driveObjectDeletions.replicated, false),
+);
+const primaryStillThere = and(
+    isNull(driveObjectDeletions.doneAt),
+    isNull(driveObjectDeletions.primaryDeletedAt),
+);
+
+/*
+ * Outbox rows whose primary copy can go now, oldest first. With a replica those that wait for their
+ * copy are left out, however many they are: they would fill the page and hold up all the others.
+ */
+export async function listPendingObjectDeletions(limit = 200, replica = false) {
     return db
         .select()
         .from(driveObjectDeletions)
         .where(
             and(
-                isNull(driveObjectDeletions.doneAt),
-                isNull(driveObjectDeletions.primaryDeletedAt),
+                primaryStillThere,
+                replica ? sql`not ${waitsForCopy}` : undefined,
                 // An open or held report names the object: it stays until the report lets go.
                 heldObjectCondition(driveObjectDeletions.objectId),
             ),
@@ -5847,14 +5867,50 @@ export async function listPendingObjectDeletions(limit = 200) {
         .limit(limit);
 }
 
+/* How many wait for their copy. */
+export async function countDeletionsWaiting() {
+    const [row] = await db
+        .select({ waiting: count() })
+        .from(driveObjectDeletions)
+        .where(and(primaryStillThere, waitsForCopy));
+    return row?.waiting ?? 0;
+}
+
 /*
- * The primary copy is gone. With a replica (`undoUntil` given) its copy is kept for the undo window
- * and the row waits until then; without one, or without a copy there, the row is done. Decided from
- * the row as it now is: a copy that was on its way may have arrived since the caller read it.
+ * Rows that were closed though a copy may be at the replica and it was never asked to delete it: by a
+ * worker of a version before `copy_begun`, or while no replica was configured. With one they are
+ * opened again, the undo window counted from when the primary copy went.
+ */
+export async function reopenDeletions(undoDays: number, limit = 1000) {
+    const { rows } = await db.execute<{ object_id: string }>(sql`
+        update drive_object_deletions set
+            done_at = null,
+            primary_deleted_at = coalesce(primary_deleted_at, done_at),
+            delete_replica_after = greatest(
+                now(), coalesce(primary_deleted_at, done_at) + make_interval(days => ${undoDays}))
+        where object_id in (
+            select object_id from drive_object_deletions
+            where done_at is not null and delete_replica_after is null
+              and (replicated or copy_begun or (copy_begun is null and not published))
+            limit ${limit}
+            for update skip locked)
+        returning object_id
+    `);
+    return rows.length;
+}
+
+/*
+ * The primary copy is gone. With a replica the row waits until `undoUntil`, and then the copy there
+ * goes, whether or not the row knows of one: a worker that was killed, or one of an older version,
+ * may have made it and told nobody, and deleting what isn't there does no harm. Only an upload that
+ * never became a file is done with: none was ever copied.
+ *
+ * Without a replica (null) the row is done. Should one be configured again, reopenDeletions finds those
+ * whose object it had, or may have.
  */
 export async function markPrimaryDeleted(objectId: string, undoUntil: Date | null) {
     const now = new Date();
-    const copied = sql`(${driveObjectDeletions.published} or ${driveObjectDeletions.replicated})`;
+    const copied = sql`(${driveObjectDeletions.replicated} or ${driveObjectDeletions.copyBegun} is distinct from false)`;
     await db
         .update(driveObjectDeletions)
         .set({
@@ -5897,17 +5953,11 @@ export async function markObjectDeletionDone(objectId: string) {
  * replica before the primary may go.
  */
 const liveCopyOwed = and(eq(driveObjects.status, 'ready'), isNull(driveObjects.replicatedAt));
-const retiredCopyOwed = and(
-    eq(driveObjectDeletions.published, true),
-    eq(driveObjectDeletions.replicated, false),
-    isNull(driveObjectDeletions.primaryDeletedAt),
-    // Always so by then; said for the index on what is not done.
-    isNull(driveObjectDeletions.doneAt),
-);
+const retiredCopyOwed = and(primaryStillThere, waitsForCopy);
 
 /*
- * The oldest of them, without those in `except`. `sizes` keeps to objects over a size, or up to one;
- * an outbox row doesn't say its size (null), so it is in both lists, and the caller asks the store.
+ * The oldest of them, without those in `except`. `sizes` keeps to objects over a size, or up to one.
+ * An outbox row from before it said the size (null) is in both, until `noteDeletionSize`.
  */
 export async function listUnreplicatedObjects(
     limit = 100,
@@ -5916,6 +5966,11 @@ export async function listUnreplicatedObjects(
 ): Promise<{ objectId: string; objectKey: string; size: bigint | null }[]> {
     // One parameter, however many they are.
     const wanted = (id: AnyPgColumn) => sql`${id} <> all(${sql.param(except)}::uuid[])`;
+    const fits = (size: AnyPgColumn) =>
+        and(
+            sizes.over === undefined ? undefined : gt(size, sizes.over),
+            sizes.upTo === undefined ? undefined : lte(size, sizes.upTo),
+        );
     const live = await db
         .select({
             objectId: driveObjects.id,
@@ -5923,26 +5978,96 @@ export async function listUnreplicatedObjects(
             size: driveObjects.ciphertextSize,
         })
         .from(driveObjects)
-        .where(
-            and(
-                liveCopyOwed,
-                sizes.over === undefined ? undefined : gt(driveObjects.ciphertextSize, sizes.over),
-                sizes.upTo === undefined ? undefined : lte(driveObjects.ciphertextSize, sizes.upTo),
-                wanted(driveObjects.id),
-            ),
-        )
+        .where(and(liveCopyOwed, fits(driveObjects.ciphertextSize), wanted(driveObjects.id)))
         .orderBy(asc(driveObjects.createdAt))
         .limit(limit);
     const retired = await db
         .select({
             objectId: driveObjectDeletions.objectId,
             objectKey: driveObjectDeletions.objectKey,
+            size: driveObjectDeletions.ciphertextSize,
         })
         .from(driveObjectDeletions)
-        .where(and(retiredCopyOwed, wanted(driveObjectDeletions.objectId)))
+        .where(
+            and(
+                retiredCopyOwed,
+                or(
+                    isNull(driveObjectDeletions.ciphertextSize),
+                    // Without a range, any: `or` leaves out what is undefined.
+                    fits(driveObjectDeletions.ciphertextSize) ?? sql`true`,
+                ),
+                wanted(driveObjectDeletions.objectId),
+            ),
+        )
         .orderBy(asc(driveObjectDeletions.createdAt))
         .limit(Math.max(0, limit - live.length));
-    return [...live, ...retired.map((row) => ({ ...row, size: null }))];
+    return [...live, ...retired];
+}
+
+/* The size of an object whose outbox row doesn't say it, as the store gave it. */
+export async function noteDeletionSize(objectId: string, size: bigint) {
+    await db
+        .update(driveObjectDeletions)
+        .set({ ciphertextSize: size })
+        .where(
+            and(
+                eq(driveObjectDeletions.objectId, objectId),
+                isNull(driveObjectDeletions.ciphertextSize),
+            ),
+        );
+}
+
+/*
+ * Before a copy's first byte: writes down that the replica may have one from now on. False when none
+ * is owed any more, and then none may be made. The object row first: a purge that takes it meanwhile
+ * has written the outbox row by the time this looks there.
+ */
+export async function beginCopy(objectId: string) {
+    const live = await db
+        .update(driveObjects)
+        .set({ copyBegun: true })
+        .where(and(eq(driveObjects.id, objectId), liveCopyOwed))
+        .returning({ id: driveObjects.id });
+    if (live.length) return true;
+    const retired = await db
+        .update(driveObjectDeletions)
+        .set({ copyBegun: true })
+        .where(and(eq(driveObjectDeletions.objectId, objectId), retiredCopyOwed))
+        .returning({ id: driveObjectDeletions.objectId });
+    return retired.length > 0;
+}
+
+/*
+ * The primary holds nothing to copy of an object that was deleted, so its deletion waits for no copy.
+ * False for one that wasn't: the audit says that its file is unavailable.
+ */
+export async function stopWaitingForCopy(objectId: string) {
+    const rows = await db
+        .update(driveObjectDeletions)
+        .set({ published: false })
+        .where(and(eq(driveObjectDeletions.objectId, objectId), retiredCopyOwed))
+        .returning({ id: driveObjectDeletions.objectId });
+    return rows.length > 0;
+}
+
+/* Whether an object may be at the primary: a file has it, or its deletion hasn't got there yet. */
+export async function primaryIsWanted(objectId: string) {
+    const rows = await db
+        .select({ id: driveObjects.id })
+        .from(driveObjects)
+        .where(eq(driveObjects.id, objectId))
+        .union(
+            db
+                .select({ id: driveObjectDeletions.objectId })
+                .from(driveObjectDeletions)
+                .where(
+                    and(
+                        eq(driveObjectDeletions.objectId, objectId),
+                        isNull(driveObjectDeletions.primaryDeletedAt),
+                    ),
+                ),
+        );
+    return rows.length > 0;
 }
 
 /* Which of these objects a copy is still owed for. One statement, so a purge under way can't hide one between two. */

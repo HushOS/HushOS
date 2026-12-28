@@ -5,6 +5,7 @@ import {
     addLinkInput,
     addLinkSeal,
     closeDatabase,
+    copyRacesDeletion,
     createTestAccount,
     createTestIdentity,
     heldByAddLink,
@@ -463,6 +464,15 @@ describe('a link that ended while files wait', () => {
         expect(await heldByAddLink(on.id)).toEqual([]);
     });
 });
+
+test.each(['copy', 'deletion'] as const)(
+    'a copy that begins while a sent file is let go is on the outbox row, the %s first',
+    async (first) => {
+        const input = await waiting(await link());
+        const go = () => taken(input);
+        expect(await copyRacesDeletion(first, input.object.id, go, drive.beginCopy)).toBe(true);
+    },
+);
 
 describe('what goes with its folder', () => {
     const gone: [string, () => Promise<unknown>][] = [

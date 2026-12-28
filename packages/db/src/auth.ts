@@ -28,6 +28,7 @@ import { isUpgradeLink } from './upgraded';
 import { departAllForDeletion } from './groups';
 import { ownStorage, poolName, storageFigures } from './pool';
 import { pgCode } from './readiness';
+import { retireWorkspaceObjects } from './retire-objects';
 import { keyedHash } from './hash-key';
 import {
     driveUploads,
@@ -1341,7 +1342,10 @@ async function deleteAccountRow(tx: Tx, user: { id: string; normalizedEmail: str
         .select()
         .from(personalWorkspaces)
         .where(eq(personalWorkspaces.userId, user.id));
-    if (personal) await tx.delete(workspaces).where(eq(workspaces.id, personal.workspaceId));
+    if (personal) {
+        await retireWorkspaceObjects(tx, personal.workspaceId);
+        await tx.delete(workspaces).where(eq(workspaces.id, personal.workspaceId));
+    }
     await tx
         .delete(accountEnrollments)
         .where(eq(accountEnrollments.normalizedEmail, user.normalizedEmail));

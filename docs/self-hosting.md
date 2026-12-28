@@ -131,7 +131,8 @@ More on some jobs:
 - **Purge** also fans deletions out under purged folders. It deletes family folders deleted, or retired by dissolving their family, more than 30 days ago.
 - **Dissolved families** also retires the folders of a family dissolved before this release. See [Dissolved families](#dissolved-families).
 - **Dissolved family mail** tells the last member the day the family's folders are deleted. It tells whoever was still joining (accepted or invited) that the family no longer exists.
-- **Replication** copies objects over 64 MiB in a job of their own, beside the small ones. It copies four parts at once and holds about 32 MiB of them in memory. Stopping or updating the worker loses nothing: the next one goes on from the parts the replica has. For that, the replica's credentials must be allowed to list multipart uploads and their parts. Without it copies still work, but one that is cut off starts again.
+- **Replication** copies objects over 64 MiB in a job of their own, beside the small ones. It copies four parts at once and holds about 32 MiB of them in memory. Stopping or updating the worker loses nothing: the next one goes on from the parts the replica has. For that, the replica's credentials must be allowed to list multipart uploads and their parts. Without it, or at a store that doesn't name parts by their MD5, copies still work, but one that is cut off starts again.
+- **Replication** asks the replica to delete every deleted file, 30 days after the primary, also when a worker was stopped before it could write the copy down.
 - **Object audit** marks a lost object `missing`, so the app says the file is unavailable rather than failing to decrypt. With a replica, a primary copy the replica still holds is copied back instead.
 
 ### Settings
@@ -646,7 +647,7 @@ bun run admin:grant someone@example.com
 Operators see a Management entry in the sidebar and `/app/admin`, which shows:
 
 - counts of accounts, workspaces, stored bytes and objects;
-- the deletion and replication backlogs;
+- the deletion and replication backlogs, without deletions that only wait out the replica's 30 days;
 - when the store audit last ran, and every object the audit could not find at the store;
 - how many reports are open.
 
@@ -1718,20 +1719,44 @@ Browsers upload to and download from the bucket directly, through presigned URLs
 
 ### Storage settings
 
-| Variable                                                                                                                                                                                 | Purpose                                                                                                                                                                                                   |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `STORAGE_INTERNAL_ENDPOINT`                                                                                                                                                              | Optional. Where the web and worker services reach the store when that differs from the browser's URL: `http://garage:3900` for the bundled Garage inside Compose. Presigned URLs keep `STORAGE_ENDPOINT`. |
-| `STORAGE_ENDPOINT`                                                                                                                                                                       | Public S3 endpoint URL the browser can reach                                                                                                                                                              |
-| `STORAGE_REGION`                                                                                                                                                                         | Region the endpoint expects (`auto` for R2, `us-east-1` for the bundled Garage)                                                                                                                           |
-| `STORAGE_BUCKET`                                                                                                                                                                         | One bucket per instance                                                                                                                                                                                   |
-| `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`                                                                                                                                     | Credentials scoped to that bucket                                                                                                                                                                         |
-| `STORAGE_FORCE_PATH_STYLE`                                                                                                                                                               | `true` for Garage and most self-hosted stores, `false` for R2, B2 and S3                                                                                                                                  |
-| `DRIVE_MAX_FILE_BYTES`                                                                                                                                                                   | Per-file upload limit; default 32 GiB, at most just under 78 GiB                                                                                                                                          |
-| `DRIVE_CLIENT_MINIMUMS`                                                                                                                                                                  | Optional. The oldest client version the Drive API still serves, per client name, as product versions. See [Client minimums](#client-minimums).                                                            |
-| `DRIVE_PAST_KEYS_ENABLED`                                                                                                                                                                | Optional, off by default. Leave it off: not every app is ready for it, and it stays on once it was on. See [Earlier versions in a key change](#earlier-versions-in-a-key-change).                         |
-| `STORAGE_REPLICA_ENDPOINT`, `STORAGE_REPLICA_REGION`, `STORAGE_REPLICA_BUCKET`, `STORAGE_REPLICA_ACCESS_KEY_ID`, `STORAGE_REPLICA_SECRET_ACCESS_KEY`, `STORAGE_REPLICA_FORCE_PATH_STYLE` | Optional second bucket the worker copies every object to; set all or none. Only the worker receives these settings                                                                                        |
-| `STORAGE_COLD_CLASS`                                                                                                                                                                     | Optional. The provider's infrequent-access storage class as the S3 API spells it (`STANDARD_IA` on R2 and AWS). Worker only. See [Cold storage](#cold-storage).                                           |
-| `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL`                                                                                                                                                        | Optional ISO timestamp. Until then the worker skips the orphan sweep. Worker only. See [After restoring the database](#after-restoring-the-database-from-a-backup).                                       |
+| Variable                                                                                                                                                                                 | Purpose                                                                                                                                                                                                               |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STORAGE_INTERNAL_ENDPOINT`                                                                                                                                                              | Optional. Where the web and worker services reach the store when that differs from the browser's URL: `http://garage:3900` for the bundled Garage inside Compose. Presigned URLs keep `STORAGE_ENDPOINT`.             |
+| `STORAGE_ENDPOINT`                                                                                                                                                                       | Public S3 endpoint URL the browser can reach                                                                                                                                                                          |
+| `STORAGE_REGION`                                                                                                                                                                         | Region the endpoint expects (`auto` for R2, `us-east-1` for the bundled Garage)                                                                                                                                       |
+| `STORAGE_BUCKET`                                                                                                                                                                         | One bucket per instance                                                                                                                                                                                               |
+| `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`                                                                                                                                     | Credentials scoped to that bucket                                                                                                                                                                                     |
+| `STORAGE_FORCE_PATH_STYLE`                                                                                                                                                               | `true` for Garage and most self-hosted stores, `false` for R2, B2 and S3                                                                                                                                              |
+| `DRIVE_MAX_FILE_BYTES`                                                                                                                                                                   | Per-file upload limit; default 32 GiB, at most just under 78 GiB                                                                                                                                                      |
+| `DRIVE_CLIENT_MINIMUMS`                                                                                                                                                                  | Optional. The oldest client version the Drive API still serves, per client name, as product versions. See [Client minimums](#client-minimums).                                                                        |
+| `DRIVE_PAST_KEYS_ENABLED`                                                                                                                                                                | Optional, off by default. Leave it off: not every app is ready for it, and it stays on once it was on. See [Earlier versions in a key change](#earlier-versions-in-a-key-change).                                     |
+| `STORAGE_REPLICA_ENDPOINT`, `STORAGE_REPLICA_REGION`, `STORAGE_REPLICA_BUCKET`, `STORAGE_REPLICA_ACCESS_KEY_ID`, `STORAGE_REPLICA_SECRET_ACCESS_KEY`, `STORAGE_REPLICA_FORCE_PATH_STYLE` | Optional second bucket the worker copies every object to; set all or none. Only the worker receives these settings. Before you change them, see [Changing or removing the replica](#changing-or-removing-the-replica) |
+| `STORAGE_COLD_CLASS`                                                                                                                                                                     | Optional. The provider's infrequent-access storage class as the S3 API spells it (`STANDARD_IA` on R2 and AWS). Worker only. See [Cold storage](#cold-storage).                                                       |
+| `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL`                                                                                                                                                        | Optional ISO timestamp. Until then the worker skips the orphan sweep. Worker only. See [After restoring the database](#after-restoring-the-database-from-a-backup).                                                   |
+
+#### Changing or removing the replica
+
+The worker knows one replica: the one in its settings. It takes files that were copied to an earlier bucket for copied, and sends their deletions to the new one. **The old bucket keeps everything it holds, deleted files included, until you delete it.**
+
+To move to another bucket:
+
+1. Stop the worker.
+2. Copy everything from the old bucket to the new one, for example with `rclone copy`. This includes the files that are in their 30 days after deletion.
+3. Change the `STORAGE_REPLICA_*` settings and start the worker.
+4. Check the new bucket, then delete the old one with everything in it.
+
+To have the worker fill an empty bucket instead, change the settings and then run this in the database. It copies every file again:
+
+```sql
+update drive_objects set replicated_at = null;
+```
+
+Files deleted in the last 30 days are then only in the old bucket. Delete it when those 30 days are over.
+
+Without the settings nothing is copied any more, and new deletions only reach the primary bucket:
+
+- When you configure the same bucket again, the worker catches up and deletes there what was deleted meanwhile.
+- When you don't want a replica any more, delete its bucket yourself.
 
 #### Client minimums
 
@@ -1824,7 +1849,7 @@ Any hosted S3-compatible bucket works instead. Point the `STORAGE_*` settings at
 
 Objects the restored database no longer knows about must not be deleted before the object audit has listed what is missing.
 
-1. Set `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL` on the worker before starting it, to at least the backup's age plus a day.
+1. Set `DRIVE_ORPHAN_SWEEP_PAUSED_UNTIL` on the worker before starting it, to at least the backup's age plus a day. It also keeps unfinished copies at the replica.
 2. Let the nightly object audit run, or trigger it by restarting the worker, which runs every job once at start.
 3. Read its events for objects marked `missing`, and recover those from the replica.
 4. Only then let the pause lapse.
