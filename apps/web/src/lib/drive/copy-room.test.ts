@@ -135,3 +135,42 @@ describe('a file that is another size by the time it is read', () => {
         rooms[went[1]!]!.release();
     });
 });
+
+/* After a reload they go on by themselves, each held in memory again, and nobody here waited for them. */
+test('copies from before a reload count while they hold their bytes', async () => {
+    const restored = { id: 'restored', origin: 'copy', size: 200 * MB } as const;
+    const opening = { status: 'paused', needsFile: true, hasHandle: true, error: null } as const;
+    let went = false;
+    queue.uploads = [{ ...restored, ...opening }];
+    const next = hold('next', 100 * MB).then(() => void (went = true));
+    await tick();
+    expect(went).toBe(false);
+    say('restored', { status: 'uploading', needsFile: false });
+    await tick();
+    expect(went).toBe(false);
+    say('restored', { status: 'done' });
+    await next;
+    // One that couldn't be opened, or is a file of the disk's, holds nothing.
+    for (const other of [
+        { ...restored, ...opening, error: 'This copy couldn’t be read just now. Try again.' },
+        { ...restored, status: 'uploading', needsFile: false, origin: 'file' },
+    ] as const) {
+        queue.uploads = [other];
+        queue.hear();
+        await hold('after', 100 * MB);
+    }
+});
+
+/* Between its queueing and its hold's word on it, a copy looks like two: nobody waits on that. */
+test('one that was counted twice for a moment keeps nobody waiting', async () => {
+    const room = await roomForCopy(100 * MB, () => true);
+    const own = { id: 'own', origin: 'copy', status: 'queued', needsFile: false } as const;
+    queue.uploads = [{ ...own, size: 100 * MB }];
+    let went = false;
+    const next = hold('next', 100 * MB).then(() => void (went = true));
+    await tick();
+    room.heldBy('own', 100 * MB);
+    await tick();
+    expect(went).toBe(true);
+    await next;
+});

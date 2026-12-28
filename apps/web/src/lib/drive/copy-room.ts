@@ -1,4 +1,4 @@
-import { SignedOutError } from '@hushos/drive/transfers';
+import { SignedOutError, type UploadItem } from '@hushos/drive/transfers';
 import { transfers } from '@/lib/drive/transfers/transfers';
 
 /*
@@ -51,13 +51,26 @@ export async function roomForCopy(size: number, current: () => boolean): Promise
             look();
             return take(hold, current);
         },
-        heldBy: (upload, bytes) => void Object.assign(hold, { upload, size: bytes }),
+        heldBy(upload, bytes) {
+            Object.assign(hold, { upload, size: bytes });
+            // One that looked in between saw it twice: as this hold, and as an upload nobody held.
+            look();
+        },
         release() {
             holds.delete(hold);
             look();
         },
     };
 }
+/*
+ * A copy that nobody here holds: from before a reload, which goes on by itself from the bytes this browser
+ * kept. They are in memory from when it opens them, unless that failed.
+ */
+const holdsBytes = ({ origin, status, needsFile, hasHandle, error }: UploadItem) =>
+    origin === 'copy' &&
+    status !== 'done' &&
+    status !== 'cancelled' &&
+    (!needsFile || (hasHandle && !error));
 /* Counts `hold` in once it fits. Says whether that took a wait. */
 async function take(hold: Hold, current: () => boolean) {
     for (let waited = false; ; waited = true) {
@@ -65,6 +78,12 @@ async function take(hold: Hold, current: () => boolean) {
         const uploads = new Map(transfers.getState().uploads.map((item) => [item.id, item]));
         let held = 0;
         let moving = false;
+        const known = new Set([...holds].map(({ upload }) => upload));
+        for (const item of uploads.values()) {
+            if (known.has(item.id) || !holdsBytes(item)) continue;
+            held += item.size;
+            moving ||= item.status !== 'failed';
+        }
         for (const hold of holds) {
             const item = hold.upload === null ? null : uploads.get(hold.upload);
             const through =
