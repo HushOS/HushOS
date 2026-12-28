@@ -1,0 +1,14 @@
+packages/db/src/edit-links.test.ts
+  h_f7ba60a6997566 495-499
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b717ebd51ccdb4ff0ae52f9bbf503e9f42b63baf",
+  "prompts": {},
+  "humans": {
+    "h_f7ba60a6997566": {
+      "author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
