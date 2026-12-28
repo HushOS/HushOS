@@ -705,7 +705,7 @@ export const driveShares = pgTable(
         /*
          * Who sealed it last, while they have no account (drive_former_sealers), until a key change
          * seals it anew. Read only where `granter_user_id` is null: a server from before this column
-         * seals without clearing it.
+         * seals without clearing it, which the cleanup job then does.
          */
         formerSealerId: uuid('former_sealer_id'),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -821,6 +821,10 @@ export const driveLinks = pgTable(
     },
     (table) => [
         index('drive_links_node_idx').on(table.workspaceId, table.nodeId),
+        // Next to none: a server from before the granter could be null leaves them (cleanupExpired).
+        index('drive_links_orphaned_note_idx')
+            .on(table.id)
+            .where(sql`granter_user_id is null and note_envelope is not null`),
         check('drive_links_role_valid', sql`${table.role} in ('viewer', 'editor')`),
         check(
             'drive_links_note_valid',

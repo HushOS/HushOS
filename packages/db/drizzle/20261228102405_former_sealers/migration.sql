@@ -4,10 +4,10 @@
 -- Hand-edited: this header, the lock timeout, NOT VALID, the validation and the trigger's function.
 -- A server from before this, beside the new ones: it always writes a granter, lists no share without
 -- one, and an account deleted there leaves its shares in place without the keys, unlisted until the key
--- change that departure owes. It never clears "former_sealer_id", which is read only where the granter
--- is null.
+-- change that departure owes. It leaves "former_sealer_id" when it seals a share anew, where it is read
+-- no more, and a deleted maker's note on a link: the cleanup job clears both.
 -- Locks: ACCESS EXCLUSIVE on "drive_shares" and "drive_links", and writes of "users", until the end.
--- No row is rewritten. The tables are read for the three constraints and the index: 0.4 s with a million shares and
+-- No row is rewritten. The tables are read for the three constraints and the two indexes: 0.4 s with a million shares and
 -- a million links.
 SET LOCAL lock_timeout = '5s';--> statement-breakpoint
 CREATE TABLE "drive_former_sealers" (
@@ -47,5 +47,6 @@ ALTER TABLE "drive_shares" DROP CONSTRAINT "drive_shares_ended_empty", ADD CONST
 ALTER TABLE "drive_shares" DROP CONSTRAINT "drive_shares_granter_user_id_users_id_fkey", ADD CONSTRAINT "drive_shares_granter_user_id_users_id_fkey" FOREIGN KEY ("granter_user_id") REFERENCES "users"("id") ON DELETE SET NULL NOT VALID;--> statement-breakpoint
 ALTER TABLE "drive_links" DROP CONSTRAINT "drive_links_granter_user_id_users_id_fkey", ADD CONSTRAINT "drive_links_granter_user_id_users_id_fkey" FOREIGN KEY ("granter_user_id") REFERENCES "users"("id") ON DELETE SET NULL NOT VALID;--> statement-breakpoint
 CREATE INDEX "drive_shares_former_sealer_idx" ON "drive_shares" ("former_sealer_id") WHERE former_sealer_id is not null;--> statement-breakpoint
+CREATE INDEX "drive_links_orphaned_note_idx" ON "drive_links" ("id") WHERE granter_user_id is null and note_envelope is not null;--> statement-breakpoint
 ALTER TABLE "drive_shares" VALIDATE CONSTRAINT "drive_shares_ended_empty", VALIDATE CONSTRAINT "drive_shares_granter_user_id_users_id_fkey";--> statement-breakpoint
 ALTER TABLE "drive_links" VALIDATE CONSTRAINT "drive_links_granter_user_id_users_id_fkey";

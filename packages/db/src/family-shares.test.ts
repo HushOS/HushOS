@@ -15,6 +15,7 @@ import {
     closeDatabase,
     createTestAccount,
     createTestIdentity,
+    deleteTestAccount,
     heldByAddLink,
     holdOwnWorkspace,
     lockObserver,
@@ -906,6 +907,29 @@ describe('a share outlives the account of whoever made or last sealed it', () =>
             await auth.cleanupExpired();
             expect(await kept()).toEqual([]);
         }
+    });
+
+    test('sealed anew by a server from before the column, it names them no more after the cleanup', async () => {
+        const f = await shared();
+        expect(await deletesAccount(f.member.userId)).toBe(true);
+        await sealedBy(f, f.creator.userId);
+        expect((await f.shareRow())!.formerSealerId).toBe(f.member.userId);
+        await auth.cleanupExpired();
+        expect(await f.shareRow()).toMatchObject({
+            granterUserId: f.creator.userId,
+            formerSealerId: null,
+            revokedAt: null,
+        });
+    });
+
+    test('deleted by a server from before, their note on a link goes with the cleanup, and nobody else’s', async () => {
+        const [gone, there] = [await shared(), await shared()];
+        await deleteTestAccount(gone.member.userId);
+        expect((await gone.linkRow())!.noteEnvelope).not.toBeNull();
+        const { noteEnvelope } = (await there.linkRow())!;
+        await auth.cleanupExpired();
+        expect(await gone.linkRow()).toMatchObject({ noteEnvelope: null, revokedAt: null });
+        expect((await there.linkRow())!.noteEnvelope).toEqual(noteEnvelope);
     });
 
     test('its links to the keys they had before are for who has the share, and nobody else', async () => {

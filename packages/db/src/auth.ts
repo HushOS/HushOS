@@ -994,6 +994,19 @@ export async function cleanupExpired(options: { batchSize?: number; signal?: Abo
                 sql`update ${accountDevices} set revoked_at = ${now} where ${accountDevices.id} in (select ${accountDevices.id} from ${accountDevices} where ${accountDevices.revokedAt} is null and ${accountDevices.signingPublicKey} is not null and ${accountDevices.lastSeenAt} < ${idleCutoff} and ${noSession} limit ${batch})`,
             ),
         ),
+        // What a server from before `former_sealer_id` leaves, which it doesn't clear when it seals a
+        // share anew, nor a deleted maker's note on a link. The conditions are on the updates too: a
+        // row changed while one waited on it is read again there.
+        staleSealers: await repeat(() =>
+            db.execute(
+                sql`update ${driveShares} set former_sealer_id = null where ${driveShares.formerSealerId} is not null and ${driveShares.granterUserId} is not null and ${driveShares.id} in (select ${driveShares.id} from ${driveShares} where ${driveShares.formerSealerId} is not null and ${driveShares.granterUserId} is not null limit ${batch})`,
+            ),
+        ),
+        orphanedNotes: await repeat(() =>
+            db.execute(
+                sql`update ${driveLinks} set note_envelope = null where ${driveLinks.granterUserId} is null and ${driveLinks.noteEnvelope} is not null and ${driveLinks.id} in (select ${driveLinks.id} from ${driveLinks} where ${driveLinks.granterUserId} is null and ${driveLinks.noteEnvelope} is not null limit ${batch})`,
+            ),
+        ),
         // Kept keys no live share opens under any more: it ended, or was sealed anew.
         formerSealers: await repeat(() =>
             db.execute(
