@@ -556,6 +556,8 @@ final class FakeDrive: @unchecked Sendable {
     var meanwhile: (@Sendable (String) async -> Void)?
     /* A new upload's answer brings no address: the parts' are asked for once it is sealed. */
     var withholdsAddresses = false
+    /* Where the parts go: here, or a store on this Mac's own network (LoopbackUploads), which the protocol leaves alone. */
+    var storeAt = "https://drive.test/store"
     /*
      * A test's own answer before any route (a fault, or a route this fake doesn't serve), and its look after one: a throw
      * there drops the answer (the server acted, the reply lost). Both run outside the fake's lock; `locked` takes it.
@@ -930,7 +932,7 @@ final class FakeDrive: @unchecked Sendable {
             let uploadId = UUID().uuidString.lowercased()
             uploads[uploadId] = sent
             let count = (sent["chunkCount"] as? Int) ?? 1
-            let urls = (1 ... max(count, 1)).map { ["partNumber": $0, "length": 0, "url": "https://drive.test/store/\(uploadId)/\($0)"] as [String: Any] }
+            let urls = (1 ... max(count, 1)).map { ["partNumber": $0, "length": 0, "url": "\(storeAt)/\(uploadId)/\($0)"] as [String: Any] }
             return (200, ["upload": ["id": uploadId, "nodeId": nodeId, "versionId": versionId, "status": "pending", "chunkCount": count],
                           "parts": urls, "urlExpiresAt": "2099-01-01T00:00:00Z"])
         case ("POST", ["uploads"]):
@@ -956,7 +958,7 @@ final class FakeDrive: @unchecked Sendable {
             let uploadId = UUID().uuidString.lowercased()
             uploads[uploadId] = sent
             let count = (sent["chunkCount"] as? Int) ?? 1
-            let urls = (withholdsAddresses ? [] : Array(1 ... max(count, 1))).map { ["partNumber": $0, "length": 0, "url": "https://drive.test/store/\(uploadId)/\($0)"] as [String: Any] }
+            let urls = (withholdsAddresses ? [] : Array(1 ... max(count, 1))).map { ["partNumber": $0, "length": 0, "url": "\(storeAt)/\(uploadId)/\($0)"] as [String: Any] }
             return (200, ["upload": ["id": uploadId, "nodeId": nodeId, "versionId": versionId, "status": "pending", "chunkCount": count],
                           "parts": urls, "urlExpiresAt": "2099-01-01T00:00:00Z"])
         case ("POST", let rest) where rest.count == 3 && rest[0] == "uploads" && rest[2] == "abort":
@@ -974,7 +976,7 @@ final class FakeDrive: @unchecked Sendable {
             let asked = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
             func number(_ name: String) -> Int { asked.first { $0.name == name }?.value.flatMap(Int.init) ?? 0 }
             let last = min(begun["chunkCount"] as? Int ?? 1, number("from") + min(number("count"), 64) - 1)
-            return (200, ["parts": (number("from") ..< max(last + 1, number("from"))).map { ["partNumber": $0, "length": 0, "url": "https://drive.test/store/\(rest[1])/\($0)"] as [String: Any] },
+            return (200, ["parts": (number("from") ..< max(last + 1, number("from"))).map { ["partNumber": $0, "length": 0, "url": "\(storeAt)/\(rest[1])/\($0)"] as [String: Any] },
                           "urlExpiresAt": "2099-01-01T00:00:00Z"])
         case ("POST", let rest) where rest.count == 3 && rest[0] == "uploads" && rest[2] == "complete":
             guard let begun = uploads[rest[1]], let wire = begun["node"] as? [String: Any], let nodeId = wire["id"] as? String,
@@ -1423,7 +1425,7 @@ final class FakeDrive: @unchecked Sendable {
 }
 
 final class FakeDriveProtocol: URLProtocol {
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host != "127.0.0.1" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {

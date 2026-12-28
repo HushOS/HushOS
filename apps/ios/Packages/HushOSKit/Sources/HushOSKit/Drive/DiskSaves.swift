@@ -82,7 +82,7 @@ public struct DiskContents: Sendable {
                 var hash = SHA256()
                 do {
                     while try autoreleasepool(invoking: {
-                        guard let piece = try handle.read(upToCount: 4 << 20), !piece.isEmpty else { return false }
+                        guard let piece = try handle.read(upToCount: 1 << 20), !piece.isEmpty else { return false }
                         hash.update(data: piece)
                         return true
                     }) {}

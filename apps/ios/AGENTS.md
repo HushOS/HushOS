@@ -412,8 +412,9 @@ Editing milestone 3 (docs/editing-design.md section 2, "Images"; the core's `ima
 - Files' "Download Now" does work, through `fetchContents`.
 - iOS ends a Files extension that passes 20 MB (Apple's engineers in its developer forums, threads 739839 and 741225; no documentation page says it, and the simulator has no limit). So nothing in it may hold an 8 MB chunk:
     - A download's chunk goes through `SealedChunk`: its sealed bytes to a file without a name as they come, proven whole by the core's `ChunkOpener`, then opened in pieces of 256 KiB into the `.part`. `chunkDecrypt` in one go took four chunks of memory. Every write is behind the copy's gate.
+    - An upload's part is sealed by the core's `ChunkSealer` in the same pieces, into a file of its own (`Vault.sealPart`), and sent from it. A part the network drops is that file again: never sealed a second time from its source, which may have changed, for two plaintexts would share a nonce.
     - Small pictures are fetched in `Turns`, two at a time across the locations; their addresses are asked for before, together.
-    - `LargeDownloadTests` measures the footprint of a whole download in a process of its own (Mac only).
+    - `LargeDownloadTests` and `LargeSaveTests` measure the footprint of a whole download and a whole save, each in a process of its own (Mac only).
 - Family folders: see [Kept files of a family](docs/families.md#kept-files-of-a-family).
 - Kept things are found, replaced and removed by family, workspace and node (`Offline.KeptID`), never by node id alone.
     - What is still readable of this account's own and a share's shares one layout, `offline/<node>`, by node id; a place two entries claim has no file.
