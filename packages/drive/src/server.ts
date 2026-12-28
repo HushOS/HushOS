@@ -1818,6 +1818,7 @@ export async function storageBreakdown(userId: string, workspaceId: string) {
         trashItems: breakdown.trashItems,
         supersededBytes: breakdown.supersededBytes.toString(),
         supersededVersions: breakdown.supersededVersions,
+        removableBytes: breakdown.removableBytes.toString(),
     };
 }
 
@@ -1901,13 +1902,22 @@ export async function putWorkspaceDocument(
 /*
  * Removes every file's earlier version now, a batch at a time; current versions are never touched.
  * Refused part of the way too, once the person no longer manages the family: the rest stay.
+ * What `remaining` and `removable` count: DriveApi.
  */
-export async function discardSupersededVersions(userId: string, workspaceId: string) {
+export async function discardSupersededVersions(
+    userId: string,
+    workspaceId: string,
+    batch?: number,
+) {
     await requireHolder(userId, workspaceId, notEveryVersion);
-    const { status, purged } = await driveRepository.discardSupersededVersions(workspaceId, userId);
+    const { status, purged } = await driveRepository.discardSupersededVersions(
+        workspaceId,
+        userId,
+        batch,
+    );
     if (status === 'forbidden') throw notEveryVersion();
-    const remaining = (await driveRepository.getStorageBreakdown(workspaceId)).supersededVersions;
-    return { purged, remaining };
+    const left = await driveRepository.getStorageBreakdown(workspaceId);
+    return { purged, remaining: left.supersededVersions, removable: left.removableVersions };
 }
 
 /*

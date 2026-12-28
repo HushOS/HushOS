@@ -66,6 +66,7 @@ import {
     documentResponse,
     downloadUrlResponse,
     drainResponse,
+    versionsDiscardedResponse,
     epochsResponse,
     rekeysDueResponse,
     workspaceGrantsResponse,
@@ -1209,7 +1210,7 @@ export const driveApi = new Elysia()
                 {
                     params: t.Object({ id: uuidSchema }),
                     body: t.Object({}),
-                    response: { 200: drainResponse },
+                    response: { 200: versionsDiscardedResponse },
                 },
                 async ({ user, params }) => drive.discardSupersededVersions(user.id, params.id),
             )

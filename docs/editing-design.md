@@ -10,7 +10,7 @@ Decisions settled with the owner (2026-10-14): a server change lets one editing 
 
 - **The file is the person's.** An editor writes back exactly what was there except what the person changed: same encoding, line endings, final newline, CSV dialect, image format and colour profile. Anything the editor cannot keep exactly, it opens read-only.
 - **Nothing changes unasked.** Uploads stay byte-exact. A photo’s details are stripped only where the person asks: when editing it, or when sharing it cleaned.
-- **History is not a hiding place.** Earlier versions stay for 30 days and anyone who can open a file can open them. An edit whose point is to remove something (a redaction, a location) must not leave it one click away.
+- **History is not a hiding place.** An earlier version stays for up to 30 days and anyone who can open the file can open it. An edit whose point is to remove something (a redaction, a location) must not leave it one click away.
 - **Saving is boring.** One version per editing session, a refusal when someone else saved first, an encrypted local draft so a closed tab loses nothing.
 
 ## 1. Text
@@ -90,7 +90,7 @@ The share dialog and the link dialog gain **Remove location and camera details**
 
 Redaction boxes are one solid, opaque colour, any the person picks, with edges on whole pixels; there is no blur or pixelation, which can sometimes be reversed, and no turning them, which would blend their edges.
 
-An image with any redaction does not save as a new version by default, because the earlier version (unredacted) would stay for 30 days, visible to everyone who can open the file. The save offers:
+An image with any redaction does not save as a new version by default, because the earlier version (unredacted) would stay for up to 30 days, visible to everyone who can open the file. The save offers:
 
 - **Save as a new file** (default): `<name> (redacted).<ext>` in the same folder; the original is untouched. The person shares the new file.
 - **Replace and delete the original**: saves the new version, then deletes every earlier version of the file (`DELETE /api/drive/versions/:id` for each, as the versions dialog does), after a confirmation that names what is lost ("The original and its earlier versions are deleted for good"). If the file is shared, the confirmation says who could already have opened or kept the original.
