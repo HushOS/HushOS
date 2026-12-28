@@ -1,0 +1,72 @@
+apps/ios/App/Families/Families.swift
+  s_4677cab5ae2f49::t_6f5866261dfd30 2062
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/DriveViewModel.kt
+  s_4677cab5ae2f49::t_02aa3827397330 1952-1955,5407,5432-5434,5438,5441-5443,5485-5487,5490-5491
+  s_4677cab5ae2f49::t_45bf43d0c9329c 3,3167-3171,3202-3214,5406,5408-5413,5435-5437,5439-5440,5444-5448,5483-5484
+apps/android/app/src/main/kotlin/com/hushos/app/ui/HushOSApp.kt
+  s_4677cab5ae2f49::t_e30788f7daa0aa 295
+apps/android/app/src/test/kotlin/com/hushos/app/foreign/SharedTextEditTest.kt
+  s_4677cab5ae2f49::t_83aa835de055e2 546-566,590-595
+  s_4677cab5ae2f49::t_9cc66ce87cbc18 16-17,512-545,567-589,596-618
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Families/FamilySyncTests.swift
+  s_4677cab5ae2f49::t_77388c9d965772 428
+  s_4677cab5ae2f49::t_ad6926da0f6c25 410-427,429-440
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/EditorParkingTests.swift
+  s_4677cab5ae2f49::t_5d1564bbe782e3 122-140
+apps/android/app/src/main/kotlin/com/hushos/app/data/editor/Drafts.kt
+  s_4677cab5ae2f49::t_2e2b0a176ba5de 430-433,440
+  s_4677cab5ae2f49::t_62e7ab16ec6732 437-439,441-445
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Vault/Vault.swift
+  s_4677cab5ae2f49::t_2d4ab2d085ae22 202-204
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageEditor.kt
+  s_4677cab5ae2f49::t_c5c3a647eafced 650-652,657,659
+apps/ios/App/Viewers/Viewer.swift
+  s_4677cab5ae2f49::t_55aa9d0ff22a10 60,147-148,151,359,361,616,619-621,963-965
+apps/android/AGENTS.md
+  s_4677cab5ae2f49::t_d2c88e7df2e8bb 519
+apps/android/app/src/test/kotlin/com/hushos/app/ui/drive/DriveViewModelTest.kt
+  s_4677cab5ae2f49::t_031d1d42de6a18 1834,1840
+  s_4677cab5ae2f49::t_72ba62cd3e3c6e 1820-1833,1835-1839,1841-1847
+apps/ios/App/Theme.swift
+  s_4677cab5ae2f49::t_5a7679d0020c4f 349
+apps/android/app/src/main/kotlin/com/hushos/app/ui/drive/ItemActions.kt
+  s_4677cab5ae2f49::t_e47c5d15c8de03 187,341
+apps/ios/Packages/HushOSKit/Tests/HushOSKitTests/Editor/PictureDraftsTests.swift
+  s_4677cab5ae2f49::t_48caec2fba6985 151-170
+apps/ios/App/Drive/BrowseView.swift
+  s_4677cab5ae2f49::t_8a623debc06869 192-198,226,230
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/EditorParking.swift
+  s_4677cab5ae2f49::t_336156a70e0d17 118-134
+apps/ios/App/MainView.swift
+  s_4677cab5ae2f49::t_9b637e4bd50a2f 354
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Editor/PictureDrafts.swift
+  s_4677cab5ae2f49::t_a396dd3315b1d9 230-234,244-262
+  s_4677cab5ae2f49::t_1797a7c91b3db9 199-209,236-243
+  s_4677cab5ae2f49::t_d59c613412be24 235
+apps/ios/App/Drive/DriveStore.swift
+  s_4677cab5ae2f49::t_b54f4d4b03f48f 321,358-361,364-369,373-376
+apps/android/app/src/main/kotlin/com/hushos/app/ui/viewers/ImageViewer.kt
+  s_4677cab5ae2f49::t_ea6fa7d1da4934 520
+apps/ios/AGENTS.md
+  s_4677cab5ae2f49::t_4ee22f3693900d 373
+apps/ios/Packages/HushOSKit/Sources/HushOSKit/Families/FamilySync.swift
+  s_4677cab5ae2f49::t_cb600bbca0a816 1420
+apps/ios/App/Viewers/ImageEditorView.swift
+  s_4677cab5ae2f49::t_485d3f88f47fda 214
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8a1c576957723329704e976c8cb6e7f0721ffb5c",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
