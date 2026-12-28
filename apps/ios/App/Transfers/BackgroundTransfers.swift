@@ -1020,8 +1020,8 @@ final class BackgroundTransfers {
 
     private func refreshExpired(_ record: Record, _ vault: Vault) async throws {
         guard !record.expired.isEmpty else { return }
-        if var sealed = record.sealed {
-            for (part, url) in try await vault.partAddresses(for: sealed, parts: Array(record.expired)) { sealed.urls[part] = url }
+        if let kept = record.sealed {
+            let sealed = try await vault.readdressed(kept, parts: Array(record.expired))
             update(record.id) { $0.sealed = sealed; $0.expired = [] }
         } else if var plan = record.plan {
             plan.url = try await vault.keepAddress(plan)

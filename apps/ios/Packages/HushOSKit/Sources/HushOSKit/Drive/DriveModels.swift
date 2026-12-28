@@ -210,6 +210,8 @@ public struct UploadBegun: Codable, Sendable {
 public struct PartUrls: Codable, Sendable {
     public let parts: [PartUrl]
     public let urlExpiresAt: String
+    /* When the server closes the upload now: asking gives it more time (nil from a server that gives none). */
+    public var uploadExpiresAt: String? = nil
 }
 
 public struct UploadCompleted: Codable, Sendable {

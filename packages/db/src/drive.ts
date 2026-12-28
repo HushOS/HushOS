@@ -3019,11 +3019,12 @@ export async function getUpload(workspaceId: string, uploadId: string): Promise<
 }
 
 /*
- * More time for an upload begun in a batch, for whoever began it: `hours` from now, never past `most`
- * hours after it began. How it stands then: null for one that is gone. One that isn't open any more
+ * More time for an upload, for whoever began it: `hours` from now, never past `most` hours after it
+ * began. How it stands then: null for one that is gone. One that isn't open any more
  * gets none, and one that ended stays ended, for the sweep may be letting go of it. Nor does anybody
- * who may not write here now, held or no longer a member: it would keep their room taken all the
- * longer. What it reserves doesn't change.
+ * who may not write here now, held or without access any more: it would keep their room taken all the
+ * longer. A move keeps the time it began with: what it moves, and the room it reckons with, may be out
+ * of their reach by now. What it reserves doesn't change.
  */
 export async function extendUpload(
     workspaceId: string,
@@ -3032,27 +3033,31 @@ export async function extendUpload(
     { hours, most }: { hours: number; most: number },
 ) {
     return db.transaction(async (tx) => {
-        const mayWrite = await requireStillWriter(tx, workspaceId, userId).then(
-            () => true,
-            (error: unknown) => {
-                if (error instanceof AccessEndedError) return false;
-                throw error;
-            },
-        );
+        // Under the workspace's lock, which ending a share or a membership takes too. The time is the
+        // clock's below: now() is when this began, before it waited for the lock.
+        await lockWorkspace(tx, workspaceId);
         const its = and(eq(driveUploads.id, uploadId), eq(driveUploads.workspaceId, workspaceId));
-        if (mayWrite)
+        const [at] = await tx.select({ nodeId: driveUploads.nodeId }).from(driveUploads).where(its);
+        const may = at && (await standing(tx, userId, await walk(tx, at.nodeId)));
+        if (may && !may.refused)
             await tx
                 .update(driveUploads)
                 .set({
-                    expiresAt: sql`least(now() + make_interval(hours => ${hours}), ${driveUploads.createdAt} + make_interval(hours => ${most}))`,
+                    expiresAt: sql`least(clock_timestamp() + make_interval(hours => ${hours}), ${driveUploads.createdAt} + make_interval(hours => ${most}))`,
                 })
                 .where(
                     and(
                         its,
-                        // Set only on one begun in a batch.
-                        eq(driveUploads.begunBy, userId),
+                        inArray(
+                            driveUploads.versionId,
+                            tx
+                                .select({ id: fileVersions.id })
+                                .from(fileVersions)
+                                .where(eq(fileVersions.writtenBy, userId)),
+                        ),
                         eq(driveUploads.status, 'open'),
-                        gt(driveUploads.expiresAt, sql`now()`),
+                        isNull(driveUploads.moveNodeId),
+                        gt(driveUploads.expiresAt, sql`clock_timestamp()`),
                     ),
                 );
         const [stands] = await tx

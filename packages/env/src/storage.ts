@@ -13,6 +13,11 @@ const flag = z
 
 // 8 MiB parts and S3's 10,000-part ceiling put the hard cap just under 80 GiB.
 const MAX_FILE_CEILING = 10_000n * 8n * 1024n * 1024n;
+/*
+ * What of that a file can have. Past 64 GiB an object is padded to whole GiB, and 79 are more than
+ * 10,000 parts: 78, less the room for a thumbnail (64 KiB and its tag).
+ */
+const LARGEST_FILE = 78n * 1024n ** 3n - 65_552n;
 
 /*
  * The primary object store, needed by the web app and the worker. Any S3-compatible
@@ -87,7 +92,8 @@ export const storageEnv = createEnv({
             .transform(BigInt)
             .refine((value) => value >= 1n && value <= MAX_FILE_CEILING, {
                 message: 'DRIVE_MAX_FILE_BYTES must be between 1 and 83886080000.',
-            }),
+            })
+            .transform((value) => (value > LARGEST_FILE ? LARGEST_FILE : value)),
     },
     runtimeEnv: process.env,
     emptyStringAsUndefined: true,

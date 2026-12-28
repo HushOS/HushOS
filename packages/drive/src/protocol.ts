@@ -63,21 +63,25 @@ export const MAX_DEPTH = 64;
 export const ANCESTOR_WALK_CAP = 128;
 export const TOMBSTONE_DAYS = 90;
 export const TRASH_RETENTION_DAYS = 30;
-export const UPLOAD_TTL_HOURS = 24;
-export const PART_URL_TTL_SECONDS = 60 * 60;
 /*
- * The same for uploads begun in a batch, which a phone's system sends when it likes. A large one goes
- * in several lots: each time its sender asks for more part addresses, it has these hours again, up to
- * QUEUED_UPLOAD_MOST_HOURS after it began. The store drops an unfinished upload 8 days after it began
+ * How long an upload has. Each time its sender asks for more part addresses it has these hours again,
+ * up to UPLOAD_MOST_HOURS after it began. The store drops an unfinished upload 8 days after it began
  * (scripts/garage-init.ts), a day later than that: the parts must not go while we call it open.
  */
+export const UPLOAD_TTL_HOURS = 24;
+export const UPLOAD_MOST_HOURS = 7 * 24;
+export const PART_URL_TTL_SECONDS = 60 * 60;
+/*
+ * The same for uploads begun in a batch, which a phone's system sends when it likes, in several lots.
+ */
 export const QUEUED_UPLOAD_TTL_HOURS = 60;
-export const QUEUED_UPLOAD_MOST_HOURS = 7 * 24;
 export const QUEUED_PART_URL_TTL_SECONDS = 12 * 60 * 60;
 export const DOWNLOAD_URL_TTL_SECONDS = 60 * 60;
 export const SHARE_URL_TTL_SECONDS = 15 * 60;
 export const LISTING_PAGE_SIZE = 500;
 export const MAX_PART_URLS_PER_REQUEST = 64;
+/* The most parts one object may have, at every store (R2 and S3 say so). */
+export const MAX_PARTS = 10_000;
 export const MAX_FOLDER_BATCH = 64;
 /*
  * The most items one trash-batch or restore-batch request names. The server
@@ -96,7 +100,7 @@ export const TRASH_BATCHES_PER_MINUTE = 60;
  */
 export const MAX_UPLOAD_BATCH = 50;
 export const UPLOAD_BATCHES_PER_MINUTE = 60;
-export const MAX_BATCH_PARTS = 10_000;
+export const MAX_BATCH_PARTS = MAX_PARTS;
 export const BATCH_PART_URLS = 4;
 /*
  * The most files one copies/check request asks about, and how many of them an account makes a

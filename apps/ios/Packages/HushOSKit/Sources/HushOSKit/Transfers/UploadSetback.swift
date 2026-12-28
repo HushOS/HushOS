@@ -4,8 +4,8 @@ import Foundation
  * What becomes of a queued upload the server refused. Decided here, where tests reach it, because
  * a wrong answer deletes the only copy of someone's file: the queue moved it out of the picker.
  *
- * The server closes an upload a day after it began, and its hourly sweep then lets go of it. A
- * phone that was off for that day has the file, not an upload, so it begins again from the file.
+ * The server closes an upload a day after its addresses were last asked for, and its hourly sweep then lets go of it.
+ * A phone that was off for that day has the file, not an upload, so it begins again from the file.
  */
 public enum UploadSetback: Equatable, Sendable {
     /* Nothing changed (no answer, a busy server, an address to sign again): looked at again later. */
