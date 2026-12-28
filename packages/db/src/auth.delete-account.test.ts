@@ -550,6 +550,27 @@ test('is deleted however it is named: every key that leaves a row behind can los
         linkSalt: randomBytes(16),
         ...record,
     });
+    // And sealed by them, the last to do so.
+    await db.insert(driveShares).values({
+        workspaceId: areaId,
+        nodeId: familyRoot,
+        granterUserId: leaver.userId,
+        granteeUserId: (await createTestAccount()).userId,
+        role: 'viewer',
+        keyEpoch: 1,
+        shareEnvelope: randomBytes(4565),
+        ...record,
+    });
+    await db.insert(driveLinks).values({
+        workspaceId: areaId,
+        nodeId: familyRoot,
+        granterUserId: leaver.userId,
+        tokenHash: randomBytes(32),
+        keyEpoch: 1,
+        linkEnvelope: randomBytes(72),
+        linkSalt: randomBytes(16),
+        ...record,
+    });
 
     // The family: they invited, joined, admitted and held people back, and once paid.
     const invitation = {

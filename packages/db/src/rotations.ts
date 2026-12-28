@@ -63,7 +63,7 @@ import {
     keepSteps,
     uuids,
 } from './kept';
-import { recordedKeys } from './family-shares';
+import { makerOf, recordedKeys } from './family-shares';
 import { grantedByMember } from './membership';
 import {
     metadataRekeyedStatement,
@@ -119,7 +119,7 @@ export function knownLinkRoles(named: readonly string[] = []): LinkRole[] {
  * it is work for its maker's device alone, which seals it or says it can't. Left out by anybody, that
  * device too, it waits under the old key.
  */
-const linkMaker = sql`coalesce(${driveLinks.sharedBy}, ${driveLinks.granterUserId})`;
+const linkMaker = makerOf(driveLinks);
 function editLinkOf(userId: string, linkRoles?: readonly string[]) {
     return knownLinkRoles(linkRoles).includes('editor')
         ? and(eq(driveLinks.role, 'editor'), sql`${linkMaker} = ${userId}`)
@@ -1677,6 +1677,7 @@ export async function rotateNodeIn(
                                     prevKeyEpoch: resealed && node.prevKeyEpoch,
                                 }),
                           granterUserId: input.userId,
+                          formerSealerId: null,
                           shareEnvelope: share.shareEnvelope,
                           keyEpoch: epoch,
                           updatedAt: now,

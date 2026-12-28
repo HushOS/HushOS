@@ -28,6 +28,7 @@ import {
     familySharing,
     inFamily,
     isRekeyDue,
+    makerOf,
     mayEnd,
     rekeyDue,
     topFolders,
@@ -67,6 +68,7 @@ import {
     accountIdentityHistory,
     driveAddLinks,
     driveKeptNames,
+    driveFormerSealers,
     driveLinks,
     driveNodes,
     driveObjectDeletions,
@@ -6702,7 +6704,7 @@ export async function createShare(input: CreateShare) {
         const [existing] = await tx
             .select({
                 id: driveShares.id,
-                maker: sql<string>`coalesce(${driveShares.sharedBy}, ${driveShares.granterUserId})`,
+                maker: makerOf(driveShares),
             })
             .from(driveShares)
             .where(
@@ -6741,6 +6743,7 @@ export async function createShare(input: CreateShare) {
             granterUserId: input.granterUserId,
             granteeUserId: input.granteeUserId,
             role: input.role,
+            formerSealerId: null,
             keyEpoch: input.keyEpoch,
             shareEnvelope: input.shareEnvelope,
             updatedAt: new Date(),
@@ -6831,6 +6834,37 @@ export async function listNodeShares(workspaceId: string, nodeId: string) {
         .orderBy(asc(driveShares.createdAt));
 }
 
+const formerSealerColumns = {
+    id: driveFormerSealers.userId,
+    keyVersion: driveFormerSealers.keyVersion,
+    identityVersion: driveFormerSealers.version,
+    encryptionPublicKey: driveFormerSealers.encryptionPublicKey,
+    signingPublicKey: driveFormerSealers.signingPublicKey,
+    mlDsaPublicKey: driveFormerSealers.mlDsaPublicKey,
+    kemPublicKey: driveFormerSealers.kemPublicKey,
+    keysSignature: driveFormerSealers.keysSignature,
+};
+/*
+ * Whom a received share is shown as sealed by. Every app reads a name and an address there, so of
+ * somebody who deleted their account it gets the name the apps give anyone they can't name, and none.
+ */
+type Sealer = Record<'encryptionPublicKey' | 'signingPublicKey', Buffer> &
+    Record<'mlDsaPublicKey' | 'kemPublicKey' | 'keysSignature', Buffer | null> & {
+        id: string;
+        name: string;
+        email: string;
+        keyVersion: number;
+        identityVersion: number;
+    };
+function sealerOf(
+    granter: { [K in keyof Sealer]: Sealer[K] | null },
+    former: Omit<Sealer, 'name' | 'email'> | null,
+): Sealer | null {
+    // Together from their account and its identity, or not at all: neither is there without the other.
+    if (granter.id && granter.keyVersion) return granter as Sealer;
+    return former && { ...former, name: 'Someone', email: '' };
+}
+
 /*
  * "Shared with me": every live share to the caller whose node still exists
  * and is not in the trash, with the node itself and the granter's identity
@@ -6868,6 +6902,8 @@ export async function listSharesForGrantee(userId: string) {
                     email: users.email,
                     ...publicIdentityColumns,
                 },
+                // Or whose keys it still opens under, once they deleted their account.
+                former: formerSealerColumns,
                 // A family share (docs/family-sharing-design.md 5): who made it and their record,
                 // and the family's name, which is all the recipient learns of the family.
                 sharedBy: driveShares.sharedBy,
@@ -6877,8 +6913,15 @@ export async function listSharesForGrantee(userId: string) {
                 familyName: groups.name,
             })
             .from(driveShares)
-            .innerJoin(users, eq(users.id, driveShares.granterUserId))
-            .innerJoin(accountIdentities, eq(accountIdentities.userId, driveShares.granterUserId))
+            .leftJoin(users, eq(users.id, driveShares.granterUserId))
+            .leftJoin(accountIdentities, eq(accountIdentities.userId, driveShares.granterUserId))
+            .leftJoin(
+                driveFormerSealers,
+                and(
+                    isNull(driveShares.granterUserId),
+                    eq(driveFormerSealers.userId, driveShares.formerSealerId),
+                ),
+            )
             .innerJoin(workspaces, eq(workspaces.id, driveShares.workspaceId))
             .leftJoin(groups, eq(groups.id, workspaces.groupId))
             .where(
@@ -6905,7 +6948,8 @@ export async function listSharesForGrantee(userId: string) {
                   .innerJoin(accountIdentities, eq(accountIdentities.userId, users.id))
                   .where(inArray(users.id, makerIds))
             : [];
-        const out: (Omit<(typeof rows)[number], 'nodeId' | 'changeSeq'> & {
+        const out: (Omit<(typeof rows)[number], 'nodeId' | 'changeSeq' | 'granter' | 'former'> & {
+            granter: NonNullable<ReturnType<typeof sealerOf>>;
             /* Where the share's feed starts: the owner's sequence now, sealed. */
             feedCursor: string;
             node: NodeRow & { currentVersion: VersionRow | null };
@@ -6916,9 +6960,18 @@ export async function listSharesForGrantee(userId: string) {
             if (!chain || chain.purged || chain.trashed) continue;
             const [node] = await selectNodes(tx, [row.nodeId]);
             if (!node) continue;
-            const { nodeId: _nodeId, changeSeq, ...rest } = row;
+            const { nodeId: _nodeId, changeSeq, former, ...rest } = row;
+            const granter = sealerOf(row.granter, former);
+            // Nobody's keys are there to open it with: the next key change seals it under somebody's.
+            if (!granter) continue;
             const maker = row.record ? (makers.find((at) => at.id === row.sharedBy) ?? null) : null;
-            out.push({ ...rest, feedCursor: sealShareCursor(row.id, changeSeq), node, maker });
+            out.push({
+                ...rest,
+                granter,
+                feedCursor: sealShareCursor(row.id, changeSeq),
+                node,
+                maker,
+            });
         }
         return out;
     });
@@ -6965,7 +7018,7 @@ export async function listSharesByGranter(userId: string) {
             .where(
                 and(
                     // Who made it: a family share a key change sealed again stays its maker's.
-                    sql`coalesce(${driveShares.sharedBy}, ${driveShares.granterUserId}) = ${userId}`,
+                    eq(makerOf(driveShares), userId),
                     isNull(driveShares.revokedAt),
                     // A family's share outlives a maker who left (decision 3), but it is the
                     // family's then: who it is shared with is no longer theirs to see.
@@ -7081,8 +7134,7 @@ export async function revokeShare(workspaceId: string, shareId: string, userId: 
         if (!workspace) return null;
         const [share] = await tx
             .select({
-                sharedBy: driveShares.sharedBy,
-                granterUserId: driveShares.granterUserId,
+                maker: makerOf(driveShares),
                 recorded: sql<boolean>`${driveShares.record} is not null`,
                 revokedAt: driveShares.revokedAt,
                 nodeId: driveShares.nodeId,
@@ -7092,8 +7144,7 @@ export async function revokeShare(workspaceId: string, shareId: string, userId: 
             .where(and(eq(driveShares.id, shareId), eq(driveShares.workspaceId, workspaceId)))
             .for('update');
         if (!share) return null;
-        if (!(await mayEnd(tx, workspaceId, userId, share.sharedBy, share.granterUserId)))
-            return 'forbidden' as const;
+        if (!(await mayEnd(tx, workspaceId, userId, share.maker))) return 'forbidden' as const;
         if (share.revokedAt) {
             /*
              * Ended, and since shared with the same person again: ending the old one must not be
@@ -7242,7 +7293,7 @@ const linkColumns = {
  */
 const managedLinkColumns = {
     ...linkColumns,
-    makerId: sql<string>`coalesce(${driveLinks.sharedBy}, ${driveLinks.granterUserId})`,
+    makerId: makerOf(driveLinks),
     noteEnvelope: driveLinks.noteEnvelope,
 };
 
@@ -7268,7 +7319,7 @@ export async function listLinksByGranter(userId: string) {
             .from(driveLinks)
             .where(
                 and(
-                    sql`coalesce(${driveLinks.sharedBy}, ${driveLinks.granterUserId}) = ${userId}`,
+                    eq(makerOf(driveLinks), userId),
                     isNull(driveLinks.revokedAt),
                     // A family link outlives a maker who left, but its use is no longer theirs to see.
                     grantedByMember(userId, driveLinks.workspaceId),
@@ -7322,8 +7373,7 @@ export async function updateLink(input: {
             .select({
                 id: driveLinks.id,
                 nodeId: driveLinks.nodeId,
-                sharedBy: driveLinks.sharedBy,
-                granterUserId: driveLinks.granterUserId,
+                maker: makerOf(driveLinks),
                 keyEpoch: driveLinks.keyEpoch,
                 recorded: sql<boolean>`${driveLinks.record} is not null`,
             })
@@ -7341,12 +7391,9 @@ export async function updateLink(input: {
         // its password and expiry as a link in My files does, changed by its maker or a manager.
         if ((await inGroupArea(tx, input.workspaceId)) && !link.recorded)
             return familySharingRefused;
-        if (!(await mayEnd(tx, input.workspaceId, input.userId, link.sharedBy, link.granterUserId)))
+        if (!(await mayEnd(tx, input.workspaceId, input.userId, link.maker)))
             return { status: 'forbidden' as const };
-        if (
-            input.noteEnvelope !== undefined &&
-            (link.sharedBy ?? link.granterUserId) !== input.userId
-        )
+        if (input.noteEnvelope !== undefined && link.maker !== input.userId)
             return { status: 'forbidden' as const };
         const chain = await walk(tx, link.nodeId);
         if (!chain || chain.purged) return { status: 'not-found' as const };
@@ -7392,8 +7439,7 @@ export async function revokeLink(workspaceId: string, linkId: string, userId: st
         if (!workspace) return null;
         const [link] = await tx
             .select({
-                sharedBy: driveLinks.sharedBy,
-                granterUserId: driveLinks.granterUserId,
+                maker: makerOf(driveLinks),
                 recorded: sql<boolean>`${driveLinks.record} is not null`,
                 revokedAt: driveLinks.revokedAt,
             })
@@ -7401,8 +7447,7 @@ export async function revokeLink(workspaceId: string, linkId: string, userId: st
             .where(and(eq(driveLinks.id, linkId), eq(driveLinks.workspaceId, workspaceId)))
             .for('update');
         if (!link) return null;
-        if (!(await mayEnd(tx, workspaceId, userId, link.sharedBy, link.granterUserId)))
-            return 'forbidden' as const;
+        if (!(await mayEnd(tx, workspaceId, userId, link.maker))) return 'forbidden' as const;
         if (link.revokedAt) return 'ended' as const;
         const [row] = await tx
             .update(driveLinks)
