@@ -4,8 +4,10 @@ import { createDeviceKey, rememberAccountKey } from './account/device';
 import { createIdentity, publicIdentity } from './account/identity';
 import { openMetadata, openNodeKey, openVersion } from './drive/drive';
 import { UNKNOWN_PHOTO } from './drive/photo';
-import type { SentFile } from './drive/session-add-links';
+import { openMakerRecord } from './drive/add-files';
+import { createAddLinksSession, type SentFile } from './drive/session-add-links';
 import { createWorkspaceGrant, openWorkspaceKey } from './drive/workspace';
+import { deriveId } from './primitives/ids';
 import { decode, encode } from './primitives/keys';
 import {
     metadataSavedStatement,
@@ -23,9 +25,7 @@ import { createSettingsKey } from './trust/contacts';
 const USER = '11111111-1111-4111-8111-111111111111';
 const WS = '22222222-2222-4222-8222-222222222222';
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const [FOLDER, LINK, OTHER_LINK, NODE, VERSION, REPORT] = [1, 2, 3, 4, 5, 6].map(uuid) as [
-    string,
-    string,
+const [FOLDER, LINK, OTHER_LINK, REPORT] = [1, 2, 3, 6].map(uuid) as [
     string,
     string,
     string,
@@ -82,7 +82,7 @@ async function maker(userId = USER) {
     const root = bytes(32);
     const identity = await createIdentity(root, userId);
     const grant = await createWorkspaceGrant(root, userId, WS, 1);
-    const { envelope: settingsKey } = await createSettingsKey(root.slice(), userId);
+    const { envelope: settingsKey, key: opened } = await createSettingsKey(root.slice(), userId);
     const deviceKey = await createDeviceKey();
     const bundle = await rememberAccountKey(root, deviceKey, {
         userId,
@@ -124,7 +124,7 @@ async function maker(userId = USER) {
         await openWorkspaceKey(root, userId, grant),
         { workspaceId: WS, nodeId: FOLDER, parentId: WS, parentKeyEpoch: 1, keyEpoch: 1 },
     );
-    return { call, device, folder, folderKey, identity, deviceKey, bundle };
+    return { call, device, folder, folderKey, identity, deviceKey, bundle, settingsKey: opened };
 }
 type Maker = Awaited<ReturnType<typeof maker>>;
 const make = (call: Maker['call'], linkId = LINK, password: string | null = PASSWORD) =>
@@ -207,8 +207,7 @@ const takeIn = (call: Maker['call'], objectId: string) =>
     call('driveSentTakeIn', {
         workspaceId: WS,
         objectId,
-        versionId: VERSION,
-        node: { id: NODE, parentId: FOLDER, parentKeyEpoch: 1, keyEpoch: 2 },
+        node: { parentId: FOLDER, parentKeyEpoch: 1, keyEpoch: 2 },
         name: 'beach (1).jpg',
         photo,
     });
@@ -245,8 +244,16 @@ describe('a link that lets people add files', () => {
         expect(await call('driveSentRead', again)).toEqual({ chunkCount: 2, proven: true });
         await call('driveDownloadClose', { reader: 'again' });
         const taken = await takeIn(call, waits.objectId);
+        // Taken in on two devices at once it is one file: its ids are the same on both.
+        const third = await who.device();
+        await third('driveOpenNodes', { workspaceId: WS, nodes: [who.folder] });
+        await third('driveSentOpen', { userId: USER, links: [recordOf(link)], files: [waits] });
+        await prove(third, waits.objectId, url);
+        const { node, version: made } = await takeIn(third, waits.objectId);
+        expect([node, made]).toEqual([taken.node, taken.version]);
+        expect(await deriveId('node', WS, node.seed)).toBe(node.id);
 
-        const at = { workspaceId: WS, nodeId: NODE };
+        const at = { workspaceId: WS, nodeId: taken.node.id };
         const nodeKey = await openNodeKey(decode(taken.keyEnvelope), who.folderKey, {
             ...at,
             parentId: FOLDER,
@@ -262,7 +269,7 @@ describe('a link that lets people add files', () => {
             modified: details.modified,
             attributes: { 'sent-link': LINK, 'sent-name': 'Erik' },
         });
-        const version = { ...at, versionId: VERSION, objectId: waits.objectId };
+        const version = { ...at, versionId: taken.version.id, objectId: waits.objectId };
         const envelope = decode(taken.contentKeyEnvelope);
         expect(await openVersion(envelope, nodeKey, { ...version, suite: 3 })).toMatchObject({
             plaintextSize: content.length,
@@ -482,6 +489,47 @@ describe('a link that lets people add files', () => {
         expect(
             await other.call('driveSentOpen', { userId: uuid(77), links, files: [waits] }),
         ).toEqual({ files: [{ error: 'link' }] });
+    });
+
+    test('an address to one’s own folder names no family, and no list takes it', async () => {
+        const who = await maker();
+        const link = await make(who.call);
+        const pinOf = async (record: string) => {
+            const { settingsKey } = who;
+            const at = { userId: USER, workspaceId: WS, nodeId: FOLDER, linkId: LINK };
+            return (await openMakerRecord(decode(record), settingsKey, { ...at, generation: 1 }))
+                .pin;
+        };
+        expect(await pinOf(link.makerRecord)).toEqual(new Uint8Array(32));
+        const own = { workspaceId: WS, row: null, seen: 0 };
+        const input = { userId: USER, nodeId: FOLDER, linkId: LINK, password: null, title: '' };
+        await expect(
+            who.call('driveAddLinkMake', { ...input, workspaceId: WS, links: own }),
+        ).rejects.toThrow(/Only a family’s folder/);
+        await expect(who.call('driveAddLinksRead', own)).rejects.toThrow(/Only a family’s folder/);
+        // A folder that isn't open here is nobody's yet: a family's must not pass for one's own.
+        await expect(
+            who.call('driveAddLinkMake', { ...input, workspaceId: uuid(8) }),
+        ).rejects.toThrow(/Open Drive first/);
+    });
+
+    test('a family’s older list is refused when a newer one was read while it opened', async () => {
+        const opens: ((text: string) => void)[] = [];
+        const lists = createAddLinksSession({
+            settingsKey: () => new Uint8Array(32),
+            familyOf: () => ({ groupId: uuid(9), groupKeyVersion: 1, groupKeyDigest: '' }),
+            openLinks: () => new Promise((resolve) => opens.push(resolve)),
+            sealLinks: () => Promise.reject(new Error('nothing is written here')),
+        });
+        const row = (version: number) => ({ version, workspaceKeyVersion: 1, envelope: '' });
+        const read = (version: number) =>
+            lists.listLinks({ workspaceId: WS, row: row(version), seen: 0 });
+        const [older, newer] = [read(1), read(2)];
+        const empty = '{"format":1,"links":{}}';
+        opens[1]!(empty);
+        await expect(newer).resolves.toEqual({ state: 'here', seen: 2, links: [] });
+        opens[0]!(empty);
+        await expect(older).rejects.toThrow(/older list of links/);
     });
 
     test('a page’s report gives an operator its title', async () => {

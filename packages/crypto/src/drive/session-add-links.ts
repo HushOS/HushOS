@@ -1,21 +1,38 @@
 import { CryptoError, UnopenedError } from '../primitives/errors';
+import type { NewId } from '../primitives/ids';
 import { decode, encode } from '../primitives/keys';
 import {
     addFilesKeys,
     addFilesPass,
+    addFilesPin,
     addFilesSecret,
     generateAddFilesSeed,
     openAddFilesBox,
     openDrop,
     openLinkTitle,
     openMakerRecord,
+    openRecordsSeed,
     sealAddFilesBox,
     sealDrop,
     sealLinkTitle,
     sealMakerRecord,
+    sentFileIds,
     type DropDetails,
+    type FamilyKey,
+    type MakerRecord,
     type OpenedDropDetails,
 } from './add-files';
+import {
+    addLink,
+    LINKS_LATER,
+    pruneLinks,
+    putLinkBack,
+    readAddLinks,
+    writeAddLinks,
+    type AddLinkEntry,
+    type AddLinks,
+    type AddLinksDocument,
+} from './add-links-document';
 import {
     ciphertextSize,
     chunkCount,
@@ -37,6 +54,9 @@ import { sealPageReport, type ServedOperator } from './reports';
  * maker's device seals and opens under the settings key, what a visitor's page opens with the address
  * and the password, and what was sent, held here until it is taken in or let go. The formats are
  * add-files.ts's; content keys and link keys stay on this side.
+ *
+ * In a family's folder what opens the files is the folder's too, in a sealed document that any
+ * member's device reads (section 19, add-links-document.ts). It is opened and written here alone.
  */
 
 /* A link as its maker has it from the server (AddLinkView, `maker`). */
@@ -47,6 +67,25 @@ export type MakersLink = {
     generation: number;
     record: string;
 };
+/* One whose record isn't this account's, or isn't given: only a family's folder opens it. */
+type OthersLink = Omit<MakersLink, 'generation' | 'record'>;
+
+/*
+ * A family's folder's list of links as the server has it: null for none. `seen`: the highest version
+ * of it this device ever read, 0 before the first. The worker keeps what it reads itself too, and
+ * refuses an older one: an entry taken out since would be there again.
+ */
+export type AddLinksAt = {
+    workspaceId: string;
+    row: { version: number; workspaceKeyVersion: number; envelope: string } | null;
+    seen: number;
+};
+/*
+ * The next one, to be stored over version `over` alone. Where another device was first the change is
+ * asked for again on its list: what was made on an older one is never stored, nor put together with it.
+ */
+export type AddLinksWrite = { over: number; envelope: string; workspaceKeyVersion: number };
+
 /* Everything a password goes into, as the server takes it. */
 export type AddLinkSeal = {
     salt: string;
@@ -78,6 +117,11 @@ export type AddLinkRequests = {
         linkId: string;
         password: string | null;
         title: string;
+        /*
+         * In a family's folder: its list, to be stored with the link, without the links in `over`.
+         * `newAddress`: this one takes the place of another, which counts towards no limit but the room.
+         */
+        links?: AddLinksAt & { over?: string[]; newAddress?: boolean };
     };
     driveAddLinkTitles: { userId: string; links: (MakersLink & { title: string })[] };
     driveAddLinkSecret: { userId: string } & MakersLink;
@@ -91,6 +135,22 @@ export type AddLinkRequests = {
         title?: string;
         sealedTitle: string;
     } & MakersLink;
+    /*
+     * A family's folder's list: which links are in it, and on which folder each. `state`: `none` where
+     * there is none yet, `unreadable` for one that opens nothing for anybody and that the next write
+     * replaces, `later` for a newer app's, which this one leaves alone.
+     */
+    driveAddLinksRead: AddLinksAt;
+    /*
+     * Leaves out the links in `over`, and puts back what this account's records (`own`) say of links
+     * that are missing or aren't what they were. A record that doesn't open here changes nothing.
+     */
+    driveAddLinksWrite: AddLinksAt & {
+        over: string[];
+        own?: { userId: string; links: MakersLink[] };
+    };
+    /* The address of any link in it, for whoever may give it out. */
+    driveAddLinkAddress: AddLinksAt & { linkId: string; nodeId: string };
     /*
      * A visitor's page, with no account: refuses a wrong password and keys the address doesn't name,
      * then keeps the page's keys for what is sent and for a report. `pass` is what the server gives a
@@ -125,17 +185,34 @@ export type AddLinkRequests = {
      * What waits, opened and held here by its object: the page learns what the sender says of it. Then
      * driveSentRead opens a reader on it, for its last chunk, which proves the sizes; only after that
      * is it taken in (driveSentTakeIn).
+     *
+     * A link opens by its maker's record where that is this account's, else by the list of the
+     * family's folder it is in (`families`): only as a link on the folder the server says it is on.
      */
-    driveSentOpen: { userId: string; links: MakersLink[]; files: SentFile[] };
+    driveSentOpen: {
+        userId: string;
+        links: (MakersLink | OthersLink)[];
+        families?: AddLinksAt[];
+        files: SentFile[];
+    };
     driveSentRead: { reader: string; objectId: string };
     driveSentForget: { objectIds: string[] };
 };
 export type AddLinkResults = {
-    driveAddLinkMake: { token: string; secret: string } & AddLinkSeal;
+    driveAddLinkMake: { token: string; secret: string; links?: AddLinksWrite } & AddLinkSeal;
     /* '' for none; null for a link whose record doesn't open here. */
     driveAddLinkTitles: { titles: (string | null)[] };
     driveAddLinkSecret: { token: string; secret: string };
     driveAddLinkChange: { seal: AddLinkSeal } | { title: string };
+    driveAddLinksRead: {
+        state: 'none' | 'here' | 'unreadable' | 'later';
+        /* The highest version read here, for this device to keep. */
+        seen: number;
+        links: { linkId: string; nodeId: string }[];
+    };
+    /* Null where nothing changes. */
+    driveAddLinksWrite: { write: AddLinksWrite | null };
+    driveAddLinkAddress: { token: string; secret: string };
     driveAddPageOpen: { title: string; pass: string };
     driveSentPrepare: {
         keyEnvelope: string;
@@ -145,7 +222,7 @@ export type AddLinkResults = {
         ciphertextSize: number;
     };
     driveSealPageReport: { envelopes: { userId: string; keyEnvelope: string }[] };
-    /* In the order given. `link`: its link's record doesn't open here, which says nothing of the file. */
+    /* In the order given. `link`: nothing here opens its link, which says nothing of the file. */
     driveSentOpen: { files: (OpenedSentFile | { error: 'link' | 'file' })[] };
     /* `proven`: its last chunk opened already, and it was listed as it was since. */
     driveSentRead: { chunkCount: number; proven: boolean };
@@ -161,6 +238,8 @@ export type HeldFile = {
     record: VersionRecord & { contentKey: Uint8Array<ArrayBuffer> };
     contentNonce: Uint8Array<ArrayBuffer>;
     details: OpenedDropDetails;
+    /* The ids it has in the drive, whoever takes it in. */
+    ids: { node: NewId; version: NewId };
     /* Its last chunk opened, so the sizes it gives are the object's. */
     proven: boolean;
     /* All it was opened from, to tell the same drop listed again from another under its object. */
@@ -168,10 +247,26 @@ export type HeldFile = {
 };
 
 const NOT_OPEN = 'Open the link again.';
+const OLDER_LINKS = 'The server answered with an older list of links. Try again.';
+const NOT_IN_LIST = 'This link’s keys aren’t in the family’s folder.';
 
 export function createAddLinksSession(session: {
     /* The settings key of the account unlocked here; throws where it isn't open for `userId`. */
     settingsKey(userId: string): Uint8Array;
+    /* The family whose folder this is, by its checked chain; null for My files. Throws for one that isn't open. */
+    familyOf(workspaceId: string): FamilyKey | null;
+    /*
+     * A family's folder's list, as text. Null for bytes that don't open under the folder's present key
+     * though they are said to be under it; throws for one sealed under another, which this device or
+     * the row is behind.
+     */
+    openLinks(workspaceId: string, row: NonNullable<AddLinksAt['row']>): Promise<string | null>;
+    /* Sealed for `version`, where this device may write to the folder. */
+    sealLinks(
+        workspaceId: string,
+        version: number,
+        document: AddLinksDocument,
+    ): Promise<{ envelope: string; workspaceKeyVersion: number }>;
 }) {
     const pages = new Map<
         string,
@@ -182,6 +277,8 @@ export function createAddLinksSession(session: {
         }
     >();
     const held = new Map<string, HeldFile>();
+    /* The highest version of a folder's list read here. */
+    const seenHere = new Map<string, number>();
     const forgetPage = (linkId: string) => {
         pages.get(linkId)?.linkKey.fill(0);
         pages.delete(linkId);
@@ -190,6 +287,113 @@ export function createAddLinksSession(session: {
         held.get(objectId)?.record.contentKey.fill(0);
         return held.delete(objectId);
     };
+
+    /* ------------------------------------------------------------------------- */
+    /* A family's folder's list of its links                                      */
+    /* ------------------------------------------------------------------------- */
+
+    async function readLinks({ workspaceId, row, seen }: AddLinksAt) {
+        if (!session.familyOf(workspaceId))
+            throw new CryptoError('Only a family’s folder keeps its links’ keys.');
+        const version = row?.version ?? 0;
+        const floor = () => Math.max(seen, seenHere.get(workspaceId) ?? 0);
+        if (version < floor()) throw new CryptoError(OLDER_LINKS);
+        if (!row) return { state: 'none' as const, version, links: new Map() as AddLinks };
+        const text = await session.openLinks(workspaceId, { ...row });
+        // Another call may have read a newer one meanwhile.
+        if (version < floor()) throw new CryptoError(OLDER_LINKS);
+        const read = text === null ? null : readAddLinks(text);
+        // Only what a member sealed for that version says that there is one.
+        if (text !== null) seenHere.set(workspaceId, version);
+        if (read === null || read === 'later') {
+            const state = read === null ? ('unreadable' as const) : read;
+            return { state, version, links: new Map() as AddLinks };
+        }
+        return { state: 'here' as const, version, links: read };
+    }
+    /* The list with a change made to it, sealed for the next version. Null where nothing changes. */
+    async function writeLinks(
+        at: AddLinksAt,
+        change: (links: AddLinks) => AddLinks | Promise<AddLinks>,
+    ): Promise<AddLinksWrite | null> {
+        const { workspaceId } = at;
+        const { state, version, links } = await readLinks(at);
+        if (state === 'later') throw new CryptoError(LINKS_LATER);
+        const next = await change(links);
+        if (next === links) return null;
+        const sealed = await session.sealLinks(workspaceId, version + 1, writeAddLinks(next));
+        return { over: version, ...sealed };
+    }
+    const entryOf = (
+        nodeId: string,
+        { seed, blind, token, pin }: Omit<MakerRecord, 'fromPassword'>,
+    ): AddLinkEntry => ({
+        nodeId: nodeId.toLowerCase(),
+        seed: encode(seed),
+        blind: encode(blind),
+        token: encode(token),
+        pin: encode(pin),
+    });
+    /* The folder is the server's word until the entry says the same. */
+    function entryAt(links: AddLinks, linkId: string, nodeId: string) {
+        const entry = links.get(linkId.toLowerCase());
+        if (entry?.nodeId !== nodeId.toLowerCase()) throw new CryptoError(NOT_IN_LIST);
+        return entry;
+    }
+
+    async function listLinks(at: AddLinksAt) {
+        const { state, links } = await readLinks(at);
+        const seen = Math.max(at.seen, seenHere.get(at.workspaceId) ?? 0);
+        return {
+            state,
+            seen,
+            links: [...links].map(([linkId, { nodeId }]) => ({ linkId, nodeId })),
+        };
+    }
+    async function changeLinks({ over, own, ...at }: AddLinkRequests['driveAddLinksWrite']) {
+        // Refused before anything is opened.
+        if (own) session.settingsKey(own.userId);
+        const gone = over.map((linkId) => linkId.toLowerCase());
+        const write = await writeLinks(at, async (links) => {
+            let next = links;
+            for (const link of own?.links ?? []) {
+                if (link.workspaceId.toLowerCase() !== at.workspaceId.toLowerCase()) continue;
+                const linkId = link.linkId.toLowerCase();
+                try {
+                    const record = await recordsSeed(own!.userId, link);
+                    next = putLinkBack(next, linkId, entryOf(link.nodeId, record));
+                    wipeAll(record);
+                } catch (error) {
+                    if (!(error instanceof CryptoError)) throw error;
+                }
+            }
+            return pruneLinks(next, gone);
+        });
+        return { write };
+    }
+    async function addressOf({ linkId, nodeId, ...at }: AddLinkRequests['driveAddLinkAddress']) {
+        const { links } = await readLinks(at);
+        const { seed, blind, token, pin } = entryAt(links, linkId, nodeId);
+        const parts = { blind: decode(blind), pin: decode(pin) };
+        // From before there were pins: its address is of a form that no page opens any more.
+        if (parts.pin.every((byte) => byte === 0)) throw new CryptoError(NOT_IN_LIST);
+        const own = decode(seed);
+        const { publicKeys, ...keys } = await addFilesKeys(own, linkId);
+        wipeAll({ own, ...keys });
+        const secret = await addFilesSecret(parts, publicKeys, { ...at, linkId });
+        return { token, secret: encode(secret) };
+    }
+
+    /* ------------------------------------------------------------------------- */
+    /* The maker's half                                                           */
+    /* ------------------------------------------------------------------------- */
+
+    const wipeAll = (keys: Record<string, Uint8Array>) => {
+        for (const key of Object.values(keys)) key.fill(0);
+    };
+    /* What this account's record says of what was sent, also one from before there were pins. */
+    const recordsSeed = (userId: string, link: MakersLink) =>
+        openRecordsSeed(decode(link.record), session.settingsKey(userId), { ...link, userId });
 
     /* What a link's maker has of it. The caller zeroes `record`. */
     async function made(userId: string, link: MakersLink) {
@@ -214,7 +418,7 @@ export function createAddLinksSession(session: {
     ) {
         const own = await made(userId, link);
         try {
-            return await work(own, await addFilesSecret(own.record.blind, own.publicKeys, link));
+            return await work(own, await addFilesSecret(own.record, own.publicKeys, link));
         } finally {
             wipe(own);
         }
@@ -222,7 +426,7 @@ export function createAddLinksSession(session: {
 
     /* Seals a link's box, title and record under a password, for `generation`. */
     async function sealAll(
-        own: Pick<Made['record'], 'seed' | 'blind' | 'token'>,
+        own: Omit<MakerRecord, 'fromPassword'>,
         publicKeys: Uint8Array,
         at: { userId: string; generation: number } & Omit<MakersLink, 'record' | 'generation'>,
         password: string | null,
@@ -230,14 +434,14 @@ export function createAddLinksSession(session: {
     ) {
         checkLinkPassword(password);
         const salt = generateLinkSalt();
-        const secret = await addFilesSecret(own.blind, publicKeys, at);
+        const secret = await addFilesSecret(own, publicKeys, at);
         const fromPassword = await passwordKey(password, salt);
         const linkKey = await linkKeyFrom(secret, fromPassword);
         const pass = await addFilesPass(linkKey, at.linkId);
         try {
             const seal: AddLinkSeal = {
                 salt: encode(salt),
-                box: encode(await sealAddFilesBox(own.blind, publicKeys, linkKey, at)),
+                box: encode(await sealAddFilesBox(own, publicKeys, linkKey, at)),
                 title: encode(await sealLinkTitle(title, linkKey, at)),
                 makerRecord: encode(
                     await sealMakerRecord(
@@ -258,20 +462,37 @@ export function createAddLinksSession(session: {
     async function make(input: AddLinkRequests['driveAddLinkMake']) {
         // Refused before anything is made.
         session.settingsKey(input.userId);
+        const family = session.familyOf(input.workspaceId);
+        const { links: list, ...at } = input;
         const own = {
             ...generateAddFilesSeed(),
             token: crypto.getRandomValues(new Uint8Array(LINK_TOKEN_BYTES)),
+            pin: await addFilesPin(at.linkId, family),
         };
-        const keys = await addFilesKeys(own.seed, input.linkId);
+        const keys = await addFilesKeys(own.seed, at.linkId);
         try {
             const { secret, seal } = await sealAll(
                 own,
                 keys.publicKeys,
-                { ...input, generation: 1 },
-                input.password,
-                input.title,
+                { ...at, generation: 1 },
+                at.password,
+                at.title,
             );
-            return { token: encode(own.token), secret: encode(secret), ...seal };
+            const made = { token: encode(own.token), secret: encode(secret), ...seal };
+            if (!list) return made;
+            const { over = [], newAddress, ...listAt } = list;
+            if (listAt.workspaceId !== at.workspaceId)
+                throw new CryptoError('This list belongs to another folder.');
+            const gone = over.map((linkId) => linkId.toLowerCase());
+            const links = await writeLinks(listAt, (now) =>
+                addLink(
+                    pruneLinks(now, gone),
+                    at.linkId.toLowerCase(),
+                    entryOf(at.nodeId, own),
+                    newAddress,
+                ),
+            );
+            return { ...made, links: links! };
         } finally {
             for (const key of [own.seed, own.blind, keys.privateKey, keys.kemSecretKey])
                 key.fill(0);
@@ -389,7 +610,11 @@ export function createAddLinksSession(session: {
                 file.ciphertextSize
         );
     }
-    async function openOne(file: SentFile, link: MakersLink, own: Made): Promise<OpenedSentFile> {
+    async function openOne(
+        file: SentFile,
+        link: OthersLink,
+        own: SeedKeys,
+    ): Promise<OpenedSentFile> {
         const { workspaceId, linkId } = link;
         const at = { workspaceId, linkId, dropId: file.id, objectId: file.objectId };
         const opened = JSON.stringify([
@@ -417,6 +642,7 @@ export function createAddLinksSession(session: {
             contentKey.fill(0);
             throw new UnopenedError('This file could not be opened. It may be damaged.');
         }
+        const ids = await sentFileIds(own.seed, at);
         forgetFile(file.objectId);
         held.set(file.objectId, {
             workspaceId,
@@ -425,18 +651,55 @@ export function createAddLinksSession(session: {
             record: { ...record, contentKey },
             contentNonce: decode(file.contentNonce, 16) as Uint8Array<ArrayBuffer>,
             details,
+            ids,
             proven: false,
             opened,
         });
         return { ...details, size: record.plaintextSize };
     }
-    async function openSent({ userId, links, files }: AddLinkRequests['driveSentOpen']) {
-        session.settingsKey(userId);
-        const opened = new Map<string, { link: MakersLink; own: Made } | null>();
+    type SeedKeys = { seed: Uint8Array; privateKey: Uint8Array; kemSecretKey: Uint8Array };
+    async function keysFrom(seed: Uint8Array, linkId: string): Promise<SeedKeys> {
+        const { privateKey, kemSecretKey } = await addFilesKeys(seed, linkId);
+        return { seed, privateKey, kemSecretKey };
+    }
+    /* A link's keys: by this account's own record, which names the folder, else by the family's list. */
+    async function keysOf(
+        userId: string,
+        link: MakersLink | OthersLink,
+        lists: Map<string, AddLinks>,
+    ) {
+        if ('record' in link)
+            try {
+                const { seed, ...rest } = await recordsSeed(userId, link);
+                wipeAll(rest);
+                return await keysFrom(seed, link.linkId);
+            } catch (error) {
+                if (!(error instanceof CryptoError)) throw error;
+            }
+        const list = lists.get(link.workspaceId);
+        if (!list) throw new CryptoError(NOT_IN_LIST);
+        return keysFrom(decode(entryAt(list, link.linkId, link.nodeId).seed), link.linkId);
+    }
+    async function openSent({
+        userId,
+        links,
+        families = [],
+        files,
+    }: AddLinkRequests['driveSentOpen']) {
+        if (links.some((link) => 'record' in link)) session.settingsKey(userId);
+        const lists = new Map<string, AddLinks>();
+        for (const at of families)
+            try {
+                lists.set(at.workspaceId, (await readLinks(at)).links);
+            } catch (error) {
+                // A folder this device is behind on: its files wait, and hold up none of the others.
+                if (!(error instanceof CryptoError)) throw error;
+            }
+        const opened = new Map<string, { link: OthersLink; own: SeedKeys } | null>();
         try {
             for (const link of links)
                 try {
-                    opened.set(link.linkId, { link, own: await made(userId, link) });
+                    opened.set(link.linkId, { link, own: await keysOf(userId, link, lists) });
                 } catch (error) {
                     if (!(error instanceof CryptoError)) throw error;
                     opened.set(link.linkId, null);
@@ -457,7 +720,7 @@ export function createAddLinksSession(session: {
             }
             return { files: out };
         } finally {
-            for (const link of opened.values()) if (link) wipe(link.own);
+            for (const link of opened.values()) if (link) wipeAll(link.own);
         }
     }
     function heldFile(objectId: string) {
@@ -477,6 +740,9 @@ export function createAddLinksSession(session: {
         titles,
         secretOf,
         change,
+        listLinks,
+        changeLinks,
+        addressOf,
         openPage,
         pageOf,
         sealSent,
@@ -490,6 +756,7 @@ export function createAddLinksSession(session: {
         forget() {
             for (const linkId of pages.keys()) forgetPage(linkId);
             for (const objectId of held.keys()) forgetFile(objectId);
+            seenHere.clear();
         },
     };
 }

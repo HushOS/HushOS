@@ -136,11 +136,15 @@ function maker(waits: string[]) {
             ? { id, status: 'taken', node: { id: node.id } }
             : { id, status: 'gone' };
     };
-    const rpc = (async (operation: string, input: { name: string; node: { parentId: string } }) => {
+    type TakeIn = { name: string; objectId: string; node: { parentId: string } };
+    const rpc = (async (operation: string, input: TakeIn) => {
         if (operation === 'driveSentTakeIn') {
             sealed.push(input.name);
             folders.push(input.node.parentId);
             await slow.get(input.name)?.();
+            // The same whenever it is asked, as the worker makes them of the link and the object.
+            const idOf = (kind: string) => ({ id: `${kind}-${input.objectId}`, seed: '' });
+            return { node: idOf('node'), version: idOf('version') };
         }
         return {};
     }) as unknown as Rpc;

@@ -10,6 +10,8 @@ import com.hushos.app.data.vault.WaitingFile
 import com.hushos.app.data.vault.takeIn
 import com.hushos.core.ContentKey
 import com.hushos.core.DropDetails
+import com.hushos.core.IdKind
+import com.hushos.core.newId
 import com.hushos.core.randomBytes
 import org.json.JSONObject
 import org.junit.After
@@ -110,7 +112,8 @@ class TakenInOnceTest {
         }
         val top = vault.resolve(inbox).node
         val sent = WaitingPage.File(UUID.randomUUID().toString(), UUID.randomUUID().toString(), UUID.randomUUID().toString(), "", "", 2u, 1uL, "", "17", "https://store.test/x")
-        val file = WaitingFile(sent, top.workspaceId.lowercase(), WaitingFile.Opened.Said(DropDetails("Lease.pdf", null, null, "Erik"), ContentKey(randomBytes(32u), 1uL, 0u)))
+        val file = WaitingFile(sent, top.workspaceId.lowercase(), WaitingFile.Opened.Said(DropDetails("Lease.pdf", null, null, "Erik"), ContentKey(randomBytes(32u), 1uL, 0u),
+            newId(IdKind.NODE, top.workspaceId.lowercase()), newId(IdKind.VERSION, top.workspaceId.lowercase())))
         vault.sentProven.add(file.id)
         for (into in listOf(top, top, vault.resolve(taxes).node)) assertThrows(ApiError::class.java) { vault.takeIn(listOf(file to "Lease.pdf"), into, emptyList()) {} }
         assertEquals(listOf(inbox, inbox, taxes), asked.map { it.getString("parentId") })

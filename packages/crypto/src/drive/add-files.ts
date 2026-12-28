@@ -1,8 +1,9 @@
 import sodium from 'libsodium-wrappers';
 import { decryptKey, encryptKey } from '../primitives/aead';
-import { encodeStatement, integer, sameBytes, uuid } from '../primitives/canonical';
+import { digestOf, encodeStatement, integer, sameBytes, uuid } from '../primitives/canonical';
 import { CryptoError, UnopenedError } from '../primitives/errors';
-import { encode } from '../primitives/keys';
+import { deriveId, ID_SEED_BYTES } from '../primitives/ids';
+import { copyOf, encode } from '../primitives/keys';
 import { kem1024Keypair } from '../primitives/pq-v3';
 import { openAnonymousV3, sealAnonymousV3, type AnonymousKind } from '../primitives/sealing-v3';
 import { SIZES } from '../primitives/sizes';
@@ -27,20 +28,25 @@ import {
 
 /*
  * The keys of a link that lets people add files (docs/editable-links-design.md 17). Whoever has the
- * link seals files to keys of the link's own, and only the person who made it opens them.
+ * link seals files to keys of the link's own, and only who holds the link's seed opens them: in My
+ * files the person who made it, in a family's folder its members too (add-links-document.ts).
  *
  * - The seed makes the link's X25519 and ML-KEM-1024 keys. It stays in the maker's record, sealed
  *   under a key from their settings key.
  * - The box holds the public halves, under the link key every link has (links.ts). The secret in the
  *   address is a digest over them, so a server that swaps them is refused before anything is sent.
+ * - The pin stands in the address beside them: in a family's folder it names the key the family signed
+ *   with when the link was made, in My files it is zeros. Nothing goes by it yet; an address can't be
+ *   given it later.
  * - The pass is what a visitor shows the server: it follows from the link key, so a wrong password
  *   gives another one.
  * - A drop is one sent file: a key sealed to the link's public keys, and under it the version record
  *   and what the sender's device says of the file.
  *
  * Every key is HKDF-SHA-256 with one salt and an info that names its use and the link. Every seal is
- * a 24-byte nonce and XChaCha20-Poly1305 bound to what it belongs to. One version, one length; the
- * Rust core has the same (drive/add_files.rs), and each opens what the other sealed.
+ * a 24-byte nonce and XChaCha20-Poly1305 bound to what it belongs to. One version, one length, but for
+ * a maker's record from before there were pins (openRecordsSeed); the Rust core has the same
+ * (drive/add_files.rs), and each opens what the other sealed.
  */
 
 const SALT = new TextEncoder().encode('hushos/drive/request/v1');
@@ -87,12 +93,19 @@ function exactly(value: Uint8Array, length: number, what: string) {
     if (value.length !== length) throw new CryptoError(`Invalid ${what}.`);
 }
 
-async function derive(from: Uint8Array, name: string, bytes: number, linkId: string) {
+/* `of`: what else it is for, where the link alone doesn't say it. */
+async function derive(
+    from: Uint8Array,
+    name: string,
+    bytes: number,
+    linkId: string,
+    of: string[] = [],
+) {
     exactly(from, KEY, 'link key');
-    const material = new Uint8Array(from);
+    const info = encodeStatement([DOMAIN, 1, name, id(linkId, 'link id'), ...of]);
+    const material = copyOf(from);
     try {
         const key = await crypto.subtle.importKey('raw', material, 'HKDF', false, ['deriveBits']);
-        const info = encodeStatement([DOMAIN, 1, name, id(linkId, 'link id')]);
         return new Uint8Array(
             await crypto.subtle.deriveBits(
                 { name: 'HKDF', hash: 'SHA-256', salt: SALT, info },
@@ -154,42 +167,71 @@ export async function addFilesKeys(seed: Uint8Array, linkId: string) {
     }
 }
 
-/* What stands after the # in the link's address: it names the public keys, blinded, so it says nothing of them. */
-export async function addFilesSecret(
-    blind: Uint8Array,
-    publicKeys: Uint8Array,
-    ctx: AddFilesContext,
-): Promise<Bytes> {
-    exactly(blind, KEY, 'link blind');
-    exactly(publicKeys, SIZES.addFiles.publicKeys, 'link keys');
-    const digest = await crypto.subtle.digest('SHA-256', new Uint8Array(publicKeys));
+/* The key a family signs with now, as this device checked it (AcceptedRosters). */
+export type FamilyKey = { groupId: string; groupKeyVersion: number; groupKeyDigest: string };
+/*
+ * The pin of a new link: of the family whose folder it is on, or of My files (null), where there is
+ * nobody to name. It differs from link to link, so it tells whoever has the address nothing.
+ */
+export async function addFilesPin(linkId: string, family: FamilyKey | null): Promise<Bytes> {
+    if (!family) return new Uint8Array(KEY);
     const statement = encodeStatement([
-        `${DOMAIN}/secret`,
+        `${DOMAIN}/renewer`,
         1,
-        id(ctx.linkId, 'link id'),
-        id(ctx.workspaceId, 'workspace id'),
-        encode(blind),
-        encode(new Uint8Array(digest)),
+        id(linkId, 'link id'),
+        id(family.groupId, 'group id'),
+        integer(family.groupKeyVersion, 'group key version'),
+        digestOf(family.groupKeyDigest, 'group key digest'),
     ]);
     return new Uint8Array(await crypto.subtle.digest('SHA-256', statement));
 }
 
+/* What an address names beside the public keys. Neither changes while the link lives. */
+export type AddressParts = { blind: Uint8Array; pin: Uint8Array };
+function checkParts({ blind, pin }: AddressParts, publicKeys: Uint8Array) {
+    exactly(blind, KEY, 'link blind');
+    exactly(pin, KEY, 'link pin');
+    exactly(publicKeys, SIZES.addFiles.publicKeys, 'link keys');
+}
+
+/* What stands after the # in the link's address: it names the public keys, blinded, so it says nothing of them. */
+export async function addFilesSecret(
+    parts: AddressParts,
+    publicKeys: Uint8Array,
+    ctx: AddFilesContext,
+): Promise<Bytes> {
+    checkParts(parts, publicKeys);
+    const head = [
+        `${DOMAIN}/secret`,
+        1,
+        id(ctx.linkId, 'link id'),
+        id(ctx.workspaceId, 'workspace id'),
+        encode(parts.blind),
+    ];
+    const pin = encode(parts.pin);
+    const digest = await crypto.subtle.digest('SHA-256', copyOf(publicKeys));
+    const statement = encodeStatement([...head, encode(new Uint8Array(digest)), pin]);
+    return new Uint8Array(await crypto.subtle.digest('SHA-256', statement));
+}
+
 export async function sealAddFilesBox(
-    blind: Uint8Array,
+    parts: AddressParts,
     publicKeys: Uint8Array,
     linkKey: Uint8Array,
     ctx: AddFilesContext,
 ) {
-    exactly(blind, KEY, 'link blind');
-    exactly(publicKeys, SIZES.addFiles.publicKeys, 'link keys');
-    const body = new Uint8Array(KEY + publicKeys.length);
-    body.set(blind);
+    checkParts(parts, publicKeys);
+    const statement = linkStatement('box', ctx);
+    const body = new Uint8Array(KEY + publicKeys.length + KEY);
+    body.set(parts.blind);
     body.set(publicKeys, KEY);
-    const key = await derive(linkKey, 'box', KEY, ctx.linkId);
+    body.set(parts.pin, KEY + publicKeys.length);
+    let key: Uint8Array | undefined;
     try {
-        return await seal(body, key, linkStatement('box', ctx));
+        key = await derive(linkKey, 'box', KEY, ctx.linkId);
+        return await seal(body, key, statement);
     } finally {
-        key.fill(0);
+        key?.fill(0);
         body.fill(0);
     }
 }
@@ -205,17 +247,21 @@ export async function openAddFilesBox(
     ctx: AddFilesContext,
 ): Promise<Bytes> {
     if (envelope.length !== SIZES.addFiles.box) throw new UnopenedError(LINK_CHANGED);
-    const key = await derive(linkKey, 'box', KEY, ctx.linkId);
+    const [sealed, named, at] = [copyOf(envelope), copyOf(secret), { ...ctx }];
+    let key: Uint8Array | undefined;
     let body: Uint8Array | undefined;
     try {
-        body = await open(envelope, key, linkStatement('box', ctx), LINK_CHANGED);
-        const publicKeys = body.slice(KEY) as Bytes;
-        const named = await addFilesSecret(body.subarray(0, KEY), publicKeys, ctx);
-        if (!sameBytes(named, secret)) throw new UnopenedError(LINK_CHANGED);
+        key = await derive(linkKey, 'box', KEY, at.linkId);
+        body = await open(sealed, key, linkStatement('box', at), LINK_CHANGED);
+        const publicKeys = body.slice(KEY, KEY + SIZES.addFiles.publicKeys) as Bytes;
+        const parts = { blind: body.subarray(0, KEY), pin: body.subarray(-KEY) };
+        if (!sameBytes(await addFilesSecret(parts, publicKeys, at), named))
+            throw new UnopenedError(LINK_CHANGED);
         return publicKeys;
     } finally {
-        key.fill(0);
+        key?.fill(0);
         body?.fill(0);
+        named.fill(0);
     }
 }
 
@@ -281,8 +327,9 @@ export type MakerRecord = {
     token: Uint8Array;
     /* The password stretched (passwordKey in links.ts), or 32 zeros without one. */
     fromPassword: Uint8Array;
+    pin: Uint8Array;
 };
-const RECORD_FIELDS = ['seed', 'blind', 'token', 'fromPassword'] as const;
+const RECORD_FIELDS = ['seed', 'blind', 'token', 'fromPassword', 'pin'] as const;
 
 function makerStatement(ctx: MakerContext) {
     return encodeStatement([
@@ -302,42 +349,92 @@ export async function sealMakerRecord(
     ctx: MakerContext,
 ) {
     exactly(settingsKey, KEY, 'settings key');
+    const statement = makerStatement(ctx);
+    for (const field of RECORD_FIELDS) exactly(record[field], KEY, 'link record');
     const body = new Uint8Array(RECORD_FIELDS.length * KEY);
-    RECORD_FIELDS.forEach((field, index) => {
-        exactly(record[field], KEY, 'link record');
-        body.set(record[field], index * KEY);
-    });
-    const key = await derive(settingsKey, 'maker', KEY, ctx.linkId);
+    RECORD_FIELDS.forEach((field, index) => body.set(record[field], index * KEY));
+    let key: Uint8Array | undefined;
     try {
-        return await seal(body, key, makerStatement(ctx));
+        key = await derive(settingsKey, 'maker', KEY, ctx.linkId);
+        return await seal(body, key, statement);
     } finally {
-        key.fill(0);
+        key?.fill(0);
         body.fill(0);
     }
 }
+
+async function recordBody(envelope: Uint8Array, settingsKey: Uint8Array, ctx: MakerContext) {
+    exactly(settingsKey, KEY, 'settings key');
+    const [sealed, statement] = [copyOf(envelope), makerStatement(ctx)];
+    const key = await derive(settingsKey, 'maker', KEY, ctx.linkId);
+    try {
+        return await open(sealed, key, statement, RECORD_UNREADABLE);
+    } finally {
+        key.fill(0);
+    }
+}
+const keyAt = (body: Uint8Array, index: number) =>
+    body.slice(index * KEY, (index + 1) * KEY) as Bytes;
 
 export async function openMakerRecord(
     envelope: Uint8Array,
     settingsKey: Uint8Array,
     ctx: MakerContext,
 ) {
-    exactly(settingsKey, KEY, 'settings key');
     if (envelope.length !== SIZES.addFiles.makerRecord) throw new UnopenedError(RECORD_UNREADABLE);
-    const key = await derive(settingsKey, 'maker', KEY, ctx.linkId);
-    let body: Uint8Array | undefined;
+    const body = await recordBody(envelope, settingsKey, ctx);
     try {
-        body = await open(envelope, key, makerStatement(ctx), RECORD_UNREADABLE);
-        const field = (index: number) => body!.slice(index * KEY, (index + 1) * KEY) as Bytes;
-        return { seed: field(0), blind: field(1), token: field(2), fromPassword: field(3) };
+        const [seed, blind, token] = [keyAt(body, 0), keyAt(body, 1), keyAt(body, 2)];
+        return { seed, blind, token, fromPassword: keyAt(body, 3), pin: keyAt(body, 4) };
     } finally {
-        key.fill(0);
-        body?.fill(0);
+        body.fill(0);
+    }
+}
+
+/*
+ * What a maker's record says of what was sent, also one from before there were pins: 32 bytes
+ * shorter, its pin zeros here. That is for opening the files that still wait and for the family's
+ * list of them, never for the address, the title or the password: the links of those records have
+ * ended, and none of their addresses is one of now.
+ */
+export async function openRecordsSeed(
+    envelope: Uint8Array,
+    settingsKey: Uint8Array,
+    ctx: MakerContext,
+) {
+    const old = envelope.length === SIZES.addFiles.makerRecordBefore;
+    if (!old && envelope.length !== SIZES.addFiles.makerRecord)
+        throw new UnopenedError(RECORD_UNREADABLE);
+    const body = await recordBody(envelope, settingsKey, ctx);
+    try {
+        const pin = old ? new Uint8Array(KEY) : keyAt(body, 4);
+        return { seed: keyAt(body, 0), blind: keyAt(body, 1), token: keyAt(body, 2), pin };
+    } finally {
+        body.fill(0);
     }
 }
 
 /* ------------------------------------------------------------------------- */
 /* Drops                                                                      */
 /* ------------------------------------------------------------------------- */
+
+/*
+ * The ids a sent file has once it is in the drive, with the seeds the server asks for (newId). They
+ * follow from the link's seed and the object, so every device that takes it in makes the same file.
+ */
+export async function sentFileIds(seed: Uint8Array, ctx: AddFilesContext & { objectId: string }) {
+    const [workspaceId, objectId] = [
+        id(ctx.workspaceId, 'workspace id'),
+        id(ctx.objectId, 'object id'),
+    ];
+    const [node, version] = await Promise.all(
+        (['node', 'version'] as const).map(async (kind) => {
+            const from = encode(await derive(seed, kind, ID_SEED_BYTES, ctx.linkId, [objectId]));
+            return { id: await deriveId(kind, workspaceId, from), seed: from };
+        }),
+    );
+    return { node: node!, version: version! };
+}
 
 /* What the sender's device says of the file. Nobody has checked any of it. */
 export type DropDetails = {
@@ -461,7 +558,8 @@ export async function openDrop(
     }
 }
 
-function readDetails(bytes: Uint8Array): OpenedDropDetails {
+/* The details as a sealed drop held them: whatever the sender’s page wrote. */
+export function readDetails(bytes: Uint8Array): OpenedDropDetails {
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
     const said: unknown = JSON.parse(text);
     // What the core would read differently is refused alike (ambiguousJson).

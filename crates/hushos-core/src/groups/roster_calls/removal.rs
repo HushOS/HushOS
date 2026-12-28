@@ -16,11 +16,12 @@
 //! worker's `rekeyOnly`), its old key wrapped under the new area key as the
 //! previous root key (option A), both checked to open before anything is
 //! sent; every workspace document is opened under the key being replaced and
-//! sealed for its next version under the new one (a `tags` document that
-//! does not open goes on empty, and says so); and this account's self-grant
+//! sealed for its next version under the new one (one of the tags or of the
+//! folder's links that does not open goes on empty, and says so); and this account's self-grant
 //! of the new key goes with it.
 
 use super::*;
+use crate::drive::add_links_document::{ADD_LINKS_DOCUMENT, EMPTY_ADD_LINKS};
 use crate::drive::drive::{
     document_plaintext, document_seal, node_open, node_wrap, previous_root_key_open, previous_root_key_wrap,
     DocumentContext, NodeKeyContext,
@@ -136,7 +137,7 @@ pub struct ServedDocument {
 }
 
 /// A workspace document that did not open under the key being replaced and
-/// went on empty (only a `tags` document does): said, never silent.
+/// went on empty (only `tags` and `add-links` do): said, never silent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReplacedDocument {
@@ -189,7 +190,7 @@ fn record_wire(record: &RotatedRecord) -> (Value, Value) {
 
 /*
  * A document as the worker's openOrReplace opens it: its text exactly as
- * written, when JSON.parse would take it, or an empty `tags` document. Judged
+ * written, when JSON.parse would take it, or the empty form of its kind. Judged
  * by skipping over the value (`IgnoredAny`), never by building one: that
  * accepts what JSON.parse accepts and a serde_json::Value refuses (a lone
  * surrogate escape such as a tag named "\ud800", a number past an f64, nesting
@@ -208,6 +209,7 @@ fn open_or_replace(document: &ServedDocument, key: &[u8], workspace_id: &str) ->
     match opened {
         Some(text) => Ok((text, false)),
         None if document.kind == "tags" => Ok((r#"{"version":2,"tags":[],"items":{}}"#.into(), true)),
+        None if document.kind == ADD_LINKS_DOCUMENT => Ok((EMPTY_ADD_LINKS.into(), true)),
         None => Err(CoreError::Sealed(DOCUMENT_DAMAGED.into())),
     }
 }

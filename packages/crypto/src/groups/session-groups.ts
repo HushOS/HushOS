@@ -37,6 +37,7 @@ import {
     wrapPreviousRootKey,
     type NodeMetadata,
 } from '../drive/drive';
+import { ADD_LINKS_DOCUMENT, emptyAddLinks } from '../drive/add-links-document';
 import { underPastKey, type Listed } from '../drive/past-versions';
 import { namesSide } from '../account/consent-due';
 import { CryptoError } from '../primitives/errors';
@@ -1702,10 +1703,11 @@ function folderMetadata(name: string): NodeMetadata {
  * The empty document of each kind a rotation may have to stand in for one it
  * cannot open (docs/groups-server.md 8): the kinds shipped clients write
  * (DOCUMENT_KINDS in @hushos/drive/protocol), each as its reader takes "none"
- * (emptyRegistry in @hushos/drive/tags).
+ * (emptyRegistry in @hushos/drive/tags), and the one the next will.
  */
 const EMPTY_DOCUMENTS: Record<string, () => unknown> = {
     tags: () => ({ version: 2, tags: [], items: {} }),
+    [ADD_LINKS_DOCUMENT]: emptyAddLinks,
 };
 
 /*

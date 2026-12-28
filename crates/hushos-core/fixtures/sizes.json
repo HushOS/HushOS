@@ -47,9 +47,10 @@
     "reportV3": 1704,
     "addFiles": {
         "publicKeys": 1600,
-        "box": 1672,
+        "box": 1704,
         "title": 442,
-        "makerRecord": 168,
+        "makerRecord": 200,
+        "makerRecordBefore": 168,
         "dropKey": 1704
     },
     "keyEnvelope": 72,

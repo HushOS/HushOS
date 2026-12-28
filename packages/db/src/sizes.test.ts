@@ -69,7 +69,8 @@ const EXPECTED: Record<string, readonly number[]> = {
     'group_rosters.signer_signature': hybrids,
     'groups.first_ml_dsa_public_key': mlDsas,
     'drive_add_links.box': [SIZES.addFiles.box],
-    'drive_add_links.maker_record': [SIZES.addFiles.makerRecord],
+    // Under an ended link also as it was before addresses had a pin.
+    'drive_add_links.maker_record': [SIZES.addFiles.makerRecordBefore, SIZES.addFiles.makerRecord],
     'drive_add_links.title': [SIZES.addFiles.title],
     'drive_sent_files.key_envelope': [SIZES.addFiles.dropKey],
     'drive_history_keys.key_envelope': [SIZES.historyEntry],

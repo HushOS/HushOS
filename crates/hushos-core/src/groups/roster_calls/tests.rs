@@ -1933,6 +1933,28 @@ fn a_rotation_carries_every_document_the_web_reads_as_written() {
     assert_eq!(documents, vec![("tags".to_string(), 4, ODD.to_string())]);
 }
 
+/* What opens a folder's links goes on as it is; what opens for nobody must not keep a member in. */
+#[test]
+fn a_removal_carries_the_folder_s_links_and_is_not_stopped_by_junk_in_their_place() {
+    const LINKS: &str = r#"{"format":2,"links":"a newer app’s"}"#;
+    let f = family();
+    let ledger = f.ledger(true, true);
+    let mut all = rotations();
+    all[0].documents = vec![document(AREA, "add-links", 3, &AREA_KEY, LINKS)];
+    all[1].documents = vec![ServedDocument { kind: "add-links".into(), version: 8, envelope: vec![7; 300] }];
+    let call = staged(f.remove(&ledger, 2, all)).unwrap();
+    assert_eq!(call.replaced, vec![ReplacedDocument { workspace_id: third(), kind: "add-links".into() }]);
+    let body = body_of(&call);
+    let grants = open_grants(&f, &after_body(&f, &body), &body["grants"]);
+    for (area, version, text) in [(AREA.to_string(), 4, LINKS), (third(), 9, r#"{"format":1,"links":{}}"#)] {
+        let key = &grants.iter().find(|(_, ws, _, _)| *ws == area).unwrap().3;
+        let wires = body["rotations"].as_array().unwrap();
+        let wire = wires.iter().find(|wire| wire["workspaceId"] == json!(area)).unwrap();
+        let (_, _, _, documents) = opened_rotation(wire, key);
+        assert_eq!(documents, vec![("add-links".to_string(), version, text.to_string())]);
+    }
+}
+
 #[test]
 fn a_removal_that_leaves_a_live_folder_unrotated_is_refused_before_anything_is_signed() {
     let f = family();

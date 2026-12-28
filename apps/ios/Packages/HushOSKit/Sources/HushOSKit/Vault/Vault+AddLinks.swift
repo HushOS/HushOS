@@ -113,11 +113,13 @@ extension Vault {
     public func createAddLink(for folder: Opened, _ choices: AddLinkChoices) async throws -> (link: AddLinkView, url: URL) {
         let key = try await linksKey(create: true)
         let workspaceId = folder.node.workspaceId
+        // It says whose folder this is, which the address names.
+        try await prepareLedger()
         return try await writing {
             _ = try await familyTarget(workspaceId)
             let id = try mint(.link, in: workspaceId)
-            let made = try addLinkCreate(userId: session.userId, workspaceId: workspaceId.lowercased(), nodeId: folder.id.lowercased(), linkId: id.id.lowercased(),
-                                         settingsKey: key, password: choices.password, title: choices.title)
+            let made = try areaLedger.addLinkCreate(userId: session.userId, workspaceId: workspaceId.lowercased(), nodeId: folder.id.lowercased(), linkId: id.id.lowercased(),
+                                                    settingsKey: key, password: choices.password, title: choices.title, links: nil)
             guard let url = URL(string: try addPageUrl(origin: session.origin, token: made.token, secret: made.secret)) else {
                 throw DriveAPIError.server(500, "Bad link URL")
             }

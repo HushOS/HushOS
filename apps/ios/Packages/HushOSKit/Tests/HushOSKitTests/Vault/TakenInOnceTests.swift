@@ -30,7 +30,8 @@ extension OnFakeDrive {
             let json: [String: Any] = ["id": UUID().uuidString.lowercased(), "linkId": UUID().uuidString.lowercased(), "objectId": UUID().uuidString.lowercased(), "keyEnvelope": "",
                                        "body": "", "contentSuite": 2, "chunkCount": 1, "contentNonce": "", "ciphertextSize": "17", "url": "https://store.test/x"]
             let said = WaitingFile.Said(details: DropDetails(name: "Lease.pdf", mime: nil, modified: nil, from: "Erik"),
-                                        content: ContentKey(key: try randomBytes(length: 32), plaintextSize: 1, thumbnailBytes: 0))
+                                        content: ContentKey(key: try randomBytes(length: 32), plaintextSize: 1, thumbnailBytes: 0),
+                                        node: try newId(kind: .node, scopeId: workspaceId.lowercased()), version: try newId(kind: .version, scopeId: workspaceId.lowercased()))
             return WaitingFile(file: try JSONDecoder().decode(WaitingPage.File.self, from: JSONSerialization.data(withJSONObject: json)),
                                workspaceId: workspaceId.lowercased(), opened: .said(said))
         }

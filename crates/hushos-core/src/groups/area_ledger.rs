@@ -48,8 +48,10 @@
 //! and `judgeWith`).
 
 use crate::account::identity::IdentityKeys;
+use crate::drive::add_links_document::ADD_LINKS_DOCUMENT;
 use crate::drive::drive::{
-    document_open, document_seal, node_open_checked, node_wrap_checked, DocumentContext, NodeKeyContext,
+    document_open, document_plaintext, document_seal, node_open_checked, node_wrap_checked, DocumentContext,
+    NodeKeyContext,
 };
 use crate::drive::kept::{judge_kept_in, KeptFamily, KeptKeys, KeptWorkspaceKey};
 use crate::drive::look::{judge_look_in, KeptLook, LookPaths};
@@ -109,6 +111,8 @@ const ITEM_CHANGED: &str = "This item changed since it was opened. Refresh and r
 const FAMILY_FOLDER: &str = "This was refused: it is a family folder.";
 /* The web worker's words for a family folder's document that does not open under its current key. */
 pub const DOCUMENT_NOT_CURRENT: &str = "This document is not sealed under the folder’s current key.";
+/// The list of what opens a folder's links has calls of its own (drive/add_links.rs).
+const LINKS_STAY: &str = "The keys of a folder’s links don’t leave the core.";
 const NOT_AREA_DOCUMENT: &str = "Only a family folder's documents are sealed here.";
 /// A walk handed a node outside the family folders: personal rotations re-seal as the apps always have.
 pub const NOT_A_FAMILY_FOLDER: &str = "Only a family folder's items are re-keyed here.";
@@ -440,6 +444,8 @@ struct State {
     devices: HashMap<String, Device>,
     /* What a look at a member's batch still asks of an item, or puts back in its key change (replaced_look.rs). */
     waiting: HashMap<Slot, Waiting>,
+    /* The highest version of a family folder's list of its links read here (drive/add_links.rs). */
+    links_seen: HashMap<String, u64>,
     /* Per folder, who may close a file's past keys (use_past_signers). */
     past_signers: HashMap<String, Arc<PastSigners>>,
 }
@@ -1856,16 +1862,10 @@ impl AreaLedger {
         version: u64,
         json: String,
     ) -> CoreResult<SealedDocument> {
-        let (key_version, key) = {
-            let state = self.lock();
-            if !state.is_area(&workspace_id) {
-                return Err(refused(NOT_AREA_DOCUMENT));
-            }
-            state.require_writable(&workspace_id)?;
-            state.write_version_of(&workspace_id)?
-        };
-        let envelope = document_seal(DocumentContext { workspace_id, kind, version }, key.to_vec(), json)?;
-        Ok(SealedDocument { envelope, key_version })
+        if kind == ADD_LINKS_DOCUMENT {
+            return Err(refused(LINKS_STAY));
+        }
+        self.seal_area_document(workspace_id, kind, version, json)
     }
 
     /// A family folder's workspace document opened, as the web worker's
@@ -1882,19 +1882,10 @@ impl AreaLedger {
         version: u64,
         envelope: Vec<u8>,
     ) -> CoreResult<String> {
-        let key = {
-            let state = self.lock();
-            if !state.is_area(&workspace_id) {
-                return Err(refused(NOT_AREA_DOCUMENT));
-            }
-            let read = state.read_version(&workspace_id)?.ok_or_else(|| refused(NOT_AREA_DOCUMENT))?;
-            state
-                .workspace_keys
-                .get(&workspace_id)
-                .and_then(|held| held.keys.get(&read))
-                .cloned()
-                .ok_or_else(|| refused(DOCUMENT_NOT_CURRENT))?
-        };
+        if kind == ADD_LINKS_DOCUMENT {
+            return Err(refused(LINKS_STAY));
+        }
+        let (_, key) = self.area_read_key(&workspace_id)?;
         document_open(DocumentContext { workspace_id, kind, version }, key.to_vec(), envelope)
             .map_err(|_| refused(DOCUMENT_NOT_CURRENT))
     }
@@ -2936,6 +2927,86 @@ impl AreaLedger {
             return Err(refused(NOT_THIS_FAMILYS));
         }
         Ok(chain)
+    }
+
+    /* A family folder's document sealed under the key it is written under now (seal_document). */
+    fn seal_area_document(
+        &self,
+        workspace_id: String,
+        kind: String,
+        version: u64,
+        json: String,
+    ) -> CoreResult<SealedDocument> {
+        let (key_version, key) = {
+            let state = self.lock();
+            if !state.is_area(&workspace_id) {
+                return Err(refused(NOT_AREA_DOCUMENT));
+            }
+            state.require_writable(&workspace_id)?;
+            state.write_version_of(&workspace_id)?
+        };
+        let envelope = document_seal(DocumentContext { workspace_id, kind, version }, key.to_vec(), json)?;
+        Ok(SealedDocument { envelope, key_version })
+    }
+
+    /* The version a family folder is read under, and its key: what opens the folder's documents. */
+    fn area_read_key(&self, workspace_id: &str) -> CoreResult<(u64, Zeroizing<Vec<u8>>)> {
+        let state = self.lock();
+        if !state.is_area(workspace_id) {
+            return Err(refused(NOT_AREA_DOCUMENT));
+        }
+        let read = state.read_version(workspace_id)?.ok_or_else(|| refused(NOT_AREA_DOCUMENT))?;
+        let held = state.workspace_keys.get(workspace_id).and_then(|held| held.keys.get(&read));
+        Ok((read, held.cloned().ok_or_else(|| refused(DOCUMENT_NOT_CURRENT))?))
+    }
+
+    /*
+     * The family whose folder a link is made on, by its checked chain; none for this account's own
+     * drive. Refused for one that isn't open here: a family's folder must not pass for one's own.
+     */
+    pub(crate) fn links_family(&self, workspace_id: &str) -> CoreResult<Option<Arc<AcceptedRosters>>> {
+        if self.lock().personal.contains(workspace_id) {
+            return Ok(None);
+        }
+        self.family_chain_of(workspace_id).map(Some)
+    }
+
+    /*
+     * A family folder's list of its links, as text. None for bytes that don't open under the folder's
+     * present key though they are said to be under it; refused for one sealed under another, which this
+     * device or the row is behind.
+     */
+    pub(crate) fn open_links(
+        &self,
+        workspace_id: &str,
+        version: u64,
+        key_version: u64,
+        envelope: &[u8],
+    ) -> CoreResult<Option<Zeroizing<String>>> {
+        let (read, key) = self.area_read_key(workspace_id)?;
+        if key_version != read {
+            return Err(refused(DOCUMENT_NOT_CURRENT));
+        }
+        let ctx =
+            DocumentContext { workspace_id: workspace_id.into(), kind: ADD_LINKS_DOCUMENT.into(), version };
+        Ok(document_plaintext(&ctx, &key, envelope).ok().map(Zeroizing::new))
+    }
+
+    pub(crate) fn seal_links(
+        &self,
+        workspace_id: &str,
+        version: u64,
+        json: &str,
+    ) -> CoreResult<SealedDocument> {
+        self.seal_area_document(workspace_id.into(), ADD_LINKS_DOCUMENT.into(), version, json.into())
+    }
+
+    /* The highest version of that list read in this session, `read` with it. */
+    pub(crate) fn links_seen(&self, workspace_id: &str, read: u64) -> u64 {
+        let mut state = self.lock();
+        let seen = state.links_seen.entry(workspace_id.into()).or_default();
+        *seen = read.max(*seen);
+        *seen
     }
 
     /* The unlocked account's user id, for keys that must be its open identity (check_seed). */

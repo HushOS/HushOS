@@ -584,6 +584,19 @@ export async function openDocument(
     workspaceKey: Uint8Array,
     ctx: DocumentContext,
 ): Promise<unknown> {
+    const text = await openDocumentText(envelope, workspaceKey, ctx);
+    try {
+        return JSON.parse(text);
+    } catch {
+        throw new CryptoError('This document could not be opened. It may be damaged.');
+    }
+}
+/* The same as its text, for a reader that holds it to one verdict in both languages (ambiguousJson). */
+export async function openDocumentText(
+    envelope: Uint8Array,
+    workspaceKey: Uint8Array,
+    ctx: DocumentContext,
+): Promise<string> {
     await sodium.ready;
     const { nonce, body } = split(envelope);
     if (body.length > DOCUMENT_MAX_BYTES + CHUNK_TAG_BYTES)
@@ -598,7 +611,7 @@ export async function openDocument(
         throw new CryptoError('This document could not be opened. It may be damaged.');
     }
     try {
-        return JSON.parse(strictText(plaintext));
+        return strictText(plaintext);
     } catch {
         throw new CryptoError('This document could not be opened. It may be damaged.');
     }

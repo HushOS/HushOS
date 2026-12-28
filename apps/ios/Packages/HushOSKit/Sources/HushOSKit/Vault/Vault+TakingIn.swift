@@ -12,6 +12,9 @@ public struct WaitingFile: Sendable {
     public struct Said: Sendable {
         public let details: DropDetails
         let content: ContentKey
+        /* The ids it has in the drive: the same on every device that takes it in. */
+        let node: NewId
+        let version: NewId
         public var size: UInt64 { content.plaintextSize }
     }
     public enum Opened: Sendable {
@@ -87,6 +90,7 @@ struct TakenAsk {
     let folderId: String
     let nodeId: String
     let nodeKey: Data
+    let keyEnvelope: String
     let metadata: NodeMetadata
 }
 
@@ -117,7 +121,7 @@ extension Vault {
             let opened = try? sentFilesOpen(link: mine, settingsKey: key, files: sent)
             for (index, file) in files.enumerated() {
                 let said: WaitingFile.Opened = switch opened?[index] {
-                case .opened(let content, let details): .said(.init(details: details, content: content))
+                case .opened(let content, let details, let node, let version): .said(.init(details: details, content: content, node: node, version: version))
                 case .damaged: .damaged
                 case nil: .link
                 }
@@ -242,9 +246,9 @@ extension Vault {
     /*
      * Makes files of `folder` out of proven ones, in the drive their link is in, up to a page of them. `audience` says who can
      * open the folder, as the person knows it: where somebody else can, that file is refused. One whose object the drive has is
-     * left alone, whatever the server lists. One whose answer was lost goes again as it was, whatever name is asked for now:
-     * under new ids the server couldn't tell that it had done it. Sent to another folder since, and not in the drive, it is asked
-     * for anew: the server makes one file of it, whichever request comes first, and never puts it where it was sent before.
+     * left alone, whatever the server lists. One whose answer was lost goes again as it was, whatever name is asked for now.
+     * Sent to another folder since, and not in the drive, it is asked for anew: the server makes one file of it, whichever
+     * request comes first, and never puts it where it was sent before.
      * `beforeSend` throws to send nothing, asked past everything the request waits for (`SendPermit`). Answers in the order given.
      */
     func takeIn(_ files: [(file: WaitingFile, name: String)], into folder: NodeView, audience: [String],
@@ -302,8 +306,9 @@ extension Vault {
                 sentAsked[id] = nil
                 switch answer.status {
                 case "taken":
-                    // The answer names the file made here, or it is none of these.
-                    if let node = answer.node, node.id.lowercased() == ask.nodeId, (try? adopt(node, nodeKey: ask.nodeKey, metadata: ask.metadata, in: workspaceId)) != nil {
+                    // Made here: under the same id another device may have been first, with a key of its own.
+                    guard let node = answer.node, node.id.lowercased() == ask.nodeId, node.keyEnvelope == ask.keyEnvelope else { return .done(added: false) }
+                    if (try? adopt(node, nodeKey: ask.nodeKey, metadata: ask.metadata, in: workspaceId)) != nil {
                         landed.insert(id)
                     }
                     return .done(added: true)
@@ -318,8 +323,7 @@ extension Vault {
         guard let said = file.said, sentProven.contains(file.id) else { throw DriveAPIError.server(500, "This file can’t be added yet. Try again.") }
         let workspaceId = file.workspaceId
         guard workspaceId == parent.node.workspaceId.lowercased() else { throw DriveAPIError.server(400, "This file belongs to another drive.") }
-        let made = try mint(.node, in: workspaceId)
-        let version = try mint(.version, in: workspaceId)
+        let (made, version) = (said.node, said.version)
         let (key, wrapped) = try await newKey(made.id, under: parent, keyEpoch: keyEpoch, family: family)
         do {
             // Its own date isn't read: nothing of what a stranger sent is parsed here.
@@ -343,7 +347,7 @@ extension Vault {
                 "versionSignature": try await signVersion(workspaceId: workspaceId, nodeId: made.id, versionId: version.id, objectId: file.id, suite: suite, envelope: content,
                                                           signing: .savedFromLink),
             ]
-            return TakenAsk(input: input, workspaceId: workspaceId, folderId: parent.id.lowercased(), nodeId: made.id.lowercased(), nodeKey: key, metadata: metadata)
+            return TakenAsk(input: input, workspaceId: workspaceId, folderId: parent.id.lowercased(), nodeId: made.id.lowercased(), nodeKey: key, keyEnvelope: base64urlEncode(bytes: wrapped), metadata: metadata)
         } catch {
             if family { areaLedger.forgetNodeKey(workspaceId: workspaceId, nodeId: made.id) }
             throw error
