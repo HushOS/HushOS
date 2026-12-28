@@ -3753,9 +3753,7 @@ test.describe.serial('one view for a family member, with one pool', () => {
         // Before accepting: his files will use the family's storage, with his own figure.
         await theo.page.goto(await invitationPath(theo.email));
         await expect(theo.page.locator('[data-join-storage]')).toHaveText(
-            new RegExp(
-                `^Once you’re let in, your files use the family’s storage\\. They take \\S+ \\S+ now\\.$`,
-            ),
+            /^Once you’re in, your files \(\S+ \S+\) use the family’s storage\.$/,
             { timeout: 60_000 },
         );
         await acceptOpened(theo, family);
@@ -3934,7 +3932,14 @@ test.describe.serial('creating a family from Plans: where it stops', () => {
                 },
             });
         await nora.page.route('**/api/auth/storage', storage);
+        // The page reads the figures again once the account's set-up has answered (app/route.tsx).
+        // That answer has to be the old one too, so it is waited for before the figure changes.
+        const readAgain = nora.page
+            .waitForResponse((response) => new URL(response.url()).pathname === '/api/auth/setup')
+            .then(() => nora.page.waitForRequest('**/api/auth/storage'))
+            .then((request) => request.response());
         await nora.page.goto('/app/billing');
+        await readAgain;
         const button = nora.page
             .locator('[data-family-plans]')
             .getByRole('button', { name: `Create a family with ${tierOf(plus)}` });
