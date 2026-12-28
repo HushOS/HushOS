@@ -1,0 +1,41 @@
+apps/web/src/lib/api/recovery-phrase.db.test.ts
+  s_4677cab5ae2f49::t_0bf45a9650a1ad 1,62-84
+apps/web/src/lib/api/two-step.db.test.ts
+  s_8f990e48eef303::t_f0e625818174a1 1600-1662
+packages/auth/src/server.ts
+  s_4677cab5ae2f49::t_27429266c2f133 157-172,192,194,234,628
+packages/auth/src/two-step.ts
+  s_4677cab5ae2f49::t_18d53fa0012a11 483,497-501,504-505,543-547
+packages/db/src/auth.devices.test.ts
+  s_4677cab5ae2f49::t_f52f8f4f403b7b 804-807,812,818-819,827,844,850
+packages/db/src/rate-limits.ts
+  s_4677cab5ae2f49::t_79ea517662ace9 98-99,101,109
+packages/db/src/security-notices.test.ts
+  s_4677cab5ae2f49::t_40722bf8b05bb5 980-983,1001
+packages/db/src/two-step.ts
+  s_4677cab5ae2f49::t_5dfed487f542a1 89,97
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "911ea302e2800bd087c31d2c155357548cd05944",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_8f990e48eef303": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bb5e-64e5-7672-9a61-02f303b3a734",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
