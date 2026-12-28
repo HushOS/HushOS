@@ -1547,7 +1547,7 @@ function shareView(row: Awaited<ReturnType<typeof driveRepository.listNodeShares
         // which grants nothing now, so they can re-seal it or revoke it.
         suite: row.suite as 1 | 2 | 3 | 4 | 5,
         grantee: row.grantee,
-        sharedById: row.sharedById ?? null,
+        sharedById: row.sharedById,
         // The digest the family folder's list holds for it, and the record itself: a client
         // takes a share off the list by the digest of a statement that names this item and
         // recipient, never by the served digest (docs/family-sharing-design.md 4).
@@ -2967,7 +2967,7 @@ function linkView(
         useCount: row.useCount,
         lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
         createdAt: row.createdAt.toISOString(),
-        ...(row.makerId === viewerId
+        ...(row.sharedById === viewerId
             ? { noteEnvelope: row.noteEnvelope && b64(row.noteEnvelope) }
             : {}),
         sharedById: row.sharedById,
@@ -3046,7 +3046,7 @@ export async function createLink(
         case 'family-sharing':
             throw familySharing();
         case 'ok': {
-            const made = { ...result.link, sharedById: result.link.sharedBy, makerId: userId };
+            const made = { ...result.link, sharedById: userId };
             return { link: linkView(made, userId), changeSeq: result.changeSeq };
         }
     }

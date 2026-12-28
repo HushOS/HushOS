@@ -967,7 +967,7 @@ export type ShareView = {
      */
     suite: 1 | 2 | 3 | 4 | 5;
     grantee: { id: string; name: string; email: string };
-    /* In a family folder: who made the share (it outlives them), or null. */
+    /* Who made the share. A family's outlives them: null once they have no account. */
     sharedById?: string | null;
     /* In a family folder: the SHA-256 of its record, as the folder's list holds it. */
     recordDigest?: string | null;
@@ -1040,7 +1040,7 @@ export type LinkView = {
      * Served to its maker alone, so there only where they may write one.
      */
     noteEnvelope?: string | null;
-    /* In a family folder: who made the link, or null. */
+    /* Who made the link. A family's outlives them: null once they have no account. */
     sharedById?: string | null;
     recordDigest?: string | null;
     /* In a family folder, the record itself: what a client takes it off the folder's list by. */
