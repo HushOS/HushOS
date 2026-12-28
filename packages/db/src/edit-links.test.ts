@@ -486,14 +486,17 @@ describe('in My files', () => {
         const live = async (ids: string[]) =>
             (await Promise.all(ids.map(linkRow))).filter((row) => !row.revokedAt).length;
 
-        const stopped = AbortSignal.abort();
-        expect(await links.endExpiredEditLinks({ signal: stopped })).toEqual({ ended: 0, busy: 0 });
         await db.transaction(async (tx) => {
             await tx
                 .select()
                 .from(workspaces)
                 .where(eq(workspaces.id, busy.owner.workspaceId))
                 .for('update');
+            // Told so while it waits for the busy one, with another in the same batch and more after it.
+            const stop = new AbortController();
+            const run = links.endExpiredEditLinks({ batch: 3, signal: stop.signal });
+            setTimeout(() => stop.abort(), 500);
+            expect(await run).toEqual({ ended: 0, busy: 1 });
             expect(await links.endExpiredEditLinks({ batch: 2 })).toEqual({ ended: 3, busy: 1 });
         });
         expect([await live(held), await live(others)]).toEqual([2, 0]);
