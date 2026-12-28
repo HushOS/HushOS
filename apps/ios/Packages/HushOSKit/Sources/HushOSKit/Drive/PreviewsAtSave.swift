@@ -42,12 +42,13 @@ public final class PreviewsAtSave: Sendable {
     func make(for file: URL, name: String, mime: String?, item: String, writes: @escaping DiskWrites) async -> Data? {
         // Nothing else waits for its turn behind a picture.
         guard Thumbnails.has(name: name, mime: mime) else { return nil }
-        return await turn.make(until: .now + wait) { [self] in
+        let end = ContinuousClock.now + wait
+        return await turn.make(until: end) { [self] in
             guard begin(item, writes) else { return nil }
             // However it ends, unless the process does.
             defer { saved(item) }
             // The mark took what was left of the time, or the save was called off.
-            guard !Task.isCancelled else { return nil }
+            guard end > .now, !Task.isCancelled else { return nil }
             return await make(file, name, mime)
         }
     }

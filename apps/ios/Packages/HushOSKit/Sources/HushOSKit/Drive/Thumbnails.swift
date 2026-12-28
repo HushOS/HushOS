@@ -119,21 +119,19 @@ public enum Thumbnails {
         }
     }
 
-    /* What `work` makes, or nil from `end` on, whether or not it stops then: it is cancelled, and `late` runs. */
-    static func inTime<T: Sendable>(_ end: ContinuousClock.Instant, _ work: @escaping @Sendable () async -> T?, late: @escaping @Sendable () -> Void = {}) async -> T? {
+    /* What `work` makes, or nil from `end` on, whether or not it stops then: it is cancelled. */
+    static func inTime<T: Sendable>(_ end: ContinuousClock.Instant, _ work: @escaping @Sendable () async -> T?) async -> T? {
         let (answers, answer) = AsyncStream.makeStream(of: T?.self, bufferingPolicy: .bufferingOldest(1))
         let working = Task { answer.yield(await work()) }
         let timer = Task {
             try await Task.sleep(until: end, clock: .continuous)
             working.cancel()
             answer.yield(nil)
-            late()
         }
         defer { timer.cancel() }
         for await made in answers { return made }
         // The upload it is for was cancelled.
         working.cancel()
-        late()
         return nil
     }
 

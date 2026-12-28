@@ -149,6 +149,39 @@ import Testing
     }
     #endif
 
+    /*
+     * The mark is through just when the time is over, and nobody was told yet. Fails if a picture is begun all the same: a decoder
+     * can't be stopped.
+     */
+    @Test func nothingIsBegunOnceTheMarkTookTheTime() async {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let asked = LockedSteps(), wait = Duration.milliseconds(5)
+        let maker = PreviewsAtSave(folder: folder, wait: wait) { _, _, _ in asked.add(1); return nil }
+        for n in 0 ..< 200 {
+            _ = await maker.make(for: file, name: "a.jpg", mime: nil, item: "\(n)", writes: {
+                let over = ContinuousClock.now + wait
+                $0()
+                while over > .now {}
+                return true
+            })
+        }
+        #expect(asked.all.isEmpty)
+    }
+
+    /* Fails if a picture is made for a save called off while its mark was written. */
+    @Test(.timeLimit(.minutes(1))) func aSaveCalledOffAtItsMarkHasNoPicture() async {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let asked = LockedSteps(), (began, begin) = AsyncStream.makeStream(of: Void.self), written = DispatchSemaphore(value: 0)
+        let maker = PreviewsAtSave(folder: folder) { _, _, _ in asked.add(1); return nil }
+        let save = Task { [file] in await maker.make(for: file, name: "a.jpg", mime: nil, item: "a", writes: { $0(); begin.yield(); written.wait(); return true }) }
+        for await _ in began { break }
+        save.cancel()
+        #expect(await save.value == nil)
+        written.signal()
+        while !marks().isEmpty, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(asked.all.isEmpty)
+    }
+
     /* Fails if a document waits behind a picture that takes its time, or is marked. */
     @Test(.timeLimit(.minutes(1))) func whatHasNoPictureWaitsForNone() async {
         defer { try? FileManager.default.removeItem(at: folder) }
