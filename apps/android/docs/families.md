@@ -83,6 +83,7 @@ Plan: `docs/groups-mobile-plan.md` ("Android 1 to 6"). The Android code is the t
 - The key at the epoch opened is `writableKey`.
 - The form of a record signed again is `FamilySync.prior`, over the guard-filtered pins (`trustAndPins`, never the raw settings pins), asked of the sync that registered itself as the vault's `familyJudge`.
 - A write's answer is kept as the ledger's row (`viaLedger`).
+- The key of a file that came through a link is `unheld_node_key`'s; the ledger gets it from the published row (`takeIn`).
 - What family folders don't offer is refused by `refuseFamilyWrite` (`FamilyUnavailable`, iOS's words):
     - reports;
     - copies in or out, a walk;

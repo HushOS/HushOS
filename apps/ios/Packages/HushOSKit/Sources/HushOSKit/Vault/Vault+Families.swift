@@ -325,7 +325,10 @@ extension Vault {
         var workspaces: Set<String> = []
         for id in ids.map({ $0.lowercased() }) where id != own {
             // Let go of by this session (its family refused, forked or wiped): no share refills it (admitShare).
-            if lettingGo { letGoWorkspaces.insert(id) }
+            if lettingGo {
+                letGoWorkspaces.insert(id)
+                letGoCounts[id, default: 0] += 1
+            }
             workspaces.insert(id)
             for nodeId in nodeKeys.values(in: id).keys { nodeKeys[NodeRef(workspaceId: id, nodeId: nodeId)] = nil; gone.insert(nodeId) }
             for nodeId in opened.values(in: id).keys { opened[NodeRef(workspaceId: id, nodeId: nodeId)] = nil; gone.insert(nodeId) }
@@ -471,7 +474,18 @@ extension Vault {
         try requireGuardKeptNow(workspaceId)
         try areaLedger.requireWritable(workspaceId: workspaceId)
         WriteIntent.record(workspaceId, family: true)
+        WriteIntent.entry?.began(workspaceId, letGoes: letGoCounts[workspaceId.lowercased(), default: 0])
         return true
+    }
+
+    /*
+     * Whether the family's folder a write is for still stands as it did when the write began: not let go of since (a removal,
+     * a fork, a refusal, the family no longer listing it). Asked before its answer is opened or kept, with nothing awaited in
+     * between. The Android vault's `requireWriteStands`.
+     */
+    func writeStands(_ workspaceId: String) -> Bool {
+        guard let began = WriteIntent.entry?.letGoes(workspaceId) else { return true }
+        return began == letGoCounts[workspaceId.lowercased(), default: 0]
     }
 
     /*
@@ -685,12 +699,20 @@ extension Vault {
 final class WriteEntry: @unchecked Sendable {
     private let lock = NSLock()
     private var decided: [String: Bool] = [:]
+    private var letGoes: [String: Int] = [:]
 
     func record(_ workspaceId: String, family: Bool) {
         lock.withLock { if decided[workspaceId.lowercased()] == nil { decided[workspaceId.lowercased()] = family } }
     }
 
     func decision(_ workspaceId: String) -> Bool? { lock.withLock { decided[workspaceId.lowercased()] } }
+
+    /* How often a family's folder had been let go of when the write was first checked for it: the first count stands too. */
+    func began(_ workspaceId: String, letGoes count: Int) {
+        lock.withLock { if letGoes[workspaceId.lowercased()] == nil { letGoes[workspaceId.lowercased()] = count } }
+    }
+
+    func letGoes(_ workspaceId: String) -> Int? { lock.withLock { letGoes[workspaceId.lowercased()] } }
 }
 
 /*

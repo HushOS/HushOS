@@ -1961,6 +1961,27 @@ impl AreaLedger {
     /// held, since the ledger may hold that node's own key under the id. Once the
     /// server has published this very envelope, the node is opened from its row
     /// ([`AreaLedger::open_listed_node`]).
+    ///
+    /// ```
+    /// use hushos_core::*;
+    /// let ledger = AreaLedger::new();
+    /// let drive = "f0f0f0f0-0000-4000-8000-00000000000f";
+    /// let file = "0e0e0e0e-0000-4000-8000-000000000002";
+    /// ledger.open_personal_workspace(drive.into(), 1, random_bytes(32)?)?;
+    /// let own = ledger.new_node_key(drive.into(), file.into(), drive.into(), 1, 2)?;
+    /// // Made again for the same id: what the ledger holds stays.
+    /// let made = ledger.unheld_node_key(drive.into(), file.into(), drive.into(), 1, 3)?;
+    /// assert_eq!(ledger.node_key(drive.into(), file.into()).unwrap().key, own.key);
+    /// // The server published it: the row opens, and its key is the ledger's.
+    /// let row = ServedNodeKey {
+    ///     node_id: file.into(), parent_id: drive.into(), parent_key_epoch: 1, key_epoch: 3,
+    ///     key_envelope: made.key_envelope,
+    ///     prev_key_envelope: None, prev_key_epoch: None, prev_parent_key_epoch: None,
+    /// };
+    /// assert_eq!(ledger.open_listed_node(drive.into(), row)?, made.key);
+    /// assert_eq!(ledger.node_key(drive.into(), file.into()).unwrap().key, made.key);
+    /// # Ok::<(), hushos_core::CoreError>(())
+    /// ```
     pub fn unheld_node_key(
         &self,
         workspace_id: String,

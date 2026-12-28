@@ -68,8 +68,10 @@ Plan: `docs/groups-mobile-plan.md` (groups 1d). The web's counterparts are named
 - A folder route 25 named that the ledger doesn't hold is `FamilyWriteError.notOpen`, never the personal key path.
 - Keys:
     - new keys from `new_node_key` (forgotten with `forget_node_key` when the server refuses);
+    - the key of a file that came through a link from `unheld_node_key`: the ledger gets it from the published row (`takeIn`);
     - keys a write seals under from `writable_node_key` at the epoch opened;
     - re-wraps from `rewrap_node`.
+- A write's answer isn't kept once its folder was let go of since the write began (`writeStands`, asked by `adopt`), though the ledger may still hold the folder's keys.
 - The form of a record signed again, a copy out of the folder included, is `FamilySync.prior`.
 - FamilySync registers itself as the vault's weak `familyJudge` on every sync.
 - Report, `rotate` and this account's own keep path (`keepDownloaded`, `planKeep`) still call `refuseFamilyWrite` (`FamilyWriteError.unavailable`, "This isn’t available in family folders."); a family's file is kept through `FamilyKeeps`. Share and links go through the family's Sharing setting (below).

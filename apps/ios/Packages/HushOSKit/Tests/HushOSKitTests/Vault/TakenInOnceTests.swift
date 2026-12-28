@@ -135,17 +135,58 @@ extension OnFakeDrive {
             defer { phone.done() }
             let (file, row) = (try sent(in: family.workspaceId), try Self.wire(family.file))
             await phone.vault.proved(file)
-            server.keptRoute = { _, rest, _, body in
-                guard rest.last == "take-in", let sent = (body["files"] as? [[String: Any]])?.first?["node"] as? [String: Any] else { return nil }
-                var node = row
-                node["metadataVersion"] = 1
-                node["currentVersion"] = nil
-                for name in ["id", "parentId", "parentKeyEpoch", "keyEpoch", "keyEnvelope", "metadataEnvelope"] { node[name] = sent[name] }
-                return (200, Self.taken(file, node))
-            }
+            server.keptRoute = { _, rest, body, _ in rest.last == "take-in" ? Self.takenAsSent(file, row, body) : nil }
             let said = try #require(file.said)
             #expect(try await phone.vault.takeIn([(file, "Lease.pdf")], into: family.root, audience: []) {} == [.done(added: true)])
             #expect(try await phone.vault.areaLedger.writableNodeKey(workspaceId: family.workspaceId, nodeId: said.node.id) != nil)
+        }
+
+        /*
+         * The family's folder is let go of while the file is on its way, its ledger still holding the folder's keys (the family
+         * no longer lists it). The file is in, and nothing of it is here. Fails if the answer opens or keeps anything.
+         */
+        @Test func oneWhoseFolderWasLetGoOfMeanwhileIsNotKept() async throws {
+            let family = try FamilyFixture()
+            let server = try index.server(family)
+            let phone = try await index.indexed(family, server)
+            defer { phone.done() }
+            let (file, row) = (try sent(in: family.workspaceId), try Self.wire(family.file))
+            await phone.vault.proved(file)
+            server.keptRoute = { _, rest, body, _ in rest.last == "take-in" ? Self.takenAsSent(file, row, body) : nil }
+            let (vault, folder) = (phone.vault, family.workspaceId)
+            let done = try await vault.takeIn([(file, "Lease.pdf")], into: family.root, audience: []) { _ = await vault.forgetWorkspaces([folder]) }
+            #expect(done == [.done(added: true)])
+            let ref = NodeRef(workspaceId: family.workspaceId, nodeId: try #require(file.said).node.id)
+            #expect(await vault.trustedRow(ref) == nil)
+            #expect(await vault.nodeKey(ref.nodeId) == nil)
+            #expect(await vault.areaLedger.nodeKey(workspaceId: ref.workspaceId, nodeId: ref.nodeId) == nil)
+        }
+
+        /*
+         * The same for any other write: a rename's answer. Fails if a family write's answer is kept without asking whether its
+         * folder still stands as when the write began.
+         */
+        @Test func aRenameWhoseFolderWasLetGoOfMeanwhileIsNotKept() async throws {
+            let family = try FamilyFixture()
+            let server = try index.server(family)
+            let phone = try await index.indexed(family, server)
+            defer { phone.done() }
+            let (vault, ref) = (phone.vault, family.file.ref)
+            #expect(await vault.trustedRow(ref) != nil)
+            await vault.setBeforeGate { _ = await vault.forgetWorkspaces([$0]) }
+            _ = try await vault.rename(ref.nodeId, to: "Renamed.txt")
+            #expect(await vault.trustedRow(ref) == nil)
+            #expect(await vault.nodeKey(ref.nodeId) == nil)
+        }
+
+        /* As the server answers for one it published just as it was sent. */
+        private static func takenAsSent(_ file: WaitingFile, _ row: [String: Any], _ body: [String: Any]) -> (Int, Any)? {
+            guard let sent = (body["files"] as? [[String: Any]])?.first?["node"] as? [String: Any] else { return nil }
+            var node = row
+            node["metadataVersion"] = 1
+            node["currentVersion"] = nil
+            for name in ["id", "parentId", "parentKeyEpoch", "keyEpoch", "keyEnvelope", "metadataEnvelope"] { node[name] = sent[name] }
+            return (200, taken(file, node))
         }
 
         private static func wire(_ node: NodeView) throws -> [String: Any] {

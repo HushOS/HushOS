@@ -610,10 +610,11 @@ export async function openDocumentText(
     workspaceKey: Uint8Array,
     ctx: DocumentContext,
 ): Promise<string> {
+    // Before it is copied: whoever served it chose how large it is.
+    if (envelope.length > DOCUMENT_ENVELOPE_MAX_BYTES)
+        throw new CryptoError('This encrypted envelope is damaged.');
     // What it was handed is the caller's again while the library loads.
     const { nonce, body } = split(new Uint8Array(envelope));
-    if (body.length > DOCUMENT_MAX_BYTES + CHUNK_TAG_BYTES)
-        throw new CryptoError('This encrypted envelope is damaged.');
     const aad = documentContext(ctx);
     const key = new Uint8Array(workspaceKey);
     let plaintext: Uint8Array;

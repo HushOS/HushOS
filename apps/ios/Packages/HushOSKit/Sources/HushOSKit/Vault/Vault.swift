@@ -199,6 +199,8 @@ public actor Vault {
      * listing): a share never refills one. This session's own, never another account's or session's.
      */
     var letGoWorkspaces: Set<String> = []
+    /* How often each was let go of: a write's answer is kept only while the count stands as when it began (`writeStands`). */
+    var letGoCounts: [String: Int] = [:]
     /* Rows this vault let go of with their workspace (a proof, a forget), for the screens to drop with their pictures. */
     var evictedRows: Set<String> = []
     /* What was let go of since the last call: the screens drop those rows and their thumbnails. */
@@ -1394,8 +1396,9 @@ public actor Vault {
             // with nothing awaited since), and never answered as the ledger's.
             if fromShare { throw FamilyFailure(message: FamilyWords.couldntCheckKeys) }
             // A write's answer is kept as the ledger's only under the key the ledger holds for it now: one sealed under a share's
-            // or this account's key while its folder was proven a family's isn't kept (the ledger opens it when listed).
-            guard areaLedger.nodeKey(workspaceId: node.workspaceId, nodeId: node.id)?.key == key else {
+            // or this account's key while its folder was proven a family's isn't kept (the ledger opens it when listed). Nor is one
+            // whose folder was let go of since the write began, though the ledger may hold its keys still.
+            guard writeStands(node.workspaceId), areaLedger.nodeKey(workspaceId: node.workspaceId, nodeId: node.id)?.key == key else {
                 return Opened(node: node, metadata: metadata, nodeKey: key)
             }
             ledgerOpened.insert(node.ref)

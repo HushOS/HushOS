@@ -305,8 +305,9 @@ extension Vault {
                     // Made here: under the same id another device may have been first, with a key of its own.
                     guard let node = answer.node, node.id.lowercased() == ask.nodeId, node.workspaceId.lowercased() == workspaceId,
                           node.keyEnvelope == ask.keyEnvelope else { return .done(added: false) }
-                    // Only now is its key a family folder's ledger's, which opens it from its row as anybody's.
-                    if family { _ = try? open(node) }
+                    // Only now is its key a family folder's ledger's, which opens it from its row as anybody's; nothing is opened in
+                    // one let go of while this was on its way.
+                    if family, writeStands(workspaceId) { _ = try? open(node) }
                     _ = try? adopt(node, nodeKey: ask.nodeKey, metadata: ask.metadata, in: workspaceId)
                     return .done(added: true)
                 case "refused": return .refused(code: answer.code ?? "")

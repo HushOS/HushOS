@@ -7,6 +7,7 @@ import com.hushos.app.data.freshMirror
 import com.hushos.app.data.vault.TakenIn
 import com.hushos.app.data.vault.Vault
 import com.hushos.app.data.vault.WaitingFile
+import com.hushos.app.data.vault.forgetWorkspaces
 import com.hushos.app.data.vault.takeIn
 import com.hushos.core.ContentKey
 import com.hushos.core.DropDetails
@@ -163,6 +164,36 @@ class TakenInOnceTest {
         assertEquals(own, key())
     }
 
+    /* As the server answers for one it published just as it was sent. */
+    private fun takenAsSent(asked: JSONObject): Pair<Int, JSONObject> {
+        val sent = asked.getJSONObject("node")
+        val row = server.node(family.fileId).json().put("metadataVersion", 1).put("currentVersion", JSONObject.NULL)
+        for (name in listOf("id", "parentId", "parentKeyEpoch", "keyEpoch", "keyEnvelope", "metadataEnvelope")) row.put(name, sent.get(name))
+        return taken(asked.getString("id"), row)
+    }
+
+    /*
+     * The family's folder is let go of while the file is on its way, its ledger still holding the folder's keys (route 25 no
+     * longer lists it). The file is in, and nothing of it is here. Fails if the answer opens or keeps anything.
+     */
+    @Test
+    fun oneWhoseFolderWasLetGoOfMeanwhileIsNotKept() {
+        val vault = phone()
+        val top = vault.areaAll().first { it.id == family.rootId }.node
+        val file = forFamily()
+        vault.sentProven.add(file.id)
+        var id = ""
+        answersTakeIn { asked ->
+            id = asked.getJSONObject("node").getString("id")
+            vault.forgetWorkspaces(listOf(family.workspaceId))
+            takenAsSent(asked)
+        }
+        assertEquals(listOf(TakenIn.Done(added = true)), vault.takeIn(listOf(file to "Lease.pdf"), top, emptyList()) {})
+        assertNull(vault.nodes.row(family.workspaceId, id))
+        assertNull(vault.nodes.key(family.workspaceId, id))
+        assertNull(vault.areaLedger.nodeKey(family.workspaceId, id))
+    }
+
     /* Fails if the ledger holds a key the server hasn't published, or none for a file it has, which then can't be changed here. */
     @Test
     fun oneTakenInHereCanBeChangedAtOnce() {
@@ -172,12 +203,9 @@ class TakenInOnceTest {
         vault.sentProven.add(file.id)
         var id = ""
         answersTakeIn { asked ->
-            val sent = asked.getJSONObject("node")
-            id = sent.getString("id")
+            id = asked.getJSONObject("node").getString("id")
             assertNull(vault.areaLedger.nodeKey(family.workspaceId, id))
-            val row = server.node(family.fileId).json().put("metadataVersion", 1).put("currentVersion", JSONObject.NULL)
-            for (name in listOf("id", "parentId", "parentKeyEpoch", "keyEpoch", "keyEnvelope", "metadataEnvelope")) row.put(name, sent.get(name))
-            taken(asked.getString("id"), row)
+            takenAsSent(asked)
         }
         assertEquals(listOf(TakenIn.Done(added = true)), vault.takeIn(listOf(file to "Lease.pdf"), top, emptyList()) {})
         assertNotNull(vault.areaLedger.writableNodeKey(family.workspaceId, id))
