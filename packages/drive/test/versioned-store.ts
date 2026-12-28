@@ -19,6 +19,8 @@ export async function versionedStore() {
         keeps: true,
         /* No store is known that answers `as a plain listing`, as one that ignores the question would. */
         lists: 'yes' as 'yes' | 'refused' | 'unknown' | 'as a plain listing',
+        /* Where the right to list versions differs by prefix, as a policy at AWS can make it. */
+        refuses: (_prefix: string) => false,
         /* Whether a version may be deleted by its id: a right of its own, or Object Lock. */
         locked: (_key: string) => false,
     };
@@ -85,9 +87,10 @@ export async function versionedStore() {
 
     function list(url: URL, response: ServerResponse) {
         if (!url.searchParams.has('versions')) return refuse(response, 501, 'NotImplemented');
-        if (rules.lists === 'refused') return refuse(response, 403, 'AccessDenied');
-        if (rules.lists === 'unknown') return refuse(response, 501, 'NotImplemented');
         const prefix = url.searchParams.get('prefix') ?? '';
+        if (rules.lists === 'refused' || rules.refuses(prefix))
+            return refuse(response, 403, 'AccessDenied');
+        if (rules.lists === 'unknown') return refuse(response, 501, 'NotImplemented');
         const after = url.searchParams.get('key-marker') ?? '';
         const keys = [...kept.keys()].filter((key) => key.startsWith(prefix) && key > after).sort();
         if (rules.lists === 'as a plain listing')

@@ -95,6 +95,7 @@ extension Vault {
     }
 
     public nonisolated func isMe(_ userId: String) -> Bool { userId.lowercased() == session.userId.lowercased() }
+    public nonisolated func shareRights(inFamily: Bool, manager: Bool) -> ShareRights { ShareRights(me: session.userId, inFamily: inFamily, manager: manager) }
 
     private func linksKey(create: Bool) async throws -> Data {
         guard let key = try await marksKey(kept: nil, create: create)?.key else { throw DriveAPIError.server(500, "Your settings key couldn’t be read. Try again.") }

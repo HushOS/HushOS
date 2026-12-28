@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { log, sanitizeFailure } from '@hushos/logging';
 import {
     and,
@@ -2693,6 +2694,115 @@ async function amendable(
     return row !== undefined;
 }
 
+/*
+ * The upload an earlier `beginUpload` of this very input made, still open: the answer to it was lost,
+ * and the app asked again. Everything the first one stored is what this one says, or it isn't that
+ * one: null, and the ids being taken refuses it as they do anyone's. Under the folder's lock, as the
+ * first was made, so two at the same moment are one upload and one reservation.
+ */
+async function begunAlready(tx: Tx, input: UploadBegin) {
+    const { node, version, object, moveOf } = input;
+    const [row] = await tx
+        .select({
+            id: driveUploads.id,
+            node: driveNodes,
+            version: fileVersions,
+            object: driveObjects,
+            upload: driveUploads,
+        })
+        .from(driveUploads)
+        .innerJoin(fileVersions, eq(fileVersions.id, driveUploads.versionId))
+        .innerJoin(driveNodes, eq(driveNodes.id, driveUploads.nodeId))
+        .innerJoin(driveObjects, eq(driveObjects.id, driveUploads.objectId))
+        .where(
+            and(
+                eq(driveUploads.workspaceId, input.workspaceId),
+                eq(driveUploads.versionId, version.id),
+                eq(driveUploads.status, 'open'),
+                // As of now, not the transaction's start: the folder's lock may have been waited for.
+                gt(driveUploads.expiresAt, sql`statement_timestamp()`),
+                eq(fileVersions.writtenBy, input.userId),
+                eq(fileVersions.signerId, input.userId),
+            ),
+        );
+    if (!row) return null;
+    const keyEpoch = node.existing ? node.keyEpoch : node.envelopes.keyEpoch;
+    const session = (node.existing && node.editSession) || null;
+    const asked = {
+        nodeId: node.id,
+        newNode: !node.existing,
+        keyEpoch,
+        ...(node.existing
+            ? { expectedVersionId: node.expectedVersionId }
+            : {
+                  parentId: node.parentId,
+                  ...node.envelopes,
+                  metadataSignerId: input.userId,
+                  metadataVersion: 1,
+              }),
+        expectedParentId: (node.existing && node.expectedParentId) || null,
+        editSessionId: session?.id ?? null,
+        amendsVersionId: session?.amends ?? null,
+        contentKeyEnvelope: version.contentKeyEnvelope,
+        signature: version.signature,
+        name: nameOfKey(version.keyId, keyEpoch),
+        object: {
+            id: object.id,
+            objectKey: object.objectKey,
+            contentSuite: object.contentSuite,
+            chunkSize: object.chunkSize,
+            chunkCount: object.chunkCount,
+            contentNonce: object.contentNonce,
+            ciphertextSize: object.ciphertextSize,
+        },
+        audience: input.audience ?? null,
+        move: moveOf
+            ? [moveOf.workspaceId, moveOf.nodeId, moveOf.versionId, input.userId]
+            : [null, null, null, null],
+        moveChangeSeq: moveOf?.changeSeq ?? row.upload.moveChangeSeq,
+    };
+    const made = {
+        nodeId: row.upload.nodeId,
+        newNode: row.upload.newNode,
+        keyEpoch: row.upload.keyEpoch,
+        ...(node.existing
+            ? { expectedVersionId: row.upload.expectedVersionId }
+            : {
+                  parentId: row.node.parentId,
+                  parentKeyEpoch: row.node.parentKeyEpoch,
+                  keyEnvelope: row.node.keyEnvelope,
+                  metadataEnvelope: row.node.metadataEnvelope,
+                  metadataSignature: row.node.metadataSignature,
+                  metadataSignerId: row.node.metadataSignerId,
+                  metadataVersion: row.node.metadataVersion,
+              }),
+        expectedParentId: row.upload.expectedParentId,
+        editSessionId: row.upload.editSessionId,
+        amendsVersionId: row.upload.amendsVersionId,
+        contentKeyEnvelope: row.version.contentKeyEnvelope,
+        signature: row.version.signature,
+        name: { keyId: row.version.keyId, keyEpoch: row.version.keyEpoch },
+        object: {
+            id: row.object.id,
+            objectKey: row.object.objectKey,
+            contentSuite: row.object.contentSuite,
+            chunkSize: row.object.chunkSize,
+            chunkCount: row.object.chunkCount,
+            contentNonce: row.object.contentNonce,
+            ciphertextSize: row.object.ciphertextSize,
+        },
+        audience: row.upload.audience,
+        move: [
+            row.upload.moveWorkspaceId,
+            row.upload.moveNodeId,
+            row.upload.moveVersionId,
+            row.upload.moveBy,
+        ],
+        moveChangeSeq: row.upload.moveChangeSeq,
+    };
+    return isDeepStrictEqual(asked, made) ? row.id : null;
+}
+
 export async function beginUpload(input: UploadBegin) {
     return settlingPool(() => beginUploadOnce(input));
 }
@@ -2718,6 +2828,8 @@ async function beginUploadOnce(input: UploadBegin) {
             const { refused, shareId } = await standing(tx, input.userId, chain);
             if (refused) return { status: refused };
             place = { chain, shareId };
+            const again = await begunAlready(tx, input);
+            if (again) return { status: 'ok' as const, uploadId: again, again: true };
             // An editor's save (held to a folder) finds a trashed file, or one in a trashed folder,
             // gone from where it looked: stale, so it offers the moved-or-deleted choices. Naming
             // no current version, as completion does for a file gone from its folder.
@@ -2782,6 +2894,8 @@ async function beginUploadOnce(input: UploadBegin) {
             const { refused, shareId } = await standing(tx, input.userId, parent);
             if (refused) return { status: refused };
             place = { chain: parent, shareId };
+            const again = await begunAlready(tx, input);
+            if (again) return { status: 'ok' as const, uploadId: again, again: true };
             if (parent.trashed) return { status: 'parent-trashed' as const };
             if (await underUnrotatedParent(tx, input.workspaceId, parent))
                 return { status: 'rotating' as const };
@@ -2931,7 +3045,7 @@ async function beginUploadOnce(input: UploadBegin) {
             .onConflictDoNothing()
             .returning({ id: driveUploads.id });
         if (!upload) return { status: 'moving' as const };
-        return { status: 'ok' as const, uploadId: upload.id };
+        return { status: 'ok' as const, uploadId: upload.id, again: false };
     });
 }
 
@@ -5765,6 +5879,8 @@ export async function deleteExpiredTombstones(tombstoneDays: number, limit = 100
  * What a person could free without losing anything current: bytes held by
  * everything in the trash (trashed roots and all beneath them, with what
  * waits to be taken in there) and by earlier versions of files. Both count against quota until purged.
+ * `superseded` leaves out those of files in the trash, which `trash` has. `removable` is what
+ * discardSupersededVersions takes, those too.
  */
 export async function getStorageBreakdown(workspaceId: string) {
     const [row] = await db.transaction(async (tx) => {
@@ -5774,6 +5890,8 @@ export async function getStorageBreakdown(workspaceId: string) {
             trash_items: number;
             superseded_bytes: string;
             superseded_versions: number;
+            removable_bytes: string;
+            removable_versions: number;
         }>(sql`
             with recursive trashed as (
                 select id from drive_nodes
@@ -5797,8 +5915,8 @@ export async function getStorageBreakdown(workspaceId: string) {
                 where s.workspace_id = ${workspaceId} and s.status = 'waiting'
                   and l.node_id in (select id from trashed)
             ),
-            superseded as (
-                select v.id, v.node_id, v.object_id,
+            removable as (
+                select v.id, v.node_id, v.object_id, v.node_id in (select id from trashed) as in_trash,
                        -- Freed by deleting them all: not what the present version was restored from.
                        case when exists (select 1 from file_versions p
                                          where p.id = n.current_version_id and p.object_id = v.object_id)
@@ -5811,15 +5929,18 @@ export async function getStorageBreakdown(workspaceId: string) {
                   and v.superseded_at is not null
                   and n.current_version_id is distinct from v.id
                   and n.purged_at is null
-                  and v.node_id not in (select id from trashed)
-            )
+            ),
+            -- Once for the versions of a file that share them.
+            removable_objects as (select distinct node_id, object_id, in_trash, bytes from removable)
             select
                 ((select coalesce(sum(bytes), 0) from trash_versions) + (select bytes from trash_waiting))::text
                     as trash_bytes,
                 (select count(*) from trashed)::int as trash_items,
-                (select coalesce(sum(bytes), 0) from (select distinct node_id, object_id, bytes from superseded) once)::text
+                (select coalesce(sum(bytes), 0) from removable_objects where not in_trash)::text
                     as superseded_bytes,
-                (select count(*) from superseded)::int as superseded_versions
+                (select count(*) from removable where not in_trash)::int as superseded_versions,
+                (select coalesce(sum(bytes), 0) from removable_objects)::text as removable_bytes,
+                (select count(*) from removable)::int as removable_versions
         `);
         return rows;
     });
@@ -5828,6 +5949,8 @@ export async function getStorageBreakdown(workspaceId: string) {
         trashItems: row?.trash_items ?? 0,
         supersededBytes: BigInt(row?.superseded_bytes ?? '0'),
         supersededVersions: row?.superseded_versions ?? 0,
+        removableBytes: BigInt(row?.removable_bytes ?? '0'),
+        removableVersions: row?.removable_versions ?? 0,
     };
 }
 
@@ -5933,9 +6056,7 @@ export async function markPrimaryDeleted(objectId: string, undoUntil: Date | nul
             failedAt: null,
             deleteReplicaAfter:
                 undoUntil && sql`case when ${copied} then ${undoUntil}::timestamptz end`,
-            doneAt: undoUntil
-                ? sql`case when ${copied} then null else ${now}::timestamptz end`
-                : now,
+            doneAt: undoUntil ? sql`case when ${copied} then null else now() end` : sql`now()`,
         })
         .where(eq(driveObjectDeletions.objectId, objectId));
 }
@@ -5963,7 +6084,7 @@ export async function listReplicaDeletionsDue(limit = 200) {
 export async function markObjectDeletionDone(objectId: string) {
     await db
         .update(driveObjectDeletions)
-        .set({ doneAt: new Date() })
+        .set({ doneAt: sql`now()` })
         .where(eq(driveObjectDeletions.objectId, objectId));
 }
 
@@ -6135,6 +6256,25 @@ export async function copiesOwed(objectIds: string[]) {
 }
 
 /*
+ * The same by key, for what only the store names: an outbox row's id need not be the one in its key,
+ * since a migration gave some of them another.
+ */
+export async function copiesOwedByKey(objectKeys: string[]) {
+    if (!objectKeys.length) return new Set<string>();
+    const rows = await db
+        .select({ key: driveObjects.objectKey })
+        .from(driveObjects)
+        .where(and(inArray(driveObjects.objectKey, objectKeys), liveCopyOwed))
+        .union(
+            db
+                .select({ key: driveObjectDeletions.objectKey })
+                .from(driveObjectDeletions)
+                .where(and(inArray(driveObjectDeletions.objectKey, objectKeys), retiredCopyOwed)),
+        );
+    return new Set(rows.map((row) => row.key));
+}
+
+/*
  * The replica holds the object: recorded on the object row, or on its outbox row if purge got there
  * first. False when neither waits for it: its deletion was over before the copy was, and nothing
  * would ever delete that copy. So its outbox row is opened again, with the copy due at once.
@@ -6275,8 +6415,18 @@ export async function recordObjectAudit(objectId: string, outcome: AuditOutcome)
         );
 }
 
-/* The keys among `keys` that a row still names: an object, or a deletion still in the outbox. */
-export async function knownObjectKeys(keys: string[]) {
+/* The database's time, whole, to compare with times it wrote itself: a worker's clock may be another. */
+export async function databaseNow() {
+    const { rows } = await db.execute<{ now: string }>(sql`select now()::text as now`);
+    return rows[0]!.now;
+}
+
+/*
+ * The keys among `keys` that a row still names: an object, or a deletion still in the outbox. With
+ * `closedSince` (databaseNow) also a deletion that was over only after it, for a listing begun then:
+ * the object may be in it, though its bytes are gone.
+ */
+export async function knownObjectKeys(keys: string[], closedSince?: string) {
     if (!keys.length) return new Set<string>();
     const objects = await db
         .select({ key: driveObjects.objectKey })
@@ -6286,7 +6436,15 @@ export async function knownObjectKeys(keys: string[]) {
         .select({ key: driveObjectDeletions.objectKey })
         .from(driveObjectDeletions)
         .where(
-            and(inArray(driveObjectDeletions.objectKey, keys), isNull(driveObjectDeletions.doneAt)),
+            and(
+                inArray(driveObjectDeletions.objectKey, keys),
+                or(
+                    isNull(driveObjectDeletions.doneAt),
+                    closedSince === undefined
+                        ? undefined
+                        : sql`${driveObjectDeletions.doneAt} >= ${closedSince}::timestamptz`,
+                ),
+            ),
         );
     return new Set([...objects, ...deletions].map((row) => row.key));
 }
@@ -6817,7 +6975,7 @@ export async function listNodeShares(workspaceId: string, nodeId: string) {
             createdAt: driveShares.createdAt,
             suite: shareSuite,
             grantee: { id: users.id, name: users.name, email: users.email },
-            sharedById: driveShares.sharedBy,
+            sharedById: makerOf(driveShares),
             record: driveShares.record,
             recordSignature: driveShares.recordSignature,
             recordMlDsaKey: driveShares.recordMlDsaKey,
@@ -7007,7 +7165,7 @@ export async function listSharesByGranter(userId: string) {
                 // The grantee's served identity, for the owner to check against the pin
                 // before re-sealing an older share.
                 granteeIdentity: publicIdentityColumns,
-                sharedById: driveShares.sharedBy,
+                sharedById: makerOf(driveShares),
                 record: driveShares.record,
                 recordSignature: driveShares.recordSignature,
                 recordMlDsaKey: driveShares.recordMlDsaKey,
@@ -7282,7 +7440,6 @@ const linkColumns = {
     lastUsedAt: driveLinks.lastUsedAt,
     createdAt: driveLinks.createdAt,
     revokedAt: driveLinks.revokedAt,
-    sharedById: driveLinks.sharedBy,
     record: driveLinks.record,
     recordSignature: driveLinks.recordSignature,
     recordMlDsaKey: driveLinks.recordMlDsaKey,
@@ -7293,7 +7450,7 @@ const linkColumns = {
  */
 const managedLinkColumns = {
     ...linkColumns,
-    makerId: makerOf(driveLinks),
+    sharedById: makerOf(driveLinks),
     noteEnvelope: driveLinks.noteEnvelope,
 };
 

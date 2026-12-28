@@ -239,8 +239,11 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
                 code: 'unavailable' as const,
             });
         }
-        if (error instanceof Error) useLogger().error(error);
-        if (error instanceof EvlogError) {
+        if (!(error instanceof EvlogError)) {
+            useLogger().set({ failure: sanitizeFailure(error) });
+            useLogger().error(new Error('Request failed.'));
+        } else {
+            useLogger().error(error);
             const parsed = parseError(error);
             return status(errorStatus(parsed.status), {
                 message: parsed.message,
@@ -274,7 +277,7 @@ export function notifyDevices(
     );
 }
 
-/* What the operator gets to see about a failure: the class and machine code, one cause deep. */
+/* What the operator gets to see about a failure: the class, the machine code and where it was thrown. */
 export function describeFailure(error: unknown) {
     const source =
         (error instanceof auth.AuthError || error instanceof billing.BillingError) &&
@@ -282,11 +285,9 @@ export function describeFailure(error: unknown) {
             ? error.cause
             : error;
     if (!(source instanceof Error)) return sanitizeFailure({ name: 'unknown' });
-    const code = (source as Error & { code?: unknown }).code;
-    const name = /^[A-Za-z0-9_.:-]{1,64}$/.test(source.name)
-        ? source.name
-        : source.constructor.name;
-    return sanitizeFailure({ name, code });
+    const failure = sanitizeFailure(source)!;
+    if (failure.kind !== 'unknown') return failure;
+    return { ...failure, ...sanitizeFailure({ name: source.constructor.name }) };
 }
 /*
  * Who a request counts as, for every limit keyed on where it came from: its IPv4 address, or
@@ -860,7 +861,7 @@ export const rotatedNodeSchema = t.Object({
                 }),
                 { maxItems: driveRepository.MAX_LINKS_PER_NODE },
             ),
-            // Its maker's own edit links, whose secret is not under the item's key.
+            // The edit links, whose secret is not under the item's key.
             editLinks: t.Optional(
                 t.Array(t.Object({ id: uuidSchema, linkEnvelope: keyEnvelopeSchema }), {
                     maxItems: driveRepository.MAX_LINKS_PER_NODE,

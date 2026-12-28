@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::drive::photo_index::{id_text, Entry, PhotoIndex, OWN, SHOWN};
+use crate::drive::photo_index::{id_text, Entry, PhotoIndex, SHOWN, YOURS};
 use crate::primitives::canonical::uuid;
 
 const MINUTE: i64 = 60_000;
@@ -15,7 +15,7 @@ const DAY: i64 = 86_400_000;
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PhotoSpace {
     pub index: Arc<PhotoIndex>,
-    /// Only what this account put there: a family's photos among one's own.
+    /// Only what this account put there, and not into an album: a family's photos among one's own.
     pub own_only: bool,
 }
 
@@ -109,7 +109,7 @@ pub fn photo_timeline(spaces: Vec<PhotoSpace>, zone: Vec<PhotoZone>) -> Arc<Phot
     let tables: Vec<Arc<Vec<Entry>>> = spaces.iter().map(|space| space.index.shown_now()).collect();
     let mut order = Vec::new();
     for (at, (table, space)) in tables.iter().zip(&spaces).enumerate() {
-        let wanted = if space.own_only { SHOWN | OWN } else { SHOWN };
+        let wanted = if space.own_only { SHOWN | YOURS } else { SHOWN };
         for (slot, entry) in table.iter().enumerate() {
             if entry.marks() & wanted == wanted {
                 let time = entry.time();

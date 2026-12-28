@@ -51,6 +51,7 @@ export function createPictures({
     let retry: ReturnType<typeof setTimeout> | undefined;
     const listeners = new Map<string, Set<() => void>>();
     let wanted: Asked[] = [];
+    let wants = 0;
     /* Only what this browser keeps is shown just now; what it was asked for and hasn't got. */
     let onlyKept = false;
     const away = new Set<string>();
@@ -177,9 +178,11 @@ export function createPictures({
     return {
         /*
          * What is on screen now, the most wanted first; whatever else was asked for before is dropped.
-         * `kept`: hundreds of small ones fly by, so nothing is fetched until the page rests.
+         * `kept`: hundreds of small ones fly by, so nothing is fetched until the page rests. The answer lets
+         * go of them, unless something else is wanted by then.
          */
         want(nodes: readonly DriveNode[], { kept = false }: { kept?: boolean } = {}) {
+            const want = ++wants;
             onlyKept = kept;
             if (!kept) away.clear();
             wanted = nodes.filter(
@@ -193,6 +196,9 @@ export function createPictures({
                 held.set(currentVersion.id, picture);
             }
             pump();
+            return () => {
+                if (want === wants) wanted = [];
+            };
         },
         get(versionId: string) {
             return held.get(versionId)?.url ?? null;

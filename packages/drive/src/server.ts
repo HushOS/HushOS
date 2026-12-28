@@ -1547,7 +1547,7 @@ function shareView(row: Awaited<ReturnType<typeof driveRepository.listNodeShares
         // which grants nothing now, so they can re-seal it or revoke it.
         suite: row.suite as 1 | 2 | 3 | 4 | 5,
         grantee: row.grantee,
-        sharedById: row.sharedById ?? null,
+        sharedById: row.sharedById,
         // The digest the family folder's list holds for it, and the record itself: a client
         // takes a share off the list by the digest of a statement that names this item and
         // recipient, never by the served digest (docs/family-sharing-design.md 4).
@@ -1818,6 +1818,7 @@ export async function storageBreakdown(userId: string, workspaceId: string) {
         trashItems: breakdown.trashItems,
         supersededBytes: breakdown.supersededBytes.toString(),
         supersededVersions: breakdown.supersededVersions,
+        removableBytes: breakdown.removableBytes.toString(),
     };
 }
 
@@ -1901,13 +1902,22 @@ export async function putWorkspaceDocument(
 /*
  * Removes every file's earlier version now, a batch at a time; current versions are never touched.
  * Refused part of the way too, once the person no longer manages the family: the rest stay.
+ * What `remaining` and `removable` count: DriveApi.
  */
-export async function discardSupersededVersions(userId: string, workspaceId: string) {
+export async function discardSupersededVersions(
+    userId: string,
+    workspaceId: string,
+    batch?: number,
+) {
     await requireHolder(userId, workspaceId, notEveryVersion);
-    const { status, purged } = await driveRepository.discardSupersededVersions(workspaceId, userId);
+    const { status, purged } = await driveRepository.discardSupersededVersions(
+        workspaceId,
+        userId,
+        batch,
+    );
     if (status === 'forbidden') throw notEveryVersion();
-    const remaining = (await driveRepository.getStorageBreakdown(workspaceId)).supersededVersions;
-    return { purged, remaining };
+    const left = await driveRepository.getStorageBreakdown(workspaceId);
+    return { purged, remaining: left.supersededVersions, removable: left.removableVersions };
 }
 
 /*
@@ -2180,10 +2190,12 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
 async function reserveUpload(input: driveRepository.UploadBegin) {
     const { userId, workspaceId } = input;
     const result = await driveRepository.beginUpload(input);
-    if (result.status !== 'ok') {
+    // Refused, or begun before and its answer lost: what was opened at the store just now is not needed.
+    if (result.status !== 'ok' || result.again)
         await primaryStore()
             .abortMultipart(input.object.objectKey, input.multipartId)
             .catch(() => {});
+    if (result.status !== 'ok') {
         switch (result.status) {
             case 'over-quota':
                 throw await overQuota(
@@ -2967,7 +2979,7 @@ function linkView(
         useCount: row.useCount,
         lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
         createdAt: row.createdAt.toISOString(),
-        ...(row.makerId === viewerId
+        ...(row.sharedById === viewerId
             ? { noteEnvelope: row.noteEnvelope && b64(row.noteEnvelope) }
             : {}),
         sharedById: row.sharedById,
@@ -3046,7 +3058,7 @@ export async function createLink(
         case 'family-sharing':
             throw familySharing();
         case 'ok': {
-            const made = { ...result.link, sharedById: result.link.sharedBy, makerId: userId };
+            const made = { ...result.link, sharedById: userId };
             return { link: linkView(made, userId), changeSeq: result.changeSeq };
         }
     }
@@ -4083,7 +4095,7 @@ const CURSOR = /^(\d{1,3}):([0-9a-f-]{36})$/;
 /*
  * The kinds of link a device names (packages/db rotations.ts, knownLinkRoles) that this server serves.
  * While DRIVE_EDIT_LINKS_ENABLED is off an edit link is a kind it doesn't know: handed to nobody, and no
- * device's batch seals or ends one. (One whose maker has left ends either way: rotations.ts.)
+ * device's batch seals or ends one.
  */
 export function servedLinkRoles(named?: readonly string[]) {
     return storageEnv.DRIVE_EDIT_LINKS_ENABLED ? named : named?.filter((role) => role !== 'editor');
@@ -4109,7 +4121,6 @@ export async function rotationWork(
         rootId: nodeId,
         targetEpoch: rotation.targetEpoch,
         after: cursor ? { depth: Number(cursor[1]), id: cursor[2]! } : null,
-        userId,
         linkRoles: servedLinkRoles(linkRoles),
         pastKeys,
     });
@@ -4185,7 +4196,7 @@ export type RotatedNodeWire = {
         }[];
         shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
         links: { id: string; linkEnvelope: string; secretEnvelope: string }[];
-        /* The device's own edit links, which have no secret under the item's key. */
+        /* The edit links it sealed again, which have no secret under the item's key. */
         editLinks?: { id: string; linkEnvelope: string }[];
         unsealableLinks: string[];
         /* Something carried may open with a kept key that was out of reach: what is kept stays. */

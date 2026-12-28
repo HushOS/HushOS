@@ -1,7 +1,7 @@
 import '@/lib/server-only';
 import * as auth from '@hushos/auth/server';
 import { db } from '@hushos/db';
-import { log as serverLog } from '@hushos/logging';
+import { log as serverLog, sanitizeFailure } from '@hushos/logging';
 import { API_SERVICE } from '@hushos/shared';
 import { Elysia } from 'elysia';
 import {
@@ -106,7 +106,8 @@ export const systemApi = new Elysia()
                 reportServerSetup();
                 return { status: 'ok' as const };
             } catch (error) {
-                if (error instanceof Error) log.error(error);
+                log.set({ failure: sanitizeFailure(error) });
+                log.error(new Error('The database did not answer.'));
                 return status(503, { status: 'unavailable' as const });
             }
         },

@@ -24,6 +24,7 @@ import { lapsedPlan, livePlan, planStanding } from '@hushos/billing/protocol';
 import { billingQueryOptions, catalogueQueryOptions } from '@/lib/billing/billing';
 import { driveClient, driveError, formatBytes, invalidateFolders } from '@/lib/drive/drive';
 import { sessionNow } from '@/lib/account/device-session';
+import { drainEarlierVersions, removableVersions } from '@/lib/billing/storage';
 import { drainTrash } from '@/lib/drive/trash-place';
 import { useWaitingLoss, waitingInMyTrash } from '@/lib/drive/waiting-loss';
 import { WaitingLossLine } from '@/components/drive/waiting-loss';
@@ -117,7 +118,7 @@ export function StorageFullDialog() {
     const again =
         refused.length === 1 ? `Uploading “${refused[0]!.name}” again.` : 'Uploading them again.';
     const trashBytes = BigInt(breakdown.data?.trashBytes ?? '0');
-    const supersededBytes = BigInt(breakdown.data?.supersededBytes ?? '0');
+    const removable = removableVersions(breakdown.data);
 
     async function retryRefused() {
         await queryClient.invalidateQueries({ queryKey: storageQueryOptions.queryKey });
@@ -155,10 +156,7 @@ export function StorageFullDialog() {
         const stands = sessionNow();
         setWorking('versions');
         try {
-            const purged = await drainTrash(
-                (check) => driveClient.discardSupersededVersions(check),
-                stands,
-            );
+            const purged = await drainEarlierVersions(stands);
             if (purged === null) return;
             cue('close');
             toast.add({
@@ -184,7 +182,7 @@ export function StorageFullDialog() {
     }
 
     const available = storage.data ? BigInt(storage.data.availableBytes) : null;
-    const nothingToFree = breakdown.data && trashBytes === 0n && supersededBytes === 0n;
+    const nothingToFree = breakdown.data && trashBytes === 0n && !removable.any;
 
     return (
         <Dialog open={open} onOpenChange={(value) => !working && setOpen(value)}>
@@ -257,11 +255,13 @@ export function StorageFullDialog() {
                                 ? 'Removing…'
                                 : breakdown.isPending
                                   ? ''
-                                  : supersededBytes === 0n
+                                  : !removable.any
                                     ? 'None'
-                                    : `Frees ${formatBytes(supersededBytes)}`
+                                    : removable.bytes === 0n
+                                      ? ''
+                                      : `Frees ${removable.all ? '' : 'at least '}${formatBytes(removable.bytes)}`
                         }
-                        disabled={working !== null || breakdown.isPending || supersededBytes === 0n}
+                        disabled={working !== null || breakdown.isPending || !removable.any}
                         onClick={() => void discardVersions()}
                     />
                     {nothingToFree && !canUpgrade && (

@@ -17,7 +17,11 @@ import { toast } from '@/components/ui/toast';
 import { driveError, formatBytes } from '@/lib/drive/drive';
 import { formatQuota, formatSpace, storageQueryOptions } from '@/lib/billing/queries';
 import { cue } from '@/lib/platform/sounds';
-import { removeEarlierVersions, storageBreakdownQueryOptions } from '@/lib/billing/storage';
+import {
+    removableVersions,
+    removeEarlierVersions,
+    storageBreakdownQueryOptions,
+} from '@/lib/billing/storage';
 
 /*
  * How much room is left and what is using it: files, earlier versions and the
@@ -116,6 +120,8 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
     const own = storage.data.own ? Number(storage.data.own.usedBytes) : used;
     const trash = breakdown.data ? Number(breakdown.data.trashBytes) : null;
     const versions = breakdown.data ? Number(breakdown.data.supersededBytes) : null;
+    // What Remove deletes: those of files in the Trash too, which the Trash's own figure has.
+    const removable = removableVersions(breakdown.data);
     const parts =
         trash !== null && versions !== null
             ? { files: Math.max(0, own - trash - versions), versions, trash }
@@ -194,7 +200,7 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                     <Setting
                         label={<Part kind={pool ? null : 'versions'}>Earlier versions</Part>}
                         action={
-                            parts.versions > 0 && (
+                            removable.any && (
                                 <Button
                                     variant="destructive-outline"
                                     onClick={() => setAsking(true)}
@@ -238,7 +244,13 @@ export function StorageCard({ userId, title }: { userId: string; title?: string 
                     <AlertDialogHeader>
                         <AlertDialogTitle>Remove earlier versions?</AlertDialogTitle>
                         <AlertDialogDescription>
-                            This deletes {formatBytes(parts?.versions ?? 0)} and can’t be undone.
+                            This deletes{' '}
+                            {removable.bytes === 0n
+                                ? 'every earlier version'
+                                : `${removable.all ? '' : 'at least '}${formatBytes(removable.bytes)}`}
+                            {(!removable.all || removable.bytes > BigInt(parts?.versions ?? 0)) &&
+                                ', including from files in the Trash,'}{' '}
+                            and can’t be undone.
                         </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

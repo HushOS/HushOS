@@ -4,6 +4,7 @@ import type { sendFamilyDissolved } from '@hushos/emails/server';
 import { createLogger, sanitizeFailure } from '@hushos/logging';
 import type { Job } from 'pg-boss';
 import type { JobPayloads, queues } from '../client';
+import { failed } from './failed';
 
 /*
  * What dissolved families leave, after DISSOLVED_FAMILY_RETENTION_DAYS
@@ -38,9 +39,7 @@ export async function groupsPurgeDissolved(
         event.set({ purged: counts, durationMs: Math.round(performance.now() - started) });
         return counts;
     } catch (error) {
-        if (error instanceof Error) event.error(error);
-        event.set({ failure: sanitizeFailure(error) });
-        throw error;
+        throw failed(event, error);
     } finally {
         event.emit();
     }
@@ -106,9 +105,7 @@ export async function groupsDissolveNotices(
         }
         return { sent: outcome.sent, dropped: outcome.dropped };
     } catch (error) {
-        if (error instanceof Error) event.error(error);
-        event.set({ failure: sanitizeFailure(error) });
-        throw error;
+        throw failed(event, error);
     } finally {
         event.emit();
     }

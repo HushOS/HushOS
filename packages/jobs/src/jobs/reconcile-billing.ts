@@ -8,9 +8,10 @@ import {
     relistUnlistedFamilies,
 } from '@hushos/billing/server';
 import { billingRepository } from '@hushos/db';
-import { createLogger, sanitizeFailure } from '@hushos/logging';
+import { createLogger, sanitizeFailure, withoutMessage, type Failure } from '@hushos/logging';
 import type { Job } from 'pg-boss';
 import type { JobPayloads, queues } from '../client';
+import { failed as jobFailed } from './failed';
 
 /*
  * Re-reads every billing customer from the provider, people and families, so a
@@ -22,6 +23,13 @@ export async function reconcileBilling(job: Job<JobPayloads[typeof queues.reconc
     const started = performance.now();
     let reconciled = 0;
     let failed = 0;
+    // The first few, by class and code.
+    const failures: Failure[] = [];
+    const note = (error: unknown) => {
+        failed += 1;
+        const failure = sanitizeFailure(error);
+        if (failure && failures.length < 5) failures.push(failure);
+    };
     try {
         for (const userId of await billingRepository.listCustomerIds('polar')) {
             if (job.signal?.aborted) break;
@@ -29,8 +37,7 @@ export async function reconcileBilling(job: Job<JobPayloads[typeof queues.reconc
                 await reconcileCustomer(userId);
                 reconciled += 1;
             } catch (error) {
-                failed += 1;
-                if (error instanceof Error) event.error(error);
+                note(error);
             }
         }
         for (const groupId of await billingRepository.listGroupCustomerIds('polar')) {
@@ -39,8 +46,7 @@ export async function reconcileBilling(job: Job<JobPayloads[typeof queues.reconc
                 await reconcileGroup(groupId);
                 reconciled += 1;
             } catch (error) {
-                failed += 1;
-                if (error instanceof Error) event.error(error);
+                note(error);
             }
         }
         // Families whose list of plans at Polar is owed (a read that failed): listed again, so a
@@ -48,36 +54,32 @@ export async function reconcileBilling(job: Job<JobPayloads[typeof queues.reconc
         try {
             failed += (await relistUnlistedFamilies()).failed;
         } catch (error) {
-            failed += 1;
-            if (error instanceof Error) event.error(error);
+            note(error);
         }
         // Family checkout claims past their hold (purged families, gone accounts, plain expiry).
         try {
             await billingRepository.deleteExpiredGroupCheckouts();
         } catch (error) {
-            failed += 1;
-            if (error instanceof Error) event.error(error);
+            note(error);
         }
         // Pooled members' personal plans still live, and endings with a refund pending or owed.
         let endings = 0;
         try {
             endings = await reconcilePlanEndings();
         } catch (error) {
-            failed += 1;
-            if (error instanceof Error) event.error(error);
+            note(error);
         }
         event.set({
             reconciled,
             failed,
+            failures,
             endingsQueued: endings,
             durationMs: Math.round(performance.now() - started),
         });
         if (failed) throw new Error('Some customers could not be reconciled.');
     } catch (error) {
         // Listing the customers can fail too; that run must not read as a quiet success.
-        if (error instanceof Error) event.error(error);
-        event.set({ failure: sanitizeFailure(error) });
-        throw error;
+        throw jobFailed(event, error);
     } finally {
         event.emit();
     }
@@ -96,7 +98,7 @@ export async function reissueGroupCut(
         event.set({ outcome: 'reissued' });
     } catch (error) {
         event.set({ failure: sanitizeFailure(error) });
-        throw error;
+        throw withoutMessage(error, 'The job failed.');
     } finally {
         event.emit();
     }
@@ -120,7 +122,7 @@ export async function cancelDissolvedFamilyPlan(
         });
     } catch (error) {
         event.set({ failure: sanitizeFailure(error) });
-        throw error;
+        throw withoutMessage(error, 'The job failed.');
     } finally {
         event.emit();
     }
@@ -143,7 +145,7 @@ export async function endPersonalPlan(job: Job<JobPayloads[typeof queues.billing
         });
     } catch (error) {
         event.set({ failure: sanitizeFailure(error) });
-        throw error;
+        throw withoutMessage(error, 'The job failed.');
     } finally {
         event.emit();
     }

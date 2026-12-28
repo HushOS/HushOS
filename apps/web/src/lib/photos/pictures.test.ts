@@ -88,6 +88,20 @@ describe('the pictures of what is on screen', () => {
         for (let last = 1560; last < 1600; last++) expect(pictures.get(`v${last}`)).not.toBeNull();
     });
 
+    /* A list that closes after another view asked, as a dialog does once it has faded, takes nothing from it. */
+    test('letting go ends what was asked for, but not what somebody else wants by then', async () => {
+        const { pictures, calls } = set();
+        pictures.want(nodes(0, 100))();
+        await expect.poll(() => pictures.get('v47')).not.toBeNull();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        // Only what was on its way already.
+        expect(calls.urls.flat()).toHaveLength(48);
+        const letGo = pictures.want(nodes(200, 210));
+        pictures.want(nodes(300, 400));
+        letGo();
+        await expect.poll(() => pictures.get('v399')).not.toBeNull();
+    });
+
     test('one this browser kept is opened from there; the rest is fetched, and kept', async () => {
         const { pictures, calls } = set({ kept: ['v0', 'v1'], broken: ['v1'] });
         const drawn = vi.fn();

@@ -749,7 +749,49 @@ describe('a member list that narrows the setting', () => {
     });
 });
 
+/* Who made what the family's top folder is shared by, as its own lists tell the family: shares, then links. */
+const makersListed = async (f: { areaId: string; root: { id: string } }) =>
+    [
+        ...(await drive.listNodeShares(f.areaId, f.root.id)),
+        ...(await drive.listNodeLinks(f.areaId, f.root.id)),
+    ].map((made) => made.sharedById);
+
 describe('ending and seeing a family’s shares', () => {
+    test('one made before records is listed with who shared it, who may end it like any other', async () => {
+        const f = await familyOf('everyone');
+        const made = {
+            workspaceId: f.areaId,
+            nodeId: f.root.id,
+            granterUserId: f.member.userId,
+            keyEpoch: f.root.keyEpoch,
+        };
+        const [share] = await db
+            .insert(driveShares)
+            .values({
+                ...made,
+                granteeUserId: f.outsider.userId,
+                role: 'viewer',
+                shareEnvelope: randomBytes(drive.SHARE_ENVELOPE_BYTES),
+            })
+            .returning();
+        const [link] = await db
+            .insert(driveLinks)
+            .values({
+                ...made,
+                id: randomUUID(),
+                tokenHash: randomBytes(32),
+                linkEnvelope: randomBytes(72),
+                linkSalt: randomBytes(16),
+            })
+            .returning();
+        expect(await makersListed(f)).toEqual([f.member.userId, f.member.userId]);
+        const [mine] = await drive.listSharesByGranter(f.member.userId);
+        expect(mine).toMatchObject({ id: share!.id, sharedById: f.member.userId });
+        await drive.revokeShare(f.areaId, share!.id, f.member.userId);
+        await drive.revokeLink(f.areaId, link!.id, f.member.userId);
+        expect(await live(f)).toEqual({ shares: [], links: [] });
+    });
+
     test('its maker or a manager ends one; another member cannot', async () => {
         const f = await familyOf('everyone');
         const linkId = randomUUID();
@@ -981,6 +1023,7 @@ describe('a share outlives the account of whoever made or last sealed it', () =>
         const listed = await listFamilyShares(f.groupId, f.creator.userId);
         expect(listed!.shares.map((share) => share.sharedBy)).toEqual([null]);
         expect(listed!.links.map((link) => link.sharedBy)).toEqual([null]);
+        expect(await makersListed(f)).toEqual([null, null]);
         expect(
             await drive.updateLink({
                 workspaceId: f.areaId,
@@ -1406,7 +1449,7 @@ describe('a key change walked by someone other than the share’s granter', () =
     });
 });
 
-/* Links that let people edit (docs/editable-links-design.md 6): only their maker can seal one again. */
+/* Links that let people edit (docs/editable-links-design.md 6): any member's device that knows them carries them. */
 describe('an edit link in a family’s key change', () => {
     async function withLinks() {
         const f = await familyOf('everyone');
@@ -1490,29 +1533,22 @@ describe('an edit link in a family’s key change', () => {
     const BOTH = { linkRoles: ['viewer', 'editor'] };
     const sealed = (id: string) => ({ id, linkEnvelope: randomBytes(72) });
 
-    test('is work for its maker’s device alone: another member’s new app neither seals nor ends it', async () => {
+    test('is work for any member’s device that names the kind, however long it was left out', async () => {
         const { f, inner, view, edit, row, change } = await withLinks();
         const before = await row(edit);
-        for (const said of [
-            {},
-            { editLinks: [sealed(edit)] },
-            { unsealableLinks: [edit] },
-            {
-                links: [
-                    { id: view, linkEnvelope: randomBytes(72), secretEnvelope: randomBytes(136) },
-                    { id: edit, linkEnvelope: randomBytes(72), secretEnvelope: randomBytes(136) },
-                ],
-            },
-        ]) {
+        const asViewLink = [view, edit].map((id) => ({
+            ...sealed(id),
+            secretEnvelope: randomBytes(136),
+        }));
+        // Left out, or sent as a view link, it waits under the key it had.
+        for (const said of [{}, { links: asViewLink }]) {
             const { target, handed } = await change(f.manager, { ...BOTH, ...said });
-            expect(handed).toEqual({ links: [view], editLinks: [] });
+            expect(handed).toEqual({ links: [view], editLinks: [edit] });
             expect(await row(edit)).toEqual(before);
             expect(await row(view)).toMatchObject({ keyEpoch: target, revokedAt: null });
         }
-        // Its maker's takes it up again, however many changes later.
         const seal = sealed(edit);
-        const { target, handed } = await change(f.plain, { ...BOTH, editLinks: [seal] });
-        expect(handed).toEqual({ links: [view], editLinks: [edit] });
+        const { target } = await change(f.manager, { ...BOTH, editLinks: [seal] });
         expect(target).toBeGreaterThan(inner.keyEpoch);
         expect(await row(edit)).toEqual({
             ...before,
@@ -1521,26 +1557,38 @@ describe('an edit link in a family’s key change', () => {
             // Whatever was there under the folder's key is gone with the old one.
             secretEnvelope: null,
         });
+        // Another member's names it as one that ended (carryShares).
+        await change(f.plain, { ...BOTH, unsealableLinks: [edit] });
+        expect((await row(edit)).revokedAt).not.toBeNull();
     });
 
-    test('its maker’s device that doesn’t name the kind leaves it as it is', async () => {
+    test('a device that doesn’t name the kind leaves it as it is, its maker’s too', async () => {
         const { f, view, edit, row, change } = await withLinks();
         const before = await row(edit);
-        const { handed } = await change(f.plain, {
-            editLinks: [sealed(edit)],
-            unsealableLinks: [edit],
-        });
-        expect(handed).toEqual({ links: [view], editLinks: undefined });
-        expect(await row(edit)).toEqual(before);
+        for (const who of [f.manager, f.plain]) {
+            const { handed } = await change(who, {
+                editLinks: [sealed(edit)],
+                unsealableLinks: [edit],
+            });
+            expect(handed).toEqual({ links: [view], editLinks: undefined });
+            expect(await row(edit)).toEqual(before);
+        }
     });
 
-    test('ends at the next key change, whoever makes it, once its maker has left the family', async () => {
+    test('outlives its maker’s place in the family: a change without it leaves it, a manager’s takes it up', async () => {
         const { f, view, edit, row, change } = await withLinks();
         expect((await groups.leaveGroup(f.groupId, f.member.userId)).status).toBe('left');
-        const { target } = await change(f.manager, {});
-        expect((await row(edit)).revokedAt).not.toBeNull();
+        const before = await row(edit);
+        const without = await change(f.manager, {});
+        expect(await row(edit)).toEqual(before);
         // The family's view link outlives who made it (docs/family-sharing-design.md, decision 3).
-        expect(await row(view)).toMatchObject({ keyEpoch: target, revokedAt: null });
+        expect(await row(view)).toMatchObject({ keyEpoch: without.target, revokedAt: null });
+        const { target, handed } = await change(f.manager, {
+            ...BOTH,
+            editLinks: [sealed(edit)],
+        });
+        expect(handed.editLinks).toEqual([edit]);
+        expect(await row(edit)).toMatchObject({ keyEpoch: target, revokedAt: null });
     });
 });
 

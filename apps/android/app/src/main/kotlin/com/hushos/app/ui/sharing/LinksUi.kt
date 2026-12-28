@@ -127,6 +127,7 @@ import com.hushos.app.data.vault.Listed
 import com.hushos.app.data.vault.Opened
 import com.hushos.app.data.trust.OwnedShare
 import com.hushos.app.data.trust.PeopleFilter
+import com.hushos.app.data.trust.ShareRights
 import com.hushos.app.data.drive.Reports
 import com.hushos.app.data.transfers.ImageClean
 import com.hushos.app.data.transfers.ImageConvertRefused
@@ -541,11 +542,9 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
         return
     }
     val me = state.user
-    // In a family folder (docs/family-sharing-design.md 4, 5): what is shared here is the family's, so the family sees it;
-    // each share and link is its maker's to change, and a manager's to end too. The server judges either way.
+    // In a family folder (docs/family-sharing-design.md 4, 5): what is shared here is the family's, so the family sees it.
     val familyGroup = model.families.familyOf(item)
-    fun mayEnd(by: String?) = familyGroup == null || by == null || by.equals(me?.id, ignoreCase = true) || model.families.manages(familyGroup)
-    fun mayChange(by: String?) = familyGroup == null || by == null || by.equals(me?.id, ignoreCase = true)
+    val rights = ShareRights(me?.id, inFamily = familyGroup != null, manager = familyGroup != null && model.families.manages(familyGroup))
     val already = shares.orEmpty().map { it.granteeId.lowercase() }.toSet()
     val typed = query.trim()
     val isEmail = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$").matches(typed)
@@ -650,7 +649,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
                 }
             }
 
-            LinksSection(model, item, links, making = making, busy = busy || offers == null, onNew = { if (offers == true) asksNewLink = true else newLink(choiceNow()) }, mayChange = { mayEnd(it) },
+            LinksSection(model, item, links, making = making, busy = busy || offers == null, onNew = { if (offers == true) asksNewLink = true else newLink(choiceNow()) }, mayEnd = rights::mayEnd,
                 adding = { AddingLinks(model, state, item, adding, addUrls, ending, offers == true, offersFailed, again = { scope.launch { loadAdding() } }, ask = { turningOff = it }, changed = ::loadAdding) },
                 addingAny = adding.links.isNotEmpty() || adding.ended.isNotEmpty(), offers = offers == true,
                 onChanged = { scope.launch { links = model.links(model.item(target.id) ?: target) ?: emptyList(); model.refreshAccess() } })
@@ -701,7 +700,7 @@ fun ShareSheet(model: DriveViewModel, state: DriveState, start: Opened, dismiss:
     person?.let { share ->
         val id = share.granteeId.lowercase()
         PersonSheet(model, item, share, pins.firstOrNull { it.userId.equals(share.granteeId, ignoreCase = true) }, changed = id in changed,
-            settledChange = { changed = changed - id }, dismiss = { person = null }, mayRole = mayChange(share.sharedById), mayStop = mayEnd(share.sharedById)) {
+            settledChange = { changed = changed - id }, dismiss = { person = null }, mayChange = rights.mayChange(share.sharedById), mayEnd = rights.mayEnd(share.sharedById)) {
             person = null; scope.launch { load(people = false); model.refreshAccess() }
         }
     }
@@ -827,7 +826,7 @@ private fun AccountChangedLine() {
  */
 @Composable
 private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, pin: ContactPin?, changed: Boolean, settledChange: () -> Unit, dismiss: () -> Unit,
-    mayRole: Boolean = true, mayStop: Boolean = true, reload: () -> Unit) {
+    mayChange: Boolean, mayEnd: Boolean, reload: () -> Unit) {
     val alpine = Alpine.colors
     val scope = rememberCoroutineScope()
     val name = share.granteeName.ifEmpty { share.granteeEmail }
@@ -882,8 +881,16 @@ private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, 
                 }
             }
             for ((role, label, detail) in listOf(Triple("viewer", "Can view", "Open and download"), Triple("editor", "Can edit", "Add, rename and delete inside"))) {
+                // A choice for somebody who may change it; anybody else is shown only what it is.
+                if (!mayChange) {
+                    if (role == share.role) Column(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = AlpineSpace.S6), verticalArrangement = Arrangement.Center) {
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                        Text(detail, style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted)
+                    }
+                    continue
+                }
                 // A new role needs their key as this phone holds it: someone removed keeps theirs, someone changed waits for Review.
-                val enabled = !busy && ((pin != null && !waitingChange && mayRole) || role == share.role)
+                val enabled = !busy && ((pin != null && !waitingChange) || role == share.role)
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp).selectable(selected = share.role == role, enabled = enabled, role = Role.RadioButton) {
                         if (role != share.role) changeRole(role)
@@ -897,7 +904,7 @@ private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, 
                     }
                 }
             }
-            if (pin == null) Text("Add $first to Contacts to change what they can do.",
+            if (pin == null && mayChange) Text("Add $first to Contacts to change what they can do.",
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S2))
             if (waitingChange) Row(
                 Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { step = ContactStep.Changed(AccountChange(share.granteeId, share.granteeName, share.granteeEmail)) }
@@ -908,7 +915,7 @@ private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, 
                 Text("Review", style = MaterialTheme.typography.bodyLarge, color = alpine.primary, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = AlpineSpace.S2))
             }
             if (pin != null) SheetRow("Check it’s $first", Icons.Outlined.VerifiedUser, action = true) { step = ContactStep.Check(share.granteeEmail, share.granteeName) }
-            if (mayStop) SecondButton(
+            if (mayEnd) SecondButton(
                 enabled = !busy, onClick = { stopping = true }, danger = true,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = AlpineSpace.S6, vertical = AlpineSpace.S4).height(48.dp),
             ) { Text(if (busy) "Stopping…" else "Stop sharing with $first") }
@@ -939,7 +946,7 @@ private fun PersonSheet(model: DriveViewModel, item: Opened, share: OwnedShare, 
  */
 @Composable
 private fun LinksSection(model: DriveViewModel, item: Opened, links: List<Pair<LinkView, String?>>?, making: Boolean, busy: Boolean, onNew: () -> Unit,
-                         mayChange: (String?) -> Boolean = { true }, adding: @Composable () -> Unit = {}, addingAny: Boolean = false, offers: Boolean = false, onChanged: () -> Unit) {
+                         mayEnd: (String?) -> Boolean, adding: @Composable () -> Unit = {}, addingAny: Boolean = false, offers: Boolean = false, onChanged: () -> Unit) {
     val alpine = Alpine.colors
     Row(Modifier.fillMaxWidth().padding(start = AlpineSpace.S4, end = AlpineSpace.S4, top = AlpineSpace.S4), verticalAlignment = Alignment.CenterVertically) {
         Text("Links", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = alpine.ink, modifier = Modifier.weight(1f).semantics { heading() })
@@ -958,7 +965,7 @@ private fun LinksSection(model: DriveViewModel, item: Opened, links: List<Pair<L
                 style = MaterialTheme.typography.bodyMedium, color = alpine.inkMuted, modifier = Modifier.padding(start = AlpineSpace.S3))
         }
         else -> Column(Modifier.padding(horizontal = AlpineSpace.S4, vertical = AlpineSpace.S2), verticalArrangement = Arrangement.spacedBy(AlpineSpace.S2)) {
-            for ((link, url) in links) LinkCard(model, item, link, url, mayChange = mayChange(link.sharedById), onChanged = onChanged)
+            for ((link, url) in links) LinkCard(model, item, link, url, mayEnd = mayEnd(link.sharedById), onChanged = onChanged)
         }
     }
     adding()
@@ -986,7 +993,7 @@ private fun AddingLinks(model: DriveViewModel, state: DriveState, folder: Opened
 }
 
 @Composable
-private fun LinkCard(model: DriveViewModel, item: Opened, link: LinkView, url: String?, mayChange: Boolean = true, onChanged: () -> Unit) {
+private fun LinkCard(model: DriveViewModel, item: Opened, link: LinkView, url: String?, mayEnd: Boolean, onChanged: () -> Unit) {
     val alpine = Alpine.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1009,7 +1016,7 @@ private fun LinkCard(model: DriveViewModel, item: Opened, link: LinkView, url: S
             Box {
                 IconButton(enabled = !busy, onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More for this link") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(16.dp), containerColor = alpine.menu) {
-                    DropdownMenuItem(text = { Text("Password and end date") }, leadingIcon = { Icon(Icons.Outlined.Key, null) }, enabled = mayChange, onClick = { menu = false; options = true })
+                    if (mayEnd) DropdownMenuItem(text = { Text("Password and end date") }, leadingIcon = { Icon(Icons.Outlined.Key, null) }, onClick = { menu = false; options = true })
                     DropdownMenuItem(text = { Text("Show as QR code") }, leadingIcon = { Icon(Icons.Outlined.QrCode2, null) }, enabled = url != null, onClick = { menu = false; qr = true })
                     DropdownMenuItem(text = { Text("Send link") }, leadingIcon = { Icon(Icons.AutoMirrored.Outlined.Send, null) }, enabled = url != null, onClick = {
                         menu = false
@@ -1019,8 +1026,10 @@ private fun LinkCard(model: DriveViewModel, item: Opened, link: LinkView, url: S
                         SensitiveClipboard.watch(context, url!!)
                         context.startActivity(shareChooser(context, send, item.name))
                     })
-                    HorizontalDivider(color = alpine.divider)
-                    if (mayChange) DropdownMenuItem(text = { Text("Turn off link", color = alpine.danger) }, leadingIcon = { Icon(Icons.Outlined.LinkOff, null, tint = alpine.danger) }, onClick = { menu = false; confirmOff = true })
+                    if (mayEnd) {
+                        HorizontalDivider(color = alpine.divider)
+                        DropdownMenuItem(text = { Text("Turn off link", color = alpine.danger) }, leadingIcon = { Icon(Icons.Outlined.LinkOff, null, tint = alpine.danger) }, onClick = { menu = false; confirmOff = true })
+                    }
                 }
             }
         }

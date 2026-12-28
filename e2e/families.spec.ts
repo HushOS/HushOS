@@ -794,14 +794,21 @@ test.describe.serial('two people', () => {
     });
 });
 
-/* A folder inside a family folder, opened from its row. */
+/*
+ * A folder inside a family folder, opened from its row. "Updating this folder" comes and goes above
+ * the rows while a key change is looked at, and moves them: a press that was on its way then misses
+ * the row, so it is pressed again until the folder is open. Once the notice no longer moves the
+ * rows, one press will do.
+ */
 async function openSubfolder(who: Person, name: string) {
-    await fileRow(who.page, name).getByRole('link', { name }).click();
-    await expect(
-        who.page
-            .getByRole('navigation', { name: 'Folder path' })
-            .getByRole('heading', { level: 1 }),
-    ).toHaveText(name, { timeout: 60_000 });
+    const link = fileRow(who.page, name).getByRole('link', { name });
+    const title = who.page
+        .getByRole('navigation', { name: 'Folder path' })
+        .getByRole('heading', { level: 1 });
+    await expect(async () => {
+        if ((await title.textContent()) !== name) await link.click({ timeout: 10_000 });
+        await expect(title).toHaveText(name, { timeout: 5_000 });
+    }).toPass({ timeout: 60_000 });
 }
 
 /* The family's own page (`/app/family`, Account → Family), where its members and Technical details are. */
@@ -2134,6 +2141,24 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         return () => maya.page.unroute(match);
     }
 
+    /*
+     * Presses `button`, which leaves for `address`. That is asked for and answered with nothing, so
+     * the page stays: Playwright's WebKit fails on the way back from an answered page elsewhere to
+     * one with a Cross-Origin-Opener-Policy, as the app's have.
+     */
+    async function leavesFor(address: string, button: Locator) {
+        await maya.page.route(address, (route: Route) => route.fulfill({ status: 204 }));
+        const asked = maya.page.waitForRequest(
+            (request) =>
+                request.url() === address &&
+                request.isNavigationRequest() &&
+                request.frame() === maya.page.mainFrame(),
+        );
+        await button.click();
+        await asked;
+        await maya.page.unroute(address);
+    }
+
     /* The folder row's menu still offers Delete family folder; nothing is deleted here. */
     async function canStillDelete() {
         await maya.page
@@ -2296,9 +2321,6 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
             answer = after;
             await route.fulfill({ json: { billing: after, url: bank, confirmPayment: true } });
         });
-        await maya.page.route(`${bank}*`, (route: Route) =>
-            route.fulfill({ contentType: 'text/html', body: '<h1>Confirm with your bank</h1>' }),
-        );
         const billing = maya.page.locator('[data-family-plan="billing"]');
         const dialog = maya.page.getByRole('dialog', { name: 'Add places' });
 
@@ -2336,11 +2358,9 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
 
         // Pressed, it opens the bank's page the raise answered with.
         await raiseToTwenty();
-        await dialog.getByRole('button', { name: 'Confirm with your bank' }).click();
-        await expect(maya.page).toHaveURL(bank);
+        await leavesFor(bank, dialog.getByRole('button', { name: 'Confirm with your bank' }));
         expect(raises).toBe(2);
         await maya.page.unroute(units);
-        await maya.page.unroute(`${bank}*`);
     });
 
     test('Cancel on a raise the bank holds starts Add places afresh, and the page still points to the confirmation', async () => {
@@ -2399,9 +2419,6 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
                 json: { billing: after, url: bank, confirmPayment: true, when: 'now' },
             });
         });
-        await maya.page.route(`${bank}*`, (route: Route) =>
-            route.fulfill({ contentType: 'text/html', body: '<h1>Confirm with your bank</h1>' }),
-        );
         const billing = maya.page.locator('[data-family-plan="billing"]');
         const change = maya.page.getByRole('dialog', { name: 'Change plan' });
 
@@ -2439,11 +2456,9 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
 
         // Pressed, it opens the bank's page the upgrade answered with.
         await upgradeToMax();
-        await change.getByRole('button', { name: 'Confirm with your bank' }).click();
-        await expect(maya.page).toHaveURL(bank);
+        await leavesFor(bank, change.getByRole('button', { name: 'Confirm with your bank' }));
         expect(changes).toBe(2);
         await maya.page.unroute(plan);
-        await maya.page.unroute(`${bank}*`);
     });
 
     test('a confirm step settled or dropped elsewhere goes: with the success line when paid, quietly when gone', async () => {
