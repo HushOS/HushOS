@@ -65,6 +65,19 @@ export const SIGNATURE_COLUMNS: readonly Kept[] = [
     { signature: driveReplacedParts.originSignature, signer: driveReplacedParts.originSignerId },
     { signature: driveReportItems.metadataSignature, signer: driveReportItems.metadataSignerId },
     { signature: driveReportItems.versionSignature, signer: driveReportItems.versionSignerId },
+    {
+        signature: driveReportItems.metadataRekeySignature,
+        signer: driveReportItems.metadataSignerId,
+    },
+    { signature: driveReportItems.versionRekeySignature, signer: driveReportItems.versionSignerId },
+    {
+        signature: driveReportItems.metadataOriginSignature,
+        signer: driveReportItems.metadataOriginSignerId,
+    },
+    {
+        signature: driveReportItems.versionOriginSignature,
+        signer: driveReportItems.versionOriginSignerId,
+    },
 ];
 
 /* The most asked for at a time. */
