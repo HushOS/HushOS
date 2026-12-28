@@ -339,14 +339,11 @@ export async function sweepCopies(
             const { uploads, next } = await replica.listUploads(ORPHAN_PREFIX, marker);
             listed += uploads.length;
             // Read after the listing: a copy begins only once its object is owed one.
-            const idOf = (key: string) => /[0-9a-f-]{36}$/.exec(key)?.[0] ?? '';
-            const owed = await driveRepository.copiesOwed(
-                uploads.flatMap(({ key }) => idOf(key) || []),
-            );
+            const owed = await driveRepository.copiesOwedByKey(uploads.map(({ key }) => key));
             for (const { key, uploadId, begunAt } of uploads) {
                 if (!begunAt) continue;
                 const days = (now - begunAt.getTime()) / day;
-                if (days <= (owed.has(idOf(key)) ? COPY_AT_MOST_DAYS : COPY_LEFT_DAYS)) continue;
+                if (days <= (owed.has(key) ? COPY_AT_MOST_DAYS : COPY_LEFT_DAYS)) continue;
                 await replica.abortMultipart(key, uploadId);
                 ended++;
             }

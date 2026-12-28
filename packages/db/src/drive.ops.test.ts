@@ -11,7 +11,7 @@ import {
 import * as signed from '../test/signed';
 import { db } from './client';
 import * as drive from './drive';
-import { driveObjects } from './schema';
+import { driveObjectDeletions, driveObjects } from './schema';
 
 /*
  * The queries behind the audit, the orphan sweep and tiering. Each one decides
@@ -176,6 +176,39 @@ describe('orphan sweep', () => {
         await drive.markObjectDeletionDone(retired.objectId);
         expect(await drive.knownObjectKeys([live.key, retired.key])).toEqual(new Set([live.key]));
         expect(await drive.knownObjectKeys([])).toEqual(new Set());
+    });
+
+    test('a copy is owed by key to what waits for one, whatever id its outbox row has', async () => {
+        const owed = await published();
+        const copied = await published();
+        const pending = await upload();
+        await setObject(copied.objectId, { replicatedAt: new Date() });
+        const deleted = async (values: Partial<typeof driveObjectDeletions.$inferInsert>) => {
+            const { key, objectId, node } = await published();
+            await drive.trashNode({ workspaceId: account.workspaceId, nodeId: node.id });
+            await drive.purgeNode({ workspaceId: account.workspaceId, nodeId: node.id });
+            await db
+                .update(driveObjectDeletions)
+                .set({ objectId: randomUUID(), ...values })
+                .where(eq(driveObjectDeletions.objectId, objectId));
+            return key;
+        };
+        const waits = await deleted({});
+        const others = [
+            copied.key,
+            pending.key,
+            await deleted({ replicated: true }),
+            await deleted({ published: false }),
+            await deleted({ primaryDeletedAt: new Date() }),
+            await deleted({ doneAt: new Date() }),
+            `ws/${account.workspaceId}/${randomUUID()}`,
+        ];
+        expect(await drive.copiesOwedByKey([owed.key, waits, ...others])).toEqual(
+            new Set([owed.key, waits]),
+        );
+        // Of those asked about.
+        expect(await drive.copiesOwedByKey([waits, ...others])).toEqual(new Set([waits]));
+        expect(await drive.copiesOwedByKey([])).toEqual(new Set());
     });
 
     test('the cursor survives between runs and clears when a pass completes', async () => {

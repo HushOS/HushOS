@@ -1462,25 +1462,41 @@ describe('beside each other', () => {
     });
 });
 
-test('an unfinished copy is ended a day on when nothing is owed, and after a week regardless', async () => {
-    const [owed, gone] = [await stored(4), await stored(4)];
-    for (const { key, bytes } of [owed, gone]) {
-        const uploadId = await replica.store.createMultipart(key);
-        await part(replica.store, key, uploadId, 1, cut(bytes, 0));
+const at = (days: number) => new Date(Date.now() + days * 24 * 3600 * 1000);
+
+describe('an unfinished copy', () => {
+    async function unfinished() {
+        const object = await stored(4);
+        const uploadId = await replica.store.createMultipart(object.key);
+        await part(replica.store, object.key, uploadId, 1, cut(object.bytes, 0));
+        return object;
     }
-    await purge(gone);
-    await rows(CLOSE, gone.objectId);
-    const at = (days: number) => new Date(Date.now() + days * 24 * 3600 * 1000);
     const sweep = (days: number, pausedUntil?: Date) =>
         sweepCopies({ replica: replica.store }, { now: at(days), pausedUntil });
-    // After a restore of the database, which may not know what these are of.
-    expect(await sweep(8, at(9))).toEqual({ skipped: 'paused' });
-    expect(await sweep(0.9)).toEqual({ listed: 2, ended: 0 });
-    expect(await sweep(1.1)).toEqual({ listed: 2, ended: 1 });
-    expect(await uploadsOpen(gone.key)).toEqual([]);
-    expect(await uploadsOpen(owed.key)).toHaveLength(1);
-    expect(await sweep(6.9)).toEqual({ listed: 1, ended: 0 });
-    expect(await sweep(7.1)).toEqual({ listed: 1, ended: 1 });
+
+    test('is ended a day on when nothing is owed, and after a week regardless', async () => {
+        const [owed, gone] = [await unfinished(), await unfinished()];
+        await purge(gone);
+        await rows(CLOSE, gone.objectId);
+        // After a restore of the database, which may not know what these are of.
+        expect(await sweep(8, at(9))).toEqual({ skipped: 'paused' });
+        expect(await sweep(0.9)).toEqual({ listed: 2, ended: 0 });
+        expect(await sweep(1.1)).toEqual({ listed: 2, ended: 1 });
+        expect(await uploadsOpen(gone.key)).toEqual([]);
+        expect(await uploadsOpen(owed.key)).toHaveLength(1);
+        expect(await sweep(6.9)).toEqual({ listed: 1, ended: 0 });
+        expect(await sweep(7.1)).toEqual({ listed: 1, ended: 1 });
+    });
+
+    test('has its week also where the deletion that waits for it goes by another id', async () => {
+        const object = await unfinished();
+        await purge(object);
+        // As the migration copy_marks left a row whose id an object has again.
+        await rows('update drive_object_deletions set object_id = gen_random_uuid()');
+        expect(await sweep(2)).toEqual({ listed: 1, ended: 0 });
+        expect(await uploadsOpen(object.key)).toHaveLength(1);
+        expect(await sweep(7.1)).toEqual({ listed: 1, ended: 1 });
+    });
 });
 
 describe('the plan', () => {

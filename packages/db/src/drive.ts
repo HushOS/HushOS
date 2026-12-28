@@ -6135,6 +6135,25 @@ export async function copiesOwed(objectIds: string[]) {
 }
 
 /*
+ * The same by key, for what only the store names: an outbox row's id need not be the one in its key,
+ * since a migration gave some of them another.
+ */
+export async function copiesOwedByKey(objectKeys: string[]) {
+    if (!objectKeys.length) return new Set<string>();
+    const rows = await db
+        .select({ key: driveObjects.objectKey })
+        .from(driveObjects)
+        .where(and(inArray(driveObjects.objectKey, objectKeys), liveCopyOwed))
+        .union(
+            db
+                .select({ key: driveObjectDeletions.objectKey })
+                .from(driveObjectDeletions)
+                .where(and(inArray(driveObjectDeletions.objectKey, objectKeys), retiredCopyOwed)),
+        );
+    return new Set(rows.map((row) => row.key));
+}
+
+/*
  * The replica holds the object: recorded on the object row, or on its outbox row if purge got there
  * first. False when neither waits for it: its deletion was over before the copy was, and nothing
  * would ever delete that copy. So its outbox row is opened again, with the copy due at once.
