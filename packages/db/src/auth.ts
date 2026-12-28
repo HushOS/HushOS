@@ -34,6 +34,7 @@ import {
     driveFormerSealers,
     driveLinks,
     driveShares,
+    groupMemberships,
     driveUploads,
     folderRegistrations,
     notificationRegistrations,
@@ -1332,6 +1333,8 @@ async function forgetInviter(tx: Tx, userId: string) {
  * as long as the file: it names nobody from here on. Neither column is a foreign key, so nothing
  * clears them by itself. An editing session goes whole, as the table asks: it was this account's
  * alone, so no later save can amend what it saved.
+ * Who signed a file or folder and wrote its versions is no work of this: as the account's row goes, the
+ * database empties that outside families' folders and keeps it inside them (20261228210738_former_writers).
  */
 async function forgetUploader(tx: Tx, userId: string) {
     await tx.update(driveUploads).set({ begunBy: null }).where(eq(driveUploads.begunBy, userId));
@@ -1348,9 +1351,11 @@ async function forgetUploader(tx: Tx, userId: string) {
  * stay beside it (driveFormerSealers) until the key change this departure owes seals it anew. Of a link
  * only its maker's private note goes, which nobody else can open. My files went with their workspace.
  *
- * The same keys stay for what an account that has or had version 3 keys signed in other people's drives and in reports: both
- * halves of those are checked with them. Whether anything there names it takes reading all of them, which the
- * weekly job does (cleanupHalves): where nothing does, the keys go within the week.
+ * The same keys stay for what they signed (docs/identity-v3-design.md 4): of an account that has or had version 3 keys,
+ * whose signatures have a half that is checked with them, and of one that replaced its keys and could write in a
+ * family's folder, which goes on naming it. Whether anything does takes reading all of them, which the weekly job
+ * does (cleanupHalves): where nothing does, the keys go with it. The account's row is locked, so whatever it was
+ * still writing is there by now, or finds no account.
  */
 async function keepSealer(tx: Tx, userId: string) {
     await tx
@@ -1367,16 +1372,18 @@ async function keepSealer(tx: Tx, userId: string) {
         .from(accountIdentities)
         .where(eq(accountIdentities.userId, userId));
     const { mlDsaPublicKey, kemPublicKey, keysSignature } = identity ?? {};
-    // Keys of version 1 seal no share that opens now.
+    // Keys of version 1 seal no share that opens now, and nobody with them can be in a family.
     if (!identity || !mlDsaPublicKey || !kemPublicKey || !keysSignature) return;
     const links = await tx
         .select(linkFields)
         .from(accountIdentityHistory)
         .where(eq(accountIdentityHistory.userId, userId))
         .orderBy(asc(accountIdentityHistory.keyVersion));
-    const signed = [mlDsaPublicKey, ...links.map((link) => link.oldMlDsaPublicKey)].some(
-        (key) => key?.length === SIZES.mlDsa[87].publicKey,
-    );
+    const signed =
+        [mlDsaPublicKey, ...links.map((link) => link.oldMlDsaPublicKey)].some(
+            (key) => key?.length === SIZES.mlDsa[87].publicKey,
+        ) ||
+        (links.length > 0 && (await wroteForFamily(tx, userId)));
     if (!sealed.length && !signed) return;
     await tx.insert(driveFormerSealers).values({
         userId,
@@ -1390,6 +1397,15 @@ async function keepSealer(tx: Tx, userId: string) {
         links: links.flatMap(encodeLink),
         signed,
     });
+}
+
+/* Whether an account may have written in a family's folder: it was in a family, or was shared something of one's. */
+async function wroteForFamily(tx: Tx, userId: string) {
+    const { rows } = await tx.execute<{ wrote: boolean }>(sql`
+        select exists (select 1 from ${groupMemberships} where ${groupMemberships.userId} = ${userId})
+            or exists (select 1 from ${driveShares} join ${workspaces} on ${workspaces.id} = ${driveShares.workspaceId}
+                       where ${driveShares.granteeUserId} = ${userId} and ${workspaces.ownerKind} = 'group') as wrote`);
+    return rows[0]!.wrote;
 }
 
 /* A live share that opens under the kept keys of somebody who deleted their account. */

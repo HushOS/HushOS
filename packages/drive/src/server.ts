@@ -27,6 +27,7 @@ import {
 } from '@hushos/crypto/drive';
 import { base64urlLength, SIZES } from '@hushos/crypto/sizes';
 import type {
+    FormerWriters,
     HistoryPage,
     ResealedLink,
     KeptConfirmation,
@@ -90,6 +91,8 @@ import {
     PERSONAL_DOCUMENT_KINDS,
     MAX_COPIES_CHECK,
     COPIES_CHECKS_PER_MINUTE,
+    MAX_FORMER_WRITER_RECORDS,
+    FORMER_WRITERS_PER_MINUTE,
     type Capabilities,
     type DriveErrorCode,
 } from './protocol';
@@ -443,6 +446,35 @@ function publicIdentity(i: {
         mlDsaPublicKey: i.mlDsaPublicKey ? b64(i.mlDsaPublicKey) : null,
         kemPublicKey: i.kemPublicKey ? b64(i.kemPublicKey) : null,
         keysSignature: i.keysSignature ? b64(i.keysSignature) : null,
+    };
+}
+/*
+ * The keys of whoever is gone and is named by records the caller can open (FormerWriters in api.ts). Never asked by
+ * an account's id, which would tell anybody whether that account is still there.
+ */
+export async function formerWriters(
+    userId: string,
+    workspaceId: string,
+    records: { nodeIds: string[]; versionIds: string[] },
+    /* Whether this server keeps past keys: a viewer is told of a file's present version alone then, as in listHistory. */
+    pastKeys = false,
+): Promise<FormerWriters> {
+    const asked = records.nodeIds.length + records.versionIds.length;
+    if (asked < 1 || asked > MAX_FORMER_WRITER_RECORDS)
+        throw new DriveError(
+            'invalid',
+            `Ask about between 1 and ${MAX_FORMER_WRITER_RECORDS} items at a time.`,
+        );
+    await limited(`drive:former-writers:user:${userId}`, FORMER_WRITERS_PER_MINUTE, 60_000);
+    if (!(await driveRepository.canReadIn(userId, workspaceId))) throw noWorkspace();
+    const people = await driveRepository.formerWriters({
+        ...records,
+        userId,
+        workspaceId,
+        pastKeys,
+    });
+    return {
+        people: people.map(({ id, links, ...keys }) => ({ id, ...publicIdentity(keys), links })),
     };
 }
 /*

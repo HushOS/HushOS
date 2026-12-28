@@ -1,0 +1,87 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "91b9f6a7-7ec9-455c-aa82-eae2fa436c80",
+    "prevIds": ["0cdc0562-b6dd-4216-a1ea-bcd377f39e47"],
+    "footprints": [
+        {
+            "statementType": "drop_fk",
+            "statementTarget": ["table", "public", "drive_nodes"],
+            "writes": [
+                "s|fk|public.drive_nodes.drive_nodes_metadata_signer_users_id_fkey",
+                "n|fk|public.drive_nodes.drive_nodes_metadata_signer_users_id_fkey",
+                "e|fk|public.drive_nodes.drive_nodes_metadata_signer_users_id_fkey",
+                "n|con|public.drive_nodes.drive_nodes_metadata_signer_users_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_nodes",
+                "n|sch|public",
+                "e|col|public.drive_nodes.metadata_signer"
+            ]
+        },
+        {
+            "statementType": "drop_fk",
+            "statementTarget": ["table", "public", "file_versions"],
+            "writes": [
+                "s|fk|public.file_versions.file_versions_signer_users_id_fkey",
+                "n|fk|public.file_versions.file_versions_signer_users_id_fkey",
+                "e|fk|public.file_versions.file_versions_signer_users_id_fkey",
+                "n|con|public.file_versions.file_versions_signer_users_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.file_versions",
+                "n|sch|public",
+                "e|col|public.file_versions.signer"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": ["index", "public", "file_versions", "file_versions_written_by_idx"],
+            "writes": [
+                "s|idx|public.file_versions_written_by_idx",
+                "n|idx|public.file_versions_written_by_idx",
+                "e|idx|public.file_versions_written_by_idx",
+                "n|rel|public.file_versions_written_by_idx"
+            ],
+            "reads": [
+                "n|tbl|public.file_versions",
+                "n|sch|public",
+                "n|col|public.file_versions.written_by"
+            ]
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "file_versions",
+                "name": "file_versions_written_by_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "written_by",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": "written_by is not null",
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "drop",
+            "key": "fks\u0000[\"public\",\"drive_nodes\",\"drive_nodes_metadata_signer_users_id_fkey\"]"
+        },
+        {
+            "op": "drop",
+            "key": "fks\u0000[\"public\",\"file_versions\",\"file_versions_signer_users_id_fkey\"]"
+        }
+    ]
+}

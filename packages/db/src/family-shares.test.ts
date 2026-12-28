@@ -14,6 +14,7 @@ import {
     deleteTestAccount,
     heldByAddLink,
     holdOwnWorkspace,
+    insertLegacyShare,
     lockObserver,
     onVersion3,
     replacedVersion3,
@@ -22,6 +23,7 @@ import {
 } from '../test/helpers';
 import { letEdit } from '../test/edit-link';
 import { familyOf, keysOf, seed, selfGrant, type Family } from '../test/sharing-family';
+import { driveOf } from '../test/kept-device';
 import * as signed from '../test/signed';
 import { deletesAccount } from '../test/accounts';
 import {
@@ -48,6 +50,7 @@ import {
     driveNodes,
     driveSentFiles,
     driveShares,
+    fileVersions,
     groupHolds,
     notificationEvents,
     users,
@@ -1497,6 +1500,35 @@ describe('a link that lets people add files to a family folder', () => {
             },
             version: { id: randomUUID(), contentKeyEnvelope: randomBytes(84) },
         });
+
+    test('what somebody took in and left with their account is a manager’s to delete, and no other editor’s', async () => {
+        const f = await familyOf('everyone');
+        const link = await made(f, f.member);
+        const taken = await takenIn(f, f.member, await send(f, link));
+        if (taken.status !== 'ok') throw new Error(taken.status);
+        const { id, keyEpoch, currentVersionId } = taken.node;
+        const drives = driveOf(f.areaId, f.creator.userId);
+        const over = await drives.upload({ onto: { id, key: randomBytes(32), epoch: keyEpoch } });
+        await over.finish();
+        expect(await deletesAccount(f.member.userId)).toBe(true);
+        const [version] = await db
+            .select({ link: fileVersions.writerLink, by: fileVersions.writtenBy })
+            .from(fileVersions)
+            .where(eq(fileVersions.id, currentVersionId!));
+        expect(version).toEqual({ link: link.id, by: f.member.userId });
+        await insertLegacyShare({
+            workspaceId: f.areaId,
+            nodeId: f.root.id,
+            granterUserId: f.creator.userId,
+            granteeUserId: f.outsider.userId,
+            role: 'editor',
+            keyEpoch: f.root.keyEpoch,
+            shareEnvelope: randomBytes(drive.SHARE_ENVELOPE_BYTES),
+        });
+        const discard = async (by: { userId: string }) =>
+            (await drive.discardVersion(f.areaId, currentVersionId!, by.userId)).status;
+        expect([await discard(f.outsider), await discard(f.creator)]).toEqual(['forbidden', 'ok']);
+    });
 
     test('what was sent is taken in by its maker alone, also once the setting stopped it, and not while they are paused', async () => {
         const f = await familyOf('everyone');

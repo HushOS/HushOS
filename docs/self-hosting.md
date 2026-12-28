@@ -2698,6 +2698,14 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### Who wrote a family's files, after their account is deleted (`20261228210738_former_writers`)
+
+- Files, versions and names in a family's folder keep the id of the account that wrote them when that account is deleted. In every other drive the deletion empties it, now also in `file_versions.written_by`, which had kept it.
+- Drops two foreign keys to `users` (`drive_nodes.metadata_signer`, `file_versions.signer`). Three triggers do their work: `drive_writer_left` on `users`, `drive_nodes_writer` and `file_versions_writer`. If you load rows with triggers off (`session_replication_role = replica`), nothing checks these columns.
+- Empties `written_by` where it names an account already gone, outside families' folders, and adds an index on that column. `users`, `drive_nodes` and `file_versions` are locked together, reads included, until it commits: 0.4 s with a million items and a million versions, and up to 1.8 s where 50,000 versions had a writer to forget, measured on a laptop. It tries for them for 30 seconds, and holds none while it waits. Not had by then, it fails with nothing applied. Run it again. Applied in one go with earlier migrations that lock the same tables, it may fail like that where a request came between: a server that is stopped meanwhile can't cause it.
+- Containers of the previous release can run beside the new ones. An account deleted through one is forgotten or kept by the same rule, but of somebody who had replaced their keys before the larger ones it keeps no public keys, and those can't be had again.
+- Rolling back can leave the schema. The previous release reads an id without an account as somebody it can't name.
+
 #### Family links from before this version (`20261228230100_link_choices`)
 
 - Marks every live link in a family’s folder. If such a link is ever turned into one that lets people edit, it needs a new address first. It goes on showing what it shows, and nothing marks it on any screen. Links in people’s own files aren’t marked. A link made by a container of the previous release after this ran isn’t either: finish the rollout before setting `DRIVE_EDIT_LINKS_ENABLED=true`.

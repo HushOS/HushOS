@@ -89,6 +89,7 @@ import {
     driveAddLinks,
     driveKeptNames,
     driveFormerSealers,
+    driveHistoryKeys,
     driveLinks,
     driveNodes,
     driveObjectDeletions,
@@ -995,7 +996,7 @@ export type VersionRow = {
     readyAt: Date | null;
 };
 
-/* A signer column as the view it is served as; a deleted account's is already null. */
+/* A signer column as the view it is served as. In a family's folder it may name an account that is gone. */
 export function signerOf(id: string | null | undefined): Signer | null {
     return id ? { id } : null;
 }
@@ -6665,19 +6666,87 @@ export async function authorizeVersions(userId: string, workspaceId: string, ver
                     eq(fileVersions.workspaceId, workspaceId),
                 ),
             );
-        const allowed = new Set<string>();
-        const byNode = new Map<string, Access | null>();
-        for (const row of rows) {
-            if (!byNode.has(row.nodeId)) {
-                const chain = await walk(tx, row.nodeId);
-                byNode.set(
-                    row.nodeId,
-                    chain && !chain.purged ? await accessFor(tx, userId, chain) : null,
-                );
-            }
-            if (byNode.get(row.nodeId)) allowed.add(row.id);
-        }
-        return allowed;
+        const access = await accessByNode(tx, userId, rows);
+        return new Set(rows.flatMap((row) => (access.get(row.nodeId) ? [row.id] : [])));
+    });
+}
+/* What the caller may do with the item each of these rows is of, by the item's id. */
+async function accessByNode(tx: Tx, userId: string, rows: readonly { nodeId: string }[]) {
+    const byNode = new Map<string, Access | null>();
+    for (const { nodeId } of rows) {
+        if (byNode.has(nodeId)) continue;
+        const chain = await walk(tx, nodeId);
+        byNode.set(nodeId, chain && !chain.purged ? await accessFor(tx, userId, chain) : null);
+    }
+    return byNode;
+}
+
+/*
+ * The kept keys of whoever deleted their account and is named by these records: who wrote an item's name or a
+ * version, and who locked it again since. Of a file also who signed the lists of its past keys, for whoever is
+ * served those (listHistory). A record the caller can't open is left out, and somebody who has an account, alike;
+ * so is an earlier version, where someone who may only view the file is told of the present one alone (`pastKeys`).
+ */
+export async function formerWriters(input: {
+    userId: string;
+    workspaceId: string;
+    nodeIds: string[];
+    versionIds: string[];
+    pastKeys: boolean;
+}) {
+    const { userId, workspaceId, nodeIds, versionIds, pastKeys } = input;
+    return db.transaction(async (tx) => {
+        const nodes = await tx
+            .select({
+                nodeId: driveNodes.id,
+                signerId: driveNodes.metadataSignerId,
+                writerId: driveNodes.metadataOriginSignerId,
+            })
+            .from(driveNodes)
+            .where(and(inArray(driveNodes.id, nodeIds), eq(driveNodes.workspaceId, workspaceId)));
+        const versions = await tx
+            .select({
+                nodeId: fileVersions.nodeId,
+                signerId: fileVersions.signerId,
+                writerId: fileVersions.originSignerId,
+                supersededAt: fileVersions.supersededAt,
+            })
+            .from(fileVersions)
+            .where(
+                and(
+                    inArray(fileVersions.id, versionIds),
+                    eq(fileVersions.workspaceId, workspaceId),
+                    eq(fileVersions.status, 'ready'),
+                ),
+            );
+        const access = await accessByNode(tx, userId, [...nodes, ...versions]);
+        const writes = (nodeId: string) => {
+            const role = access.get(nodeId)?.role;
+            return role !== undefined && atLeast(role, 'editor');
+        };
+        const lists = await tx
+            .selectDistinct({ signerId: driveHistoryKeys.signerId })
+            .from(driveHistoryKeys)
+            .where(
+                inArray(
+                    driveHistoryKeys.nodeId,
+                    nodeIds.filter((id) => writes(id)),
+                ),
+            );
+        const opened = [
+            ...nodes,
+            ...versions.filter((row) => !row.supersededAt || !pastKeys || writes(row.nodeId)),
+        ].filter(({ nodeId }) => access.get(nodeId));
+        const named = [
+            ...opened.flatMap(({ signerId, writerId }) => [signerId, writerId]),
+            ...lists.map(({ signerId }) => signerId),
+        ].filter((id) => id !== null);
+        // Only of an account that is gone are any kept.
+        return tx
+            .select({ ...formerSealerColumns, links: driveFormerSealers.links })
+            .from(driveFormerSealers)
+            .where(inArray(driveFormerSealers.userId, named))
+            .orderBy(driveFormerSealers.userId);
     });
 }
 

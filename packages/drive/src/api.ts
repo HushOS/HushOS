@@ -1,5 +1,5 @@
 import type { WorkspaceKeyEnvelope } from '@hushos/crypto';
-import type { UpgradeLink } from '@hushos/crypto/identity-v3';
+import type { ServedLink, UpgradeLink } from '@hushos/crypto/identity-v3';
 import type { Made } from '@hushos/crypto/made';
 import type { Ring } from '@hushos/crypto/ring';
 import type { Capabilities, DriveErrorCode } from './protocol';
@@ -1038,6 +1038,15 @@ export type ServedIdentity = {
     keysSignature: string | null;
     /* The link that brought them to these keys, while an upgrade did (docs/identity-v3-design.md 2). */
     upgrade?: { kind: 'upgrade' } & UpgradeLink;
+};
+/*
+ * The public keys of people who deleted their account and whom some records still name, each person once, with every
+ * link between the keys they had (docs/identity-v3-design.md 4). Asked by the records, up to
+ * MAX_FORMER_WRITER_RECORDS. The server vouches for none of it: a reader holds the keys to the family's member list,
+ * or to a pin of their own.
+ */
+export type FormerWriters = {
+    people: (Omit<ServedIdentity, 'upgrade'> & { id: string; links: ServedLink[] })[];
 };
 /* A share received: the node as a root of its own, and the granter's key to check against a pin. */
 export type SharedWithMeView = {

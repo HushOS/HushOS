@@ -40,6 +40,10 @@ test('every column with a record’s signature is one the clean-up reads', async
         where table_schema = 'public' and data_type = 'bytea' and column_name like '%signature%'`);
     const ofRecords = rows.map(({ name }) => name).filter((name) => !OF_NO_RECORD.test(name));
     expect(SIGNATURE_COLUMNS.map(nameOf).sort()).toEqual(ofRecords.sort());
+    // And of each it knows who signed, but for a name still being sent.
+    expect(SIGNATURE_COLUMNS.filter(({ signer }) => !signer).map(nameOf)).toEqual([
+        'drive_uploads.name_signature',
+    ]);
 });
 
 /* A drive on version 3 keys with a root; `folder` makes one in it and gives its signature's half. */
@@ -131,6 +135,7 @@ async function formerSigner() {
         keysSignature: randomBytes(4691),
         links: [],
         signed: true,
+        createdAt: new Date(0),
     });
     return userId;
 }
@@ -190,6 +195,10 @@ describe('the clean-up', () => {
                     await tx.execute(
                         sql`alter table ${getColumnTable(signature)} drop constraint if exists ${sql.identifier(name)} cascade`,
                     );
+                // Nor has the row a drive, or its signer an account.
+                await tx.execute(
+                    sql`alter table ${getColumnTable(signature)} disable trigger user`,
+                );
                 const named = signer ? sql`, ${sql.identifier(signer.name)}` : sql``;
                 const whose = signer ? sql`, ${userId}` : sql``;
                 await tx.execute(
@@ -198,7 +207,7 @@ describe('the clean-up', () => {
                 expect(await cleanupHalves(tx)).toEqual({
                     halves: 0,
                     batches: 0,
-                    // Where the id goes with the account, no row can say so.
+                    // An upload's name says nothing of who signed it: its version does.
                     keys: signer ? 0 : 1,
                 });
             });
@@ -260,12 +269,15 @@ describe('the keys of a deleted account', () => {
         // The clean-up of accounts comes every few minutes, and doesn't know.
         await auth.cleanupExpired();
         expect(await db.$count(driveFormerSealers)).toBe(1);
+        // Nor does the weekly job take them on the day the account went.
+        expect(await cleanupHalves()).toMatchObject({ keys: 0 });
+        await db.update(driveFormerSealers).set({ createdAt: new Date(0) });
         expect(await cleanupHalves()).toMatchObject({ keys: 1 });
         await auth.cleanupExpired();
         expect(await db.$count(driveFormerSealers)).toBe(0);
     });
 
-    test('of one that never had version 3 keys go at once, as they did', async () => {
+    test('of one that never had version 3 keys, and was in no family, go at once', async () => {
         expect(await (await leaving(2)).remove()).toBe(true);
         expect(await db.$count(driveFormerSealers)).toBe(0);
     });
