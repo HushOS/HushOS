@@ -564,6 +564,15 @@ export const outermost = (nodes: DriveNode[]) =>
         }
     });
 
+/*
+ * Whether this device knows an item to be in the Trash by now: itself, or with a folder above it, whose
+ * going doesn't show on what is in it. Asked before a file is read or sent long after it was picked.
+ */
+export function trashedNow({ id, workspaceId }: Pick<DriveNode, 'id' | 'workspaceId'>) {
+    const client = clientFor(workspaceId);
+    return [client.catalogued(id), ...client.ancestorsOf(id)].some((node) => node?.trashedAt);
+}
+
 /* A row's file as it is now, where the row may be from before a save made here (lib/drive/saved-here.ts). */
 export const fileNow = (node: DriveNode) =>
     asSaved(node, (asked) => clientFor(asked.workspaceId).nodeNow(asked));

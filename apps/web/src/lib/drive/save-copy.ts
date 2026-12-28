@@ -12,6 +12,7 @@ import {
     fileNow,
     folderQueryOptions,
     invalidateFolders,
+    trashedNow,
 } from '@/lib/drive/drive';
 import { freeNames } from '@/lib/drive/free-name';
 import { openReader, readAll } from '@/lib/viewers/previews';
@@ -62,17 +63,21 @@ const stillCurrent = (start: CopyStart) =>
 /*
  * Stashes a copy's bytes, sealed for the account it began for, and queues it. Checked before
  * the stash, during it (stash.ts), and after; a stash already written for a copy that is then
- * refused is deleted. Throws SignedOutError when the session changed.
+ * refused is deleted. Throws SignedOutError when the session changed. `still` is the last question
+ * before it is queued, and throws where it may not be after all.
  */
-export async function queueCopy(start: CopyStart, bytes: Uint8Array, input: EnqueueInput) {
+export async function queueCopy(
+    start: CopyStart,
+    bytes: Uint8Array,
+    input: EnqueueInput,
+    still?: () => Promise<unknown>,
+) {
     if (!start.account || !stillCurrent(start)) throw new SignedOutError();
     const account = start.account;
     const stash = await stashBytes(bytes, { account, current: () => stillCurrent(start) });
-    if (!stillCurrent(start)) {
-        if (stash) await forgetStashed(stash).catch(() => {});
-        throw new SignedOutError();
-    }
     try {
+        await still?.();
+        if (!stillCurrent(start)) throw new SignedOutError();
         return transfers.enqueue([{ ...input, stash: stash ?? undefined }], start)[0]!;
     } catch (error) {
         if (stash) await forgetStashed(stash).catch(() => {});
@@ -105,6 +110,8 @@ const roomOf = (node: DriveNode) => contentSize(node) ?? SAVE_COPY_MAX_BYTES;
 export type FileCopy = Pick<EnqueueInput, 'parent' | 'signAs' | 'move'> & {
     node: DriveNode;
     name: string;
+    /* Asked again once the file is read, which may take minutes too: throws where it may not go after all. */
+    still?: () => Promise<unknown>;
 };
 /*
  * One file, read whole, encrypted again under the destination's keys and queued: what every copy and move
@@ -121,6 +128,8 @@ export async function queueFileCopy(
     const room = await roomForCopy(roomOf(listed), () => stillCurrent(start));
     async function resolved() {
         const copy = await resolve();
+        // Its bytes can still be read there, and would be a file again somewhere else.
+        if (trashedNow(copy.node)) throw new Error(`“${copy.node.name}” is no longer there.`);
         if (roomOf(copy.node) > SAVE_COPY_MAX_BYTES)
             throw new Error(`“${copy.node.name}” is too large to copy here. Download it instead.`);
         return copy;
@@ -128,7 +137,7 @@ export async function queueFileCopy(
     try {
         let copy = await resolved();
         while (await room.fit(roomOf(copy.node))) copy = await resolved();
-        const { node, name, ...into } = copy;
+        const { node, name, still, ...into } = copy;
         const size = contentSize(node);
         const reader = openReader(node, true);
         try {
@@ -139,14 +148,15 @@ export async function queueFileCopy(
             // Sealed to the stash first: the upload moves the bytes to the worker, after which this
             // page no longer holds them, and a reload goes on from there.
             const held = bytes.byteLength;
-            const upload = await queueCopy(start, bytes, {
+            const input: EnqueueInput = {
                 ...into,
                 file: await memoryFileOf(node, name, bytes),
                 name,
                 origin: 'copy',
                 attributes: node.metadata?.attributes,
                 photo: (await clientFor(node.workspaceId).photoOf(node)) ?? undefined,
-            });
+            };
+            const upload = await queueCopy(start, bytes, input, still);
             room.heldBy(upload, held);
             return upload;
         } finally {

@@ -28,6 +28,7 @@ const world = vi.hoisted(() => ({
     size: null as number | null,
     /* The file as it is once its turn comes. */
     now: null as unknown,
+    trashed: null as string | null,
     uploads: [] as { id: string; status: string; needsFile: boolean }[],
     hear: () => {},
 }));
@@ -72,6 +73,7 @@ vi.mock('@/lib/drive/drive', () => ({
     fileNow: async (node: DriveNode) => world.now ?? node,
     folderQueryOptions: () => ({}),
     invalidateFolders: async () => {},
+    trashedNow: ({ id }: DriveNode) => id === world.trashed,
     nextName: (name: string) => name,
 }));
 vi.mock('@/lib/viewers/previews', () => ({
@@ -175,7 +177,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const { saveCopy } = await import('./save-copy');
+const { copyStart, queueFileCopy, saveCopy } = await import('./save-copy');
 const { deviceSession } = await import('@/lib/account/device-session');
 
 const queryClient = { fetchQuery: async () => ({ children: [] }) } as unknown as QueryClient;
@@ -269,6 +271,29 @@ test('a file is read only once the ones before it have made room', async () => {
     await saving;
     expect(world.reads).toBe(2);
     Object.assign(world, { size: null, uploads: [] });
+});
+
+/* Its bytes can be read from the Trash too: a copy of it would be there after all. */
+test('one that went to the Trash with its folder is not copied', async () => {
+    world.reads = 0;
+    world.trashed = file.id;
+    const saving = saveCopy(queryClient, [file], destination, 'drive');
+    await expect(saving).rejects.toThrow('“payroll.xlsx” is no longer there.');
+    expect(world.reads).toBe(0);
+    world.trashed = null;
+});
+
+test('what is refused once it is read is neither queued nor left on disk', async () => {
+    const still = async () => {
+        // Kept by now: this is the last thing asked.
+        expect(disk.stashes()).toHaveLength(1);
+        throw new Error('Somebody new.');
+    };
+    const copy = { node: file, parent: destination, name: 'payroll.xlsx', still };
+    const copying = queueFileCopy(copyStart(), file, async () => copy);
+    await expect(copying).rejects.toThrow('Somebody new.');
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(disk.stashes()).toEqual([]);
 });
 
 /* A photo saved again while it waited, or one whose size isn't known: listed small, it would go beside others. */

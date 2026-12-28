@@ -84,6 +84,7 @@ vi.mock('@/lib/drive/drive', () => ({
     folderQueryOptions: () => ({}),
     inShare: ({ workspaceId }: DriveNode) => workspaceId === 'someone-elses',
     invalidateFolders: async () => {},
+    trashedNow: () => false,
     moveRefusal: () => world.refusal,
     nextName: (name: string) => name,
 }));
