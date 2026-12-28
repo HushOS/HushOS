@@ -136,7 +136,7 @@ actor FakeWriter: SaveRunWriter {
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
                       signing: (metadata: Signing, version: Signing), attributes: [String: String], editSession: EditSessionSave?,
                       onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
-                      onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
+                      onCompleting: @escaping @Sendable (String) async throws -> Void) async throws -> Opened {
         count += 1
         let n = count
         uploads.append((name, folder.id, replacing?.id, replacing?.node.keyEpoch, startedFrom, signing))
@@ -164,7 +164,7 @@ actor FakeWriter: SaveRunWriter {
         await uploading?()
         if !answers.isEmpty { try answers.removeFirst()(n) }
         do {
-            try onCompleting("up-\(n)")
+            try await onCompleting("up-\(n)")
         } catch {
             // As the vault does: a run that stopped refuses the completion, and the reservation goes.
             open.remove("up-\(n)")
@@ -185,7 +185,7 @@ actor FakeWriter: SaveRunWriter {
     /* As the vault streams one: begun, read a chunk at a time, aborted if the stream fails, completed only once it all came. */
     func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
                         attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
-                        onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
+                        onCompleting: @escaping @Sendable (String) async throws -> Void) async throws -> Opened {
         count += 1
         let n = count
         uploads.append((name, folder.id, nil, nil, nil, signing))
@@ -199,7 +199,7 @@ actor FakeWriter: SaveRunWriter {
                 let at = UInt64(bytes.count)
                 bytes.append(try await stream.read(at: at, length: min(8 << 20, stream.size - at)))
             }
-            try onCompleting("up-\(n)")
+            try await onCompleting("up-\(n)")
         } catch {
             open.remove("up-\(n)")
             aborted.append("up-\(n)")

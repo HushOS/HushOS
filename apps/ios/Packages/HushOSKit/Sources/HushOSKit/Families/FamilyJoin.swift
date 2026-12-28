@@ -154,6 +154,7 @@ extension FamilySync {
         // Read first, so the ledger holds the settings' pin of the family (a rejoin's mark).
         _ = try await vault.familyPin(summary.id)
         return try await exclusive(summary.id) {
+            try await self.finishEnd(summary.id)
             if let before = try await self.finishedBefore(summary) { return (before, Self.revise()) }
             return (try await self.firstUse(summary.id, served: try await self.fetchServed(summary.id, after: 0)), Self.revise())
         }
@@ -173,6 +174,8 @@ extension FamilySync {
                 // Active on route 2 but not on the member list it serves yet: still waiting.
                 return .waiting
             case .fork(let of, let version, let sides):
+                // A fork is the family's end wherever it is met.
+                await refuse(groupId, fork: true)
                 return .fork(Self.fork(of: of, version: version, sides: sides))
             case .ready(let matched, _):
                 // Kept before acceptance: a relaunch between the two finishes from here.
@@ -217,6 +220,7 @@ extension FamilySync {
     private func completeJoin(_ summary: GroupSummary, joins: String) async throws -> (outcome: JoinOutcome, revision: UInt64?) {
         _ = try await vault.familyPin(summary.id)
         return try await exclusive(summary.id) {
+            try await self.finishEnd(summary.id)
             if let before = try await self.finishedBefore(summary) { return (before, Self.revise()) }
             return (try await self.resume(summary.id, joins: joins), Self.revise())
         }
@@ -274,6 +278,8 @@ extension FamilySync {
             case .notAdmitted:
                 return .waiting
             case .fork(let of, let version, let sides):
+                // A fork is the family's end wherever it is met.
+                await refuse(groupId, fork: true)
                 return .fork(Self.fork(of: of, version: version, sides: sides))
             case .accepted(let chain, let record, let pin, let guardPin):
                 do {
@@ -310,7 +316,7 @@ extension FamilySync {
                         revised = Revised(state: .wiped, revision: Self.revise())
                     } catch let failure {
                         await refuse(groupId)
-                        revised = Revised(state: .failed(FamilyWords.error(failure)), revision: Self.revise())
+                        revised = Revised(state: .failed(FamilyWords.error(failure)), revision: Self.revise(), cause: .removal)
                     }
                     releases.post(groupId, revised)
                     throw error

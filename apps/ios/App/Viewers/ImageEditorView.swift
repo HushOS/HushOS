@@ -208,7 +208,7 @@ struct ImageEditorScreen: View {
             }
             store.imageWork.release(key: item.ref)
             // Not open yet: the viewer presents it again, as after the lock.
-            if !ending, let resumed { store.resumeEditor = resumed }
+            if !ending { store.leftUnopened(target ?? item, resumed) }
             forget()
             store.holdForEditor(nil)
             store.editorClosed()
@@ -317,7 +317,7 @@ struct ImageEditorScreen: View {
                 Button { save() } label: {
                     if busy { ProgressView() } else { HeaderWord(text: saveWord) }
                 }
-                .disabled(!edited || busy || cropping)
+                .disabled(!edited || busy || cropping || !savable)
                 .accessibilityLabel(busy ? EditorWords.saving : saveWord)
             }
             ToolbarItemGroup(placement: .bottomBar) {
@@ -378,7 +378,7 @@ struct ImageEditorScreen: View {
                 if let line = closing ? EditorWords.finishing : failure ?? (saving ? EditorWords.saving : status) {
                     note(line, failed: !closing && failure != nil)
                 }
-                if let accessEnded { note(accessEnded) }
+                if let accessEnded { note(accessEnded) } else if access == .uncertain { AccessUnsureNote(file: item) }
                 Group {
                     if let crop { ImageCropStage(crop: crop, preview: preview, name: shown.name) } else {
                         ImageStage(marking: marking, preview: preview, previewed: previewed, layers: layers, name: shown.name, disabled: saving || frozen)
@@ -657,7 +657,7 @@ struct ImageEditorScreen: View {
     }
 
     private func save() {
-        guard phase == .editing, !saving, let target, let token = session.take(store.vault) else { return }
+        guard phase == .editing, !saving, savable, let target, let token = session.take(store.vault) else { return }
         failure = nil
         let mine = toMine
         decisions.save(over: startedFrom, mine: mine, ask: ask(target, token), go: { step in if stillOn(token) { go(step, mine: mine) } })
@@ -665,7 +665,7 @@ struct ImageEditorScreen: View {
 
     /* Save on top of `theirs`, after `attempt` met it: asked about again, with the edit the stale choices held. */
     private func saveOnTop(of theirs: String, after attempt: ImageDecisions.Attempt) {
-        guard let target, let token = session.take(store.vault) else { return settled() }
+        guard savable, let target, let token = session.take(store.vault) else { return settled() }
         decisions.saveOnTop(of: theirs, after: attempt, ask: ask(target, token), go: { step in if stillOn(token) { go(step) } })
     }
 
@@ -721,9 +721,16 @@ struct ImageEditorScreen: View {
 
     /* Save makes a new file at the top of the person's own files, as the text editor's does then. */
     private var toMine: Bool { refused || accessEnded != nil }
+    /* Access that can't be confirmed now stops every save, as in the text editor; the changes stay. */
+    private var savable: Bool { access == .allowed || toMine }
     private var saveWord: String { toMine ? EditorWords.toMine : EditorWords.save }
 
     private func stillOn(_ token: EditSession<Vault>.Token) -> Bool { session.live(token, current: store.vault) }
+
+    /* The same for a save on its way, asked again before its bytes go and before the version is made: and the file may still be changed. */
+    private func goes(_ token: EditSession<Vault>.Token, mine: Bool = false) -> Bool {
+        stillOn(token) && (mine || heldWork().map { store.imageAccess($0, saving: true) == .allowed } ?? true)
+    }
 
     private func sessionRefused(_ error: Error) -> Bool {
         let refusal: Error? = endsSession(error) ? error : (error as? SaveRunStopped)?.sessionRefusal
@@ -733,18 +740,20 @@ struct ImageEditorScreen: View {
     }
 
     private func failed(_ error: Error, _ token: EditSession<Vault>.Token) {
-        if ErrorWords.isCancellation(error) || error is TextEditing.SessionEnded || error is CancellationError { return }
+        if ErrorWords.isCancellation(error) || error is CancellationError { return }
         if sessionRefused(error) { return }
         guard stillOn(token) else { return }
-        failure = (error as? ToolFailed)?.message ?? EditorWords.saveFailure(error)
+        // While access can't be confirmed the notice under the bar says why nothing was saved.
+        failure = access == .uncertain ? nil : (error as? ToolFailed)?.message ?? EditorWords.saveFailure(error)
     }
 
     /*
      * Starts a save: the session's token, the source and the edit the save's question described (frozen when it
-     * opened; a save asked for without one freezes the edit now). Nothing changes the list until `settled`.
+     * opened; a save asked for without one freezes the edit now). Nothing changes the list until `settled`. No save starts while access
+     * to the file can't be confirmed, whatever was asked and answered before; `mine`: one into the person's own files does.
      */
-    private func starting() -> (EditSession<Vault>.Token, Data, ImageEdit, Opened)? {
-        guard !saving, let token = session.take(store.vault), let bytes, let target else {
+    private func starting(mine: Bool = false) -> (EditSession<Vault>.Token, Data, ImageEdit, Opened)? {
+        guard !saving, savable || mine, let token = session.take(store.vault), let bytes, let target else {
             settled()
             return nil
         }
@@ -777,7 +786,7 @@ struct ImageEditorScreen: View {
             let from = onTopOf ?? startedFrom
             let (using, send) = saveSession.save(from: from, at: Date())
             let saved = try await ImageSave.version(rendered.edited, of: listed, in: folder, startedFrom: from, start: TextSave.runs(vault),
-                                                    session: send, stillOn: { @MainActor in stillOn(token) })
+                                                    session: send, stillOn: { @MainActor in goes(token) })
             guard stillOn(token) else { return }
             switch saved {
             case .stale(let current): showStale(current, .version)
@@ -795,7 +804,7 @@ struct ImageEditorScreen: View {
      * `mine`: into the person's own files instead. Settled by the button pressed, whatever is found out while it saves. */
     private func saveNewFile(mark: EditedMark, mine: Bool) async {
         guard let source, let from = read else { return settled() }
-        guard let (token, bytes, edit, file) = starting() else { return }
+        guard let (token, bytes, edit, file) = starting(mine: mine) else { return }
         defer { settled() }
         let vault = token.owner
         do {
@@ -812,7 +821,7 @@ struct ImageEditorScreen: View {
             guard stillOn(token) else { return }
             let name = ImageEditing.copyName(photo: photo ?? file.name, target: file.name, kind: source.kind, mark: mark, first: saveState.apart)
             let made = try await ImageSave.file(rendered.edited, named: name, in: folder, sources: sources, start: TextSave.runs(vault),
-                                                stillOn: { @MainActor in stillOn(token) })
+                                                stillOn: { @MainActor in goes(token, mine: mine) })
             guard stillOn(token) else { return }
             status = EditorWords.savedCopy(made.file.name)
             // From here the editor writes the new file, once it is found where it was saved with the version it
@@ -857,8 +866,8 @@ struct ImageEditorScreen: View {
             let (saved, purge) = try await ImageSave.replace(
                 { try await ImageSave.rendered(bytes, edit, name: name) },
                 of: listed, in: folder, startedFrom: from, start: TextSave.runs(vault), session: send,
-                confirm: { @MainActor in await confirm(question) }, history: .vault(vault, file: listed),
-                stillOn: { @MainActor in stillOn(token) })
+                confirm: { @MainActor in await confirm(question) && savable }, history: .vault(vault, file: listed),
+                stillOn: { @MainActor in goes(token) })
             guard stillOn(token) else { return }
             switch saved {
             case .stale(let current): showStale(current, .replace(question.reason))

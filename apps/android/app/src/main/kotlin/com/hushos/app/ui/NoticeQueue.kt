@@ -42,6 +42,13 @@ class NoticeQueue(private val show: (Notice?) -> Unit) {
         next()
     }
 
+    /* What it says isn't so any more: gone without being read, shown or still waiting. */
+    @Synchronized
+    fun withdraw(id: Long) {
+        waiting.removeAll { it.id == id }
+        if (shown?.id == id) next()
+    }
+
     /* A passing notice's time ran out: the next waiting one, if that notice is still the one shown. */
     @Synchronized
     fun expire(id: Long) {

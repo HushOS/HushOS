@@ -358,9 +358,10 @@ public enum TextSave {
      */
     public static func version(_ bytes: Data, of file: Opened, in folder: Opened, startedFrom: String?, start: Start,
                                session: EditSessionSave? = nil,
-                               stillOn: @Sendable () async -> Bool = { true },
+                               stillOn: @escaping @Sendable () async -> Bool = { true },
                                pause: (@Sendable (Int) async -> Void)? = nil) async throws -> TextSaved {
-        // Asked last thing before the run starts: a save whose session ended uploads nothing.
+        // Asked last thing before the run starts, and by the run before its bytes go and before the version is made: a save whose session
+        // ended, or whose access can't be confirmed any more, makes nothing.
         guard await stillOn() else { throw TextEditing.SessionEnded() }
         let run = try await start([file], [.known(size: UInt64(bytes.count), thumbnail: false)])
         // Starting waited (the room check, the run's record): asked again before any byte goes; the empty run retired.
@@ -368,6 +369,7 @@ public enum TextSave {
             if let pause { await end(run, pause: pause) } else { await end(run) }
             throw TextEditing.SessionEnded()
         }
+        run.hold(to: stillOn)
         let saved = try await run.version(bytes, of: file, in: folder, startedFrom: startedFrom, sources: .ownWriting, mime: file.metadata.mime,
                                           editSession: session)
         if let pause { await end(run, pause: pause) } else { await end(run) }
@@ -379,7 +381,7 @@ public enum TextSave {
 
     /* Save as a copy: a new file beside `file` under the next free name holding `bytes`, signed as `file` is (`sources`). */
     public static func copy(_ bytes: Data, of file: Opened, in folder: Opened, sources: SaveSources, start: Start,
-                            stillOn: @Sendable () async -> Bool = { true },
+                            stillOn: @escaping @Sendable () async -> Bool = { true },
                             pause: (@Sendable (Int) async -> Void)? = nil) async throws -> TextCopy {
         guard await stillOn() else { throw TextEditing.SessionEnded() }
         let run = try await start([folder], [.known(size: UInt64(bytes.count), thumbnail: false)])
@@ -387,6 +389,7 @@ public enum TextSave {
             if let pause { await end(run, pause: pause) } else { await end(run) }
             throw TextEditing.SessionEnded()
         }
+        run.hold(to: stillOn)
         let minted = MintedVersion()
         let made = try await run.file(bytes, name: file.name, mime: file.metadata.mime, sources: sources, in: folder, minted: minted)
         if let pause { await end(run, pause: pause) } else { await end(run) }

@@ -199,6 +199,7 @@ public actor Vault {
      * listing): a share never refills one. This session's own, never another account's or session's.
      */
     var letGoWorkspaces: Set<String> = []
+    public nonisolated let familyEnds = FamilyEnds()
     /* Rows this vault let go of with their workspace (a proof, a forget), for the screens to drop with their pictures. */
     var evictedRows: Set<String> = []
     /* What was let go of since the last call: the screens drop those rows and their thumbnails. */

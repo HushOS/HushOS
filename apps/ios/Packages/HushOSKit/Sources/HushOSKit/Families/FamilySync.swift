@@ -364,8 +364,9 @@ public actor FamilySync: FamilyJudge {
     var leavingNow: Set<String> = []
 
     public init(vault: Vault, api: GroupsAPI? = nil, records: FamilyRecords = .shared, now: @escaping @Sendable () -> Date = { Date() },
-                temporary: URL = Unbacked.familyCopies, filesDomains: FamilyFilesDomains? = nil) {
+                temporary: URL = Unbacked.familyCopies, drafts: DraftStore = .shared, filesDomains: FamilyFilesDomains? = nil) {
         self.vault = vault
+        self.drafts = drafts
         // Whoever finds a family let go of (this process's sync, its reconcile, a leave), its Files location goes with it.
         let owner = AccountOwner(vault.session)
         let domains = filesDomains ?? Self.defaultFilesDomains
@@ -400,6 +401,8 @@ public actor FamilySync: FamilyJudge {
     /* Removals an earlier run left, finished. */
     nonisolated let removalsFinished: Task<Void, Never>
 
+    /* Where the editors' unsaved changes are kept, which a family's end takes. */
+    private let drafts: DraftStore
     /* This process's temporary folder, where opened copies of family items are kept (TemporaryCopies.openedFolder). */
     let temporary: URL
     /* The session this sync belongs to (CopySession): its cleanup and record writes do nothing once it ended. */
@@ -575,7 +578,7 @@ public actor FamilySync: FamilyJudge {
                 releases.post(groupId, Revised(state: .wiped, revision: Self.revise()))
             case .failed(let words):
                 failed[groupId] = words
-                releases.post(groupId, Revised(state: .failed(words), revision: Self.revise()))
+                releases.post(groupId, Revised(state: .failed(words), revision: Self.revise(), cause: .removal))
             }
         }
         // Still in a family, or one whose removal isn't settled yet: the background check keeps going. Only the background
@@ -705,6 +708,8 @@ public actor FamilySync: FamilyJudge {
         case session
         /* A definite refusal (the chain didn't check, a rollback, keys that didn't verify). */
         case refusal
+        /* The server said this account isn't in the family, but this phone couldn't let go of it yet (its guard not stored). */
+        case removal
     }
 
     /* The cause of the sync that just failed in the family's turn, for its `Revised` (set and read in that turn). */
@@ -787,20 +792,29 @@ public actor FamilySync: FamilyJudge {
         return state
     }
 
+    /* The guard the wipe hands back couldn't be stored (or read): nothing of the family was let go of, but nothing of it opens either. */
+    private func wipeFailed(_ groupId: String, _ error: Error) async -> FamilyState {
+        await refuse(groupId)
+        failureCause[groupId] = .removal
+        return .failed(FamilyWords.error(error))
+    }
+
     private func check(_ summary: GroupSummary) async -> FamilyState {
         let groupId = summary.id
         // Accepted but not let in: the join flow's (iOS 3), never a sync's. Nothing of the family stays open meanwhile.
         // A record on this device means the join finished (a list read before it, still saying `accepted`): synced as a member.
         if summary.state == "accepted" && records.read(userId: userId, groupId: groupId) == nil {
-            // Something kept from it all the same: this phone lost its record, or the list is an old one. Only the server's
-            // not-member for the family itself takes it.
-            if Offline.keeps(family: groupId) {
-                do { _ = try await api.rosters(groupId, after: 0) } catch let error as GroupsAPIError where error.isNotMember { try? await wipe(groupId) } catch {}
-            }
+            // Whether this account is still in it at all: this phone may have lost its record, or the list be an old one. Only the
+            // server's not-member for the family itself is an end; no answer leaves it waiting.
+            do { _ = try await api.rosters(groupId, after: 0) } catch let error as GroupsAPIError where error.isNotMember {
+                do { try await wipe(groupId) } catch { return await wipeFailed(groupId, error) }
+                return .wiped
+            } catch {}
             await refuse(groupId)
             return .waiting
         }
         do {
+            try await finishEnd(groupId)
             try await vault.prepareLedger()
             var reset = false
             for _ in 0 ..< 2 {
@@ -823,10 +837,7 @@ public actor FamilySync: FamilyJudge {
             do {
                 try await wipe(groupId)
             } catch {
-                // The guard the wipe hands back couldn't be stored (or read): nothing of the family was let go of, but
-                // nothing of it opens either.
-                await refuse(groupId)
-                return .failed(FamilyWords.error(error))
+                return await wipeFailed(groupId, error)
             }
             return .wiped
         } catch {
@@ -888,6 +899,7 @@ public actor FamilySync: FamilyJudge {
     func endedAccepted(_ groupId: String) async {
         let key = groupId.lowercased()
         checkedAccepted.insert(key)
+        vault.familyEnds.over(groupsOf.filter { $0.value.lowercased() == key }.map(\.key))
         await vault.familyChecked(key, accepted: true)
         // In it, as the server and its member list say: what goes with it next is news again.
         if !leavingNow.contains(key) { Offline.leaving(family: groupId, false) }
@@ -946,6 +958,8 @@ public actor FamilySync: FamilyJudge {
      */
     func refuse(_ groupId: String, fork: Bool? = nil) async {
         let key = groupId.lowercased()
+        // Of a family found forked before, a refusal is only that: its end was acted on then, as a removal's is before its wipe can fail.
+        let ends = fork == true
         let fork = fork ?? forked.contains(key)
         if fork { forked.insert(key) }
         ledger.uncommit(groupId: groupId, fork: fork)
@@ -953,9 +967,43 @@ public actor FamilySync: FamilyJudge {
         acceptedFamilies.remove(key)
         checkedAccepted.remove(key)
         await vault.familyChecked(key, accepted: false)
+        if ends { _ = await end(groupId, await knownAreas(groupId)) }
         await forgetOpened(groupId)
         sweepCopies()
     }
+
+    /*
+     * The family ended for this account: the server said it isn't in it (a wipe that couldn't finish included), or its member list
+     * forked. The one place that acts on it, whoever found the end: what is unsaved in its folders goes, those only the device record
+     * knows included, then the screens are told which folders they were (`FamilyEnds`). First of all that goes: a stop anywhere later
+     * leaves the family's record, and the next check does the rest. False when something stayed, which is no finished end either: it is
+     * noted on the disk until then, and the next check finishes it before it asks the server anything (`finishEnd`).
+     * A member list that is refused is no end: the core's refusal doesn't say whether it is forged, older, or in a form this version
+     * can't read. Nor is a check that only failed for now.
+     */
+    private func end(_ groupId: String, _ workspaces: [String]) async -> Bool {
+        await step?("end")
+        if !workspaces.isEmpty { try? records.put(.end, userId: userId, groupId: groupId, workspaces.joined(separator: " ")) }
+        await step?("drafts")
+        var gone = await vault.removeDrafts(in: workspaces, store: drafts)
+        if gone {
+            records.delete(.end, userId: userId, groupId: groupId)
+            // Still noted, the next check would take what is unsaved by then.
+            gone = (try? records.has(.end, userId: userId, groupId: groupId)) == false
+        }
+        vault.familyEnds.post(workspaces)
+        return gone
+    }
+
+    /* An end found before whose deletion isn't finished is finished first, whatever the server says now: they may have been let in again. */
+    func finishEnd(_ groupId: String) async throws {
+        guard try records.has(.end, userId: userId, groupId: groupId) else { return }
+        guard let left = records.read(.end, userId: userId, groupId: groupId), await end(groupId, left.split(separator: " ").map(String.init)) else { throw FamilyRecords.RecordsError.busy }
+    }
+
+    /* Tests only: before each step of an end and of the wipe it begins, by its name. One that never returns is HushOS stopped there. */
+    var step: (@Sendable (String) async -> Void)?
+    func stop(_ step: (@Sendable (String) async -> Void)?) { self.step = step }
 
     /*
      * The server said not-member outside a sync (a member check's own read of the member list): let
@@ -976,7 +1024,7 @@ public actor FamilySync: FamilyJudge {
             await refuse(groupId)
             state = .failed(FamilyWords.error(error))
         }
-        let revised = Revised(state: state, revision: Self.revise())
+        let revised = Revised(state: state, revision: Self.revise(), cause: state == .wiped ? nil : .removal)
         releases.post(groupId, revised)
         return revised
     }
@@ -1072,6 +1120,8 @@ public actor FamilySync: FamilyJudge {
     func accept(_ groupId: String) async throws -> Acceptance {
         var overtaken = 0
         while true {
+            // Before anything is read or asked: an end another process finds from here on is newer than what this check will hear.
+            let asked = drafts.generation
             let pinned = try await vault.familyPin(groupId, look: true)
             let row = records.read(userId: userId, groupId: groupId)
             if row == nil && pinned == nil { return .unchecked }
@@ -1127,8 +1177,18 @@ public actor FamilySync: FamilyJudge {
                 // What it held and the folders proven this family's (opened under it before): a roster's word never names
                 // another's for cleanup, and nothing it held is let go of here.
                 let areas = keptAreas(groupId, of: Array(chain.areaKeys().keys))
-                try records.put(userId: userId, groupId: groupId, FamilyRecords.Row(envelope: record, rosterVersion: chain.roster().rosterVersion, areas: areas,
-                                                                                    areasProven: true))
+                let stands = try await vault.drafts(drafts, stand: asked, in: Array(chain.areaKeys().keys))
+                do {
+                    try records.put(userId: userId, groupId: groupId, FamilyRecords.Row(envelope: record, rosterVersion: chain.roster().rosterVersion, areas: areas,
+                                                                                        areasProven: true),
+                                    standing: stands)
+                } catch is FamilyRecords.Ended {
+                    // The answer is older than the end: nothing of it stays, and the server is asked again.
+                    ledger.uncommit(groupId: groupId, fork: forked.contains(groupId.lowercased()))
+                    overtaken += 1
+                    if overtaken >= 3 { throw FamilyFailure(message: servedRaceMessage(split: false)) }
+                    continue
+                }
                 noteAccepted(groupId, chain)
                 return .accepted(chain, pin)
             case .fork(let of, let version, let sides):
@@ -1402,9 +1462,12 @@ public actor FamilySync: FamilyJudge {
      */
     func wipe(_ groupId: String) async throws {
         let areas = await knownAreas(groupId)
+        guard await end(groupId, areas) else { throw FamilyRecords.RecordsError.busy }
+        await step?("note")
         // Noted on the disk before the core lets go, so a stop anywhere after it leaves nothing of it kept; without the note
         // the family isn't let go of yet. Another session's phone now: its kept files are none of this one's.
         do { try Offline.begin(groupId, name: families[groupId], for: vault.session) } catch is Offline.KeepEnded {} catch { throw FamilyRecords.RecordsError.busy }
+        await step?("core")
         do {
             guard try await forgetInCore(groupId) else {
                 Offline.withdraw(groupId, for: vault.session)
@@ -1416,12 +1479,16 @@ public actor FamilySync: FamilyJudge {
         }
         // Its folders' rows, keys and copies first, then the record that ties them to the family: a stop in between leaves
         // the record, and the next cleanup finds them again.
+        await step?("folders")
         await vault.forgetWorkspaces(areas)
         forgetCopies(areas)
+        await step?("kept")
         await vault.finishKeptRemovals()
         guard await vault.rowsGone(areas) else { throw FamilyRecords.RecordsError.busy }
         // A manager's calls kept for the family go with it, before the record: nothing of it is sent again.
+        await step?("calls")
         try records.outboxDeleteAll(userId: userId, groupId: groupId)
+        await step?("record")
         records.delete(userId: userId, groupId: groupId)
         identities[groupId] = nil
         details[groupId] = nil

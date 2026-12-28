@@ -1,5 +1,6 @@
 import Foundation
 import HushOSCore
+import Synchronization
 import Testing
 @testable import HushOSKit
 
@@ -36,10 +37,14 @@ extension OnFakeDrive {
             let phone = try await family.phone(server)
             defer { phone.done() }
             let sync = phone.sync
-            let held = DispatchSemaphore(value: 0)
-            server.onRosters = { held.wait() }
+            let held = DispatchSemaphore(value: 0), asking = Mutex(false)
+            server.onRosters = {
+                asking.withLock { $0 = true }
+                held.wait()
+            }
             let joining = Task { try await sync.joinStatusRevised(family.groupId) }
-            try await Task.sleep(for: .milliseconds(300))
+            // It has the family's turn once it asks the server, however long that takes a busy machine.
+            for _ in 0..<1000 where !asking.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
             let behind = Task { await sync.syncRevised(family.summary) }
             try await Task.sleep(for: .milliseconds(200))
             server.onRosters = nil

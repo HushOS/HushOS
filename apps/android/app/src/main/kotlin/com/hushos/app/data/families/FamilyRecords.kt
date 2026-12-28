@@ -45,12 +45,14 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
 
     /*
      * Writes `row` unless a record at a later roster version is stored, comparing under the lock. False when it kept the
-     * later one; throws when the write failed, since a record that may not be on disk must not be followed by a pin.
+     * later one; throws when the write failed, since a record that may not be on disk must not be followed by a pin. `standing`: asked
+     * under the lock a wipe's delete takes too; no, and Ended is thrown.
      */
-    fun put(userId: String, groupId: String, row: Row): Boolean = synchronized(LOCK) {
+    fun put(userId: String, groupId: String, row: Row, standing: () -> Boolean = { true }): Boolean = synchronized(LOCK) {
         val file = file(userId, groupId, "json") ?: throw Unsaved()
         sameSession()
         read(userId, groupId)?.let { stored -> if (stored.rosterVersion > row.rosterVersion) return false }
+        if (!standing()) throw Ended()
         write(file, JSONObject().put("envelope", row.envelope).put("rosterVersion", row.rosterVersion.toLong()).put("areas", JSONArray(row.areas)).toString())
         true
     }
@@ -78,6 +80,28 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
     fun deleteJoins(userId: String, groupId: String) = synchronized(LOCK) {
         if (open() && GENERATION == generation) file(userId, groupId, "joins")?.delete()
         Unit
+    }
+
+    /* The family's end was found while a check asked: its older answer is not kept. */
+    class Ended : Exception()
+
+    /* The family ended, and what is unsaved in these folders isn't deleted yet (FamilySync.end). */
+    fun readEnd(userId: String, groupId: String): List<String>? {
+        val note = file(userId, groupId, "end")?.takeUnless { java.nio.file.Files.notExists(it.toPath()) } ?: return null
+        // One that can't be read now is no answer, never "none".
+        return (runCatching { note.readText() }.getOrNull() ?: throw Unsaved()).split(' ').filter { it.isNotEmpty() }
+    }
+
+    fun putEnd(userId: String, groupId: String, workspaces: Collection<String>) = synchronized(LOCK) {
+        sameSession()
+        write(file(userId, groupId, "end") ?: throw Unsaved(), workspaces.joinToString(" "))
+    }
+
+    /* Whether it is gone. */
+    fun deleteEnd(userId: String, groupId: String): Boolean = synchronized(LOCK) {
+        val note = file(userId, groupId, "end") ?: return true
+        if (open() && GENERATION == generation) note.delete()
+        java.nio.file.Files.notExists(note.toPath())
     }
 
     /*

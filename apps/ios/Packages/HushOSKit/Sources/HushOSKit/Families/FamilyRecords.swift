@@ -84,10 +84,11 @@ public struct FamilyRecords: Sendable {
     /*
      * Writes `row` unless a record at a later roster version is stored, comparing under the
      * lock. False when it kept the later one; throws when the lock or the write failed, since a
-     * record that may not be on disk must not be followed by a settings pin.
+     * record that may not be on disk must not be followed by a settings pin. `standing`: asked under the lock a wipe's delete takes
+     * too; no, and `Ended` is thrown.
      */
     @discardableResult
-    public func put(userId: String, groupId: String, _ row: Row) throws -> Bool {
+    public func put(userId: String, groupId: String, _ row: Row, standing: () -> Bool = { true }) throws -> Bool {
         guard let url = file(userId, groupId) else { throw RecordsError.busy }
         // Out of backups like the rest of `local`, made again if a sign-out removed it.
         Unbacked.folder(folder)
@@ -97,6 +98,10 @@ public struct FamilyRecords: Sendable {
             FileLock.withLock(lockPath, activity: activity) {
                 if let stored = read(userId: userId, groupId: groupId), stored.rosterVersion > row.rosterVersion {
                     outcome = .success(false)
+                    return
+                }
+                guard standing() else {
+                    outcome = .failure(Ended())
                     return
                 }
                 do {
@@ -131,10 +136,11 @@ public struct FamilyRecords: Sendable {
      * match" and the end of the join, so a relaunch finishes it without asking again; and the
      * join check's escalation (`holds`), which a wrong pair leaves and every check replaces, so a
      * relaunch hides the same two words and keeps the alarm. Neither is a mark or a record: they
-     * are written last-wins, under the folder's lock like the record.
+     * are written last-wins, under the folder's lock like the record. `end`: the family ended, and what
+     * is unsaved in these folders isn't deleted yet (FamilySync.end); not sealed, folder ids as the record's.
      */
     public enum Kept: String, Sendable {
-        case joins, holds
+        case joins, holds, end
     }
 
     private func file(_ userId: String, _ groupId: String, _ kept: Kept) -> URL? {
@@ -145,6 +151,12 @@ public struct FamilyRecords: Sendable {
     public func read(_ kept: Kept, userId: String, groupId: String) -> String? {
         guard let url = file(userId, groupId, kept), let data = try? Data(contentsOf: url) else { return nil }
         return String(data: data, encoding: .utf8).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /* Whether it is there; throws when the phone can't say, which is no proof that it isn't. */
+    func has(_ kept: Kept, userId: String, groupId: String) throws -> Bool {
+        guard let url = file(userId, groupId, kept) else { return false }
+        return try !DraftStore.missing(url)
     }
 
     /* Throws when the lock or the write failed: a joins record that may not be on disk must not be followed by its acceptance. */
@@ -180,6 +192,9 @@ public struct FamilyRecords: Sendable {
             }
         }
     }
+
+    /* The family's end was found while a check asked: its older answer is not kept. */
+    struct Ended: Error {}
 
     enum RecordsError: Error, LocalizedError {
         case busy

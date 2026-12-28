@@ -190,6 +190,28 @@ class FamilyJoinTest {
         assertNull(phone.records.read(family.member.id, family.groupId))
     }
 
+    /*
+     * This phone lost its record of the family, and as it joins again the server shows another history. Fails if what is unsaved in the
+     * family's folder stays, or the screens aren't told, because the fork was met by a join and not by a sync.
+     */
+    @Test
+    fun aForkMetWhileJoiningIsTheFamilysEnd() {
+        val phone = family.phone()
+        assertTrue(phone.sync.joinStatus(family.groupId) is JoinOutcome.Joined)
+        val store = com.hushos.app.data.editor.DraftStore.of(phone.vault.context)
+        val place = com.hushos.app.data.editor.DraftPlace(family.member.id, family.workspaceId, family.fileId)
+        val key = phone.vault.unlockAccount()
+        assertTrue(store.write(com.hushos.core.Draft(com.hushos.core.DraftFrame("9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+            com.hushos.core.TextFormat(com.hushos.core.TextEncoding.UTF8, com.hushos.core.LineEnding.LF, false), System.currentTimeMillis().toULong()),
+            "mine", null, null), place, key, store.generation))
+        phone.records.delete(family.member.id, family.groupId)
+        server.editSettings { it.json.remove("groups") }
+        family.chain = listOf(family.r1, family.r2Other)
+        assertTrue(phone.sync.joinStatus(family.groupId) is JoinOutcome.Fork)
+        assertFalse(store.holds(place, key))
+        assertTrue(FamilyEnds.has(family.member.id, family.workspaceId))
+    }
+
     /* One family per account: an invitation opened while in another family names it, and Join is off; the token goes only in a body. */
     @Test
     fun anInvitationWhileInAnotherFamilyNamesItAndJoinIsOff() {

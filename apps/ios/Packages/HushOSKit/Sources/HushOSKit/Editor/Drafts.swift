@@ -358,6 +358,11 @@ public struct DraftStore: Sendable {
         return .found(draft)
     }
 
+    /* Whether there is one, as `holdsPicture`. */
+    public func holds(at place: DraftPlace, key: Data) -> Bool {
+        (try? spot(place, key: key).holding(Self.text)) != nil
+    }
+
     public func remove(at place: DraftPlace, key: Data) {
         guard let spot = try? spot(place, key: key) else { return }
         FileLock.withLock(lockPath, activity: activity) {
@@ -612,5 +617,25 @@ extension Vault {
     public func removeDraft(of file: Opened, store: DraftStore = .shared) {
         guard let key = try? unlockAccount() else { return }
         store.remove(at: draftPlace(of: file), key: key)
+    }
+
+    /* Whether none of these folders' families ended since `asked`, for whoever asks without the account's key at hand (a check's record). */
+    func drafts(_ store: DraftStore, stand asked: DraftGeneration, in workspaces: [String]) throws -> @Sendable () -> Bool {
+        let key = try unlockAccount()
+        let tags = try workspaces.map { try draftWorkspaceTag(accountKey: key, userId: session.userId.lowercased(), workspaceId: $0.lowercased()) }
+        return { tags.allSatisfy { store.stands(asked, $0) } }
+    }
+
+    /*
+     * The folders of a family that ended: all that is unsaved of their files, on this phone (`DraftStore.removeWorkspace`). False when
+     * something stayed. Before their rows are forgotten, which name the files an earlier version kept something of.
+     */
+    func removeDrafts(in workspaces: [String], store: DraftStore) -> Bool {
+        guard let key = try? unlockAccount() else { return false }
+        return workspaces.map { workspace in
+            store.removeWorkspace(workspace, userId: session.userId, files: {
+                Set(opened.values(in: workspace.lowercased()).keys).union(mirror?.shapes(workspace.lowercased())?.rows.map(\.id) ?? []).sorted()
+            }, key: key)
+        }.allSatisfy { $0 }
     }
 }

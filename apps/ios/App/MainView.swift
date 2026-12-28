@@ -351,7 +351,7 @@ struct MainView: View {
     /* The editor to open again; none when something else was asked for, and what it had unsaved is said to be there. */
     private func resumeEditor(_ editor: DriveStore.KeptEditor?, instead: DriveStore.KeptEditor?, in store: DriveStore) {
         store.resumeEditor = editor
-        if editor == nil, instead?.unsaved == true { store.notify("Your unsaved changes stay on this phone and come back with the file.", untilRead: true) }
+        if editor == nil, let instead { store.sayKept(instead, "Your unsaved changes stay on this phone and come back with the file.") }
     }
 
     /* Settings: its tab, or its page on Home where Photos has that. */

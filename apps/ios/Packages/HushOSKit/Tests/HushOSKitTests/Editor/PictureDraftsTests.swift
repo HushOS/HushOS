@@ -166,6 +166,33 @@ import Testing
         #expect(!store.holdsPicture(at: place, key: key))
     }
 
+    /*
+     * Another device put a text in the photo's place, and the phone is offline. Fails if opening the file waits for the new one, also
+     * where it may only be viewed since the app locked over the editor; if Edit then opens the text and leaves the changes out of reach;
+     * or if a picture given up a moment ago still counts, or one of a file that is only viewed.
+     */
+    @MainActor @Test func aKeptPictureComesBeforeTheFileInItsPlace() async throws {
+        let (store, place, key) = (store(), place, key)
+        store.write(work, of: Data("picture".utf8), at: place, key: key)
+        let look: @Sendable () async -> Bool = { store.holdsPicture(at: place, key: key) }
+        let file = NodeRef(workspaceId: place.workspaceId, nodeId: place.nodeId)
+        func atOnce(edits: Bool = true, _ waiting: KeptEditor? = nil) async -> Bool { await KeptFirst.opensAtOnce(file, editTools: edits, waiting: waiting, look: look) }
+        func editor(_ ref: NodeRef, image: Bool = true, unsaved: Bool = true) -> KeptEditor { KeptEditor(ref: ref, image: image, unsaved: unsaved, offered: false, grant: nil) }
+        #expect(await atOnce())
+        #expect(await atOnce(edits: false, editor(file)))
+        #expect(await !atOnce(edits: false))
+        #expect(await !atOnce(edits: false, editor(NodeRef(workspaceId: place.workspaceId, nodeId: place.workspaceId))))
+        #expect(await !atOnce(edits: false, editor(file, image: false)))
+        #expect(KeptFirst.opensImage(text: true, kept: await look()) == true)
+        #expect(KeptFirst.opensImage(text: true, kept: nil) == nil && KeptFirst.opensImage(text: false, kept: nil) == true)
+        KeptPicture(owned: true).drop {
+            try? await Task.sleep(for: .milliseconds(200))
+            return store.removePicture(at: place, key: key)
+        }
+        #expect(await !atOnce())
+        #expect(KeptFirst.opensImage(text: true, kept: await look()) == false)
+    }
+
     @MainActor @Test func undoGoesBackToWhatWasSaved() {
         let marking = ImageMarking(width: 100, height: 100, kept: work)
         #expect(marking.edit == work.changes)

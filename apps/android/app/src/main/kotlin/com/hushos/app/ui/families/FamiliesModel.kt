@@ -1452,6 +1452,28 @@ class FamiliesModel(private val model: FamilyHost, private val now: () -> Long =
     fun writable(item: Opened): Boolean = isFamilyItem(item) && writable(item.node.workspaceId)
 
     /*
+     * Whether an editor may save `item` now, asked on the main thread and answered on any: its family's last acceptance still holds
+     * (`FamilySync.stands`), or it is no family's. Without it no save goes, and the changes stay.
+     */
+    fun saves(item: Opened): () -> Boolean {
+        val vault = model.currentVault
+        val groupId = familyOf(item) ?: vault?.familyAreas?.get(item.node.workspaceId.lowercase()) ?: return { true }
+        return { vault?.families?.stands(groupId) == true }
+    }
+
+    /* The same for the screens, drawn again with the family's state. */
+    fun savesNow(item: Opened): Boolean {
+        familyOf(item)?.let { states[it] }
+        return saves(item)()
+    }
+
+    /* The check of the family `item` is in, asked again. */
+    fun checkAgain(item: Opened) {
+        val summary = list?.firstOrNull { it.id.equals(familyOf(item), ignoreCase = true) } ?: return
+        model.familyScope.launch { refreshFamily(summary) }
+    }
+
+    /*
      * Whether the family's sharing setting lets this account share from the family folder `item` is in, as the member list
      * last accepted here says (AcceptedRosters.mayShare). The core asks again when the share's record is signed.
      */

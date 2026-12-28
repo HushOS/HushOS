@@ -189,7 +189,6 @@ struct TextEditorScreen: View {
         // names another file: adopting parked work changes nothing this task is keyed on.
         // Its family removed, or its share ended with nothing unsaved (DriveStore.checkEditorWork): the editor ends, its text gone.
         .onChange(of: store.editorAccessEnded) { _, _ in
-            if let target { store.dropFamilyDraft(of: target) }
             draftTimer.cancel()
             ending = true
             session.close()
@@ -382,7 +381,7 @@ struct TextEditorScreen: View {
                 // A table that keeps its breaks writes each one as it was: nothing is rewritten.
                 if table?.dialect.breaksKept != true, let mixed = format.flatMap(TextEditing.mixedNote) { note(mixed) }
                 if draftNotKept { note(EditorWords.draftNotKept) }
-                if let line = EditorWords.ended(access, name: shown.name) { note(line) } else if access == .uncertain { accessNote }
+                if let line = EditorWords.ended(access, name: shown.name) { note(line) } else if access == .uncertain { AccessUnsureNote(file: item) }
                 // The text view stays while the preview or the table shows: it holds the text and its undo.
                 ZStack {
                     sourceAndPreview(PlainTextView(box: editor, text: editor.opening, editable: draft == nil, onChange: {
@@ -609,24 +608,6 @@ struct TextEditorScreen: View {
      * shows it now, a family folder this device may only read), or the server said the folder is gone when a save asked for it. The editor goes on in that file.
      */
     private var toMine: Bool { refused || access == .ended || access == .viewOnly }
-
-    /* Saves are off while access is unconfirmed: said once, with Try again (the shares' listing or the family's check). */
-    private var accessNote: some View {
-        HStack(spacing: Alpine.Space.s3) {
-            Text(EditorWords.accessUnsure)
-                .font(Theme.Text.footnote)
-                .foregroundStyle(Alpine.inkMuted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button(EditorWords.tryAgain) {
-                let file = item
-                Task { await store.recheckEditorAccess(file) }
-            }
-            .font(Theme.Text.footnote)
-            .tint(Alpine.primary)
-        }
-        .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2)
-        .background(Alpine.surface)
-    }
 
     private func note(_ text: String, failed: Bool = false) -> some View {
         Text(text)
@@ -886,6 +867,14 @@ struct TextEditorScreen: View {
         session.live(token, current: store.vault)
     }
 
+    /* The same for a save on its way, asked again before its bytes go and before the version is made: and the file may still be changed. */
+    private func goes(_ token: EditSession<Vault>.Token, mine: Bool = false) -> Bool {
+        stillOn(token) && (mine || heldWork().map { store.editAccess($0, saving: true) == .allowed } ?? true)
+    }
+
+    /* While access can't be confirmed the notice under the bar says why nothing was saved. */
+    private func failed(_ error: Error) { failure = access == .uncertain ? nil : EditorWords.saveFailure(error) }
+
     /* Save, and Save on top (`onTopOf`: the version current now). */
     private func save(onTopOf: String? = nil) async {
         guard phase == .editing, !saving, access == .allowed, let file = target else { return }
@@ -921,7 +910,7 @@ struct TextEditorScreen: View {
             let (using, send) = saveSession.save(from: from, at: Date())
             let saved = try await TextSave.version(bytes, of: listed, in: folder, startedFrom: from,
                                                    start: TextSave.runs(vault), session: send,
-                                                   stillOn: { @MainActor in stillOn(token) })
+                                                   stillOn: { @MainActor in goes(token) })
             guard stillOn(token) else { return }
             underWay.known()
             switch saved {
@@ -953,7 +942,7 @@ struct TextEditorScreen: View {
         } catch {
             if sessionRefused(error) { return }
             guard stillOn(token) else { return }
-            failure = EditorWords.saveFailure(error)
+            failed(error)
         }
     }
 
@@ -984,7 +973,7 @@ struct TextEditorScreen: View {
             let sources = try await vault.copySources(of: from, named: file, contentKnown: textSource.known)
             guard stillOn(token) else { return }
             let made = try await TextSave.copy(bytes, of: file, in: folder, sources: sources, start: TextSave.runs(vault),
-                                               stillOn: { @MainActor in stillOn(token) })
+                                               stillOn: { @MainActor in goes(token, mine: mine) })
             guard stillOn(token) else { return }
             // From here on the editor writes the copy, by the run's own row and version; the file someone else saved
             // stays theirs.
@@ -1011,7 +1000,7 @@ struct TextEditorScreen: View {
         } catch {
             if sessionRefused(error) { return }
             guard stillOn(token) else { return }
-            failure = EditorWords.saveFailure(error)
+            failed(error)
         }
     }
 
@@ -1282,6 +1271,33 @@ struct EditorState {
     /* The table's dialect, found when the file opened (TableEditing), and whether the Table tab showed. */
     let table: TableOpened?
     let showingTable: Bool
+}
+
+/* Saves are off while access is unconfirmed: said once, with Try again (the shares' listing or the family's check). Both editors'. */
+struct AccessUnsureNote: View {
+    let file: Opened
+    @Environment(DriveStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        // At the largest sizes the button stands below: beside it the line was cut before it said that nothing is saved.
+        let row = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Alpine.Space.s2)) : AnyLayout(HStackLayout(spacing: Alpine.Space.s3))
+        row {
+            Text(EditorWords.accessUnsure)
+                .font(Theme.Text.footnote)
+                .foregroundStyle(Alpine.inkMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(EditorWords.tryAgain) {
+                let file = file
+                Task { await store.recheckEditorAccess(file) }
+            }
+            .font(Theme.Text.footnote)
+            .tint(Alpine.primary)
+        }
+        .padding(.horizontal, Alpine.Space.s4).padding(.vertical, Alpine.Space.s2)
+        .background(Alpine.surface)
+    }
 }
 
 /* The editor's words, the web's (text-editor.tsx editorWords). */

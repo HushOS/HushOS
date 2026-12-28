@@ -89,6 +89,9 @@ class DraftStore(private val folder: File, private val now: () -> Long = System:
     private fun file(place: DraftPlace, key: ByteArray, kind: String = "json") =
         File(File(folder, tag(place, key)), "${draftSlot(key, place.userId, place.workspaceId, place.nodeId)}.$kind")
 
+    /* Whether nothing is there. False when the phone can't say, which is no proof that something is gone (`File.exists` says no to both). */
+    private fun missing(file: File) = java.nio.file.Files.notExists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+
     /* Every record, by its file: the caps go by the files' own dates, never by reading one. */
     private fun records() = folder.walkTopDown().filter { it.isFile && it.extension in setOf("json", PICTURE) }.toList()
 
@@ -97,21 +100,30 @@ class DraftStore(private val folder: File, private val now: () -> Long = System:
         folder.walkTopDown().filter { it.isFile && it.name.endsWith(".partial") }.forEach { it.delete() }
     }
 
-    /* What a write asked for now carries: a wipe (a sign-out) after it moves this, and the write keeps nothing. */
-    val generation: Long get() = synchronized(LOCK) { MOVED[folder.absolutePath] ?: 0L }
+    /* What a write asked for now carries: after a wipe (a sign-out) since, or an end of the family its folder is of, it keeps nothing. */
+    val generation: Long get() = synchronized(LOCK) { moves }
+
+    /* Whether none of these folders' families ended since `asked`, nor the account's drafts were wiped. */
+    fun stands(asked: Long, userId: String, workspaces: Collection<String>, key: ByteArray): Boolean = synchronized(LOCK) {
+        workspaces.all { stands(asked, DraftPlace(userId.lowercase(), it.lowercase(), ""), key) }
+    }
+
+    /* Under LOCK. A write asked for after an end (invited back) is kept again. */
+    private fun stands(asked: Long, place: DraftPlace, key: ByteArray): Boolean =
+        listOf(folder, File(folder, tag(place, key))).all { (MOVED[it.absolutePath] ?: 0L) <= asked }
 
     /*
      * Seals and keeps `draft` for `place`, then keeps the caps; false when it couldn't be kept (past the limit, half a
      * character in the text, a full disk, a wipe since `asked`). The last draft kept stays then, and nothing else is evicted
-     * for a write that didn't land.
+     * for a write that didn't land. `asked`: the generation at the editor's open, never a later one.
      */
-    fun write(draft: Draft, place: DraftPlace, key: ByteArray, asked: Long = generation): Boolean = synchronized(LOCK) {
+    fun write(draft: Draft, place: DraftPlace, key: ByteArray, asked: Long): Boolean = synchronized(LOCK) {
         writeLocked(draft, place, key, asked)
     }
 
-    /* Under LOCK: a write asked for before a wipe (a sign-out) writes nothing after it. */
+    /* Under LOCK. */
     private fun writeLocked(draft: Draft, place: DraftPlace, key: ByteArray, asked: Long): Boolean {
-        if (asked != (MOVED[folder.absolutePath] ?: 0L) || !TextEditing.writable(draft.text)) return false
+        if (!runCatching { stands(asked, place, key) }.getOrDefault(false) || !TextEditing.writable(draft.text)) return false
         sweepPartials()
         val target = runCatching { file(place, key) }.getOrNull() ?: return false
         val record = runCatching { draftSeal(key, place.userId, place.workspaceId, place.nodeId, draft) }.getOrNull() ?: return false
@@ -141,7 +153,7 @@ class DraftStore(private val folder: File, private val now: () -> Long = System:
         }
         for (gone in draftsToDrop(entries, now().toULong(), written.path)) File(gone).delete()
         // Those no record is there for: it went just now, or the phone died before it was written.
-        folder.walkTopDown().filter { it.isFile && it.extension == OBJECT && !recordOf(it).exists() }.toList().forEach { it.delete() }
+        folder.walkTopDown().filter { it.isFile && it.extension == OBJECT && missing(recordOf(it)) }.toList().forEach { it.delete() }
     }
 
     /* Base64url has no point in it: what is before the first one is the slot. */
@@ -150,8 +162,8 @@ class DraftStore(private val folder: File, private val now: () -> Long = System:
     private fun objectOf(record: File, content: Content) = File(record.parentFile, "${record.nameWithoutExtension}.${content.objectId.lowercase()}.$OBJECT")
 
     /* False when it couldn't be kept, as a text's; what was kept before stays then. */
-    fun writePicture(work: PictureWork, bytes: ByteArray, place: DraftPlace, key: ByteArray, asked: Long = generation): Boolean = synchronized(LOCK) {
-        if (asked != (MOVED[folder.absolutePath] ?: 0L)) return@synchronized false
+    fun writePicture(work: PictureWork, bytes: ByteArray, place: DraftPlace, key: ByteArray, asked: Long): Boolean = synchronized(LOCK) {
+        if (!runCatching { stands(asked, place, key) }.getOrDefault(false)) return@synchronized false
         sweepPartials()
         runCatching {
             val record = file(place, key, PICTURE)
@@ -186,7 +198,7 @@ class DraftStore(private val folder: File, private val now: () -> Long = System:
 
     fun readPicture(place: DraftPlace, key: ByteArray): PictureLookup = synchronized(LOCK) {
         val record = runCatching { file(place, key, PICTURE) }.getOrNull() ?: return@synchronized PictureLookup.Unavailable
-        if (!record.exists()) return@synchronized PictureLookup.Absent
+        if (missing(record)) return@synchronized PictureLookup.Absent
         val sealed = runCatching { record.readText() }.getOrNull() ?: return@synchronized PictureLookup.Unavailable
         val draft = try {
             pictureDraftOpen(key, place.userId, place.workspaceId, place.nodeId, sealed)
@@ -195,7 +207,7 @@ class DraftStore(private val folder: File, private val now: () -> Long = System:
         } catch (_: Throwable) {
             return@synchronized PictureLookup.Unavailable
         }
-        val picture = draft?.takeIf { now().toULong() <= it.savedAt + draftLimits().maxAgeMs }?.let { objectOf(record, it.content) }?.takeIf { it.exists() }
+        val picture = draft?.takeIf { now().toULong() <= it.savedAt + draftLimits().maxAgeMs }?.let { objectOf(record, it.content) }?.takeUnless(::missing)
         if (draft != null && picture != null) {
             val bytes = try {
                 open(picture, draft.content)
@@ -215,7 +227,7 @@ class DraftStore(private val folder: File, private val now: () -> Long = System:
 
     /* Whether nothing of it is left to come back. */
     fun removePicture(place: DraftPlace, key: ByteArray): Boolean = synchronized(LOCK) {
-        runCatching { file(place, key, PICTURE).let { record -> drop(record); !record.exists() } }.getOrDefault(false)
+        runCatching { file(place, key, PICTURE).let { record -> drop(record); missing(record) } }.getOrDefault(false)
     }
 
     private fun drop(record: File) {
@@ -263,7 +275,7 @@ class DraftStore(private val folder: File, private val now: () -> Long = System:
     private fun readLocked(place: DraftPlace, key: ByteArray): DraftLookup {
         runCatching { sweepPartials() }
         val target = runCatching { file(place, key) }.getOrNull() ?: return DraftLookup.Unavailable
-        if (!target.exists()) return DraftLookup.Absent
+        if (missing(target)) return DraftLookup.Absent
         val record = runCatching { target.readText() }.getOrNull() ?: return DraftLookup.Unavailable
         val draft = runCatching { draftOpen(key, place.userId, place.workspaceId, place.nodeId, record) }.getOrNull()
         if (draft == null || now().toULong() > draft.frame.savedAt + draftLimits().maxAgeMs) {
@@ -273,13 +285,21 @@ class DraftStore(private val folder: File, private val now: () -> Long = System:
         return DraftLookup.Found(draft)
     }
 
+    /* Whether there is one, as `holdsPicture`. */
+    fun holds(place: DraftPlace, key: ByteArray): Boolean = file(place, key).exists()
+
     fun remove(place: DraftPlace, key: ByteArray) {
         synchronized(LOCK) { runCatching { file(place, key).delete() } }
     }
 
-    /* A family removed (its folders let go of here): every draft of its files, unopened. */
-    fun removeWorkspace(userId: String, workspaceId: String, key: ByteArray) {
-        synchronized(LOCK) { runCatching { File(folder, draftWorkspaceTag(key, userId.lowercase(), workspaceId.lowercase())).deleteRecursively() } }
+    /* The family this folder is of ended: every draft in it, unopened, and what was asked for before it. False when something stayed: to be asked again. */
+    fun removeWorkspace(userId: String, workspaceId: String, key: ByteArray): Boolean = synchronized(LOCK) {
+        runCatching {
+            val theirs = File(folder, draftWorkspaceTag(key, userId.lowercase(), workspaceId.lowercase()))
+            MOVED[theirs.absolutePath] = ++moves
+            theirs.deleteRecursively()
+            missing(theirs)
+        }.getOrDefault(false)
     }
 
     /* How many drafts are kept. */
@@ -290,7 +310,8 @@ class DraftStore(private val folder: File, private val now: () -> Long = System:
         private const val PICTURE = "picture"
         private const val OBJECT = "object"
         private val LOCK = Any()
-        /* Moved by every wipe of a folder, under LOCK. */
+        /* How many wipes and ends there were, and which was a store's or one folder's last, under LOCK. */
+        private var moves = 0L
         private val MOVED = HashMap<String, Long>()
 
         fun of(context: Context) = DraftStore(File(context.noBackupFilesDir, DIR))
@@ -298,7 +319,7 @@ class DraftStore(private val folder: File, private val now: () -> Long = System:
         /* Sign-out, deletion, removal, another account's sign-in (AccountStore.wipe): under LOCK, so no write lands after. */
         fun deleteAll(noBackup: File): Boolean = synchronized(LOCK) {
             val folder = File(noBackup, DIR)
-            MOVED[folder.absolutePath] = (MOVED[folder.absolutePath] ?: 0L) + 1
+            MOVED[folder.absolutePath] = ++moves
             folder.deleteRecursively()
         }
     }
@@ -407,7 +428,7 @@ class DraftLane {
 }
 
 /* Kept for `file`, on this phone only; false when it couldn't be. */
-fun Vault.writeDraft(store: DraftStore, draft: Draft, file: Opened, asked: Long = store.generation): Boolean =
+fun Vault.writeDraft(store: DraftStore, draft: Draft, file: Opened, asked: Long): Boolean =
     runCatching { store.write(draft, draftPlace(file), unlockAccount(), asked) }.getOrDefault(false)
 
 fun Vault.readDraft(store: DraftStore, file: Opened): DraftLookup =
@@ -427,13 +448,18 @@ fun Vault.keptPicture(store: DraftStore, file: Opened): PictureLookup =
 fun Vault.holdsPicture(store: DraftStore, file: Opened): Boolean =
     runCatching { store.holdsPicture(draftPlace(file), unlockAccount()) }.getOrDefault(false)
 
+/* Whether unsaved changes of a file that isn't found are kept, by its ids: to its picture, or its text. */
+fun Vault.holdsDraft(store: DraftStore, workspaceId: String, nodeId: String, picture: Boolean): Boolean = runCatching {
+    val (place, key) = DraftPlace(api.session.userId.lowercase(), workspaceId.lowercase(), nodeId.lowercase()) to unlockAccount()
+    if (picture) store.holdsPicture(place, key) else store.holds(place, key)
+}.getOrDefault(false)
+
 fun Vault.removePicture(store: DraftStore, file: Opened): Boolean =
     runCatching { store.removePicture(draftPlace(file), unlockAccount()) }.getOrDefault(false)
 
-/* A family let go of: its drafts on this phone, deleted. */
-fun Vault.removeWorkspaceDrafts(store: DraftStore, workspaceId: String) {
-    runCatching { store.removeWorkspace(api.session.userId, workspaceId, unlockAccount()) }
-}
+/* The folders of a family that ended: all that is unsaved of their files, on this phone. False when something stayed. */
+fun Vault.removeDrafts(store: DraftStore, workspaces: Collection<String>): Boolean =
+    workspaces.map { runCatching { store.removeWorkspace(api.session.userId, it, unlockAccount()) }.getOrDefault(false) }.all { it }
 
 /* Where a copy's version verdict can't be told: the text came from a version not read now (a restored draft's). */
 fun SaveSource.contentUnknown(): SaveSource = when (this) {

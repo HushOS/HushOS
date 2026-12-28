@@ -109,6 +109,9 @@ object TextEditing {
     /* The save's session ended (the editor closed, another sign-in): nothing was started. */
     class SessionEnded : Exception("This editor was closed before the save started.")
 
+    /* The file's family isn't accepted now: nothing is saved, and the changes stay in the editor. */
+    class AccessUnsure : Exception("Access couldn’t be checked.")
+
     /*
      * Whether two texts are the same: Kotlin compares UTF-16 code units, so "é" and "e" + U+0301 differ, as the bytes
      * a save writes do.
@@ -289,23 +292,37 @@ object TextSave {
     fun runs(writer: SaveRunWriter, journal: SaveRunJournal) = Start { targets, results -> SaveRun.start(writer, targets, results, journal) }
 
     /*
+     * An editor's run, begun while its session stands (`stillOn`) and the file may be saved (`confirmed`: its family still accepted). Both
+     * are asked before it starts; again after, since starting waited (the room check, the run's record), the empty run retired; and by the
+     * run itself before its bytes go and before the version is made, so nothing lands once either says no.
+     */
+    internal fun begun(stillOn: () -> Boolean, confirmed: () -> Boolean, pause: (Int) -> Unit, start: () -> SaveRun): SaveRun {
+        fun ask() {
+            if (!stillOn()) throw TextEditing.SessionEnded()
+            if (!confirmed()) throw TextEditing.AccessUnsure()
+        }
+        ask()
+        val run = start()
+        try {
+            ask()
+        } catch (stopped: Exception) {
+            end(run, pause = pause)
+            throw stopped
+        }
+        run.holdTo { stillOn() && confirmed() }
+        return run
+    }
+
+    /*
      * Save, and Save on top: a new version of `file` holding `bytes` (SaveState.bytes), unless the file moved on from
      * `startedFrom` (Save on top passes the version current now); in an editing session (`session`, SaveSession.save) a later
      * save amends the session's version. Planned as those bytes with no thumbnail, signed as the person's own writing.
      */
     fun version(bytes: ByteArray, file: Opened, folder: Opened, startedFrom: String?, start: Start,
                 stillOn: () -> Boolean = { true }, pause: (Int) -> Unit = { Thread.sleep(250L * it) },
-                session: EditSessionSave? = null): TextSaved {
+                session: EditSessionSave? = null, confirmed: () -> Boolean = { true }): TextSaved {
         // Asked last thing before the run starts: a save whose session ended uploads nothing.
-        if (!stillOn()) throw TextEditing.SessionEnded()
-        val run = start.run(listOf(file), listOf(PlannedResult.Known(bytes.size.toULong(), false)))
-        // Starting waited (the room check, the run's record): asked again before any byte goes; the empty run retired.
-        if (!stillOn()) {
-            end(run, pause = pause)
-            throw TextEditing.SessionEnded()
-        }
-        // Its completion asks the session too: a save whose editor went while its bytes were going up never lands.
-        run.holdTo(stillOn)
+        val run = begun(stillOn, confirmed, pause) { start.run(listOf(file), listOf(PlannedResult.Known(bytes.size.toULong(), false))) }
         val saved = run.version(bytes, file, folder, startedFrom, SaveSources.OwnWriting, file.metadata.mime, editSession = session)
         // Its only result is in, saved or not: the row goes.
         end(run, pause = pause)
@@ -317,15 +334,9 @@ object TextSave {
 
     /* Save as a copy: a new file beside `file` under the next free name holding `bytes`, signed as `file` is (`sources`). */
     fun copy(bytes: ByteArray, file: Opened, folder: Opened, sources: SaveSources, start: Start,
-             stillOn: () -> Boolean = { true }, pause: (Int) -> Unit = { Thread.sleep(250L * it) }): TextCopy {
-        if (!stillOn()) throw TextEditing.SessionEnded()
-        val run = start.run(listOf(folder), listOf(PlannedResult.Known(bytes.size.toULong(), false)))
-        if (!stillOn()) {
-            end(run, pause = pause)
-            throw TextEditing.SessionEnded()
-        }
+             stillOn: () -> Boolean = { true }, pause: (Int) -> Unit = { Thread.sleep(250L * it) }, confirmed: () -> Boolean = { true }): TextCopy {
+        val run = begun(stillOn, confirmed, pause) { start.run(listOf(folder), listOf(PlannedResult.Known(bytes.size.toULong(), false))) }
         val minted = java.util.concurrent.atomic.AtomicReference<String?>(null)
-        run.holdTo(stillOn)
         val made = run.file(bytes, file.name, file.metadata.mime, sources, folder = folder, minted = minted)
         end(run, pause = pause)
         return TextCopy(made, minted.get())

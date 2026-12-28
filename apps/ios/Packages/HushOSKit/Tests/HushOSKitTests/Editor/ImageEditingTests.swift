@@ -658,6 +658,28 @@ extension ImageSaveState {
         #expect(await bench.versions[file.id]?.count == 1)
     }
 
+    /* As a text's save: a version, a new file, and Replace and delete, whose deletions stop too (the last ask is the first deletion's). */
+    @Test(arguments: 0 ... 4) func anImageSaveWhoseAccessGoesOnTheWayMakesAndDeletesNothing(_ yes: Int) async throws {
+        let edited = try ImageEditing.edit(try Self.photo(), operations: [.rotate(turns: 1)])
+        for how in 0 ... 2 {
+            let bench = TextBench()
+            let file = await bench.add("photo.jpg", "first")
+            let (asks, from) = (Asks(yes), file.node.currentVersion?.id)
+            switch how {
+            case 0: _ = try? await ImageSave.version(edited, of: file, in: opened("f"), startedFrom: from, start: start(bench), stillOn: { await asks.next() })
+            case 1: _ = try? await ImageSave.file(edited, named: "b.jpg", in: opened("f"), sources: .ownWriting, start: start(bench), stillOn: { await asks.next() })
+            default:
+                let done = try? await ImageSave.replace({ RenderedEdit(edited: edited, lease: ImagesPdf.Lease()) }, of: file, in: opened("f"),
+                                                        startedFrom: from, start: start(bench), confirm: { true }, history: bench.history(file.id), stillOn: { await asks.next() })
+                #expect(done?.purge == (yes == 4 ? .notAll : nil))
+            }
+            #expect(await bench.signed.count == (yes < 3 ? 0 : 1), "bytes sent")
+            #expect(await bench.versions[file.id]?.count == (yes == 4 && how != 1 ? 2 : 1))
+            #expect(await bench.names.count == (yes == 4 && how == 1 ? 2 : 1))
+            #expect(await bench.discards.isEmpty)
+        }
+    }
+
     /* A 4,000 x 3,000 JPEG made here: rendering it takes long enough for a cancel to land inside the run. */
     static func bigJpeg() throws -> Data {
         let context = CGContext(data: nil, width: 4000, height: 3000, bitsPerComponent: 8, bytesPerRow: 0,

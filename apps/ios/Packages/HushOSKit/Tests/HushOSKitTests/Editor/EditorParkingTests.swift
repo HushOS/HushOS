@@ -120,6 +120,25 @@ import Testing
     }
 
     /*
+     * The image editor goes before its picture was open. Fails if a screen torn down forgets that it is to be presented again; or if one
+     * of a family that ended opens again, also where the editor never came.
+     */
+    @Test func anEditorNotYetOpenComesBackUnlessItsFamilyIsGone() {
+        let left = KeptEditor(ref: notes, image: true, unsaved: true, offered: false, grant: nil)
+        var waiting: KeptEditor?
+        KeptEditor.left(&waiting, left, of: notes, ended: { _ in false })
+        #expect(waiting == left)
+        KeptEditor.left(&waiting, nil, of: notes, ended: { _ in false })
+        #expect(waiting == left)
+        KeptEditor.follow(&waiting, ended: { $0 == other })
+        #expect(waiting == left)
+        KeptEditor.follow(&waiting, ended: { $0 == notes })
+        #expect(waiting == nil)
+        KeptEditor.left(&waiting, left, of: notes, ended: { $0 == notes })
+        #expect(waiting == nil)
+    }
+
+    /*
      * Access to the file is lost with its editor on screen, parked, or as it is presented again. Fails if one of them leaves the draft the
      * lock put away; or if an account that merely changed, or a refresh that couldn't tell, takes it.
      */
@@ -372,5 +391,11 @@ import Testing
         #expect(EditAccess.family(removed: false, write: nil) == .uncertain)
         #expect(EditAccess.family(removed: false, write: .keysChanged) == .uncertain)
         #expect(EditAccess.family(removed: false, write: .readOnly) == .viewOnly)
+        // A save on its way: a folder waiting for its new keys, or that didn't open, stops none that began before it did.
+        #expect(EditAccess.familyWhileSaving(removed: false, accepted: true, write: .keysChanged) == .allowed)
+        #expect(EditAccess.familyWhileSaving(removed: false, accepted: true, write: nil) == .allowed)
+        #expect(EditAccess.familyWhileSaving(removed: false, accepted: true, write: .readOnly) == .viewOnly)
+        #expect(EditAccess.familyWhileSaving(removed: false, accepted: false, write: nil) == .uncertain)
+        #expect(EditAccess.familyWhileSaving(removed: true, accepted: false, write: nil) == .lost)
     }
 }

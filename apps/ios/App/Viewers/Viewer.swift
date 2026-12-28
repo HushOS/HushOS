@@ -34,6 +34,9 @@ struct FileViewer: View {
     @State private var failed = false
     /* Why, in words: the server's own reason when it answered. */
     @State private var failure = ""
+    /* It failed as nobody answered, and this phone has an older copy of it; and that copy was asked for. */
+    @State private var olderHere = false
+    @State private var askingOlder: Task<Void, Never>?
     @State private var attempt = 0
     /* The player of the video that came down (VideoPlayer.swift), and where on the window a picture has its place. */
     @State private var video: VideoPlaying?
@@ -57,7 +60,9 @@ struct FileViewer: View {
     @State private var notText: String?
     @State private var notImage: String?
     /* Unsaved changes to its picture are on this phone: Edit gives them back whatever the file holds by now. */
-    @State private var pictureKept: String?
+    @State private var pictureKept: (key: String, kept: Bool)?
+    /* Edit was tapped on this file while that was still being looked up: the editor opens once it is known. */
+    @State private var editAsked: String?
     /* Moved on when something asks the viewer to go (a link): the editor asks about its changes, then closes. */
     @State private var leaveAsked = 0
     /* The file on screen (id and version) read as text although its name says nothing: offered Edit too. */
@@ -140,14 +145,7 @@ struct FileViewer: View {
                 // family folder this phone may write. Never an earlier version.
                 // Sliding along the row, or for the moment a photo's row takes, the buttons stay as they are and do nothing.
                 if editable || imageEditable {
-                    Button {
-                        guard passing == nil else { return }
-                        // Work an unfold left waiting is taken back first: a new editor never opens over it.
-                        if presentHeldEditor() || presentHeldImageEditor() { return }
-                        // From here a link waits for the editor (DriveStore.route) instead of replacing the screens under it.
-                        store.editorOpen = true
-                        if editable { editing = current } else { imageEditing = current }
-                    } label: { HeaderIcon(symbol: "pencil") }
+                    Button(action: edit) { HeaderIcon(symbol: "pencil") }
                         .accessibilityLabel(EditorWords.edit)
                 }
                 if store.capabilities(of: current).share {
@@ -281,6 +279,9 @@ struct FileViewer: View {
             } catch {
                 guard let words = ErrorWords.say(error, otherwise: "Try again.") else { return }
                 (failure, failed) = (words, true)
+                olderHere = version == nil && Offline.olderCopy(of: current, family: store.keptID(current).groupId, after: error) != nil
+                // Shown before it came down, for a picture kept here (`Opener.open`): that its share ended is found out now. What is unsaved stays.
+                if version == nil { _ = await store.endedWithShare(current, after: error) }
             }
             // A file of no kind it knows whose bytes read as text (an extensionless README): offered Edit, as the web's
             // viewer does after its sniff. The editor reads and checks it again for itself.
@@ -301,7 +302,7 @@ struct FileViewer: View {
         // again): asked again once the family has been shown anew. The fetch lists the file's folder itself when the vault
         // doesn't hold its row (Vault.holdForCopy), so the retry doesn't wait on the screens' listings.
         .onChange(of: familyShown) { _, _ in
-            if failed { failed = false; attempt += 1 }
+            if failed { again() }
         }
         .onChange(of: listedHere, initial: true) { _, id in
             if let id { seenListed = id }
@@ -317,7 +318,9 @@ struct FileViewer: View {
             showVideo(videoPage)
             if timeline != nil { store.photos.pictures.cameToRow = { came += 1 } }
         }
+        .onChange(of: current.pageKey) { leaveOlder() }
         .onDisappear {
+            leaveOlder()
             (store.sharedOnScreen, store.viewerOpen) = (nil, false)
             showVideo(.init(copy: url, video: false, shown: false))
             if timeline != nil {
@@ -338,8 +341,9 @@ struct FileViewer: View {
         .task(id: "shared-\(current.pageKey)-\(store.mountsSeen)-\(store.offlineVersion)") {
             await lookWhetherShared()
         }
-        // A family's removal takes everything with it, an open editor and its text included, whatever moved before. Not an
-        // editor that went on to a copy in the person's own files: it stays over this viewer, which goes when it closes.
+        // A family's end takes everything with it, an open editor and its text included, whatever moved before. Not an editor that
+        // went on to a copy in the person's own files, or of a family that only can't be checked: it stays over this viewer, which
+        // goes when it closes.
         .onChange(of: familyGone) { _, gone in
             guard gone, !editorStays else { return }
             editing = nil
@@ -354,8 +358,12 @@ struct FileViewer: View {
         .onChange(of: editable || imageEditable) { resumeEditor() }
         .task(id: "\(sniffKey(current))-\(imageEditing == nil)") {
             let (key, file, vault) = (sniffKey(current), current, store.vault)
+            pictureKept = nil
+            if editAsked != key { editAsked = nil }
             let kept = await DraftLane.read { await vault.holdsPicture(of: file) }
-            if sniffKey(current) == key { pictureKept = kept ? key : nil }
+            guard sniffKey(current) == key else { return }
+            pictureKept = (key, kept)
+            if editAsked == key, editable || imageEditable { edit() }
         }
         // Or its file can't be changed any more, which only the shares' list or the family's check says.
         .onChange(of: returning) { resumeEditor() }
@@ -443,7 +451,7 @@ struct FileViewer: View {
             Passing(small: small(passing))
         } else if isArchive {
             // A zip opens as the list of what is inside it, read by range; it is never fetched whole to a file.
-            ArchiveScreen(item: current, adopted: { current = $0 })
+            ArchiveScreen(item: current, tries: attempt, adopted: { current = $0 }, older: version == nil ? .init(here: olderThanArchive, open: openOlder, asking: askingOlder != nil) : nil)
                 // A view of its own per file: paging from one zip to another never carries its failure,
                 // listing or download rows over (a newer row of the same file keeps its id, and its view).
                 .id(current.ref)
@@ -471,9 +479,45 @@ struct FileViewer: View {
         } else if failed {
             EmptyStateView(title: "“\(current.name)” couldn’t be opened",
                            message: store.offline ? "You’re offline. Files kept on this phone still open." : failure) {
-                Button("Try again") { failed = false; attempt += 1 }.buttonStyle(PrimaryCapsuleStyle())
+                Button("Try again", action: again).buttonStyle(PrimaryCapsuleStyle())
+                if olderHere { Button("Open older version", action: openOlder).buttonStyle(SecondaryCapsuleStyle()).disabled(askingOlder != nil) }
             }
+            .scrollsWhenTall()
         }
+    }
+
+    private func again() { failed = false; attempt += 1 }
+
+    /* The archive couldn't be listed: whether the server is out of reach and this phone keeps an older version. */
+    private func olderThanArchive() async -> Bool {
+        let (item, group) = (current, store.keptID(current).groupId)
+        guard Offline.outdatedCopy(of: item, family: group) != nil, let silence = await store.unanswered(item) else { return false }
+        return Offline.olderCopy(of: item, family: group, after: silence) != nil
+    }
+
+    /* Over this page, which keeps Edit for unsaved changes. Not once it was left, paged on from (`leaveOlder`), or an editor was opened. */
+    private func openOlder() {
+        askingOlder = Task {
+            await Opener.older(current, store: store, stands: { !Task.isCancelled && !store.editorOpen }, again: again)
+            if !Task.isCancelled { askingOlder = nil }
+        }
+    }
+
+    /* Edit: the editor for what the file is, or for its picture's changes kept here, which come first. */
+    private func edit() {
+        guard passing == nil, editing == nil, imageEditing == nil else { return }
+        // Work an unfold left waiting is taken back first: a new editor never opens over it.
+        if presentHeldEditor() || presentHeldImageEditor() { return }
+        guard let image = KeptFirst.opensImage(text: editable, kept: keptHere) else { return editAsked = sniffKey(current) }
+        editAsked = nil
+        // From here a link waits for the editor (DriveStore.route) instead of replacing the screens under it.
+        store.editorOpen = true
+        if image { imageEditing = current } else { editing = current }
+    }
+
+    private func leaveOlder() {
+        askingOlder?.cancel()
+        askingOlder = nil
     }
 
     /*
@@ -500,7 +544,7 @@ struct FileViewer: View {
         case .open: break
         case .say, .nothing:
             store.resumeEditor = nil
-            if at.unsaved { store.notify(DriveStore.editorAway, untilRead: true) }
+            store.sayKept(at, DriveStore.editorAway)
             return
         }
         store.editorOpen = true
@@ -592,8 +636,8 @@ struct FileViewer: View {
 
     /* Whether an editor open over `item`, kept for what is unsaved in it, says that its share ended (EditorWords.ended). */
     private func editorSaysEnded(_ item: Opened) -> Bool {
-        store.editorWork.held(key: item.ref, owner: store.vault).map(store.editAccess) == .ended
-            || store.imageWork.held(key: item.ref, owner: store.vault).map(store.imageAccess) == .ended
+        store.editorWork.held(key: item.ref, owner: store.vault).map { store.editAccess($0) } == .ended
+            || store.imageWork.held(key: item.ref, owner: store.vault).map { store.imageAccess($0) } == .ended
     }
 
     private func sniffKey(_ item: Opened) -> String { "\(item.pageKey)-\(item.node.currentVersion?.id ?? "")" }
@@ -610,8 +654,11 @@ struct FileViewer: View {
      */
     private var imageEditable: Bool {
         ImageEditing.offersEdit(image: readAsImage == sniffKey(current), size: current.size, earlierVersion: version != nil,
-                                editTools: store.capabilities(of: current).editTools, kept: pictureKept == sniffKey(current))
+                                editTools: store.capabilities(of: current).editTools, kept: keptHere == true)
     }
+
+    /* Whether unsaved changes to a picture are kept here for the file on screen; nil until that was looked for. */
+    private var keptHere: Bool? { pictureKept.flatMap { $0.key == sniffKey(current) ? $0.kept : nil } }
 
     /* How many times the file's family was shown (FamilySync's checks): nil for a file in no family. */
     private var familyShown: Int? {
@@ -640,7 +687,7 @@ struct FileViewer: View {
         return seenListed == current.ref && store.folders[current.node.parentId ?? ""] != nil && listedHere == nil
     }
 
-    /* Its family removed, forked or refused: nothing of it stays on screen, an editor's text included. */
+    /* Its family removed, forked or refused: nothing of it stays on screen but an editor with unsaved changes, where it hasn't ended (`editorStays`). */
     private var familyGone: Bool {
         guard version == nil else { return false }
         guard store.isFamily(current), let groupId = store.familyAreaGroups[current.node.workspaceId.lowercased()],
@@ -943,10 +990,14 @@ enum Opener {
         return Task {
             let item = await store.newest(tapped)
             guard store.current(session) else { return }
+            // Unsaved changes to its picture come first, whatever is in the file by now: the viewer has Edit, and brings the file down itself.
+            let vault = store.vault
+            let kept = await KeptFirst.opensAtOnce(item.ref, editTools: store.capabilities(of: item).editTools, waiting: store.resumeEditor) { await vault.holdsPicture(of: item) }
+            guard store.current(session) else { return }
             // A zip is never fetched whole: the viewer reads its list and the entries asked for by range.
             if ArchiveEntries.handles(name: item.name, mime: item.metadata.mime) {
                 // One kept and replaced since: whether the server answers says which copy there is to read.
-                if Offline.outdatedCopy(of: item, family: store.keptID(item).groupId) != nil {
+                if !kept, Offline.outdatedCopy(of: item, family: store.keptID(item).groupId) != nil {
                     let error = await store.unanswered(item)
                     guard store.current(session) else { return }
                     if let error, openOlder(item, after: error, in: session, store: store, show: show) { return }
@@ -954,7 +1005,7 @@ enum Opener {
                 return show(item)
             }
             do {
-                _ = try await store.fetch(item)
+                if !kept { _ = try await store.fetch(item) }
                 guard store.current(session) else { return }
                 show(item)
             } catch {
@@ -972,6 +1023,15 @@ enum Opener {
                 refused(item, error, store: store)
             }
         }
+    }
+
+    /* From the page of a file that couldn't come down: its older copy, or `again` once the server answers. Nothing unless the page `stands`. */
+    static func older(_ item: Opened, store: DriveStore, stands: () -> Bool, again: @escaping () -> Void) async {
+        guard let session = store.beginSession() else { return }
+        let silence = await store.unanswered(item)
+        guard store.current(session), stands() else { return }
+        if let silence, openOlder(item, after: silence, in: session, store: store, show: { _ in again() }) { return }
+        again()
     }
 
     private static func refused(_ item: Opened, _ error: Error, store: DriveStore) {

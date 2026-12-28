@@ -115,6 +115,20 @@ public struct KeptEditor: Equatable, Sendable {
         waiting = nil
         return at
     }
+
+    /*
+     * An image editor of `ref` went before its picture was open. Its screen was only torn down: it waits as `waiting`, to be presented
+     * again; not once its family ended (`ended`).
+     */
+    public static func left(_ waiting: inout KeptEditor?, _ taken: KeptEditor?, of ref: NodeRef, ended: (NodeRef) -> Bool) {
+        waiting = taken ?? waiting
+        follow(&waiting, ended: ended)
+    }
+
+    /* A family ended with an editor of one of its files still to be opened again: what it had unsaved went with the family. */
+    public static func follow(_ waiting: inout KeptEditor?, ended: (NodeRef) -> Bool) {
+        if let at = waiting, ended(at.ref) { waiting = nil }
+    }
 }
 
 /*
@@ -246,5 +260,15 @@ public enum EditAccess: Sendable, Equatable {
         case .readOnly?: return .viewOnly
         case .keysChanged?, nil: return .uncertain
         }
+    }
+
+    /*
+     * The same for a save on its way, asked again before its bytes go and before the version is made. `accepted`: the family's last
+     * check. A folder that waits for its new keys stops no save that began before it did: the save waits them out itself.
+     */
+    public static func familyWhileSaving(removed: Bool, accepted: Bool, write: AreaWrite?) -> EditAccess {
+        if removed { return .lost }
+        guard accepted else { return .uncertain }
+        return write == .readOnly ? .viewOnly : .allowed
     }
 }

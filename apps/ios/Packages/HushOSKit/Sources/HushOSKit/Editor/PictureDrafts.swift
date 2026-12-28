@@ -214,6 +214,23 @@ extension DraftStore {
     private func set(_ owned: Bool) { self.owned = owned }
 }
 
+/* A picture kept here is what Edit opens first, whatever another device has put in the file since, and is looked for before the file comes down. */
+public enum KeptFirst {
+    /* Whether Edit opens the image editor rather than the text editor, which takes the file by now (`text`); nil until it is known whether one is kept. */
+    public static func opensImage(text: Bool, kept: Bool?) -> Bool? { text ? kept : true }
+
+    /*
+     * Whether `file` opens at once, for a picture kept for it, which needs neither a connection nor room for the new file. Looked for
+     * where this person may edit, and where the editor open as the app locked is to come back (`waiting`): its share may only be viewed
+     * by now, and what was unsaved is still theirs.
+     */
+    @MainActor public static func opensAtOnce(_ file: NodeRef, editTools: Bool, waiting: KeptEditor?, look: @escaping @Sendable () async -> Bool) async -> Bool {
+        let comesBack = waiting.map { $0.ref == file && $0.image && $0.unsaved } ?? false
+        guard editTools || comesBack else { return false }
+        return await DraftLane.read(look)
+    }
+}
+
 private extension PictureChanges {
     init(_ edit: ImageEdit) { self.init(operations: edit.operations, removeDetails: edit.removeDetails) }
 }
@@ -234,8 +251,13 @@ extension Vault {
         return store.picture(at: draftPlace(of: file), key: key)
     }
 
-    public func holdsPicture(of file: Opened, store: DraftStore = .shared) -> Bool {
-        (try? unlockAccount()).map { store.holdsPicture(at: draftPlace(of: file), key: $0) } ?? false
+    public func holdsPicture(of file: Opened, store: DraftStore = .shared) -> Bool { holdsDraft(at: file.ref, picture: true, store: store) }
+
+    /* Whether unsaved changes of a file are kept, by its ids: to its picture, or its text. */
+    public func holdsDraft(at file: NodeRef, picture: Bool, store: DraftStore = .shared) -> Bool {
+        guard let key = try? unlockAccount() else { return false }
+        let place = DraftPlace(userId: session.userId, workspaceId: file.workspaceId, nodeId: file.nodeId)
+        return picture ? store.holdsPicture(at: place, key: key) : store.holds(at: place, key: key)
     }
 
     public func removePicture(of file: Opened, store: DraftStore = .shared) -> Bool {

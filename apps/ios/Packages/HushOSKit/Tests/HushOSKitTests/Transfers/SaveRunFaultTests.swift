@@ -243,7 +243,7 @@ struct FaultyDrive: SaveRunWriter {
     func uploadResult(_ bytes: Data, name: String, mime: String?, in folder: Opened, replacing: Opened?, startedFrom: String?, thumbnail: Data?,
                       signing: (metadata: Signing, version: Signing), attributes: [String: String], editSession: EditSessionSave?,
                       onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
-                      onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
+                      onCompleting: @escaping @Sendable (String) async throws -> Void) async throws -> Opened {
         let nodeId = replacing?.id ?? "node-\(UUID().uuidString.prefix(8))"
         let version = replacing != nil
         let uploadId = try await call(.begin, { world.begin(nodeId, version: version, parent: folder.id) }, refused: refuse)
@@ -251,7 +251,7 @@ struct FaultyDrive: SaveRunWriter {
         do {
             try onBegun(Vault.BegunIds(workspaceId: "ws", uploadId: uploadId, nodeId: nodeId, versionId: uploadId))
             for _ in 1 ... 2 { try await call(.part, {}, refused: refuse) }
-            try onCompleting(uploadId)
+            try await onCompleting(uploadId)
         } catch {
             // The vault's own abort of an upload it began (not a clean-up request): no session of a run to ask.
             _ = await abortUpload(uploadId, in: "ws", while: { true })
@@ -263,7 +263,7 @@ struct FaultyDrive: SaveRunWriter {
     /* As the vault streams one: begun and recorded, then read a piece at a time (each read a wait that may fail), then completed. */
     func uploadStreamed(_ stream: EntryStream, name: String, mime: String?, in folder: Opened, signing: (metadata: Signing, version: Signing),
                         attributes: [String: String], onBegun: @escaping @Sendable (Vault.BegunIds) throws -> Void,
-                        onCompleting: @escaping @Sendable (String) throws -> Void) async throws -> Opened {
+                        onCompleting: @escaping @Sendable (String) async throws -> Void) async throws -> Opened {
         let nodeId = "node-\(UUID().uuidString.prefix(8))"
         let uploadId = try await call(.begin, { world.begin(nodeId, version: false, parent: folder.id) }, refused: refuse)
         do {
@@ -274,7 +274,7 @@ struct FaultyDrive: SaveRunWriter {
                 try await call(.read, {}, refused: { throw EntryStreamFailure.short })
                 at += UInt64(try await stream.read(at: at, length: min(5, stream.size - at)).count)
             }
-            try onCompleting(uploadId)
+            try await onCompleting(uploadId)
         } catch {
             // As the vault does: a read that fails ends the upload, and its reservation goes.
             stream.fail(error)

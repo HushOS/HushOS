@@ -292,7 +292,7 @@ private fun Opened(model: DriveViewModel, state: DriveState) {
             model.closeReading()
             openElsewhere(context, reading.uri, reading.file, model)
         }, unreadable = { missing -> model.unreadable(context, reading, missing) },
-            edit = com.hushos.app.ui.drive.editsReading(model, state, reading)?.let { { com.hushos.app.ui.drive.editsReading(model, model.state.value, reading)?.let { row -> model.edit(row) } } },
+            edit = com.hushos.app.ui.drive.editsReading(model, state, reading)?.let { { com.hushos.app.ui.drive.editsReading(model, model.state.value, reading)?.let { row -> model.startEditing(row) } } },
             updateOwed = model.updateOwed) {
             // As the image viewer says it of the file on screen, under the bar. The way to check its writer is the app's to show, beneath this.
             reading.marked?.let { (item, version) ->
@@ -317,14 +317,16 @@ private fun Opened(model: DriveViewModel, state: DriveState) {
     state.editing?.let { id -> model.textEdit?.takeIf { it.item.id == id }?.let { edit ->
         val may = mayChangeNow(model, state, edit.target)
         val why = if (may == false) whyUnchangeable(model, state, edit.target) else null
-        LaunchedEffect(may, why, edit.target) { edit.mayChange(may, why) }
-        TextEditorScreen(edit, close = model::closeEditor, marks = { row -> EditorMarks(model, state, row, edit.contentUnknown) })
+        val unsure = !model.families.savesNow(edit.target)
+        LaunchedEffect(may, why, edit.target, unsure) { edit.mayChange(may, why, unsure) }
+        TextEditorScreen(edit, close = model::closeEditor, checkAgain = { model.families.checkAgain(edit.target) }, marks = { row -> EditorMarks(model, state, row, edit.contentUnknown) })
     } }
     state.editingImage?.let { id -> model.imageEdit?.takeIf { it.item.id == id }?.let { edit ->
         val may = mayChangeNow(model, state, edit.target)
         val why = if (may == false) whyUnchangeable(model, state, edit.target) else null
-        LaunchedEffect(may, why, edit.target) { edit.mayChange(may, why) }
-        com.hushos.app.ui.viewers.ImageEditorScreen(edit, close = model::closeImageEditor, marks = { row -> EditorMarks(model, state, row, edit.markUnknown) })
+        val unsure = !model.families.savesNow(edit.target)
+        LaunchedEffect(may, why, edit.target, unsure) { edit.mayChange(may, why, unsure) }
+        com.hushos.app.ui.viewers.ImageEditorScreen(edit, close = model::closeImageEditor, checkAgain = { model.families.checkAgain(edit.target) }, marks = { row -> EditorMarks(model, state, row, edit.markUnknown) })
     } }
     // After the viewers too: asked from one, it lies above it on a phone turned meanwhile.
     if (state.gate == Gate.SIGNED_IN) com.hushos.app.ui.sharing.RunQuestion(model)

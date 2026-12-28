@@ -151,6 +151,27 @@ extension OnFakeDrive {
         }
 
         /*
+         * This phone lost its record of the family, and as it joins again the server shows another history. Fails if what is unsaved in the
+         * family's folder stays, or the screens aren't told, because the fork was met by a join and not by a sync.
+         */
+        @Test func aForkMetWhileJoiningIsTheFamilysEnd() async throws {
+            let family = try FamilyFixture()
+            let (server, phone) = try await newcomer(family)
+            defer { phone.done() }
+            _ = try joinedView(try await phone.sync.joinStatus(family.groupId))
+            let key = try await phone.vault.unlockAccount()
+            let place = DraftPlace(userId: family.member.userId, workspaceId: family.workspaceId, nodeId: family.fileId)
+            let typed = Draft(frame: DraftFrame(baseVersionId: family.fileId, format: TextFormat(encoding: .utf8, lineEnding: .lf, mixed: false), savedAt: UInt64(Date().timeIntervalSince1970 * 1000)),
+                              text: "mine", selection: DraftSelection(from: 0, to: 0), sourceVersionId: nil)
+            #expect(phone.drafts.write(typed, at: place, key: key))
+            phone.records.delete(userId: family.member.userId, groupId: family.groupId)
+            try server.storeSettings(pin: nil)
+            server.serve(chain: [family.r1, family.r2Other])
+            guard case .fork = try await phone.sync.joinStatus(family.groupId) else { Issue.record("no fork"); return }
+            #expect(phone.drafts.read(at: place, key: key).isAbsent && phone.vault.familyEnds.has(family.workspaceId))
+        }
+
+        /*
          * The family guard can't be stored (a full disk): the join stops with the storage words,
          * no device record is written, and nothing is opened; once storage works again the same
          * phone finishes the join from its joins record and stores the guard. Fails if the record
