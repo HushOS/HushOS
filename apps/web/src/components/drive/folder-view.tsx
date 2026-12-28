@@ -108,6 +108,7 @@ import {
     driveError,
     driveKeys,
     deviceFolderQueryOptions,
+    sharedQueryOptions,
     folderQueryOptions,
     useFolderFirst,
     formatWhen,
@@ -630,7 +631,11 @@ export function FolderView({
             const child = cached?.children.find((node) => node.id === folderId);
             if (cached && child) return [...cached.ancestors, cached.folder, child];
         }
-        return null;
+        // One somebody shared: Shared lists it, and with it who shared it.
+        const mount = queryClient
+            .getQueryData(sharedQueryOptions.queryKey)
+            ?.find(({ node, error }) => node.id === folderId && !error);
+        return mount ? [mount.node] : null;
     }, [listing.data, queryClient, folderId]);
     const crumbs = useMemo(
         () => (listing.data ? [...listing.data.ancestors, listing.data.folder] : (knownPath ?? [])),
