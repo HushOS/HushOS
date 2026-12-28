@@ -962,13 +962,38 @@ export function EmptyState({
 }
 
 /*
- * Placeholder rows while a list loads, shaped like the rows that will replace them. While the
- * drive is still opening, they hold its one line up instead of showing (first-paint.ts).
+ * How long a wait shows nothing at all: most are over by then, and grey rows that come and go
+ * within it are a flicker.
  */
-export function SkeletonRows({ rows = 6 }: { rows?: number }) {
+export const QUIET_MS = 150;
+/*
+ * When what `key` names was asked for. A page that loads in stages gives it to each stage's
+ * placeholders, so that ones already showing don't go and come back as one stage follows another.
+ */
+export function useSince(key: string) {
+    const [asked, setAsked] = useState(() => askedNow(key));
+    if (asked.key !== key) setAsked(askedNow(key));
+    return asked.at;
+}
+const askedNow = (key: string) => ({ key, at: performance.now() });
+/* A placeholder's style: out of sight until the wait, begun at `since` (or as it is drawn), has lasted. */
+export function useQuiet(since?: number): CSSProperties {
+    const [left] = useState(() =>
+        since === undefined ? QUIET_MS : Math.round(since + QUIET_MS - performance.now()),
+    );
+    return { animation: `quiet 0s ${left}ms both` };
+}
+
+/*
+ * Placeholder rows while a list loads, shaped like the rows that will replace them, and standing
+ * where those will: whatever is above the rows is drawn with them. While the drive is still
+ * opening, they hold its one line up instead of showing (first-paint.ts).
+ */
+export function SkeletonRows({ rows = 6, since }: { rows?: number; since?: number }) {
     useHoldFirstPaint();
+    const quiet = useQuiet(since);
     return (
-        <output aria-label="Loading" className="flex flex-col">
+        <output aria-label="Loading" className="flex flex-col" style={quiet}>
             {Array.from({ length: rows }, (_, index) => (
                 <div
                     key={index}
@@ -1125,13 +1150,4 @@ export function HiddenSortToggle({
             <Arrow className="size-3.5" aria-hidden="true" />
         </button>
     );
-}
-
-/*
- * A row's place in the list, for the entrance in styles.css ([data-reveal]): rows fade in,
- * rise and sharpen one after another as a folder opens or an item arrives, the stagger
- * stopping at the fourteenth so a long list is not kept waiting. Off under reduced motion.
- */
-export function reveal(index: number) {
-    return { 'data-reveal': '', style: { '--i': index } as CSSProperties };
 }

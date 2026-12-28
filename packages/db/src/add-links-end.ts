@@ -1,6 +1,7 @@
 import { and, eq, gt, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import { db } from './client';
 import type { Tx } from './drive';
+import { copyWhenRetired } from './retire-objects';
 import {
     driveAddLinks,
     driveObjectDeletions,
@@ -81,12 +82,13 @@ export async function dropSentFiles(tx: Tx, which: SQL) {
             delete from ${driveObjects} using gone where ${driveObjects.id} = gone.object_id
             returning ${driveObjects.id}, ${driveObjects.workspaceId}, ${driveObjects.objectKey},
                 ${driveObjects.ciphertextSize}, ${driveObjects.status}, ${driveObjects.replicatedAt},
-                gone.sent
+                ${driveObjects.copyBegun}, gone.sent
         ),
         queued as (
             insert into ${driveObjectDeletions}
-                (object_id, workspace_id, object_key, published, replicated)
-            select id, workspace_id, object_key, status = 'ready', replicated_at is not null
+                (object_id, workspace_id, object_key, published, replicated, copy_begun, ciphertext_size)
+            select id, workspace_id, object_key, status = 'ready', replicated_at is not null,
+                ${copyWhenRetired(sql`status`, sql`copy_begun`)}, ciphertext_size
             from objects
             on conflict do nothing
         ),

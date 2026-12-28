@@ -256,7 +256,7 @@ const overview: Overview = {
         bytes: GiB(305),
         lastAuditedAt: iso(3),
     },
-    outbox: { pending: 5 },
+    outbox: { pending: 5, failed: 1 },
     reports: { open: 1, held: 2 },
     missing: [
         {

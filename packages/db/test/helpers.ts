@@ -609,6 +609,50 @@ export async function behindRow<T>(
     }
 }
 
+/*
+ * A copy to the replica that begins just as `remove` deletes its object, each going first once: the
+ * other waits on its uncommitted row. Gives back what the outbox then says of a copy.
+ */
+export async function copyRacesDeletion(
+    first: 'copy' | 'deletion',
+    objectId: string,
+    remove: () => Promise<unknown>,
+    beginCopy: (objectId: string) => Promise<boolean>,
+) {
+    if (first === 'copy')
+        await behindRow(
+            {
+                text: 'update drive_objects set copy_begun = true where id = $1',
+                values: [objectId],
+            },
+            remove,
+            async () => {},
+        );
+    else {
+        let begun: Promise<boolean> | undefined;
+        await behindRow(
+            {
+                // The deletion has the object's row by the time it comes to this one.
+                text: `insert into drive_object_deletions
+                           (object_id, workspace_id, object_key, published)
+                       values ($1, $1, 'held', false)`,
+                values: [objectId],
+            },
+            remove,
+            async (held) => {
+                begun = beginCopy(objectId);
+                await held.query('select pg_sleep(0.3)');
+                await held.query('rollback');
+            },
+        );
+        if (!(await begun)) throw new Error('the copy was not begun');
+    }
+    const { rows } = await db.execute<{ copy_begun: boolean | null }>(
+        sql`select copy_begun from drive_object_deletions where object_id = ${objectId}`,
+    );
+    return rows[0]?.copy_begun;
+}
+
 /* A link that lets people add files, as its maker's device sends it: sizes right, contents random. */
 export function addLinkInput(
     on: { workspaceId: string; nodeId: string; makerUserId: string },

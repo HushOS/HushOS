@@ -120,11 +120,9 @@ struct ImageEditorScreen: View {
     @State private var session = EditSession<Vault>()
     /* What the app lock asks before it takes the keys (AppLock.keepsWork). */
     @State private var keeping: (() -> Void)?
-    /* The drafts' generation as this editor opened: after a wipe since, nothing of it is kept. */
-    @State private var asked: UInt64?
     /* The changes kept for the lock are given up: what is read next is the file. */
     @State private var givenUp = false
-    /* The draft of these changes, made or taken back here. */
+    /* The draft of these changes, made or taken back here, and what a write of it is asked under: parked with them (ImageEditorState). */
     @State private var draft = KeptPicture()
     /* The changes that came back from it: the notice that says so stays until they are touched. */
     @State private var broughtBack: [ImageEditOp]?
@@ -189,7 +187,6 @@ struct ImageEditorScreen: View {
         .task(id: "\(heldKey)-\(unjudged)") { if unjudged { await store.judgeFamilyItems([marked ?? shown]) } }
         .onAppear {
             store.editorOpen = true
-            if asked == nil { asked = DraftStore.shared.generation }
             keeping = AppLock.shared.keepsWork { await keepNow() }
         }
         .onDisappear {
@@ -553,6 +550,7 @@ struct ImageEditorScreen: View {
             }
         }
         guard let token = session.take(store.vault) else { return }
+        draft.opened()
         let vault = token.owner
         let from = target ?? item
         // Changes the app lock put away come back with the picture they were made on: nothing is asked of the server for them.
@@ -635,7 +633,7 @@ struct ImageEditorScreen: View {
         destination = place
         startedFrom = base
         pictureFrom = kept == nil ? base : kept?.source
-        draft = KeptPicture(owned: kept != nil)
+        draft = draft.reading(owned: kept != nil)
         broughtBack = kept?.changes.operations
         saveSession = SaveSession()
         status = nil
@@ -975,7 +973,7 @@ struct ImageEditorScreen: View {
         }
         guard !toMine, let bytes, let startedFrom else { return false }
         let kept = saveState.kept(marking.edit, over: startedFrom, source: pictureFrom, in: destination, photo: photo ?? file.name)
-        let vault = store.vault, asked = asked
+        let vault = store.vault, asked = draft.generation
         return await draft.keep { await vault.keepPicture(kept, of: bytes, for: file, asked: asked) }.value
     }
 

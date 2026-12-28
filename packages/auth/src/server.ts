@@ -1144,8 +1144,11 @@ export async function contactSuccession(
     if (!Number.isSafeInteger(from) || from < 1)
         throw new AuthError('Ask from a key version of 1 or more.', 400);
     const chain = await authRepository.successionChain(userId, from);
-    if (!chain) throw new AuthError('No HushOS account with that id has finished setup.', 404);
-    return { links: chain.flatMap(encodeLink) };
+    const links =
+        chain?.flatMap(encodeLink) ??
+        (await authRepository.formerSealerLinks(userId, { granteeUserId: user.id, from }));
+    if (!links) throw new AuthError('No HushOS account with that id has finished setup.', 404);
+    return { links };
 }
 
 /*

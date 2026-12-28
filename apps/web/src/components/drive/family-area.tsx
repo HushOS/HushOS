@@ -49,9 +49,35 @@ export type FamilyArea = {
      * of the server, and nothing in it acts (its rows are never settled).
      */
     device?: true;
+    /*
+     * Which of the family's folders it is in isn't known yet, or whether the family opens at all: the
+     * page's frame alone is drawn, and `workspaceId` and `rootId` name nothing (`areaBeingFound`).
+     */
+    finding?: true;
     /* Drawn from a check made before this page was opened, whose own hasn't answered yet: nothing in it acts. */
     unchecked?: true;
 };
+
+/* A family's folder whose place in it isn't known yet, for the page's frame. */
+export const areaBeingFound = (
+    known: Partial<Pick<FamilyArea, 'groupId' | 'family' | 'mayShare' | 'manager'>> = {},
+): FamilyArea => ({
+    groupId: '',
+    family: '',
+    manager: false,
+    mayShare: false,
+    ...known,
+    workspaceId: '',
+    rootId: '',
+    name: '',
+    // Never written to (`device`): only what the frame looks like.
+    write: 'writable',
+    rotation: null,
+    members: {},
+    recheck: () => {},
+    device: true,
+    finding: true,
+});
 
 const FamilyAreaContext = createContext<FamilyArea | null>(null);
 export const FamilyAreaProvider = FamilyAreaContext.Provider;
