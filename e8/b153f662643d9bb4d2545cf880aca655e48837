@@ -6,7 +6,7 @@ apps/web/src/lib/api/drive-responses.server.ts
   s_4677cab5ae2f49::t_8ea60719e7e371 1073-1075
   s_4677cab5ae2f49::t_0661aaa057d8e1 376
 packages/db/src/history.test.ts
-  s_4677cab5ae2f49::t_3cef63481bd3b1 11,239-308,358-359
+  s_4677cab5ae2f49::t_3cef63481bd3b1 11,239-308,239-246,247-308,358-359
   s_4677cab5ae2f49::t_3f96f7ae299af4 82-90,546-564,673-690,1220-1235
   s_4677cab5ae2f49::t_307579ce194b89 5,30-36,309-357
 apps/web/src/lib/api/drive-responses.test.ts
@@ -17,22 +17,25 @@ packages/db/src/drive.ts
   s_4677cab5ae2f49::t_48a15eefa44759 42-49
   s_4677cab5ae2f49::t_aee6862de1a210 4990
   s_9c147a3d2313cf::t_ea246fdcc04fa6 951,4947-4948,4951,4991,5110-5112,5120,5122,5132-5135,5140
+  s_4677cab5ae2f49::t_7530d3abb0cf94 42-49
 packages/db/src/drive.purge-batch.test.ts
   s_4677cab5ae2f49::t_1e8d88071bb289 5,14
 packages/db/src/drive.purge.test.ts
   s_4677cab5ae2f49::t_ba52d5711c34a5 13,296-328
 apps/web/src/lib/api/past-keys.db.test.ts
-  s_4677cab5ae2f49::t_524ec731a426d3 388-395,398-400,418-423,430-438,440-442
+  s_4677cab5ae2f49::t_524ec731a426d3 388-395,398-400,418-423,418-422,423,430-438,440-442
   s_4677cab5ae2f49::t_dfaf308db62fbf 10,24,34,158,396-397,424
   s_4677cab5ae2f49::t_03093617b9b1a3 401-404,407-408,410-415,425-429,439
   s_4677cab5ae2f49::t_0af8332da308f1 171,173-174,176,405-406,409,416-417
 packages/db/drizzle/20261228164900_versions_index/migration.sql
   s_4677cab5ae2f49::t_fe9da530e117de 1-3,12,31-34
   s_4677cab5ae2f49::t_d29bb05fda1167 4-6,35-46
+  s_9c147a3d2313cf::t_2c4267921edc51 7-11,13-30
 packages/db/drizzle/20261228164900_versions_index/snapshot.json
   s_4677cab5ae2f49::t_38e846ef30c172 1
   s_4677cab5ae2f49::t_b5d19eb294dcb9 2-4,7-28,39-88,105-178
   s_4677cab5ae2f49::t_b5e053c23d464a 5,29-38,89-104
+  s_4677cab5ae2f49::t_07890d7f8c079a 6
 packages/db/src/kept.ts
   s_4677cab5ae2f49::t_8cb431e44d855a 445,453,456,458
 packages/db/src/schema/drive.ts
@@ -70,6 +73,8 @@ packages/db/src/drive.edit-sessions.test.ts
   s_4677cab5ae2f49::t_9b1141117ceb20 227-231,246-247
 packages/db/src/restore.test.ts
   s_4677cab5ae2f49::t_53b6a976f8cc94 127,130-131
+packages/db/src/versions-index.migration.test.ts
+  s_4677cab5ae2f49::t_521e8bff188c4d 1-107
 ---
 {
   "schema_version": "authorship/3.0.0",
