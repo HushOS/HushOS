@@ -1,7 +1,7 @@
-import { lastChanged, contentSize, type DriveNode } from '@hushos/drive/client';
-import type { MemoryFile } from '@hushos/drive/transfers';
+import { contentSize, type DriveNode } from '@hushos/drive/client';
 import type { QueryClient } from '@tanstack/react-query';
 import { driveApi } from '@/lib/drive/drive-api';
+import { attributesFor, coverOnceUp } from '@/lib/drive/album-cover';
 import { signedAs } from '@/lib/drive/checked';
 import {
     clientFor,
@@ -16,9 +16,8 @@ import { SHARE_STAYS } from '@/lib/drive/shared-folder';
 import { familiesSyncQueryOptions } from '@/lib/families/families';
 import { activeFamily, familiesQueryOptions } from '@/lib/families/families-shell';
 import { openReader, readAll } from '@/lib/viewers/previews';
-import { copyStart, queueCopy, SAVE_COPY_MAX_BYTES } from '@/lib/drive/save-copy';
+import { copyStart, memoryFileOf, queueCopy, SAVE_COPY_MAX_BYTES } from '@/lib/drive/save-copy';
 import { openArea } from '@/lib/families/spaces';
-import { thumbnailBytes } from '@/lib/viewers/thumbnails';
 import { onTransferEvent } from '@/lib/drive/transfers/transfers';
 
 /*
@@ -128,15 +127,7 @@ export async function moveAcross(
             const { bytes, truncated } = await readAll(reader, MOVE_MAX_BYTES);
             if (truncated || bytes.byteLength !== contentSize(node))
                 throw new Error(`“${node.name}” couldn’t be read whole, so it wasn’t moved.`);
-            const file: MemoryFile = {
-                kind: 'memory',
-                name,
-                size: bytes.byteLength,
-                type: node.metadata?.mime ?? '',
-                lastModified: Date.parse(lastChanged(node)) || Date.now(),
-                parts: [bytes],
-                thumbnail: await thumbnailBytes(node),
-            };
+            const file = await memoryFileOf(node, name, bytes);
             // Sealed to the stash first, so a reload continues the move rather than losing it.
             id = await queueCopy(start, bytes, {
                 file,
@@ -178,14 +169,17 @@ export async function moveAcross(
         if (refused) throw new Error(refused);
         const [made] = await into.createFolderPath(parent, [name], {
             signAs: (await signedAs(node)).metadata,
-            attributes: node.metadata?.attributes,
+            attributes: attributesFor(node),
         });
         folders.push({ from: node, to: made! });
         tick();
         const queued: string[] = [];
         const children = await clientFor(node.workspaceId).listFolder(node.id);
-        for (const child of children.children)
-            queued.push(...(await moveTree(child, made!, child.name, folders)));
+        for (const child of children.children) {
+            const moved = await moveTree(child, made!, child.name, folders);
+            if (child.kind === 'file') coverOnceUp(node, made!, child, moved[0]!);
+            queued.push(...moved);
+        }
         return queued;
     }
 

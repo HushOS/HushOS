@@ -79,6 +79,12 @@ vi.mock('@/lib/drive/save-copy', () => ({
         world.queued.push(input);
         return `upload-${world.queued.length}`;
     },
+    memoryFileOf: async (_node: unknown, name: string, bytes: Uint8Array) => ({
+        kind: 'memory',
+        name,
+        size: bytes.byteLength,
+        parts: [bytes],
+    }),
 }));
 vi.mock('@/lib/viewers/previews', () => ({
     openReader: () => ({ close: async () => {} }),

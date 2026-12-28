@@ -3,6 +3,7 @@ import { copySignatureForms } from '@hushos/drive/trust';
 import type { QueryClient } from '@tanstack/react-query';
 import { authClient } from '@/lib/auth/auth-client';
 import { deviceSession } from '@/lib/account/device-session';
+import { attributesFor, coverOnceUp } from '@/lib/drive/album-cover';
 import { signedAs } from '@/lib/drive/checked';
 import { driveClient, fileNow, folderQueryOptions, invalidateFolders } from '@/lib/drive/drive';
 import { freeNames } from '@/lib/drive/free-name';
@@ -72,6 +73,26 @@ export async function queueCopy(start: CopyStart, bytes: Uint8Array, input: Enqu
     }
 }
 
+/*
+ * A file's bytes as they go up again: from memory, never a Blob the browser could page to disk, with the
+ * source's own thumbnail, so nothing renders one from the plaintext.
+ */
+export async function memoryFileOf(
+    node: DriveNode,
+    name: string,
+    bytes: Uint8Array<ArrayBuffer>,
+): Promise<MemoryFile> {
+    return {
+        kind: 'memory',
+        name,
+        size: bytes.byteLength,
+        type: node.metadata?.mime ?? '',
+        lastModified: Date.parse(lastChanged(node)) || Date.now(),
+        parts: [bytes],
+        thumbnail: await thumbnailBytes(node),
+    };
+}
+
 export async function saveCopy(
     queryClient: QueryClient,
     nodes: DriveNode[],
@@ -91,7 +112,7 @@ export async function saveCopy(
     // From a link everything is signed as saved from it, whatever it checks as.
     const formsOf = (node: DriveNode) =>
         source === 'link' ? copySignatureForms(node, source) : signedAs(node);
-    async function saveFile(listed: DriveNode, into: DriveNode, name: string) {
+    async function saveFile(listed: DriveNode, into: DriveNode, name: string, from?: DriveNode) {
         const node = source === 'drive' ? await fileNow(listed) : listed;
         const size = contentSize(node) ?? 0;
         if (size > SAVE_COPY_MAX_BYTES)
@@ -100,20 +121,10 @@ export async function saveCopy(
         const reader = openReader(node, true);
         try {
             const { bytes } = await readAll(reader, SAVE_COPY_MAX_BYTES);
-            // Uploaded from memory, never a Blob the browser could page to disk; the source's
-            // own thumbnail comes along, so nothing renders one from the plaintext.
-            const file: MemoryFile = {
-                kind: 'memory',
-                name,
-                size: bytes.byteLength,
-                type: node.metadata?.mime ?? '',
-                lastModified: Date.parse(lastChanged(node)) || Date.now(),
-                parts: [bytes],
-                thumbnail: await thumbnailBytes(node),
-            };
+            const file = await memoryFileOf(node, name, bytes);
             // Sealed to the stash first: the upload moves the bytes to the worker, after which
             // this page no longer holds them.
-            await queueCopy(start, bytes, {
+            const upload = await queueCopy(start, bytes, {
                 file,
                 parent: into,
                 name,
@@ -123,20 +134,21 @@ export async function saveCopy(
                 attributes: node.metadata?.attributes,
                 photo: (await driveClient.photoOf(node)) ?? undefined,
             });
+            if (from) coverOnceUp(from, into, node, upload);
         } finally {
             await reader.close();
         }
         tick();
     }
-    async function saveTree(node: DriveNode, into: DriveNode, name: string) {
-        if (node.kind === 'file') return saveFile(node, into, name);
+    async function saveTree(node: DriveNode, into: DriveNode, name: string, from?: DriveNode) {
+        if (node.kind === 'file') return saveFile(node, into, name, from);
         const [made] = await driveClient.createFolderPath(into, [name], {
             signAs: (await formsOf(node)).metadata,
-            attributes: node.metadata?.attributes,
+            attributes: attributesFor(node),
         });
         tick();
         const children = await driveClient.listFolder(node.id);
-        for (const child of children.children) await saveTree(child, made!, child.name);
+        for (const child of children.children) await saveTree(child, made!, child.name, node);
     }
     try {
         for (const node of nodes) {

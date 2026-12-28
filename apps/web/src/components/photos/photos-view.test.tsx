@@ -43,6 +43,8 @@ function photosOf(groupId: string | null) {
     const mine = groupId === null ? ['own'] : groupId === 'lee' ? ['house'] : [];
     const those = mine.flatMap((space) => (world.spaces[space as Space] ?? []) as Node[]);
     return {
+        clients: [],
+        folderOf: () => null,
         count: those.length,
         read: [{ family: false, read: world.drive }],
         at: (photo: number) => those[photo],
@@ -57,6 +59,7 @@ vi.mock('@/lib/photos/photos', () => ({
         world.asked.push(groupId);
         return {
             photos: photosOf(groupId),
+            photosFor: photosOf,
             backup: world.backup,
             retry: (what: string) => void world.again.push(what),
         };
@@ -72,6 +75,8 @@ vi.mock('@/components/photos/photo-grid', () => ({
     ),
     PhotoSkeleton: () => <output aria-label="Loading" />,
 }));
+vi.mock('@/components/photos/add-to-album-dialog', () => ({ AddToAlbumDialog: () => null }));
+vi.mock('@/lib/photos/album-homes', () => ({ albumHomes: () => [] }));
 vi.mock('@/components/drive/viewers/preview', () => ({
     Preview: (props: Record<string, unknown>) => {
         world.preview = props;
