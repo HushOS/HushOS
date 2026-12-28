@@ -9,6 +9,7 @@ import {
     accountDevices,
     accountRecoveryKeys,
     accountSecurityEvents,
+    notificationEvents,
     opaqueCredentials,
     sessions,
     twoStepAttempts,
@@ -1560,7 +1561,7 @@ describe('step tokens', () => {
 });
 
 describe('a step and what it authorises commit together', () => {
-    test('a sign-in whose session cannot be written spends neither the code nor the token', async () => {
+    test('a sign-in whose session cannot be written spends neither the code nor the token, and tells nobody', async () => {
         const maya = await withApp('maya', 1_000);
         const totp = { method: 'totp', factorId: maya.factorId, step: 1_001 } as const;
         const backup = { method: 'backup', codeHash: maya.codes.hashes[0]! } as const;
@@ -1569,6 +1570,10 @@ describe('a step and what it authorises commit together', () => {
             codes: await twoStep.countBackupCodes(maya.userId),
             failures: (await stateRow(maya.userId))!.consecutiveFailures,
             sessions: (await db.select().from(sessions)).length,
+            events: (await db.select().from(notificationEvents)).map(({ kind, data }) => [
+                kind,
+                data,
+            ]),
         });
         for (const spend of [totp, backup]) {
             await fail(maya.userId, 2);
@@ -1581,13 +1586,14 @@ describe('a step and what it authorises commit together', () => {
                 twoStep.openSteppedSession({
                     tokenHash,
                     spend,
+                    notify: true,
                     session: {
                         tokenHash: maya.session.token,
                         expiresAt: new Date(Date.now() + HOUR),
                     },
                 }),
             ).rejects.toMatchObject({ cause: { code: '23505' } });
-            // Nothing the step did survived: the code, the token and the count are as they were.
+            // Nothing the step did survived: the code, the token and the count are as they were, and no event says otherwise.
             expect(await spent()).toEqual(before);
             expect(await twoStep.getStepAttempt(tokenHash)).toMatchObject({
                 answers: 1,
@@ -1595,12 +1601,24 @@ describe('a step and what it authorises commit together', () => {
             });
             // The same code, on the same token, then signs in.
             expect(
-                (await twoStep.openSteppedSession({ tokenHash, spend, session: newSession() }))
-                    .status,
+                (
+                    await twoStep.openSteppedSession({
+                        tokenHash,
+                        spend,
+                        notify: true,
+                        session: newSession(),
+                    })
+                ).status,
             ).toBe('ok');
             expect((await stateRow(maya.userId))!.consecutiveFailures).toBe(0);
         }
-        expect(await spent()).toMatchObject({ lastStep: 1_001, codes: 9, sessions: 3 });
+        expect(await spent()).toMatchObject({
+            lastStep: 1_001,
+            codes: 9,
+            sessions: 3,
+            // The code's use, once; the app's is not told of.
+            events: [['backup-code-used', { left: 9 }]],
+        });
     });
 
     test('a suspended account gets no session, and its code is not spent', async () => {

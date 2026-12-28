@@ -183,6 +183,50 @@ function targets(
 }
 
 /*
+ * Every event is stored here. A device's place in its list is the last `seq` it was handed, so an
+ * account's events must commit in the order of their numbers: one that committed after a later one
+ * was listed would be passed over for good. So the account's row is locked before the number is
+ * taken, and the next event waits for this one's commit.
+ *
+ * The order: families, then accounts (several by id, as link-notices.ts does, before anything
+ * below), then the account's own rows, its registrations last. `passStep` holds the account
+ * already. No key update, so rows that only reference the account don't wait for it.
+ */
+async function insertEvent(
+    tx: Tx,
+    input: {
+        userId: string;
+        kind: NotificationKind;
+        data?: Record<string, unknown>;
+        onlyDeviceId?: string | null;
+        now?: Date;
+    },
+) {
+    // Refused before anything is stored: an event no device can read is worse than none, since
+    // every device of the account would be pinged for it and then shown nothing.
+    if (!NOTIFICATION_KINDS[input.kind] || !notificationDataValid(input.kind, input.data ?? {}))
+        throw new Error(
+            `A ${String(input.kind)} notification was refused: its data is not that kind's.`,
+        );
+    await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.id, input.userId))
+        .for('no key update');
+    const [event] = await tx
+        .insert(notificationEvents)
+        .values({
+            userId: input.userId,
+            kind: input.kind,
+            data: input.data ?? {},
+            deviceId: input.onlyDeviceId ?? null,
+            createdAt: input.now ?? new Date(),
+        })
+        .returning({ id: notificationEvents.id });
+    return event!.id;
+}
+
+/*
  * Records an event for an account and says which handles to ping, or that the person turned this
  * kind off (nothing recorded). Security notices always go to every live registered device. An
  * `other` event skips an app that still has an unfetched `other` ping from the last minute: it
@@ -211,26 +255,11 @@ export async function recordEvent(
     on: Tx | typeof db = db,
 ): Promise<RecordedEvent | null> {
     const eventClass = NOTIFICATION_KINDS[input.kind];
-    // Refused before anything is stored: an event no device can read is worse than none, since
-    // every device of the account would be pinged for it and then shown nothing.
-    if (!eventClass || !notificationDataValid(input.kind, input.data ?? {}))
-        throw new Error(
-            `A ${String(input.kind)} notification was refused: its data is not that kind's.`,
-        );
     const setting = SETTING_OF[input.kind];
     if (setting && !(await getSettings(input.userId, on))[setting]) return null;
     const now = input.now ?? new Date();
     return on.transaction(async (tx) => {
-        const [event] = await tx
-            .insert(notificationEvents)
-            .values({
-                userId: input.userId,
-                kind: input.kind,
-                data: input.data ?? {},
-                deviceId: input.onlyDeviceId ?? null,
-                createdAt: now,
-            })
-            .returning({ id: notificationEvents.id });
+        const id = await insertEvent(tx, { ...input, now });
         const registered = await tx
             .select({
                 ...targetColumns,
@@ -248,8 +277,7 @@ export async function recordEvent(
                 ),
             )
             .for('update', { of: notificationRegistrations });
-        if (eventClass === 'security')
-            return { id: event!.id, class: eventClass, ...targets(registered) };
+        if (eventClass === 'security') return { id, class: eventClass, ...targets(registered) };
         const coalesceFrom = now.getTime() - OTHER_PING_COALESCE_MS;
         const due = registered.filter(
             (r) =>
@@ -262,7 +290,7 @@ export async function recordEvent(
                 .update(notificationRegistrations)
                 .set({ otherPingedAt: now, otherPingOpen: true })
                 .where(inArray(notificationRegistrations.deviceId, apps));
-        return { id: event!.id, class: eventClass, ...targets(due) };
+        return { id, class: eventClass, ...targets(due) };
     });
 }
 
@@ -278,13 +306,7 @@ export async function storeSecurityEvent<K extends NotificationKind>(
     // The kinds a person can turn off go through `recordEvent`, which asks their settings.
     if (NOTIFICATION_KINDS[input.kind] !== 'security')
         throw new Error(`A ${input.kind} notification is not a security event.`);
-    if (!notificationDataValid(input.kind, input.data))
-        throw new Error(`A ${input.kind} notification was refused: its data is not that kind's.`);
-    const [event] = await tx
-        .insert(notificationEvents)
-        .values({ ...input, createdAt: new Date() })
-        .returning({ id: notificationEvents.id });
-    return event!.id;
+    return insertEvent(tx, input);
 }
 
 /* Where a security event is pinged: every device of the account registered now, and not removed. */

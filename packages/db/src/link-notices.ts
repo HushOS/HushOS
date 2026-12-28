@@ -117,7 +117,9 @@ function recordNotices(link: {
 }) {
     return db.transaction(async (tx) => {
         // The family before its people, and people before the link, in the order everything else
-        // takes them. While the family's row is held nobody leaves it, or stops managing it.
+        // takes them. While the family's row is held nobody leaves it, or stops managing it. People
+        // are held as storing an event holds them (insertEvent), all at once and by id: taken one
+        // by one below, two of these could wait on each other.
         if (link.groupId)
             await tx
                 .select({ id: groups.id })
@@ -131,7 +133,7 @@ function recordNotices(link: {
             .from(users)
             .where(inArray(users.id, everyone))
             .orderBy(users.id)
-            .for('key share');
+            .for('no key update');
         const [held] = await tx
             .select({ due: driveAddLinks.noticesDue })
             .from(driveAddLinks)

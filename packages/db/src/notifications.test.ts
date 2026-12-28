@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeEach, describe, expect, test } from 'vitest';
-import { closeDatabase, createTestAccount, resetDatabase } from '../test/helpers';
+import { afterAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { closeDatabase, createTestAccount, lockObserver, resetDatabase } from '../test/helpers';
 import * as auth from './auth';
 import { db } from './client';
 import * as notifications from './notifications';
@@ -11,6 +11,7 @@ import {
     notificationEvents,
     notificationRegistrations,
     sessions,
+    users,
     workspaces,
 } from './schema';
 
@@ -272,6 +273,82 @@ describe('fetching', () => {
             target: { handle: handle('B') },
         });
         expect((await notifications.listPending(owner.userId, deviceId)).events).toEqual([]);
+    });
+
+    test('two events stored at once: a list read in between passes neither over', async () => {
+        const owner = await registered('A');
+        const { userId, deviceId } = owner;
+        const listed = async () =>
+            (await notifications.listPending(userId, deviceId)).events.map(({ kind }) => kind);
+        const observer = lockObserver();
+        try {
+            // The first has its number and has not committed; the second is stored beside it.
+            let second: Promise<unknown> | undefined;
+            let done = false;
+            await db.transaction(async (tx) => {
+                await notifications.storeSecurityEvent(tx, {
+                    userId,
+                    kind: 'backup-code-used',
+                    data: { left: 9 },
+                });
+                second = notifications
+                    .recordEvent({ userId, kind: 'new-device' })
+                    .finally(() => (done = true));
+                await vi.waitFor(async () => {
+                    if (!done) expect(await observer.waitingOn('users')).toBe(true);
+                }, 10_000);
+                expect(await listed()).toEqual([]);
+            });
+            await second;
+            expect(await listed()).toEqual(['backup-code-used', 'new-device']);
+        } finally {
+            await observer.end();
+        }
+    });
+
+    test('an event that waited for the account comes after the one that held it', async () => {
+        const owner = await registered('A');
+        const { userId, deviceId } = owner;
+        const listed = async () =>
+            (await notifications.listPending(userId, deviceId)).events.map(({ kind }) => kind);
+        const observer = lockObserver();
+        const stored = Promise.withResolvers<void>();
+        const seen = Promise.withResolvers<void>();
+        try {
+            let waiting: Promise<void> | undefined;
+            await db.transaction(async (tx) => {
+                // As a backup code's use holds it.
+                await tx.select().from(users).where(eq(users.id, userId)).for('update');
+                waiting = db.transaction(async (other) => {
+                    await notifications.storeSecurityEvent(other, {
+                        userId,
+                        kind: 'new-device',
+                        data: {},
+                    });
+                    stored.resolve();
+                    await seen.promise;
+                });
+                // Whatever it waits in: the lock, or the insert's own look at the account.
+                await vi.waitFor(
+                    async () => expect(await observer.waitingOn('')).toBe(true),
+                    10_000,
+                );
+                await notifications.storeSecurityEvent(tx, {
+                    userId,
+                    kind: 'backup-code-used',
+                    data: { left: 9 },
+                });
+            });
+            await stored.promise;
+            // Stored and not committed: what a device lists now must not pass it.
+            expect(await listed()).toEqual(['backup-code-used']);
+            seen.resolve();
+            await waiting;
+            expect(await listed()).toEqual(['new-device']);
+        } finally {
+            seen.resolve();
+            await observer.end();
+        }
     });
 
     test('an event past 30 days is gone, and the purge deletes every one', async () => {
