@@ -3,7 +3,7 @@ import * as drive from '@hushos/drive/server';
 import { storageEnv } from '@hushos/env/storage';
 import { Elysia, t } from 'elysia';
 import { restoreVersionsResponse } from '@/lib/api/drive-responses.server';
-import { guards, restoredVersionSchema, uuidSchema } from '@/lib/api/shared.server';
+import { guards, halvesSchema, restoredVersionSchema, uuidSchema } from '@/lib/api/shared.server';
 
 /* Earlier versions as new ones on top, of the same stored bytes: per-file results, in order. */
 const routes = new Elysia()
@@ -15,10 +15,12 @@ const routes = new Elysia()
                 params: t.Object({ id: uuidSchema }),
                 body: t.Object({
                     files: t.Array(restoredVersionSchema, { minItems: 1, maxItems: 200 }),
+                    halves: halvesSchema(200),
                 }),
                 response: { 200: restoreVersionsResponse },
             },
-            async ({ user, params, body }) => drive.restoreVersions(user.id, params.id, body.files),
+            async ({ user, params, body }) =>
+                drive.restoreVersions(user.id, params.id, body.files, body.halves),
         ),
     );
 

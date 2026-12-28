@@ -4,7 +4,6 @@ import {
     envelopeLengthFor,
     nextChangeSeq,
     selectNodes,
-    signedBy,
     standing,
     supersede,
     transactionKeeping,
@@ -14,6 +13,7 @@ import {
 } from './drive';
 import { inFrozen } from './kept';
 import { isPastKey } from './history';
+import { checkRecords, type RequestHalves } from './record-signatures';
 import { driveNodes, driveObjects, fileVersions } from './schema';
 
 /*
@@ -40,6 +40,7 @@ export type RestoreInput = {
         /* The name of the file's present key, which its record is under. */
         keyId: Buffer | null;
     };
+    halves?: RequestHalves;
 };
 
 export async function restoreAsNew(input: RestoreInput) {
@@ -100,7 +101,7 @@ export async function restoreAsNew(input: RestoreInput) {
         // The bytes are the ones that were stored, so the record is in their format.
         if (version.contentKeyEnvelope.length !== envelopeLengthFor(from.contentSuite))
             return { status: 'invalid' as const };
-        const signed = versionSigned({
+        const record = versionSigned({
             workspaceId,
             nodeId,
             versionId: version.id,
@@ -109,14 +110,10 @@ export async function restoreAsNew(input: RestoreInput) {
             contentKeyEnvelope: version.contentKeyEnvelope,
             signature: version.signature,
         });
+        const [signed] = (await checkRecords(tx, userId, [record], input.halves)) ?? [];
         if (
-            !(await signedBy(tx, userId, [signed])) ||
-            (await overclaims(
-                tx,
-                userId,
-                { version: signed },
-                { nodeId, versionId: input.fromVersionId },
-            ))
+            !signed ||
+            (await overclaims(tx, { version: signed }, { nodeId, versionId: input.fromVersionId }))
         )
             return { status: 'bad-signature' as const };
         const now = new Date();
@@ -131,7 +128,7 @@ export async function restoreAsNew(input: RestoreInput) {
                 keyId: version.keyId,
                 keyEpoch: version.keyId ? node.keyEpoch : null,
                 signerId: userId,
-                signature: version.signature,
+                signature: signed.signature,
                 // Whose writing it is stays: restoring somebody's version is no right to delete it later.
                 writtenBy: from.writtenBy,
                 writerLink: from.writerLink,

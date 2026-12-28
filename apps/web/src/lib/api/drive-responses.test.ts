@@ -32,6 +32,7 @@ import {
     versionsDiscardedResponse,
     epochsResponse,
     rekeysDueResponse,
+    signatureHalvesResponse,
     workspaceGrantsResponse,
     fileReportResponse,
     foldersResponse,
@@ -116,6 +117,9 @@ async function serve(schema: AnySchema, value: unknown) {
 
 const clone = <T>(value: T): T => structuredClone(value);
 const bytes = (length: number, fill = 7) => Buffer.alloc(length, fill);
+/* As a row holds a signature. */
+const signed = (length: number, fill: number) =>
+    bytes(length, fill) as NonNullable<VersionRow['signature']>;
 const b64 = (length: number, fill = 7) => bytes(length, fill).toString('base64url');
 
 const ws = '0b5e0d1c-6a4e-4c41-9a43-2b1f4d8f9e10';
@@ -141,7 +145,7 @@ function versionRow(overrides: Partial<VersionRow> = {}): VersionRow {
         objectId,
         contentKeyEnvelope: bytes(84),
         signerId: owner,
-        signature: bytes(64, 1),
+        signature: signed(64, 1),
         signer: { id: owner },
         originEnvelope: null,
         originKeyEnvelope: null,
@@ -184,7 +188,7 @@ function nodeRow(
         metadataEnvelope: bytes(296, 4),
         envelopeSuite: 1,
         metadataSignerId: owner,
-        metadataSignature: bytes(64, 5),
+        metadataSignature: signed(64, 5),
         metadataSigner: { id: owner },
         metadataOriginEnvelope: null,
         metadataOriginKeyEnvelope: null,
@@ -248,8 +252,8 @@ const rows = {
         metadataOriginEnvelope: bytes(296, 6),
         metadataOriginKeyEnvelope: bytes(72, 6),
         metadataOriginSignerId: owner,
-        metadataOriginSignature: bytes(64, 6),
-        metadataRekeySignature: bytes(64, 8),
+        metadataOriginSignature: signed(64, 6),
+        metadataRekeySignature: signed(64, 8),
         currentVersionId: versionId,
         currentVersion: versionRow({
             signerId: editor,
@@ -258,8 +262,8 @@ const rows = {
             originEnvelope: bytes(84, 6),
             originKeyEnvelope: bytes(72, 6),
             originSignerId: owner,
-            originSignature: bytes(64, 6),
-            rekeySignature: bytes(64, 8),
+            originSignature: signed(64, 6),
+            rekeySignature: signed(64, 8),
         }),
     }),
     // A rotation dropped the kept origins, and is still running: the previous key beside the new.
@@ -1335,7 +1339,6 @@ const cases: Record<string, Case> = {
                 trashRetentionDays: 30,
                 groups: true,
                 identityV3: true,
-                filesV4: true,
                 addLinks: true,
             } satisfies Reply<typeof drive.capabilities>,
             // The type's shape from before families: no `groups`, which a client reads as off.
@@ -1359,6 +1362,25 @@ const cases: Record<string, Case> = {
         samples: { range: { from: 5, to: 68 } satisfies Reply<typeof drive.allocateEpochs> },
         stray: () => [],
         required: ['range', (v) => delete v.to],
+    },
+    'POST /drive/workspaces/:id/signature-halves': {
+        schema: signatureHalvesResponse,
+        samples: {
+            // The second is alone in its batch.
+            two: {
+                batches: [
+                    { count: 3, signature: 'c2lnbmF0dXJl' },
+                    { count: 1, signature: 'b3RoZXI' },
+                ],
+                records: [
+                    { id: 'aWQ', batch: 0, index: 2, path: 'cGF0aA' },
+                    { id: 'aWQy', batch: 1, index: 0, path: '' },
+                ],
+            } satisfies Reply<typeof drive.signatureHalves>,
+            none: { batches: [], records: [] } satisfies Reply<typeof drive.signatureHalves>,
+        },
+        stray: (v) => [...v.batches, ...v.records],
+        required: ['two', (v) => delete v.records[0].batch],
     },
     'POST /drive/workspaces/:id/root': {
         schema: rootResponse,
@@ -1971,6 +1993,7 @@ const expectedSchemas: Record<string, AnySchema> = {
     'POST /api/drive/reports': fileReportResponse,
     'POST /api/drive/workspaces/:id/epochs': epochsResponse,
     'GET /api/drive/workspaces/:id/rekeys': rekeysDueResponse,
+    'POST /api/drive/workspaces/:id/signature-halves': signatureHalvesResponse,
     'GET /api/drive/workspaces/:id/grants': workspaceGrantsResponse,
     'POST /api/drive/workspaces/:id/root': rootResponse,
     'POST /api/drive/folders': foldersResponse,

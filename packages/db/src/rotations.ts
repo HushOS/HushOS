@@ -64,6 +64,7 @@ import {
     uuids,
 } from './kept';
 import { recordedKeys } from './family-shares';
+import { keptV1, type KeptSignature } from './record-signatures';
 import { grantedByMember } from './membership';
 import {
     metadataRekeyedStatement,
@@ -806,19 +807,19 @@ export type RotateOutcome =
 type StoredRecord = StoredSignature & {
     /* The kept origin's wrap and the binding its re-keyer (`signerId`) signed: a drop's evidence. */
     originKeyEnvelope?: Buffer | null;
-    rekeySignature?: Buffer | null;
+    rekeySignature?: KeptSignature | null;
 };
 /* What one checked record writes: its signer and legacy signature, and its origin columns. */
 export type SignedRecord = {
-    signature: Buffer | null;
+    signature: KeptSignature | null;
     /* Signed as this account's own writing, by the legacy signature alone. */
     own?: true;
     origin: {
         envelope: Buffer;
         signerId: string;
-        signature: Buffer;
+        signature: KeptSignature;
         keyEnvelope: Buffer;
-        rekeySignature: Buffer;
+        rekeySignature: KeptSignature;
     } | null;
     /*
      * The kept origin a legacy re-seal dropped (dropOrigin), recorded whole as evidence, with
@@ -827,9 +828,9 @@ export type SignedRecord = {
     dropped: {
         envelope: Buffer;
         signerId: string;
-        signature: Buffer;
+        signature: KeptSignature;
         keyEnvelope: Buffer;
-        rekeySignature: Buffer;
+        rekeySignature: KeptSignature;
         previousRekeyerId: string | null;
         previousEnvelope: Buffer;
     } | null;
@@ -879,13 +880,14 @@ export function checkRotatedRecord(input: {
         ? signedForm(key, input.legacy(input.envelope, sent.signature))
         : null;
     if (sent.signature && legacyForm === null) return 'bad-signature';
+    const legacy = sent.signature && keptV1(sent.signature);
     if (legacyForm === 'ordinary' && input.fromLink) return 'unsupported';
     // Personal workspaces, for now: what shipped clients write, and nothing that leaves an origin.
     if (!input.inScope) {
         if (sent.rekey) return 'unsupported';
         if (!sent.signature || legacyForm === null) return 'bad-signature';
         const own = legacyForm === 'ordinary' ? { own: true as const } : {};
-        return { signature: sent.signature, origin: null, dropped: null, ...own };
+        return { signature: legacy, origin: null, dropped: null, ...own };
     }
     const kept =
         stored.originEnvelope && stored.originSignature
@@ -923,8 +925,8 @@ export function checkRotatedRecord(input: {
                 return 'unsupported';
         }
         return {
-            signature: sent.signature,
-            origin: { ...full, rekeySignature: sent.rekey.signature },
+            signature: legacy,
+            origin: { ...full, rekeySignature: keptV1(sent.rekey.signature) },
             dropped: null,
         };
     }
@@ -936,7 +938,7 @@ export function checkRotatedRecord(input: {
         if (!kept && stored.signature && stored.signerId) return 'unsupported';
     }
     return {
-        signature: sent.signature,
+        signature: legacy,
         origin: null,
         // The server cannot check binding, so a drop leaves a trace of whose signature went.
         dropped:
@@ -1312,7 +1314,7 @@ export async function rotateNodeIn(
         if (form === 'ordinary' && fromLink) return 'unsupported';
         if (form === 'ordinary')
             claims.push({ stored: from, signed: nameAt(from.metadataVersion!) });
-        metadata = { signature, origin: null, dropped: null };
+        metadata = { signature: keptV1(signature), origin: null, dropped: null };
     } else {
         const check = (stored: Parameters<typeof checkRotatedRecord>[0]['stored']) =>
             checkRotatedRecord({

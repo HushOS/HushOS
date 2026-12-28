@@ -181,22 +181,6 @@ fn a_record_locked_again_is_judged_as_the_cases_say() {
 }
 
 #[test]
-fn a_served_writer_is_read_as_the_cases_say() {
-    let cases = cases();
-    for at in each(&cases, "writers") {
-        let served = s(at, "served");
-        match (&at["is"], record_writer_read(served.clone())) {
-            (Value::Null, read) => assert!(read.unwrap().is_none(), "{served}"),
-            (Value::String(_), read) => assert!(read.is_err(), "{served}"),
-            (is, read) => {
-                let (read, is) = (read.unwrap().unwrap(), writer(is));
-                assert_eq!(format!("{read:?}"), format!("{is:?}"), "{served}");
-            }
-        }
-    }
-}
-
-#[test]
 fn a_chunk_opens_only_as_the_one_its_writer_stored() {
     let cases = cases();
     let chunk = &cases["chunk"];

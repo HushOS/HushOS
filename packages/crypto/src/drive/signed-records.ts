@@ -215,7 +215,7 @@ function keysOf(writer: Writer, trusted: TrustedWriter | null) {
  *   knows. It says nothing of who wrote it: keptIntegrity does;
  * - newer-app: it is in a form that came after this app. Nobody is blamed, and
  *   HushOS has to be updated. The word for a writer of an unknown kind too
- *   (readWriter's null).
+ *   (readRecordSignature's `newer`).
  */
 export type SignedVerdict = Integrity | 'by-link' | 'rekeyed' | 'newer-app';
 

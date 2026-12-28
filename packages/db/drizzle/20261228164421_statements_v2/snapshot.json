@@ -1,0 +1,737 @@
+{
+    "type": "diff",
+    "version": "10",
+    "dialect": "postgres",
+    "id": "23bf7dad-3db9-41a9-8a44-b73fed6a4cc3",
+    "prevIds": ["2d8f1862-0dd3-4883-b02b-05ed787d23bb"],
+    "footprints": [
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "drive_signature_batches"],
+            "writes": [
+                "s|tbl|public.drive_signature_batches",
+                "n|tbl|public.drive_signature_batches",
+                "e|tbl|public.drive_signature_batches",
+                "n|rel|public.drive_signature_batches",
+                "n|type|public.drive_signature_batches",
+                "n|rel|public.drive_signature_batches_pkey"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "create_table",
+            "statementTarget": ["table", "public", "drive_signature_halves"],
+            "writes": [
+                "s|tbl|public.drive_signature_halves",
+                "n|tbl|public.drive_signature_halves",
+                "e|tbl|public.drive_signature_halves",
+                "n|rel|public.drive_signature_halves",
+                "n|type|public.drive_signature_halves",
+                "n|rel|public.drive_signature_halves_pkey"
+            ],
+            "reads": ["n|sch|public"]
+        },
+        {
+            "statementType": "add_column",
+            "statementTarget": ["column", "public", "drive_former_sealers", "signed"],
+            "writes": [
+                "s|col|public.drive_former_sealers.signed",
+                "n|col|public.drive_former_sealers.signed",
+                "e|col|public.drive_former_sealers.signed"
+            ],
+            "reads": ["n|tbl|public.drive_former_sealers", "n|sch|public"]
+        },
+        {
+            "statementType": "alter_column",
+            "statementTarget": ["column", "public", "drive_origin_drops", "origin_signer"],
+            "writes": ["s|colprop|public.drive_origin_drops.origin_signer.notNull"],
+            "reads": [
+                "n|tbl|public.drive_origin_drops",
+                "n|sch|public",
+                "n|col|public.drive_origin_drops.origin_signer"
+            ],
+            "sqlHash": "d72db42241c2f5fb"
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_signature_batches",
+                "drive_signature_batches_stored_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_signature_batches_stored_idx",
+                "n|idx|public.drive_signature_batches_stored_idx",
+                "e|idx|public.drive_signature_batches_stored_idx",
+                "n|rel|public.drive_signature_batches_stored_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_signature_batches",
+                "n|sch|public",
+                "n|col|public.drive_signature_batches.stored_at"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_signature_halves",
+                "drive_signature_halves_batch_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_signature_halves_batch_idx",
+                "n|idx|public.drive_signature_halves_batch_idx",
+                "e|idx|public.drive_signature_halves_batch_idx",
+                "n|rel|public.drive_signature_halves_batch_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_signature_halves",
+                "n|sch|public",
+                "n|col|public.drive_signature_halves.batch_id"
+            ]
+        },
+        {
+            "statementType": "create_index",
+            "statementTarget": [
+                "index",
+                "public",
+                "drive_signature_halves",
+                "drive_signature_halves_stored_idx"
+            ],
+            "writes": [
+                "s|idx|public.drive_signature_halves_stored_idx",
+                "n|idx|public.drive_signature_halves_stored_idx",
+                "e|idx|public.drive_signature_halves_stored_idx",
+                "n|rel|public.drive_signature_halves_stored_idx"
+            ],
+            "reads": [
+                "n|tbl|public.drive_signature_halves",
+                "n|sch|public",
+                "n|col|public.drive_signature_halves.stored_at"
+            ]
+        },
+        {
+            "statementType": "create_fk",
+            "statementTarget": ["table", "public", "drive_signature_halves"],
+            "writes": [
+                "s|fk|public.drive_signature_halves.drive_signature_halves_batch_id_drive_signature_batches_id_fkey",
+                "n|fk|public.drive_signature_halves.drive_signature_halves_batch_id_drive_signature_batches_id_fkey",
+                "e|fk|public.drive_signature_halves.drive_signature_halves_batch_id_drive_signature_batches_id_fkey",
+                "n|con|public.drive_signature_halves.drive_signature_halves_batch_id_drive_signature_batches_id_fkey"
+            ],
+            "reads": [
+                "n|tbl|public.drive_signature_halves",
+                "n|sch|public",
+                "n|tbl|public.drive_signature_batches",
+                "n|sch|public",
+                "n|col|public.drive_signature_halves.batch_id",
+                "n|col|public.drive_signature_batches.id",
+                "e|uniqueness|public.drive_signature_batches.id"
+            ]
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_nodes"],
+            "writes": ["s|ck|public.drive_nodes.drive_nodes_signature_valid"],
+            "reads": [
+                "n|tbl|public.drive_nodes",
+                "n|sch|public",
+                "n|col|public.drive_nodes.metadata_signature",
+                "n|col|public.drive_nodes.metadata_signer",
+                "n|col|public.drive_nodes.metadata_rekey_signature",
+                "n|col|public.drive_nodes.metadata_envelope",
+                "e|col|public.drive_nodes.metadata_signature",
+                "e|col|public.drive_nodes.metadata_signer",
+                "e|col|public.drive_nodes.metadata_rekey_signature",
+                "e|col|public.drive_nodes.metadata_envelope"
+            ],
+            "sqlHash": "bfa09e230b6d408b"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_report_items"],
+            "writes": ["s|ck|public.drive_report_items.drive_report_items_signatures_valid"],
+            "reads": [
+                "n|tbl|public.drive_report_items",
+                "n|sch|public",
+                "n|col|public.drive_report_items.metadata_signature",
+                "n|col|public.drive_report_items.version_signature",
+                "e|col|public.drive_report_items.metadata_signature",
+                "e|col|public.drive_report_items.version_signature"
+            ],
+            "sqlHash": "1f1186080061510f"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "file_versions"],
+            "writes": ["s|ck|public.file_versions.file_versions_signature_valid"],
+            "reads": [
+                "n|tbl|public.file_versions",
+                "n|sch|public",
+                "n|col|public.file_versions.signature",
+                "n|col|public.file_versions.signer",
+                "n|col|public.file_versions.rekey_signature",
+                "n|col|public.file_versions.content_key_envelope",
+                "e|col|public.file_versions.signature",
+                "e|col|public.file_versions.signer",
+                "e|col|public.file_versions.rekey_signature",
+                "e|col|public.file_versions.content_key_envelope"
+            ],
+            "sqlHash": "05919a70af26355d"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_nodes"],
+            "writes": ["s|ck|public.drive_nodes.drive_nodes_dropped_valid"],
+            "reads": [
+                "n|tbl|public.drive_nodes",
+                "n|sch|public",
+                "n|col|public.drive_nodes.metadata_dropped_signer",
+                "n|col|public.drive_nodes.metadata_origin_dropped_by",
+                "e|col|public.drive_nodes.metadata_dropped_signer",
+                "e|col|public.drive_nodes.metadata_origin_dropped_by"
+            ],
+            "sqlHash": "042d1ed1eafd439d"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_nodes"],
+            "writes": ["s|ck|public.drive_nodes.drive_nodes_origin_valid"],
+            "reads": [
+                "n|tbl|public.drive_nodes",
+                "n|sch|public",
+                "n|col|public.drive_nodes.metadata_origin_envelope",
+                "n|col|public.drive_nodes.metadata_origin_key_envelope",
+                "n|col|public.drive_nodes.metadata_origin_signer",
+                "n|col|public.drive_nodes.metadata_origin_signature",
+                "n|col|public.drive_nodes.metadata_rekey_signature",
+                "n|col|public.drive_nodes.metadata_envelope",
+                "e|col|public.drive_nodes.metadata_origin_envelope",
+                "e|col|public.drive_nodes.metadata_origin_key_envelope",
+                "e|col|public.drive_nodes.metadata_origin_signer",
+                "e|col|public.drive_nodes.metadata_origin_signature",
+                "e|col|public.drive_nodes.metadata_rekey_signature",
+                "e|col|public.drive_nodes.metadata_envelope"
+            ],
+            "sqlHash": "9b26ef9a7abba5ea"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_origin_drops"],
+            "writes": ["s|ck|public.drive_origin_drops.drive_origin_drops_valid"],
+            "reads": [
+                "n|tbl|public.drive_origin_drops",
+                "n|sch|public",
+                "n|col|public.drive_origin_drops.metadata_version",
+                "n|col|public.drive_origin_drops.version_id",
+                "n|col|public.drive_origin_drops.origin_envelope",
+                "n|col|public.drive_origin_drops.origin_signature",
+                "n|col|public.drive_origin_drops.origin_signer",
+                "n|col|public.drive_origin_drops.origin_key_envelope",
+                "n|col|public.drive_origin_drops.previous_rekey_signature",
+                "n|col|public.drive_origin_drops.target_epoch",
+                "e|col|public.drive_origin_drops.metadata_version",
+                "e|col|public.drive_origin_drops.version_id",
+                "e|col|public.drive_origin_drops.origin_envelope",
+                "e|col|public.drive_origin_drops.origin_signature",
+                "e|col|public.drive_origin_drops.origin_key_envelope",
+                "e|col|public.drive_origin_drops.previous_rekey_signature",
+                "e|col|public.drive_origin_drops.target_epoch"
+            ],
+            "sqlHash": "d31b96e9699d5c37"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "file_versions"],
+            "writes": ["s|ck|public.file_versions.file_versions_dropped_valid"],
+            "reads": [
+                "n|tbl|public.file_versions",
+                "n|sch|public",
+                "n|col|public.file_versions.dropped_signer",
+                "n|col|public.file_versions.origin_dropped_by",
+                "e|col|public.file_versions.dropped_signer",
+                "e|col|public.file_versions.origin_dropped_by"
+            ],
+            "sqlHash": "b40d97b9716959b9"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "file_versions"],
+            "writes": ["s|ck|public.file_versions.file_versions_origin_valid"],
+            "reads": [
+                "n|tbl|public.file_versions",
+                "n|sch|public",
+                "n|col|public.file_versions.origin_envelope",
+                "n|col|public.file_versions.origin_key_envelope",
+                "n|col|public.file_versions.origin_signer",
+                "n|col|public.file_versions.origin_signature",
+                "n|col|public.file_versions.rekey_signature",
+                "n|col|public.file_versions.content_key_envelope",
+                "e|col|public.file_versions.origin_envelope",
+                "e|col|public.file_versions.origin_key_envelope",
+                "e|col|public.file_versions.origin_signer",
+                "e|col|public.file_versions.origin_signature",
+                "e|col|public.file_versions.rekey_signature",
+                "e|col|public.file_versions.content_key_envelope"
+            ],
+            "sqlHash": "528280778a43a880"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_uploads"],
+            "writes": ["s|ck|public.drive_uploads.drive_uploads_name_whole"],
+            "reads": [
+                "n|tbl|public.drive_uploads",
+                "n|sch|public",
+                "n|col|public.drive_uploads.name_version",
+                "n|col|public.drive_uploads.name_key_epoch",
+                "n|col|public.drive_uploads.name_envelope",
+                "n|col|public.drive_uploads.name_signature",
+                "n|col|public.drive_uploads.name_change_seq",
+                "e|col|public.drive_uploads.name_version",
+                "e|col|public.drive_uploads.name_key_epoch",
+                "e|col|public.drive_uploads.name_envelope",
+                "e|col|public.drive_uploads.name_signature",
+                "e|col|public.drive_uploads.name_change_seq"
+            ],
+            "sqlHash": "c7d7458f0b1c44a6"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_history_keys"],
+            "writes": ["s|ck|public.drive_history_keys.drive_history_keys_valid"],
+            "reads": [
+                "n|tbl|public.drive_history_keys",
+                "n|sch|public",
+                "n|col|public.drive_history_keys.key_id",
+                "n|col|public.drive_history_keys.listed",
+                "n|col|public.drive_history_keys.signature",
+                "n|col|public.drive_history_keys.signer_key_version",
+                "n|col|public.drive_history_keys.key_epoch",
+                "n|col|public.drive_history_keys.key_envelope",
+                "n|col|public.drive_history_keys.prev_key_epoch",
+                "n|col|public.drive_history_keys.prev_key_envelope",
+                "e|col|public.drive_history_keys.key_id",
+                "e|col|public.drive_history_keys.listed",
+                "e|col|public.drive_history_keys.signature",
+                "e|col|public.drive_history_keys.signer_key_version",
+                "e|col|public.drive_history_keys.key_epoch",
+                "e|col|public.drive_history_keys.key_envelope",
+                "e|col|public.drive_history_keys.prev_key_epoch",
+                "e|col|public.drive_history_keys.prev_key_envelope"
+            ],
+            "sqlHash": "8fc457fccd67b667"
+        },
+        {
+            "statementType": "alter_check",
+            "statementTarget": ["table", "public", "drive_history_keys"],
+            "writes": ["s|ck|public.drive_history_keys.drive_history_keys_prev_list_valid"],
+            "reads": [
+                "n|tbl|public.drive_history_keys",
+                "n|sch|public",
+                "n|col|public.drive_history_keys.prev_listed",
+                "n|col|public.drive_history_keys.prev_signer",
+                "n|col|public.drive_history_keys.prev_signer_key_version",
+                "n|col|public.drive_history_keys.prev_signature",
+                "e|col|public.drive_history_keys.prev_listed",
+                "e|col|public.drive_history_keys.prev_signer",
+                "e|col|public.drive_history_keys.prev_signer_key_version",
+                "e|col|public.drive_history_keys.prev_signature"
+            ],
+            "sqlHash": "88bf50f9ddae31a8"
+        }
+    ],
+    "deltas": [
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "drive_signature_batches",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "name": "drive_signature_halves",
+                "isRlsEnabled": false,
+                "entityType": "tables"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_former_sealers",
+                "name": "signed",
+                "type": "boolean",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "false",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_batches",
+                "name": "id",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_batches",
+                "name": "signature",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_batches",
+                "name": "count",
+                "type": "smallint",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_batches",
+                "name": "stored_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "now()",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_halves",
+                "name": "id",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_halves",
+                "name": "batch_id",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_halves",
+                "name": "index",
+                "type": "smallint",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_halves",
+                "name": "path",
+                "type": "bytea",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": null,
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_halves",
+                "name": "stored_at",
+                "type": "timestamp with time zone",
+                "typeSchema": null,
+                "notNull": true,
+                "dimensions": 0,
+                "default": "now()",
+                "generated": null,
+                "identity": null,
+                "entityType": "columns"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_batches",
+                "name": "drive_signature_batches_stored_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "stored_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_halves",
+                "name": "drive_signature_halves_batch_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "batch_id",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_halves",
+                "name": "drive_signature_halves_stored_idx",
+                "nameExplicit": true,
+                "columns": [
+                    {
+                        "value": "stored_at",
+                        "isExpression": false,
+                        "asc": true,
+                        "nullsFirst": false,
+                        "opclass": null
+                    }
+                ],
+                "isUnique": false,
+                "where": null,
+                "with": "",
+                "method": "btree",
+                "entityType": "indexes"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_halves",
+                "name": "drive_signature_halves_batch_id_drive_signature_batches_id_fkey",
+                "nameExplicit": false,
+                "columns": ["batch_id"],
+                "schemaTo": "public",
+                "tableTo": "drive_signature_batches",
+                "columnsTo": ["id"],
+                "onUpdate": "NO ACTION",
+                "onDelete": "NO ACTION",
+                "entityType": "fks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_batches",
+                "name": "drive_signature_batches_pkey",
+                "columns": ["id"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_halves",
+                "name": "drive_signature_halves_pkey",
+                "columns": ["id"],
+                "nameExplicit": false,
+                "entityType": "pks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_batches",
+                "name": "drive_signature_batches_valid",
+                "value": "octet_length(\"id\") = 32 and octet_length(\"signature\") = 4627 and \"count\" between 1 and 256",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "create",
+            "row": {
+                "schema": "public",
+                "table": "drive_signature_halves",
+                "name": "drive_signature_halves_valid",
+                "value": "octet_length(\"id\") = 32 and \"index\" between 0 and 255 and octet_length(\"path\") <= 256 and octet_length(\"path\") % 32 = 0",
+                "entityType": "checks"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "columns\u0000[\"public\",\"drive_origin_drops\",\"origin_signer\"]",
+            "set": {
+                "notNull": false
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_nodes\",\"drive_nodes_signature_valid\"]",
+            "set": {
+                "value": "(\"metadata_signature\" is null and (\"metadata_signer\" is null or \"metadata_rekey_signature\" is not null)) or (\"metadata_signature\" is not null and (octet_length(\"metadata_signature\") = 64 or octet_length(\"metadata_signature\") = 76 and get_byte(\"metadata_signature\", 0) = 2 and get_byte(\"metadata_signature\", 1) in (1, 2, 3) and get_byte(\"metadata_signature\", 2) = 1 or (octet_length(\"metadata_signature\") = 92 and get_byte(\"metadata_signature\", 0) = 2 and get_byte(\"metadata_signature\", 1) in (1) and get_byte(\"metadata_signature\", 2) = 2)) and \"metadata_envelope\" is not null)"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_report_items\",\"drive_report_items_signatures_valid\"]",
+            "set": {
+                "value": "(\"metadata_signature\" is null or (octet_length(\"metadata_signature\") = 64 or octet_length(\"metadata_signature\") = 76 and get_byte(\"metadata_signature\", 0) = 2 and get_byte(\"metadata_signature\", 1) in (1, 2, 3, 4) and get_byte(\"metadata_signature\", 2) = 1 or (octet_length(\"metadata_signature\") = 92 and get_byte(\"metadata_signature\", 0) = 2 and get_byte(\"metadata_signature\", 1) in (1) and get_byte(\"metadata_signature\", 2) = 2))) and (\"version_signature\" is null or (octet_length(\"version_signature\") = 64 or octet_length(\"version_signature\") = 76 and get_byte(\"version_signature\", 0) = 2 and get_byte(\"version_signature\", 1) in (1, 2, 3, 4) and get_byte(\"version_signature\", 2) = 1 or (octet_length(\"version_signature\") = 92 and get_byte(\"version_signature\", 0) = 2 and get_byte(\"version_signature\", 1) in (1) and get_byte(\"version_signature\", 2) = 2)))"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"file_versions\",\"file_versions_signature_valid\"]",
+            "set": {
+                "value": "(\"signature\" is null and (\"signer\" is null or \"rekey_signature\" is not null)) or (\"signature\" is not null and (octet_length(\"signature\") = 64 or octet_length(\"signature\") = 76 and get_byte(\"signature\", 0) = 2 and get_byte(\"signature\", 1) in (1, 2, 3) and get_byte(\"signature\", 2) = 1 or (octet_length(\"signature\") = 92 and get_byte(\"signature\", 0) = 2 and get_byte(\"signature\", 1) in (1) and get_byte(\"signature\", 2) = 2)) and \"content_key_envelope\" is not null)"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_nodes\",\"drive_nodes_dropped_valid\"]",
+            "set": {
+                "value": "\"metadata_dropped_signer\" is null or \"metadata_origin_dropped_by\" is not null"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_nodes\",\"drive_nodes_origin_valid\"]",
+            "set": {
+                "value": "(\"metadata_origin_envelope\" is null and \"metadata_origin_key_envelope\" is null and \"metadata_origin_signer\" is null and \"metadata_origin_signature\" is null and \"metadata_rekey_signature\" is null) or (\"metadata_origin_envelope\" is not null and \"metadata_origin_key_envelope\" is not null and \"metadata_origin_signature\" is not null and \"metadata_rekey_signature\" is not null and \"metadata_envelope\" is not null and octet_length(\"metadata_origin_envelope\") between 42 and 4136 and octet_length(\"metadata_origin_key_envelope\") = 72 and (octet_length(\"metadata_origin_signature\") = 64 or octet_length(\"metadata_origin_signature\") = 76 and get_byte(\"metadata_origin_signature\", 0) = 2 and get_byte(\"metadata_origin_signature\", 1) in (1, 2, 3) and get_byte(\"metadata_origin_signature\", 2) = 1 or (octet_length(\"metadata_origin_signature\") = 92 and get_byte(\"metadata_origin_signature\", 0) = 2 and get_byte(\"metadata_origin_signature\", 1) in (1) and get_byte(\"metadata_origin_signature\", 2) = 2)) and (\"metadata_origin_signer\" is null) = (octet_length(\"metadata_origin_signature\") = 92 and get_byte(\"metadata_origin_signature\", 0) = 2 and get_byte(\"metadata_origin_signature\", 1) in (1) and get_byte(\"metadata_origin_signature\", 2) = 2) and (octet_length(\"metadata_rekey_signature\") = 64 or octet_length(\"metadata_rekey_signature\") = 76 and get_byte(\"metadata_rekey_signature\", 0) = 2 and get_byte(\"metadata_rekey_signature\", 1) in (4) and get_byte(\"metadata_rekey_signature\", 2) = 1))"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_origin_drops\",\"drive_origin_drops_valid\"]",
+            "set": {
+                "value": "(\"metadata_version\" is null) <> (\"version_id\" is null) and octet_length(\"origin_envelope\") between 42 and 4136 and (octet_length(\"origin_signature\") = 64 or octet_length(\"origin_signature\") = 76 and get_byte(\"origin_signature\", 0) = 2 and get_byte(\"origin_signature\", 1) in (1, 2, 3) and get_byte(\"origin_signature\", 2) = 1 or (octet_length(\"origin_signature\") = 92 and get_byte(\"origin_signature\", 0) = 2 and get_byte(\"origin_signature\", 1) in (1) and get_byte(\"origin_signature\", 2) = 2)) and (\"origin_signer\" is null) = (octet_length(\"origin_signature\") = 92 and get_byte(\"origin_signature\", 0) = 2 and get_byte(\"origin_signature\", 1) in (1) and get_byte(\"origin_signature\", 2) = 2) and octet_length(\"origin_key_envelope\") = 72 and (octet_length(\"previous_rekey_signature\") = 64 or octet_length(\"previous_rekey_signature\") = 76 and get_byte(\"previous_rekey_signature\", 0) = 2 and get_byte(\"previous_rekey_signature\", 1) in (4) and get_byte(\"previous_rekey_signature\", 2) = 1) and \"target_epoch\" >= 1"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"file_versions\",\"file_versions_dropped_valid\"]",
+            "set": {
+                "value": "\"dropped_signer\" is null or \"origin_dropped_by\" is not null"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"file_versions\",\"file_versions_origin_valid\"]",
+            "set": {
+                "value": "(\"origin_envelope\" is null and \"origin_key_envelope\" is null and \"origin_signer\" is null and \"origin_signature\" is null and \"rekey_signature\" is null) or (\"origin_envelope\" is not null and \"origin_key_envelope\" is not null and \"origin_signature\" is not null and \"rekey_signature\" is not null and \"content_key_envelope\" is not null and octet_length(\"origin_envelope\") in (72, 84) and octet_length(\"origin_envelope\") = octet_length(\"content_key_envelope\") and octet_length(\"origin_key_envelope\") = 72 and (octet_length(\"origin_signature\") = 64 or octet_length(\"origin_signature\") = 76 and get_byte(\"origin_signature\", 0) = 2 and get_byte(\"origin_signature\", 1) in (1, 2, 3) and get_byte(\"origin_signature\", 2) = 1 or (octet_length(\"origin_signature\") = 92 and get_byte(\"origin_signature\", 0) = 2 and get_byte(\"origin_signature\", 1) in (1) and get_byte(\"origin_signature\", 2) = 2)) and (\"origin_signer\" is null) = (octet_length(\"origin_signature\") = 92 and get_byte(\"origin_signature\", 0) = 2 and get_byte(\"origin_signature\", 1) in (1) and get_byte(\"origin_signature\", 2) = 2) and (octet_length(\"rekey_signature\") = 64 or octet_length(\"rekey_signature\") = 76 and get_byte(\"rekey_signature\", 0) = 2 and get_byte(\"rekey_signature\", 1) in (4) and get_byte(\"rekey_signature\", 2) = 1))"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_uploads\",\"drive_uploads_name_whole\"]",
+            "set": {
+                "value": "(\"name_version\" is null and \"name_key_epoch\" is null and \"name_envelope\" is null and \"name_signature\" is null and \"name_change_seq\" is null) or (\"name_version\" is not null and \"name_key_epoch\" is not null and \"name_envelope\" is not null and \"name_signature\" is not null and \"name_version\" >= 1 and \"name_key_epoch\" >= 1 and octet_length(\"name_envelope\") between 42 and 4136 and (octet_length(\"name_signature\") = 64 or octet_length(\"name_signature\") = 76 and get_byte(\"name_signature\", 0) = 2 and get_byte(\"name_signature\", 1) in (1, 2, 3) and get_byte(\"name_signature\", 2) = 1 or (octet_length(\"name_signature\") = 92 and get_byte(\"name_signature\", 0) = 2 and get_byte(\"name_signature\", 1) in (1) and get_byte(\"name_signature\", 2) = 2)))"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_history_keys\",\"drive_history_keys_valid\"]",
+            "set": {
+                "value": "octet_length(\"key_id\") = 16 and octet_length(\"listed\") % 32 = 0 and (octet_length(\"signature\") = 64 or octet_length(\"signature\") = 76 and get_byte(\"signature\", 0) = 2 and get_byte(\"signature\", 1) in (1) and get_byte(\"signature\", 2) = 1) and \"signer_key_version\" >= 1 and \"key_epoch\" >= 1 and (\"key_envelope\" is null or octet_length(\"key_envelope\") = 168) and (\"prev_key_epoch\" is null or \"prev_key_epoch\" >= 1) and (\"prev_key_envelope\" is null or (octet_length(\"prev_key_envelope\") = 168 and \"prev_key_epoch\" is not null))"
+            }
+        },
+        {
+            "op": "alter",
+            "key": "checks\u0000[\"public\",\"drive_history_keys\",\"drive_history_keys_prev_list_valid\"]",
+            "set": {
+                "value": "num_nulls(\"prev_listed\", \"prev_signer\", \"prev_signer_key_version\", \"prev_signature\") in (0, 4) and (\"prev_signature\" is null or (octet_length(\"prev_signature\") = 64 or octet_length(\"prev_signature\") = 76 and get_byte(\"prev_signature\", 0) = 2 and get_byte(\"prev_signature\", 1) in (1) and get_byte(\"prev_signature\", 2) = 1))"
+            }
+        }
+    ]
+}

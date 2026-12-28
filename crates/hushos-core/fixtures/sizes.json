@@ -59,5 +59,6 @@
     "versionEnvelopeV4": 120,
     "photo": { "1": 171 },
     "linkNote": 442,
-    "writerSignature": { "1": 64 }
+    "writerSignature": { "1": 64, "2": 76 },
+    "linkWriterSignature": 92
 }

@@ -2028,6 +2028,7 @@ A native client cannot be redeployed. A File Provider extension or a CLI that so
 | `drive.audit-usage`                        | Nightly                                                                                                                                                                                               |
 | `drive.audit-objects`                      | Nightly, sampling the replica weekly                                                                                                                                                                  |
 | `drive.tier`                               | Nightly                                                                                                                                                                                               |
+| `drive.clean-halves`                       | Weekly                                                                                                                                                                                                |
 | `drive.orphan-sweep`                       | Weekly                                                                                                                                                                                                |
 
 Account deletion writes every object of the workspace to `drive_object_deletions` inside the transaction that removes the rows, as the purge of a family folder does (`retireWorkspaceObjects`).

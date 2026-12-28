@@ -54,13 +54,21 @@ import {
 } from './kept';
 export { MAX_KEPT_BY_OTHERS } from './kept';
 import { insertObject } from './object-ids';
+import {
+    checkRecords,
+    recordSignature,
+    signingIdentity,
+    type CheckedRecord,
+    type KeptSignature,
+    type RequestHalves,
+    type SentRecord,
+} from './record-signatures';
 import { heldObjectCondition } from './reports';
 import { settlingPool, storageFigures, type StorageFigures } from './pool';
 import { openShareCursor, sealShareCursor } from './share-cursor';
 import {
     metadataSigned as metadataSignedStatement,
     signedForm,
-    verifySigned,
     versionSigned as versionSignedStatement,
     type SignedStatement,
 } from './signatures';
@@ -907,14 +915,14 @@ export type VersionRow = {
     objectId: string;
     contentKeyEnvelope: Buffer | null;
     signerId: string | null;
-    signature: Buffer | null;
+    signature: KeptSignature | null;
     signer: Signer | null;
     /* A re-keyed version's origin (see fileVersions); all null otherwise. */
     originEnvelope: Buffer | null;
     originKeyEnvelope: Buffer | null;
     originSignerId: string | null;
-    originSignature: Buffer | null;
-    rekeySignature: Buffer | null;
+    originSignature: KeptSignature | null;
+    rekeySignature: KeptSignature | null;
     /* A dropped origin's signer and who dropped it (see fileVersions); null otherwise. */
     droppedSignerId: string | null;
     originDroppedBy: string | null;
@@ -1004,30 +1012,8 @@ export async function selectNodes(tx: Tx, ids: string[]) {
     }));
 }
 
-/*
- * Whether every statement carries a valid signature by `userId`'s current
- * hybrid identity's Ed25519 key, in either form (ordinary, or re-sealed for a record
- * the writer re-locked without vouching for it). Checked inside the writing
- * transaction, before any row changes, so a write either lands signed or not
- * at all.
- */
 export type { SignedStatement };
-/*
- * A signed write from an account whose identity is still version 1: clients
- * upgrade on unlock before any write (docs/identity-pq-design.md 5), so this is
- * an outdated build. Thrown, not reported as a bad signature, so the API can
- * tell it to update (409) instead of calling its signature forged.
- */
-export class OutdatedIdentityError extends Error {
-    override name = 'OutdatedIdentityError';
-    constructor() {
-        super('Update HushOS to save changes.');
-    }
-}
-export async function signedBy(tx: Tx, userId: string, statements: SignedStatement[]) {
-    const key = await currentSigningKey(tx, userId);
-    return key !== null && statements.every((statement) => verifySigned(key, statement));
-}
+export { OutdatedIdentityError, UpgradedIdentityError } from './record-signatures';
 /*
  * The Ed25519 key `userId` signs records with now, or null without an
  * identity. A version 1 identity signs nothing: clients upgrade it on unlock
@@ -1035,34 +1021,22 @@ export async function signedBy(tx: Tx, userId: string, statements: SignedStateme
  * gets here, and it is told so.
  */
 export async function currentSigningKey(tx: Tx, userId: string) {
-    const [identity] = await tx
-        .select({
-            version: accountIdentities.version,
-            signingPublicKey: accountIdentities.signingPublicKey,
-        })
-        .from(accountIdentities)
-        .where(eq(accountIdentities.userId, userId));
-    if (!identity) return null;
-    if (identity.version < 2) throw new OutdatedIdentityError();
-    return identity.signingPublicKey;
+    return (await signingIdentity(tx, userId))?.signingPublicKey ?? null;
 }
 /*
- * Whether `userId` signed `sent`, made from what `from` names, as their own writing although the
- * record there is nobody's (docs/integrity-design.md, "What the server enforces"): one that was saved
+ * Whether `sent` (checkRecords), made from what `from` names, is signed as its signer's own writing although
+ * the record there is nobody's (docs/integrity-design.md, "What the server enforces"): one that was saved
  * from a link or sent through one, or locked again by somebody who couldn't check it. Their signature
  * would have everyone in the folder read it as written by whoever copied, moved or renamed it. The
  * name is the link's in a file that a link brought, whatever was saved into it since.
  */
 export async function overclaims(
     tx: Tx,
-    userId: string,
-    sent: { name?: SignedStatement; version?: SignedStatement },
+    sent: { name?: CheckedRecord; version?: CheckedRecord },
     /* `metadataVersion`, `keyEpoch`: the name's as the app saw it. With another there now, the write is stale. */
     from: { nodeId: string; versionId?: string; metadataVersion?: number; keyEpoch?: number },
 ) {
-    const key = await currentSigningKey(tx, userId);
-    const claimed = (signed?: SignedStatement) =>
-        !!key && !!signed && signedForm(key, signed) === 'ordinary';
+    const claimed = (signed?: CheckedRecord) => signed?.form === 'ordinary';
     if (claimed(sent.name)) {
         if ((await broughtByLink(tx, [from.nodeId])).size) return true;
         if (!(await nameVouchedFor(tx, from))) return true;
@@ -1074,10 +1048,10 @@ export async function overclaims(
 export type StoredSignature = {
     signerId: string | null;
     envelope: Buffer | null;
-    signature: Buffer | null;
+    signature: KeptSignature | null;
     originSignerId: string | null;
     originEnvelope: Buffer | null;
-    originSignature: Buffer | null;
+    originSignature: KeptSignature | null;
 };
 /* A signer's keys, the present one first; those they replaced once they were needed. */
 export type SignerKeys = Map<string, { present: Uint8Array | null; earlier?: Uint8Array[] }>;
@@ -1119,6 +1093,9 @@ export async function vouchedFor(
     const [signerId, envelope, signature] = record.originSignature
         ? [record.originSignerId, record.originEnvelope, record.originSignature]
         : [record.signerId, record.envelope, record.signature];
+    // Version 2 says in front of the signature who signed and how, and was checked as it was stored.
+    const whole = signature && recordSignature(signature);
+    if (whole) return whole.writer === 'account' && whole.form === 'written';
     if (!signerId || !envelope || !signature) return true;
     const form = await formBySigner(tx, signerId, signed(envelope, signature), known);
     return form === null || form === 'ordinary';
@@ -1223,24 +1200,22 @@ export async function broughtByLink(tx: Pick<Tx, 'select'>, nodeIds: string[]) {
     return new Set(rows.map(({ nodeId }) => nodeId));
 }
 
-/* The metadata statement for a node's envelope as it is about to be stored. */
+/* A node's name and its version's record as they are about to be stored, as both versions of a signature have them. */
 function metadataSigned(
     workspaceId: string,
     nodeId: string,
     kind: NodeKind,
     metadataVersion: number,
-    envelopes: { metadataEnvelope: Buffer; metadataSignature: Buffer },
-): SignedStatement {
-    return metadataSignedStatement(
-        {
-            workspaceId,
-            nodeId,
-            kind,
-            metadataVersion,
-            metadataEnvelope: envelopes.metadataEnvelope,
-        },
-        envelopes.metadataSignature,
-    );
+    {
+        metadataEnvelope: envelope,
+        metadataSignature,
+    }: Pick<NodeEnvelopes, 'metadataEnvelope' | 'metadataSignature'>,
+): SentRecord {
+    const statement = { workspaceId, nodeId, kind, metadataVersion };
+    return {
+        ...metadataSignedStatement({ ...statement, metadataEnvelope: envelope }, metadataSignature),
+        record: { record: 'metadata', statement, envelope },
+    };
 }
 export function versionSigned(input: {
     workspaceId: string;
@@ -1250,9 +1225,13 @@ export function versionSigned(input: {
     contentSuite: number;
     contentKeyEnvelope: Buffer;
     signature: Buffer;
-}): SignedStatement {
-    const { signature, ...statement } = input;
-    return versionSignedStatement(statement, signature);
+}): SentRecord {
+    const { signature, contentKeyEnvelope: envelope, ...statement } = input;
+    return {
+        ...versionSignedStatement({ ...statement, contentKeyEnvelope: envelope }, signature),
+        // Nothing stored so far has a root over its bytes: suite 4 brings one, on the object.
+        record: { record: 'version', statement, envelope, bytes: 'unread' },
+    };
 }
 
 /* The user's personal workspace and their grant to its key, for opening Drive. */
@@ -1317,6 +1296,9 @@ export type CreateRootInput = {
     userId: string;
     id: string;
     envelopes: NodeEnvelopes;
+    halves?: RequestHalves;
+    /* With a member list, whose request goes again byte for byte (checkRecords). */
+    resent?: boolean;
 };
 export async function createRoot(input: CreateRootInput) {
     return db.transaction((tx) => createRootIn(tx, input));
@@ -1333,12 +1315,10 @@ export async function createRootIn(tx: Tx, input: CreateRootInput) {
         return { status: 'exists' as const, root: (await selectNodes(tx, [existing.id]))[0]! };
     if (!(await epochWasAllocated(tx, input.workspaceId, input.envelopes.keyEpoch)))
         return { status: 'stale' as const };
-    if (
-        !(await signedBy(tx, input.userId, [
-            metadataSigned(input.workspaceId, input.id, 'folder', 1, input.envelopes),
-        ]))
-    )
-        return { status: 'bad-signature' as const };
+    const record = metadataSigned(input.workspaceId, input.id, 'folder', 1, input.envelopes);
+    const { halves, resent } = input;
+    const [name] = (await checkRecords(tx, input.userId, [record], halves, { resent })) ?? [];
+    if (!name) return { status: 'bad-signature' as const };
     const changeSeq = await nextChangeSeq(tx, input.workspaceId);
     await tx.insert(driveNodes).values({
         id: input.id,
@@ -1346,6 +1326,7 @@ export async function createRootIn(tx: Tx, input: CreateRootInput) {
         parentId: null,
         kind: 'folder',
         ...input.envelopes,
+        metadataSignature: name.signature,
         metadataSignerId: input.userId,
         createdBy: input.userId,
         changeSeq,
@@ -1425,22 +1406,22 @@ export async function createFolders(input: {
     workspaceId: string;
     userId: string;
     folders: (NewFolder & { parentId: string })[];
+    halves?: RequestHalves;
 }) {
     return transactionKeeping(['created'], async (tx) => {
         // One number per folder: a feed page may end between any two of them (see listChanges).
         const firstSeq = (await lockWorkspace(tx, input.workspaceId, input.userId)) + 1;
         const changeSeq = await moreChangeSeqs(tx, input.workspaceId, input.folders.length);
         // Every folder's signature first: a batch lands whole or not at all.
-        if (
-            !(await signedBy(
-                tx,
-                input.userId,
-                input.folders.map((folder) =>
-                    metadataSigned(input.workspaceId, folder.id, 'folder', 1, folder.envelopes),
-                ),
-            ))
-        )
-            return { status: 'bad-signature' as const, id: null };
+        const names = await checkRecords(
+            tx,
+            input.userId,
+            input.folders.map((folder) =>
+                metadataSigned(input.workspaceId, folder.id, 'folder', 1, folder.envelopes),
+            ),
+            input.halves,
+        );
+        if (!names) return { status: 'bad-signature' as const, id: null };
         const created = new Map<
             string,
             { depth: number; keyEpoch: number; ancestors: Ancestor[] }
@@ -1490,6 +1471,7 @@ export async function createFolders(input: {
                     parentId: folder.parentId,
                     kind: 'folder',
                     ...folder.envelopes,
+                    metadataSignature: names[index]!.signature,
                     metadataSignerId: input.userId,
                     createdBy: input.userId,
                     changeSeq: firstSeq + index,
@@ -1534,6 +1516,7 @@ export async function renameNode(input: {
     changeSeq?: number;
     /* Leaves the item's changed date as it is: only details nobody typed were added (api.ts rename). */
     quiet?: boolean;
+    halves?: RequestHalves;
 }) {
     return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, input.workspaceId, input.userId);
@@ -1545,21 +1528,21 @@ export async function renameNode(input: {
         // what is inside, never the folder itself.
         if (chain.depth === 0 && !(await mayNameTop(tx, input.workspaceId, input.userId)))
             return { status: 'not-manager' as const };
-        const name = metadataSigned(
+        const record = metadataSigned(
             input.workspaceId,
             input.nodeId,
             chain.node.kind,
             input.metadataVersion + 1,
             input,
         );
-        if (!(await signedBy(tx, input.userId, [name])))
-            return { status: 'bad-signature' as const };
+        const [name] = (await checkRecords(tx, input.userId, [record], input.halves)) ?? [];
+        if (!name) return { status: 'bad-signature' as const };
         if (!asSeen(chain, input.changeSeq)) {
             const [current] = await selectNodes(tx, [input.nodeId]);
             return { status: 'stale' as const, node: current! };
         }
         if (await inFrozen(tx, input.nodeId)) return { status: 'frozen' as const };
-        if (await overclaims(tx, input.userId, { name }, input)) {
+        if (await overclaims(tx, { name }, input)) {
             // An app that put back a kept name, and named the change it saw: that name can be settled
             // meanwhile without a new number (kept-repair.ts, confirmKept), so it looks again.
             if (input.changeSeq === undefined) return { status: 'bad-signature' as const };
@@ -1582,7 +1565,7 @@ export async function renameNode(input: {
                 metadataEnvelope: input.metadataEnvelope,
                 metadataVersion: input.metadataVersion + 1,
                 metadataSignerId: input.userId,
-                metadataSignature: input.metadataSignature,
+                metadataSignature: name.signature,
                 ...NO_METADATA_ORIGIN,
                 changeSeq,
                 ...(input.quiet ? {} : { updatedAt: new Date() }),
@@ -2488,6 +2471,8 @@ export type UploadBegin = {
           };
     /* The content-key envelope and the writer's signature over the version statement. */
     version: VersionInput;
+    /* The lattice halves the request brought, of what is signed in version 2. */
+    halves?: RequestHalves;
     /* Suites 2 and 3: the sizes are in the envelope, so the row carries only the declared object size. */
     object: {
         id: string;
@@ -2914,7 +2899,7 @@ async function beginUploadOnce(input: UploadBegin) {
             if (!input.audience.equals(audienceDigest(audience)))
                 return { status: 'audience-changed' as const, audience };
         }
-        const statements = [
+        const records = [
             versionSigned({
                 workspaceId: input.workspaceId,
                 nodeId: input.node.id,
@@ -2926,18 +2911,18 @@ async function beginUploadOnce(input: UploadBegin) {
             }),
         ];
         if (!input.node.existing)
-            statements.push(
+            records.push(
                 metadataSigned(input.workspaceId, input.node.id, 'file', 1, input.node.envelopes),
             );
-        if (!(await signedBy(tx, input.userId, statements)))
-            return { status: 'bad-signature' as const };
+        const [versionRecord, name] =
+            (await checkRecords(tx, input.userId, records, input.halves)) ?? [];
+        if (!versionRecord) return { status: 'bad-signature' as const };
         let move: MoveRecord | null = null;
         if (input.moveOf) {
             const source = await moveSourceAtBegin(tx, { ...input, moveOf: input.moveOf });
             if ('status' in source) return { status: source.status };
-            const [version, name] = statements;
             // Named by its version alone, it may have been signed anew since the app read it.
-            if (await overclaims(tx, input.userId, { name, version }, source))
+            if (await overclaims(tx, { name, version: versionRecord }, source))
                 return {
                     status: input.moveOf.changeSeq === undefined ? 'move-stale' : 'bad-signature',
                 } as const;
@@ -2965,6 +2950,7 @@ async function beginUploadOnce(input: UploadBegin) {
                     parentId: input.node.parentId,
                     kind: 'file',
                     ...input.node.envelopes,
+                    metadataSignature: name!.signature,
                     metadataSignerId: input.userId,
                     createdBy: input.userId,
                     changeSeq: null,
@@ -2999,7 +2985,7 @@ async function beginUploadOnce(input: UploadBegin) {
                 contentKeyEnvelope: input.version.contentKeyEnvelope,
                 ...nameOfKey(input.version.keyId, keyEpoch),
                 signerId: input.userId,
-                signature: input.version.signature,
+                signature: versionRecord.signature,
                 // A move's copy may lose it again as it lands (settleMove).
                 writtenBy: input.userId,
                 status: 'pending',
@@ -3113,7 +3099,7 @@ export type UploadRow = Omit<
     nameVersion: number | null;
     nameKeyEpoch: number | null;
     nameEnvelope: Buffer | null;
-    nameSignature: Buffer | null;
+    nameSignature: KeptSignature | null;
     nameChangeSeq: number | null;
     audience: Buffer | null;
     refusedFor: UploadRefusal | null;
@@ -3237,6 +3223,7 @@ export async function startCompleting(
     writer?: string,
     name?: CompletedName,
     audience?: Buffer,
+    halves?: RequestHalves,
 ) {
     return db.transaction(async (tx) => {
         if (writer) await requireStillWriter(tx, workspaceId, writer);
@@ -3273,25 +3260,21 @@ export async function startCompleting(
         if (upload.status !== 'completing' && upload.expiresAt.getTime() <= Date.now())
             return { status: 'expired' as const };
         if (upload.status === 'open') {
+            let checked: CheckedRecord | undefined;
             if (name) {
                 const by = await uploaderOf(tx, upload.versionId);
-                const statement = metadataSigned(
+                const record = metadataSigned(
                     workspaceId,
                     upload.nodeId,
                     'file',
                     name.metadataVersion + 1,
                     name,
                 );
+                if (by && by === writer)
+                    checked = (await checkRecords(tx, by, [record], halves))?.[0];
                 if (
-                    !by ||
-                    by !== writer ||
-                    !(await signedBy(tx, by, [statement])) ||
-                    (await overclaims(
-                        tx,
-                        by,
-                        { name: statement },
-                        { ...name, nodeId: upload.nodeId },
-                    ))
+                    !checked ||
+                    (await overclaims(tx, { name: checked }, { ...name, nodeId: upload.nodeId }))
                 )
                     return { status: 'bad-signature' as const };
             }
@@ -3300,13 +3283,14 @@ export async function startCompleting(
                 .set({
                     status: 'completing',
                     completingAt: new Date(),
-                    ...(name && {
-                        nameVersion: name.metadataVersion,
-                        nameKeyEpoch: name.keyEpoch,
-                        nameEnvelope: name.metadataEnvelope,
-                        nameSignature: name.metadataSignature,
-                        nameChangeSeq: name.changeSeq ?? null,
-                    }),
+                    ...(name &&
+                        checked && {
+                            nameVersion: name.metadataVersion,
+                            nameKeyEpoch: name.keyEpoch,
+                            nameEnvelope: name.metadataEnvelope,
+                            nameSignature: checked.signature,
+                            nameChangeSeq: name.changeSeq ?? null,
+                        }),
                 })
                 .where(eq(driveUploads.id, uploadId));
         }
@@ -3996,6 +3980,7 @@ export type AttachInput = {
     contentKeyEnvelope: Buffer;
     versionSignature: Buffer;
     keyId?: Buffer | null;
+    halves?: RequestHalves;
     /* Who may open the folder it lands in, as UploadBegin's: needed for an upload begun with one. */
     audience?: Buffer;
 } & (
@@ -4100,7 +4085,7 @@ async function attachUploadOnce(
             }
         }
         const nodeId = input.mode === 'same-node' ? row.nodeId : input.node.id;
-        const statements = [
+        const records = [
             versionSigned({
                 workspaceId,
                 nodeId,
@@ -4112,16 +4097,13 @@ async function attachUploadOnce(
             }),
         ];
         if (input.mode === 'sibling')
-            statements.push(metadataSigned(workspaceId, nodeId, 'file', 1, input.node));
-        const [version, name] = statements;
-        if (
-            !(await signedBy(tx, input.userId, statements)) ||
-            (move && (await overclaims(tx, input.userId, { name, version }, move)))
-        )
+            records.push(metadataSigned(workspaceId, nodeId, 'file', 1, input.node));
+        const [version, name] = (await checkRecords(tx, input.userId, records, input.halves)) ?? [];
+        if (!version || (move && (await overclaims(tx, { name, version }, move))))
             return { status: 'bad-signature' as const };
         const signed = {
             signerId: input.userId,
-            signature: input.versionSignature,
+            signature: version.signature,
             ...NO_VERSION_ORIGIN,
         };
 
@@ -4233,7 +4215,7 @@ async function attachUploadOnce(
                 keyEnvelope: input.node.keyEnvelope,
                 metadataEnvelope: input.node.metadataEnvelope,
                 metadataSignerId: input.userId,
-                metadataSignature: input.node.metadataSignature,
+                metadataSignature: name!.signature,
                 createdBy: input.userId,
                 changeSeq: null,
             })
@@ -4693,6 +4675,7 @@ export type NewFile = {
     userId: string;
     node: { id: string; parentId: string; envelopes: NodeEnvelopes };
     version: VersionInput;
+    halves?: RequestHalves;
 };
 
 /* The folder it goes into, or why that can't take it as it was sealed. Under the workspace's lock. */
@@ -4716,15 +4699,16 @@ export async function placeForFile(tx: Tx, { workspaceId, node }: NewFile) {
     return { status: 'ok' as const, parent };
 }
 
-/* What its two records are signed over, for this object. */
-function fileStatements(
-    { workspaceId, node, version }: NewFile,
+/* Its two records as `userId` signed them over this object, or null: checkRecords. */
+export async function signedNewFile(
+    tx: Tx,
+    { workspaceId, userId, node, version, halves }: NewFile,
     objectId: string,
     contentSuite: number,
 ) {
-    return {
-        name: metadataSigned(workspaceId, node.id, 'file', 1, node.envelopes),
-        version: versionSigned({
+    const records = [
+        metadataSigned(workspaceId, node.id, 'file', 1, node.envelopes),
+        versionSigned({
             workspaceId,
             nodeId: node.id,
             versionId: version.id,
@@ -4733,24 +4717,17 @@ function fileStatements(
             contentKeyEnvelope: version.contentKeyEnvelope,
             signature: version.signature,
         }),
-    };
+    ];
+    const [name, signed] = (await checkRecords(tx, userId, records, halves)) ?? [];
+    return name && signed ? { name, version: signed } : null;
 }
-/* Whether `userId` signed both as taken from a link, and neither as their own writing. */
-export async function signedAsSaved(
-    tx: Tx,
-    input: NewFile,
-    objectId: string,
-    contentSuite: number,
-) {
-    const key = await currentSigningKey(tx, input.userId);
-    const { name, version } = fileStatements(input, objectId, contentSuite);
-    return !!key && [name, version].every((signed) => signedForm(key, signed) === 'saved');
-}
+export type SignedFile = NonNullable<Awaited<ReturnType<typeof signedNewFile>>>;
 
 /* Its rows, there for everyone at once; null when one of its ids is taken. The bytes are the caller's to count. */
 export async function publishNewFile(
     tx: Tx,
     { workspaceId, userId, node, version }: NewFile,
+    signed: SignedFile,
     at: { objectId: string; parent: Walk; changeSeq: number; writerLink?: string },
 ) {
     const now = new Date();
@@ -4762,6 +4739,7 @@ export async function publishNewFile(
             parentId: node.parentId,
             kind: 'file',
             ...node.envelopes,
+            metadataSignature: signed.name.signature,
             metadataSignerId: userId,
             createdBy: userId,
             createdLink: at.writerLink,
@@ -4781,7 +4759,7 @@ export async function publishNewFile(
             contentKeyEnvelope: version.contentKeyEnvelope,
             ...nameOfKey(version.keyId, node.envelopes.keyEpoch),
             signerId: userId,
-            signature: version.signature,
+            signature: signed.version.signature,
             writtenBy: userId,
             writerLink: at.writerLink,
             status: 'ready',
@@ -4847,20 +4825,18 @@ async function copyFileOnce(input: CopyFile) {
         if (place.status !== 'ok') return place;
         if (input.version.contentKeyEnvelope.length !== envelopeLengthFor(version.contentSuite))
             return { status: 'invalid' as const };
-        const statements = fileStatements(input, version.objectId, version.contentSuite);
         const from = { nodeId: input.sourceNodeId, versionId: version.id };
-        if (!(await signedBy(tx, input.userId, [statements.name, statements.version])))
-            return { status: 'bad-signature' as const };
+        const signed = await signedNewFile(tx, input, version.objectId, version.contentSuite);
+        if (!signed) return { status: 'bad-signature' as const };
         // The source is named by its version alone: its records may have been signed anew since the
         // app read them. Every app says that it changed, and copying it again works.
-        if (await overclaims(tx, input.userId, statements, from))
-            return { status: 'stale' as const };
+        if (await overclaims(tx, signed, from)) return { status: 'stale' as const };
         const cost = version.ciphertextSize;
         const storage = await freeBytes(tx, input.workspaceId);
         if (!storage) return { status: 'not-found' as const };
         if (spendable(storage) < cost)
             return { status: 'over-quota' as const, free: named(spendable(storage)) };
-        const node = await publishNewFile(tx, input, {
+        const node = await publishNewFile(tx, input, signed, {
             objectId: version.objectId,
             parent: place.parent,
             changeSeq,
@@ -6603,7 +6579,12 @@ export async function authorizeVersions(userId: string, workspaceId: string, ver
 }
 
 /* Whether the caller may draw key epochs in a workspace they are not a member of: any live editor share. */
-export async function hasEditorShare(userId: string, workspaceId: string) {
+export const hasEditorShare = (userId: string, workspaceId: string) =>
+    hasShare(userId, workspaceId, 'editor');
+/* Whether anything in the drive is the account's to read: its own or its family's, or shared with it. */
+export const canReadIn = async (userId: string, workspaceId: string) =>
+    (await isMember(userId, workspaceId)) || (await hasShare(userId, workspaceId));
+async function hasShare(userId: string, workspaceId: string, role?: Exclude<Role, 'owner'>) {
     const [row] = await db
         .select({ id: driveShares.id })
         .from(driveShares)
@@ -6611,7 +6592,7 @@ export async function hasEditorShare(userId: string, workspaceId: string) {
             and(
                 eq(driveShares.granteeUserId, userId),
                 eq(driveShares.workspaceId, workspaceId),
-                eq(driveShares.role, 'editor'),
+                role && eq(driveShares.role, role),
                 isNull(driveShares.revokedAt),
                 servedShare,
             ),

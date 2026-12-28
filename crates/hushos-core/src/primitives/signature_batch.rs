@@ -59,31 +59,6 @@ impl RecordWriter {
     }
 }
 
-/// A writer as it is served: the text its statement holds, to the byte, so that no two languages read one differently
-/// (`3.0` is a number to some and no version to others). A kind this app doesn't know is `None`, and is never tried as
-/// a person: HushOS has to be updated to say who it is. Anything else that isn't a writer is refused.
-pub fn record_writer_read(json: String) -> CoreResult<Option<RecordWriter>> {
-    let refused = || input("Invalid writer.");
-    let served: Vec<Value> = serde_json::from_str(&json).map_err(|_| refused())?;
-    let kind = served.first().and_then(Value::as_str).ok_or_else(refused)?;
-    if !matches!(kind, "account" | "link") {
-        return Ok(None);
-    }
-    let [_, Value::String(id), version] = served.as_slice() else {
-        return Err(refused());
-    };
-    let (id, version) = (id.clone(), version.as_u64().ok_or_else(refused)?);
-    let writer = match kind {
-        "account" => RecordWriter::Account { user_id: id, key_version: version },
-        _ => RecordWriter::Link { link_id: id, generation: version },
-    };
-    let signed = writer.parts()?.to_string();
-    if signed != json {
-        return Err(refused());
-    }
-    Ok(Some(writer))
-}
-
 /// A record's place in a batch, and the hashes from its leaf up to the root, 32 bytes each.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchPlace {

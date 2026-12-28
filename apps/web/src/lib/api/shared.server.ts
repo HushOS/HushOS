@@ -19,6 +19,7 @@ import {
     LINK_TOKEN_HEADER,
     MAX_KEPT_CONFIRM,
     MAX_COPIES_CHECK,
+    MAX_SIGNATURE_BATCHES,
     MAX_TRASH_BATCH,
     MAX_UPLOAD_BATCH,
     checkClient,
@@ -169,6 +170,10 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
                           message: 'The group’s members changed. Reload and try again.',
                           code: 'members-changed' as const,
                       });
+            if (error instanceof driveRepository.UpgradedIdentityError) {
+                const { message, code, data } = drive.upgraded();
+                return status(400, { message, code, data });
+            }
             if (error instanceof groups.GroupError)
                 return status(error.status, {
                     message: error.message,
@@ -213,6 +218,10 @@ export const requestContext = new Elysia({ name: 'hushos-api-context' })
                           message: 'This item no longer exists.',
                           code: 'not-found' as const,
                       });
+            if (error instanceof driveRepository.UpgradedIdentityError) {
+                const { message, code, data } = drive.upgraded();
+                return status(400, { message, code, data });
+            }
             if (error instanceof driveRepository.OutdatedIdentityError)
                 return status(409, {
                     message: 'Update HushOS to save changes.',
@@ -504,8 +513,39 @@ export const documentEnvelopeSchema = t.String({
     pattern: '^[A-Za-z0-9_-]+$',
 });
 export const documentKindSchema = t.String({ pattern: '^[a-z][a-z0-9-]{0,31}$' });
-/* A writer's signature; the domain checks it against the writer's current key. */
+/* An Ed25519 signature; the domain checks it against the signer's current key. */
 export const signatureSchema = bytesSchema(SIZES.writerSignature[1]);
+/* An account's signature over a record it writes, in version 1 or 2 of the statements. */
+export const recordSignatureSchema = t.Union([
+    signatureSchema,
+    bytesSchema(SIZES.writerSignature[2]),
+]);
+/* The lattice halves of at most `records` records (SignatureHalves in packages/drive/src/api.ts). */
+export const halvesSchema = (records: number) =>
+    t.Optional(
+        t.Object({
+            batches: t.Array(
+                t.Object({
+                    count: t.Integer({ minimum: 1, maximum: 256 }),
+                    signature: bytesSchema(SIZES.mlDsa[87].signature),
+                }),
+                { minItems: 1, maxItems: Math.min(records, MAX_SIGNATURE_BATCHES) },
+            ),
+            records: t.Array(
+                t.Object({
+                    id: bytesSchema(32),
+                    batch: t.Integer({ minimum: 0, maximum: MAX_SIGNATURE_BATCHES - 1 }),
+                    index: t.Integer({ minimum: 0, maximum: 255 }),
+                    // Eight digests at the most; none for a record alone in its batch.
+                    path: t.String({
+                        maxLength: base64urlLength(256),
+                        pattern: '^[A-Za-z0-9_-]*$',
+                    }),
+                }),
+                { minItems: 1, maxItems: records },
+            ),
+        }),
+    );
 /* A person's hybrid signature: Ed25519 then ML-DSA-65. */
 export const hybridSignatureSchema = bytesSchema(SIZES.identity[2].hybridSignature);
 export const nodeEnvelopesSchema = {
@@ -513,7 +553,7 @@ export const nodeEnvelopesSchema = {
     parentKeyEpoch: epochSchema,
     keyEnvelope: keyEnvelopeSchema,
     metadataEnvelope: metadataEnvelopeSchema,
-    metadataSignature: signatureSchema,
+    metadataSignature: recordSignatureSchema,
 };
 export const cursorSchema = t.Optional(uuidSchema);
 /* The trash pages on its own order, so its cursor is the last row's place in it, not an id. */
@@ -570,7 +610,7 @@ export const restoredVersionSchema = t.Object({
     versionIdSeed: idSeedSchema,
     contentKeyEnvelope: anyVersionEnvelopeSchema,
     keyId: t.Optional(keyNameSchema),
-    versionSignature: signatureSchema,
+    versionSignature: recordSignatureSchema,
 });
 /* What every begun upload says of its version and its object. */
 export const uploadFieldsSchema = {
@@ -580,7 +620,7 @@ export const uploadFieldsSchema = {
     objectIdSeed: idSeedSchema,
     contentKeyEnvelope: versionEnvelopeSchema,
     keyId: t.Optional(keyNameSchema),
-    versionSignature: signatureSchema,
+    versionSignature: recordSignatureSchema,
     contentNonce: t.String({
         minLength: 22,
         maxLength: 22,
@@ -614,7 +654,7 @@ export const completedNameSchema = t.Object({
     metadataVersion: epochSchema,
     keyEpoch: epochSchema,
     metadataEnvelope: metadataEnvelopeSchema,
-    metadataSignature: signatureSchema,
+    metadataSignature: recordSignatureSchema,
     changeSeq: t.Optional(t.Integer({ minimum: 1 })),
 });
 export const uploadAttachSchema = t.Union([
@@ -623,7 +663,7 @@ export const uploadAttachSchema = t.Union([
         keyEpoch: epochSchema,
         contentKeyEnvelope: versionEnvelopeSchema,
         keyId: t.Optional(keyNameSchema),
-        versionSignature: signatureSchema,
+        versionSignature: recordSignatureSchema,
     }),
     t.Object({
         mode: t.Literal('sibling'),
@@ -635,7 +675,7 @@ export const uploadAttachSchema = t.Union([
         }),
         contentKeyEnvelope: versionEnvelopeSchema,
         keyId: t.Optional(keyNameSchema),
-        versionSignature: signatureSchema,
+        versionSignature: recordSignatureSchema,
     }),
 ]);
 export const partSchema = t.Object({
@@ -939,6 +979,7 @@ export const areaSchema = t.Object({
     workspaceId: uuidSchema,
     idSeed: t.String({ maxLength: 64 }),
     root: areaRootSchema,
+    halves: halvesSchema(1),
     selfGrant: workspaceKeySchema,
 });
 export const rotationSchema = t.Object({

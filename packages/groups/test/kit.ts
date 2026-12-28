@@ -20,6 +20,9 @@ import {
     type MetadataStatement,
     type Rekeyed,
 } from '@hushos/crypto/signatures';
+import { halfId, packRecordSignature } from '@hushos/crypto/record-signature';
+import { signBatch } from '@hushos/crypto/signature-batch';
+import { recordStatement } from '@hushos/crypto/signed-records';
 import { driveRepository, groupsRepository, scopedId } from '@hushos/db';
 import { SIZES } from '@hushos/crypto/sizes';
 // The group core's test kits, area commitments and seals: test-only, not package exports.
@@ -42,6 +45,7 @@ import {
 } from '../../db/src/schema';
 import { createTestAccount, storeTestIdentity } from '../../db/test/helpers';
 import type {
+    AreaWire,
     GrantWire,
     RosterCall,
     RotationDocumentWire,
@@ -319,6 +323,50 @@ export async function rootWire(workspaceId: string, by: Person) {
     };
 }
 
+/* A new area's root with the half its name is signed with, as the maker's own device sends them: in version 2 from version 3 keys. */
+export async function areaRoot(
+    workspaceId: string,
+    by: Person,
+): Promise<Pick<AreaWire, 'root' | 'halves'>> {
+    const root = await rootWire(workspaceId, by);
+    if (!onVersion3(by)) return { root };
+    await sodium.ready;
+    const writer = { kind: 'account', userId: by.userId, keyVersion: by.keyVersion } as const;
+    const message = await recordStatement(
+        {
+            record: 'metadata',
+            statement: { workspaceId, nodeId: root.id, kind: 'folder', metadataVersion: 1 },
+            envelope: Buffer.from(root.metadataEnvelope, 'base64url'),
+        },
+        { form: 'written', writer },
+    );
+    const signature = sodium.crypto_sign_detached(message, by.signer.signingKey);
+    const { signature: over, places } = await signBatch(
+        [message],
+        writer,
+        by.signer.mlDsaSecretKey,
+    );
+    const { index, path } = places[0]!;
+    const metadataSignature = b64(
+        packRecordSignature({
+            form: 'written',
+            writer: 'account',
+            version: by.keyVersion,
+            linkId: null,
+            originVersion: null,
+            held: false,
+            signature,
+        }),
+    );
+    return {
+        root: { ...root, metadataSignature },
+        halves: {
+            batches: [{ count: 1, signature: b64(over) }],
+            records: [{ id: b64(await halfId(signature)), batch: 0, index, path: b64(path) }],
+        },
+    };
+}
+
 /* A rotation of an area from `fromVersion`: a target epoch drawn first, the root re-keyed under it. */
 /* A sealed workspace document's bytes as a client pads them: one 1 KiB step of plaintext. */
 export const documentEnvelope = () => b64(randomBytes(24 + 1024 + 16));
@@ -450,7 +498,7 @@ export async function familyBody(
         area: {
             workspaceId: areaId,
             idSeed: areaSeed,
-            root: await rootWire(areaId, organizer.who),
+            ...(await areaRoot(areaId, organizer.who)),
             selfGrant: selfGrant(areaId),
             grant: {
                 envelope: (await grantWire(groupId, areaId, 1, organizer.who, organizer.who, at))

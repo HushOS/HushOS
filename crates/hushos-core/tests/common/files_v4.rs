@@ -17,7 +17,13 @@ pub fn web_fixture() -> Value {
 }
 
 pub fn writer(web: &Value, name: &str) -> RecordWriter {
-    record_writer_read(web["writers"][name]["writer"].to_string()).unwrap().unwrap()
+    let of = &web["writers"][name]["writer"];
+    let (by, version) = (of[1].as_str().unwrap().into(), of[2].as_u64().unwrap());
+    match of[0].as_str().unwrap() {
+        "account" => RecordWriter::Account { user_id: by, key_version: version },
+        "link" => RecordWriter::Link { link_id: by, generation: version },
+        kind => panic!("{kind}"),
+    }
 }
 
 pub fn keys(web: &Value, name: &str) -> WriterKeys {

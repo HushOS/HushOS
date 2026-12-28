@@ -8,6 +8,7 @@ import {
     createTestFamily,
     createTestIdentity,
     resetDatabase,
+    unchecked,
 } from '../test/helpers';
 import {
     account,
@@ -734,7 +735,7 @@ describe('putting back', () => {
                 metadataOriginSignerId: null,
                 metadataOriginSignature: null,
                 metadataRekeySignature: null,
-                metadataSignature: randomBytes(64),
+                metadataSignature: unchecked(randomBytes(64)),
                 metadataDroppedSignerId: manager.userId,
                 metadataOriginDroppedBy: carol.userId,
             })
@@ -744,7 +745,7 @@ describe('putting back', () => {
             .set({
                 ...gone,
                 rekeySignature: null,
-                signature: randomBytes(64),
+                signature: unchecked(randomBytes(64)),
                 droppedSignerId: manager.userId,
                 originDroppedBy: carol.userId,
             })

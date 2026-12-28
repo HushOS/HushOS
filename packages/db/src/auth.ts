@@ -1008,10 +1008,11 @@ export async function cleanupExpired(options: { batchSize?: number; signal?: Abo
                 sql`update ${driveLinks} set note_envelope = null where ${driveLinks.granterUserId} is null and ${driveLinks.noteEnvelope} is not null and ${driveLinks.id} in (select ${driveLinks.id} from ${driveLinks} where ${driveLinks.granterUserId} is null and ${driveLinks.noteEnvelope} is not null limit ${batch})`,
             ),
         ),
-        // Kept keys no live share opens under any more: it ended, or was sealed anew.
+        // Kept keys no live share opens under any more (it ended, or was sealed anew) and no record in
+        // version 2 is said to name (`signed`, which the weekly job clears: halves.ts).
         formerSealers: await repeat(() =>
             db.execute(
-                sql`delete from ${driveFormerSealers} where ${driveFormerSealers.userId} in (select ${driveFormerSealers.userId} from ${driveFormerSealers} where not exists (select 1 from ${driveShares} where ${openedByFormer}) limit ${batch})`,
+                sql`delete from ${driveFormerSealers} where ${driveFormerSealers.userId} in (select ${driveFormerSealers.userId} from ${driveFormerSealers} where not ${driveFormerSealers.signed} and not exists (select 1 from ${driveShares} where ${openedByFormer}) limit ${batch})`,
             ),
         ),
         // Revoked rows, with the names they carried, go 90 days after.
@@ -1346,6 +1347,10 @@ async function forgetUploader(tx: Tx, userId: string) {
  * A share opens under the keys of whoever sealed it last: where that is this account, its public keys
  * stay beside it (driveFormerSealers) until the key change this departure owes seals it anew. Of a link
  * only its maker's private note goes, which nobody else can open. My files went with their workspace.
+ *
+ * The same keys stay for what an account that has or had version 3 keys signed in other people's drives and in reports: both
+ * halves of those are checked with them. Whether anything there names it takes reading all of them, which the
+ * weekly job does (cleanupHalves): where nothing does, the keys go within the week.
  */
 async function keepSealer(tx: Tx, userId: string) {
     await tx
@@ -1357,7 +1362,6 @@ async function keepSealer(tx: Tx, userId: string) {
         .set({ formerSealerId: userId })
         .where(and(eq(driveShares.granterUserId, userId), isNull(driveShares.revokedAt)))
         .returning({ id: driveShares.id });
-    if (!sealed.length) return;
     const [identity] = await tx
         .select()
         .from(accountIdentities)
@@ -1370,6 +1374,10 @@ async function keepSealer(tx: Tx, userId: string) {
         .from(accountIdentityHistory)
         .where(eq(accountIdentityHistory.userId, userId))
         .orderBy(asc(accountIdentityHistory.keyVersion));
+    const signed = [mlDsaPublicKey, ...links.map((link) => link.oldMlDsaPublicKey)].some(
+        (key) => key?.length === SIZES.mlDsa[87].publicKey,
+    );
+    if (!sealed.length && !signed) return;
     await tx.insert(driveFormerSealers).values({
         userId,
         version: identity.version,
@@ -1380,6 +1388,7 @@ async function keepSealer(tx: Tx, userId: string) {
         kemPublicKey,
         keysSignature,
         links: links.flatMap(encodeLink),
+        signed,
     });
 }
 

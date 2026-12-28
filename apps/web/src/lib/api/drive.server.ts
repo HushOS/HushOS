@@ -4,7 +4,12 @@ import { log as serverLog } from '@hushos/logging';
 import { Elysia, t } from 'elysia';
 import * as auth from '@hushos/auth/server';
 import { SIZES } from '@hushos/crypto/sizes';
-import { LINK_TOKEN_HEADER, MAX_BATCH_PARTS, MAX_KEPT_CONFIRM } from '@hushos/drive/protocol';
+import {
+    LINK_TOKEN_HEADER,
+    MAX_BATCH_PARTS,
+    MAX_KEPT_CONFIRM,
+    MAX_UPLOAD_BATCH,
+} from '@hushos/drive/protocol';
 import * as drive from '@hushos/drive/server';
 import * as groups from '@hushos/groups/server';
 import {
@@ -15,6 +20,7 @@ import {
     documentKindSchema,
     epochSchema,
     guards,
+    halvesSchema,
     idSeedSchema,
     audienceSchema,
     batchNodeSchema,
@@ -48,7 +54,7 @@ import {
     rotatedNodeSchema,
     shareEnvelopeSchema,
     shareRecordSchema,
-    signatureSchema,
+    recordSignatureSchema,
     trashCursorSchema,
     uploadNodeSchema,
     uuidSchema,
@@ -115,6 +121,7 @@ import {
     uploadStateResponse,
     versionsResponse,
     historyResponse,
+    signatureHalvesResponse,
     workspaceResponse,
 } from '@/lib/api/drive-responses.server';
 
@@ -346,6 +353,19 @@ export const driveApi = new Elysia()
                 },
                 async ({ user, params }) => drive.workspaceGrants(user.id, params.id),
             )
+            // The lattice halves of signatures this account read, up to 64 at a time.
+            .post(
+                '/drive/workspaces/:id/signature-halves',
+                {
+                    params: t.Object({ id: uuidSchema }),
+                    body: t.Object({
+                        ids: t.Array(bytesSchema(32), { minItems: 1, maxItems: 64 }),
+                    }),
+                    response: { 200: signatureHalvesResponse },
+                },
+                async ({ user, params, body }) =>
+                    drive.signatureHalves(user.id, params.id, body.ids),
+            )
             .post(
                 '/drive/workspaces/:id/root',
                 {
@@ -354,6 +374,7 @@ export const driveApi = new Elysia()
                         id: uuidSchema,
                         idSeed: idSeedSchema,
                         ...nodeEnvelopesSchema,
+                        halves: halvesSchema(1),
                     }),
                     response: { 200: rootResponse },
                 },
@@ -386,11 +407,12 @@ export const driveApi = new Elysia()
                                 maxItems: 64,
                             },
                         ),
+                        halves: halvesSchema(64),
                     }),
                     response: { 200: foldersResponse },
                 },
                 async ({ user, body }) =>
-                    drive.createFolders(user.id, body.workspaceId, body.folders),
+                    drive.createFolders(user.id, body.workspaceId, body.folders, body.halves),
             )
             .post(
                 '/drive/nodes/:id/metadata',
@@ -401,7 +423,8 @@ export const driveApi = new Elysia()
                         metadataVersion: epochSchema,
                         keyEpoch: epochSchema,
                         metadataEnvelope: metadataEnvelopeSchema,
-                        metadataSignature: signatureSchema,
+                        metadataSignature: recordSignatureSchema,
+                        halves: halvesSchema(1),
                         changeSeq: seenSchema,
                         // Leaves the changed date alone. Refused from anyone who is not a member.
                         quiet: t.Optional(t.Boolean()),
@@ -523,6 +546,7 @@ export const driveApi = new Elysia()
                         workspaceId: uuidSchema,
                         node: uploadNodeSchema,
                         ...uploadFieldsSchema,
+                        halves: halvesSchema(2),
                         moveOf: t.Optional(
                             t.Object({
                                 workspaceId: uuidSchema,
@@ -548,6 +572,7 @@ export const driveApi = new Elysia()
                             t.Object({ node: batchNodeSchema, ...uploadFieldsSchema }),
                             uploadBatchSize,
                         ),
+                        halves: halvesSchema(2 * MAX_UPLOAD_BATCH),
                     }),
                     response: { 200: begunUploadsResponse },
                 },
@@ -570,11 +595,12 @@ export const driveApi = new Elysia()
                             }),
                             uploadBatchSize,
                         ),
+                        halves: halvesSchema(MAX_UPLOAD_BATCH),
                     }),
                     response: { 200: landedUploadsResponse },
                 },
                 async ({ user, body }) =>
-                    drive.completeUploads(user.id, body.workspaceId, body.uploads),
+                    drive.completeUploads(user.id, body.workspaceId, body.uploads, body.halves),
             )
             .post(
                 '/drive/uploads/attach-batch',
@@ -589,11 +615,12 @@ export const driveApi = new Elysia()
                             }),
                             uploadBatchSize,
                         ),
+                        halves: halvesSchema(2 * MAX_UPLOAD_BATCH),
                     }),
                     response: { 200: landedUploadsResponse },
                 },
                 async ({ user, body }) =>
-                    drive.attachUploads(user.id, body.workspaceId, body.uploads),
+                    drive.attachUploads(user.id, body.workspaceId, body.uploads, body.halves),
             )
             .get(
                 '/drive/uploads/:id',
@@ -634,6 +661,7 @@ export const driveApi = new Elysia()
                         parts: t.Array(partSchema, { minItems: 1, maxItems: 10_000 }),
                         // The file's name record, sealed again as its upload ends (completeUpload).
                         name: t.Optional(completedNameSchema),
+                        halves: halvesSchema(1),
                     }),
                     response: { 200: completedUploadResponse },
                 },
@@ -644,6 +672,7 @@ export const driveApi = new Elysia()
                         params.id,
                         body.parts,
                         body.name,
+                        body.halves,
                     ),
             )
             .post(
@@ -653,11 +682,18 @@ export const driveApi = new Elysia()
                     body: t.Object({
                         workspaceId: uuidSchema,
                         attach: uploadAttachSchema,
+                        halves: halvesSchema(2),
                     }),
                     response: { 200: completedUploadResponse },
                 },
                 async ({ user, params, body }) =>
-                    drive.attachUpload(user.id, body.workspaceId, params.id, body.attach),
+                    drive.attachUpload(
+                        user.id,
+                        body.workspaceId,
+                        params.id,
+                        body.attach,
+                        body.halves,
+                    ),
             )
             .post(
                 '/drive/uploads/:id/abort',
@@ -712,7 +748,8 @@ export const driveApi = new Elysia()
                         versionIdSeed: idSeedSchema,
                         contentKeyEnvelope: anyVersionEnvelopeSchema,
                         keyId: t.Optional(keyNameSchema),
-                        versionSignature: signatureSchema,
+                        versionSignature: recordSignatureSchema,
+                        halves: halvesSchema(2),
                     }),
                     response: { 200: nodeResponse },
                 },

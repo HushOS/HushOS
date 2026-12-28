@@ -318,15 +318,23 @@ describe('a share and a link that end', () => {
 
 test('the migration empties what ended before it and leaves the rest', async () => {
     // Every migration that writes what ending clears, in order.
-    const statements = readdirSync(new URL('../drizzle/', import.meta.url))
-        .filter((name) => /^\d{14}_(ended_grants|link_note|former_sealers)$/.test(name))
-        .sort()
-        .flatMap((name) =>
-            readFileSync(new URL(`../drizzle/${name}/migration.sql`, import.meta.url), 'utf8')
-                .split('--> statement-breakpoint')
-                .map((statement) => statement.trim())
-                .filter(Boolean),
-        );
+    const statementsOf = (which: RegExp) =>
+        readdirSync(new URL('../drizzle/', import.meta.url))
+            .filter((name) => which.test(name))
+            .sort()
+            .flatMap((name) =>
+                readFileSync(new URL(`../drizzle/${name}/migration.sql`, import.meta.url), 'utf8')
+                    .split('--> statement-breakpoint')
+                    .map((statement) => statement.trim())
+                    .filter(Boolean),
+            );
+    const statements = [
+        ...statementsOf(/^\d{14}_(ended_grants|link_note|former_sealers)$/),
+        // What one of their tables got since, for the tests after this one.
+        ...statementsOf(/_statements_v2$/).filter((statement) =>
+            statement.startsWith('ALTER TABLE "drive_former_sealers"'),
+        ),
+    ];
     const ended = await grantsOn(await folder());
     const live = await grantsOn(await folder());
     const at = new Date('2026-12-20T09:00:00Z');

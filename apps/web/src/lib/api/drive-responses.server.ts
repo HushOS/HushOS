@@ -806,7 +806,6 @@ export const capabilitiesResponse = t.Object({
     groups: t.Optional(t.Boolean()),
     // Absent while off, so that an app from before them is told nothing new.
     identityV3: t.Optional(t.Literal(true)),
-    filesV4: t.Optional(t.Literal(true)),
     addLinks: t.Optional(t.Literal(true)),
     photos: t.Optional(t.Literal(true)),
 });
@@ -823,6 +822,13 @@ export const workspaceGrantsResponse = t.Object({
         }),
     ),
     links: t.Array(t.Object({ nodeId: t.String(), expiresAt: t.Nullable(t.String()) })),
+});
+/* POST /drive/workspaces/:id/signature-halves: those of the signatures asked for that the server has. */
+export const signatureHalvesResponse = t.Object({
+    batches: t.Array(t.Object({ count: t.Integer(), signature: t.String() })),
+    records: t.Array(
+        t.Object({ id: t.String(), batch: t.Integer(), index: t.Integer(), path: t.String() }),
+    ),
 });
 /* GET /drive/workspaces/:id/rekeys: a family folder's items still due for new keys. */
 export const rekeysDueResponse = t.Object({ nodes: t.Array(t.Object({ nodeId: t.String() })) });
@@ -998,6 +1004,7 @@ const uploadRefused = t.Object({
             conflicted: t.Optional(t.Boolean()),
             currentVersionId: t.Optional(t.Nullable(t.String())),
             freeBytes: t.Optional(t.String()),
+            identity: t.Optional(t.Literal('upgraded')),
         }),
     ),
 });

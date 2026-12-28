@@ -2698,6 +2698,13 @@ To roll back to the previous release:
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
 
+#### Room for a new form of signatures (`20261228164421_statements_v2`)
+
+- Lets the columns that hold signatures of files and folders take a longer form as well, and adds two tables for its second half, `drive_signature_batches` and `drive_signature_halves`. No account writes that form yet, so both stay empty.
+- No row is rewritten. `drive_nodes`, `file_versions`, `drive_uploads` and four smaller tables are locked, reads included, from when the migration reaches them until it commits. With a million items and a million versions that took 0.4 s in memory, and 4.5 s right after they were written, measured on a busy laptop. It waits at most five seconds for each lock (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+- A new job, `drive.clean-halves`, runs on Sundays and deletes from the two tables what no file or folder names any more.
+
 #### A family’s shares and a deleted account (`20261228102405_former_sealers`)
 
 - A share or link of a family's folder stays when whoever made it, or whose device sealed it last, deletes their account. Before, it went with the account. The table `drive_former_sealers` keeps the public keys such a share opens with, without a name or an address, until the family ends the share or gives the folder new keys.

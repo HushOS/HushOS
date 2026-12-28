@@ -2,9 +2,11 @@ import { createHash } from 'node:crypto';
 import {
     authRepository,
     driveRepository,
+    halvesRepository,
     keyedHash,
     madeFor,
     reportsRepository,
+    RequestHalves,
     rotationsRepository,
     type IdKind,
     type NameBefore,
@@ -33,6 +35,7 @@ import type {
     MoveOf,
     NameBeforeView,
     ShareRecordView,
+    SignatureHalves,
     UploadRefusedView,
 } from './api';
 import { objectKey, primaryStore } from './storage';
@@ -124,7 +127,6 @@ export function capabilities(): Capabilities {
         groups: groupsEnv.GROUPS_ENABLED,
         // The larger keys and the signed form of files (docs/identity-v3-design.md 8): said only when on.
         ...(identityV3.identity ? { identityV3: true as const } : {}),
-        ...(identityV3.files ? { filesV4: true as const } : {}),
         ...(storageEnv.DRIVE_ADD_LINKS_ENABLED ? { addLinks: true as const } : {}),
         ...(storageEnv.PHOTOS_ENABLED ? { photos: true as const } : {}),
     };
@@ -358,8 +360,57 @@ export function decodeEnvelope(value: string, exact?: number, max?: number) {
     return bytes;
 }
 const keyEnvelope = (value: string) => decodeEnvelope(value, KEY_ENVELOPE_BYTES);
-/* An Ed25519 signature: 64 bytes, checked against the writer's key in the repository. */
-export const signature = (value: string) => decodeEnvelope(value, SIZES.writerSignature[1]);
+/*
+ * An account's signature over a record, in version 1 or 2 (@hushos/crypto/record-signature); the repository
+ * checks it against the writer's keys, and that it is of the version those keys sign.
+ */
+export function signature(value: string) {
+    const bytes = decodeEnvelope(value);
+    if (bytes.length !== SIZES.writerSignature[1] && bytes.length !== SIZES.writerSignature[2])
+        throw new DriveError('invalid', 'Invalid envelope.');
+    return bytes;
+}
+/* One in a key change, which is made in version 1 alone. */
+const signatureV1 = (value: string) => decodeEnvelope(value, SIZES.writerSignature[1]);
+/* A request's lattice halves, read once: all it writes is looked up in the same ones. */
+export function requestHalves(sent?: SignatureHalves) {
+    if (!sent) return undefined;
+    return new RequestHalves({
+        batches: sent.batches.map(({ count, signature: over }) => ({
+            count,
+            signature: decodeEnvelope(over, SIZES.mlDsa[87].signature),
+        })),
+        records: sent.records.map(({ id, batch, index, path }) => ({
+            id: decodeEnvelope(id, 32),
+            batch,
+            index,
+            // None for a record alone in its batch.
+            path: path ? decodeEnvelope(path) : Buffer.alloc(0),
+        })),
+    });
+}
+/* The halves of records the caller read, by the digests of their signatures. */
+export async function signatureHalves(
+    userId: string,
+    workspaceId: string,
+    ids: string[],
+): Promise<SignatureHalves> {
+    if (!(await driveRepository.canReadIn(userId, workspaceId))) throw noWorkspace();
+    if (ids.length < 1 || ids.length > halvesRepository.HALVES_AT_ONCE)
+        throw new DriveError('invalid', 'Too many signatures at once.');
+    const found = await halvesRepository.signatureHalves(ids.map((id) => decodeEnvelope(id, 32)));
+    const batches = [...new Map(found.map((half) => [b64(half.batchId), half] as const))];
+    const at = new Map(batches.map(([id], index) => [id, index] as const));
+    return {
+        batches: batches.map(([, { count, signature: over }]) => ({ count, signature: b64(over) })),
+        records: found.map(({ id, batchId, index, path }) => ({
+            id: b64(id),
+            batch: at.get(b64(batchId))!,
+            index,
+            path: b64(path),
+        })),
+    };
+}
 /*
  * Someone's public identity as a share, a rotation or a report shows it: all
  * four public keys and a version 2 identity's keys statement
@@ -643,6 +694,8 @@ export const tooDeep = () =>
 /* The repository verified the writer's signature against their current signing key and it failed. */
 export const badSignature = (data?: unknown) =>
     new DriveError('bad-signature', 'This change was not signed by your keys.', 400, data);
+/* Signed in version 1 by an account that has moved to version 3 keys since (UpgradedIdentityError). */
+export const upgraded = () => badSignature({ identity: 'upgraded' });
 /* Company → You (docs/families-shared-pool.md 6.4): HushOS won't move it; never "it can't leave". */
 const movePolicy = () =>
     new DriveError('policy', 'Your company’s policy doesn’t let HushOS move this out.', 403);
@@ -713,6 +766,7 @@ export async function allocateEpochs(userId: string, workspaceId: string, count:
     return range;
 }
 
+type WithHalves = { halves?: SignatureHalves };
 export type NodeEnvelopesInput = {
     keyEpoch: number;
     parentKeyEpoch: number;
@@ -734,7 +788,7 @@ export function envelopes(input: NodeEnvelopesInput) {
 export async function createRoot(
     userId: string,
     workspaceId: string,
-    input: { id: string; idSeed?: string } & NodeEnvelopesInput,
+    input: { id: string; idSeed?: string } & NodeEnvelopesInput & WithHalves,
 ) {
     requireMadeFor(workspaceId, [{ kind: 'node', id: input.id, seed: input.idSeed }]);
     await requireMember(userId, workspaceId);
@@ -743,6 +797,7 @@ export async function createRoot(
         userId,
         id: input.id,
         envelopes: envelopes(input),
+        halves: requestHalves(input.halves),
     });
     if (result.status === 'stale') throw stale();
     if (result.status === 'bad-signature') throw badSignature();
@@ -777,6 +832,7 @@ export async function createFolders(
     userId: string,
     workspaceId: string,
     folders: ({ id: string; idSeed?: string; parentId: string } & NodeEnvelopesInput)[],
+    halves?: SignatureHalves,
 ) {
     requireMadeFor(
         workspaceId,
@@ -810,6 +866,7 @@ export async function createFolders(
             parentId: folder.parentId,
             envelopes: envelopes(folder),
         })),
+        halves: requestHalves(halves),
     });
     switch (result.status) {
         case 'created':
@@ -851,7 +908,7 @@ export async function renameNode(
         /* The item's change number, from a member's device (see api.ts, SeenChange). */
         changeSeq?: number;
         quiet?: boolean;
-    },
+    } & WithHalves,
 ) {
     const access = await requireAccess(userId, workspaceId, nodeId, 'editor');
     requireOwnNumber(access, input.changeSeq);
@@ -869,6 +926,7 @@ export async function renameNode(
         metadataSignature: signature(input.metadataSignature),
         changeSeq: input.changeSeq,
         quiet: input.quiet,
+        halves: requestHalves(input.halves),
     });
     if (result.status === 'too-many-kept') throw ownerFirst();
     if (result.status === 'not-found') throw notFound();
@@ -1225,15 +1283,16 @@ export const unavailable = () =>
 type NamesKey = { keyId?: string };
 const namedKey = (input: NamesKey) => (input.keyId ? keyName(input.keyId) : null);
 
-export type CopyInput = NamesKey & {
-    sourceVersionId: string;
-    node: { id: string; idSeed?: string; parentId: string } & NodeEnvelopesInput;
-    versionId: string;
-    versionIdSeed?: string;
-    contentKeyEnvelope: string;
-    /* Over the copy's node and version and the source's object and suite. */
-    versionSignature: string;
-};
+export type CopyInput = NamesKey &
+    WithHalves & {
+        sourceVersionId: string;
+        node: { id: string; idSeed?: string; parentId: string } & NodeEnvelopesInput;
+        versionId: string;
+        versionIdSeed?: string;
+        contentKeyEnvelope: string;
+        /* Over the copy's node and version and the source's object and suite. */
+        versionSignature: string;
+    };
 
 /*
  * Copy within the workspace: the client rewrapped the source version's content
@@ -1268,6 +1327,7 @@ export async function copyNode(
             signature: signature(input.versionSignature),
             keyId: namedKey(input),
         },
+        halves: requestHalves(input.halves),
     });
     switch (result.status) {
         case 'ok':
@@ -1398,6 +1458,7 @@ export async function restoreVersions(
     userId: string,
     workspaceId: string,
     files: RestoreVersionWire[],
+    sent?: SignatureHalves,
 ) {
     if (new Set(files.map((file) => file.nodeId)).size !== files.length)
         throw new DriveError('invalid', 'Name each file once.');
@@ -1408,6 +1469,7 @@ export async function restoreVersions(
     const may = new Map<string, Awaited<ReturnType<typeof driveRepository.authorize>>>();
     for (const { nodeId } of files)
         may.set(nodeId, await driveRepository.authorize(userId, workspaceId, nodeId));
+    const halves = requestHalves(sent);
     const results = [];
     for (const file of files) {
         const access = may.get(file.nodeId);
@@ -1425,6 +1487,7 @@ export async function restoreVersions(
                       signature: signature(file.versionSignature),
                       keyId: namedKey(file),
                   },
+                  halves,
               })
             : { status: 'not-found' as const };
         if (done.status === 'ok') {
@@ -1978,6 +2041,7 @@ export type UploadBeginInput = {
     contentNonce: string;
     contentSuite: number;
     chunkCount: number;
+    halves?: SignatureHalves;
     /* The whole object, trailer included: what is reserved and what the store must confirm. */
     ciphertextSize: string;
     /*
@@ -2179,6 +2243,7 @@ export async function beginUpload(userId: string, workspaceId: string, input: Up
     const row = await reserveUpload({
         ...asked,
         userId,
+        halves: requestHalves(input.halves),
         multipartId: await primaryStore().createMultipart(asked.object.objectKey),
         expiresAt: new Date(Date.now() + UPLOAD_TTL_HOURS * 3600 * 1000),
         ...(input.moveOf && { moveOf: input.moveOf }),
@@ -2354,6 +2419,7 @@ type Completion = {
     parts: Part[];
     name?: CompletedNameInput;
     audience?: Buffer;
+    halves?: RequestHalves;
 };
 
 /*
@@ -2366,10 +2432,18 @@ export async function completeUpload(
     uploadId: string,
     parts: Part[],
     name?: CompletedNameInput,
+    halves?: SignatureHalves,
 ) {
     const access = await requireUploadAccess(userId, workspaceId, uploadId);
     requireOwnNumber(access, name?.changeSeq);
-    const asked = { userId, workspaceId, uploadId, parts, name };
+    const asked = {
+        userId,
+        workspaceId,
+        uploadId,
+        parts,
+        name,
+        halves: requestHalves(halves),
+    };
     const started = await startCompletion(asked);
     if (!('row' in started)) return started;
     return settleUpload(asked, started.row, await storeUpload(started.row, parts));
@@ -2383,6 +2457,7 @@ async function startCompletion({
     parts,
     name,
     audience,
+    halves,
 }: Completion) {
     const started = await driveRepository.startCompleting(
         workspaceId,
@@ -2394,6 +2469,7 @@ async function startCompletion({
             metadataSignature: signature(name.metadataSignature),
         },
         audience,
+        halves,
     );
     switch (started.status) {
         case 'not-found':
@@ -2516,13 +2592,14 @@ export async function attachUpload(
     workspaceId: string,
     uploadId: string,
     input: UploadAttachInput,
+    halves?: SignatureHalves,
 ) {
     // Before the upload is looked up (attachOne asks too late for that): the answer to a wrong id
     // says nothing about whether the upload exists.
     if (input.mode === 'sibling')
         requireMadeFor(workspaceId, [{ kind: 'node', id: input.node.id, seed: input.node.idSeed }]);
     await requireUploadAccess(userId, workspaceId, uploadId);
-    return attachOne(userId, workspaceId, uploadId, input);
+    return attachOne(userId, workspaceId, uploadId, input, requestHalves(halves));
 }
 
 /* One upload's new keys: the repository asks for access too, under its lock. */
@@ -2531,6 +2608,7 @@ async function attachOne(
     workspaceId: string,
     uploadId: string,
     input: UploadAttachInput,
+    halves?: RequestHalves,
     audience?: Buffer,
 ) {
     if (input.mode === 'sibling')
@@ -2543,6 +2621,7 @@ async function attachOne(
                   mode: 'same-node',
                   audience,
                   userId,
+                  halves,
                   keyEpoch: input.keyEpoch,
                   contentKeyEnvelope: versionEnvelope(input.contentKeyEnvelope),
                   versionSignature: signature(input.versionSignature),
@@ -2552,6 +2631,7 @@ async function attachOne(
                   mode: 'sibling',
                   audience,
                   userId,
+                  halves,
                   node: {
                       id: input.node.id,
                       parentId: input.node.parentId,
@@ -2673,6 +2753,8 @@ export function uploadRefused(id: string, error: unknown): UploadRefusedView {
     }
     if (error instanceof driveRepository.OutdatedIdentityError)
         return refused('unsupported', 'Update HushOS to save changes.');
+    if (error instanceof driveRepository.UpgradedIdentityError)
+        return uploadRefused(id, upgraded());
     // The store or the database failed for this one. The others go on; it can be sent again.
     log.error({ message: 'An upload in a batch failed', failure: sanitizeFailure(error) });
     return refused('unavailable', 'This didn’t go through. Try again in a moment.');
@@ -2706,7 +2788,7 @@ type BatchFile = Omit<UploadBeginInput, 'node' | 'moveOf'> & {
 export async function beginUploads(
     userId: string,
     workspaceId: string,
-    input: { parentId: string; audience: string; files: BatchFile[] },
+    input: { parentId: string; audience: string; files: BatchFile[] } & WithHalves,
 ) {
     const { parentId, files } = input;
     const ids = files.map((file) => file.versionId);
@@ -2716,6 +2798,7 @@ export async function beginUploads(
     if (!open) throw notFound();
     // Asked again of each as it is begun; here so that nothing is opened at the store in vain.
     const changed = !audience.equals(driveRepository.audienceDigest(open));
+    const halves = requestHalves(input.halves);
     const begun = await driveRepository.uploadsOfVersions(workspaceId, userId, ids);
     const opened = await eachAtStore(files, (file) =>
         tried(async () => {
@@ -2745,6 +2828,7 @@ export async function beginUploads(
                     ...file.asked,
                     userId,
                     audience,
+                    halves,
                     multipartId: file.multipartId,
                     expiresAt: new Date(Date.now() + QUEUED_UPLOAD_TTL_HOURS * 3600 * 1000),
                 }));
@@ -2779,11 +2863,13 @@ export async function completeUploads(
     userId: string,
     workspaceId: string,
     uploads: { id: string; audience: string; parts: Part[]; name?: CompletedNameInput }[],
+    sent?: SignatureHalves,
 ) {
     const ids = uploads.map((upload) => upload.id);
     if (uploads.reduce((sum, { parts }) => sum + parts.length, 0) > MAX_BATCH_PARTS)
         throw new DriveError('invalid', `Send at most ${MAX_BATCH_PARTS} parts at a time.`);
     await requireUploadBatch('complete', userId, workspaceId, ids);
+    const halves = requestHalves(sent);
     const started = await inTurn(uploads, ({ id: uploadId, audience, parts, name }) =>
         tried(async () => {
             const asked = {
@@ -2793,6 +2879,7 @@ export async function completeUploads(
                 parts,
                 name,
                 audience: decodeEnvelope(audience, 32),
+                halves,
             };
             return { asked, step: await startCompletion(asked) };
         }),
@@ -2820,13 +2907,17 @@ export async function attachUploads(
     userId: string,
     workspaceId: string,
     uploads: { id: string; audience: string; attach: UploadAttachInput }[],
+    sent?: SignatureHalves,
 ) {
     const ids = uploads.map((upload) => upload.id);
     await requireUploadBatch('attach', userId, workspaceId, ids);
+    const halves = requestHalves(sent);
     return landings(
         ids,
         await inTurn(uploads, ({ id, audience, attach }) =>
-            tried(() => attachOne(userId, workspaceId, id, attach, decodeEnvelope(audience, 32))),
+            tried(() =>
+                attachOne(userId, workspaceId, id, attach, halves, decodeEnvelope(audience, 32)),
+            ),
         ),
     );
 }
@@ -4229,7 +4320,7 @@ const ringInput = (ring: RingWire) => ({
     })),
     closes: ring.closes.map((close) => ({
         keyId: keyName(close.keyId),
-        signature: signature(close.signature),
+        signature: signatureV1(close.signature),
     })),
     named: ring.named.map(({ versionId, key }) => ({
         versionId,
@@ -4242,7 +4333,7 @@ function rekeyInput(rekey: RekeyWire | null | undefined) {
     return rekey
         ? {
               originKeyEnvelope: keyEnvelope(rekey.originKeyEnvelope),
-              signature: signature(rekey.signature),
+              signature: signatureV1(rekey.signature),
           }
         : null;
 }
@@ -4287,7 +4378,7 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                       ? { prevKeyEnvelope: keyEnvelope(node.rotated.prevKeyEnvelope) }
                       : {}),
                   metadataSignature: node.rotated.metadataSignature
-                      ? signature(node.rotated.metadataSignature)
+                      ? signatureV1(node.rotated.metadataSignature)
                       : null,
                   metadataRekey: rekeyInput(node.rotated.metadataRekey),
                   metadataDropOrigin: node.rotated.metadataDropOrigin === true,
@@ -4297,7 +4388,7 @@ export function rotatedNodeInput(node: RotatedNodeWire): rotationsRepository.Rot
                       contentKeyEnvelope: v.contentKeyEnvelope
                           ? anyVersionEnvelope(v.contentKeyEnvelope)
                           : null,
-                      signature: v.signature ? signature(v.signature) : null,
+                      signature: v.signature ? signatureV1(v.signature) : null,
                       rekey: rekeyInput(v.rekey),
                       dropOrigin: v.dropOrigin === true,
                       fromReplaced: v.fromReplaced === true,

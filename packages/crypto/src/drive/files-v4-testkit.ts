@@ -29,7 +29,6 @@ export const cases = JSON.parse(
     ),
 ) as {
     keys: Record<string, { writer: Writer; signingPublicKey: string; mlDsaPublicKey: string }>;
-    writers: { served: string; is: Writer | null | 'refused' }[];
     records: {
         name: string;
         signed: Json<SignedRecord>;
