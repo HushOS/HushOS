@@ -142,6 +142,17 @@ pub(crate) fn put_link_back(links: &mut AddLinks, link_id: String, entry: AddLin
     }
 }
 
+/// Both at once, as whoever tidies the list does: what goes leaves its room to what comes back, and
+/// nothing that goes comes back.
+pub(crate) fn tidy_links(links: &mut AddLinks, over: &[String], back: Vec<(String, AddLinkEntry)>) {
+    prune_links(links, over);
+    for (link_id, entry) in back {
+        if !over.iter().any(|gone| gone.to_lowercase() == link_id) {
+            put_link_back(links, link_id, entry);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +218,25 @@ mod tests {
         prune_links(&mut links, &[id(9).to_uppercase(), id(7), id(2)]);
         put_link_back(&mut links, id(2), entry(2));
         assert_eq!(links, full(3));
+    }
+
+    /* Links by number, stated by hand, and the web is held to the same. */
+    #[test]
+    fn what_goes_makes_room_for_what_comes_back_and_never_comes_back_itself() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../fixtures/add-links-tidy-cases.json")).unwrap();
+        for case in cases {
+            let numbers = |name: &str| -> Vec<usize> { serde_json::from_value(case[name].clone()).unwrap() };
+            let why = &case["why"];
+            let held = full(case["held"].as_u64().unwrap() as usize);
+            let mut links = held.clone();
+            let over: Vec<String> = numbers("over").into_iter().map(id).collect();
+            tidy_links(&mut links, &over, numbers("back").into_iter().map(|n| (id(n), entry(n))).collect());
+            assert_eq!(links.len() as u64, case["size"].as_u64().unwrap(), "{why}");
+            assert!(numbers("in").into_iter().all(|n| links.contains_key(&id(n))), "{why}");
+            assert!(!numbers("out").into_iter().any(|n| links.contains_key(&id(n))), "{why}");
+            assert_eq!(links == held, case["same"] == true, "{why}");
+        }
     }
 
     #[test]

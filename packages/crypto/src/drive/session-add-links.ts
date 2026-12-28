@@ -26,8 +26,8 @@ import {
     addLink,
     LINKS_LATER,
     pruneLinks,
-    putLinkBack,
     readAddLinks,
+    tidyLinks,
     writeAddLinks,
     type AddLinkEntry,
     type AddLinks,
@@ -277,9 +277,13 @@ export function createAddLinksSession(session: {
         }
     >();
     const held = new Map<string, HeldFile>();
-    /* The highest version of a folder's list read here. */
+    /* The highest version of a folder's list read here, `read` with it. */
     const seenHere = new Map<string, number>();
-    const linksSeen = (workspaceId: string) => seenHere.get(workspaceId) ?? 0;
+    const linksSeen = (workspaceId: string, read = 0) => {
+        const seen = Math.max(read, seenHere.get(workspaceId) ?? 0);
+        seenHere.set(workspaceId, seen);
+        return seen;
+    };
     const forgetPage = (linkId: string) => {
         pages.get(linkId)?.linkKey.fill(0);
         pages.delete(linkId);
@@ -298,15 +302,14 @@ export function createAddLinksSession(session: {
             throw new CryptoError('Only a family’s folder keeps its links’ keys.');
         const version = row?.version ?? 0;
         // What the app kept from before this session counts here too, for a key change as well.
-        if (seen > linksSeen(workspaceId)) seenHere.set(workspaceId, seen);
-        if (version < linksSeen(workspaceId)) throw new CryptoError(OLDER_LINKS);
+        if (version < linksSeen(workspaceId, seen)) throw new CryptoError(OLDER_LINKS);
         if (!row) return { state: 'none' as const, version, links: new Map() as AddLinks };
         const text = await session.openLinks(workspaceId, { ...row });
-        // Another call may have read a newer one meanwhile.
-        if (version < linksSeen(workspaceId)) throw new CryptoError(OLDER_LINKS);
+        // Only what a member sealed for that version says that there is one; another call may have
+        // read a newer one meanwhile.
+        if (version < linksSeen(workspaceId, text === null ? 0 : version))
+            throw new CryptoError(OLDER_LINKS);
         const read = text === null ? null : readAddLinks(text);
-        // Only what a member sealed for that version says that there is one.
-        if (text !== null) seenHere.set(workspaceId, version);
         if (read === null || read === 'later') {
             const state = read === null ? ('unreadable' as const) : read;
             return { state, version, links: new Map() as AddLinks };
@@ -356,19 +359,18 @@ export function createAddLinksSession(session: {
         if (own) session.settingsKey(own.userId);
         const gone = over.map((linkId) => linkId.toLowerCase());
         const write = await writeLinks(at, async (links) => {
-            let next = links;
+            const back: [string, AddLinkEntry][] = [];
             for (const link of own?.links ?? []) {
                 if (link.workspaceId.toLowerCase() !== at.workspaceId.toLowerCase()) continue;
-                const linkId = link.linkId.toLowerCase();
                 try {
                     const record = await recordsSeed(own!.userId, link);
-                    next = putLinkBack(next, linkId, entryOf(link.nodeId, record));
+                    back.push([link.linkId.toLowerCase(), entryOf(link.nodeId, record)]);
                     wipeAll(record);
                 } catch (error) {
                     if (!(error instanceof CryptoError)) throw error;
                 }
             }
-            return pruneLinks(next, gone);
+            return tidyLinks(links, gone, back);
         });
         return { write };
     }

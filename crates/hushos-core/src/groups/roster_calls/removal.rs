@@ -196,14 +196,16 @@ fn record_wire(record: &RotatedRecord) -> (Value, Value) {
  * surrogate escape such as a tag named "\ud800", a number past an f64, nesting
  * past 128 levels; iteratively, so no depth overflows the stack), and the text
  * is sealed again untouched, so a document the web reads is never lost here. A
- * folder's links older than `links_seen`, the version read here, go on empty
- * too: sealed again they would pass for the newest, with links taken out since.
+ * folder's links older than the version read here go on empty too: sealed again
+ * they would pass for the newest, with links taken out since. `links_seen` gives
+ * the highest version read, the one it is told of with it: one that opened counts
+ * as read, whatever comes of the change.
  */
 fn open_or_replace(
     document: &ServedDocument,
     key: &[u8],
     workspace_id: &str,
-    links_seen: u64,
+    links_seen: impl FnOnce(u64) -> u64,
 ) -> CoreResult<(String, bool)> {
     let ctx = DocumentContext {
         workspace_id: workspace_id.into(),
@@ -212,7 +214,7 @@ fn open_or_replace(
     };
     let opened = document_plaintext(&ctx, key, &document.envelope)
         .ok()
-        .filter(|_| document.kind != ADD_LINKS_DOCUMENT || document.version >= links_seen)
+        .filter(|_| document.kind != ADD_LINKS_DOCUMENT || links_seen(document.version) <= document.version)
         .filter(|text| serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok());
     match opened {
         Some(text) => Ok((text, false)),
@@ -238,7 +240,7 @@ pub(super) fn rotation_wire(
     self_grant: Value,
     signing_seed: &[u8],
     replaced: &mut Vec<ReplacedDocument>,
-    links_seen: u64,
+    links_seen: impl Fn(u64) -> u64,
     carry: RootCarry,
 ) -> CoreResult<Value> {
     let workspace_id = rotation.workspace_id.as_str();
@@ -327,7 +329,7 @@ pub(super) fn rotation_wire(
                 (_, None) => unreachable!("a list that did not open is unreadable"),
             }
         } else {
-            open_or_replace(document, from_key, workspace_id, links_seen)?
+            open_or_replace(document, from_key, workspace_id, &links_seen)?
         };
         if empty {
             replaced
@@ -1055,7 +1057,7 @@ impl AreaLedger {
                 self_grant,
                 &keys.signing_seed,
                 &mut replaced,
-                self.links_seen(workspace_id, 0),
+                |read| self.links_seen(workspace_id, read),
                 RootCarry {
                     chain: &staged,
                     granter_user_id: &me.user_id.to_lowercase(),

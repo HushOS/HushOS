@@ -11,11 +11,16 @@ import com.hushos.app.data.vault.takeIn
 import com.hushos.core.ContentKey
 import com.hushos.core.DropDetails
 import com.hushos.core.IdKind
+import com.hushos.core.NewId
+import com.hushos.core.base64urlEncode
 import com.hushos.core.newId
 import com.hushos.core.randomBytes
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -118,5 +123,64 @@ class TakenInOnceTest {
         for (into in listOf(top, top, vault.resolve(taxes).node)) assertThrows(ApiError::class.java) { vault.takeIn(listOf(file to "Lease.pdf"), into, emptyList()) {} }
         assertEquals(listOf(inbox, inbox, taxes), asked.map { it.getString("parentId") })
         assertEquals(asked[0].getString("id"), asked[1].getString("id"))
+    }
+
+    private fun forFamily(id: NewId = newId(IdKind.NODE, family.workspaceId)): WaitingFile {
+        val sent = WaitingPage.File(UUID.randomUUID().toString(), UUID.randomUUID().toString(), UUID.randomUUID().toString(), "", "", 2u, 1uL, "", "17", "https://store.test/x")
+        return WaitingFile(sent, family.workspaceId.lowercase(), WaitingFile.Opened.Said(DropDetails("Lease.pdf", null, null, "Erik"), ContentKey(randomBytes(32u), 1uL, 0u),
+            id, newId(IdKind.VERSION, family.workspaceId)))
+    }
+
+    /* How the server answers the next taking in, with its folder's other routes as they were. */
+    private fun answersTakeIn(answer: (JSONObject) -> Pair<Int, JSONObject>) {
+        val others = server.extraRoutes!!
+        server.extraRoutes = { method, segments, query, body ->
+            if (segments.last() == "take-in") answer(body.getJSONArray("files").getJSONObject(0)) else others(method, segments, query, body)
+        }
+    }
+
+    private fun taken(id: String, node: JSONObject) =
+        200 to JSONObject().put("results", JSONArray().put(JSONObject().put("id", id).put("status", "taken").put("node", node)))
+
+    /*
+     * Another device took it in under the same id, and its contents were changed since, so that nothing here says it is the
+     * same file. Fails if the key made for it here takes that file's own key's place, or takes it along when it goes.
+     */
+    @Test
+    fun oneTakenInElsewhereKeepsItsOwnKey() {
+        val vault = phone()
+        val top = vault.areaAll().first { it.id == family.rootId }.node
+        val file = forFamily(NewId(family.fileId, newId(IdKind.NODE, family.workspaceId).seed))
+        vault.sentProven.add(file.id)
+        val key = { vault.areaLedger.nodeKey(family.workspaceId, family.fileId)?.let { it.epoch to base64urlEncode(it.key) } }
+        val own = key()
+        assertNotNull(own)
+        answersTakeIn { 409 to JSONObject().put("code", "stale").put("message", "This changed meanwhile.") }
+        assertThrows(ApiError::class.java) { vault.takeIn(listOf(file to "Lease.pdf"), top, emptyList()) {} }
+        assertEquals(own, key())
+        answersTakeIn { taken(it.getString("id"), server.node(family.fileId).json()) }
+        assertEquals(listOf(TakenIn.Done(added = false)), vault.takeIn(listOf(file to "Lease.pdf"), top, emptyList()) {})
+        assertEquals(own, key())
+    }
+
+    /* Fails if the ledger holds a key the server hasn't published, or none for a file it has, which then can't be changed here. */
+    @Test
+    fun oneTakenInHereCanBeChangedAtOnce() {
+        val vault = phone()
+        val top = vault.areaAll().first { it.id == family.rootId }.node
+        val file = forFamily()
+        vault.sentProven.add(file.id)
+        var id = ""
+        answersTakeIn { asked ->
+            val sent = asked.getJSONObject("node")
+            id = sent.getString("id")
+            assertNull(vault.areaLedger.nodeKey(family.workspaceId, id))
+            val row = server.node(family.fileId).json().put("metadataVersion", 1).put("currentVersion", JSONObject.NULL)
+            for (name in listOf("id", "parentId", "parentKeyEpoch", "keyEpoch", "keyEnvelope", "metadataEnvelope")) row.put(name, sent.get(name))
+            taken(asked.getString("id"), row)
+        }
+        assertEquals(listOf(TakenIn.Done(added = true)), vault.takeIn(listOf(file to "Lease.pdf"), top, emptyList()) {})
+        assertNotNull(vault.areaLedger.writableNodeKey(family.workspaceId, id))
+        assertEquals("Lease.pdf", vault.nodes.row(family.workspaceId, id)?.name)
     }
 }

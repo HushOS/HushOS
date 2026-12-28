@@ -346,16 +346,20 @@ internal fun Vault.writableKey(item: Opened): ByteArray {
 /*
  * A new node's key and its envelope under `parent`: in a family folder made and wrapped by the ledger (never under a
  * parent key it doesn't hold rooted at the folder's write version); in any other drive under the parent's key as this
- * vault opened it.
+ * vault opened it. Not `held`: the ledger keeps nothing of it, for an id another device may have used, whose own key it
+ * would replace.
  */
-internal fun Vault.newNodeKey(id: String, parent: Opened, keyEpoch: ULong, family: Boolean): Pair<ByteArray, ByteArray> {
+internal fun Vault.newNodeKey(id: String, parent: Opened, keyEpoch: ULong, family: Boolean, held: Boolean = true): Pair<ByteArray, ByteArray> {
     val ws = parent.node.workspaceId
     if (family) {
         // The choke point every new family node passes: never a key made under an acceptance whose guard is owed.
         requireGuardKept(ws)
         val made = try {
             // Never while a walk's batch holds keys pending in this folder: its parent's might be one the server refuses.
-            FamilyKeyLocks.hold(ws) { areaLedger.newNodeKey(ws, id, parent.id, parent.node.keyEpoch, keyEpoch) }
+            FamilyKeyLocks.hold(ws) {
+                if (held) areaLedger.newNodeKey(ws, id, parent.id, parent.node.keyEpoch, keyEpoch)
+                else areaLedger.unheldNodeKey(ws, id, parent.id, parent.node.keyEpoch, keyEpoch)
+            }
         } catch (refused: com.hushos.core.CoreException) {
             throw FamilyFailure(FamilyWords.keyChangeWords(refused.message.orEmpty()))
         }

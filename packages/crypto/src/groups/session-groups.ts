@@ -1271,8 +1271,8 @@ export type GroupHost = {
         nodes: DriveNodeEnvelopes[],
     ): Promise<DriveOpenedNode[]>;
     workspaceKey(workspaceId: string, version: number): Uint8Array | undefined;
-    /* The highest version of the folder's list of its links read here, 0 before the first (drive/session-add-links.ts). */
-    linksSeen(workspaceId: string): number;
+    /* The highest version of the folder's list of its links read here, `read` with it (drive/session-add-links.ts). */
+    linksSeen(workspaceId: string, read: number): number;
     dropWorkspace(workspaceId: string): void;
     currentKeyOf(workspaceId: string, node: RotateNodeInput): Promise<Uint8Array<ArrayBuffer>>;
     /* The node's key at `epoch` as the session holds it, not to be zeroed; null when it does not. */
@@ -1719,22 +1719,24 @@ const EMPTY_DOCUMENTS: Record<string, unknown> = {
  * (bytes a member wrote that are no document of its kind), an empty document of
  * its kind. Nobody could read the junk before either, and aborting would let one
  * member's bytes block every removal of the folder. A kind with no empty form is
- * refused. A folder's links older than `linksSeen`, the version read here, go on
- * empty too: sealed again they would pass for the newest, with links taken out
- * since. Their makers' devices put back the ones that still live.
+ * refused. A folder's links older than the version read here go on empty too:
+ * sealed again they would pass for the newest, with links taken out since. Their
+ * makers' devices put back the ones that still live. `linksSeen` gives the highest
+ * version read, the one it is told of with it: one that opened counts as read,
+ * whatever comes of the change.
  */
 async function openOrReplace(
     document: RotatedDocumentWire,
     key: Uint8Array,
     workspaceId: string,
-    linksSeen: number,
+    linksSeen: (read: number) => number,
 ): Promise<{ text: string; replaced: boolean }> {
     const { kind, version } = document;
     try {
-        if (kind === ADD_LINKS_DOCUMENT && version < linksSeen)
-            throw new CryptoError('This is an older list of links.');
         const at = { workspaceId, kind, version };
         const text = await openDocumentText(decode(document.envelope), key, at);
+        if (kind === ADD_LINKS_DOCUMENT && linksSeen(version) > version)
+            throw new CryptoError('This is an older list of links.');
         try {
             JSON.parse(text);
         } catch {
@@ -2606,7 +2608,7 @@ export function createGroupSession(host: GroupHost) {
                         }
                 }
             } else {
-                const seen = host.linksSeen(workspaceId);
+                const seen = (read: number) => host.linksSeen(workspaceId, read);
                 const opened = await openOrReplace(document, fromKey, workspaceId, seen);
                 if (opened.replaced) replaced.push({ workspaceId, kind: document.kind });
                 text = opened.text;

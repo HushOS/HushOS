@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import cases from '../../../../crates/hushos-core/fixtures/add-links-document-cases.json';
+import tidyCases from '../../../../crates/hushos-core/fixtures/add-links-tidy-cases.json';
 import { encode } from '../primitives/keys';
 import {
     ADD_LINKS_MAX,
@@ -8,6 +9,7 @@ import {
     pruneLinks,
     putLinkBack,
     readAddLinks,
+    tidyLinks,
     writeAddLinks,
     type AddLinks,
 } from './add-links-document';
@@ -34,6 +36,21 @@ it.each(cases)('is read as the core reads it: $why', ({ text, links, later, writ
     );
     expect((read as AddLinks).size).toBe(links.length);
     if (written) expect(textOf(read as AddLinks)).toBe(text);
+});
+
+/* Links by number, stated by hand, and the Rust core is held to the same. */
+it.each(tidyCases)('is tidied as the core tidies it: $why', (one) => {
+    const held = full(one.held);
+    const links = tidyLinks(
+        held,
+        one.over.map(id),
+        one.back.map((n) => [id(n), entry(n)] as const),
+    );
+    expect(links.size).toBe(one.size);
+    expect(one.in.filter((n) => !links.has(id(n)))).toEqual([]);
+    expect(one.out.filter((n) => links.has(id(n)))).toEqual([]);
+    // Another map than was given is a write.
+    expect(links === held).toBe(one.same ?? false);
 });
 
 describe('a change to the folder’s list', () => {

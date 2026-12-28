@@ -261,14 +261,10 @@ extension Vault {
             for one in files {
                 guard let ask = sentAsked[one.file.id], ask.workspaceId == workspaceId, ask.folderId != folder.id.lowercased() else { continue }
                 sentAsked[one.file.id] = nil
-                if family { areaLedger.forgetNodeKey(workspaceId: workspaceId, nodeId: ask.nodeId) }
             }
             let digest = uploadAudienceDigest(audience: audience)
             var asks: [String: TakenAsk] = sentAsked.filter { entry in entry.value.workspaceId == workspaceId && files.contains { $0.file.id == entry.key } }
             let fresh = files.filter { filed[$0.file.id] == nil && asks[$0.file.id] == nil }
-            var landed: Set<String> = []
-            // A family key made for one the server never took goes from the ledger again.
-            defer { if family { for (id, ask) in asks where !landed.contains(id) && sentAsked[id] == nil { areaLedger.forgetNodeKey(workspaceId: workspaceId, nodeId: ask.nodeId) } } }
             if !fresh.isEmpty {
                 guard let parent = opened[folder.ref], parent.node.keyEpoch == folder.keyEpoch else { throw DriveAPIError.stale(Self.changedSinceOpened) }
                 let own = try await loadWorkspace().workspaceId.lowercased() == workspaceId && !family
@@ -307,10 +303,11 @@ extension Vault {
                 switch answer.status {
                 case "taken":
                     // Made here: under the same id another device may have been first, with a key of its own.
-                    guard let node = answer.node, node.id.lowercased() == ask.nodeId, node.keyEnvelope == ask.keyEnvelope else { return .done(added: false) }
-                    if (try? adopt(node, nodeKey: ask.nodeKey, metadata: ask.metadata, in: workspaceId)) != nil {
-                        landed.insert(id)
-                    }
+                    guard let node = answer.node, node.id.lowercased() == ask.nodeId, node.workspaceId.lowercased() == workspaceId,
+                          node.keyEnvelope == ask.keyEnvelope else { return .done(added: false) }
+                    // Only now is its key a family folder's ledger's, which opens it from its row as anybody's.
+                    if family { _ = try? open(node) }
+                    _ = try? adopt(node, nodeKey: ask.nodeKey, metadata: ask.metadata, in: workspaceId)
                     return .done(added: true)
                 case "refused": return .refused(code: answer.code ?? "")
                 default: return .done(added: false)
@@ -324,34 +321,30 @@ extension Vault {
         let workspaceId = file.workspaceId
         guard workspaceId == parent.node.workspaceId.lowercased() else { throw DriveAPIError.server(400, "This file belongs to another drive.") }
         let (made, version) = (said.node, said.version)
-        let (key, wrapped) = try await newKey(made.id, under: parent, keyEpoch: keyEpoch, family: family)
-        do {
-            // Its own date isn't read: nothing of what a stranger sent is parsed here.
-            var photo = photoUnread(name: name, mime: said.details.mime)
-            photo.fingerprint = nil
-            var attributes = [SentBy.link: file.file.linkId.lowercased(),
-                              photoAttribute(): try photoValue(photo, contentKey: said.content.key, workspaceId: workspaceId, objectId: file.id)]
-            if let from = said.details.from { attributes[SentBy.name] = from }
-            let metadata = NodeMetadata(name: try checkName(name: name), mime: said.details.mime, size: said.size, modified: said.details.modified, attributes: attributes)
-            let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: workspaceId, nodeId: made.id, metadataVersion: 1), nodeKey: key, metadata: metadata)
-            let suite = contentSuite()
-            let content = try versionReseal(ctx: VersionContext(workspaceId: workspaceId, nodeId: made.id, versionId: version.id, objectId: file.id),
-                                            suite: suite, nodeKey: key, content: said.content)
-            // Signed as saved from a link, so that nobody reads them as this person's own writing.
-            let input: [String: Any] = [
-                "linkId": file.file.linkId, "id": file.file.id, "audience": audience,
-                "node": ["id": made.id, "idSeed": made.seed, "parentId": parent.id, "parentKeyEpoch": parent.node.keyEpoch, "keyEpoch": keyEpoch,
-                         "keyEnvelope": base64urlEncode(bytes: wrapped), "metadataEnvelope": base64urlEncode(bytes: sealed),
-                         "metadataSignature": try await signMetadata(workspaceId: workspaceId, nodeId: made.id, kind: .file, version: 1, envelope: sealed, signing: .savedFromLink)],
-                "versionId": version.id, "versionIdSeed": version.seed, "contentKeyEnvelope": base64urlEncode(bytes: content),
-                "versionSignature": try await signVersion(workspaceId: workspaceId, nodeId: made.id, versionId: version.id, objectId: file.id, suite: suite, envelope: content,
-                                                          signing: .savedFromLink),
-            ]
-            return TakenAsk(input: input, workspaceId: workspaceId, folderId: parent.id.lowercased(), nodeId: made.id.lowercased(), nodeKey: key, keyEnvelope: base64urlEncode(bytes: wrapped), metadata: metadata)
-        } catch {
-            if family { areaLedger.forgetNodeKey(workspaceId: workspaceId, nodeId: made.id) }
-            throw error
-        }
+        // Another device may have taken it in meanwhile, under this very id, with a key of its own.
+        let (key, wrapped) = try await newKey(made.id, under: parent, keyEpoch: keyEpoch, family: family, held: false)
+        // Its own date isn't read: nothing of what a stranger sent is parsed here.
+        var photo = photoUnread(name: name, mime: said.details.mime)
+        photo.fingerprint = nil
+        var attributes = [SentBy.link: file.file.linkId.lowercased(),
+                          photoAttribute(): try photoValue(photo, contentKey: said.content.key, workspaceId: workspaceId, objectId: file.id)]
+        if let from = said.details.from { attributes[SentBy.name] = from }
+        let metadata = NodeMetadata(name: try checkName(name: name), mime: said.details.mime, size: said.size, modified: said.details.modified, attributes: attributes)
+        let sealed = try metadataSeal(ctx: MetadataContext(workspaceId: workspaceId, nodeId: made.id, metadataVersion: 1), nodeKey: key, metadata: metadata)
+        let suite = contentSuite()
+        let content = try versionReseal(ctx: VersionContext(workspaceId: workspaceId, nodeId: made.id, versionId: version.id, objectId: file.id),
+                                        suite: suite, nodeKey: key, content: said.content)
+        // Signed as saved from a link, so that nobody reads them as this person's own writing.
+        let input: [String: Any] = [
+            "linkId": file.file.linkId, "id": file.file.id, "audience": audience,
+            "node": ["id": made.id, "idSeed": made.seed, "parentId": parent.id, "parentKeyEpoch": parent.node.keyEpoch, "keyEpoch": keyEpoch,
+                     "keyEnvelope": base64urlEncode(bytes: wrapped), "metadataEnvelope": base64urlEncode(bytes: sealed),
+                     "metadataSignature": try await signMetadata(workspaceId: workspaceId, nodeId: made.id, kind: .file, version: 1, envelope: sealed, signing: .savedFromLink)],
+            "versionId": version.id, "versionIdSeed": version.seed, "contentKeyEnvelope": base64urlEncode(bytes: content),
+            "versionSignature": try await signVersion(workspaceId: workspaceId, nodeId: made.id, versionId: version.id, objectId: file.id, suite: suite, envelope: content,
+                                                      signing: .savedFromLink),
+        ]
+        return TakenAsk(input: input, workspaceId: workspaceId, folderId: parent.id.lowercased(), nodeId: made.id.lowercased(), nodeKey: key, keyEnvelope: base64urlEncode(bytes: wrapped), metadata: metadata)
     }
 
     /* Deletes one that waits, for good. */

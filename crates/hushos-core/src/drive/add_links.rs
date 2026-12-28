@@ -14,8 +14,7 @@ use crate::drive::add_files::{
     SealedDrop,
 };
 use crate::drive::add_links_document::{
-    add_link, prune_links, put_link_back, read_add_links, write_add_links, AddLinkEntry, AddLinks,
-    ReadAddLinks,
+    add_link, prune_links, read_add_links, tidy_links, write_add_links, AddLinkEntry, AddLinks, ReadAddLinks,
 };
 use crate::drive::drive::{content_layout, ContentKey, CONTENT_SUITE};
 use crate::drive::links::{
@@ -323,13 +322,15 @@ impl AreaLedger {
         let settings_key = Zeroizing::new(settings_key);
         let here = at.workspace_id.to_lowercase();
         self.links_changed(&at, |links| {
-            for link in own.iter().filter(|link| link.workspace_id.to_lowercase() == here) {
-                if let Ok(seed) = seed_of(link, &settings_key) {
-                    let entry = AddLinkEntry { node_id: link.node_id.to_lowercase(), link: seed };
-                    put_link_back(links, link.link_id.to_lowercase(), entry);
-                }
-            }
-            prune_links(links, &gone);
+            let own = own.iter().filter(|link| link.workspace_id.to_lowercase() == here);
+            let back = own.filter_map(|link| {
+                let entry = AddLinkEntry {
+                    node_id: link.node_id.to_lowercase(),
+                    link: seed_of(link, &settings_key).ok()?,
+                };
+                Some((link.link_id.to_lowercase(), entry))
+            });
+            tidy_links(links, &gone, back.collect());
             Ok(())
         })
     }

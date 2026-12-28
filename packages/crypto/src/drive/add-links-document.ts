@@ -134,3 +134,21 @@ export function putLinkBack(links: AddLinks, linkId: string, entry: AddLinkEntry
     const next = new Map(links).set(linkId, entry);
     return !held && bytesFor(next) > ADD_LINKS_MAX_BYTES ? links : next;
 }
+
+/*
+ * Both at once, as whoever tidies the list does: what goes leaves its room to what comes back, and
+ * nothing that goes comes back.
+ */
+export function tidyLinks(
+    links: AddLinks,
+    over: readonly string[],
+    back: readonly (readonly [string, AddLinkEntry])[],
+): AddLinks {
+    const gone = new Set(over);
+    return back
+        .filter(([linkId]) => !gone.has(linkId))
+        .reduce(
+            (next, [linkId, entry]) => putLinkBack(next, linkId, entry),
+            pruneLinks(links, over),
+        );
+}

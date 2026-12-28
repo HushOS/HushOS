@@ -7373,6 +7373,8 @@ describe('a link that lets people add files, on a family folder', () => {
         const right = at(f, link.links);
         const nothing = { ...right, over: [SECOND], own };
         expect(await alice.call('driveAddLinksWrite', nothing)).toEqual({ write: null });
+        const both = { ...(await planted(f, { format: 1, links: {} })), over: [LINK], own };
+        expect(await alice.call('driveAddLinksWrite', both)).toEqual({ write: null });
         const { write: without } = await bob.call('driveAddLinksWrite', {
             ...right,
             over: [LINK],
@@ -7439,7 +7441,7 @@ describe('a link that lets people add files, on a family folder', () => {
         const { alice, bob, groupId, ws, area, server, marks, sync } = f;
         const link = await make(f, at(f));
         const { version, envelope } = at(f, link.links).row!;
-        const stage = (envelope: string) =>
+        const stage = (envelope: string, at = version) =>
             alice.call('groupStage', {
                 groupId,
                 expectedRevision: 2,
@@ -7449,13 +7451,14 @@ describe('a link that lets people add files, on a family folder', () => {
                         workspaceId: ws,
                         targetEpoch: 5,
                         root: f.rootInput(),
-                        documents: [{ kind: 'add-links', version, envelope }],
+                        documents: [{ kind: 'add-links', version: at, envelope }],
                     },
                 },
                 kems: { [BOB]: bob.served.kemPublicKey },
                 writers: [],
             });
-        const junk = await stage(encode(crypto.getRandomValues(new Uint8Array(300))));
+        // Of a later version than the list, which it doesn't make an older one.
+        const junk = await stage(encode(crypto.getRandomValues(new Uint8Array(300))), 9);
         if (junk.outboxId === null) throw new Error('nothing staged');
         expect(junk.replaced).toEqual([{ workspaceId: ws, kind: 'add-links' }]);
         await alice.call('groupDrop', { outboxId: junk.outboxId });
@@ -7519,6 +7522,11 @@ describe('a link that lets people add files, on a family folder', () => {
         const twice = `{"format": 1, "links":{"${LINK}":["${area.root.id}"], "${LINK}":[]}}`;
         const odd = await plantedText(f, twice, 3);
         expect(await carried(odd.row)).toEqual({ text: twice, replaced: 0 });
+        // It opened, so it was read here, though nothing came of the change.
+        const before = await planted(f, { format: 1, links: {} }, 2);
+        await expect(alice.call('driveAddLinksRead', before)).rejects.toThrow(
+            /older list of links/,
+        );
         // Sealed again as the next version, an older one would pass for the newest.
         const older = await planted(f, { format: 1, links: {}, of: 'before' }, 3);
         await expect(alice.call('driveAddLinksRead', { ...older, seen: 4 })).rejects.toThrow(

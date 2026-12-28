@@ -1263,6 +1263,21 @@ impl State {
         parent_key_epoch: u64,
         key_epoch: u64,
     ) -> CoreResult<NewNodeKey> {
+        let made = self.unheld_node_key(workspace_id, node_id, parent_id, parent_key_epoch, key_epoch)?;
+        // Rooted where its parent is (wrap_key_for saw to it).
+        let rooted_at = self.parent_key_and_root(workspace_id, parent_id, parent_key_epoch)?.1;
+        self.remember_node_key(workspace_id, node_id, made.key.to_vec(), key_epoch, rooted_at);
+        Ok(made)
+    }
+
+    fn unheld_node_key(
+        &self,
+        workspace_id: &str,
+        node_id: &str,
+        parent_id: &str,
+        parent_key_epoch: u64,
+        key_epoch: u64,
+    ) -> CoreResult<NewNodeKey> {
         let parent_key = self.wrap_key_for(workspace_id, parent_id, parent_key_epoch)?;
         let key = Zeroizing::new(random(32));
         let key_envelope = node_wrap_checked(
@@ -1270,9 +1285,6 @@ impl State {
             &parent_key,
             &key,
         )?;
-        // Rooted where its parent is (wrap_key_for saw to it).
-        let rooted_at = self.parent_key_and_root(workspace_id, parent_id, parent_key_epoch)?.1;
-        self.remember_node_key(workspace_id, node_id, key.to_vec(), key_epoch, rooted_at);
         Ok(NewNodeKey { key: SecretBytes::new(key.to_vec()), key_envelope })
     }
 
@@ -1942,6 +1954,24 @@ impl AreaLedger {
         let mut state = self.lock();
         state.require_writable(&workspace_id)?;
         state.new_node_key(&workspace_id, &node_id, &parent_id, parent_key_epoch, key_epoch)
+    }
+
+    /// The same for a node whose id another device may have used already (a file
+    /// taken in, `sent_file_ids`): made and wrapped by the same rules, and not
+    /// held, since the ledger may hold that node's own key under the id. Once the
+    /// server has published this very envelope, the node is opened from its row
+    /// ([`AreaLedger::open_listed_node`]).
+    pub fn unheld_node_key(
+        &self,
+        workspace_id: String,
+        node_id: String,
+        parent_id: String,
+        parent_key_epoch: u64,
+        key_epoch: u64,
+    ) -> CoreResult<NewNodeKey> {
+        let state = self.lock();
+        state.require_writable(&workspace_id)?;
+        state.unheld_node_key(&workspace_id, &node_id, &parent_id, parent_key_epoch, key_epoch)
     }
 
     /// A new node key made in a batch the server refused: dropped from the session.
@@ -3852,6 +3882,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_key_made_for_an_id_another_device_may_have_used_takes_no_place_until_its_row_is_opened() {
+        let ledger = writable_at(1);
+        let held = || ledger.node_key(AREA.into(), node(2));
+        let own = ledger.new_node_key(AREA.into(), node(2), node(ROOT), 1, 3).unwrap();
+        let made = ledger.unheld_node_key(AREA.into(), node(2), node(ROOT), 1, 4).unwrap();
+        assert_ne!(made.key, own.key);
+        assert_eq!(held().map(|held| (held.key, held.epoch)), Some((own.key, 3)));
+        // The server published it: from its row it is held, and may be written under.
+        let row = served(&node(2), &node(ROOT), 1, 4, &root_key(1), &made.key);
+        let row = ServedNodeKey { key_envelope: made.key_envelope, ..row };
+        assert_eq!(ledger.open_listed_node(AREA.into(), row).unwrap(), made.key);
+        assert_eq!(ledger.writable_node_key(AREA.into(), node(2)).unwrap().unwrap().key, made.key);
+        // A folder whose top was not seen here gets none, as with any new item.
+        assert!(unlisted_at(1).unheld_node_key(AREA.into(), node(2), node(ROOT), 1, 4).is_err());
+    }
+
+    #[test]
     fn a_family_folder_takes_writes_only_once_its_committed_top_level_is_seen() {
         let ledger = AreaLedger::new();
         ledger.commit(chain(vec![vec![Row::Key(1)]])).unwrap();
@@ -3869,6 +3916,7 @@ pub(crate) mod tests {
         assert_eq!(ledger.writable_node_key(AREA.into(), node(2)).unwrap().unwrap().key, folder.key);
         // Nothing in Drive wraps a key straight under the area key, nor walks the top level.
         assert_eq!(message(ledger.new_node_key(AREA.into(), node(3), AREA.into(), 1, 1)), AREA_ROOT);
+        assert_eq!(message(ledger.unheld_node_key(AREA.into(), node(3), AREA.into(), 1, 1)), AREA_ROOT);
         let rotating = RotatingNodeKey {
             node_id: node(ROOT),
             parent_id: AREA.into(),

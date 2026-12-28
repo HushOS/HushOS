@@ -26,12 +26,13 @@ extension OnFakeDrive {
         }
 
         /* A new one, whose sizes hold. */
-        func sent(in workspaceId: String) throws -> WaitingFile {
+        func sent(in workspaceId: String, as node: String? = nil) throws -> WaitingFile {
+            let made = try newId(kind: .node, scopeId: workspaceId.lowercased())
             let json: [String: Any] = ["id": UUID().uuidString.lowercased(), "linkId": UUID().uuidString.lowercased(), "objectId": UUID().uuidString.lowercased(), "keyEnvelope": "",
                                        "body": "", "contentSuite": 2, "chunkCount": 1, "contentNonce": "", "ciphertextSize": "17", "url": "https://store.test/x"]
             let said = WaitingFile.Said(details: DropDetails(name: "Lease.pdf", mime: nil, modified: nil, from: "Erik"),
                                         content: ContentKey(key: try randomBytes(length: 32), plaintextSize: 1, thumbnailBytes: 0),
-                                        node: try newId(kind: .node, scopeId: workspaceId.lowercased()), version: try newId(kind: .version, scopeId: workspaceId.lowercased()))
+                                        node: NewId(id: node ?? made.id, seed: made.seed), version: try newId(kind: .version, scopeId: workspaceId.lowercased()))
             return WaitingFile(file: try JSONDecoder().decode(WaitingPage.File.self, from: JSONSerialization.data(withJSONObject: json)),
                                workspaceId: workspaceId.lowercased(), opened: .said(said))
         }
@@ -99,6 +100,59 @@ extension OnFakeDrive {
             #expect(parents == [inbox.id, inbox.id, taxes.id])
             try #require(ids.count == 3)
             #expect(ids[0] == ids[1])
+        }
+
+        /*
+         * Another device took it in under the same id, and its contents were changed since, so that nothing here says it is the
+         * same file. Fails if the key made for it here takes that file's own key's place, or takes it along when it goes.
+         */
+        @Test func oneTakenInElsewhereKeepsItsOwnKey() async throws {
+            let family = try FamilyFixture()
+            let server = try index.server(family)
+            server.put(family.photo)
+            let phone = try await index.indexed(family, server)
+            defer { phone.done() }
+            let (photo, row) = (family.photo, try Self.wire(family.photo))
+            #expect(await phone.vault.familyIndexed().contains { $0.id == photo.id })
+            let file = try sent(in: family.workspaceId, as: photo.id)
+            await phone.vault.proved(file)
+            let own = try #require(await phone.vault.areaLedger.nodeKey(workspaceId: family.workspaceId, nodeId: photo.id))
+            for (status, answer) in [(409, ["code": "stale", "message": "This changed meanwhile."]), (200, Self.taken(file, row))] as [(Int, [String: Any])] {
+                server.keptRoute = { _, rest, _, _ in rest.last == "take-in" ? (status, answer) : nil }
+                let done = try? await phone.vault.takeIn([(file, "Lease.pdf")], into: family.root, audience: []) {}
+                let expected: [Vault.TakenIn]? = status == 200 ? [.done(added: false)] : nil
+                #expect(done == expected)
+                let held = await phone.vault.areaLedger.nodeKey(workspaceId: family.workspaceId, nodeId: photo.id)
+                #expect(held?.key == own.key && held?.epoch == own.epoch)
+            }
+        }
+
+        /* Fails if a file taken in here has no key in the folder's ledger, and so can't be changed here. */
+        @Test func oneTakenInHereCanBeChangedAtOnce() async throws {
+            let family = try FamilyFixture()
+            let server = try index.server(family)
+            let phone = try await index.indexed(family, server)
+            defer { phone.done() }
+            let (file, row) = (try sent(in: family.workspaceId), try Self.wire(family.file))
+            await phone.vault.proved(file)
+            server.keptRoute = { _, rest, _, body in
+                guard rest.last == "take-in", let sent = (body["files"] as? [[String: Any]])?.first?["node"] as? [String: Any] else { return nil }
+                var node = row
+                node["metadataVersion"] = 1
+                node["currentVersion"] = nil
+                for name in ["id", "parentId", "parentKeyEpoch", "keyEpoch", "keyEnvelope", "metadataEnvelope"] { node[name] = sent[name] }
+                return (200, Self.taken(file, node))
+            }
+            guard case .said(let said) = file.opened else { return }
+            #expect(try await phone.vault.takeIn([(file, "Lease.pdf")], into: family.root, audience: []) {} == [.done(added: true)])
+            #expect(try await phone.vault.areaLedger.writableNodeKey(workspaceId: family.workspaceId, nodeId: said.node.id) != nil)
+        }
+
+        private static func wire(_ node: NodeView) throws -> [String: Any] {
+            try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(node)) as? [String: Any])
+        }
+        private static func taken(_ file: WaitingFile, _ node: [String: Any]) -> [String: Any] {
+            ["results": [["id": file.file.id, "status": "taken", "node": node]]]
         }
 
         /*

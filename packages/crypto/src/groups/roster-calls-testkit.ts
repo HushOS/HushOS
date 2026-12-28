@@ -281,7 +281,7 @@ export async function session(
         ledger,
         workspaceKey: ledger.workspaceKey,
         // A family folder's rotation (Core 5b), as session.ts gives the worker these.
-        linksSeen: () => 0,
+        linksSeen: (_workspaceId: string, read: number) => read,
         currentKeyOf: ledger.currentKeyOf,
         rekeyNode: (input: Omit<Parameters<typeof rekeyNode>[0], 'ownerKind' | 'signer'>) =>
             rekeyNode({
