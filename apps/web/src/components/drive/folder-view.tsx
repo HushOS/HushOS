@@ -1030,8 +1030,9 @@ export function FolderView({
         : undefined;
     // The whole view takes drops, not only the list: an empty folder has no list.
     const into = canAdd && !undecided ? folder : undefined;
-    const over = useDropZone(dropRef, into, rows, waitingHere);
-    usePasteUpload(dropRef, into, rows, !dialogOpen, waitingHere);
+    const taking = { folderId, title, folder: into, known: rows, waiting: waitingHere };
+    const over = useDropZone(dropRef, taking);
+    usePasteUpload(dropRef, taking, !dialogOpen);
     const paletteHandlers = useRef({ download, trash });
     useEffect(() => {
         paletteHandlers.current = { download, trash };
@@ -2241,7 +2242,7 @@ export function FolderView({
     return (
         <div ref={dropRef} className="relative flex flex-[1_0_auto] flex-col">
             {contents}
-            {over && <DropNotice title={title} />}
+            {over && <DropNotice {...over} />}
         </div>
     );
 }

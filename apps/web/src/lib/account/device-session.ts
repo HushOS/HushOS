@@ -22,7 +22,7 @@ type AuthStore = {
 export function createDeviceSession(store: AuthStore): UploadSession & {
     signedOut(): void;
     unlocks(): number;
-    onSignedOut(listener: () => void): void;
+    onSignedOut(listener: () => void): () => void;
 } {
     const listeners = new Set<() => void>();
     let generation = 0;
@@ -43,8 +43,14 @@ export function createDeviceSession(store: AuthStore): UploadSession & {
             open = false;
             for (const listener of listeners) listener();
         },
-        /* Told of every sign-out, however this tab heard of it: what a module keeps of the account in memory goes. */
-        onSignedOut: (listener) => void listeners.add(listener),
+        /*
+         * Told of every sign-out, however this tab heard of it: what a module keeps of the account in
+         * memory goes. Returns what stops that, for work that ends sooner.
+         */
+        onSignedOut: (listener) => {
+            listeners.add(listener);
+            return () => void listeners.delete(listener);
+        },
     };
 }
 

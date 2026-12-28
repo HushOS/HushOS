@@ -45,7 +45,10 @@ type Entry<C> = {
      * the run and of its end, and this device's walk joins when it should.
      */
     refreshKeyChange?: () => Promise<void>;
-    /* The family checked now, whose answer the rest of this entry then says; throws when none came. */
+    /*
+     * The family checked now, whose answer the rest of this entry then says, and the folder's client
+     * open after a yes, as its page opens it. Throws when no answer came, or none that settles it.
+     */
     checkNow?: () => Promise<void>;
     /* Whether the family lets this person share from its folders, by its member list asked for now. */
     mayShareNow?: () => Promise<boolean>;
@@ -227,7 +230,7 @@ export function createSpaceRegistry<C extends { close(): void; knows(nodeId: str
         /*
          * The same by a check of the family made now, for what a person gave a folder whose page was
          * still waiting for one: null for a folder no client is registered for yet, which is asked
-         * again in a moment. A check that got no answer throws.
+         * again in a moment. A check that got no answer, or says no more than "not yet", throws.
          */
         refusedNow: async (workspaceId: string): Promise<{ refused: string | null } | null> => {
             await entries.get(workspaceId)?.checkNow?.();

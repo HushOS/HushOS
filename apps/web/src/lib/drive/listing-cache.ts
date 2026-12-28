@@ -40,15 +40,21 @@ function later(a: DriveNode, b: DriveNode): boolean | null {
  * A read of `folderId` as it lands, with the write's rows it can't have known: one asked for
  * after them says for itself (a row it lacks has gone since), and the rows are let go. One asked
  * before keeps them, unless its own row of the item is the later; when which is later can't be
- * told, its row stands and the folder is listed again.
+ * told, its row stands and the folder is listed again. `beside`: a read of its own next to the
+ * query's (`listFolderNow`), which lets nothing go: the query's may still need it.
  */
-export function withConfirmed(folderId: string, asked: number, listing: Listing): Listing {
+export function withConfirmed(
+    folderId: string,
+    asked: number,
+    listing: Listing,
+    beside = false,
+): Listing {
     const held = confirmed.get(folderId);
     if (!held) return listing;
     let children = listing.children;
     for (const [id, entry] of held) {
         if (!entry.stands() || asked > entry.at) {
-            held.delete(id);
+            if (!beside) held.delete(id);
             continue;
         }
         const listed = children.find((child) => child.id === id);
@@ -58,7 +64,7 @@ export function withConfirmed(folderId: string, asked: number, listing: Listing)
         }
         const ours = later(entry.node, listed);
         if (ours) children = children.map((child) => (child.id === id ? entry.node : child));
-        else if (ours === null) {
+        else if (ours === null && !beside) {
             held.delete(id);
             setTimeout(entry.relist);
         }

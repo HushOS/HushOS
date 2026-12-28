@@ -456,8 +456,15 @@ function RecentView({ page }: { page: RecentPage }) {
     const waiting = top.isPending
         ? { folderId: rootId, family: false, workspaceId: null }
         : undefined;
-    const over = useDropZone(dropRef, folder, top.data?.children ?? [], waiting);
-    usePasteUpload(dropRef, folder, top.data?.children ?? [], enabled, waiting);
+    const taking = {
+        folderId: rootId,
+        title: 'My files',
+        folder,
+        known: top.data?.children ?? [],
+        waiting,
+    };
+    const over = useDropZone(dropRef, taking);
+    usePasteUpload(dropRef, taking, enabled);
     const now = useNow();
     const nameOf = (node: DriveNode) => (
         <HomeName
@@ -493,7 +500,7 @@ function RecentView({ page }: { page: RecentPage }) {
             className={cn('relative flex flex-[1_0_auto] flex-col', marquee && 'select-none')}
         >
             <MarqueeBox ref={marqueeRef} />
-            {over && <DropNotice title="My files" />}
+            {over && <DropNotice {...over} />}
             <PageHeader
                 title={home ? 'Home' : 'Recent files'}
                 back={

@@ -260,6 +260,15 @@ export const folderQueryOptions = (folderId: string, workspaceId?: string | null
         retry: 1,
     });
 /*
+ * A folder by a request of its own, for what must not miss anything that is there by now (files about
+ * to go into it): the query's own fetch joins one already on its way, asked for who knows when.
+ */
+export async function listFolderNow(folderId: string, workspaceId?: string | null) {
+    const asked = listingAsked();
+    const listing = await clientFor(workspaceId).listFolder(folderId);
+    return withConfirmed(folderId, asked, listing, true);
+}
+/*
  * The folder page's own list, and only it: drawn from the device's copy even before the feed
  * confirms it (DriveClient.localListing), which the page shows and takes no action on until it
  * is settled (useFolderFirst).

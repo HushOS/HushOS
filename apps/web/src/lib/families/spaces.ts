@@ -38,6 +38,7 @@ import {
 } from '@/lib/drive/drive';
 import { folderWalkLock } from '@/lib/drive/folder-walk-lock';
 import { FOLDER_GONE } from '@/lib/drive/space-registry';
+import { NotYet } from '@/lib/drive/transfers/held-files';
 import { driveApi, writeGate } from '@/lib/drive/drive-api';
 import { familyContext, type FamilyDetail } from '@/lib/families/families';
 import { checkingFamily, familySynced, onFamilySynced } from '@/lib/families/families-keys';
@@ -254,6 +255,16 @@ function register(area: Area) {
         refreshKeyChange: () => refreshFamily(area.userId, area.groupId),
         checkNow: async () => {
             await checkFamily(area.userId, area.groupId);
+            const state = areas.get(workspaceId)?.state;
+            if (refused.has(area.groupId) || !state) return;
+            // The server and the member list disagree, as they do while a key change is being made:
+            // that is for the next check to settle.
+            if (state.write === 'keys-changed') throw new NotYet(changeRefusal(state)!);
+            // Registered by a sync, maybe long before a page or the search index opens it.
+            if (!searchable(area.groupId, workspaceId)) return;
+            await area.client.open(area.userId).catch((error: unknown) => {
+                throw new NotYet(errorCopy(error));
+            });
         },
         mayShareNow: async () => {
             const now = await syncGroup(familyContext(area.userId), area.groupId);

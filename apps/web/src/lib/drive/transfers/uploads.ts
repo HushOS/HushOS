@@ -8,6 +8,7 @@ import {
     folderQueryOptions,
     inShare,
     invalidateFolders,
+    listFolderNow,
     nextName,
     refusedNow,
     refuseWrite,
@@ -15,11 +16,13 @@ import {
     waitsForKeyChange,
 } from '@/lib/drive/drive';
 import { freeNames } from '@/lib/drive/free-name';
+import { passing } from '@hushos/drive/api';
 import { nameKey } from '@hushos/drive/protocol';
 import { authClient } from '@/lib/auth/auth-client';
 import { deviceSession, sessionNow } from '@/lib/account/device-session';
+import { holdPageWhile } from '@/lib/platform/leave-guard';
 import type { Dropped } from '@/lib/drive/transfers/dropped-files';
-import { addOnceReady, folderNow, type HeldPlace } from '@/lib/drive/transfers/held-files';
+import { addOnceReady, folderNow, NotYet, type HeldPlace } from '@/lib/drive/transfers/held-files';
 import { sayWaiting } from '@/lib/drive/wait-notice';
 import { sharedFolderNow, transfers } from '@/lib/drive/transfers/transfers';
 import { markUpload } from '@/lib/drive/transfers/upload-marks';
@@ -76,9 +79,11 @@ export async function enqueueDropped(
         if (madeHere.has(parent.id)) return [];
         let children = listings.get(parent.id);
         if (!children) {
-            const listing = await queryClient.fetchQuery({
-                ...folderQueryOptions(parent.id, parent.workspaceId),
-                staleTime: 0,
+            const ask = () => listFolderNow(parent.id, parent.workspaceId);
+            const listing = await ask().catch((error: unknown) => {
+                // Asked once more where it had no answer, as every listing is.
+                if (!passing(error)) throw error;
+                return ask();
             });
             if (
                 listing.folder.id !== parent.id ||
@@ -228,7 +233,8 @@ export async function enqueueDropped(
 
 /*
  * The same for files given to a folder whose page still waits for it (held-files.ts): into that
- * folder, once a check made now says they may go there.
+ * folder, once a check made now says they may go there. Until they are in the queue, or let go of,
+ * leaving the page asks first: nothing else has them.
  */
 export function enqueueOnceReady(
     queryClient: QueryClient,
@@ -236,33 +242,44 @@ export function enqueueOnceReady(
     gathered: Promise<Dropped>,
 ) {
     const holds = sessionNow();
+    const release = holdPageWhile(holds);
     return addOnceReady(gathered, {
         holds,
-        onSession: (listener) => authClient.store.subscribe(listener),
+        // A sign-out heard from another tab shuts the session before anything here locks.
+        onSession: (listener) => {
+            const stops = [
+                authClient.store.subscribe(listener),
+                deviceSession.onSignedOut(listener),
+            ];
+            return () => stops.forEach((stop) => stop());
+        },
         // The words of every other write that waits for its place to catch up.
         say: () => sayWaiting(''),
-        look: () =>
-            folderNow(place, {
-                spaceOf: (folderId) =>
-                    spaceEntries().find(({ client }) => client.knows(folderId))?.workspaceId ??
-                    null,
-                refusedNow,
-                list: (folderId, workspaceId) =>
-                    queryClient.fetchQuery({
-                        ...folderQueryOptions(folderId, workspaceId),
-                        staleTime: 0,
-                    }),
-                inShare,
-                sharedNow: async ({ workspaceId, id }) => {
-                    const at = { workspaceId, folderId: id };
-                    return (await sharedFolderNow(at, { fresh: true })).listing;
+        look: (wanted) =>
+            folderNow(
+                place,
+                {
+                    spaceOf: (folderId) =>
+                        spaceEntries().find(({ client }) => client.knows(folderId))?.workspaceId ??
+                        null,
+                    refusedNow,
+                    list: async (folderId, workspaceId) => {
+                        if (!clientFor(workspaceId).drawnWorkspace) throw new NotYet();
+                        return listFolderNow(folderId, workspaceId);
+                    },
+                    inShare,
+                    sharedNow: async ({ workspaceId, id }) => {
+                        const at = { workspaceId, folderId: id };
+                        return (await sharedFolderNow(at, { fresh: true })).listing;
+                    },
+                    refuseWrite,
+                    waitsForKeyChange,
                 },
-                refuseWrite,
-                waitsForKeyChange,
-            }),
+                wanted,
+            ),
         add: ({ folder, children }, dropped) =>
             enqueueDropped(queryClient, folder, dropped, children),
-    });
+    }).finally(release);
 }
 
 /* A refusal that is not only a key change on its way (which the queue waits out) stops the drop. */

@@ -115,6 +115,22 @@ test('a read asked before keeps the write’s row; one asked after says for itse
     expect(withConfirmed('docs', before, listing([])).children).toEqual([]);
 });
 
+test('a read of its own beside the page’s takes nothing from it', async () => {
+    const { client, reads, names } = folder(listing([]));
+    void client.fetchQuery({ queryKey: folderKey('docs'), staleTime: 0 });
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    const early = listingAsked();
+    await putListed(client, 'docs', [node('new', 7)]);
+    // A drop's own look at the folder, asked before the row was written, then one asked after.
+    expect(withConfirmed('docs', early, listing([]), true).children).toHaveLength(1);
+    const late = listingAsked();
+    expect(withConfirmed('docs', late, listing([node('new', 7)]), true).children).toHaveLength(1);
+    // The page's, on its way since before the row, still has it to take in.
+    reads[0]!(listing([]));
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(names()).toEqual(['new']);
+});
+
 test('rows are held only while a read that may predate them is on its way', async () => {
     // A folder nobody lists (one a dropped tree made), and one listed with nothing on its way.
     const idle = folder(listing([]));

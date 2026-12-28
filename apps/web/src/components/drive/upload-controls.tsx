@@ -1,9 +1,25 @@
-import type { DriveNode } from '@hushos/drive/client';
-import { dropTargetForExternal } from '@atlaskit/pragmatic-drag-and-drop/external/adapter';
+import type { DriveNode, FolderListing } from '@hushos/drive/client';
+import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
+import {
+    dropTargetForExternal,
+    monitorForExternal,
+    type ExternalDragPayload,
+} from '@atlaskit/pragmatic-drag-and-drop/external/adapter';
 import { containsFiles } from '@atlaskit/pragmatic-drag-and-drop/external/file';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useRouter } from '@tanstack/react-router';
 import { FileUpIcon } from 'lucide-react';
-import { useEffect, useImperativeHandle, useRef, useState, type Ref, type RefObject } from 'react';
+import {
+    useCallback,
+    useEffect,
+    useImperativeHandle,
+    useRef,
+    useState,
+    useSyncExternalStore,
+    type Ref,
+    type RefObject,
+} from 'react';
+import { useDrive } from '@/components/drive/drive-shell';
 import { isTyping } from '@/components/drive/shortcuts';
 import { toast } from '@/components/ui/toast';
 import {
@@ -11,7 +27,8 @@ import {
     filesFromInput,
     namePastedImages,
 } from '@/lib/drive/transfers/dropped-files';
-import { driveError } from '@/lib/drive/drive';
+import { driveError, driveKeys, sharedQueryOptions } from '@/lib/drive/drive';
+import { folderAt } from '@/lib/drive/folder-address';
 import { enqueueDropped, enqueueOnceReady, type QueuedFile } from '@/lib/drive/transfers/uploads';
 import { isEmpty, NothingUploaded, type HeldPlace } from '@/lib/drive/transfers/held-files';
 import type { Dropped } from '@/lib/drive/transfers/dropped-files';
@@ -81,15 +98,70 @@ export function UploadInputs({
     );
 }
 
-/*
- * Where files dropped or pasted on a page go: the folder it lists, or, while the page still waits
- * for that folder, the place alone (`waiting`), and they go in once it is ready (held-files.ts).
- */
-type Into = {
+/* A page that takes files dropped or pasted on it, and the folder it is of. */
+type TakingPage = {
+    folderId: string;
+    /* What it is called there; empty while the page doesn't know yet. */
+    title: string;
+    /* The folder and what it holds, once it may be added to. */
     folder: DriveNode | undefined;
     known: DriveNode[];
+    /* Until that is known, the place alone: files go in once it is ready (held-files.ts). */
     waiting?: HeldPlace;
 };
+type Into = Pick<TakingPage, 'folder' | 'known' | 'waiting'>;
+
+/*
+ * Where files given to the page this moment go. The address decides: once it names another folder, that
+ * one is where the person is going, though the page they left still stands, and files wait for it.
+ */
+function useWhereNow(page: TakingPage) {
+    const router = useRouter();
+    const { rootId } = useDrive();
+    const latest = useRef(page);
+    useEffect(() => {
+        latest.current = page;
+    });
+    return useCallback((): Into | null => {
+        const at = folderAt(router.history.location.pathname, rootId);
+        const own = latest.current;
+        if (at?.folderId !== own.folderId)
+            return at && { folder: undefined, known: [], waiting: at };
+        return own.folder || own.waiting ? own : null;
+    }, [router, rootId]);
+}
+
+/* The name of a folder this page isn't of, where something read here already says it; empty otherwise. */
+function nameHere(queryClient: QueryClient, { folderId }: HeldPlace) {
+    const listings = queryClient.getQueriesData<FolderListing>({
+        queryKey: [...driveKeys.all, 'folder'],
+    });
+    for (const [, listed] of listings) {
+        const node =
+            listed &&
+            [listed.folder, ...listed.ancestors, ...listed.children].find(
+                ({ id, openError }) => id === folderId && !openError,
+            );
+        if (node) return node.name;
+    }
+    const mounts = queryClient.getQueryData(sharedQueryOptions.queryKey);
+    return mounts?.find(({ node, error }) => node.id === folderId && !error)?.node.name ?? '';
+}
+/* What the notice over the page calls the folder files would go into now. */
+function useTitleNow(page: TakingPage) {
+    const { history } = useRouter();
+    const { rootId } = useDrive();
+    const queryClient = useQueryClient();
+    const pathname = useSyncExternalStore(
+        history.subscribe,
+        () => history.location.pathname,
+        () => history.location.pathname,
+    );
+    const at = folderAt(pathname, rootId);
+    if (!at || at.folderId === page.folderId) return page.title;
+    return at.folderId === rootId ? 'My files' : nameHere(queryClient, at);
+}
+
 async function take(queryClient: QueryClient, into: Into, gathered: Promise<Dropped>) {
     try {
         if (into.folder) {
@@ -115,35 +187,41 @@ async function take(queryClient: QueryClient, into: Into, gathered: Promise<Drop
  * synchronously before anything awaits. Files dropped beside it stay out of the
  * browser too (lib/platform/stray-drops.ts).
  */
-export function useDropZone(
-    ref: RefObject<HTMLElement | null>,
-    folder: DriveNode | undefined,
-    known: DriveNode[],
-    waiting?: HeldPlace,
-) {
+export function useDropZone(ref: RefObject<HTMLElement | null>, page: TakingPage) {
     const queryClient = useQueryClient();
     const [over, setOver] = useState(false);
-    const latest = useRef<Into>({ folder, known, waiting });
-    useEffect(() => {
-        latest.current = { folder, known, waiting };
-    });
+    const title = useTitleNow(page);
+    const whereNow = useWhereNow(page);
     useEffect(() => {
         const element = ref.current;
         if (!element) return;
-        return dropTargetForExternal({
-            element,
-            canDrop: ({ source }) =>
-                containsFiles({ source }) &&
-                Boolean(latest.current.folder ?? latest.current.waiting),
-            onDragEnter: () => setOver(true),
-            onDragLeave: () => setOver(false),
-            onDrop: ({ source }) => {
-                setOver(false);
-                void take(queryClient, latest.current, collectDroppedFiles([...source.items]));
-            },
-        });
-    }, [ref, queryClient]);
-    return over;
+        // Read as they are let go, not as the drag began: the page may be another's by then.
+        const drop = ({ source }: { source: ExternalDragPayload }) => {
+            const into = whereNow();
+            if (into) void take(queryClient, into, collectDroppedFiles([...source.items]));
+        };
+        return combine(
+            dropTargetForExternal({
+                element,
+                canDrop: ({ source }) => containsFiles({ source }) && whereNow() !== null,
+                onDragEnter: () => setOver(true),
+                onDragLeave: () => setOver(false),
+                onDrop: (event) => {
+                    setOver(false);
+                    drop(event);
+                },
+            }),
+            // Let go over a page this one took the place of since the drag last moved.
+            monitorForExternal({
+                canMonitor: containsFiles,
+                onDrop: (event) => {
+                    const [target] = event.location.current.dropTargets;
+                    if (target && !target.element.isConnected) drop(event);
+                },
+            }),
+        );
+    }, [ref, queryClient, whereNow]);
+    return over ? { title } : null;
 }
 
 /* Over the page while files are dragged across it: where they would go. */
@@ -170,20 +248,19 @@ export function DropNotice({ title }: { title: string }) {
  */
 export function usePasteUpload(
     ref: RefObject<HTMLElement | null>,
-    folder: DriveNode | undefined,
-    known: DriveNode[],
+    page: TakingPage,
     enabled: boolean,
-    waiting?: HeldPlace,
 ) {
     const queryClient = useQueryClient();
-    const latest = useRef<Into & { enabled: boolean }>({ folder, known, waiting, enabled });
+    const whereNow = useWhereNow(page);
+    const on = useRef(enabled);
     useEffect(() => {
-        latest.current = { folder, known, waiting, enabled };
+        on.current = enabled;
     });
     useEffect(() => {
         const onPaste = (event: ClipboardEvent) => {
-            const into = latest.current;
-            if (!(into.folder ?? into.waiting) || !into.enabled || event.defaultPrevented) return;
+            const into = whereNow();
+            if (!into || !on.current || event.defaultPrevented) return;
             if (isTyping(event.target)) return;
             if (
                 event.target instanceof Element &&
@@ -207,5 +284,5 @@ export function usePasteUpload(
         };
         document.addEventListener('paste', onPaste);
         return () => document.removeEventListener('paste', onPaste);
-    }, [ref, queryClient]);
+    }, [ref, queryClient, whereNow]);
 }

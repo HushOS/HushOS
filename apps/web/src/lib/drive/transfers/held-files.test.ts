@@ -7,7 +7,7 @@ import {
     type WriteTarget,
 } from '@/lib/drive/space-registry';
 import type { Dropped } from './dropped-files';
-import { addOnceReady, folderNow, NothingUploaded, TOOK_TOO_LONG } from './held-files';
+import { addOnceReady, folderNow, NothingUploaded, NotYet, TOOK_TOO_LONG } from './held-files';
 
 vi.mock('@/lib/auth/auth-client', () => ({ authClient: { store: { subscribe: () => () => {} } } }));
 vi.mock('@/lib/account/device-data', () => ({ onSignedOutElsewhere: () => {} }));
@@ -54,25 +54,29 @@ function drive() {
                 checkNow: () => world.check(),
             }),
     };
-    const look = (place: Parameters<typeof folderNow>[0]) =>
-        folderNow(place, {
-            spaceOf: (id) =>
-                spaces.entries().find(({ client }) => client.knows(id))?.workspaceId ?? null,
-            refusedNow: spaces.refusedNow,
-            list: async (id, workspaceId) => {
-                world.asked.push(`${workspaceId ?? 'own'}/${id}`);
-                const folder = world.server.get(id);
-                if (!folder) throw failure(404);
-                return { folder, children: [] };
+    const look = (place: Parameters<typeof folderNow>[0], wanted?: () => boolean) =>
+        folderNow(
+            place,
+            {
+                spaceOf: (id) =>
+                    spaces.entries().find(({ client }) => client.knows(id))?.workspaceId ?? null,
+                refusedNow: spaces.refusedNow,
+                list: async (id, workspaceId) => {
+                    world.asked.push(`${workspaceId ?? 'own'}/${id}`);
+                    const folder = world.server.get(id);
+                    if (!folder) throw failure(404);
+                    return { folder, children: [] };
+                },
+                inShare: (folder) => folder.workspaceId === 'ws-maya',
+                sharedNow: async (folder) => {
+                    if (world.role === 'viewer') throw new Error('You can’t do that here.');
+                    return { folder, children: [] };
+                },
+                refuseWrite: (folder) => spaces.refuseWrite(folder as WriteTarget),
+                waitsForKeyChange: (folder) => spaces.waitsForKeyChange(folder as WriteTarget),
             },
-            inShare: (folder) => folder.workspaceId === 'ws-maya',
-            sharedNow: async (folder) => {
-                if (world.role === 'viewer') throw new Error('You can’t do that here.');
-                return { folder, children: [] };
-            },
-            refuseWrite: (folder) => spaces.refuseWrite(folder as WriteTarget),
-            waitsForKeyChange: (folder) => spaces.waitsForKeyChange(folder as WriteTarget),
-        });
+            wanted,
+        );
     return { world, look };
 }
 const inFamily = { folderId: 'receipts', family: true, workspaceId: PHOTOS };
@@ -85,7 +89,8 @@ describe('the folder files were dropped on', () => {
         expect(world.asked).toEqual([]);
         world.open();
         let checked = false;
-        world.check = async () => void (checked = true);
+        // The listing is asked for after it: one asked before may miss what came since.
+        world.check = async () => void (checked = world.asked.length === 0);
         expect((await look(inFamily))?.folder.id).toBe('receipts');
         expect(checked).toBe(true);
         expect(world.asked).toEqual([`${PHOTOS}/receipts`]);
@@ -128,6 +133,23 @@ describe('the folder files were dropped on', () => {
         world.open();
         world.waitsForKey = true;
         expect((await look(inFamily))?.folder.id).toBe('receipts');
+    });
+
+    test('whose key doesn’t open yet has given no answer, rather than a no', async () => {
+        const { world, look } = drive();
+        world.open();
+        const shut = { ...node('receipts', PHOTOS), openError: 'Its key changed.' };
+        world.server.set('receipts', shut);
+        await expect(look(inFamily)).rejects.toThrow(new NotYet('Its key changed.'));
+    });
+
+    test('is asked nothing more once the files are nobody’s, whatever the family’s check says', async () => {
+        const { world, look } = drive();
+        world.open();
+        let signedIn = true;
+        world.check = async () => void (signedIn = false);
+        expect(await look(inFamily, () => signedIn)).toBeNull();
+        expect(world.asked).toEqual([]);
     });
 
     test('someone shared to view takes nothing, though its listing opens', async () => {
@@ -249,6 +271,35 @@ describe('files given to a folder that is not ready', () => {
             expect(await held.done).toBeNull();
             expect(held.went).toEqual([]);
         }
+    });
+
+    test('stop asking as a sign-out begins, before anyone is told of it', async () => {
+        let asked = 0;
+        const held = waiting({ look: async () => (asked++, null) });
+        await vi.advanceTimersByTimeAsync(1_000);
+        asked = 0;
+        held.session.signedOut();
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(asked).toBe(0);
+    });
+
+    test('wait for what is only not there yet, and are told its words if it never comes', async () => {
+        let yet = 'Its key changed.';
+        const look = async () => {
+            if (yet) throw new NotYet(yet);
+            return ready;
+        };
+        const late = waiting({ look });
+        await vi.advanceTimersByTimeAsync(20_000);
+        yet = '';
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(late.went).toHaveLength(2);
+        yet = 'Its key changed.';
+        const never = waiting({ look });
+        await vi.advanceTimersByTimeAsync(60_000);
+        const error = await never.done;
+        expect(error).toBeInstanceOf(NothingUploaded);
+        expect(error?.message).toBe('Its key changed.');
     });
 
     test('are refused at once by a folder that takes none, which says that nothing was uploaded', async () => {

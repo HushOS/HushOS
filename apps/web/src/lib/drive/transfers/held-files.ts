@@ -27,13 +27,21 @@ export class NothingUploaded extends Error {
         this.name = 'NothingUploaded';
     }
 }
+/* No answer to go by yet, whatever its words: asked again until there is one, and told only if none comes. */
+export class NotYet extends Error {
+    constructor(message = TOOK_TOO_LONG) {
+        super(message);
+        this.name = 'NotYet';
+    }
+}
 export const TOOK_TOO_LONG = 'This folder took too long to open. Try again.';
 const ANOTHER_FOLDER = 'HushOS answered with a different folder.';
 
 /*
  * The folder by an answer the server gives now, or null while it isn't open here yet. A family's is
  * looked for among the folders open here until its page has found it, and its family is checked
- * first: what a page draws before that is this device's own copy. Throws for one that takes nothing.
+ * first: what a page draws before that is this device's own copy. The listing is asked for after the
+ * check, and nothing at all once the files are nobody's (`wanted`). Throws for one that takes nothing.
  */
 export async function folderNow(
     place: HeldPlace,
@@ -48,19 +56,22 @@ export async function folderNow(
         refuseWrite: (folder: DriveNode) => string | null;
         waitsForKeyChange: (folder: DriveNode) => boolean;
     },
+    wanted: () => boolean = () => true,
 ): Promise<FolderReady | null> {
     let workspaceId: string | null = null;
     if (place.family) {
         workspaceId = place.workspaceId ?? drive.spaceOf(place.folderId);
         const answer = workspaceId && (await drive.refusedNow(workspaceId));
-        if (!answer) return null;
+        if (!answer || !wanted()) return null;
         if (answer.refused) throw new NothingUploaded(answer.refused);
     }
     const listed = await drive.list(place.folderId, workspaceId);
+    if (!wanted()) return null;
     const { folder } = listed;
     if (folder.id !== place.folderId || (workspaceId && folder.workspaceId !== workspaceId))
         throw new NothingUploaded(ANOTHER_FOLDER);
-    if (folder.openError) throw new NothingUploaded(folder.openError);
+    // Its key changed since the check, or its owner has yet to pass on the new one.
+    if (folder.openError) throw new NotYet(folder.openError);
     if (drive.inShare(folder)) return drive.sharedNow(folder);
     // A key change on its way to the folder is waited for in the queue, as for any upload.
     const refused = drive.refuseWrite(folder);
@@ -78,7 +89,7 @@ const ASK_AGAIN_MS = 5_000;
 function unanswered(error: unknown) {
     const { status } = (error ?? {}) as { status?: unknown };
     const trouble = typeof status === 'number' && (status >= 500 || status === 429);
-    return trouble || passing(error) !== null;
+    return trouble || error instanceof NotYet || passing(error) !== null;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -97,10 +108,11 @@ export async function addOnceReady<T>(
         say,
         add,
     }: {
-        look: () => Promise<FolderReady | null>;
+        /* `wanted`: whether the answer is still waited for, to ask nothing more once it isn't. */
+        look: (wanted: () => boolean) => Promise<FolderReady | null>;
         /* Whether the session the files were given in is still the one here. */
         holds: () => boolean;
-        /* Told whenever `holds` may answer otherwise; returns what stops that. */
+        /* Told as `holds` may answer otherwise, by a lock or a sign-out in any tab; returns what stops that. */
         onSession: (listener: () => void) => () => void;
         /* Says that it waits; returns what takes that back. */
         say: () => () => void;
@@ -111,11 +123,12 @@ export async function addOnceReady<T>(
     gathered.catch(() => {});
     let waiting = true;
     let failed: unknown = new NothingUploaded(TOOK_TOO_LONG);
+    const wanted = () => waiting && holds();
     const looking = async () => {
-        while (waiting) {
+        while (wanted()) {
             let pause = LOOK_AGAIN_MS;
             try {
-                const ready = await look();
+                const ready = await look(wanted);
                 if (ready) return ready;
             } catch (error) {
                 if (!unanswered(error)) throw error;
