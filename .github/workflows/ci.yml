@@ -753,6 +753,14 @@ jobs:
               run: |
                   shard=$(bun scripts/e2e-shard.ts chromium ${{ matrix.shard }} 6)
                   bun run e2e -- --project=chromium --project=mobile "$shard"
+            # What it ran and what it skipped, for `e2e-ran`.
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: e2e-ran-chromium-${{ matrix.shard }}
+                  path: scratchpad/e2e-ran.json
+                  if-no-files-found: error
+                  retention-days: 1
+                  overwrite: true
             # The whole log is in the artifact below; its end is enough to see a server
             # that fell over.
             - name: Show the end of the server log
@@ -770,12 +778,11 @@ jobs:
                       scratchpad/e2e-server.log
                   retention-days: 7
 
-    # Families on, the self-hosting default, against the production build, as the other browser
-    # jobs. Each block of families.spec.ts is serial and makes its own people, so the blocks and
-    # the two-step files are split across four shards by measured time (scripts/e2e-shard.ts):
-    # one job took twelve minutes. The longest unit (two-step.spec.ts, about three minutes) sets
-    # the floor. The switch is written out rather than left to the default, so a change of
-    # default cannot quietly turn these jobs into a second run of the off path.
+    # Families on, as on hushos.com and by default elsewhere, against the production build, as the
+    # other browser jobs. It runs the specs that read GROUPS_ENABLED, which scripts/e2e-shard.ts
+    # finds by that, and splits them by measured time: each block of families.spec.ts is serial and
+    # makes its own people. The switch is written out rather than left to the default, so a change
+    # of default cannot quietly turn these jobs into a second run of the off path.
     e2e-families:
         name: Browser tests (families ${{ matrix.shard }}/4)
         needs: [changes, build]
@@ -843,15 +850,19 @@ jobs:
                   TRUSTED_PROXY_HEADER: x-forwarded-for
                   TURBO_LOG_ORDER: stream
             # GROUPS_ENABLED reaches the spec from .env too: with it on, a server that says
-            # families are off fails the run instead of skipping it. This job alone also runs
-            # two-step.spec.ts, two-step-passkeys.spec.ts and two-step-device.spec.ts
-            # (scripts/e2e-shard.ts leaves them out of the other suites). The passkey spec registers and uses a
-            # key through the built server, which is the only place a server dependency the bundler
-            # mis-orders shows. The device spec has two browsers approve each other through it.
-            - name: Run the families and two-step suites against the production build
+            # families are off fails the run instead of skipping it.
+            - name: Run the family specs against the production build
               run: |
                   shard=$(bun scripts/e2e-shard.ts families ${{ matrix.shard }} 4)
-                  bun run e2e -- --project=chromium e2e/families.spec.ts e2e/two-step.spec.ts e2e/two-step-passkeys.spec.ts e2e/two-step-device.spec.ts "$shard"
+                  bun run e2e -- --project=chromium "$shard"
+            # What it ran and what it skipped, for `e2e-ran`.
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: e2e-ran-families-${{ matrix.shard }}
+                  path: scratchpad/e2e-ran.json
+                  if-no-files-found: error
+                  retention-days: 1
+                  overwrite: true
             - name: Show the end of the server log
               if: failure()
               run: tail -n 60 scratchpad/e2e-server.log || true
@@ -864,6 +875,23 @@ jobs:
                       test-results
                       scratchpad/e2e-server.log
                   retention-days: 7
+
+    # A skipped test is green, so one that every job skips goes unnoticed: this fails for it, by
+    # name. Only after both suites ran.
+    e2e-ran:
+        name: Every browser test ran
+        needs: [e2e, e2e-families]
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.4.5
+            - uses: actions/download-artifact@v8
+              with:
+                  pattern: e2e-ran-*
+                  path: e2e-ran
+            - run: bun scripts/e2e-ran.ts e2e-ran
 
     # Built on pull requests only with the `full-ci` label (a Dockerfile change wants it);
     # every push to main builds and publishes them as sha-<commit>. Not `latest`: runs for
@@ -1349,6 +1377,7 @@ jobs:
                 push-image,
                 e2e,
                 e2e-families,
+                e2e-ran,
                 images,
                 images-publish,
             ]

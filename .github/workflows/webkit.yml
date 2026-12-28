@@ -87,11 +87,11 @@ jobs:
                   path: web-output.tar
                   retention-days: 1
 
-    # macOS runners have no Docker: the infrastructure runs natively. Families off, as in the
-    # chromium suite; the families flows run on chromium only. Five shards, split by measured
-    # time (scripts/e2e-shard.ts), keep each near five minutes; four ran past six.
+    # macOS runners have no Docker: the infrastructure runs natively. Families off for the main
+    # suite and on for the specs that need them, as in ci.yml, split by measured time
+    # (scripts/e2e-shard.ts).
     e2e-webkit:
-        name: Browser tests (webkit ${{ matrix.shard }}/5, macOS)
+        name: Browser tests (${{ matrix.suite }} ${{ matrix.shard }}/${{ matrix.total }}, macOS)
         needs: build-macos
         if: ${{ !(github.run_attempt > 48 && github.triggering_actor == 'github-actions[bot]') }}
         runs-on: macos-15
@@ -99,7 +99,14 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                shard: [1, 2, 3, 4, 5]
+                include:
+                    - { suite: webkit, shard: 1, total: 5 }
+                    - { suite: webkit, shard: 2, total: 5 }
+                    - { suite: webkit, shard: 3, total: 5 }
+                    - { suite: webkit, shard: 4, total: 5 }
+                    - { suite: webkit, shard: 5, total: 5 }
+                    - { suite: webkit-families, shard: 1, total: 2 }
+                    - { suite: webkit-families, shard: 2, total: 2 }
         steps:
             - uses: actions/checkout@v7
               with:
@@ -115,11 +122,11 @@ jobs:
                   name: web-output-macos
             - name: Unpack the server output
               run: tar -xf web-output.tar -C apps/web
-            - name: Local infrastructure (Postgres, Mailpit, Garage) without Docker, and environment, families off
+            - name: Local infrastructure (Postgres, Mailpit, Garage) without Docker, and environment
               run: |
                   brew install postgresql@18 mailpit garage
                   bun run setup
-                  echo 'GROUPS_ENABLED=false' >> .env
+                  echo 'GROUPS_ENABLED=${{ matrix.suite == 'webkit-families' }}' >> .env
                   echo 'PHOTOS_ENABLED=true' >> .env
                   scripts/infra-native.sh
               env:
@@ -159,9 +166,9 @@ jobs:
               # falls back to Playwright's own split by test count.
               run: |
                   if [ -f scripts/e2e-shard.ts ] && [ -f e2e/durations.json ]; then
-                      shard=$(bun scripts/e2e-shard.ts webkit ${{ matrix.shard }} 5)
+                      shard=$(bun scripts/e2e-shard.ts ${{ matrix.suite }} ${{ matrix.shard }} ${{ matrix.total }})
                   else
-                      shard=--shard=${{ matrix.shard }}/5
+                      shard=--shard=${{ matrix.shard }}/${{ matrix.total }}
                   fi
                   bun run e2e -- --project=webkit "$shard"
             - name: Show the end of the server and infrastructure logs
@@ -175,7 +182,7 @@ jobs:
               if: failure() || hashFiles('test-results/**/trace.zip') != ''
               uses: actions/upload-artifact@v7
               with:
-                  name: playwright-traces-webkit-${{ matrix.shard }}-${{ github.run_attempt }}
+                  name: playwright-traces-${{ matrix.suite }}-${{ matrix.shard }}-${{ github.run_attempt }}
                   path: |
                       test-results
                       scratchpad/e2e-server.log

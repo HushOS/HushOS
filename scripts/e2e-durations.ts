@@ -24,13 +24,7 @@ import { join } from 'node:path';
 const BLOCKS = new Set(['families.spec.ts']);
 
 const suiteOf = (job: string) =>
-    /\(families/.test(job)
-        ? 'families'
-        : /\(webkit \d/.test(job)
-          ? 'webkit'
-          : /\(chromium \d/.test(job)
-            ? 'chromium'
-            : null;
+    /\((chromium|families|webkit|webkit-families) \d/.exec(job)?.[1] ?? null;
 
 // `e2e-time<TAB>e2e/drive.spec.ts<TAB>a block › a test<TAB>3.41`, after the job's log prefix.
 const line = /\se2e-time\te2e\/([\w.-]+\.spec\.ts)\t(.*)\t([\d.]+)\s*$/;
