@@ -1,0 +1,61 @@
+apps/web/src/content/legal/privacy.mdx
+  s_4677cab5ae2f49::t_5fb104d9320e78 3,145,147
+apps/web/src/lib/api/drive-responses.server.ts
+  s_4677cab5ae2f49::t_71acaced4d4cff 1,832-837
+apps/web/src/lib/api/drive-responses.test.ts
+  s_4677cab5ae2f49::t_81a573c6da989c 39,346-359,1400-1414,2035
+apps/web/src/lib/api/drive.server.ts
+  s_4677cab5ae2f49::t_bb58fa99980bd8 81,370-388
+docs/identity-v3-design.md
+  s_4677cab5ae2f49::t_35117cf4812be0 372,375-377
+docs/self-hosting.md
+  s_4677cab5ae2f49::t_efcb7f41ac16db 2701-2708
+packages/db/drizzle/20261228202120_former_writers/migration.sql
+  s_4677cab5ae2f49::t_7b0f247b141904 1-69
+packages/db/drizzle/20261228202120_former_writers/snapshot.json
+  s_4677cab5ae2f49::t_9bd52109db8aad 1-87
+packages/db/src/auth.ts
+  s_4677cab5ae2f49::t_6f7e9a9deab700 37,1336-1337,1354-1358,1375,1382-1386,1402-1410
+packages/db/src/drive.rekeyed.test.ts
+  s_4677cab5ae2f49::t_012f298183bdcf 1352
+packages/db/src/drive.signatures.test.ts
+  s_4677cab5ae2f49::t_159164faede1e1 11,16,504
+packages/db/src/drive.ts
+  s_4677cab5ae2f49::t_e789afcb4a52e3 82,983,6615-6695
+packages/db/src/former-writers.migration.test.ts
+  s_4677cab5ae2f49::t_f69e6fa9d65caa 1-139
+packages/db/src/former-writers.test.ts
+  s_4677cab5ae2f49::t_246a68089d9766 1-583
+packages/db/src/halves.test.ts
+  s_4677cab5ae2f49::t_cb622a9eb93066 134,202,264-266,272
+packages/db/src/halves.ts
+  s_4677cab5ae2f49::t_15d504fc5cbd8c 1-10,26,38,47-48,56-57,112-128,175-176,185,189
+packages/db/src/readiness.ts
+  s_4677cab5ae2f49::t_31c21f57a6a89a 14
+packages/db/src/schema/drive.ts
+  s_4677cab5ae2f49::t_0e96bcf0f0c7d1 65-67,288-289,306-308,339-342,788-791
+packages/drive/src/api.ts
+  s_4677cab5ae2f49::t_461cfd434cc4cb 2,1034-1042
+packages/drive/src/protocol.ts
+  s_4677cab5ae2f49::t_d6df673d125cdd 111-113
+packages/drive/src/server.former-writers.test.ts
+  s_4677cab5ae2f49::t_8ba424eacfc1af 1-94
+packages/drive/src/server.ts
+  s_4677cab5ae2f49::t_67b3f4c8705c9e 29,92-93,448-476
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8095cc3fc496f6e2ece7cbdf98a2f6453b51d25f",
+  "prompts": {},
+  "sessions": {
+    "s_4677cab5ae2f49": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6e0f7abb-b4d2-4d10-87fb-a2c5a19edcb2",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
