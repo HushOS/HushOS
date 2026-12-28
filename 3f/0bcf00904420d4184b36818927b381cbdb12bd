@@ -1,0 +1,29 @@
+apps/web/src/lib/editor/drafts.ts
+  s_490d9449cb79a4::t_223ed53674e488 157
+apps/web/src/lib/families/families.removed.test.tsx
+  s_fd35ee47bd76bc::t_c34cf8befe8cc3 85-86
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3f0bcf00904420d4184b36818927b381cbdb12bd",
+  "prompts": {},
+  "sessions": {
+    "s_490d9449cb79a4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bbfc-4055-7d53-9082-f9fcef55a709",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    },
+    "s_fd35ee47bd76bc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bbee-138e-7bc3-885d-ef55a32bea2e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "TheBinaryGuy <hello@thebinary.dev>"
+    }
+  }
+}
