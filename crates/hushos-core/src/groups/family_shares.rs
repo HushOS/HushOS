@@ -95,10 +95,11 @@ impl ShareRole {
 }
 
 /// `["hushos/group/share",1,groupId,workspaceId,nodeId,grantee,granteeKeyDigest,role,granterUserId,granterKeyVersion,rosterVersion]`:
-/// `grantee` is the grantee's user id, or `link:<linkId>` for a link, whose
-/// `grantee_key_digest` is empty and role `Viewer`. A user's
+/// `grantee` is the grantee's user id, or `link:<linkId>` for a link. A user's
 /// `grantee_key_digest` is [`grantee_keys_digest`] of the keys the share is
-/// sealed to.
+/// sealed to; that of a link with role `Editor` is
+/// [`link_keys_digest`](crate::link_keys_digest) of the keys it writes with;
+/// and a link with role `Viewer` has none, "".
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ShareRecord {
@@ -159,7 +160,9 @@ pub(crate) fn share_record_statement(record: &ShareRecord) -> CoreResult<Vec<u8>
     if !link {
         uuid(&record.grantee, "grantee")?;
     }
-    if link && (!record.grantee_key_digest.is_empty() || record.role != ShareRole::Viewer) {
+    // A view link has no keys of its own to name; one that edits signs with some, and names them.
+    let keyless = link && record.role == ShareRole::Viewer;
+    if keyless && !record.grantee_key_digest.is_empty() {
         return Err(input(BAD_RECORD));
     }
     encode_statement(&[
@@ -169,7 +172,7 @@ pub(crate) fn share_record_statement(record: &ShareRecord) -> CoreResult<Vec<u8>
         json!(uuid(&record.workspace_id, "workspace id")?),
         json!(uuid(&record.node_id, "node id")?),
         json!(record.grantee),
-        json!(if link { "" } else { digest_of(&record.grantee_key_digest, "grantee key digest")? }),
+        json!(if keyless { "" } else { digest_of(&record.grantee_key_digest, "grantee key digest")? }),
         json!(record.role.as_str()),
         json!(uuid(&record.granter_user_id, "user id")?),
         json!(integer(record.granter_key_version, "key version")?),
@@ -280,10 +283,6 @@ pub fn sign_share_record(
     granter_user_id: &str,
     signer: &IdentityKeys,
 ) -> CoreResult<SignedShareRecord> {
-    let entry = chain.roster.entry(granter_user_id);
-    if !may_share_policy(&chain.roster, entry, true) {
-        return Err(input(SHARING_NOT_ALLOWED));
-    }
     let (grantee, grantee_key_digest, role) = match grantee {
         ShareGrantee::User { user_id, encryption_public_key, kem_public_key } => (
             user_id.clone(),
@@ -292,13 +291,55 @@ pub fn sign_share_record(
         ),
         ShareGrantee::Link { link_id } => (link_grantee(link_id.clone())?, String::new(), ShareRole::Viewer),
     };
+    let named = NamedGrantee { grantee, grantee_key_digest, role };
+    sign_record(chain, workspace_id, node_id, named, granter_user_id, signer)
+}
+
+/// The same for a link that lets people edit, whose record names the keys it writes with
+/// ([`link_keys_digest`](crate::link_keys_digest)). No app makes one yet.
+#[doc(hidden)]
+pub fn sign_edit_link_record(
+    chain: &AcceptedRosters,
+    workspace_id: &str,
+    node_id: &str,
+    link_id: &str,
+    link_keys: &str,
+    granter_user_id: &str,
+    signer: &IdentityKeys,
+) -> CoreResult<SignedShareRecord> {
+    let named = NamedGrantee {
+        grantee: link_grantee(link_id.into())?,
+        grantee_key_digest: link_keys.into(),
+        role: ShareRole::Editor,
+    };
+    sign_record(chain, workspace_id, node_id, named, granter_user_id, signer)
+}
+
+struct NamedGrantee {
+    grantee: String,
+    grantee_key_digest: String,
+    role: ShareRole,
+}
+
+fn sign_record(
+    chain: &AcceptedRosters,
+    workspace_id: &str,
+    node_id: &str,
+    named: NamedGrantee,
+    granter_user_id: &str,
+    signer: &IdentityKeys,
+) -> CoreResult<SignedShareRecord> {
+    let entry = chain.roster.entry(granter_user_id);
+    if !may_share_policy(&chain.roster, entry, true) {
+        return Err(input(SHARING_NOT_ALLOWED));
+    }
     let record = ShareRecord {
         group_id: chain.group_id.clone(),
         workspace_id: workspace_id.to_string(),
         node_id: node_id.to_string(),
-        grantee,
-        grantee_key_digest,
-        role,
+        grantee: named.grantee,
+        grantee_key_digest: named.grantee_key_digest,
+        role: named.role,
         granter_user_id: granter_user_id.to_string(),
         granter_key_version: entry.map_or(0, |entry| entry.key_version),
         roster_version: chain.roster.roster_version,
@@ -374,6 +415,9 @@ pub struct ShareExpect<'a> {
     pub node_id: &'a str,
     pub grantee: &'a str,
     pub grantee_keys: Option<&'a GranteeKeys>,
+    /// The digest of the keys a link that edits writes with ([`link_keys_digest`](crate::link_keys_digest)); none for a
+    /// view link and for a person.
+    pub link_keys: Option<&'a str>,
 }
 
 /// Whether a served record vouches for a share or link (design 2; the web's
@@ -381,7 +425,8 @@ pub struct ShareExpect<'a> {
 /// and grantee; the roster it names on the chain (`rosters`, from
 /// [`rosters_on_chain`]); the granter active and allowed to share on it, at
 /// the key version their entry names; the signature theirs under that entry;
-/// and, for a user, the keys the share is sealed to the ones it names. The
+/// and, for a user, the keys the share is sealed to the ones it names. A
+/// link's record has to be of the kind the link is served as. The
 /// record and its digest, or why not. Not exported to the apps.
 #[doc(hidden)]
 pub fn verify_share_record(
@@ -425,6 +470,8 @@ pub fn verify_share_record(
             Ok(named) if named == record.grantee_key_digest => {}
             _ => return Err(ShareRecordRefusal::Keys),
         }
+    } else if record.grantee_key_digest != expect.link_keys.unwrap_or_default() {
+        return Err(ShareRecordRefusal::Keys);
     }
     let digest = digest(&statement);
     Ok((record, digest))
@@ -1256,6 +1303,9 @@ pub struct CarryItem {
     pub grantee: String,
     /// A share's grantee keys, as this device trusts them (none for a link, or none trusted).
     pub grantee_keys: Option<GranteeKeys>,
+    /// The digest of the keys a link that edits writes with ([`link_keys_digest`](crate::link_keys_digest)); none for a
+    /// view link and for a person.
+    pub link_keys: Option<String>,
     pub record: Option<SignedShareRecord>,
 }
 
@@ -1321,6 +1371,7 @@ pub fn carry_shares(
             node_id: &item.node_id,
             grantee: &item.grantee,
             grantee_keys: item.grantee_keys.as_ref(),
+            link_keys: item.link_keys.as_deref(),
         };
         let Ok((record, digest)) = verify_share_record(chain, rosters, record, &expect) else {
             end(CarryReason::Record);
@@ -1910,6 +1961,7 @@ mod tests {
                 node_id: node.into(),
                 grantee: self.outsider.user_id.clone(),
                 grantee_keys: Some(self.outsider_keys()),
+                link_keys: None,
                 record: record.cloned(),
             }
         }
@@ -2067,6 +2119,7 @@ mod tests {
             node_id: NODE,
             grantee: &f.outsider.user_id,
             grantee_keys: Some(&keys),
+            link_keys: None,
         };
         assert_eq!(
             verify_share_record(&head, &rosters, &forged, &expect).unwrap_err(),
@@ -2101,6 +2154,7 @@ mod tests {
             node_id: NODE,
             grantee: &f.outsider.user_id,
             grantee_keys: keys,
+            link_keys: None,
         };
         assert!(verify_share_record(&chain, &rosters, &record, &expect(Some(&theirs))).is_ok());
         assert_eq!(
@@ -2290,6 +2344,7 @@ mod tests {
             node_id: NODE.into(),
             grantee: to.user_id.clone(),
             grantee_keys: Some(keys),
+            link_keys: None,
             record: Some(record.clone()),
         };
         (record, item)

@@ -3,6 +3,7 @@ import {
     auditObjects,
     auditUsage,
     copyEvidence,
+    countLeftAtReplica,
     deleteObjects,
     endAddLinks,
     expireUploads,
@@ -89,6 +90,7 @@ export const driveOrphanSweep = (job: Job<unknown>) =>
             ...(await sweepOrphans(stores(), { pausedUntil })),
             copies: await sweepCopies(stores(), { pausedUntil }),
             hidden: await sweepHidden(stores(), { pausedUntil }),
+            leftAtReplica: await countLeftAtReplica(stores(), { pausedUntil }),
         };
     });
 export const driveTier = (job: Job<unknown>) =>

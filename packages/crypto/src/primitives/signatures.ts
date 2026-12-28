@@ -520,14 +520,39 @@ export type HybridSigningKey = { signingKey: Uint8Array; mlDsaSecretKey: Uint8Ar
 /* The two public halves it verifies under. */
 export type HybridPublicKey = { signingPublicKey: Uint8Array; mlDsaPublicKey: Uint8Array };
 
+/* `sign` with its own copy of both halves, which is wiped after it: the caller may wipe theirs meanwhile. */
+export async function withSigningKeys<T>(
+    keys: HybridSigningKey,
+    sign: (own: HybridSigningKey) => Promise<T>,
+) {
+    const own = {
+        signingKey: copyOf(keys.signingKey),
+        mlDsaSecretKey: copyOf(keys.mlDsaSecretKey),
+    };
+    try {
+        return await sign(own);
+    } finally {
+        own.signingKey.fill(0);
+        own.mlDsaSecretKey.fill(0);
+    }
+}
+export const hybridKeysCopy = (keys: HybridPublicKey): HybridPublicKey => ({
+    signingPublicKey: copyOf(keys.signingPublicKey),
+    mlDsaPublicKey: copyOf(keys.mlDsaPublicKey),
+});
+
 /* Ed25519 || ML-DSA-65 over the same statement: HYBRID_SIGNATURE_BYTES. */
 export async function signHybrid(message: Uint8Array, keys: HybridSigningKey) {
-    const classical = await signStatement(message, keys.signingKey);
-    const lattice = mlDsaSign(message, keys.mlDsaSecretKey, IDENTITY_SIGNATURE_CONTEXT);
-    const signature = new Uint8Array(HYBRID_SIGNATURE_BYTES);
-    signature.set(classical);
-    signature.set(lattice, SIGNATURE_BYTES);
-    return signature;
+    const said = copyOf(message);
+    return withSigningKeys(keys, async (own) => {
+        const signature = new Uint8Array(HYBRID_SIGNATURE_BYTES);
+        signature.set(await signStatement(said, own.signingKey));
+        signature.set(
+            mlDsaSign(said, own.mlDsaSecretKey, IDENTITY_SIGNATURE_CONTEXT),
+            SIGNATURE_BYTES,
+        );
+        return signature;
+    });
 }
 
 /*
@@ -541,20 +566,26 @@ export async function verifyHybrid(
     keys: HybridPublicKey,
 ) {
     if (signature.length !== HYBRID_SIGNATURE_BYTES) return false;
-    const classical = signature.subarray(0, SIGNATURE_BYTES);
-    const lattice = signature.subarray(SIGNATURE_BYTES);
+    const [said, own] = [copyOf(message), hybridKeysCopy(keys)];
+    const classical = copyOf(signature.subarray(0, SIGNATURE_BYTES));
+    const lattice = copyOf(signature.subarray(SIGNATURE_BYTES));
     return (
-        (await verifyStatement(message, classical, keys.signingPublicKey)) &&
-        mlDsaVerify(lattice, message, keys.mlDsaPublicKey, IDENTITY_SIGNATURE_CONTEXT)
+        (await verifyStatement(said, classical, own.signingPublicKey)) &&
+        mlDsaVerify(lattice, said, own.mlDsaPublicKey, IDENTITY_SIGNATURE_CONTEXT)
     );
 }
 
 /* Ed25519, detached, with libsodium's 64-byte secret key. */
 export async function signStatement(message: Uint8Array, signingKey: Uint8Array) {
-    await sodium.ready;
     if (signingKey.length !== SIGNING_SECRET_KEY_BYTES)
         throw new CryptoError('Invalid signing key.');
-    return new Uint8Array(sodium.crypto_sign_detached(message, signingKey));
+    const [said, own] = [copyOf(message), copyOf(signingKey)];
+    try {
+        await sodium.ready;
+        return new Uint8Array(sodium.crypto_sign_detached(said, own));
+    } finally {
+        own.fill(0);
+    }
 }
 
 /*
@@ -567,14 +598,15 @@ export async function verifyStatement(
     signature: Uint8Array,
     signingPublicKey: Uint8Array,
 ) {
-    await sodium.ready;
     if (
         signature.length !== SIGNATURE_BYTES ||
         signingPublicKey.length !== SIGNING_PUBLIC_KEY_BYTES
     )
         return false;
+    const [said, given, key] = [copyOf(message), copyOf(signature), copyOf(signingPublicKey)];
+    await sodium.ready;
     try {
-        return sodium.crypto_sign_verify_detached(signature, message, signingPublicKey);
+        return sodium.crypto_sign_verify_detached(given, said, key);
     } catch {
         return false;
     }

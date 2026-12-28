@@ -57,7 +57,8 @@ describe.each([
             const trusted = { current: await writerKeys(at.by), retired: [] };
             const signature = decode(made.signatures[index]!.signature);
             const listed = await recordIntegrity(signed, as, signature, trusted);
-            expect(listed, at.statement).toBe(expected[at.form]);
+            const link = as.writer.kind === 'link';
+            expect(listed, at.statement).toBe(link ? 'by-link' : expected[at.form]);
             const proof = proofOf(made, index, at.by);
             expect(await wholeIntegrity(signed, as, signature, proof, trusted)).toBe(listed);
         }

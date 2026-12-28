@@ -4083,7 +4083,7 @@ const CURSOR = /^(\d{1,3}):([0-9a-f-]{36})$/;
 /*
  * The kinds of link a device names (packages/db rotations.ts, knownLinkRoles) that this server serves.
  * While DRIVE_EDIT_LINKS_ENABLED is off an edit link is a kind it doesn't know: handed to nobody, and no
- * device's batch seals or ends one. (One whose maker has left ends either way: rotations.ts.)
+ * device's batch seals or ends one.
  */
 export function servedLinkRoles(named?: readonly string[]) {
     return storageEnv.DRIVE_EDIT_LINKS_ENABLED ? named : named?.filter((role) => role !== 'editor');
@@ -4109,7 +4109,6 @@ export async function rotationWork(
         rootId: nodeId,
         targetEpoch: rotation.targetEpoch,
         after: cursor ? { depth: Number(cursor[1]), id: cursor[2]! } : null,
-        userId,
         linkRoles: servedLinkRoles(linkRoles),
         pastKeys,
     });
@@ -4185,7 +4184,7 @@ export type RotatedNodeWire = {
         }[];
         shares: { id: string; shareEnvelope: string; prevShareEnvelope?: string }[];
         links: { id: string; linkEnvelope: string; secretEnvelope: string }[];
-        /* The device's own edit links, which have no secret under the item's key. */
+        /* The edit links it sealed again, which have no secret under the item's key. */
         editLinks?: { id: string; linkEnvelope: string }[];
         unsealableLinks: string[];
         /* Something carried may open with a kept key that was out of reach: what is kept stays. */

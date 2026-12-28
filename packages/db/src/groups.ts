@@ -3371,7 +3371,7 @@ export async function areaRootWork(input: {
                 ) as holds
             `);
             if (!held.rows[0]?.holds) return { status: 'no-key' as const };
-            const root = await rootWorkIn(tx, input.workspaceId, input);
+            const root = await rootWorkIn(tx, input.workspaceId, input.linkRoles);
             // Every area is created with its root and a root is never purged: none is no area to rotate.
             return root ? { status: 'ok' as const, root } : { status: 'area' as const };
         },
