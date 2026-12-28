@@ -28,7 +28,9 @@ const pairs = (smaller: number, larger: Record<string, number>) =>
     ascending([smaller, ...Object.values(larger)]);
 const versions = [SIZES.versionEnvelope[1], SIZES.versionEnvelope[3]];
 const shares = ascending([...Object.values(SIZES.share), ...Object.values(SIZES.shareV5)]);
-const writer = [SIZES.writerSignature[1]];
+/* A signature over a record: an account's in version 1 or 2, and a link's, which only ever writes a record itself. */
+const signed = [SIZES.writerSignature[1], SIZES.writerSignature[2]];
+const writer = [...signed, SIZES.linkWriterSignature];
 const key = [SIZES.keyEnvelope];
 
 const EXPECTED: Record<string, readonly number[]> = {
@@ -74,8 +76,8 @@ const EXPECTED: Record<string, readonly number[]> = {
     'drive_sent_files.key_envelope': [SIZES.addFiles.dropKey],
     'drive_history_keys.key_envelope': [SIZES.historyEntry],
     'drive_history_keys.prev_key_envelope': [SIZES.historyEntry],
-    'drive_history_keys.signature': writer,
-    'drive_history_keys.prev_signature': writer,
+    'drive_history_keys.signature': signed,
+    'drive_history_keys.prev_signature': signed,
     'drive_kept_keys.key_envelope': key,
     'drive_kept_steps.key_envelope': key,
     'drive_links.link_envelope': key,
@@ -87,11 +89,11 @@ const EXPECTED: Record<string, readonly number[]> = {
     'drive_nodes.metadata_signature': writer,
     'drive_nodes.metadata_origin_key_envelope': key,
     'drive_nodes.metadata_origin_signature': writer,
-    'drive_nodes.metadata_rekey_signature': writer,
+    'drive_nodes.metadata_rekey_signature': signed,
     'drive_origin_drops.origin_key_envelope': key,
     'drive_origin_drops.origin_signature': writer,
     'drive_origin_drops.previous_envelope': versions,
-    'drive_origin_drops.previous_rekey_signature': writer,
+    'drive_origin_drops.previous_rekey_signature': signed,
     'drive_report_items.key_envelope': key,
     'drive_replaced_history.key_envelope': [SIZES.historyEntry],
     'drive_replaced_keys.key_envelope': [72],
@@ -105,13 +107,14 @@ const EXPECTED: Record<string, readonly number[]> = {
     'drive_shares.prev_share_envelope': shares,
     'drive_shares.record_ml_dsa_key': mlDsas,
     'drive_shares.record_signature': hybrids,
+    'drive_signature_batches.signature': [SIZES.mlDsa[87].signature],
     'drive_uploads.name_signature': writer,
     'file_versions.content_key_envelope': versions,
     'file_versions.signature': writer,
     'file_versions.origin_envelope': versions,
     'file_versions.origin_key_envelope': key,
     'file_versions.origin_signature': writer,
-    'file_versions.rekey_signature': writer,
+    'file_versions.rekey_signature': signed,
 };
 
 /*

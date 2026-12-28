@@ -9,6 +9,7 @@ import {
     createTestIdentity,
     resetDatabase,
     setTestMember,
+    unchecked,
 } from '../test/helpers';
 import { account, driveOf, holdKey, rowOf, type Account, type Item } from '../test/kept-device';
 import * as signed from '../test/signed';
@@ -437,7 +438,7 @@ describe('earlier versions', () => {
                 originSignerId: null,
                 originSignature: null,
                 rekeySignature: null,
-                signature: randomBytes(64),
+                signature: unchecked(randomBytes(64)),
                 droppedSignerId: ben.userId,
                 originDroppedBy: ben.userId,
             })

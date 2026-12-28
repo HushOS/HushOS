@@ -22,6 +22,14 @@ import {
 import { bytes, oneOf, personSignature } from './bytes';
 import { bytea, users } from './auth';
 import type { LinkNotice } from './notifications';
+import {
+    anySignature,
+    listSignature,
+    originSigner,
+    recordSignature,
+    rekeySignature,
+    writerSignature,
+} from './signatures';
 import { workspaces } from './workspaces';
 
 /*
@@ -58,7 +66,7 @@ export const driveNodes = pgTable(
         metadataSignerId: uuid('metadata_signer').references(() => users.id, {
             onDelete: 'set null',
         }),
-        metadataSignature: bytea('metadata_signature'),
+        metadataSignature: recordSignature('metadata_signature'),
         /*
          * A re-keyed record's origin (docs/integrity-design.md, "Re-keyed records"): the
          * envelope its writer signed, under the node key before a rotation; the writer and
@@ -73,8 +81,8 @@ export const driveNodes = pgTable(
         metadataOriginEnvelope: bytea('metadata_origin_envelope'),
         metadataOriginKeyEnvelope: bytea('metadata_origin_key_envelope'),
         metadataOriginSignerId: uuid('metadata_origin_signer'),
-        metadataOriginSignature: bytea('metadata_origin_signature'),
-        metadataRekeySignature: bytea('metadata_rekey_signature'),
+        metadataOriginSignature: recordSignature('metadata_origin_signature'),
+        metadataRekeySignature: recordSignature('metadata_rekey_signature'),
         /*
          * Evidence that a rotation dropped a kept origin (it did not bind for the rotating
          * client, or so it said): whose signature it carried and who dropped it, the first
@@ -104,12 +112,12 @@ export const driveNodes = pgTable(
         prevMetadataVersion: integer('prev_metadata_version'),
         prevMetadataEnvelope: bytea('prev_metadata_envelope'),
         prevMetadataSignerId: uuid('prev_metadata_signer'),
-        prevMetadataSignature: bytea('prev_metadata_signature'),
+        prevMetadataSignature: recordSignature('prev_metadata_signature'),
         prevMetadataOriginEnvelope: bytea('prev_metadata_origin_envelope'),
         prevMetadataOriginKeyEnvelope: bytea('prev_metadata_origin_key_envelope'),
         prevMetadataOriginSignerId: uuid('prev_metadata_origin_signer'),
-        prevMetadataOriginSignature: bytea('prev_metadata_origin_signature'),
-        prevMetadataRekeySignature: bytea('prev_metadata_rekey_signature'),
+        prevMetadataOriginSignature: recordSignature('prev_metadata_origin_signature'),
+        prevMetadataRekeySignature: recordSignature('prev_metadata_rekey_signature'),
         prevMetadataUnopened: boolean('prev_metadata_unopened'),
         currentVersionId: uuid('current_version_id').references(
             (): AnyPgColumn => fileVersions.id,
@@ -191,15 +199,15 @@ export const driveNodes = pgTable(
         // A re-keyed record may carry no legacy signature: its signer is then the re-keyer alone.
         check(
             'drive_nodes_signature_valid',
-            sql`(${table.metadataSignature} is null and (${table.metadataSignerId} is null or ${table.metadataRekeySignature} is not null)) or (${table.metadataSignature} is not null and octet_length(${table.metadataSignature}) = ${bytes(SIZES.writerSignature[1])} and ${table.metadataEnvelope} is not null)`,
+            sql`(${table.metadataSignature} is null and (${table.metadataSignerId} is null or ${table.metadataRekeySignature} is not null)) or (${table.metadataSignature} is not null and ${writerSignature(table.metadataSignature)} and ${table.metadataEnvelope} is not null)`,
         ),
         check(
             'drive_nodes_dropped_valid',
-            sql`(${table.metadataDroppedSignerId} is null) = (${table.metadataOriginDroppedBy} is null)`,
+            sql`${table.metadataDroppedSignerId} is null or ${table.metadataOriginDroppedBy} is not null`,
         ),
         check(
             'drive_nodes_origin_valid',
-            sql`(${table.metadataOriginEnvelope} is null and ${table.metadataOriginKeyEnvelope} is null and ${table.metadataOriginSignerId} is null and ${table.metadataOriginSignature} is null and ${table.metadataRekeySignature} is null) or (${table.metadataOriginEnvelope} is not null and ${table.metadataOriginSignerId} is not null and ${table.metadataOriginKeyEnvelope} is not null and ${table.metadataOriginSignature} is not null and ${table.metadataRekeySignature} is not null and ${table.metadataEnvelope} is not null and octet_length(${table.metadataOriginEnvelope}) between 42 and 4136 and octet_length(${table.metadataOriginKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and octet_length(${table.metadataOriginSignature}) = ${bytes(SIZES.writerSignature[1])} and octet_length(${table.metadataRekeySignature}) = ${bytes(SIZES.writerSignature[1])})`,
+            sql`(${table.metadataOriginEnvelope} is null and ${table.metadataOriginKeyEnvelope} is null and ${table.metadataOriginSignerId} is null and ${table.metadataOriginSignature} is null and ${table.metadataRekeySignature} is null) or (${table.metadataOriginEnvelope} is not null and ${table.metadataOriginKeyEnvelope} is not null and ${table.metadataOriginSignature} is not null and ${table.metadataRekeySignature} is not null and ${table.metadataEnvelope} is not null and octet_length(${table.metadataOriginEnvelope}) between 42 and 4136 and octet_length(${table.metadataOriginKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${writerSignature(table.metadataOriginSignature)} and ${originSigner(table.metadataOriginSignerId, table.metadataOriginSignature)} and ${rekeySignature(table.metadataRekeySignature)})`,
         ),
         check(
             'drive_nodes_file_has_no_children_marker',
@@ -280,15 +288,15 @@ export const fileVersions = pgTable(
         // Who sealed the content-key envelope, and their signature over the version; null
         // before signatures and once purged.
         signerId: uuid('signer').references(() => users.id, { onDelete: 'set null' }),
-        signature: bytea('signature'),
+        signature: recordSignature('signature'),
         // A re-keyed version's origin, as on drive_nodes: the writer's envelope (the same
         // length as the current one, so the same suite), its signer (no foreign key) and
         // signature, its opening key under the node key, and the re-keyer's signature.
         originEnvelope: bytea('origin_envelope'),
         originKeyEnvelope: bytea('origin_key_envelope'),
         originSignerId: uuid('origin_signer'),
-        originSignature: bytea('origin_signature'),
-        rekeySignature: bytea('rekey_signature'),
+        originSignature: recordSignature('origin_signature'),
+        rekeySignature: recordSignature('rekey_signature'),
         // As on drive_nodes: who signed a dropped origin, and who dropped it.
         droppedSignerId: uuid('dropped_signer'),
         originDroppedBy: uuid('origin_dropped_by'),
@@ -345,15 +353,15 @@ export const fileVersions = pgTable(
         ),
         check(
             'file_versions_signature_valid',
-            sql`(${table.signature} is null and (${table.signerId} is null or ${table.rekeySignature} is not null)) or (${table.signature} is not null and octet_length(${table.signature}) = ${bytes(SIZES.writerSignature[1])} and ${table.contentKeyEnvelope} is not null)`,
+            sql`(${table.signature} is null and (${table.signerId} is null or ${table.rekeySignature} is not null)) or (${table.signature} is not null and ${writerSignature(table.signature)} and ${table.contentKeyEnvelope} is not null)`,
         ),
         check(
             'file_versions_dropped_valid',
-            sql`(${table.droppedSignerId} is null) = (${table.originDroppedBy} is null)`,
+            sql`${table.droppedSignerId} is null or ${table.originDroppedBy} is not null`,
         ),
         check(
             'file_versions_origin_valid',
-            sql`(${table.originEnvelope} is null and ${table.originKeyEnvelope} is null and ${table.originSignerId} is null and ${table.originSignature} is null and ${table.rekeySignature} is null) or (${table.originEnvelope} is not null and ${table.originSignerId} is not null and ${table.originKeyEnvelope} is not null and ${table.originSignature} is not null and ${table.rekeySignature} is not null and ${table.contentKeyEnvelope} is not null and octet_length(${table.originEnvelope}) in (${bytes(SIZES.versionEnvelope[1])}, ${bytes(SIZES.versionEnvelope[3])}) and octet_length(${table.originEnvelope}) = octet_length(${table.contentKeyEnvelope}) and octet_length(${table.originKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and octet_length(${table.originSignature}) = ${bytes(SIZES.writerSignature[1])} and octet_length(${table.rekeySignature}) = ${bytes(SIZES.writerSignature[1])})`,
+            sql`(${table.originEnvelope} is null and ${table.originKeyEnvelope} is null and ${table.originSignerId} is null and ${table.originSignature} is null and ${table.rekeySignature} is null) or (${table.originEnvelope} is not null and ${table.originKeyEnvelope} is not null and ${table.originSignature} is not null and ${table.rekeySignature} is not null and ${table.contentKeyEnvelope} is not null and octet_length(${table.originEnvelope}) in (${bytes(SIZES.versionEnvelope[1])}, ${bytes(SIZES.versionEnvelope[3])}) and octet_length(${table.originEnvelope}) = octet_length(${table.contentKeyEnvelope}) and octet_length(${table.originKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${writerSignature(table.originSignature)} and ${originSigner(table.originSignerId, table.originSignature)} and ${rekeySignature(table.rekeySignature)})`,
         ),
     ],
 );
@@ -385,12 +393,12 @@ export const driveHistoryKeys = pgTable(
         prevListed: bytea('prev_listed'),
         prevSignerId: uuid('prev_signer'),
         prevSignerKeyVersion: integer('prev_signer_key_version'),
-        prevSignature: bytea('prev_signature'),
+        prevSignature: recordSignature('prev_signature'),
         listed: bytea().notNull(),
         // Plain ids: a list outlives its signer's account.
         signerId: uuid('signer').notNull(),
         signerKeyVersion: integer('signer_key_version').notNull(),
-        signature: bytea().notNull(),
+        signature: recordSignature('signature').notNull(),
         // Closed by a member's batch that no manager's device has compared yet.
         waits: boolean().notNull().default(false),
     },
@@ -399,11 +407,11 @@ export const driveHistoryKeys = pgTable(
         index('drive_history_keys_workspace_idx').on(table.workspaceId),
         check(
             'drive_history_keys_valid',
-            sql`octet_length(${table.keyId}) = 16 and octet_length(${table.listed}) % 32 = 0 and octet_length(${table.signature}) = ${bytes(SIZES.writerSignature[1])} and ${table.signerKeyVersion} >= 1 and ${table.keyEpoch} >= 1 and (${table.keyEnvelope} is null or octet_length(${table.keyEnvelope}) = ${bytes(SIZES.historyEntry)}) and (${table.prevKeyEpoch} is null or ${table.prevKeyEpoch} >= 1) and (${table.prevKeyEnvelope} is null or (octet_length(${table.prevKeyEnvelope}) = ${bytes(SIZES.historyEntry)} and ${table.prevKeyEpoch} is not null))`,
+            sql`octet_length(${table.keyId}) = 16 and octet_length(${table.listed}) % 32 = 0 and ${listSignature(table.signature)} and ${table.signerKeyVersion} >= 1 and ${table.keyEpoch} >= 1 and (${table.keyEnvelope} is null or octet_length(${table.keyEnvelope}) = ${bytes(SIZES.historyEntry)}) and (${table.prevKeyEpoch} is null or ${table.prevKeyEpoch} >= 1) and (${table.prevKeyEnvelope} is null or (octet_length(${table.prevKeyEnvelope}) = ${bytes(SIZES.historyEntry)} and ${table.prevKeyEpoch} is not null))`,
         ),
         check(
             'drive_history_keys_prev_list_valid',
-            sql`num_nulls(${table.prevListed}, ${table.prevSignerId}, ${table.prevSignerKeyVersion}, ${table.prevSignature}) in (0, 4) and (${table.prevSignature} is null or octet_length(${table.prevSignature}) = ${bytes(SIZES.writerSignature[1])})`,
+            sql`num_nulls(${table.prevListed}, ${table.prevSignerId}, ${table.prevSignerKeyVersion}, ${table.prevSignature}) in (0, 4) and (${table.prevSignature} is null or ${listSignature(table.prevSignature)})`,
         ),
     ],
 );
@@ -431,11 +439,12 @@ export const driveOriginDrops = pgTable(
         // The dropped origin whole, with the wrap that was to open it and the binding the
         // previous re-keyer signed over both: with the node key at that epoch, a reader can tell
         // a poisoned wrap (the previous re-keyer's fault) from a dropper who lied about it.
-        originSignerId: uuid('origin_signer').notNull(),
+        // Null where a link signed it: its id is in the signature.
+        originSignerId: uuid('origin_signer'),
         originEnvelope: bytea('origin_envelope').notNull(),
-        originSignature: bytea('origin_signature').notNull(),
+        originSignature: recordSignature('origin_signature').notNull(),
         originKeyEnvelope: bytea('origin_key_envelope').notNull(),
-        previousRekeySignature: bytea('previous_rekey_signature').notNull(),
+        previousRekeySignature: recordSignature('previous_rekey_signature').notNull(),
         // Null once that account is gone (the row's signer column is nulled with it).
         previousRekeyerId: uuid('previous_rekeyer'),
         // The rest of what the previous re-keyer's statement covers, which the drop overwrites
@@ -455,7 +464,7 @@ export const driveOriginDrops = pgTable(
         index('drive_origin_drops_node_idx').on(table.workspaceId, table.nodeId),
         check(
             'drive_origin_drops_valid',
-            sql`(${table.metadataVersion} is null) <> (${table.versionId} is null) and octet_length(${table.originEnvelope}) between 42 and 4136 and octet_length(${table.originSignature}) = ${bytes(SIZES.writerSignature[1])} and octet_length(${table.originKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and octet_length(${table.previousRekeySignature}) = ${bytes(SIZES.writerSignature[1])} and ${table.targetEpoch} >= 1`,
+            sql`(${table.metadataVersion} is null) <> (${table.versionId} is null) and octet_length(${table.originEnvelope}) between 42 and 4136 and ${writerSignature(table.originSignature)} and ${originSigner(table.originSignerId, table.originSignature)} and octet_length(${table.originKeyEnvelope}) = ${bytes(SIZES.keyEnvelope)} and ${rekeySignature(table.previousRekeySignature)} and ${table.targetEpoch} >= 1`,
         ),
         check(
             'drive_origin_drops_previous_valid',
@@ -539,7 +548,7 @@ export const driveUploads = pgTable(
         nameVersion: integer('name_version'),
         nameKeyEpoch: integer('name_key_epoch'),
         nameEnvelope: bytea('name_envelope'),
-        nameSignature: bytea('name_signature'),
+        nameSignature: recordSignature('name_signature'),
         nameChangeSeq: bigint('name_change_seq', { mode: 'number' }),
         /*
          * Who the person who began it said may open the folder it lands in, as a digest
@@ -593,7 +602,7 @@ export const driveUploads = pgTable(
         // Says nothing of the status: a server from before these columns settles an upload and leaves them (clearSettledNames).
         check(
             'drive_uploads_name_whole',
-            sql`(${table.nameVersion} is null and ${table.nameKeyEpoch} is null and ${table.nameEnvelope} is null and ${table.nameSignature} is null and ${table.nameChangeSeq} is null) or (${table.nameVersion} is not null and ${table.nameKeyEpoch} is not null and ${table.nameEnvelope} is not null and ${table.nameSignature} is not null and ${table.nameVersion} >= 1 and ${table.nameKeyEpoch} >= 1 and octet_length(${table.nameEnvelope}) between 42 and 4136 and octet_length(${table.nameSignature}) = ${bytes(SIZES.writerSignature[1])})`,
+            sql`(${table.nameVersion} is null and ${table.nameKeyEpoch} is null and ${table.nameEnvelope} is null and ${table.nameSignature} is null and ${table.nameChangeSeq} is null) or (${table.nameVersion} is not null and ${table.nameKeyEpoch} is not null and ${table.nameEnvelope} is not null and ${table.nameSignature} is not null and ${table.nameVersion} >= 1 and ${table.nameKeyEpoch} >= 1 and octet_length(${table.nameEnvelope}) between 42 and 4136 and ${writerSignature(table.nameSignature)})`,
         ),
         // Nothing of the status here either: a server from before these columns leaves them behind too.
         check(
@@ -771,6 +780,11 @@ export const driveShares = pgTable(
  * shared with opens it with these (listSharesForGrantee), and `links`, as they are served, lead there
  * from the keys an app may know them by. No name, no address, nothing private. A row goes once no live
  * share needs it: ended, or sealed anew by the key change a departure owes (cleanupExpired).
+ *
+ * `signed`: records in version 2 may name them (docs/identity-v3-design.md 4). A member list has the
+ * digest of their ML-DSA-87 key and not the key, so without it nobody could check those records any more.
+ * The present pair is in the columns, those before it in `links`. The weekly job clears it once no record
+ * does (cleanupHalves).
  */
 export const driveFormerSealers = pgTable(
     'drive_former_sealers',
@@ -784,6 +798,7 @@ export const driveFormerSealers = pgTable(
         kemPublicKey: bytea('kem_public_key').notNull(),
         keysSignature: bytea('keys_signature').notNull(),
         links: jsonb().notNull().$type<ServedLink[]>(),
+        signed: boolean().notNull().default(false),
         createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     },
     (table) => [
@@ -1150,12 +1165,12 @@ export const driveKeptNames = pgTable(
         keyEpoch: integer('key_epoch').notNull(),
         metadataEnvelope: bytea('metadata_envelope').notNull(),
         metadataSignerId: uuid('metadata_signer'),
-        metadataSignature: bytea('metadata_signature'),
+        metadataSignature: recordSignature('metadata_signature'),
         metadataOriginEnvelope: bytea('metadata_origin_envelope'),
         metadataOriginKeyEnvelope: bytea('metadata_origin_key_envelope'),
         metadataOriginSignerId: uuid('metadata_origin_signer'),
-        metadataOriginSignature: bytea('metadata_origin_signature'),
-        metadataRekeySignature: bytea('metadata_rekey_signature'),
+        metadataOriginSignature: recordSignature('metadata_origin_signature'),
+        metadataRekeySignature: recordSignature('metadata_rekey_signature'),
         byOther: boolean('by_other').notNull(),
         // As metadata_unopened on drive_nodes, and held on drive_kept_keys.
         unopened: boolean().notNull().default(false),
@@ -1233,12 +1248,12 @@ export const driveReplacedParts = pgTable(
         keyEpoch: integer('key_epoch').notNull(),
         envelope: bytea().notNull(),
         signerId: uuid('signer'),
-        signature: bytea(),
+        signature: recordSignature('signature'),
         originEnvelope: bytea('origin_envelope'),
         originKeyEnvelope: bytea('origin_key_envelope'),
         originSignerId: uuid('origin_signer'),
-        originSignature: bytea('origin_signature'),
-        rekeySignature: bytea('rekey_signature'),
+        originSignature: recordSignature('origin_signature'),
+        rekeySignature: recordSignature('rekey_signature'),
         // A key change had carried it unopened (metadata_unopened, file_versions.unopened).
         unopened: boolean().notNull().default(false),
         // Everyone whose batch has replaced this part since, this record or a later one. Plain ids.
@@ -1479,9 +1494,9 @@ export const driveReportItems = pgTable(
         // The writers' signatures as they stood, so an operator can tell who wrote what.
         // No reference to the account: the snapshot outlives it.
         metadataSignerId: uuid('metadata_signer'),
-        metadataSignature: bytea('metadata_signature'),
+        metadataSignature: recordSignature('metadata_signature'),
         versionSignerId: uuid('version_signer'),
-        versionSignature: bytea('version_signature'),
+        versionSignature: recordSignature('version_signature'),
         // A re-keyed record's writer (its origin's signer) beside the re-keyer above, so the
         // evidence keeps who wrote it, not only who last locked it (decision D10, the minimum).
         metadataOriginSignerId: uuid('metadata_origin_signer'),
@@ -1512,7 +1527,7 @@ export const driveReportItems = pgTable(
             .where(sql`link_wrote or removed_at is not null`),
         check(
             'drive_report_items_signatures_valid',
-            sql`(${table.metadataSignature} is null or octet_length(${table.metadataSignature}) = ${bytes(SIZES.writerSignature[1])}) and (${table.versionSignature} is null or octet_length(${table.versionSignature}) = ${bytes(SIZES.writerSignature[1])})`,
+            sql`(${table.metadataSignature} is null or ${anySignature(table.metadataSignature)}) and (${table.versionSignature} is null or ${anySignature(table.versionSignature)})`,
         ),
         check(
             'drive_report_items_valid',

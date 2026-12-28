@@ -25,6 +25,7 @@ export const queues = {
     driveAuditReplica: 'drive.audit-replica',
     driveOrphanSweep: 'drive.orphan-sweep',
     driveTier: 'drive.tier',
+    driveCleanHalves: 'drive.clean-halves',
     driveEndAddLinks: 'drive.end-add-links',
     reportsEvidence: 'reports.evidence',
     reportsRequests: 'reports.requests',
@@ -59,6 +60,7 @@ export type JobPayloads = {
     [queues.driveAuditReplica]: Record<string, never>;
     [queues.driveOrphanSweep]: Record<string, never>;
     [queues.driveTier]: Record<string, never>;
+    [queues.driveCleanHalves]: Record<string, never>;
     [queues.driveEndAddLinks]: Record<string, never>;
     [queues.reportsEvidence]: Record<string, never>;
     [queues.reportsRequests]: Record<string, never>;
@@ -225,6 +227,7 @@ export async function ensureQueues(boss: PgBoss) {
         queues.driveAuditReplica,
         queues.driveOrphanSweep,
         queues.driveTier,
+        queues.driveCleanHalves,
         queues.driveEndAddLinks,
         queues.reportsEvidence,
         queues.reportsRequests,

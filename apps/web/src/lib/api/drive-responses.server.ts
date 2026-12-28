@@ -1,7 +1,6 @@
 import { upgradeLink } from '@/lib/api/auth-responses.server';
 import '@/lib/server-only';
 import type { UploadRefusedView } from '@hushos/drive/api';
-import type { DriveErrorCode } from '@hushos/drive/protocol';
 import type * as drive from '@hushos/drive/server';
 import { t } from 'elysia';
 
@@ -806,7 +805,6 @@ export const capabilitiesResponse = t.Object({
     groups: t.Optional(t.Boolean()),
     // Absent while off, so that an app from before them is told nothing new.
     identityV3: t.Optional(t.Literal(true)),
-    filesV4: t.Optional(t.Literal(true)),
     addLinks: t.Optional(t.Literal(true)),
     photos: t.Optional(t.Literal(true)),
 });
@@ -823,6 +821,13 @@ export const workspaceGrantsResponse = t.Object({
         }),
     ),
     links: t.Array(t.Object({ nodeId: t.String(), expiresAt: t.Nullable(t.String()) })),
+});
+/* POST /drive/workspaces/:id/signature-halves: those of the signatures asked for that the server has. */
+export const signatureHalvesResponse = t.Object({
+    batches: t.Array(t.Object({ count: t.Integer(), signature: t.String() })),
+    records: t.Array(
+        t.Object({ id: t.String(), batch: t.Integer(), index: t.Integer(), path: t.String() }),
+    ),
 });
 /* GET /drive/workspaces/:id/rekeys: a family folder's items still due for new keys. */
 export const rekeysDueResponse = t.Object({ nodes: t.Array(t.Object({ nodeId: t.String() })) });
@@ -905,7 +910,8 @@ export const restoreVersionsResponse = t.Object({
             t.Object({ id: t.String(), status: t.Literal('restored'), node }),
             t.Object({
                 ...refusedFields,
-                code: t.Unsafe<DriveErrorCode>(t.String()),
+                code: t.Unsafe<UploadRefusedView['code']>(t.String()),
+                data: t.Optional(t.Object({ identity: t.Optional(t.Literal('upgraded')) })),
                 reason: t.Union([
                     t.Literal('not-found'),
                     t.Literal('gone'),
@@ -998,6 +1004,7 @@ const uploadRefused = t.Object({
             conflicted: t.Optional(t.Boolean()),
             currentVersionId: t.Optional(t.Nullable(t.String())),
             freeBytes: t.Optional(t.String()),
+            identity: t.Optional(t.Literal('upgraded')),
         }),
     ),
 });

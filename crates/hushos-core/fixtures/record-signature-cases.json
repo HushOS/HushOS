@@ -1,0 +1,204 @@
+{
+    "signature": "6465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+    "half": "79e345848693e89d691bd394b8c6a33ab39db6fc8fbded6aff83e39dfafcd681",
+    "cases": [
+        {
+            "name": "version 1",
+            "served": "6465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": {
+                "is": "v1"
+            }
+        },
+        {
+            "name": "written",
+            "served": "0201010000000003000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": {
+                "is": "v2",
+                "form": "written",
+                "writer": "account",
+                "version": 3,
+                "linkId": null,
+                "originVersion": null,
+                "held": false
+            }
+        },
+        {
+            "name": "saved",
+            "served": "0202010000000100000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": {
+                "is": "v2",
+                "form": "saved",
+                "writer": "account",
+                "version": 256,
+                "linkId": null,
+                "originVersion": null,
+                "held": false
+            }
+        },
+        {
+            "name": "resealed",
+            "served": "0203010000000001000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": {
+                "is": "v2",
+                "form": "resealed",
+                "writer": "account",
+                "version": 1,
+                "linkId": null,
+                "originVersion": null,
+                "held": false
+            }
+        },
+        {
+            "name": "rekeyed, the writer’s found good",
+            "served": "0204010100000009000000076465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": {
+                "is": "v2",
+                "form": "rekeyed",
+                "writer": "account",
+                "version": 9,
+                "linkId": null,
+                "originVersion": 7,
+                "held": true
+            }
+        },
+        {
+            "name": "rekeyed, the writer’s not found good",
+            "served": "0204010000000009000000076465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": {
+                "is": "v2",
+                "form": "rekeyed",
+                "writer": "account",
+                "version": 9,
+                "linkId": null,
+                "originVersion": 7,
+                "held": false
+            }
+        },
+        {
+            "name": "by a link, of the highest generation",
+            "served": "02010200ffffffff000000000a1b2c3d4e5f467889abcdef012345676465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": {
+                "is": "v2",
+                "form": "written",
+                "writer": "link",
+                "version": 4294967295,
+                "linkId": "0a1b2c3d-4e5f-4678-89ab-cdef01234567",
+                "originVersion": null,
+                "held": false
+            }
+        },
+        {
+            "name": "a later form",
+            "served": "0205010000000003000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": {
+                "is": "newer"
+            }
+        },
+        {
+            "name": "a later kind of writer",
+            "served": "0201030000000003000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": {
+                "is": "newer"
+            }
+        },
+        {
+            "name": "a later version, longer",
+            "served": "0301010000000003000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a300",
+            "read": {
+                "is": "newer"
+            }
+        },
+        {
+            "name": "nothing",
+            "served": "",
+            "read": null
+        },
+        {
+            "name": "version 1, a byte short",
+            "served": "6465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2",
+            "read": null
+        },
+        {
+            "name": "a byte short",
+            "served": "0201010000000003000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2",
+            "read": null
+        },
+        {
+            "name": "a byte long",
+            "served": "0201010000000003000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a300",
+            "read": null
+        },
+        {
+            "name": "version 1 with a head",
+            "served": "0101010000000003000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": null
+        },
+        {
+            "name": "no form",
+            "served": "0200010000000003000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": null
+        },
+        {
+            "name": "no kind of writer",
+            "served": "0201000000000003000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": null
+        },
+        {
+            "name": "a later form by nobody",
+            "served": "0205000000000003000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": null
+        },
+        {
+            "name": "key version 0",
+            "served": "0201010000000000000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": null
+        },
+        {
+            "name": "found good, of a record nobody locked again",
+            "served": "0201010100000003000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": null
+        },
+        {
+            "name": "neither found good nor not",
+            "served": "0204010200000009000000076465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": null
+        },
+        {
+            "name": "rekeyed, whose it was not said",
+            "served": "0204010100000009000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": null
+        },
+        {
+            "name": "written, with somebody else’s version beside it",
+            "served": "0201010000000009000000076465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": null
+        },
+        {
+            "name": "a later kind of writer, with an id of its own",
+            "served": "0201030000000003000000000a1b2c3d4e5f467889abcdef012345676465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": {
+                "is": "newer"
+            }
+        },
+        {
+            "name": "by a link that isn’t named",
+            "served": "0201020000000003000000006465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": null
+        },
+        {
+            "name": "by a link, a byte of its id short",
+            "served": "0201020000000003000000000a1b2c3d4e5f467889abcdef0123456465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": null
+        },
+        {
+            "name": "by an account, with an id as a link’s",
+            "served": "0201010000000003000000000a1b2c3d4e5f467889abcdef012345676465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": null
+        },
+        {
+            "name": "a later version, too short to have a head",
+            "served": "03010100000000030000000065666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3",
+            "read": null
+        }
+    ]
+}

@@ -8,6 +8,7 @@ import {
     createTestIdentity,
     lockObserver,
     resetDatabase,
+    unchecked,
 } from '../test/helpers';
 import * as signed from '../test/signed';
 import { db } from './client';
@@ -880,8 +881,8 @@ describe('whose version it is', () => {
                 originSignerId: account.userId,
                 originEnvelope: randomBytes(version!.envelope!.length),
                 originKeyEnvelope: randomBytes(72),
-                originSignature: randomBytes(64),
-                rekeySignature: randomBytes(64),
+                originSignature: unchecked(randomBytes(64)),
+                rekeySignature: unchecked(randomBytes(64)),
             })
             .where(eq(fileVersions.id, v1.versionId));
         const next = await save(1n * MiB, {

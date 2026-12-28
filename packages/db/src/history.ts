@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import type { Tx } from './drive';
 import { uuids } from './kept';
+import { keptV1, type KeptSignature } from './record-signatures';
 import { accountIdentities, driveHistoryKeys, fileVersions } from './schema';
 import { digest, historyListStatement, listedVersion, verifySignature } from './signatures';
 
@@ -309,7 +310,7 @@ export type RingInput = {
 export type RingPlan = {
     input: RingInput;
     entries: { keyId: Buffer; keyEnvelope: Buffer | null; had: boolean }[];
-    closes: Map<string, { listed: Buffer; signature: Buffer }>;
+    closes: Map<string, { listed: Buffer; signature: KeptSignature }>;
     signerKeyVersion: number;
     /* Of a file given a key again: its entries are those of before the change. */
     fromBefore: boolean;
@@ -421,7 +422,7 @@ export async function planRing(
             listed,
         });
         if (!verifySignature(signer.key, statement, signature)) return 'bad-signature';
-        closes.set(key, { listed, signature });
+        closes.set(key, { listed, signature: keptV1(signature) });
     }
     if ([...under.keys()].some((key) => !had.has(key) && !closes.has(key))) return 'stale';
     const leftBefore = (key: string) => {

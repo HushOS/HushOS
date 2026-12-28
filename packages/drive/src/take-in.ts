@@ -1,5 +1,5 @@
-import { takeInRepository } from '@hushos/db';
-import type { TakeInInput, WaitingFilesView } from './api';
+import { takeInRepository, type RequestHalves } from '@hushos/db';
+import type { SignatureHalves, TakeInInput, WaitingFilesView } from './api';
 import { DOWNLOAD_URL_TTL_SECONDS } from './protocol';
 import {
     audienceChanged,
@@ -13,6 +13,7 @@ import {
     nodeView,
     notFound,
     parentTrashed,
+    requestHalves,
     requireMadeFor,
     requireMember,
     requireUploadBatch,
@@ -82,12 +83,18 @@ type Arriving = Unproven<Omit<TakeInInput, 'node'>, 'versionIdSeed'> & {
  * Up to MAX_UPLOAD_BATCH at once, each in a transaction of its own: one refused stops none beside it.
  * Answers as TakenInView (api.ts) says.
  */
-export async function takeIn(userId: string, workspaceId: string, files: Arriving[]) {
+export async function takeIn(
+    userId: string,
+    workspaceId: string,
+    files: Arriving[],
+    sent?: SignatureHalves,
+) {
     // A drop's id is its sender's choice, and one's own only within its link.
     const ids = files.map((file) => `${file.linkId}:${file.id}`);
     await requireUploadBatch('take-in', userId, workspaceId, ids);
+    const halves = requestHalves(sent);
     const results = await inTurn(files, (file) =>
-        tried(() => takeInOne(userId, workspaceId, file)),
+        tried(() => takeInOne(userId, workspaceId, file, halves)),
     );
     return {
         results: results.map((result, at) =>
@@ -100,6 +107,7 @@ async function takeInOne(
     userId: string,
     workspaceId: string,
     { id, linkId, node, ...file }: Arriving,
+    halves?: RequestHalves,
 ) {
     requireMadeFor(workspaceId, [
         { kind: 'node', id: node.id, seed: node.idSeed },
@@ -117,6 +125,7 @@ async function takeInOne(
             contentKeyEnvelope: versionEnvelope(file.contentKeyEnvelope),
             signature: signature(file.versionSignature),
         },
+        halves,
     });
     switch (result.status) {
         case 'ok':

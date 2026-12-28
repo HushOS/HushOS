@@ -32,6 +32,7 @@ import {
     workspaces,
 } from '../src/schema';
 import type { GroupRole } from '../src/schema';
+import type { KeptSignature } from '../src/schema/signatures';
 
 /*
  * Empties every application table between tests; migrations and pg-boss are left alone. DELETE,
@@ -723,3 +724,6 @@ export async function heldByAddLink(id: string) {
         Array.isArray(says[name]) ? says[name].length : says[name],
     );
 }
+
+/* A signature stored as it is, past the check that every write goes through (KeptSignature). */
+export const unchecked = (signature: Buffer) => signature as KeptSignature;

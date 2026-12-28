@@ -169,14 +169,16 @@ export type Capabilities = {
     trashRetentionDays: number;
     /* Whether the server serves groups (families) at all; absent from servers before 1c. */
     groups?: boolean;
-    /* Accounts may take the larger keys, and files the signed form (docs/identity-v3-design.md 8). Absent while off. */
+    /* Accounts may take the larger keys, and sign files with them (docs/identity-v3-design.md 8). Absent while off. */
     identityV3?: true;
-    filesV4?: true;
     /* Links that let people add files (docs/editable-links-design.md 3) are offered. Absent while off. */
     addLinks?: true;
     /* The Photos page is offered (docs/photos-design.md). Absent while off. */
     photos?: true;
 };
+
+/* Signatures over records written together that one request may bring: each takes the server a moment to check. */
+export const MAX_SIGNATURE_BATCHES = 8;
 
 /* An error a client can act on; the message is shown to the person as is. */
 export type DriveErrorCode =

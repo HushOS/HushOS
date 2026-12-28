@@ -9,6 +9,7 @@ import {
     holdOwnWorkspace,
     resetDatabase,
     signerFor,
+    unchecked,
 } from '../test/helpers';
 import {
     account,
@@ -179,7 +180,7 @@ describe('a version restored', () => {
             .set({
                 status: 'ready',
                 contentKeyEnvelope: garbage(84),
-                signature: garbage(64),
+                signature: unchecked(garbage(64)),
                 signerId: owner.userId,
                 purgedAt: null,
             })
