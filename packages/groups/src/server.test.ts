@@ -64,11 +64,13 @@ import {
     insertLegacyShare,
     resetDatabase,
     storeTestIdentity,
+    unchecked,
 } from '../../db/test/helpers';
 import {
     ADDRESS,
     ORGANIZER,
     accepted,
+    areaRoot,
     b64,
     admitted,
     documentEnvelope,
@@ -1928,7 +1930,7 @@ describe('areas', () => {
             area: {
                 workspaceId: areaId,
                 idSeed: areaSeed,
-                root: await rootWire(areaId, fam.organizer.who),
+                ...(await areaRoot(areaId, fam.organizer.who)),
                 selfGrant: selfGrant(areaId),
             },
             grants: [
@@ -2027,7 +2029,7 @@ async function areaCall(fam: Family) {
         area: {
             workspaceId: areaId,
             idSeed: areaSeed,
-            root: await rootWire(areaId, fam.organizer.who),
+            ...(await areaRoot(areaId, fam.organizer.who)),
             selfGrant: selfGrant(areaId),
         },
         grants: [await grantWire(fam.groupId, areaId, 1, fam.organizer.who, fam.organizer.who, at)],
@@ -3914,7 +3916,7 @@ describe('roster format 2 and deleting a family folder (route 30, groups design 
             area: {
                 workspaceId: photos,
                 idSeed: areaSeed,
-                root: await rootWire(photos, fam.organizer.who),
+                ...(await areaRoot(photos, fam.organizer.who)),
                 selfGrant: selfGrant(photos),
             },
             grants: [
@@ -4072,7 +4074,7 @@ describe('roster format 2 and deleting a family folder (route 30, groups design 
                 area: {
                     workspaceId: areaId,
                     idSeed: areaSeed,
-                    root: await rootWire(areaId, second.organizer.who),
+                    ...(await areaRoot(areaId, second.organizer.who)),
                     selfGrant: selfGrant(areaId),
                 },
                 grants: [
@@ -4389,7 +4391,7 @@ describe('roster calls the phones and the web build (Core 5a)', () => {
                     prevParentKeyEpoch: null,
                     metadataEnvelope: bytes(root.metadataEnvelope),
                     metadataSignerId: userId,
-                    metadataSignature: bytes(root.metadataSignature),
+                    metadataSignature: unchecked(bytes(root.metadataSignature)),
                     metadataOriginEnvelope: null,
                     metadataOriginKeyEnvelope: null,
                     metadataOriginSignerId: null,

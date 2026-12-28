@@ -121,6 +121,12 @@ pub(crate) const VERSION_ENVELOPE: usize = sealed(VERSION_RECORD);
 pub(crate) const VERSION_RECORD_4: usize = VERSION_RECORD + 32 + 4;
 pub(crate) const VERSION_ENVELOPE_4: usize = sealed(VERSION_RECORD_4);
 
+/// What a row keeps of a version 2 writer's signature (drive/record_signature.rs): its form and the key
+/// versions it names, then the Ed25519 half.
+pub(crate) const RECORD_SIGNATURE_2: usize = 12 + ED25519.signature;
+/// The same where a link signed: its id is in there too.
+pub(crate) const LINK_RECORD_SIGNATURE_2: usize = 12 + 16 + ED25519.signature;
+
 /// What a file's record says of its bytes (drive/photo.rs), before it is sealed: one length whatever it says.
 pub(crate) const PHOTO_BODY: usize = 131;
 pub(crate) const PHOTO_1: usize = sealed(PHOTO_BODY);
@@ -222,7 +228,8 @@ mod tests {
                 "versionEnvelopeV4": VERSION_ENVELOPE_4,
                 "photo": { "1": PHOTO_1 },
                 "linkNote": LINK_NOTE,
-                "writerSignature": { "1": ED25519.signature },
+                "writerSignature": { "1": ED25519.signature, "2": RECORD_SIGNATURE_2 },
+                "linkWriterSignature": LINK_RECORD_SIGNATURE_2,
             }),
             shared,
         );

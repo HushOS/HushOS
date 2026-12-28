@@ -794,14 +794,21 @@ test.describe.serial('two people', () => {
     });
 });
 
-/* A folder inside a family folder, opened from its row. */
+/*
+ * A folder inside a family folder, opened from its row. "Updating this folder" comes and goes above
+ * the rows while a key change is looked at, and moves them: a press that was on its way then misses
+ * the row, so it is pressed again until the folder is open. Once the notice no longer moves the
+ * rows, one press will do.
+ */
 async function openSubfolder(who: Person, name: string) {
-    await fileRow(who.page, name).getByRole('link', { name }).click();
-    await expect(
-        who.page
-            .getByRole('navigation', { name: 'Folder path' })
-            .getByRole('heading', { level: 1 }),
-    ).toHaveText(name, { timeout: 60_000 });
+    const link = fileRow(who.page, name).getByRole('link', { name });
+    const title = who.page
+        .getByRole('navigation', { name: 'Folder path' })
+        .getByRole('heading', { level: 1 });
+    await expect(async () => {
+        if ((await title.textContent()) !== name) await link.click({ timeout: 10_000 });
+        await expect(title).toHaveText(name, { timeout: 5_000 });
+    }).toPass({ timeout: 60_000 });
 }
 
 /* The family's own page (`/app/family`, Account → Family), where its members and Technical details are. */
@@ -1845,8 +1852,8 @@ test.describe.serial('Invite someone with Let them manage the family', () => {
         await expectNotVerified(maya, sam);
         await expect(maya.page.getByText(/was invited to manage the family/)).toHaveCount(0);
         await expect(maya.page.getByText('Will manage the family once checked')).toHaveCount(0);
-        // Sam's own page: he manages it, so he can invite someone himself.
-        await sam.page.goto('/app/family');
+        // Sam's own page goes to the family once he's in: he manages it, so he can invite someone.
+        await expect(sam.page).toHaveURL(/\/app\/family$/, { timeout: 90_000 });
         await expect(sam.page.getByRole('button', { name: 'Invite someone' })).toBeVisible({
             timeout: 90_000,
         });
@@ -1954,9 +1961,8 @@ test.describe.serial('three people', () => {
 });
 
 /*
- * Family plans. A real Polar checkout can't run here (verification and CI run with
- * BILLING_PROVIDER=none, and nothing may call Polar), so the family's billing summary is
- * stubbed with page.route, the shapes the server answers: no plan, a live one the person
+ * Family plans. A real Polar checkout can't run here (nothing may call Polar), so the family's
+ * billing summary is stubbed with page.route, the shapes the server answers: no plan, a live one the person
  * pays for, one set to end, one that ended, and the view of a member who sees only the
  * plan's name. What the page offers and hides is real; checkout, the portal and the
  * places routes are not exercised.
@@ -2134,6 +2140,24 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
         return () => maya.page.unroute(match);
     }
 
+    /*
+     * Presses `button`, which leaves for `address`. That is asked for and answered with nothing, so
+     * the page stays: Playwright's WebKit fails on the way back from an answered page elsewhere to
+     * one with a Cross-Origin-Opener-Policy, as the app's have.
+     */
+    async function leavesFor(address: string, button: Locator) {
+        await maya.page.route(address, (route: Route) => route.fulfill({ status: 204 }));
+        const asked = maya.page.waitForRequest(
+            (request) =>
+                request.url() === address &&
+                request.isNavigationRequest() &&
+                request.frame() === maya.page.mainFrame(),
+        );
+        await button.click();
+        await asked;
+        await maya.page.unroute(address);
+    }
+
     /* The folder row's menu still offers Delete family folder; nothing is deleted here. */
     async function canStillDelete() {
         await maya.page
@@ -2296,9 +2320,6 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
             answer = after;
             await route.fulfill({ json: { billing: after, url: bank, confirmPayment: true } });
         });
-        await maya.page.route(`${bank}*`, (route: Route) =>
-            route.fulfill({ contentType: 'text/html', body: '<h1>Confirm with your bank</h1>' }),
-        );
         const billing = maya.page.locator('[data-family-plan="billing"]');
         const dialog = maya.page.getByRole('dialog', { name: 'Add places' });
 
@@ -2336,11 +2357,9 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
 
         // Pressed, it opens the bank's page the raise answered with.
         await raiseToTwenty();
-        await dialog.getByRole('button', { name: 'Confirm with your bank' }).click();
-        await expect(maya.page).toHaveURL(bank);
+        await leavesFor(bank, dialog.getByRole('button', { name: 'Confirm with your bank' }));
         expect(raises).toBe(2);
         await maya.page.unroute(units);
-        await maya.page.unroute(`${bank}*`);
     });
 
     test('Cancel on a raise the bank holds starts Add places afresh, and the page still points to the confirmation', async () => {
@@ -2399,9 +2418,6 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
                 json: { billing: after, url: bank, confirmPayment: true, when: 'now' },
             });
         });
-        await maya.page.route(`${bank}*`, (route: Route) =>
-            route.fulfill({ contentType: 'text/html', body: '<h1>Confirm with your bank</h1>' }),
-        );
         const billing = maya.page.locator('[data-family-plan="billing"]');
         const change = maya.page.getByRole('dialog', { name: 'Change plan' });
 
@@ -2439,11 +2455,9 @@ test.describe.serial('family plans, with the billing summary stubbed', () => {
 
         // Pressed, it opens the bank's page the upgrade answered with.
         await upgradeToMax();
-        await change.getByRole('button', { name: 'Confirm with your bank' }).click();
-        await expect(maya.page).toHaveURL(bank);
+        await leavesFor(bank, change.getByRole('button', { name: 'Confirm with your bank' }));
         expect(changes).toBe(2);
         await maya.page.unroute(plan);
-        await maya.page.unroute(`${bank}*`);
     });
 
     test('a confirm step settled or dropped elsewhere goes: with the success line when paid, quietly when gone', async () => {
@@ -2961,8 +2975,7 @@ test.describe.serial('Family in the sidebar', () => {
  * forgets the tier, so the next visit goes where the person chooses. Signed in and in no
  * family, each tier opens Create a family with it; in a family, the section offers only theirs.
  * The section shows only where the server sells plans and lists a family plan, so this skips
- * with billing off, as every CI job runs; it runs against a server with a Polar catalogue
- * (verify-hushos `launch --groups --billing polar`). Nothing is paid: Create and pay is never
+ * with billing off; it runs in CI's `plans` job (needs-plans.txt). Nothing is paid: Create and pay is never
  * pressed, and the family made at the end is made without a plan.
  */
 test.describe.serial('signing up for a family plan from the pricing page', () => {
@@ -3051,7 +3064,7 @@ test.describe.serial('signing up for a family plan from the pricing page', () =>
  * Backing out of a pending join (accepted, not let in): Decline invitation, on the join screen
  * and on Family's Waiting to join row, asked once. The server's leave withdraws it; Family
  * then offers Create a family again. Real accounts and a real invitation, so it runs where
- * plans aren't sold (as CI runs): where they are, inviting needs a family with a paid plan.
+ * plans aren't sold: where they are, inviting needs a family with a paid plan.
  */
 test.describe.serial('declining a pending join', () => {
     test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
@@ -3377,8 +3390,8 @@ test.describe.serial('deleting a family folder', () => {
  * twice, even in a full pool: the meter doesn't change. A live plan needs Polar, which CI never
  * calls, so that test writes the family's plan row as billing's write would (the server's own
  * database, as operator roles are written) and runs only against a server that sells plans
- * (verify-hushos `launch --groups --billing polar`). With billing off nothing is pooled, the
- * two are separate allowances, and the copy is charged to the folder: that test runs in CI.
+ * (CI's `plans` job, needs-plans.txt). With billing off nothing is pooled, the two are separate
+ * allowances, and the copy is charged to the folder: that test runs in CI's other jobs.
  */
 test.describe.serial('moving between My files and a family folder', () => {
     test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
@@ -3606,7 +3619,7 @@ async function storageOf(who: Person) {
  * the member only their own, which no answer to the member gives away for anyone else. The
  * member's leave dialog says what leaving does to their storage, and Trash shows My files'
  * and the family folders' as two sections. The pooled tests run only against a server that
- * sells family plans (verify-hushos `launch --groups --billing polar`); CI runs the first.
+ * sells family plans (CI's `plans` job, needs-plans.txt).
  */
 test.describe.serial('one view for a family member, with one pool', () => {
     test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
@@ -3738,9 +3751,7 @@ test.describe.serial('one view for a family member, with one pool', () => {
         // Before accepting: his files will use the family's storage, with his own figure.
         await theo.page.goto(await invitationPath(theo.email));
         await expect(theo.page.locator('[data-join-storage]')).toHaveText(
-            new RegExp(
-                `^Once you’re let in, your files use the family’s storage\\. They take \\S+ \\S+ now\\.$`,
-            ),
+            /^Once you’re in, your files \(\S+ \S+\) use the family’s storage\.$/,
             { timeout: 60_000 },
         );
         await acceptOpened(theo, family);
@@ -3823,7 +3834,7 @@ test.describe.serial('one view for a family member, with one pool', () => {
  * tier it chose (a family's keys are made on the device); and a checkout that doesn't open
  * leaves the family made, on its page, where Choose a plan offers the tiers again. Polar is never
  * asked: the person's own figures and the checkout's refusal are answered on the wire. Runs only
- * against a server that sells family plans (verify-hushos `launch --groups --billing polar`).
+ * against a server that sells family plans (CI's `plans` job, needs-plans.txt).
  */
 test.describe.serial('creating a family from Plans: where it stops', () => {
     test.skip(!familiesOn, 'Families are off (GROUPS_ENABLED).');
@@ -3919,7 +3930,14 @@ test.describe.serial('creating a family from Plans: where it stops', () => {
                 },
             });
         await nora.page.route('**/api/auth/storage', storage);
+        // The page reads the figures again once the account's set-up has answered (app/route.tsx).
+        // That answer has to be the old one too, so it is waited for before the figure changes.
+        const readAgain = nora.page
+            .waitForResponse((response) => new URL(response.url()).pathname === '/api/auth/setup')
+            .then(() => nora.page.waitForRequest('**/api/auth/storage'))
+            .then((request) => request.response());
         await nora.page.goto('/app/billing');
+        await readAgain;
         const button = nora.page
             .locator('[data-family-plans]')
             .getByRole('button', { name: `Create a family with ${tierOf(plus)}` });

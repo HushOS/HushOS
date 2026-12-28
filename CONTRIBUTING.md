@@ -680,14 +680,15 @@ bun run e2e -- --project=webkit
 
 - `bun run check` (lint, format and typecheck) and `bun run build`, each in its own job.
 - `bun run test` in five jobs side by side (web, the web app's database tests, crypto, db and drive, the rest), each with its own Postgres.
-- The Chromium suite (projects `chromium` and `mobile`) and the families-on suite, both against that one production build (`bun run start`, web and jobs worker).
-- The Chromium suite is split into six shards and the families one into four, by measured time: `scripts/e2e-shard.ts` reads `e2e/durations.json` (see [e2e/README.md](e2e/README.md#shards)).
+- The Chromium suite (projects `chromium` and `mobile`), with families on, against that one production build (`bun run start`, web and jobs worker), and two small jobs: a server with families off, and one that sells plans, with a stand-in for Polar. A test skipped in every job fails `Every browser test ran`.
+- The Chromium suite is split into ten shards by measured time: `scripts/e2e-shard.ts` reads `e2e/durations.json` (see [e2e/README.md](e2e/README.md#shards)).
 - A pull request that touches only Markdown, `docs/`, the phone apps (`apps/ios/`, `apps/android/`) or the release workflows and scripts runs lint, format and typecheck, and for a change that reaches the Android app its own job (`Android`): no web unit tests, build or browser suites. Deleting or renaming a doc still runs the unit tests (the roadmap's links are checked). MDX pages and `DESIGN.md` render in the app, so they do not count. A push to `main` runs every suite except one a pull request run already passed on the same files and parent. `Android` runs again there whenever the change reaches the app, since its caches are saved from `main`.
 - The push relay's image is built on a pull request only when `crates/hushos-push`, the Rust workspace's manifests or lockfile, the Rust toolchain, `.dockerignore` or `ci.yml` changes, or the pull request has the `full-ci` label. A push to `main` builds and publishes it.
 - `full-ci` runs every suite and builds the images, whatever a pull request touches, except that `Android` runs only where the change can reach it, as on `main`. The Mac suites have labels of their own (below).
 - The label can come with the pull request or later. CI's first job reads the labels, and `again.yml` starts the run again if it read them before this one was there. That run tests the merge it tested before: update the branch to test against today's `main`.
 - A push to `main` stops the older runs on `main` that are still testing, since it contains their commits: they publish nothing more and don't deploy. The oldest of them goes on, as does a run that has begun to move `latest`, and a release's own. If the newest run fails, its commit doesn't deploy until it is run again or fixed.
 - Jobs install packages with `bun scripts/ci-install.ts`, which tries `bun install --frozen-lockfile` again when a download stalls. Use it in a new job too.
+- `bun scripts/ci-images.ts <services>` does the same for the images `docker compose up` needs: only their download is tried again.
 - `CI ok` passes when every job that ran passed. It is the one check to require. No job in CI needs a Mac.
 
 ### Images and deploys
@@ -711,7 +712,7 @@ GitHub is short of Macs. It cancels a job none took after about a quarter of an 
 - A failure on `main` opens or updates a `HushOSKit failed on main` issue.
 - On a pull request from a branch of this repository it keeps the simulator app for three days, among the run's artifacts, and `ci.yml` does the same with the Android debug app (arm64). Each is named after the pull request's head commit, and built from it merged with its base.
 
-- `.github/workflows/webkit.yml` builds on macOS and runs the suite in five shards, split the same way.
+- `.github/workflows/webkit.yml` builds on macOS and runs the suite in seven shards, split the same way.
 - It runs every night against `main`, by hand (Actions, WebKit, Run workflow, with an optional ref), and on a pull request labelled `webkit`. `full-ci` doesn't start it.
 - Add `webkit` to a change to on-device storage, device keys or the file viewer, where WebKit has differed.
 - A failed nightly or manual run on `main` opens or updates a `WebKit failed on main` issue.

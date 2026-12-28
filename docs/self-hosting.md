@@ -607,7 +607,7 @@ Only the folders a change touched are refetched. A poll with nothing new costs o
 
 Stopping cuts the server off at once and then rotates keys. The owner's device gives the shared item and everything beneath it fresh keys. It re-seals what is still shared: remaining shares, remaining links, every version's content key. Whoever was cut off holds no key that still opens anything.
 
-- Rotation runs in the background of the owner's tab, in batches of 200 nodes. If the tab closes first, it resumes the next time that account opens Drive.
+- Rotation runs in the background of the owner's tab, in batches of up to 200 nodes. If the tab closes first, it resumes the next time that account opens Drive.
 - While it runs, nothing can be moved out of the rotated folder.
 - Objects are never re-encrypted. A former member gets nothing further from the API. Once any download URL they held has expired (fifteen minutes for shared content), they get nothing further from the store.
 - A password link made before this release cannot be re-sealed without its password, and is stopped by the rotation. Its owner makes a new one.
@@ -2697,6 +2697,13 @@ To roll back to the previous release:
 
 - The schema can stay: the previous release writes none of the new kinds, the wider check refuses nothing it writes, and it never looks at `two_step_key_readers`. This release's worker exits without the migration, and the previous worker does not look for it.
 - Keep `TWO_STEP_KEY` and `TWO_STEP_PREVIOUS_KEY` as they are. Secrets the worker moved to the current key stay readable, since the previous release reads under the same keys. It does not read the `_FILE` forms: put the keys in the variables before rolling back, or it seals under the derived key and cannot open what is under yours.
+
+#### Room for a new form of signatures (`20261228164421_statements_v2`)
+
+- Lets the columns that hold signatures of files and folders take a longer form as well, and adds two tables for its second half, `drive_signature_batches` and `drive_signature_halves`. No account writes that form yet, so both stay empty.
+- No row is rewritten. `drive_nodes`, `file_versions`, `drive_uploads` and four smaller tables are locked, reads included, from when the migration reaches them until it commits. With a million items and a million versions that took 0.4 s in memory, and 4.5 s right after they were written, measured on a busy laptop. It waits at most five seconds for each lock (`lock_timeout`). Not had in time, the migration fails with nothing applied. Run it again.
+- Containers of the previous release can run beside the new ones, and rolling back can leave the schema.
+- A new job, `drive.clean-halves`, runs on Sundays and deletes from the two tables what no file or folder names any more.
 
 #### A family’s shares and a deleted account (`20261228102405_former_sealers`)
 

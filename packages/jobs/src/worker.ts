@@ -18,6 +18,7 @@ import { currentRelease, startReleaseTasks } from './jobs/release';
 import {
     driveAuditObjects,
     driveAuditReplica,
+    driveCleanHalves,
     driveAuditUsage,
     driveDeleteObjects,
     driveExpireUploads,
@@ -227,6 +228,8 @@ const driveJobs: [string, string, (job: Job<unknown>, stop: AbortSignal) => Prom
     [queues.driveAuditUsage, '45 3 * * *', driveAuditUsage],
     [queues.driveAuditObjects, '20 4 * * *', driveAuditObjects],
     [queues.driveTier, '10 5 * * *', driveTier],
+    // Halves of signatures that no record names any more, weekly: it reads every one there is.
+    [queues.driveCleanHalves, '40 5 * * 0', driveCleanHalves],
     // Every minute, whether or not they are offered: one made while they were still ends on its date.
     [queues.driveEndAddLinks, '* * * * *', driveEndAddLinks],
     [queues.driveOrphanSweep, '30 5 * * *', driveOrphanSweep],

@@ -10,7 +10,7 @@ import { afterAll, beforeAll, expect, test } from 'vitest';
  * The links of before their address named whose folder they are on, as today's server wrote them, taken
  * through the migration that ends them: on a database of its own, as two-step.migration.test.ts has it.
  */
-const PIN = '20261228105228_add_links_pin';
+const PIN = '20261228212029_add_links_pin';
 const migrationsFolder = fileURLToPath(new URL('../drizzle', import.meta.url));
 const scratchUrl = new URL(process.env.DATABASE_URL!);
 const scratchName = `${scratchUrl.pathname.slice(1)}_pin`;

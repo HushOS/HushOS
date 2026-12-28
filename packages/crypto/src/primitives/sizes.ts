@@ -170,8 +170,10 @@ export const SIZES = {
     photo: { 1: sealed(131) },
     /* A link's private note (drive/link-note.ts): its length and at most 400 bytes, one length whatever it says. */
     linkNote: sealed(2 + 400),
-    /* What a writer signs a file's or a folder's records with, by the statement's version. */
-    writerSignature: { 1: ED25519.signature },
+    /* What a row keeps of a writer's signature, by the statement's version: 2 has its form and the key versions it names in front (drive/record-signature.ts). */
+    writerSignature: { 1: ED25519.signature, 2: 12 + ED25519.signature },
+    /* The same where a link signed: its id is in there too. */
+    linkWriterSignature: 12 + 16 + ED25519.signature,
 } as const;
 
 /* How many characters `bytes` take in Base64url without padding. */

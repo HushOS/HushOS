@@ -138,6 +138,18 @@ export type NodeView = {
     frozen?: true;
 };
 
+/*
+ * The lattice halves of records signed in version 2 (docs/identity-v3-design.md 4), beside a write or as the server
+ * hands them out: one ML-DSA-87 signature over records written together, and each record's place under it. `id` is
+ * the SHA-256 of the record's Ed25519 half, `batch` its batch's place in `batches`. A write brings those of its own
+ * records and at most MAX_SIGNATURE_BATCHES batches; in version 1 it brings none, and says nothing of them.
+ * The server is believed in nothing about them: what one covers is for the reader to check.
+ */
+export type SignatureHalves = {
+    batches: { count: number; signature: string }[];
+    records: { id: string; batch: number; index: number; path: string }[];
+};
+
 export type NodeEnvelopes = {
     keyEpoch: number;
     parentKeyEpoch: number;
@@ -870,6 +882,8 @@ export type UploadRefusedView = {
         conflicted?: boolean;
         currentVersionId?: string | null;
         freeBytes?: string;
+        /* `bad-signature`, because the account has moved to version 3 keys: sign again with those. */
+        identity?: 'upgraded';
     };
 };
 /*
@@ -926,6 +940,11 @@ export type HistoryPage = {
     nextCursor: string | null;
     /* False where this account isn't told of every version: that one isn't listed says nothing then. */
     whole: boolean;
+    /*
+     * How often its present version has changed: deleting the earlier ones all at once names it, as the first page
+     * read has it, so that none saved since goes. Null where this account isn't told of them.
+     */
+    versionChanges: number | null;
 };
 /* An earlier version restored as a new one on top: its content key under the file's present key, signed. */
 export type RestoreVersionInput = {
@@ -960,8 +979,10 @@ export type RestoreVersionResult =
           id: string;
           status: 'refused';
           reason: RestoreVersionRefusal;
-          code: DriveErrorCode;
+          code: UploadRefusedView['code'];
           message: string;
+          /* As on UploadRefusedView: why a signature was refused. */
+          data?: Pick<NonNullable<UploadRefusedView['data']>, 'identity'>;
       };
 
 export type CopyInput = {

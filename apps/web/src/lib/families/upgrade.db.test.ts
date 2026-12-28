@@ -895,9 +895,9 @@ describe('the family’s key', () => {
     test('waits for a folder’s key change that is running', async () => {
         const f = await family();
         const a = await f.a.open(f.groupId);
-        await f.alice.upgradeKeys(f.a);
         const { folder } = await a.client.listFolder(a.rootId);
         const [one] = await a.client.createFolderPath(folder, ['One']);
+        await f.alice.upgradeKeys(f.a);
         await drive.startRotation(f.alice.userId, a.ws, one!.id);
         expect((await due(f.a, f.groupId)).done).not.toContain('larger-key');
         const at = await f.a.open(f.groupId);

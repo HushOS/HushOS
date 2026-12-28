@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { ROTATION_REQUEST_BYTES } from '@hushos/drive/protocol';
 import { Elysia, type AnySchema } from 'elysia';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { ROTATION_BODY_BYTES, bodyCap } from '@/lib/platform/server/body-caps';
 import { loadApi, type ApiRoute } from '@/test/api-app';
 
@@ -57,6 +57,7 @@ function heaviest(schema: Schema, at: string): unknown {
             if (schema.pattern?.includes('@')) return `${'a'.repeat(64)}@${'a.'.repeat(94)}a`;
             if (schema.maxLength !== undefined) return 'A'.repeat(schema.maxLength);
             if (schema.pattern?.startsWith('^[0-9a-f]{8}-')) return UUID;
+            if (schema.pattern === '^[0-9]{1,16}$') return '9'.repeat(16);
             throw new Error(`${at} has no maxLength`);
         case 'integer':
         case 'number':
@@ -71,6 +72,8 @@ function heaviest(schema: Schema, at: string): unknown {
 }
 
 async function bodySchema(path: string) {
+    // Off by default; on here, for the route and the longer bodies that come with it.
+    vi.stubEnv('DRIVE_PAST_KEYS_ENABLED', 'true');
     const app = await loadApi();
     const route = (app.routes as unknown as (ApiRoute & { hooks: { body?: Schema } })[]).find(
         (r) => r.method === 'POST' && r.path === path,
@@ -108,12 +111,26 @@ test('the heaviest node the rotation route accepts fits under its body cap', asy
     expect(size).toBeLessThanOrEqual(ROTATION_BODY_BYTES);
 });
 
-/* Every operator's key in one call: refused for its weight, nobody could report anything here. */
-test.each(['/drive/reports', '/drive/add-links/reports', '/admin/reports/:id/keys'])(
-    'the heaviest body of %s fits under its cap',
-    async (path) => {
-        const body = await bodySchema(`/api${path}`);
-        const size = await weightOf({ ...(heaviest(body, 'body') as object) }, body);
-        expect(size).toBeLessThanOrEqual(bodyCap('POST', path.replace(':id', UUID)).bytes);
-    },
-);
+/*
+ * Every operator's key in one call: refused for its weight, nobody could report anything here. And every
+ * write that brings the lattice halves of its signatures, as many as its records may need.
+ */
+test.each([
+    '/drive/reports',
+    '/drive/add-links/reports',
+    '/admin/reports/:id/keys',
+    '/drive/workspaces/:id/root',
+    '/drive/folders',
+    '/drive/nodes/:id/metadata',
+    '/drive/nodes/:id/copy',
+    '/drive/uploads',
+    '/drive/uploads/begin-batch',
+    '/drive/uploads/attach-batch',
+    '/drive/uploads/:id/attach',
+    '/drive/add-links/waiting/take-in',
+    '/drive/workspaces/:id/versions/restore',
+])('the heaviest body of %s fits under its cap', async (path) => {
+    const body = await bodySchema(`/api${path}`);
+    const size = await weightOf({ ...(heaviest(body, 'body') as object) }, body);
+    expect(size).toBeLessThanOrEqual(bodyCap('POST', path.replace(':id', UUID)).bytes);
+});

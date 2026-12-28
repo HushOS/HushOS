@@ -207,7 +207,7 @@ async function begin(log: string) {
         HUSHOS_RELEASE_SHA: id,
         STORAGE_ENDPOINT: STORE,
         STORAGE_BUCKET: bucket,
-        // Families on, as self-hosters have them. CI runs the suite with them off as well.
+        // Families on, as hushos.com and self-hosters have them, and as CI runs the suite.
         GROUPS_ENABLED: 'true',
         // Off by default until it's launched.
         PHOTOS_ENABLED: 'true',
