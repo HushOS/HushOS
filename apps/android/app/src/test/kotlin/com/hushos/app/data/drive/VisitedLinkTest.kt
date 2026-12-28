@@ -1,5 +1,6 @@
 package com.hushos.app.data.drive
 
+import com.hushos.app.data.vault.Opened
 import com.hushos.core.base64urlDecode
 import com.sun.net.httpserver.HttpServer
 import org.json.JSONObject
