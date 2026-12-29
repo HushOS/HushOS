@@ -7,6 +7,7 @@ import {
     deleteObjects,
     endAddLinks,
     expireUploads,
+    makeRoom,
     purgeDue,
     replicateObjects,
     sweepCopies,
@@ -63,6 +64,7 @@ const replicate = (which: 'small' | 'large') => async (job: Job<unknown>, stop: 
 export const driveReplicate = replicate('small');
 export const driveReplicateLarge = replicate('large');
 export const drivePurge = (job: Job<unknown>) => run(job, () => purgeDue());
+export const driveMakeRoom = (job: Job<unknown>) => run(job, () => makeRoom());
 export const driveAuditUsage = (job: Job<unknown>) =>
     run(job, async () => {
         const drift = await auditUsage();
@@ -72,6 +74,8 @@ export const driveAuditUsage = (job: Job<unknown>) =>
                 workspaceId: entry.workspaceId,
                 usedBytes: entry.usedBytes.toString(),
                 computedBytes: entry.computedBytes.toString(),
+                presentBytes: entry.presentBytes?.toString(),
+                computedPresentBytes: entry.computedPresentBytes.toString(),
             })),
         };
     });

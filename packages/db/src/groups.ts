@@ -16,6 +16,7 @@ import {
     type SQL,
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import { keepFamilySpace } from './earlier-versions';
 import { dropSentFiles, endAddLinks } from './add-links-end';
 import { retireWorkspaceObjects } from './retire-objects';
 import { db } from './client';
@@ -1951,6 +1952,7 @@ async function applyRoster(
                 .update(groupMemberships)
                 .set({ state: 'removed', leftAt: now, updatedAt: now })
                 .where(where);
+            await keepFamilySpace(tx, groupId, change.userId);
             await revokeAccess(tx, groupId, change.userId, 'removed', answers);
         } else if (change.status === 'active') {
             if (member?.state !== 'active') membersChanged('entry-not-member');
@@ -2169,9 +2171,15 @@ async function payerHold(tx: Tx, groupId: string, userId: string) {
  * areas): the `billing` holder or the last `members` holder may not go while
  * others remain; the last active member dissolves the group; anyone else loses
  * their access at once and is recorded as due to be marked left. Someone
- * accepted but not admitted simply withdraws.
+ * accepted but not admitted simply withdraws. `withDrive`: their own drive goes too, by the
+ * caller's hand, who has yet to lock it: nothing is written to it.
  */
-async function depart(tx: Tx, groupId: string, userId: string): Promise<LeaveResult> {
+async function depart(
+    tx: Tx,
+    groupId: string,
+    userId: string,
+    { withDrive = false } = {},
+): Promise<LeaveResult> {
     const [membership] = await tx
         .select()
         .from(groupMemberships)
@@ -2195,6 +2203,7 @@ async function depart(tx: Tx, groupId: string, userId: string): Promise<LeaveRes
     if (others.length === 0) {
         if (await billedPlan(tx, groupId)) return { status: 'billed' };
         await leave();
+        if (!withDrive) await keepFamilySpace(tx, groupId, userId);
         await revokeAccess(tx, groupId, userId, 'left');
         await tx
             .update(groups)
@@ -2210,6 +2219,7 @@ async function depart(tx: Tx, groupId: string, userId: string): Promise<LeaveRes
     const blocked = blocker(membership.roles, others);
     if (blocked) return { status: blocked };
     await leave();
+    if (!withDrive) await keepFamilySpace(tx, groupId, userId);
     await revokeAccess(tx, groupId, userId, 'left');
     await tx
         .insert(groupDepartures)
@@ -2394,7 +2404,7 @@ export async function departAllForDeletion(
          * pool, against the order uploads take them. Nothing is mis-charged without it: an
          * upload of theirs racing the deletion is deleted with the workspace.
          */
-        const result = await depart(tx, groupId, userId);
+        const result = await depart(tx, groupId, userId, { withDrive: true });
         if (
             result.status === 'organizer' ||
             result.status === 'last-holder' ||

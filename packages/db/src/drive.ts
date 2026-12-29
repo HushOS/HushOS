@@ -91,6 +91,9 @@ import {
 } from './record-signatures';
 import { heldObjectCondition } from './reports';
 import { settlingPool, storageFigures, type StorageFigures } from './pool';
+import { versionsEnv } from '@hushos/env/versions';
+import { admit, noRoomToRestore, withRoom } from './version-space';
+import { driftOf } from './counted';
 import { openShareCursor, sealShareCursor } from './share-cursor';
 import {
     metadataSigned as metadataSignedStatement,
@@ -2438,24 +2441,15 @@ export async function listTrash(input: {
  * each workspace still counts its own bytes, so purges and releases are
  * unchanged. Throws PoolMovedError when the owner's family changed under the
  * check: the caller runs its transaction again (settlingPool).
+ *
+ * `free` is what a reservation is checked against (admit), and what a refusal names. A pool's counts every other
+ * part (the family folders, each other member's own files) in whole GiB and only the workspace's own part to the
+ * byte (pool.ts PoolPart), so the answers to a run of upload begins, each cancelled once it got through, learn the
+ * writer's own bytes and nothing finer than a GiB of anyone else's (docs/families-shared-pool.md 3.6).
  */
 export async function freeBytes(tx: Tx, workspaceId: string) {
     return storageFigures(tx, workspaceId, { lock: true });
 }
-
-/*
- * The free space a reservation is checked against, and that a refusal names. A
- * pool's counts every other part (the family folders, each other member's own
- * files) in whole GiB and only the workspace's own part to the byte (pool.ts
- * PoolPart), so the answers to a run of upload begins, each cancelled once it
- * got through, learn the writer's own bytes and nothing finer than a GiB of
- * anyone else's (docs/families-shared-pool.md 3.6). A workspace's own
- * allowance is checked to the byte.
- */
-function spendable(storage: StorageFigures) {
-    return storage.free;
-}
-const named = (free: bigint) => (free > 0n ? free : 0n);
 
 export async function adjustStorage(tx: Tx, workspaceId: string, used: bigint, reserved: bigint) {
     await tx
@@ -2497,8 +2491,18 @@ async function giveBack(tx: Tx, workspaceId: string, nodeId: string, objectIds: 
  * When a version's last reference to an object goes, the object row is replaced
  * by an outbox row in the same transaction; the worker takes it from there.
  */
-async function retireUnreferenced(tx: Tx, objectIds: readonly string[]) {
+async function retireUnreferenced(
+    tx: Tx,
+    objectIds: readonly string[],
+    /*
+     * The versions a limit just took: the replica keeps only their bytes for LIMIT_UNDO_DAYS. Not the bytes of one
+     * that some other version had too, which was deleted for another reason.
+     */
+    byLimit: readonly string[] = [],
+) {
     if (!objectIds.length) return;
+    const onlyThose = sql`not exists (
+        select 1 from file_versions v where v.object_id = gone.id and v.id <> all(${uuids(byLimit)}))`;
     await tx.execute(sql`
         with gone as (
             delete from ${driveObjects} where ${driveObjects.id} = any(${uuids(objectIds)})
@@ -2507,13 +2511,20 @@ async function retireUnreferenced(tx: Tx, objectIds: readonly string[]) {
             returning id, workspace_id, object_key, status, replicated_at, copy_begun, ciphertext_size
         )
         insert into ${driveObjectDeletions}
-            (object_id, workspace_id, object_key, published, replicated, copy_begun, ciphertext_size)
+            (object_id, workspace_id, object_key, published, replicated, copy_begun, ciphertext_size, replica_days)
         select id, workspace_id, object_key, status = 'ready', replicated_at is not null,
-            ${copyWhenRetired(sql`status`, sql`copy_begun`)}, ciphertext_size
+            ${copyWhenRetired(sql`status`, sql`copy_begun`)}, ciphertext_size,
+            ${byLimit.length ? sql`case when ${onlyThose} then ${LIMIT_UNDO_DAYS}::smallint end` : sql`null::smallint`}
         from gone
         on conflict do nothing
     `);
 }
+
+/*
+ * How long the replica keeps an earlier version that went because of a limit: what it takes in all is what the limit
+ * is for. Everything else stays there for REPLICA_UNDO_DAYS (packages/drive jobs.ts).
+ */
+const LIMIT_UNDO_DAYS = 3;
 
 /* How long a refused upload with an audience waits for its uploader, from its first refusal. */
 export const KEPT_UPLOAD_HOURS = 72;
@@ -2604,6 +2615,15 @@ async function bytesFreedBy(tx: Tx, nodeId: string) {
         .from(driveObjects)
         .where(inArray(driveObjects.id, stored));
     return BigInt(row?.bytes ?? '0');
+}
+
+async function sizeOfVersion(tx: Tx, versionId: string) {
+    const [row] = await tx
+        .select({ bytes: driveObjects.ciphertextSize })
+        .from(fileVersions)
+        .innerJoin(driveObjects, eq(driveObjects.id, fileVersions.objectId))
+        .where(eq(fileVersions.id, versionId));
+    return row?.bytes ?? 0n;
 }
 
 /*
@@ -2878,7 +2898,7 @@ async function begunAlready(tx: Tx, input: UploadBegin) {
 }
 
 export async function beginUpload(input: UploadBegin) {
-    return settlingPool(() => beginUploadOnce(input));
+    return withRoom(() => settlingPool(() => beginUploadOnce(input)));
 }
 
 async function beginUploadOnce(input: UploadBegin) {
@@ -3025,10 +3045,17 @@ async function beginUploadOnce(input: UploadBegin) {
         // is charged in full, as an upload is. Either way completion removes the source.
         const size = input.object.ciphertextSize;
         const pooled = move !== null && (await samePool(tx, storage, move.workspaceId));
+        const beyond = (freed: bigint) => (size > freed ? size - freed : 0n);
+        const stored = move && pooled ? beyond(move.freedBytes) : size;
+        // Its earlier versions aren't there for it to lean on once they may be cleared while it is under way.
         const reserve =
-            move && pooled ? (size > move.freedBytes ? size - move.freedBytes : 0n) : size;
-        if (reserve > 0n && spendable(storage) < reserve)
-            return { status: 'over-quota' as const, free: named(spendable(storage)) };
+            move && pooled && versionsEnv.DRIVE_KEEP_VERSIONS_ENABLED
+                ? beyond(await sizeOfVersion(tx, move.versionId))
+                : stored;
+        if (reserve > 0n) {
+            const admitted = await admit(tx, input.workspaceId, storage, { stored, live: reserve });
+            if (admitted.status !== 'ok') return admitted;
+        }
         await adjustStorage(tx, input.workspaceId, 0n, reserve);
         const [versionSignature, metadataSignature] = await keepSignatures(
             tx,
@@ -3589,7 +3616,8 @@ async function lockForCompletion(
  * leaned on the source's bytes is still within one pool (a member who left, or a
  * plan that ended, makes it two), and the file is as begin found it: not trashed
  * or deleted, nothing written to it (its change sequence: no rename, move, new or
- * restored version), its versions free what begin counted (none discarded).
+ * restored version), its versions free what begin counted (none discarded), or, where the file keeps many and the
+ * worker clears them, still as much as the move leans on beside what it reserved.
  * Anything else is `stale`: the copy is released and the source left as it is,
  * newer version and all. A source where all that holds but an upload of a new
  * version is under way is `busy`: deleting it would throw that version away, so the
@@ -3648,7 +3676,15 @@ async function sourceAsBegun(tx: Tx, row: UploadRow, move: MoveRecord, sourceThe
         .where(eq(driveNodes.id, move.nodeId));
     if (!node || node.currentVersionId !== move.versionId || node.changeSeq !== move.changeSeq)
         return false;
-    return (await bytesFreedBy(tx, move.nodeId)) === move.freedBytes;
+    const frees = await bytesFreedBy(tx, move.nodeId);
+    if (frees === move.freedBytes) return true;
+    // Of a file that keeps more versions the worker may have cleared some since. That is nothing to a move that didn't
+    // lean on them: what it reserved is all the copy takes beyond what the source still frees.
+    return (
+        row.ciphertextSize !== null &&
+        row.ciphertextSize - frees <= row.reservedBytes &&
+        (await keepsMore(tx, move.nodeId))
+    );
 }
 
 /*
@@ -4033,6 +4069,11 @@ async function publishUpload(
         .update(fileVersions)
         .set({ status: 'ready', readyAt: now })
         .where(eq(fileVersions.id, row.versionId));
+    // Before the version it had goes: what the file took until now is read from that one (`present_bytes`).
+    await tx
+        .update(driveNodes)
+        .set({ currentVersionId: row.versionId, changeSeq, updatedAt: now, ...name })
+        .where(eq(driveNodes.id, row.nodeId));
     if (displacedId && row.amendsVersionId === displacedId) {
         // An editing session's later save (docs/editing-design.md section 3): the version it
         // amends is purged here, its bytes given back and its object sent to the outbox in this
@@ -4056,10 +4097,6 @@ async function publishUpload(
             at: now,
             saver: { userId: await uploaderOf(tx, row.versionId) },
         });
-    await tx
-        .update(driveNodes)
-        .set({ currentVersionId: row.versionId, changeSeq, updatedAt: now, ...name })
-        .where(eq(driveNodes.id, row.nodeId));
     if (row.newNode) await raiseHeightBounds(tx, ancestors, 0);
     await tx
         .update(driveUploads)
@@ -4949,7 +4986,7 @@ export type CopyFile = NewFile & {
  * and the object retires when the last reference goes.
  */
 export async function copyFile(input: CopyFile) {
-    return settlingPool(() => copyFileOnce(input));
+    return withRoom(() => settlingPool(() => copyFileOnce(input)));
 }
 
 async function copyFileOnce(input: CopyFile) {
@@ -4988,8 +5025,8 @@ async function copyFileOnce(input: CopyFile) {
         const cost = version.ciphertextSize;
         const storage = await freeBytes(tx, input.workspaceId);
         if (!storage) return { status: 'not-found' as const };
-        if (spendable(storage) < cost)
-            return { status: 'over-quota' as const, free: named(spendable(storage)) };
+        const admitted = await admit(tx, input.workspaceId, storage, { stored: cost });
+        if (admitted.status !== 'ok') return admitted;
         const node = await publishNewFile(tx, input, signed, {
             objectId: version.objectId,
             parent: place.parent,
@@ -5176,9 +5213,14 @@ export async function listHistory(input: {
  * Restoring an earlier version is one swap under the workspace lock: the
  * superseded version becomes current and the displaced one takes its place as
  * the earlier version, so nothing is purged and no bytes move. Refused for a
- * version that is not the file's superseded one, and for a file in the trash.
+ * version that is not the file's superseded one, for a file in the trash, and
+ * where the drive's files have no room for it to be one (noRoomToRestore).
  */
 export async function restoreVersion(workspaceId: string, versionId: string, writer?: string) {
+    return withRoom(() => settlingPool(() => restoreVersionOnce(workspaceId, versionId, writer)));
+}
+
+async function restoreVersionOnce(workspaceId: string, versionId: string, writer?: string) {
     return transactionKeeping(['ok'], async (tx) => {
         const changeSeq = await nextChangeSeq(tx, workspaceId, writer);
         const [row] = await tx
@@ -5208,6 +5250,8 @@ export async function restoreVersion(workspaceId: string, versionId: string, wri
         // The swap seals nothing: once the file has past keys, it could make a record the present one that
         // opens for nobody who has the file's key (restoreAsNew seals it again).
         if (await hasPastKeys(tx, row.nodeId)) return { status: 'outdated' as const };
+        const noRoom = await noRoomToRestore(tx, workspaceId, row.nodeId, versionId);
+        if (noRoom) return noRoom;
         const now = await clock(tx);
         const keeps = await keepsMore(tx, row.nodeId);
         if (keeps)
@@ -5376,13 +5420,17 @@ const purgedVersion = (at: Date) => ({
     purgedAt: at,
 });
 
+/* A file's own two limits; making room in its drive, and that where the drive holds twice its space (make-room.ts). */
+type Limit = 'size' | 'count' | 'room' | 'crowded';
+const isLimit = (why: string): why is Limit => ['size', 'count', 'room', 'crowded'].includes(why);
+
 /*
  * Purges the stored versions of one file that `which` names, under the workspace's lock, which the caller took:
  * their bytes go back from `used`, their objects to the outbox once nothing else references them, and the keys
  * only they were under go too. The same few statements however many there are: a file may have a thousand. How
  * many went.
  *
- * `why`: a person asked, the file itself goes, they are past their time, or one of the file's two limits. The
+ * `why`: a person asked, the file itself goes, they are past their time, or a limit. The
  * database refuses an earlier version that is kept without one of these, or against what it promises
  * (file_versions_retained), and with it the whole transaction. `replaced`, the rule of a file that keeps one
  * earlier version, is none of them.
@@ -5396,7 +5444,7 @@ export async function purgeVersions(
     nodeId: string,
     /* `with-item`: every one, with the file itself, whose kept records and past keys go together (purgeOne). */
     which: SQL | 'with-item',
-    why: 'person' | 'item' | 'age' | 'size' | 'count' | 'replaced',
+    why: 'person' | 'item' | 'age' | 'replaced' | Limit,
 ) {
     const only = which === 'with-item' ? undefined : which;
     await tx.execute(sql`select set_config('drive.version_reason', ${why}, true)`);
@@ -5433,7 +5481,7 @@ export async function purgeVersions(
     }
     const objectIds = [...new Set(gone.flatMap((version) => version.objectId ?? []))];
     await giveBack(tx, workspaceId, nodeId, objectIds);
-    await retireUnreferenced(tx, objectIds);
+    await retireUnreferenced(tx, objectIds, isLimit(why) ? gone.map((version) => version.id) : []);
     return gone.length;
 }
 
@@ -5511,10 +5559,6 @@ async function purgeOne(
         .where(and(eq(driveNodes.id, nodeId), eq(driveNodes.workspaceId, workspaceId)))
         .for('update');
     if (!node || node.purgedAt) return false;
-    if (node.kind === 'file') {
-        await endUploads(tx, workspaceId, nodeId);
-        await purgeVersions(tx, workspaceId, nodeId, 'with-item', 'item');
-    }
     // Where it was when it went, for the share feeds: tombstones keep their parent, so
     // the walk reaches the root through any ancestor purged before it.
     const purgedAncestorIds =
@@ -5539,6 +5583,11 @@ async function purgeOne(
             updatedAt: now,
         })
         .where(eq(driveNodes.id, nodeId));
+    // After the row above: what the file took is read from its version (`present_bytes`).
+    if (node.kind === 'file') {
+        await endUploads(tx, workspaceId, nodeId);
+        await purgeVersions(tx, workspaceId, nodeId, 'with-item', 'item');
+    }
     await tx
         .update(driveShares)
         .set({ revokedAt: now, updatedAt: now })
@@ -6269,7 +6318,7 @@ export async function reopenDeletions(undoDays: number, limit = 1000) {
             done_at = null,
             primary_deleted_at = coalesce(primary_deleted_at, done_at),
             delete_replica_after = greatest(
-                now(), coalesce(primary_deleted_at, done_at) + make_interval(days => ${undoDays}))
+                now(), coalesce(primary_deleted_at, done_at) + make_interval(days => least(${undoDays}, replica_days)))
         where object_id in (
             select object_id from drive_object_deletions
             where done_at is not null and delete_replica_after is null
@@ -6283,8 +6332,8 @@ export async function reopenDeletions(undoDays: number, limit = 1000) {
 }
 
 /*
- * The primary copy is gone. With a replica the row waits until `undoUntil`, and then the copy there
- * goes, whether or not the row knows of one: a worker that was killed, or one of an older version,
+ * The primary copy is gone. With a replica the row waits until `undoUntil`, or for its own shorter time, and then
+ * the copy there goes, whether or not the row knows of one: a worker that was killed, or one of an older version,
  * may have made it and told nobody, and deleting what isn't there does no harm. Only an upload that
  * never became a file is done with: none was ever copied.
  *
@@ -6300,7 +6349,9 @@ export async function markPrimaryDeleted(objectId: string, undoUntil: Date | nul
             primaryDeletedAt: now,
             failedAt: null,
             deleteReplicaAfter:
-                undoUntil && sql`case when ${copied} then ${undoUntil}::timestamptz end`,
+                undoUntil &&
+                sql`case when ${copied} then least(${undoUntil}::timestamptz,
+                    now() + make_interval(days => ${driveObjectDeletions.replicaDays})) end`,
             doneAt: undoUntil ? sql`case when ${copied} then null else now() end` : sql`now()`,
         })
         .where(eq(driveObjectDeletions.objectId, objectId));
@@ -6561,47 +6612,16 @@ export async function markObjectReplicated(row: { objectId: string; objectKey: s
 }
 
 /*
- * The nightly accounting check: `used_bytes` against the sum of every ready
- * version's object, and of every file that was sent through a link and waits, for a
- * sample of workspaces. A pending version's bytes are the upload's reservation, not
- * usage, so they are left out. Drift is reported, never corrected here; a bug is
- * something to look at, not paper over.
+ * The nightly accounting check: `used_bytes` and `present_bytes` against what the rows of a drive say (counted.ts),
+ * for a sample of them. A pending version's bytes are the upload's reservation, not usage, so they are left out.
+ * Drift is reported, never corrected here; a bug is something to look at, not paper over. Only where versions would
+ * be deleted or an upload refused by such a number is a drive counted again (recount).
  */
 export async function auditUsage(sample = 50) {
-    const rows = await db.execute<{
-        workspace_id: string;
-        used_bytes: string;
-        computed: string;
-    }>(sql`
-        with sampled as (
-            select workspace_id, used_bytes from workspace_storage order by random() limit ${sample}
-        ),
-        content as (
-            select workspace_id, sum(ciphertext_size) as bytes
-            from (
-                -- Once for a file whose versions share them (restore.ts); a copy is a file of its own.
-                (select distinct on (v.node_id, v.object_id) v.workspace_id, o.ciphertext_size
-                 from file_versions v join drive_objects o on o.id = v.object_id
-                 where v.status = 'ready' and v.workspace_id in (select workspace_id from sampled))
-                union all
-                select f.workspace_id, o.ciphertext_size
-                from drive_sent_files f join drive_objects o on o.id = f.object_id
-                where f.status = 'waiting' and f.workspace_id in (select workspace_id from sampled)
-            ) stored
-            group by workspace_id
-        )
-        select s.workspace_id, s.used_bytes::text,
-               coalesce(c.bytes, 0)::text as computed
-        from sampled s
-        left join content c on c.workspace_id = s.workspace_id
-    `);
-    return rows.rows
-        .filter((row) => row.used_bytes !== row.computed)
-        .map((row) => ({
-            workspaceId: row.workspace_id,
-            usedBytes: BigInt(row.used_bytes),
-            computedBytes: BigInt(row.computed),
-        }));
+    return driftOf(
+        db,
+        sql`select workspace_id from workspace_storage order by random() limit ${sample}`,
+    );
 }
 
 /* ------------------------------------------------------------------------- */

@@ -16,8 +16,10 @@ import {
 import { clock, newVersion } from './earlier-versions';
 import { inFrozen } from './kept';
 import { isPastKey } from './history';
+import { settlingPool } from './pool';
 import { checkRecords, keepSignatures, type RequestHalves } from './record-signatures';
 import { driveNodes, driveObjects, fileVersions } from './schema';
+import { noRoomToRestore, withRoom } from './version-space';
 
 /*
  * Restoring an earlier version (docs/version-history-design.md 5): a new version on top that points at the same
@@ -78,6 +80,10 @@ async function madeAlready(tx: Tx, input: RestoreInput) {
 
 /* Asked again it answers as the first time, with the file as it is by now, and makes nothing. */
 export async function restoreAsNew(input: RestoreInput) {
+    return withRoom(() => settlingPool(() => restoreAsNewOnce(input)));
+}
+
+async function restoreAsNewOnce(input: RestoreInput) {
     const { workspaceId, userId, nodeId, version } = input;
     // `again` is no outcome to commit: nothing changed, so the drive's change number doesn't either.
     const done = await transactionKeeping(['ok'], async (tx) => {
@@ -154,6 +160,8 @@ export async function restoreAsNew(input: RestoreInput) {
             (await overclaims(tx, { version: signed }, { nodeId, versionId: input.fromVersionId }))
         )
             return { status: 'bad-signature' as const };
+        const noRoom = await noRoomToRestore(tx, workspaceId, nodeId, input.fromVersionId);
+        if (noRoom) return noRoom;
         const now = await clock(tx);
         const [signature] = await keepSignatures(tx, [signed]);
         const [made] = await tx
