@@ -189,7 +189,8 @@ public struct FamilyRecords: Sendable {
 
     /*
      * What the process holds of an end, under the copies' lock. Nothing once the record was written since: this process writes none over
-     * an end it holds, so another one accepted the family, and what is unsaved in it now may be newer than the end.
+     * an end it holds, so another one accepted the family, and what is unsaved in it now may be newer than the end. Whether that one
+     * finished it, or what the record was, may not be known: in doubt nothing is deleted.
      */
     private func stillHeld(_ note: URL, _ userId: String, _ groupId: String) -> EndLeft? {
         guard let account = session?.account, let held = account.endsLeft[note.path] else { return nil }

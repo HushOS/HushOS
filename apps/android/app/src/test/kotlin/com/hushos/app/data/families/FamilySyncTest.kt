@@ -489,27 +489,38 @@ class FamilySyncTest {
         }
     }
 
-    /* Somebody signs out while an end is under way. Fails if the screens of whoever signs in next are told of it. */
+    /* Somebody signs out once an end is finished and before the screens are told. Fails if whoever signs in next is told of it. */
     @Test
     fun anEndIsToldToItsOwnSessionOnly() {
         family.storePin(family.pin(listOf(family.r1, family.r2)))
-        val phone = family.phone()
-        accepted(phone)
-        val since = FamilyEnds.count.value
-        var reached = false
-        phone.sync.step = { if (it == "drafts") { reached = true; phone.vault.close() } }
-        family.notMember = true
-        runCatching { phone.sync.sync(family.summary) }
-        assertTrue(reached)
-        assertEquals(since, FamilyEnds.count.value)
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val session = com.hushos.app.data.drive.Shared.session(app)!!
+        for (locked in listOf(false, true)) {
+            family.notMember = false
+            val phone = family.phone()
+            accepted(phone)
+            val since = FamilyEnds.count.value
+            var reached = false
+            phone.sync.step = {
+                if (it == "told") {
+                    // Signed out as it is open, or locked first and somebody signed in since.
+                    if (locked) { FamilySessions.lock(); com.hushos.app.data.drive.Shared.writeSession(app, session.copy(token = "another")) } else phone.vault.close()
+                    reached = true
+                }
+            }
+            family.notMember = true
+            val state = runCatching { phone.sync.sync(family.summary) }
+            assertTrue("$locked: $state ${state.exceptionOrNull()?.stackTraceToString()}", reached && phone.vault.locked == locked)
+            assertEquals("$locked", since, FamilyEnds.count.value)
+        }
     }
 
     /*
-     * An end isn't finished, HushOS starts again, and nobody answers for the account's keys. Fails if what is unsaved waits for that
-     * answer, asked by a check or by the join screen: deleting it needs none.
+     * An end isn't finished, HushOS starts again, and the server gives a check no answer for the account's keys, or the join screen none
+     * for the families. Fails if what is unsaved waits for that answer: deleting it needs none.
      */
     @Test
-    fun anEndIsFinishedWithNoAnswerForTheAccountsKeys() {
+    fun anEndIsFinishedWithNoAnswer() {
         family.storePin(family.pin(listOf(family.r1, family.r2)))
         val inner = server.extraRoutes!!
         for (joining in listOf(false, true)) {
@@ -522,7 +533,7 @@ class FamilySyncTest {
             val next = family.phone(phone.folder)
             val since = FamilyEnds.count.value
             server.extraRoutes = { method, segments, query, body ->
-                if (segments == listOf("auth", "identity")) 503 to org.json.JSONObject().put("message", "No.") else inner(method, segments, query, body)
+                if (segments == if (joining) listOf("groups") else listOf("auth", "identity")) 503 to org.json.JSONObject().put("message", "No.") else inner(method, segments, query, body)
             }
             if (joining) assertTrue(runCatching { next.sync.joinStatus(family.groupId) }.isFailure) else assertTrue(next.sync.sync(family.summary) is FamilyState.Failed)
             server.extraRoutes = inner

@@ -133,8 +133,10 @@ extension FamilySync {
      * waited. Nil when nothing was joined in the family's turn (waiting, already a member).
      */
     public func joinStatusRevised(_ groupId: String) async throws -> (outcome: JoinOutcome, revision: UInt64?) {
-        guard let summary = try await admitted(groupId) else { return (.waiting, nil) }
+        guard FamilyRecords.valid(groupId) else { throw FamilyFailure(message: "Please try again.") }
+        // First of all: it needs no answer from the server, and what follows does.
         try await exclusive(groupId) { try await self.finishEnd(groupId) }
+        guard let summary = try await admitted(groupId) else { return (.waiting, nil) }
         try await vault.prepareLedger()
         // Kept before acceptance: a relaunch finishes from it.
         if let joins = records.read(.joins, userId: userId, groupId: groupId) {
@@ -146,8 +148,7 @@ extension FamilySync {
 
     /* Route 2's row for the family once it says active (let in); nil while it doesn't. */
     private func admitted(_ groupId: String) async throws -> GroupSummary? {
-        guard FamilyRecords.valid(groupId) else { throw FamilyFailure(message: "Please try again.") }
-        return try await list().first { $0.id == groupId && $0.state == "active" }
+        try await list().first { $0.id == groupId && $0.state == "active" }
     }
 
     /* The first-use join over what route 5 serves now, in the family's turn. */

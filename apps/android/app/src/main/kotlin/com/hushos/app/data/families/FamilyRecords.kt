@@ -108,8 +108,8 @@ class FamilyRecords(private val folder: File, private val generation: Long = GEN
         Unit
     }
 
-    /* `body` under the lock a sign-out takes, and only while this store's session lasts. */
-    internal fun whileStanding(body: () -> Unit): Unit = synchronized(LOCK) { if (GENERATION == generation && open()) body() }
+    /* `body` under the lock a sign-out takes, unless the account was wiped since this store was made, or `over` says its session ended. */
+    internal fun unlessOver(over: () -> Boolean, body: () -> Unit): Unit = synchronized(LOCK) { if (GENERATION == generation && !over()) body() }
 
     /* The end is finished: nothing remembers it any more. False when its note is still there, or the phone can't say. */
     fun deleteEnd(userId: String, groupId: String): Boolean = synchronized(LOCK) {

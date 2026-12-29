@@ -510,10 +510,14 @@ public enum TemporaryCopies {
     /*
      * The account's session ended (sign-out, deletion, a removal, a lost session, another account in):
      * under the lock every copy's writes take, so a download begun before, family or personal, never
-     * writes again, even one still waiting on its address. Before anything is wiped.
+     * writes again, even one still waiting on its address. Before anything is wiped. `locked`: the app lock closed what was open, and
+     * the account stays signed in.
      */
-    public static func endAccount(_ account: CopyEpoch = .process) {
-        forgetLock.withLock { account.value &+= 1 }
+    public static func endAccount(_ account: CopyEpoch = .process, locked: Bool = false) {
+        forgetLock.withLock {
+            account.value &+= 1
+            if !locked { account.signIn &+= 1 }
+        }
     }
 
     /*
@@ -530,7 +534,10 @@ public enum TemporaryCopies {
     public static func follow(_ session: SharedKeychain.Session, account: CopyEpoch = .process, current: () -> SharedKeychain.Session?) -> Bool {
         forgetLock.withLock {
             guard current() == session else { return false }
-            if let followed = account.followed, followed != session { account.value &+= 1 }
+            if let followed = account.followed, followed != session {
+                account.value &+= 1
+                account.signIn &+= 1
+            }
             account.followed = session
             return true
         }
@@ -538,7 +545,7 @@ public enum TemporaryCopies {
 
     /* The session open now, for cleanup and record writes that must do nothing once it ends (CopySession). */
     public static func session(_ account: CopyEpoch = .process) -> CopySession {
-        forgetLock.withLock { CopySession(account: account, epoch: account.value) }
+        forgetLock.withLock { CopySession(account: account, epoch: account.value, signIn: account.signIn) }
     }
 
     /* `opened/family/`: family folders' copies by workspace; never an item id (those are UUIDs). */
@@ -576,7 +583,9 @@ public enum TemporaryCopies {
 public final class CopyEpoch: @unchecked Sendable {
     public static let process = CopyEpoch()
     /* Read and moved only under TemporaryCopies.forgetLock. */
-    var value: UInt64 = 0 { didSet { endsLeft = [:] } }
+    var value: UInt64 = 0
+    /* Moved with it, but not by the app lock, which signs nobody out. */
+    var signIn: UInt64 = 0 { didSet { endsLeft = [:] } }
     /* The families' ends that aren't finished and whose note the phone wouldn't write, by that note's file, for as long as the session lasts (`FamilyRecords.noteEnd`). Under the same lock. */
     var endsLeft: [String: FamilyRecords.EndLeft] = [:]
     /* The families that ended, for the screens: over a lock, which ends no session. */
@@ -595,6 +604,7 @@ public final class CopyEpoch: @unchecked Sendable {
 public struct CopySession: Sendable {
     let account: CopyEpoch
     let epoch: UInt64
+    let signIn: UInt64
 
     /* Whether the session still stands; read under TemporaryCopies.forgetLock. */
     var open: Bool { account.value == epoch }
@@ -605,6 +615,11 @@ public struct CopySession: Sendable {
     /* `body` under the copies' lock while the session stands; nil, and nothing done, once it ended. */
     func whileOpen<T>(_ body: () throws -> T) rethrows -> T? {
         try TemporaryCopies.forgetLock.withLock { open ? try body() : nil }
+    }
+
+    /* `body` under the same lock while the account stays signed in, over the app lock too. */
+    func whileSignedIn(_ body: () -> Void) {
+        TemporaryCopies.forgetLock.withLock { if account.signIn == signIn { body() } }
     }
 }
 

@@ -998,7 +998,7 @@ public actor FamilySync: FamilyJudge {
      * knows included, then the screens are told which folders they were (`FamilyEnds`). First of all that goes: a stop anywhere later
      * leaves the family's record, and the next check does the rest. False when something stayed, which is no finished end either: it is
      * noted on the disk until then, or held by the process where the phone won't write that either, and the next check finishes it
-     * before it asks the server anything (`finishEnd`). The screens of another session by now are told nothing.
+     * before it asks the server anything (`finishEnd`). Whoever signed in since is told nothing.
      * A member list that is refused is no end: the core's refusal doesn't say whether it is forged, older, or in a form this version
      * can't read. Nor is a check that only failed for now.
      */
@@ -1012,7 +1012,9 @@ public actor FamilySync: FamilyJudge {
         await step?("drafts")
         // Still noted, the next check would take what is unsaved by then.
         let gone = await vault.removeDrafts(in: workspaces, store: drafts) && records.endFinished(userId: userId, groupId: groupId)
-        _ = session.whileOpen { vault.familyEnds.post(workspaces, of: userId) }
+        await step?("told")
+        // Locked meanwhile, too: with the note gone, nothing else tells the editor that waits to open again.
+        session.whileSignedIn { vault.familyEnds.post(workspaces, of: userId) }
         return gone
     }
 

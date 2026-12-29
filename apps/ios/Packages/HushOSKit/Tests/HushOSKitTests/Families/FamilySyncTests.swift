@@ -815,10 +815,9 @@ extension OnFakeDrive {
             try may(0o700, phone.records.folder.path)
             #expect(try !noted())
             server.notMember = false
-            if signedOut {
-                TemporaryCopies.forgetLock.withLock { account.value += 1 }
-                try may(0o700, folder)
-            }
+            // Locked, the session lasts: it is remembered over that.
+            TemporaryCopies.endAccount(account, locked: !signedOut)
+            if signedOut { try may(0o700, folder) }
             let next = try await family.phone(server, records: phone.records, guards: phone.guards, account: account)
             defer { next.done() }
             if !signedOut {
@@ -861,8 +860,11 @@ extension OnFakeDrive {
             #expect(await held(phone, ref) == 2)
         }
 
-        /* Somebody signs out while an end is under way. Fails if the screens of whoever signs in next are told of it. */
-        @Test func anEndIsToldToItsOwnSessionOnly() async throws {
+        /*
+         * Somebody signs out, or the app locks, once an end is finished and before the screens are told. Fails if whoever signs in next is
+         * told of it, or if an editor that waits to open again after the lock never hears.
+         */
+        @Test(arguments: [true, false]) func anEndIsToldToItsOwnSessionOnly(locked: Bool) async throws {
             let family = try FamilyFixture()
             let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
             let account = CopyEpoch()
@@ -872,18 +874,18 @@ extension OnFakeDrive {
             let steps = Tally()
             await phone.sync.stop { name in
                 steps.add(name)
-                if name == "drafts" { TemporaryCopies.endAccount(account) }
+                if name == "told" { TemporaryCopies.endAccount(account, locked: locked) }
             }
             server.notMember = true
             _ = await phone.sync.sync(family.summary)
-            #expect(steps.names.contains("drafts") && account.familyEnds.count == 0)
+            #expect(steps.names.contains("told") && phone.vault.familyEnded(family.workspaceId, since: 0) == locked)
         }
 
         /*
-         * An end isn't finished, HushOS starts again, and nobody answers for the account's keys. Fails if what is unsaved waits for that
-         * answer, asked by a check or by the join screen: deleting it needs none.
+         * An end isn't finished, HushOS starts again, and the server gives a check no answer for the account's keys, or the join screen none
+         * for the families. Fails if what is unsaved waits for that answer: deleting it needs none.
          */
-        @Test(arguments: [false, true]) func anEndIsFinishedWithNoAnswerForTheAccountsKeys(joining: Bool) async throws {
+        @Test(arguments: [false, true]) func anEndIsFinishedWithNoAnswer(joining: Bool) async throws {
             let family = try FamilyFixture()
             let server = family.server(chain: [family.r1, family.r2], pin: try family.pin(through: [family.r1, family.r2]))
             let phone = try await family.phone(server)
@@ -894,7 +896,7 @@ extension OnFakeDrive {
             let next = try await family.phone(server, records: phone.records, guards: phone.guards)
             defer { next.done() }
             await next.vault.forgetIdentity()
-            server.lock.withLock { server.identityAnswer = (503, ["message": "No."]) }
+            server.lock.withLock { if joining { server.groupsFail = true } else { server.identityAnswer = (503, ["message": "No."]) } }
             if joining { await #expect(throws: (any Error).self) { _ = try await next.sync.joinStatus(family.groupId) } } else {
                 guard case .failed = await next.sync.sync(family.summary) else { Issue.record("answered"); return }
             }

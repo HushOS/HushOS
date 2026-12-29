@@ -764,7 +764,7 @@ class SharedTextEditTest {
         FamilyEnds.post(user, workspaces)
     }
 
-    private fun hasEnded(file: com.hushos.app.data.vault.Opened, since: Long) = FamilyEnds.ended(vault().api.session.userId, file.node.workspaceId, since)
+    private fun hasEnded(file: com.hushos.app.data.vault.Opened, since: Long, by: com.hushos.app.data.vault.Vault = vault()) = FamilyEnds.ended(by.api.session.userId, file.node.workspaceId, since)
 
     /* The family Maya is in, accepted by another process of this phone when `before`: the model hasn't seen it, but its record is here. */
     private fun family(before: Boolean = false): FamilyFixture = FamilyFixture(server).also { family ->
@@ -993,6 +993,50 @@ class SharedTextEditTest {
 
     @Test
     fun anEndBeforeBeingLetInAgainClosesTheEditor() = endedElsewhere(letIn = true)
+
+    /*
+     * The app locks once a family's end is finished and before the screens are told, and they are let in again before the unlock. Fails if
+     * nothing tells the editor that waits to open again: it would come back over a file whose unsaved changes went.
+     */
+    @Test
+    fun anEndFinishedAsTheAppLocksKeepsTheEditorClosed() {
+        val app = RuntimeEnvironment.getApplication()
+        val key = com.hushos.core.randomBytes(32u)
+        val name = com.hushos.app.data.account.LockName("aaaaaaaa-bbbb-4ccc-8ddd-000000000001", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8")
+        val family = family()
+        model.refresh(family.rootId)
+        eventually("the family's file is listed") { model.state.value.folders[family.rootId]?.isNotEmpty() == true }
+        val file = model.state.value.folders.getValue(family.rootId).single { it.id == family.fileId }
+        try {
+            assertTrue(AppLock.turnOn(app, com.hushos.app.data.drive.Shared.session(app)!!, name, key))
+            val since = FamilyEnds.count.value
+            model.edit(file)
+            eventually("the text is open") { model.textEdit!!.phase == TextEdit.Phase.Editing }
+            model.textEdit!!.buffer.append(", and mine")
+            model.textEdit!!.markEdited()
+            // On the disk already: the lock waits for nothing.
+            eventually("it was never put away") { model.textEdit!!.keepNow() }
+            family.notMember = true
+            val job = other()
+            var waits = false
+            job.families.step = {
+                if (it == "told") {
+                    AppLock.lock(app)
+                    eventually("locked") { job.closed && model.state.value.gate == Gate.LOCKED }
+                    waits = resume.get(model) != null
+                }
+            }
+            val state = runCatching { job.families.sync(family.summary) }
+            assertTrue("it never locked: $state", job.locked)
+            assertTrue("nothing waited to open again", waits)
+            assertTrue(hasEnded(file, since, job))
+            family.notMember = false
+            assertTrue(AppLock.unlock(app, name, key))
+            eventually("open") { model.state.value.gate == Gate.SIGNED_IN && resume.get(model) == null }
+            repeat(20) { main(); Thread.sleep(20) }
+            assertEquals(null, model.textEdit)
+        } finally { AppLock.forget() }
+    }
 
     /*
      * The same at the first check after the lock, from the device's own record: the note of the removal, or the core, can't be written.
